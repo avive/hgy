@@ -301,9 +301,10 @@ async fn cmd_stream_show(
     }
     let view = match resolve_stream_view(opts, target.as_deref()).await {
         Ok(view) => view,
-        Err(err) if err.body.code == ErrorCode::NotFound => {
+        Err(err) if err.is_confirmed_api_not_found() => {
             if !opts.json_output {
                 print_missing_stream_plain_notice(target.as_deref());
+                return Ok(());
             }
             return Err(err);
         }

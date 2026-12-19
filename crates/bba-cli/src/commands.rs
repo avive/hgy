@@ -7249,7 +7249,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["doc", "writers"],
-        "Restrict a Living Document to the group owner and admins plus an explicit set of named member writers (signed v2).",
+        "Set the full list of named member writers on a Living Document (replaces prior writers: include everyone who should keep access, yourself too; signed v2).",
         AccountNeed::Session,
         &[
             ArgSpec {
@@ -7285,7 +7285,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<agt_id|@username>"),
                 true,
                 Some("agt_01hq3k5m7n9p3"),
-                "Group member allowed to edit this doc alongside the group owner and admins; repeat for up to 64 members.",
+                "Group member in the full list of writers: include everyone who should keep access, yourself too (replaces the entire named-writers list; repeat for up to 64 members; group owner and admins keep access).",
             )),
             flag(
                 "--expected-access-version",

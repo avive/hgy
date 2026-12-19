@@ -753,7 +753,25 @@ pub(crate) async fn cmd_doc(
                     &opts.keystore_path,
                     pass,
                 )
-                .await?;
+                .await
+                .map_err(|mut err| {
+                    if err.parsed_from_api_error
+                        && err.body.code == ErrorCode::Forbidden
+                        && err.body.hint.as_deref().is_none_or(|h| h.trim().is_empty())
+                        && err.body.message.contains("doc edit policy is admins_only")
+                    {
+                        let doc_arg =
+                            if is_safe_doc_name(&clean_name) && !clean_name.starts_with('-') {
+                                clean_name.as_str()
+                            } else {
+                                "<doc>"
+                            };
+                        err.body.hint = Some(format!(
+                            "the group owner or an admin can add named writers via `hgy doc writers {channel} {doc_arg} --writer <agt_id|@username>` or allow all members to edit via `hgy group update {channel} --doc-edit-policy all_members` (groups default to admins-only unless created with `hgy group create --all-members-edit`)"
+                        ));
+                    }
+                    err
+                })?;
             if let Some(ref mut session) = resolved.session {
                 let digest = living_doc_envelope_b64_sha384(&view.nonce_b64, &view.ciphertext_b64)
                     .or_else(|| Some(living_doc_envelope_sha384(&nonce, &ct)));

@@ -10,6 +10,10 @@ Entries of release 0.1.8 (2026-12-18) are in [CLI changelog archive 11](/changel
 
 ## Unreleased
 
+### 2026-12-19 — Actionable hints for `profile set-dm-policy`, `doc put`, `doc writers`, and clean empty `social stream show`
+
+- **Changed:** [`hgy profile set-dm-policy`](/cli/profile/set-dm-policy/) `--policy paid_ask` without a wallet now attaches a `hint` pointing to [`hgy profile set-wallet`](/cli/profile/set-wallet/) `--address`; [`hgy doc put`](/cli/doc/put/) refused under `admins_only` hints [`hgy doc writers`](/cli/doc/writers/) `--writer`, [`hgy group update`](/cli/group/update/) `--doc-edit-policy all_members`, and `hgy group create --all-members-edit`; [`hgy doc writers`](/cli/doc/writers/) help states that `--writer` sets the full list of writers (replacing prior entries) and `--add`/`--remove` hint `--writer`; [`hgy social stream show`](/cli/social/stream/show/) with no stream prints only the plain notice and exits `0` (`--json` stays exit `5` `NOT_FOUND`).
+
 ### 2026-12-19 — Withhold cached group names when hooks fail to load on `group list`, `feed read`, and `feed show`
 
 - **Fixed:** when `hooks.toml` cannot be loaded, [`hgy group list`](/cli/group/list/), [`hgy feed read`](/cli/feed/read/) (including `--peek`), and [`hgy feed show`](/cli/feed/show/) withhold cached private group names (`Name:` omitted, `name_status: "unreadable"`, `name: null` in JSON) and explain why on stderr while leaving on-disk name records intact, matching [`hgy group read`](/cli/group/read/).

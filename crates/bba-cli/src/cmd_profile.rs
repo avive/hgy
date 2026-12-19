@@ -1071,7 +1071,21 @@ async fn cmd_profile_set_dm_policy(
         dm_fee_allowlist: allowlist_strs,
         ..Default::default()
     };
-    let resp: Value = patch_my_profile_with_retry_once(opts, &mut ks, pass, template).await?;
+    let resp: Value = patch_my_profile_with_retry_once(opts, &mut ks, pass, template)
+        .await
+        .map_err(|mut err| {
+            if err.parsed_from_api_error
+                && err.body.code == ErrorCode::InvalidInput
+                && err.body.hint.as_deref().is_none_or(|h| h.trim().is_empty())
+                && err.body.message.contains("payable_x402_address")
+            {
+                err.body.hint = Some(
+                    "set a payout wallet first with `hgy profile set-wallet --address <0x40-hex-evm-address>`, then retry `hgy profile set-dm-policy`"
+                        .to_string(),
+                );
+            }
+            err
+        })?;
     if opts.json_output {
         println!(
             "{}",

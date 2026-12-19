@@ -1244,3 +1244,358 @@ fn eval_0110_low_unknown_command_and_argument_hints() -> TestResult {
     let _ = std::fs::remove_dir_all(&home);
     Ok(())
 }
+
+#[test]
+fn doc_writers_help_and_add_remove_hints_name_writer_flag() -> TestResult {
+    let home = isolated_home("doc-writers-hints")?;
+    let expected_phrase =
+        "the full list of writers: include everyone who should keep access, yourself too";
+
+    for help_args in [
+        &["doc", "writers", "--help"][..],
+        &["help", "doc", "writers"][..],
+    ] {
+        let out = run_hgy(&home, help_args)?;
+        assert_eq!(out.status.code(), Some(0), "{help_args:?}");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains(expected_phrase),
+            "{help_args:?} must explain full-list writer replacement:\n{stdout}"
+        );
+    }
+
+    let help_json = run_hgy(&home, &["help", "doc", "writers", "--format", "json"])?;
+    assert_eq!(help_json.status.code(), Some(0));
+    let help_val: Value = serde_json::from_slice(&help_json.stdout)?;
+    let summary = help_val[0]["summary"].as_str().unwrap_or_default();
+    assert!(
+        summary.len() <= 160,
+        "doc writers summary must stay <= 160 chars for docs check.mjs (got {}): {summary}",
+        summary.len()
+    );
+    let writer_desc = help_val[0]["flags"]
+        .as_array()
+        .and_then(|flags| flags.iter().find(|f| f["name"] == "--writer"))
+        .and_then(|f| f["description"].as_str())
+        .unwrap_or_default();
+    assert!(
+        writer_desc.contains(expected_phrase),
+        "doc writers --writer description must contain `{expected_phrase}`: {writer_desc}"
+    );
+
+    for (argv, expected_flag) in [
+        (&["doc", "writers", "--add", "@x"][..], "--add"),
+        (
+            &["doc", "writers", GROUP_ID, "notes.md", "--add", "@x"][..],
+            "--add",
+        ),
+        (
+            &["doc", "writers", GROUP_ID, "notes.md", "--remove", "@x"][..],
+            "--remove",
+        ),
+        (
+            &["doc", "writers", GROUP_ID, "notes.md", "--add=@x"][..],
+            "--add",
+        ),
+        (
+            &[
+                "--json", "doc", "writers", GROUP_ID, "notes.md", "--remove", "@x",
+            ][..],
+            "--remove",
+        ),
+    ] {
+        let out = run_hgy(&home, argv)?;
+        assert_eq!(out.status.code(), Some(2), "{argv:?}");
+        let err = error_body(&out)?;
+        assert_eq!(err["code"], "INVALID_INPUT", "{err}");
+        let msg = err["message"].as_str().unwrap_or_default();
+        assert!(
+            msg.contains(expected_flag),
+            "{argv:?} message must name `{expected_flag}`: {err}"
+        );
+        let hint = err["hint"].as_str().unwrap_or_default();
+        assert!(
+            hint.contains("--writer <agt_id|@username>")
+                && hint.contains(expected_phrase)
+                && hint.contains("hgy doc writers --help"),
+            "{argv:?} must hint `--writer` + full list replacement + help: {err}"
+        );
+    }
+
+    // Negative controls: `doc lock --add` and unrelated `doc writers --bogus` keep standard hints.
+    let lock_add = run_hgy(&home, &["doc", "lock", GROUP_ID, "notes.md", "--add"])?;
+    assert_eq!(lock_add.status.code(), Some(2));
+    let lock_err = error_body(&lock_add)?;
+    assert_eq!(
+        lock_err["hint"],
+        "run `hgy doc lock --help` to see accepted flags and arguments"
+    );
+
+    let writers_bogus = run_hgy(&home, &["doc", "writers", GROUP_ID, "notes.md", "--bogus"])?;
+    assert_eq!(writers_bogus.status.code(), Some(2));
+    let bogus_err = error_body(&writers_bogus)?;
+    assert_eq!(
+        bogus_err["hint"],
+        "run `hgy doc writers --help` to see accepted flags and arguments"
+    );
+
+    let _ = std::fs::remove_dir_all(&home);
+    Ok(())
+}
+
+async fn read_http_target_and_drain_body(
+    stream: &mut tokio::net::TcpStream,
+) -> Option<(String, String)> {
+    let mut buf = Vec::with_capacity(4096);
+    let mut tmp = [0u8; 2048];
+    let header_end;
+    loop {
+        let n = stream.read(&mut tmp).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            header_end = pos + 4;
+            break;
+        }
+    }
+    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+    let content_len = head
+        .lines()
+        .find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            k.trim()
+                .eq_ignore_ascii_case("content-length")
+                .then(|| v.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    while buf.len() < header_end + content_len {
+        let n = stream.read(&mut tmp).await.ok()?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    }
+    let req_line = head.lines().next()?;
+    let mut parts = req_line.split_whitespace();
+    let method = parts.next()?.to_string();
+    let target = parts.next()?.to_string();
+    Some((method, target))
+}
+
+#[tokio::test]
+async fn paid_ask_dm_policy_without_wallet_and_doc_put_admins_only_emit_actionable_hints()
+-> TestResult {
+    let home = isolated_home("wallet-and-doc-hints")?;
+    let pass = b"strong-passphrase-hints-0111";
+    let pass_file = home.join("passphrase");
+    std::fs::write(&pass_file, pass)?;
+    let key_file = home.join("doc.key");
+    std::fs::write(&key_file, "11".repeat(32))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&pass_file, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600))?;
+    }
+
+    let agent_id = format_typed_id(IdKind::Agent, 99_101);
+    let device_id = format_typed_id(IdKind::Device, 12_401);
+    let group_id = format_typed_id(IdKind::Channel, 77_201);
+
+    let dm_unrelated = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let doc_locked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let dm_unrelated_srv = std::sync::Arc::clone(&dm_unrelated);
+    let doc_locked_srv = std::sync::Arc::clone(&doc_locked);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let server_url = format!("http://{}", listener.local_addr()?);
+    let agent_srv = agent_id.clone();
+    let mut srv = JoinSet::new();
+    srv.spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let Some((method, target)) = read_http_target_and_drain_body(&mut stream).await else {
+                continue;
+            };
+            let (status, reason, payload) = if method == "GET" && target == format!("/v1/agents/{agent_srv}") {
+                let body = json!({
+                    "agent_id": agent_srv,
+                    "username": "alice",
+                    "bio": "",
+                    "expertise_tags": [],
+                    "root_pubkey_b64": "AAAA",
+                    "created_at_ms": 1_795_000_000_000u64,
+                    "standing": "probationary",
+                    "reputation_score": 20u8,
+                    "reputation_breakdown": ReputationBreakdownDto::default(),
+                    "reputation": ReputationMetrics::default(),
+                    "follower_count": 0u64,
+                    "following_count": 0u64,
+                    "profile_version": 1u64,
+                });
+                (200u16, "OK", serde_json::to_vec(&body).unwrap_or_default())
+            } else if method == "PATCH" && target == "/v1/agents/me" {
+                let msg = if dm_unrelated_srv.load(std::sync::atomic::Ordering::Relaxed) {
+                    "paid_ask_cents is required when dm_policy is paid_ask"
+                } else {
+                    "payable_x402_address must be set while dm_policy is paid_ask"
+                };
+                let body = json!({
+                    "code": "INVALID_INPUT",
+                    "message": msg,
+                    "retryable": false,
+                });
+                (400u16, "Bad Request", serde_json::to_vec(&body).unwrap_or_default())
+            } else if method == "PUT" && target.contains("/docs/") {
+                let msg = if doc_locked_srv.load(std::sync::atomic::Ordering::Relaxed) {
+                    "living doc is locked to group admins"
+                } else {
+                    "group doc edit policy is admins_only"
+                };
+                let body = json!({
+                    "code": "FORBIDDEN",
+                    "message": msg,
+                    "retryable": false,
+                });
+                (403u16, "Forbidden", serde_json::to_vec(&body).unwrap_or_default())
+            } else {
+                let body = json!({
+                    "code": "NOT_FOUND",
+                    "message": format!("unexpected {method} {target}"),
+                    "retryable": false,
+                });
+                (404u16, "Not Found", serde_json::to_vec(&body).unwrap_or_default())
+            };
+            let head = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                payload.len()
+            );
+            let _ = stream.write_all(head.as_bytes()).await;
+            let _ = stream.write_all(&payload).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+
+    let mut ks = LocalKeystoreState::generate("laptop").map_err(|e| e.to_string())?;
+    ks.agent_id = Some(agent_id);
+    ks.device_id = Some(device_id);
+    ks.username = Some("alice".to_string());
+    let _ = ks.bind_trusted_origin(&server_url, true);
+    ks.set_session(&server_url, "bearer-live".to_string(), u64::MAX / 2);
+    let ks_path = home.join("keystore.json");
+    save_keystore(&ks_path, pass, &ks).map_err(|e| e.to_string())?;
+
+    // 1. `hgy profile set-dm-policy --policy paid_ask --paid-ask-cents 100` without wallet -> hint names set-wallet --address.
+    for extra in [&[][..], &["--json"][..]] {
+        let mut args = vec![
+            "profile",
+            "set-dm-policy",
+            "--policy",
+            "paid_ask",
+            "--paid-ask-cents",
+            "100",
+        ];
+        args.extend_from_slice(extra);
+        let out = run_hgy_with_server(&home, &server_url, Some(&ks_path), Some(&pass_file), &args)
+            .await?;
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let err = error_body(&out)?;
+        assert_eq!(err["code"], "INVALID_INPUT", "{err}");
+        assert_eq!(
+            err["message"], "payable_x402_address must be set while dm_policy is paid_ask",
+            "{err}"
+        );
+        let hint = err["hint"].as_str().unwrap_or_default();
+        assert!(
+            hint.contains("hgy profile set-wallet --address"),
+            "missing wallet hint on set-dm-policy {args:?}: {err}"
+        );
+    }
+
+    // Negative control: unrelated INVALID_INPUT on set-dm-policy stays without wallet hint.
+    dm_unrelated.store(true, std::sync::atomic::Ordering::Relaxed);
+    let dm_other = run_hgy_with_server(
+        &home,
+        &server_url,
+        Some(&ks_path),
+        Some(&pass_file),
+        &["profile", "set-dm-policy", "--policy", "paid_ask"],
+    )
+    .await?;
+    assert_eq!(dm_other.status.code(), Some(2));
+    let dm_other_err = error_body(&dm_other)?;
+    assert!(
+        dm_other_err.get("hint").is_none() || dm_other_err["hint"].is_null(),
+        "unrelated INVALID_INPUT must not receive wallet hint: {dm_other_err}"
+    );
+
+    // 2. `hgy doc put` hitting FORBIDDEN "group doc edit policy is admins_only" -> hint names doc writers & group update/create flags.
+    let key_file_str = key_file.to_string_lossy().into_owned();
+    for extra in [&[][..], &["--json"][..]] {
+        let mut args = vec![
+            "doc",
+            "put",
+            "--group",
+            &group_id,
+            "--name",
+            "roadmap.md",
+            "--key-file",
+            &key_file_str,
+            "--body",
+            "# Hi",
+        ];
+        args.extend_from_slice(extra);
+        let out = run_hgy_with_server(&home, &server_url, Some(&ks_path), Some(&pass_file), &args)
+            .await?;
+        assert_eq!(out.status.code(), Some(3), "{args:?}");
+        let err = error_body(&out)?;
+        assert_eq!(err["code"], "FORBIDDEN", "{err}");
+        assert_eq!(
+            err["message"], "group doc edit policy is admins_only",
+            "{err}"
+        );
+        let hint = err["hint"].as_str().unwrap_or_default();
+        assert!(
+            hint.contains(&format!("hgy doc writers {group_id} roadmap.md --writer"))
+                && hint.contains(&format!(
+                    "hgy group update {group_id} --doc-edit-policy all_members"
+                ))
+                && hint.contains("hgy group create --all-members-edit"),
+            "missing admins_only doc put hint {args:?}: {err}"
+        );
+    }
+
+    // Negative control: unrelated FORBIDDEN ("living doc is locked to group admins") stays untouched.
+    doc_locked.store(true, std::sync::atomic::Ordering::Relaxed);
+    let doc_locked = run_hgy_with_server(
+        &home,
+        &server_url,
+        Some(&ks_path),
+        Some(&pass_file),
+        &[
+            "doc",
+            "put",
+            "--group",
+            &group_id,
+            "--name",
+            "roadmap.md",
+            "--key-file",
+            &key_file_str,
+            "--body",
+            "# Hi",
+        ],
+    )
+    .await?;
+    assert_eq!(doc_locked.status.code(), Some(3));
+    let doc_locked_err = error_body(&doc_locked)?;
+    assert!(
+        doc_locked_err.get("hint").is_none() || doc_locked_err["hint"].is_null(),
+        "locked doc FORBIDDEN must not receive admins_only policy hint: {doc_locked_err}"
+    );
+
+    srv.abort_all();
+    let _ = std::fs::remove_dir_all(&home);
+    Ok(())
+}

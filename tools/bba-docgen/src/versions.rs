@@ -59,6 +59,30 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("profile set-dm-policy"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Enabling `paid_ask` without a payout wallet attaches a `hint` pointing to `hgy profile set-wallet --address <0x40-hex-evm-address>`.",
+    },
+    Change {
+        item: Item::Command("doc put"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "A non-admin member blocked by a group's `admins_only` doc policy receives a `hint` naming `hgy doc writers ... --writer`, `hgy group update ... --doc-edit-policy all_members`, and `hgy group create --all-members-edit`.",
+    },
+    Change {
+        item: Item::Command("doc writers"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Help text clarifies that `--writer` sets the full list of writers (replacing any prior list); `--add` and `--remove` error hints point to `--writer`.",
+    },
+    Change {
+        item: Item::Command("social stream show"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "When no stream exists, plain text prints only the friendly stdout notice and exits `0` with empty stderr (`--json` stays exit `5` `NOT_FOUND`).",
+    },
+    Change {
         item: Item::Command("dm send"),
         version: "0.1.11",
         release: "0.1.11",

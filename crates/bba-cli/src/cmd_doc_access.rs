@@ -48,7 +48,20 @@ pub(crate) async fn cmd_doc_access(
             }
             Value(v) if channel.is_none() => channel = Some(v.to_string_lossy().into_owned()),
             Value(v) if name.is_none() => name = Some(v.to_string_lossy().into_owned()),
-            other => return Err(crate::unexpected_arg_err(&format!("doc {action}"), other)),
+            other => {
+                let is_add_or_remove = action == "writers"
+                    && matches!(
+                        &other,
+                        Long("add" | "remove" | "add-writer" | "remove-writer")
+                    );
+                let mut err = crate::unexpected_arg_err(&format!("doc {action}"), other);
+                if is_add_or_remove {
+                    err.body = err.body.with_hint(
+                        "use `--writer <agt_id|@username>` instead (repeat to pass the full list of writers: include everyone who should keep access, yourself too; or use `hgy doc lock` to clear named writers); run `hgy doc writers --help` to see accepted flags and arguments",
+                    );
+                }
+                return Err(err);
+            }
         }
     }
 
