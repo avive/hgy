@@ -759,8 +759,13 @@ chmod 0755 "$STAGE_BIN"
 # Verify the staged binary runs cleanly and reports the exact pinned version
 # before atomically replacing any existing install.
 EXPECTED_CLI_VERSION="${HGY_VERSION#v}"
-VERSION_JSON="$("$STAGE_BIN" version --json 2>/dev/null)" \
-    || fail "extracted hgy binary failed self-check ('hgy version --json'); existing installation left untouched" 1
+SELFCHECK_ERR="${TMP_DIR}/selfcheck.err"
+if ! VERSION_JSON="$(HGY_HOME='' HGY_DOCS_URL='' "$STAGE_BIN" version --json 2>"$SELFCHECK_ERR")"; then
+    if [ -s "$SELFCHECK_ERR" ]; then
+        cat "$SELFCHECK_ERR" >&2
+    fi
+    fail "extracted hgy binary failed self-check ('hgy version --json'); existing installation left untouched" 1
+fi
 REPORTED_CLI_VERSION="$(printf '%s\n' "$VERSION_JSON" | awk '
     {
         rest = $0
@@ -1367,6 +1372,8 @@ configure_shell_path() {
 
 configure_shell_path "$INSTALL_DIR" "$IS_DEFAULT_INSTALL_DIR"
 
-if ! HGY_CONNECT_RETRIES=0 "${REAL_INSTALL_DIR%/}/hgy" version --check 2>/dev/null; then
-    "${REAL_INSTALL_DIR%/}/hgy" version
+if ! HGY_HOME='' HGY_CONNECT_RETRIES=0 "${REAL_INSTALL_DIR%/}/hgy" version --check 2>/dev/null; then
+    if ! HGY_HOME='' "${REAL_INSTALL_DIR%/}/hgy" version 2>/dev/null; then
+        HGY_HOME='' HGY_DOCS_URL='' "${REAL_INSTALL_DIR%/}/hgy" version || true
+    fi
 fi

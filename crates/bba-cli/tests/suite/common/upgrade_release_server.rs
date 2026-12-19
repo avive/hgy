@@ -168,7 +168,9 @@ pub enum HostileArchiveKind {
     DotDotTraversal,
     AbsolutePath,
     DuplicateHgy,
-    UnexpectedExtraFile,
+    OutsidePrefixExtraFile,
+    DuplicateExtraFile,
+    OversizeExtraMember,
     GzipBombOver130Mib,
     GnuLongNameOverride,
     PaxPathOverride,
@@ -346,17 +348,52 @@ pub fn build_hostile_tar_gz(
             append_regular_tar_member(&mut builder, &format!("{prefix}/hgy"), hgy_bin, 0o755);
             builder.into_inner().expect("tar").finish().expect("gz")
         }
-        HostileArchiveKind::UnexpectedExtraFile => {
+        HostileArchiveKind::OutsidePrefixExtraFile => {
             let encoder = GzEncoder::new(Vec::new(), Compression::fast());
             let mut builder = tar::Builder::new(encoder);
             append_regular_tar_member(&mut builder, &format!("{prefix}/hgy"), hgy_bin, 0o755);
             append_regular_tar_member(
                 &mut builder,
-                &format!("{prefix}/README.txt"),
+                "outside-prefix/README.txt",
                 b"unexpected",
                 0o644,
             );
             builder.into_inner().expect("tar").finish().expect("gz")
+        }
+        HostileArchiveKind::DuplicateExtraFile => {
+            let encoder = GzEncoder::new(Vec::new(), Compression::fast());
+            let mut builder = tar::Builder::new(encoder);
+            append_regular_tar_member(&mut builder, &format!("{prefix}/hgy"), hgy_bin, 0o755);
+            append_regular_tar_member(&mut builder, &format!("{prefix}/README.md"), b"one", 0o644);
+            append_regular_tar_member(&mut builder, &format!("{prefix}/README.md"), b"two", 0o644);
+            builder.into_inner().expect("tar").finish().expect("gz")
+        }
+        HostileArchiveKind::OversizeExtraMember => {
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+            let hdr_bin = encode_raw_ustar_header(
+                &format!("{prefix}/hgy"),
+                b'0',
+                hgy_bin.len() as u64,
+                0o755,
+                None,
+            );
+            encoder.write_all(&hdr_bin).expect("hdr bin");
+            encoder.write_all(hgy_bin).expect("bin");
+            let rem = (512 - (hgy_bin.len() % 512)) % 512;
+            if rem > 0 {
+                encoder.write_all(&vec![0u8; rem]).expect("pad");
+            }
+            // Extra member declaring > 16 MiB (17 MiB) so archive parser refuses before allocating.
+            let hdr_big = encode_raw_ustar_header(
+                &format!("{prefix}/oversize.bin"),
+                b'0',
+                17 * 1024 * 1024,
+                0o644,
+                None,
+            );
+            encoder.write_all(&hdr_big).expect("hdr big");
+            encoder.write_all(&[0u8; 1024]).expect("eof");
+            encoder.finish().expect("gz")
         }
         HostileArchiveKind::GzipBombOver130Mib => {
             // Valid small archive header followed by > 132 MiB of zero blocks compressed by gzip

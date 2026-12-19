@@ -521,5 +521,78 @@ async fn explicit_parent_dir_traversal_foreign_default_and_writable_warnings() -
         }
     }
 
+    // 6. Stateless/offline commands (`version`, `verify-release`, `help`, `docs`, `guide`,
+    //    `--help`, `--version`, `<cmd> --help`) must ignore `HGY_HOME` — never creating an absent
+    //    `HGY_HOME`, never failing on loose `0755` permissions or invalid relative `HGY_HOME` paths,
+    //    and never writing `.hgy-last-error.json` when failing offline.
+    let absent_stateless_hgy_home = dir.path().join("stateless-absent-hgy-home");
+    let loose_stateless_hgy_home = dir.path().join("stateless-loose-hgy-home");
+    fs::create_dir_all(&loose_stateless_hgy_home)?;
+    #[cfg(unix)]
+    fs::set_permissions(&loose_stateless_hgy_home, fs::Permissions::from_mode(0o755))?;
+    let absent_str = absent_stateless_hgy_home.to_string_lossy().into_owned();
+    let loose_str = loose_stateless_hgy_home.to_string_lossy().into_owned();
+    let stateless_home = dir.path().join("stateless-home");
+    fs::create_dir_all(&stateless_home)?;
+
+    for hgy_home_case in [
+        absent_str.as_str(),
+        loose_str.as_str(),
+        "rel-stateless-hgy-home",
+    ] {
+        for args in [
+            vec!["version", "--json"],
+            vec!["--version"],
+            vec!["help"],
+            vec!["--help"],
+            vec!["post", "--help"],
+            vec!["docs"],
+            vec!["guide"],
+            vec!["verify-release", "--help"],
+        ] {
+            let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+                .env_clear()
+                .env("HOME", &stateless_home)
+                .env("BBA_TEST_PASSWD_HOME", &passwd_home)
+                .env("HGY_HOME", hgy_home_case)
+                .env("PATH", "/usr/bin:/bin")
+                .args(&args)
+                .output()
+                .await?;
+            assert!(
+                out.status.success(),
+                "stateless cmd {args:?} must ignore HGY_HOME={hgy_home_case:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+
+        // Failing offline stateless command must fail cleanly for its own reason (never
+        // `hgy_home_unsafe_permissions` and never creating `$HGY_HOME` or `.hgy-last-error.json`).
+        let fail_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("HOME", &stateless_home)
+            .env("BBA_TEST_PASSWD_HOME", &passwd_home)
+            .env("HGY_HOME", hgy_home_case)
+            .env("PATH", "/usr/bin:/bin")
+            .args(["--json", "verify-release"])
+            .output()
+            .await?;
+        assert_eq!(fail_out.status.code(), Some(2));
+        let fail_err: Value = serde_json::from_slice(&fail_out.stderr)?;
+        assert_ne!(
+            fail_err["hint"].as_str(),
+            Some("hgy_home_unsafe_permissions"),
+            "verify-release must not validate HGY_HOME={hgy_home_case:?}: {fail_err}"
+        );
+    }
+    assert!(
+        !absent_stateless_hgy_home.exists(),
+        "stateless commands must not create absent HGY_HOME"
+    );
+    assert!(
+        !stateless_home.join(".hgy").exists(),
+        "stateless commands must not create HOME/.hgy"
+    );
+
     Ok(())
 }

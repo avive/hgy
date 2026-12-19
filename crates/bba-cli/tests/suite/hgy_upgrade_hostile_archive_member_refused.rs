@@ -1,7 +1,9 @@
-//! Self-upgrade: symlinks, hardlinks, `..` traversal, absolute paths, duplicate `hgy` members,
-//! unexpected extra files, GNU/PAX extension overrides, non-zero trailing data, and >130 MiB
-//! gzip bombs are all refused with `INVALID_SIGNATURE` (exit `3`) even when properly signed and
-//! SHA-384 matched, while valid GNU tar release archives pass.
+//! Self-upgrade: symlinks, hardlinks, `..` traversal, absolute paths, duplicate `hgy` or extra
+//! members, members outside `hgy-<version>-<target>/`, oversize members, GNU/PAX extension
+//! overrides, non-zero trailing data, and >130 MiB gzip bombs are all refused with
+//! `INVALID_SIGNATURE` (exit `3`) even when properly signed and SHA-384 matched, while valid GNU
+//! tar release archives and forward-compatible extra regular-file members under
+//! `hgy-<version>-<target>/` succeed without writing extra files to disk.
 #![cfg(feature = "test-doubles")]
 
 use crate::common::https_test_server::proxy_temp_dir;
@@ -35,7 +37,9 @@ async fn hgy_upgrade_hostile_archive_member_refused() -> TestResult {
         ("dotdot", HostileArchiveKind::DotDotTraversal),
         ("abs", HostileArchiveKind::AbsolutePath),
         ("dup", HostileArchiveKind::DuplicateHgy),
-        ("extra", HostileArchiveKind::UnexpectedExtraFile),
+        ("outside_prefix", HostileArchiveKind::OutsidePrefixExtraFile),
+        ("dup_extra", HostileArchiveKind::DuplicateExtraFile),
+        ("oversize_extra", HostileArchiveKind::OversizeExtraMember),
         ("bomb", HostileArchiveKind::GzipBombOver130Mib),
         ("gnu_longname", HostileArchiveKind::GnuLongNameOverride),
         ("pax_path", HostileArchiveKind::PaxPathOverride),
@@ -197,6 +201,105 @@ async fn hgy_upgrade_hostile_archive_member_refused() -> TestResult {
         );
         srv_real.shutdown().await;
     }
+
+    // Forward-compatibility check: future releases adding safe regular files inside
+    // `hgy-<version>-<target>/` (for example `README.md`, `HGY-PROVENANCE.json`, shell
+    // completions) must succeed cleanly, extracting ONLY `hgy` and ignoring extra files on disk.
+    let future_tar = {
+        let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let mut builder = tar::Builder::new(encoder);
+        let prefix = format!("hgy-v9.9.9-{target}");
+        let mut add = |name: &str, etype: tar::EntryType, mode: u32, data: &[u8]| {
+            let mut hdr = tar::Header::new_gnu();
+            hdr.set_entry_type(etype);
+            hdr.set_size(data.len() as u64);
+            hdr.set_mode(mode);
+            hdr.set_mtime(1_765_000_000);
+            builder
+                .append_data(&mut hdr, name, data)
+                .expect("append future member");
+        };
+        add(&format!("{prefix}/"), tar::EntryType::Directory, 0o755, &[]);
+        add(
+            &format!("{prefix}/RELEASE_SIGNING_KEY.pub"),
+            tar::EntryType::Regular,
+            0o644,
+            pk_pem.as_bytes(),
+        );
+        add(
+            &format!("{prefix}/SKILL.md"),
+            tar::EntryType::Regular,
+            0o644,
+            skill,
+        );
+        add(
+            &format!("{prefix}/HGY-PROVENANCE.json"),
+            tar::EntryType::Regular,
+            0o644,
+            br#"{"schema":"hgy-provenance-v1","version":"v9.9.9"}"#,
+        );
+        add(
+            &format!("{prefix}/README.md"),
+            tar::EntryType::Regular,
+            0o644,
+            b"# Future release notes\n",
+        );
+        add(
+            &format!("{prefix}/completions/hgy.bash"),
+            tar::EntryType::Regular,
+            0o644,
+            b"# future completion\n",
+        );
+        add(
+            &format!("{prefix}/hgy"),
+            tar::EntryType::Regular,
+            0o755,
+            &echo_bin,
+        );
+        builder
+            .into_inner()
+            .expect("finish tar")
+            .finish()
+            .expect("finish gz")
+    };
+    let srv_future = UpgradeReleaseServer::start(
+        &dir.join("srv-future-ok"),
+        UpgradeReleaseConfig {
+            version_tag: "v9.9.9".to_string(),
+            override_archive_bytes: Some(future_tar),
+            ..UpgradeReleaseConfig::default()
+        },
+    )
+    .await?;
+    let install_future = dir.join("install-future");
+    let exe_future = copy_hgy_into_private_dir(&install_future)?;
+    let out_future = run_hgy_binary(
+        &exe_future,
+        &home,
+        &["upgrade", "--json", "--server", &srv_future.base_url()],
+        &[
+            (
+                "HGY_TLS_CA_FILE",
+                srv_future.ca_pem_path().to_string_lossy().as_ref(),
+            ),
+            (
+                "HGY_TEST_RELEASE_PUBKEY_FILE",
+                srv_future.pubkey_pem_path().to_string_lossy().as_ref(),
+            ),
+        ],
+    )
+    .await?;
+    assert!(
+        out_future.status.success(),
+        "forward-compatible archive with extra safe regular files must succeed: {}",
+        String::from_utf8_lossy(&out_future.stderr)
+    );
+    assert_eq!(fs::read(&exe_future)?, echo_bin);
+    assert!(!install_future.join("README.md").exists());
+    assert!(!install_future.join("HGY-PROVENANCE.json").exists());
+    assert!(!install_future.join("completions").exists());
+    assert!(!install_future.join("SKILL.md").exists());
+    srv_future.shutdown().await;
 
     Ok(())
 }

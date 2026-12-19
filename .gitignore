@@ -2,6 +2,7 @@
 *.tmp
 .DS_Store
 site-dist/
+/dist/release-*/
 
 # Keep source and small site artwork in Git. Stage audio/video from the
 # local media library when building a release (website/README.md).

@@ -278,8 +278,13 @@ pub(crate) fn extract_version_headers(headers: &HeaderMap) -> ExtractedVersionHe
     }
 }
 
-fn cache_path() -> Option<PathBuf> {
-    match crate::hooks_config::resolve_hgy_home_dir() {
+fn cache_path_with(create_hgy_home: bool) -> Option<PathBuf> {
+    let resolved = if create_hgy_home {
+        crate::hooks_config::resolve_hgy_home_dir()
+    } else {
+        crate::hooks_config::resolve_hgy_home_dir_no_create()
+    };
+    match resolved {
         Ok(Some(hgy_home)) => Some(hgy_home.join("server-versions.json")),
         Ok(None) => std::env::var_os("HOME")
             .filter(|h| !h.is_empty())
@@ -290,6 +295,14 @@ fn cache_path() -> Option<PathBuf> {
             }),
         Err(_) => None,
     }
+}
+
+fn cache_path() -> Option<PathBuf> {
+    cache_path_with(true)
+}
+
+fn cache_path_no_create() -> Option<PathBuf> {
+    cache_path_with(false)
 }
 
 fn read_cache_from(path: &Path) -> ServerVersionsCacheFile {
@@ -393,9 +406,9 @@ fn upsert_cache_entry(entry: ServerVersionEntry) {
     }
 }
 
-/// Read the cached compatibility report for `origin` without touching the network.
+/// Read the cached compatibility report for `origin` without touching the network or creating `HGY_HOME`.
 pub(crate) fn cached_report_for_origin(origin: &str) -> ServerVersionReport {
-    let Some(path) = cache_path() else {
+    let Some(path) = cache_path_no_create() else {
         return ServerVersionReport::unknown(origin);
     };
     let cache = read_cache_from(&path);

@@ -81,5 +81,68 @@ async fn hgy_upgrade_package_manager_path_refused() -> TestResult {
         "expected cargo install hint: {err_cargo}"
     );
 
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        // Intel macOS Homebrew layout: `/usr/local/bin/hgy` symlink -> `../Cellar/hgy/<ver>/bin/hgy`.
+        // Invoking through `/usr/local/bin/hgy` must still return `managed_install`, not
+        // `install_dir_untrusted`.
+        let intel_root = dir.join("intel-homebrew").join("usr").join("local");
+        let intel_bin_dir = intel_root.join("bin");
+        let intel_cellar_bin_dir = intel_root
+            .join("Cellar")
+            .join("hgy")
+            .join("0.1.11")
+            .join("bin");
+        fs::create_dir_all(&intel_bin_dir)?;
+        let cellar_exe = copy_hgy_into_private_dir(&intel_cellar_bin_dir)?;
+        let intel_symlink = intel_bin_dir.join("hgy");
+        symlink("../Cellar/hgy/0.1.11/bin/hgy", &intel_symlink)?;
+        assert!(cellar_exe.is_file());
+
+        let out_intel = run_hgy_binary(
+            &intel_symlink,
+            &home,
+            &["upgrade", "--json", "--server", "https://127.0.0.1:9"],
+            &[],
+        )
+        .await?;
+        assert_eq!(
+            out_intel.status.code(),
+            Some(3),
+            "Intel Homebrew symlink {} should exit 3: {}",
+            intel_symlink.display(),
+            String::from_utf8_lossy(&out_intel.stderr)
+        );
+        let err_intel: Value = serde_json::from_slice(&out_intel.stderr)?;
+        assert_eq!(err_intel["code"], "FORBIDDEN");
+        assert_eq!(err_intel["hint"], "managed_install");
+        assert!(
+            err_intel["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("brew upgrade avive/tap/hgy")),
+            "expected brew upgrade hint for Intel Homebrew symlink: {err_intel}"
+        );
+
+        // Non-Homebrew symlink still refuses as `install_dir_untrusted`.
+        let plain_target_dir = dir.join("plain-target");
+        let plain_exe = copy_hgy_into_private_dir(&plain_target_dir)?;
+        let plain_link_dir = dir.join("plain-bin");
+        fs::create_dir_all(&plain_link_dir)?;
+        let plain_link = plain_link_dir.join("hgy");
+        symlink(&plain_exe, &plain_link)?;
+        let out_plain = run_hgy_binary(
+            &plain_link,
+            &home,
+            &["upgrade", "--json", "--server", "https://127.0.0.1:9"],
+            &[],
+        )
+        .await?;
+        assert_eq!(out_plain.status.code(), Some(3));
+        let err_plain: Value = serde_json::from_slice(&out_plain.stderr)?;
+        assert_eq!(err_plain["hint"], "install_dir_untrusted");
+    }
+
     Ok(())
 }

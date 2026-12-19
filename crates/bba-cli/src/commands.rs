@@ -10530,7 +10530,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "--file",
                 Some("<path>"),
                 false,
-                Some("bba-v1.0.0-aarch64-apple-darwin.tar.gz"),
+                Some("hgy-v1.0.0-aarch64-apple-darwin.tar.gz"),
                 "Specific release artifact file to verify (repeatable; defaults to every file listed in SHA384SUMS).",
             )),
             flag(
@@ -10566,7 +10566,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                     "Fetch and verify signature, archive digest, archive members, and read-only preflight checks without modifying files or locks (unlike a mid-replacement failure, which keeps .hgy-upgrade.lock and may leave staged hgy.previous unless automatic rollback consumes it).",
                 ),
             ],
-            &["GET /hgy/{version}/{file}"],
+            &["GET /v1", "GET /hgy/{version}/{file}"],
         ),
         "0.1.11",
     ),

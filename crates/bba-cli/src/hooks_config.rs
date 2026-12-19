@@ -904,6 +904,12 @@ pub fn default_bba_state_path(file_name: &str) -> PathBuf {
     if let Ok(Some(hgy_home)) = resolve_hgy_home_dir() {
         return hgy_home.join(file_name);
     }
+    default_bba_state_path_ignoring_hgy_home(file_name)
+}
+
+/// Resolve a default state-file path from `$HOME` or OS passwd home without consulting or
+/// creating `HGY_HOME`. Used by stateless offline commands that ignore `HGY_HOME`.
+pub(crate) fn default_bba_state_path_ignoring_hgy_home(file_name: &str) -> PathBuf {
     default_bba_state_path_for_home(
         env_home_dir().or_else(os_passwd_home_dir).as_deref(),
         file_name,

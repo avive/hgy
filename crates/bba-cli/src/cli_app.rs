@@ -504,7 +504,18 @@ pub async fn run_with_args_and_floor_paths(
     passphrase: Option<&str>,
     floor_paths: FloorPaths,
 ) -> Result<(), CliError> {
-    let _ = crate::hooks_config::resolve_hgy_home_dir()?;
+    let raw_args: Vec<std::ffi::OsString> = args.iter().map(std::ffi::OsString::from).collect();
+    crate::stderr_out::set_json_mode(false);
+    crate::version_skew::reset_process_state();
+    let matched_spec = commands::resolve_from_raw_args(&raw_args);
+    let is_feedback_cmd = is_subcommand_invocation(matched_spec, &raw_args, "feedback");
+    let is_upgrade_cmd = is_subcommand_invocation(matched_spec, &raw_args, "upgrade");
+    let is_stateless_cmd = is_stateless_no_hgy_home_invocation(matched_spec, &raw_args);
+    if is_upgrade_cmd {
+        let _ = crate::hooks_config::resolve_hgy_home_dir_no_create()?;
+    } else if !is_stateless_cmd {
+        let _ = crate::hooks_config::resolve_hgy_home_dir()?;
+    }
     let mut opts = GlobalOpts {
         server_url: server_url.to_string(),
         explicit_server_arg: false,
@@ -530,12 +541,6 @@ pub async fn run_with_args_and_floor_paths(
         json_output: false,
         unsafe_raw: false,
     };
-    let raw_args: Vec<std::ffi::OsString> = args.iter().map(std::ffi::OsString::from).collect();
-    crate::stderr_out::set_json_mode(false);
-    crate::version_skew::reset_process_state();
-    let matched_spec = commands::resolve_from_raw_args(&raw_args);
-    let is_feedback_cmd = is_subcommand_invocation(matched_spec, &raw_args, "feedback");
-    let is_upgrade_cmd = is_subcommand_invocation(matched_spec, &raw_args, "upgrade");
     match run_parsed(&mut opts, raw_args).await {
         Ok(true) => Ok(()),
         Ok(false) => {
@@ -544,7 +549,7 @@ pub async fn run_with_args_and_floor_paths(
             Ok(())
         }
         Err(mut err) => {
-            if !is_feedback_cmd && !is_upgrade_cmd {
+            if !is_feedback_cmd && !is_upgrade_cmd && !is_stateless_cmd {
                 let pass_hint = crate::cmd_feedback::supplied_passphrase_for_secret_scan(&opts);
                 crate::last_error::record_last_error_best_effort(
                     &opts.keystore_path,
@@ -621,6 +626,59 @@ fn is_subcommand_invocation(
         return s == target;
     }
     false
+}
+
+/// Returns `true` when the invocation targets a stateless/offline command (`version`,
+/// `verify-release`, `help`, `docs`, `guide`, top-level help/version/empty, or `<cmd> --help`)
+/// that must not resolve, validate, or create `HGY_HOME` or write state files.
+fn is_stateless_no_hgy_home_invocation(
+    matched_spec: Option<&'static commands::CommandSpec>,
+    raw_args: &[std::ffi::OsString],
+) -> bool {
+    if is_subcommand_invocation(matched_spec, raw_args, "version")
+        || is_subcommand_invocation(matched_spec, raw_args, "verify-release")
+        || is_subcommand_invocation(matched_spec, raw_args, "help")
+        || is_subcommand_invocation(matched_spec, raw_args, "docs")
+        || is_subcommand_invocation(matched_spec, raw_args, "guide")
+    {
+        return true;
+    }
+    let mut expect_global_val = false;
+    let mut saw_positional = false;
+    for arg in raw_args {
+        let Some(s) = arg.to_str() else {
+            continue;
+        };
+        if s == "--" {
+            break;
+        }
+        if expect_global_val {
+            expect_global_val = false;
+            continue;
+        }
+        if s == "-h" || s == "--help" {
+            return true;
+        }
+        if !saw_positional && (s == "-V" || s == "--version") {
+            return true;
+        }
+        if let Some(rest) = s.strip_prefix("--") {
+            let name = rest.split('=').next().unwrap_or("");
+            if !s.contains('=')
+                && commands::GLOBAL_FLAGS
+                    .iter()
+                    .any(|f| f.name == format!("--{name}") && f.value.is_some())
+            {
+                expect_global_val = true;
+            }
+            continue;
+        }
+        if s.starts_with('-') {
+            continue;
+        }
+        saw_positional = true;
+    }
+    !saw_positional
 }
 
 fn ensure_no_floor_warning_for_init(
@@ -1342,18 +1400,29 @@ async fn run() -> Result<(), CliError> {
     let matched_spec = commands::resolve_from_raw_args(&raw_args);
     let is_feedback_cmd = is_subcommand_invocation(matched_spec, &raw_args, "feedback");
     let is_upgrade_cmd = is_subcommand_invocation(matched_spec, &raw_args, "upgrade");
+    let is_stateless_cmd = is_stateless_no_hgy_home_invocation(matched_spec, &raw_args);
 
-    let default_keystore = match if is_upgrade_cmd {
-        crate::hooks_config::try_default_keystore_path_no_create()
-    } else {
-        try_default_keystore_path()
-    } {
-        Ok(p) => p,
-        Err(e) => {
-            if early_json {
-                crate::stderr_out::set_json_mode(true);
+    let default_keystore = if is_stateless_cmd {
+        crate::keystore::default_keystore_path_ignoring_hgy_home()
+    } else if is_upgrade_cmd {
+        match crate::hooks_config::try_default_keystore_path_no_create() {
+            Ok(p) => p,
+            Err(e) => {
+                if early_json {
+                    crate::stderr_out::set_json_mode(true);
+                }
+                return Err(e);
             }
-            return Err(e);
+        }
+    } else {
+        match try_default_keystore_path() {
+            Ok(p) => p,
+            Err(e) => {
+                if early_json {
+                    crate::stderr_out::set_json_mode(true);
+                }
+                return Err(e);
+            }
         }
     };
 
@@ -1402,7 +1471,7 @@ async fn run() -> Result<(), CliError> {
             Ok(())
         }
         Err(mut err) => {
-            if !is_feedback_cmd && !is_upgrade_cmd {
+            if !is_feedback_cmd && !is_upgrade_cmd && !is_stateless_cmd {
                 let pass_hint = crate::cmd_feedback::supplied_passphrase_for_secret_scan(&opts);
                 crate::last_error::record_last_error_best_effort(
                     &opts.keystore_path,

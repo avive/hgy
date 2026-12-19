@@ -984,6 +984,17 @@ pub fn default_keystore_path() -> PathBuf {
     crate::hooks_config::default_bba_state_path("keystore.json")
 }
 
+/// Resolve default keystore path from `HGY_KEYSTORE` / `$HOME` / passwd home without resolving,
+/// validating, or creating `HGY_HOME`.
+pub(crate) fn default_keystore_path_ignoring_hgy_home() -> PathBuf {
+    if let Some(p) = std::env::var_os("HGY_KEYSTORE")
+        && !p.as_encoded_bytes().iter().all(|b| b.is_ascii_whitespace())
+    {
+        return crate::expand_user_path(p);
+    }
+    crate::hooks_config::default_bba_state_path_ignoring_hgy_home("keystore.json")
+}
+
 /// Fallible default keystore resolver that strictly validates `HGY_HOME` when set (`INVALID_INPUT`,
 /// exit `2`, hint `hgy_home_unsafe_permissions`), while preserving `HGY_KEYSTORE` precedence.
 pub fn try_default_keystore_path() -> Result<PathBuf, crate::client::CliError> {

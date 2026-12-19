@@ -848,6 +848,18 @@ pub(crate) fn preflight_upgrade_target(
         if let Ok(meta) = std::fs::symlink_metadata(&clean_argv)
             && (meta.file_type().is_symlink() || !meta.file_type().is_file())
         {
+            if meta.file_type().is_symlink() {
+                if let Ok(canonical) = std::fs::canonicalize(&clean_argv)
+                    && let Some(mgr) = detect_package_manager(&canonical)
+                {
+                    return Err(managed_install_error(mgr, &canonical));
+                }
+                if let Ok(live) = std::env::current_exe()
+                    && let Some(mgr) = detect_package_manager(&live)
+                {
+                    return Err(managed_install_error(mgr, &live));
+                }
+            }
             return Err(forbidden_hint(
                 "install_dir_untrusted",
                 format!(

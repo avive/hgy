@@ -2,14 +2,16 @@
 //!
 //! Decompresses release `.tar.gz` archives strictly in memory using `flate2` (`miniz_oxide` pure
 //! Rust backend) + `tar` (`default-features = false`), enforcing a hard 130 MiB cumulative
-//! decompressed stream cap across all entries and trailing gzip stream data, an exact member
-//! allowlist matching the release packaging layout (`hgy-<version>-<target>/`), and bounded
-//! content validation before anything is written beside the executable.
+//! decompressed stream cap across all entries and trailing gzip stream data, safe archive member
+//! validation scoped under `hgy-<version>-<target>/` (extracting strictly `hgy` while tolerating
+//! extra safe regular files for forward compatibility), and bounded content validation before
+//! anything is written beside the executable.
 
 use crate::client::CliError;
 use bba_crypto::{MAX_RELEASE_PUBKEY_FILE_BYTES, parse_release_signing_pubkey};
 use bba_proto::ErrorCode;
 use flate2::read::MultiGzDecoder;
+use std::collections::BTreeSet;
 use std::io::{Cursor, Read};
 
 /// Hard download cap for a release `.tar.gz` archive (`64 MiB`).
@@ -20,6 +22,10 @@ pub(crate) const MAX_ARCHIVE_DECOMPRESSED_STREAM_BYTES: u64 = 130 * 1024 * 1024;
 pub(crate) const MAX_EXTRACTED_BINARY_BYTES: u64 = 128 * 1024 * 1024;
 /// Hard ceiling on an optional `SKILL.md` member inside the tarball (`1 MiB`).
 pub(crate) const MAX_ARCHIVE_SKILL_BYTES: u64 = 1024 * 1024;
+/// Hard ceiling on any single tolerated future-layout regular file member (`16 MiB`).
+pub(crate) const MAX_ARCHIVE_EXTRA_MEMBER_BYTES: u64 = 16 * 1024 * 1024;
+/// Hard ceiling on the number of tolerated future-layout extra regular file members (`64`).
+pub(crate) const MAX_ARCHIVE_EXTRA_MEMBERS: usize = 64;
 
 fn invalid_sig(msg: impl Into<String>) -> CliError {
     CliError::local(ErrorCode::InvalidSignature, msg)
@@ -132,12 +138,53 @@ fn read_entry_exact_bounded<R: Read>(
     Ok(buf)
 }
 
+fn skip_entry_exact_bounded<R: Read>(
+    entry: &mut tar::Entry<'_, R>,
+    expected_size: u64,
+    cap: u64,
+    member_label: &str,
+) -> Result<(), CliError> {
+    if expected_size > cap {
+        return Err(invalid_sig(format!(
+            "archive member `{member_label}` ({expected_size} bytes) exceeds {cap} byte limit"
+        )));
+    }
+    let mut limited = entry.take(cap.saturating_add(1));
+    let mut buf = [0u8; 8192];
+    let mut total: u64 = 0;
+    loop {
+        let n = limited.read(&mut buf).map_err(|e| {
+            invalid_sig(format!(
+                "failed reading archive member `{member_label}`: {e}"
+            ))
+        })?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n as u64);
+        if total > cap {
+            return Err(invalid_sig(format!(
+                "archive member `{member_label}` exceeds {cap} byte limit"
+            )));
+        }
+    }
+    if total != expected_size {
+        return Err(invalid_sig(format!(
+            "archive member `{member_label}` length mismatch (expected {expected_size}, read {total})"
+        )));
+    }
+    Ok(())
+}
+
 /// Decompress and strictly validate a release tarball in memory:
 /// - permits only the optional directory `hgy-<version>-<target>/`, one regular `hgy` binary
-///   (`<= 128 MiB`, non-empty), one optional/permitted `RELEASE_SIGNING_KEY.pub` (`<= 16 KiB`,
-///   valid ML-DSA-87 public key), and one optional `SKILL.md` (`<= 1 MiB`, valid UTF-8);
-/// - refuses duplicates, symlinks, hardlinks, FIFOs/devices/special entries, PAX/unknown entries,
-///   traversal or extra paths, and cumulative decompressed streams exceeding `130 MiB`.
+///   (`<= 128 MiB`, non-empty), one optional `RELEASE_SIGNING_KEY.pub` (`<= 16 KiB`, valid
+///   ML-DSA-87 public key), one optional `SKILL.md` (`<= 1 MiB`, valid UTF-8), and up to 64
+///   optional extra safe regular files under `hgy-<version>-<target>/` (each `<= 16 MiB`,
+///   verified and discarded without writing to disk) for forward compatibility;
+/// - refuses paths outside `hgy-<version>-<target>/`, duplicates, symlinks, hardlinks,
+///   FIFOs/devices/special entries, PAX/GNU extensions, traversal or unsafe paths, oversize
+///   members, and cumulative decompressed streams exceeding `130 MiB`.
 pub(crate) fn verify_and_extract_release_archive(
     archive_bytes: &[u8],
     version_tag: &str,
@@ -157,6 +204,7 @@ pub(crate) fn verify_and_extract_release_archive(
     let mut extracted_bin: Option<Vec<u8>> = None;
     let mut seen_pubkey = false;
     let mut seen_skill = false;
+    let mut seen_extra_paths: BTreeSet<String> = BTreeSet::new();
 
     {
         let mut archive = tar::Archive::new(&mut bomb_guard);
@@ -288,9 +336,27 @@ pub(crate) fn verify_and_extract_release_archive(
                     ));
                 }
             } else {
-                return Err(invalid_sig(format!(
-                    "refusing unexpected archive member `{path_str}`"
-                )));
+                if !path_str.starts_with(&expected_dir_slash) {
+                    return Err(invalid_sig(format!(
+                        "refusing archive member `{path_str}` outside `{expected_dir_slash}`"
+                    )));
+                }
+                if seen_extra_paths.len() >= MAX_ARCHIVE_EXTRA_MEMBERS {
+                    return Err(invalid_sig(format!(
+                        "archive exceeds {MAX_ARCHIVE_EXTRA_MEMBERS} extra regular member limit"
+                    )));
+                }
+                if !seen_extra_paths.insert(path_str.clone()) {
+                    return Err(invalid_sig(format!(
+                        "duplicate archive member `{path_str}`"
+                    )));
+                }
+                skip_entry_exact_bounded(
+                    &mut entry,
+                    declared_size,
+                    MAX_ARCHIVE_EXTRA_MEMBER_BYTES,
+                    &path_str,
+                )?;
             }
         }
     }
