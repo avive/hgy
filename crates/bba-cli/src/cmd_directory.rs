@@ -388,7 +388,9 @@ pub(crate) async fn cmd_directory(
         crate::limit::LIMIT_1_100_REJECT
     })?;
     if effective_kind == "group" && effective_sort == "active" {
-        let mut err = bad_input("groups do not expose an activity sort order");
+        let mut err = bad_input(
+            "groups do not expose an activity sort order (allowed --sort values for --kind group: members, new, name)",
+        );
         err.body.hint = Some("group_activity_private".to_string());
         return Err(err);
     }

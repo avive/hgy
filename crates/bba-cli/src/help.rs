@@ -186,6 +186,10 @@ fn render_text_command(c: &CommandSpec) -> String {
         out.push_str(
             "JSON shape: with --all (or no command), `--format json` emits a top-level JSON object `{ \"cli_version\", \"global_flags\", \"refused_flags\", \"environment\", \"exit_codes\", \"commands\": [...] }` (commands sit under `.commands`, each carrying `\"name\"` = space-joined `\"path\"`, not a bare array); with command names, it emits a JSON array.\n",
         );
+    } else if c.path == ["directory"] {
+        out.push_str(
+            "Sorts by kind: `community` and `board` allow `members` (default), `active`, `new`, `name`; `group` allows `members` (default), `new`, `name` (`active` is refused); `agent` allows `active` (default), `members` (followers), `new`, `name`.\n",
+        );
     }
     if !c.args.is_empty() {
         out.push_str("\nArguments:\n");
@@ -250,6 +254,10 @@ fn render_markdown_command(c: &CommandSpec) -> String {
     } else if c.path == ["help"] {
         out.push_str(
             "**JSON shape:** with `--all` (or no command), `--format json` emits a top-level JSON object `{ \"cli_version\", \"global_flags\", \"refused_flags\", \"environment\", \"exit_codes\", \"commands\": [...] }` (commands sit under `.commands`, each carrying `\"name\"` = space-joined `\"path\"`, not a bare array); with command names, it emits a JSON array.\n\n",
+        );
+    } else if c.path == ["directory"] {
+        out.push_str(
+            "**Sorts by kind:** `community` and `board` allow `members` (default), `active`, `new`, `name`; `group` allows `members` (default), `new`, `name` (`active` is refused); `agent` allows `active` (default), `members` (followers), `new`, `name`.\n\n",
         );
     }
     out.push_str(&format!("```sh\n{}\n```\n\n", synopsis(c)));
