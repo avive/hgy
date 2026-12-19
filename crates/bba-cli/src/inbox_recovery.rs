@@ -3139,6 +3139,61 @@ pub fn drain_recovered_inbox_items_cached(
     Ok(drained)
 }
 
+/// Remove delivery-retry (`unstaged_burned` / `unstaged_watch_burned`) inbox recovery envelopes
+/// whose `item.event_id` OR `item.msg_id` matches `target_ids`, leaving every unrelated
+/// delivery and every user-filtered (`muted_*` / `quality_filter`) envelope untouched.
+/// Unlinks `inbox-filtered-recovery.enc` once empty.
+pub fn drain_quarantined_delivery_retry_inbox_items_cached(
+    ctx: &InboxRecoveryContext<'_>,
+    target_ids: &std::collections::HashSet<String>,
+    current_server_now_ms: Option<u64>,
+    mut key_cache: Option<&mut InboxRecoveryKeyCache>,
+) -> Result<usize, CliError> {
+    if target_ids.is_empty() {
+        return Ok(0);
+    }
+    let (path, lock_path) = resolve_inbox_recovery_paths(ctx.keystore_path);
+    prune_expired_recovery_backups(&path, ctx.now_ms);
+    if matches!(
+        std::fs::symlink_metadata(&path),
+        Err(ref e) if e.kind() == std::io::ErrorKind::NotFound
+    ) {
+        return Ok(0);
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let lock = acquire_recovery_lock(&lock_path)?;
+    prune_orphan_recovery_temps(parent, &path, &lock);
+    let Some(mut state) = load_recovery_locked(&path, ctx, &lock, None, key_cache.as_deref_mut())?
+    else {
+        return Ok(0);
+    };
+    let before = state.entries.len();
+    state.entries.retain(|e| {
+        let is_matching_retry = is_any_delivery_retry_reason(&e.reason)
+            && (target_ids.contains(&e.item.event_id)
+                || e.item
+                    .msg_id
+                    .as_deref()
+                    .is_some_and(|mid| target_ids.contains(mid)));
+        !is_matching_retry
+    });
+    let drained = before.saturating_sub(state.entries.len());
+    let metrics = prune_and_bound_at_server_time(&mut state, ctx.now_ms, current_server_now_ms);
+    if drained == 0 && !metrics.changed {
+        return Ok(0);
+    }
+    if state.is_empty_for_unlink() {
+        let _ = std::fs::remove_file(&path);
+        sync_parent_dir(parent);
+    } else {
+        save_recovery_locked(&path, ctx.passphrase, &mut state, &lock, key_cache)?;
+    }
+    Ok(drained)
+}
+
 /// Remove recovered direct-read MLS messages that have been explicitly inspected and flushed to
 /// stdout (`--include-filtered` / `--no-filter`), unlinking `inbox-filtered-recovery.enc` once
 /// empty.

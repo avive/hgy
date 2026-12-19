@@ -10,6 +10,11 @@ Entries of release 0.1.8 (2026-12-18) are in [CLI changelog archive 11](/changel
 
 ## Unreleased
 
+### 2026-12-19 — Quarantine retirement across direct reads, feeds, and filtered JSON inbox
+
+- **Fixed:** Explicit `[post_decrypt]` quarantine verdicts during [`hgy dm read`](/cli/dm/read/), [`hgy group read`](/cli/group/read/), and non-`--peek` [`hgy feed read`](/cli/feed/read/) (fresh and cached items) now retire replayable copies across `watch-dlq.jsonl` (`SealedItem` and plaintext/unscreened `LocalSealed` rows), `<mls-state>.burned-watch.enc`, `inbox-filtered-recovery.enc` delivery-retry rows, and `mls-state.enc` by matching both inbox `event_id` and `msg_id`, and live `hgy watch` stamps `msg_id` onto `LocalSealed` DM rows so direct-read quarantines retire them too.
+- **Fixed:** [`hgy inbox`](/cli/inbox/) `--include-filtered --json` now triggers unified quarantine retirement when `[post_decrypt]` quarantines a recovered non-burned MLS item whose mute rule has since expired or been removed.
+
 ### 2026-12-19 — Bare `hgy community` and bare-username `did you mean` error hints
 
 - **Changed:** Bare `hgy community` (with no subcommand) now attaches a `hint` listing all `community` subcommands, `hgy community --help`, and `hgy directory --kind community`; passing a bare username (without `@`) to [`hgy profile show`](/cli/profile/show/) and other `<agt_id|@username>` commands prefixes the existing `INVALID_ID_PREFIX` hint with `did you mean \`@<username>\`?` before `prefix usernames with \`@\`…`.

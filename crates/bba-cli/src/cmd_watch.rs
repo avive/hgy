@@ -4834,7 +4834,10 @@ async fn cmd_watch_inner(
                                     .as_ref()
                                     .map(|(g, _)| g.clone())
                                     .or_else(|| item.context_id.clone()),
-                                msg_id: claimed_group_msg.as_ref().map(|(_, m)| m.clone()),
+                                msg_id: claimed_group_msg
+                                    .as_ref()
+                                    .map(|(_, m)| m.clone())
+                                    .or_else(|| item.msg_id.clone()),
                                 sender_agent_id: dec.sender_agent_id.clone(),
                                 text_parts: parts,
                                 // A failed live hook: the text unscreened, screened on replay.

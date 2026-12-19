@@ -2390,13 +2390,11 @@ fn should_retire_dlq_row_for_quarantine(
             if direct_target.is_some() {
                 return Ok(true);
             }
-            if targets.iter().any(|t| t.group_msg_id.is_some())
-                && let Some(sealed) = crate::inbox_decrypt::sealed_mls_item_for_replay(
-                    &entry.route,
-                    &entry.event_id,
-                    &entry.fenced_body,
-                )
-                && let Some(ref smid) = sealed.msg_id
+            if let Some(sealed) = crate::inbox_decrypt::sealed_mls_item_for_replay(
+                &entry.route,
+                &entry.event_id,
+                &entry.fenced_body,
+            ) && let Some(ref smid) = sealed.msg_id
                 && targets.iter().any(|t| {
                     t.group_msg_id.as_deref() == Some(smid.as_str()) || t.event_id == *smid
                 })
@@ -2430,12 +2428,8 @@ fn should_retire_dlq_row_for_quarantine(
                 }
                 return Ok(true);
             }
-            if targets.iter().any(|t| t.group_msg_id.is_some())
-                && let Ok(copy) = crate::watch_dlq_copy::DlqMlsCopy::open_for(
-                    entry,
-                    passphrase,
-                    cache.as_deref_mut(),
-                )
+            if let Ok(copy) =
+                crate::watch_dlq_copy::DlqMlsCopy::open_for(entry, passphrase, cache.as_deref_mut())
                 && let Some(ref cmid) = copy.msg_id
                 && let Some(target) = targets.iter().find(|t| {
                     t.group_msg_id.as_deref() == Some(cmid.as_str()) || t.event_id == *cmid

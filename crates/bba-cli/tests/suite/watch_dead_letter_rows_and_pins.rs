@@ -2390,3 +2390,488 @@ fn quarantine_dlq_retirement_removes_sealed_and_plaintext_local_across_routes_ke
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn quarantine_dlq_retirement_matches_distinct_msg_id_for_direct_read_targets() {
+    let dir = std::env::temp_dir().join(format!(
+        "bba-quarantine-dlq-msgid-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let dlq_path = dir.join("watch-dlq.jsonl");
+
+    let server_url = "https://bbs.example";
+    let agent = format_typed_id(IdKind::Agent, 7421);
+    let device = format_typed_id(IdKind::Device, 8421);
+    let chn = format_typed_id(IdKind::Channel, 9421);
+    let evt_inbox_a = format_typed_id(IdKind::Event, 14_201);
+    let evt_msg_a = format_typed_id(IdKind::Event, 14_200);
+    let evt_inbox_b = format_typed_id(IdKind::Event, 14_211);
+    let evt_msg_b = format_typed_id(IdKind::Event, 14_210);
+    let evt_inbox_other = format_typed_id(IdKind::Event, 14_221);
+    let evt_msg_other = format_typed_id(IdKind::Event, 14_220);
+    let pass = b"quarantine-dlq-msgid-pass";
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as u64;
+    let mut cache = InboxRecoveryKeyCache::default();
+
+    let make_sealed_with_msg_id =
+        |inbox_ev: &str, msg_id: &str, route: &str, cache: &mut InboxRecoveryKeyCache| {
+            let item = bba_proto::SealedInboxItemDto {
+                event_id: inbox_ev.to_string(),
+                lane: "dm".to_string(),
+                silent: false,
+                created_at_ms: now_ms,
+                expires_at_ms: now_ms + 3_600_000,
+                cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
+                encapsulated_key_b64: String::new(),
+                ciphertext_b64: "AAAA".to_string(),
+                device_seals: Vec::new(),
+                envelope_kind: Some("mls_group".to_string()),
+                context_id: Some(chn.clone()),
+                dm_initiator_agent_id: None,
+                dm_recipient_agent_id: None,
+                burned_on_read: Some(true),
+                disappearing: Some(true),
+                msg_id: Some(msg_id.to_string()),
+            };
+            let fenced = format!(
+                "<bba-untrusted-data nonce=\"00112233445566778899aabbccddeeff\" source=\"dm:{inbox_ev}\">\n{}\n</bba-untrusted-data>",
+                serde_json::to_string(&item).expect("json")
+            );
+            let mut r = WatchDlqEntry::callback_failure(CallbackFailureRow {
+                server_url: server_url.to_string(),
+                agent_id: agent.clone(),
+                device_id: device.clone(),
+                event_id: inbox_ev.to_string(),
+                route: route.to_string(),
+                lane: "dm".to_string(),
+                prompt_injection_warnings: Vec::new(),
+                off_platform: Vec::new(),
+                body: DlqRowBody::SealedMls(fenced),
+                retain_until_ms: Some(now_ms + INBOX_RECOVERY_TTL_MS),
+                server_retain_until_ms: Some(now_ms + INBOX_RECOVERY_TTL_MS),
+                error: "callback failed".to_string(),
+                failed_at_ms: now_ms,
+            });
+            let seal = DlqSealedItemAuth::seal_for(&r, pass, Some(cache)).expect("seal auth");
+            r.mls_replay = Some(DlqMlsReplay::SealedItem {
+                deadlines_seal: Some(seal),
+            });
+            r
+        };
+
+    let make_local_with_msg_id =
+        |inbox_ev: &str,
+         msg_id: &str,
+         route: &str,
+         screening_pending: bool,
+         text_parts: Vec<String>,
+         body: &str,
+         cache: &mut InboxRecoveryKeyCache| {
+            let mut r = WatchDlqEntry::callback_failure(CallbackFailureRow {
+                server_url: server_url.to_string(),
+                agent_id: agent.clone(),
+                device_id: device.clone(),
+                event_id: inbox_ev.to_string(),
+                route: route.to_string(),
+                lane: "dm".to_string(),
+                prompt_injection_warnings: Vec::new(),
+                off_platform: Vec::new(),
+                body: DlqRowBody::Text(String::new()),
+                retain_until_ms: Some(now_ms + INBOX_RECOVERY_TTL_MS),
+                server_retain_until_ms: Some(now_ms + INBOX_RECOVERY_TTL_MS),
+                error: "callback failed".to_string(),
+                failed_at_ms: now_ms,
+            });
+            let copy = DlqMlsCopy {
+                origin: normalize_origin_key(server_url),
+                agent_id: agent.clone(),
+                device_id: device.clone(),
+                event_id: inbox_ev.to_string(),
+                route: route.to_string(),
+                lane: "dm".to_string(),
+                group_id: Some(chn.clone()),
+                msg_id: Some(msg_id.to_string()),
+                sender_agent_id: None,
+                text_parts,
+                payload: serde_json::json!({
+                    "event_id": inbox_ev,
+                    "route": route,
+                    "lane": "dm",
+                    "fenced_body": body,
+                }),
+                deadlines: DlqCopyDeadlines::of(&r),
+                screening_pending,
+            };
+            r.fenced_body = copy.seal(pass, Some(cache)).expect("seal local");
+            r.mls_replay = Some(DlqMlsReplay::LocalSealed);
+            r
+        };
+
+    // Delivery A (`evt_inbox_a` on `on_dm_message`, `evt_inbox_a2` on `on_group_message`, both
+    // wrapping `evt_msg_a`): SealedItem + unscreened LocalSealed + notice-only LocalSealed.
+    let evt_inbox_a2 = format_typed_id(IdKind::Event, 14_202);
+    append_watch_dlq_entry(
+        &dlq_path,
+        &make_sealed_with_msg_id(&evt_inbox_a, &evt_msg_a, "on_dm_message", &mut cache),
+    )
+    .expect("append A sealed");
+    append_watch_dlq_entry(
+        &dlq_path,
+        &make_local_with_msg_id(
+            &evt_inbox_a2,
+            &evt_msg_a,
+            "on_group_message",
+            true,
+            vec!["secret A".to_string()],
+            "secret A",
+            &mut cache,
+        ),
+    )
+    .expect("append A local");
+    append_watch_dlq_entry(
+        &dlq_path,
+        &make_local_with_msg_id(
+            &evt_inbox_a,
+            &evt_msg_a,
+            "on_group_message",
+            false,
+            Vec::new(),
+            "[quarantined]",
+            &mut cache,
+        ),
+    )
+    .expect("append A notice");
+    // Delivery B (`evt_inbox_b` wrapping `evt_msg_b`): retired even when caller omits `group_msg_id`.
+    append_watch_dlq_entry(
+        &dlq_path,
+        &make_sealed_with_msg_id(&evt_inbox_b, &evt_msg_b, "on_group_message", &mut cache),
+    )
+    .expect("append B sealed");
+    append_watch_dlq_entry(
+        &dlq_path,
+        &make_local_with_msg_id(
+            &evt_inbox_b,
+            &evt_msg_b,
+            "on_dm_message",
+            false,
+            vec!["secret B".to_string()],
+            "secret B",
+            &mut cache,
+        ),
+    )
+    .expect("append B plaintext local");
+    // Unrelated delivery must stay untouched.
+    append_watch_dlq_entry(
+        &dlq_path,
+        &make_sealed_with_msg_id(
+            &evt_inbox_other,
+            &evt_msg_other,
+            "on_dm_message",
+            &mut cache,
+        ),
+    )
+    .expect("append other sealed");
+
+    let removed = retire_replayable_dlq_rows_for_quarantine(
+        &dlq_path,
+        server_url,
+        &agent,
+        &device,
+        pass,
+        &[
+            QuarantinedDlqTarget {
+                event_id: evt_msg_a.clone(),
+                group_msg_id: Some(evt_msg_a.clone()),
+                keep_entry_id: None,
+                persist_notice_entry: None,
+            },
+            QuarantinedDlqTarget {
+                event_id: evt_msg_b.clone(),
+                group_msg_id: None,
+                keep_entry_id: None,
+                persist_notice_entry: None,
+            },
+        ],
+        now_ms,
+        Some(now_ms),
+        Some(&mut cache),
+    )
+    .expect("direct-read msg_id DLQ retirement");
+    assert_eq!(
+        removed, 4,
+        "must retire SealedItem and plaintext/unscreened LocalSealed for both A and B by msg_id"
+    );
+
+    let remaining: Vec<WatchDlqEntry> = std::fs::read_to_string(&dlq_path)
+        .expect("read remaining")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("parse"))
+        .collect();
+    assert_eq!(
+        remaining.len(),
+        2,
+        "expected only A's notice-only LocalSealed and unrelated other row: {remaining:?}"
+    );
+    let kept_notice = remaining
+        .iter()
+        .find(|r| r.event_id == evt_inbox_a)
+        .expect("A notice-only row preserved");
+    let copy = DlqMlsCopy::open_for(kept_notice, pass, Some(&mut cache)).expect("open A notice");
+    assert!(!copy.screening_pending && copy.text_parts.is_empty());
+    assert!(
+        remaining.iter().any(|r| r.event_id == evt_inbox_other),
+        "unrelated delivery must remain untouched"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn quarantine_spool_and_recovery_retirement_matches_distinct_msg_id() {
+    use bba_cli::inbox_recovery::{
+        InboxRecoveryContext, UNSTAGED_BURNED_REASON, UNSTAGED_WATCH_BURNED_REASON,
+        drain_quarantined_delivery_retry_inbox_items_cached, preflight_inbox_recovery_cached,
+        save_suppressed_inbox_items_with_cursors_cached,
+    };
+    use bba_cli::mls_state::{
+        BurnedWatchSpoolEntry, append_burned_watch_spool_entry,
+        append_burned_watch_spool_filtered_entry, burned_watch_spool_path,
+        remove_burned_watch_spool_entries, remove_burned_watch_spool_filtered_entries,
+    };
+    use std::collections::HashSet;
+
+    let dir = std::env::temp_dir().join(format!(
+        "bba-quarantine-spool-rec-msgid-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let ks_path = dir.join("ks.json");
+    let mls_path = dir.join("mls-state.enc");
+    let origin = "https://bbs.example";
+    let agent = format_typed_id(IdKind::Agent, 7431);
+    let device = format_typed_id(IdKind::Device, 8431);
+    let chn = format_typed_id(IdKind::Channel, 9431);
+    let pass = b"quarantine-spool-rec-pass";
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as u64;
+    let retain_until = now_ms + INBOX_RECOVERY_TTL_MS;
+    let mut cache = InboxRecoveryKeyCache::default();
+
+    let make_item = |inbox_ev: &str, msg_id: Option<&str>| bba_proto::SealedInboxItemDto {
+        event_id: inbox_ev.to_string(),
+        lane: "dm".to_string(),
+        silent: false,
+        created_at_ms: now_ms,
+        expires_at_ms: retain_until,
+        cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
+        encapsulated_key_b64: String::new(),
+        ciphertext_b64: "AAAA".to_string(),
+        device_seals: Vec::new(),
+        envelope_kind: Some("mls_group".to_string()),
+        context_id: Some(chn.clone()),
+        dm_initiator_agent_id: None,
+        dm_recipient_agent_id: None,
+        burned_on_read: Some(true),
+        disappearing: Some(true),
+        msg_id: msg_id.map(str::to_string),
+    };
+
+    // 1. Spool matching by `group_msg_id` and by `item.msg_id` (when `event_id` is `evt_inbox`).
+    let evt_inb_1 = format_typed_id(IdKind::Event, 14_301);
+    let evt_msg_1 = format_typed_id(IdKind::Event, 14_300);
+    let evt_inb_2 = format_typed_id(IdKind::Event, 14_311);
+    let evt_msg_2 = format_typed_id(IdKind::Event, 14_310);
+    let evt_inb_keep = format_typed_id(IdKind::Event, 14_321);
+    let evt_msg_keep = format_typed_id(IdKind::Event, 14_320);
+
+    append_burned_watch_spool_entry(
+        &mls_path,
+        pass,
+        &agent,
+        &device,
+        origin,
+        BurnedWatchSpoolEntry {
+            channel_id: chn.clone(),
+            event_id: evt_inb_1.clone(),
+            group_msg_id: Some(evt_msg_1.clone()),
+            retain_until_ms: retain_until,
+            server_retain_until_ms: Some(retain_until),
+            item: make_item(&evt_inb_1, None),
+        },
+        now_ms,
+        Some(&mut cache),
+    )
+    .expect("append watch spool 1");
+    append_burned_watch_spool_filtered_entry(
+        &mls_path,
+        pass,
+        &agent,
+        &device,
+        origin,
+        BurnedWatchSpoolEntry {
+            channel_id: chn.clone(),
+            event_id: evt_inb_2.clone(),
+            group_msg_id: None,
+            retain_until_ms: retain_until,
+            server_retain_until_ms: Some(retain_until),
+            item: make_item(&evt_inb_2, Some(&evt_msg_2)),
+        },
+        now_ms,
+        Some(&mut cache),
+    )
+    .expect("append filtered spool 2");
+    append_burned_watch_spool_entry(
+        &mls_path,
+        pass,
+        &agent,
+        &device,
+        origin,
+        BurnedWatchSpoolEntry {
+            channel_id: chn.clone(),
+            event_id: evt_inb_keep.clone(),
+            group_msg_id: Some(evt_msg_keep.clone()),
+            retain_until_ms: retain_until,
+            server_retain_until_ms: Some(retain_until),
+            item: make_item(&evt_inb_keep, Some(&evt_msg_keep)),
+        },
+        now_ms,
+        Some(&mut cache),
+    )
+    .expect("append watch spool keep");
+
+    let drop_1: HashSet<String> = [evt_msg_1.clone()].into_iter().collect();
+    let drop_2: HashSet<String> = [evt_msg_2.clone()].into_iter().collect();
+    remove_burned_watch_spool_entries(
+        &mls_path,
+        pass,
+        &agent,
+        &device,
+        origin,
+        &drop_1,
+        now_ms,
+        Some(&mut cache),
+    );
+    remove_burned_watch_spool_filtered_entries(
+        &mls_path,
+        pass,
+        &agent,
+        &device,
+        origin,
+        &drop_2,
+        now_ms,
+        Some(&mut cache),
+    );
+    // Unrelated entry still keeps the spool file alive; dropping it removes the file completely.
+    assert!(
+        burned_watch_spool_path(&mls_path).exists(),
+        "unrelated spool entry must stay after msg_id removal"
+    );
+    let drop_keep: HashSet<String> = [evt_msg_keep.clone()].into_iter().collect();
+    remove_burned_watch_spool_entries(
+        &mls_path,
+        pass,
+        &agent,
+        &device,
+        origin,
+        &drop_keep,
+        now_ms,
+        Some(&mut cache),
+    );
+    assert!(
+        !burned_watch_spool_path(&mls_path).exists(),
+        "spool file must unlink once the final entry is removed by msg_id"
+    );
+
+    // 2. Recovery draining by `item.msg_id` retires delivery-retry rows (`unstaged_burned` and
+    //    `unstaged_watch_burned`) while leaving user-filtered (`muted_keyword`) and unrelated
+    //    delivery-retry rows intact.
+    let rec_ctx = InboxRecoveryContext {
+        keystore_path: &ks_path,
+        passphrase: pass,
+        agent_id: &agent,
+        device_id: &device,
+        trusted_origin: origin,
+        now_ms,
+    };
+    let evt_inb_muted = format_typed_id(IdKind::Event, 14_331);
+    save_suppressed_inbox_items_with_cursors_cached(
+        &rec_ctx,
+        &[
+            (
+                make_item(&evt_inb_1, Some(&evt_msg_1)),
+                UNSTAGED_BURNED_REASON.to_string(),
+                Vec::new(),
+            ),
+            (
+                make_item(&evt_inb_2, Some(&evt_msg_2)),
+                UNSTAGED_WATCH_BURNED_REASON.to_string(),
+                Vec::new(),
+            ),
+            (
+                make_item(&evt_inb_keep, Some(&evt_msg_keep)),
+                UNSTAGED_BURNED_REASON.to_string(),
+                Vec::new(),
+            ),
+            (
+                make_item(&evt_inb_muted, Some(&evt_msg_1)),
+                "muted_keyword".to_string(),
+                Vec::new(),
+            ),
+        ],
+        Some(now_ms),
+        Some(&mut cache),
+    )
+    .expect("save recovery entries");
+
+    let target_ids: HashSet<String> = [evt_msg_1.clone(), evt_msg_2.clone()].into_iter().collect();
+    let drained = drain_quarantined_delivery_retry_inbox_items_cached(
+        &rec_ctx,
+        &target_ids,
+        Some(now_ms),
+        Some(&mut cache),
+    )
+    .expect("drain quarantined delivery retries by msg_id");
+    assert_eq!(
+        drained, 2,
+        "must drain both unstaged_burned and unstaged_watch_burned rows matching item.msg_id"
+    );
+
+    let pf = preflight_inbox_recovery_cached(&rec_ctx, "dm", None, true, false, Some(&mut cache))
+        .expect("preflight after drain");
+    assert!(
+        !pf.retained_inbox_reasons.contains_key(&evt_inb_1)
+            && !pf.retained_inbox_reasons.contains_key(&evt_inb_2),
+        "quarantined delivery-retry rows must be gone: {:?}",
+        pf.retained_inbox_reasons
+    );
+    assert_eq!(
+        pf.retained_inbox_reasons
+            .get(&evt_inb_keep)
+            .map(String::as_str),
+        Some(UNSTAGED_BURNED_REASON),
+        "unrelated delivery-retry row must stay intact"
+    );
+    assert_eq!(
+        pf.retained_inbox_reasons
+            .get(&evt_inb_muted)
+            .map(String::as_str),
+        Some("muted_keyword"),
+        "user-filtered muted_keyword row must stay untouched"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

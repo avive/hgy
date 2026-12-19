@@ -1163,6 +1163,8 @@ pub(crate) async fn cmd_feed_read(
     // hook holds (`settle_hook_failures`).
     let mut hook_channels: Vec<(String, String)> = Vec::new();
     let mut feed_pins: Vec<FeedSourcePins> = Vec::new();
+    let mut quarantined_msg_ids: Vec<String> = Vec::new();
+    let mut latest_server_now_ms: Option<u64> = None;
 
     let synced_shown_timers: HashMap<String, std::collections::BTreeSet<u64>> = feed
         .sources
@@ -1197,6 +1199,8 @@ pub(crate) async fn cmd_feed_read(
             pending_screens: &mut pending_screens,
             hook_channels: &mut hook_channels,
             feed_pins: &mut feed_pins,
+            quarantined_msg_ids: &mut quarantined_msg_ids,
+            latest_server_now_ms: &mut latest_server_now_ms,
         },
         private_sources,
     )
@@ -1533,6 +1537,28 @@ pub(crate) async fn cmd_feed_read(
     // decrypted message is screened at display, whichever command displays it.
     let failed_screens =
         screen_selected_cached_items(opts, &mut selected_items, &mut pending_screens).await;
+    for item in &selected_items {
+        if let SelectedItemPayload::Private(val) = &item.payload
+            && val["quarantined"].as_bool() == Some(true)
+            && val["hook_deferred"].as_bool() != Some(true)
+        {
+            let mid = val["msg_id"].as_str().unwrap_or(&item.event_id);
+            quarantined_msg_ids.push(mid.to_string());
+        }
+    }
+    let accepted_quarantines: Vec<crate::quarantine_retire::QuarantinedDeliveryTarget> = {
+        let mut seen = HashSet::new();
+        quarantined_msg_ids
+            .into_iter()
+            .filter(|mid| seen.insert(mid.clone()))
+            .map(|mid| {
+                crate::quarantine_retire::QuarantinedDeliveryTarget::immediate(
+                    mid.clone(),
+                    Some(mid),
+                )
+            })
+            .collect()
+    };
     // `--peek` writes nothing: its failed screens hold only this read's report.
     let hook_holds = if peek {
         earliest_failed_screens(&failed_screens)
@@ -1616,6 +1642,34 @@ pub(crate) async fn cmd_feed_read(
 
     // Step 4: Render & flush stdout BEFORE MLS Step 4 and before saving `pos`.
     // Settle every deferred MLS commit even if rendering errors so `.budget` leases never leak.
+    let retire_feed_quarantines = || -> Result<(), CliError> {
+        if peek || accepted_quarantines.is_empty() {
+            return Ok(());
+        }
+        let retire_agent_id = ks.agent_id.clone().unwrap_or_default();
+        let retire_device_id = ks.device_id.clone().unwrap_or_default();
+        let retire_origin = ks
+            .trusted_origin_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| crate::keystore::normalize_server_origin(&opts.server_url));
+        let dlq_path = crate::hooks_runtime::load_hooks_config_for_read_opts(opts)
+            .ok()
+            .flatten()
+            .map(|c| c.watch.dead_letter_path)
+            .unwrap_or_else(|| crate::hooks_config::WatchDaemonConfig::default().dead_letter_path);
+        let rctx = crate::quarantine_retire::QuarantineRetireContext {
+            dlq_path: &dlq_path,
+            mls_ctx: Some((opts, &ks)),
+            server_url: &opts.server_url,
+            trusted_origin: &retire_origin,
+            agent_id: &retire_agent_id,
+            device_id: &retire_device_id,
+            passphrase: pass,
+            now_ms: now_unix_ms(),
+            server_now_ms: latest_server_now_ms,
+        };
+        crate::quarantine_retire::retire_quarantined_deliveries(&rctx, &accepted_quarantines, None)
+    };
     let (stdout_ok, emitted_event_ids) = match render_and_flush_feed_output(
         opts,
         &feed.name,
@@ -1631,6 +1685,7 @@ pub(crate) async fn cmd_feed_read(
             for dc in deferred_commits {
                 dc.finish(opts, pass, false, &[], false).await;
             }
+            let _ = retire_feed_quarantines();
             return Err(err);
         }
     };
@@ -1661,6 +1716,12 @@ pub(crate) async fn cmd_feed_read(
         }
         dc.finish(opts, pass, stdout_ok, &[], false).await;
     }
+
+    // Unified quarantine rule: once all MLS session locks are released, retire every replayable
+    // copy across all stores (DLQ, watch spool, `unstaged_burned` recovery, `mls-state.enc`) for
+    // any fresh or cached private message explicitly quarantined by `[post_decrypt]` during this
+    // non-peek read.
+    retire_feed_quarantines()?;
 
     if !stdout_ok {
         let mut err = CliError::local(

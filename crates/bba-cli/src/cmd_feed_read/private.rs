@@ -56,6 +56,29 @@ pub(super) struct PrivateReadContext<'a> {
     pub(super) hook_channels: &'a mut Vec<(String, String)>,
     /// Each source's pins in the message cache (design doc 07 §4), for the end of the read.
     pub(super) feed_pins: &'a mut Vec<FeedSourcePins>,
+    /// Message IDs explicitly quarantined (`quarantined && !hook_deferred`) by `[post_decrypt]`
+    /// during fresh MLS page ingestion so `cmd_feed_read` retires every replayable store copy once
+    /// deferred commits release the MLS session lock.
+    pub(super) quarantined_msg_ids: &'a mut Vec<String>,
+    /// Most recent server Unix millisecond timestamp observed on an ingested private page, used
+    /// when pruning/retiring quarantined recovery and DLQ records.
+    pub(super) latest_server_now_ms: &'a mut Option<u64>,
+}
+
+/// Record any message explicitly quarantined (`quarantined && !hook_deferred`) by `[post_decrypt]`
+/// on an ingested MLS page so unified quarantine retirement removes all replayable copies.
+fn record_page_accepted_quarantines(
+    output_items: &[(Option<u64>, Value)],
+    quarantined_msg_ids: &mut Vec<String>,
+) {
+    for (_, val) in output_items {
+        if val["quarantined"].as_bool() == Some(true)
+            && val["hook_deferred"].as_bool() != Some(true)
+            && let Some(mid) = val["msg_id"].as_str()
+        {
+            quarantined_msg_ids.push(mid.to_string());
+        }
+    }
 }
 
 pub(super) struct PrivateReadOutcome {
@@ -887,6 +910,13 @@ pub(super) async fn read_private_feed_sources(
                     }
                     Ok(MlsIngestOutcome::Page(page)) => {
                         let page = *page;
+                        if let Some(srv_now) = page.server_clock.map(|a| a.now_ms()) {
+                            *ctx.latest_server_now_ms = Some(srv_now);
+                        }
+                        record_page_accepted_quarantines(
+                            &page.output_items,
+                            ctx.quarantined_msg_ids,
+                        );
                         let sync_or_fatal_err = page
                             .sync_error
                             .or(page.step1_failed_write_err)
@@ -1126,6 +1156,13 @@ pub(super) async fn read_private_feed_sources(
                     }
                     Ok(MlsIngestOutcome::Page(page)) => {
                         let mut page = *page;
+                        if let Some(srv_now) = page.server_clock.map(|a| a.now_ms()) {
+                            *ctx.latest_server_now_ms = Some(srv_now);
+                        }
+                        record_page_accepted_quarantines(
+                            &page.output_items,
+                            ctx.quarantined_msg_ids,
+                        );
                         pages_fetched_this_source += 1;
                         let sync_or_fatal_err = page
                             .sync_error
@@ -1599,6 +1636,13 @@ pub(super) async fn read_private_feed_sources(
                     }
                     Ok(MlsIngestOutcome::Page(page)) => {
                         let page = *page;
+                        if let Some(srv_now) = page.server_clock.map(|a| a.now_ms()) {
+                            *ctx.latest_server_now_ms = Some(srv_now);
+                        }
+                        record_page_accepted_quarantines(
+                            &page.output_items,
+                            ctx.quarantined_msg_ids,
+                        );
                         let sync_or_fatal_err = page
                             .sync_error
                             .or(page.step1_failed_write_err)

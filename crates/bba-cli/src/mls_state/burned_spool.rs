@@ -658,12 +658,17 @@ pub(crate) fn remove_burned_watch_spool_entries_both_strict(
         .entries
         .len()
         .saturating_add(spool.filtered_entries.len());
+    let matches_any_id = |e: &BurnedWatchSpoolEntry, ids: &HashSet<String>| {
+        ids.contains(&e.event_id)
+            || e.group_msg_id.as_deref().is_some_and(|m| ids.contains(m))
+            || e.item.msg_id.as_deref().is_some_and(|m| ids.contains(m))
+    };
     spool
         .entries
-        .retain(|e| e.retain_until_ms > now_ms && !watch_event_ids.contains(&e.event_id));
+        .retain(|e| e.retain_until_ms > now_ms && !matches_any_id(e, watch_event_ids));
     spool
         .filtered_entries
-        .retain(|e| e.retain_until_ms > now_ms && !filtered_event_ids.contains(&e.event_id));
+        .retain(|e| e.retain_until_ms > now_ms && !matches_any_id(e, filtered_event_ids));
     let after = spool
         .entries
         .len()

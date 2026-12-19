@@ -7131,7 +7131,8 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                                     &mut burned_save_err,
                                 )
                                 .await?;
-                            if burned_meta.quarantine.is_some()
+                            if json_mls_quarantine.is_some()
+                                || burned_meta.quarantine.is_some()
                                 || text_mls_meta.quarantine.is_some()
                             {
                                 accepted_quarantines.push(

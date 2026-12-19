@@ -29,9 +29,10 @@ use std::path::Path;
 /// (`quarantined && !hook_failed`).
 #[derive(Debug, Clone)]
 pub(crate) struct QuarantinedDeliveryTarget {
-    /// Inbox event ID (or group message ID when originating from a direct group/DM read).
+    /// Inbox event ID (or group/DM message ID when originating from a direct group/DM/feed read).
     pub event_id: String,
-    /// Optional group message (`evt_...`) ID when distinct from `event_id`.
+    /// Optional group/DM message (`evt_...`) ID when known (may equal `event_id` on direct
+    /// group/DM/feed reads so inbox-keyed stores match by `msg_id`).
     pub group_msg_id: Option<String>,
     /// Optional notice-only DLQ `entry_id` already on disk to preserve.
     pub keep_dlq_entry_id: Option<String>,
@@ -48,8 +49,7 @@ impl QuarantinedDeliveryTarget {
     /// Construct a standard immediate quarantine-retirement target retiring every store copy.
     #[must_use]
     pub(crate) fn immediate(event_id: String, group_msg_id: Option<String>) -> Self {
-        let valid_group_msg_id = group_msg_id
-            .filter(|m| parse_typed_id(IdKind::Event, m).is_ok() && m.as_str() != event_id);
+        let valid_group_msg_id = group_msg_id.filter(|m| parse_typed_id(IdKind::Event, m).is_ok());
         Self {
             event_id,
             group_msg_id: valid_group_msg_id,
@@ -202,31 +202,12 @@ pub(crate) fn retire_quarantined_deliveries(
                 trusted_origin: ctx.trusted_origin,
                 now_ms: ctx.now_ms,
             };
-            let pf = crate::inbox_recovery::preflight_inbox_recovery_cached(
+            crate::inbox_recovery::drain_quarantined_delivery_retry_inbox_items_cached(
                 &rec_ctx,
-                "dm",
-                None,
-                false,
-                false,
-                cache.as_deref_mut(),
+                &immediate_ids,
+                ctx.server_now_ms,
+                cache,
             )?;
-            let unstaged_to_drain: Vec<String> = immediate_ids
-                .iter()
-                .filter(|eid| {
-                    pf.retained_inbox_reasons
-                        .get(eid.as_str())
-                        .is_some_and(|r| crate::inbox_recovery::is_any_delivery_retry_reason(r))
-                })
-                .cloned()
-                .collect();
-            if !unstaged_to_drain.is_empty() {
-                crate::inbox_recovery::drain_recovered_inbox_items_cached(
-                    &rec_ctx,
-                    &unstaged_to_drain,
-                    ctx.server_now_ms,
-                    cache,
-                )?;
-            }
         }
     }
 
