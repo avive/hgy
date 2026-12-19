@@ -51,8 +51,10 @@ esac
 
 # Default to https://hyperground.net/hgy/${HGY_VERSION} when HGY_RELEASE_BASE_URL is unset;
 # explicit overrides (including empty values) must still use https://.
+IS_DEFAULT_BASE_URL=0
 if [ -z "${HGY_RELEASE_BASE_URL+x}" ]; then
     HGY_RELEASE_BASE_URL="https://hyperground.net/hgy/${HGY_VERSION}"
+    IS_DEFAULT_BASE_URL=1
 fi
 
 case "$HGY_RELEASE_BASE_URL" in
@@ -344,16 +346,40 @@ download_https() {
     max_time="$3"
     max_size="$4"
     rc=0
-    curl -q --globoff --proto '=https' --proto-redir '=https' --tlsv1.2 \
-        --max-redirs 5 \
-        --connect-timeout 15 --speed-limit 1024 --speed-time 10 \
-        --max-time "$max_time" --max-filesize "$max_size" \
-        -fsSL -o "$dest" "$url" || rc=$?
-    if [ "$rc" -ne 0 ]; then
-        if [ "$rc" -eq 28 ]; then
-            fail "download timed out for ${url} (curl exit 28; connect, low-speed, or max-time limit exceeded)" 1
+    if [ "$IS_DEFAULT_BASE_URL" -eq 1 ]; then
+        # Default-origin downloads stay strictly on the trusted default origin: refuse any
+        # redirect (cross-host HTTPS or HTTP downgrade) and require HTTP 200.
+        http_code="$(curl -q --globoff --proto '=https' --proto-redir '=https' --tlsv1.2 \
+            --max-redirs 0 \
+            --connect-timeout 15 --speed-limit 1024 --speed-time 10 \
+            --max-time "$max_time" --max-filesize "$max_size" \
+            -fsSL -w '%{http_code}' -o "$dest" "$url")" || rc=$?
+        if [ "$rc" -ne 0 ]; then
+            rm -f "$dest"
+            if [ "$rc" -eq 47 ]; then
+                fail "refusing redirect for default-origin download ${url} (redirects are disabled for the default origin)" 1
+            fi
+            if [ "$rc" -eq 28 ]; then
+                fail "download timed out for ${url} (curl exit 28; connect, low-speed, or max-time limit exceeded)" 1
+            fi
+            fail "failed to download ${url} over HTTPS (curl exit ${rc})" 1
         fi
-        fail "failed to download ${url} over HTTPS (curl exit ${rc})" 1
+        if [ "$http_code" != "200" ]; then
+            rm -f "$dest"
+            fail "refusing non-200 HTTP status ${http_code:-unknown} for default-origin download ${url}" 1
+        fi
+    else
+        curl -q --globoff --proto '=https' --proto-redir '=https' --tlsv1.2 \
+            --max-redirs 5 \
+            --connect-timeout 15 --speed-limit 1024 --speed-time 10 \
+            --max-time "$max_time" --max-filesize "$max_size" \
+            -fsSL -o "$dest" "$url" || rc=$?
+        if [ "$rc" -ne 0 ]; then
+            if [ "$rc" -eq 28 ]; then
+                fail "download timed out for ${url} (curl exit 28; connect, low-speed, or max-time limit exceeded)" 1
+            fi
+            fail "failed to download ${url} over HTTPS (curl exit ${rc})" 1
+        fi
     fi
     # Defense-in-depth for curl < 8.4.0 hosts where --max-filesize does not abort chunked bodies.
     downloaded_bytes="$(wc -c < "$dest" | awk '{print $1}')"
@@ -650,22 +676,75 @@ if [ -d "$TARGET_BIN" ]; then
     fail "install target '${TARGET_BIN}' is an existing directory (or symlink to a directory); refusing to install" 1
 fi
 
+check_upgrade_lock_private_owner() {
+    lock_p="$1"
+    lock_close_fd="${2:-0}"
+    if [ -L "$lock_p" ]; then
+        if [ "$lock_close_fd" -eq 1 ]; then
+            exec 9>&-
+        fi
+        fail "refusing symlink or non-regular upgrade lock '${lock_p}'" 1
+    fi
+    if [ ! -e "$lock_p" ]; then
+        if [ "$lock_close_fd" -eq 1 ]; then
+            exec 9>&-
+            fail "refusing symlink or non-regular upgrade lock '${lock_p}'" 1
+        fi
+        return 0
+    fi
+    if [ ! -f "$lock_p" ]; then
+        if [ "$lock_close_fd" -eq 1 ]; then
+            exec 9>&-
+        fi
+        fail "refusing symlink or non-regular upgrade lock '${lock_p}'" 1
+    fi
+    lock_uid="$(id -u)"
+    lock_status="$(LC_ALL=C ls -ldn -- "$lock_p" | awk -v uid="$lock_uid" '
+        NR == 1 {
+            mode = $1
+            owner = $3
+            if (substr(mode, 1, 1) != "-") { print "notfile:" mode; exit }
+            if (owner != uid) { print "owner:" owner; exit }
+            if (substr(mode, 5, 6) != "------") { print "perms:" mode; exit }
+            print "ok"
+            exit
+        }
+    ')"
+    case "$lock_status" in
+        ok)
+            ;;
+        owner:*)
+            if [ "$lock_close_fd" -eq 1 ]; then
+                exec 9>&-
+            fi
+            fail "refusing upgrade lock '${lock_p}' owned by uid ${lock_status#owner:}, not current user (uid ${lock_uid})" 1
+            ;;
+        perms:*)
+            if [ "$lock_close_fd" -eq 1 ]; then
+                exec 9>&-
+            fi
+            fail "refusing upgrade lock '${lock_p}' with group/other permissions (${lock_status#perms:}; expected mode 0600)" 1
+            ;;
+        *)
+            if [ "$lock_close_fd" -eq 1 ]; then
+                exec 9>&-
+            fi
+            fail "refusing symlink or non-regular upgrade lock '${lock_p}'" 1
+            ;;
+    esac
+}
+
 LOCK_PATH="${REAL_INSTALL_DIR%/}/.hgy-upgrade.lock"
-if [ -L "$LOCK_PATH" ] || { [ -e "$LOCK_PATH" ] && [ ! -f "$LOCK_PATH" ]; }; then
-    fail "refusing symlink or non-regular upgrade lock '${LOCK_PATH}'" 1
-fi
+check_upgrade_lock_private_owner "$LOCK_PATH" 0
 if command -v flock >/dev/null 2>&1; then
     # Coordinate with `hgy upgrade` using the same non-blocking exclusive flock on
-    # `<install_dir>/.hgy-upgrade.lock` (mode 0600, kept in place rather than unlinked so
-    # concurrent lockers always contend on the same inode).
+    # `<install_dir>/.hgy-upgrade.lock` (mode 0600, owned by current UID, kept in place rather
+    # than unlinked so concurrent lockers always contend on the same inode).
     old_umask="$(umask)"
     umask 077
     exec 9>>"$LOCK_PATH"
     umask "$old_umask"
-    if [ -L "$LOCK_PATH" ] || [ ! -f "$LOCK_PATH" ]; then
-        exec 9>&-
-        fail "refusing symlink or non-regular upgrade lock '${LOCK_PATH}'" 1
-    fi
+    check_upgrade_lock_private_owner "$LOCK_PATH" 1
     if ! flock -n 9; then
         exec 9>&-
         fail "another hgy install or upgrade is in progress (lock held: '${LOCK_PATH}')" 1
@@ -1263,7 +1342,12 @@ configure_shell_path() {
     if [ "$logical_default_safe" -eq 1 ]; then
         bin_display='~/.local/bin/hgy'
     else
-        bin_display="${real_inst%/}/hgy"
+        raw_bin="${real_inst%/}/hgy"
+        case "$shell_name" in
+            fish) bin_display="$(quote_fish_single "$raw_bin")" ;;
+            csh|tcsh) bin_display="$(quote_csh_single "$raw_bin")" ;;
+            *) bin_display="$(quote_posix_single "$raw_bin")" ;;
+        esac
     fi
 
     if [ "$all_targets_ok" -eq 1 ]; then
