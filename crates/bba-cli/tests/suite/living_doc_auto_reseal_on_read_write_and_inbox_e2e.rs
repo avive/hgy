@@ -1094,10 +1094,10 @@ async fn living_doc_auto_reseal_on_read_write_inbox_and_multimember_safety_e2e()
     );
     assert!(
         doc_lines.iter().any(|l| {
-            l.contains("to edit, start from `hgy doc get --json`")
+            l.contains("to edit byte-exact, extract `body` from `hgy doc get --json --unsafe-raw`")
                 && l.contains("shifts headings two levels down")
         }),
-        "doc get text view must point editors to --json:\n{doc_plain_s}"
+        "doc get text view must point editors to --json --unsafe-raw:\n{doc_plain_s}"
     );
 
     let bob_pol_ok = run_hgy(
