@@ -2697,9 +2697,7 @@ pub(crate) async fn ingest_mls_channel_page(
                 }
                 Err(err) => {
                     deferred_distance.remove(&idx);
-                    let text = err.to_string();
-                    if text.contains("SecretReuseError") || text.contains("CannotDecryptOwnMessage")
-                    {
+                    if crate::inbox_decrypt::is_mls_already_decrypted_error(&err) {
                         let _ = already_decrypted_idx.borrow_mut().insert(idx);
                     }
                 }
@@ -5570,10 +5568,7 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
                 });
             }
             Err(err) => {
-                let err_s = err.to_string();
-                let status = if err_s.contains("SecretReuseError")
-                    || err_s.contains("CannotDecryptOwnMessage")
-                {
+                let status = if crate::inbox_decrypt::is_mls_already_decrypted_error(&err) {
                     "already_decrypted_locally"
                 } else {
                     "malformed"

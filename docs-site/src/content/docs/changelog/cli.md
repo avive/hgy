@@ -10,6 +10,11 @@ Entries of release 0.1.8 (2026-12-18) are in [CLI changelog archive 11](/changel
 
 ## Unreleased
 
+### 2026-12-19 — Concise already-read DM inbox lines past 5 messages and group `--notify` routing in `hgy watch`
+
+- **Fixed:** [`hgy inbox`](/cli/inbox/) `--lane dm` now recognizes OpenMLS `TooDistantInThePast` alongside `SecretReuseError` and `CannotDecryptOwnMessage` when a consumed generation falls more than 5 messages behind the persisted sender ratchet head, so every already-read DM and group message summarizes to a single `(already decrypted locally)` line instead of dumping raw `SealedInboxItemDto` ciphertext JSON (and `--json` mode no longer emits spurious `MLS state unavailable` mute warnings for older already-read messages).
+- **Fixed:** [`hgy watch`](/cli/watch/) now classifies targeted group MLS messages arriving on `lane: "dm"` (such as `--notify` messages and 2-member groups) as `on_group_message` (with `group_id` and `msg_id`) even when `[watch].hints` does not include `"groups"`, and both live watch and `--replay-dlq` pointer lines direct `on_group_message` rows to `hgy group read <grp_id>` instead of `hgy dm read <grp_id>`.
+
 ### 2026-12-19 — Quarantine retirement across direct reads, feeds, and filtered JSON inbox
 
 - **Fixed:** Explicit `[post_decrypt]` quarantine verdicts during [`hgy dm read`](/cli/dm/read/), [`hgy group read`](/cli/group/read/), and non-`--peek` [`hgy feed read`](/cli/feed/read/) (fresh and cached items) now retire replayable copies across `watch-dlq.jsonl` (`SealedItem` and plaintext/unscreened `LocalSealed` rows), `<mls-state>.burned-watch.enc`, `inbox-filtered-recovery.enc` delivery-retry rows, and `mls-state.enc` by matching both inbox `event_id` and `msg_id`, and live `hgy watch` stamps `msg_id` onto `LocalSealed` DM rows so direct-read quarantines retire them too.

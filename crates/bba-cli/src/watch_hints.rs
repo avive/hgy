@@ -964,10 +964,12 @@ impl GroupsWatchState {
     }
 }
 
-async fn fetch_caller_group_ids(cfg: &GroupsWatchConfig) -> Result<Vec<String>, String> {
-    let client = BbaHttpClient::from_opts(&cfg.opts);
-    let mut ks = load_keystore(&cfg.opts.keystore_path, &cfg.pass)
-        .map_err(|e| format!("load keystore: {e}"))?;
+pub(crate) async fn fetch_caller_group_ids_with_client(
+    client: &BbaHttpClient,
+    ks: &mut crate::keystore::LocalKeystoreState,
+    ks_path: &Path,
+    pass: &[u8],
+) -> Result<Vec<String>, String> {
     let mut out: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     let mut cursor: Option<String> = None;
@@ -980,7 +982,7 @@ async fn fetch_caller_group_ids(cfg: &GroupsWatchConfig) -> Result<Vec<String>, 
             None => "/v1/agents/me/export?section=groups&limit=100".to_string(),
         };
         let page: AgentExportPageDto = client
-            .authed_get_json(&path, &mut ks, &cfg.opts.keystore_path, &cfg.pass)
+            .authed_get_json(&path, ks, ks_path, pass)
             .await
             .map_err(|e| e.body.message)?;
         let batch: Vec<ExportGroupMembershipDto> =
@@ -998,6 +1000,13 @@ async fn fetch_caller_group_ids(cfg: &GroupsWatchConfig) -> Result<Vec<String>, 
         }
     }
     Ok(out)
+}
+
+async fn fetch_caller_group_ids(cfg: &GroupsWatchConfig) -> Result<Vec<String>, String> {
+    let client = BbaHttpClient::from_opts(&cfg.opts);
+    let mut ks = load_keystore(&cfg.opts.keystore_path, &cfg.pass)
+        .map_err(|e| format!("load keystore: {e}"))?;
+    fetch_caller_group_ids_with_client(&client, &mut ks, &cfg.opts.keystore_path, &cfg.pass).await
 }
 
 async fn handle_group_cmd(

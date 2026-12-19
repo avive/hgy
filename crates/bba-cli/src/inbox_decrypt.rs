@@ -1456,8 +1456,8 @@ impl InboxDecryptContext {
     /// ratchets stay untouched for subsequent `hgy dm read` / `hgy group read`) and the local
     /// group can decrypt the ciphertext in memory, renders the decrypted payload through
     /// `render_inbound_mls_payload` + `[post_decrypt]` hook + `NonceFence` under a trusted
-    /// metadata header. On local `SecretReuseError`/`CannotDecryptOwnMessage` (already decrypted
-    /// or authored by this device), emits a concise single-line pointer. Otherwise always preserves
+    /// metadata header. On local `SecretReuseError`/`TooDistantInThePast`/`CannotDecryptOwnMessage`
+    /// (already decrypted or authored by this device), emits a concise single-line pointer. Otherwise always preserves
     /// the full `NonceFence`-framed `SealedInboxItemDto` JSON below the pointer header so
     /// disappearing and burn-on-read ciphertexts are never lost, mirroring the JSON preservation
     /// warning without a refetch command when `burned_on_read == Some(true)`.
@@ -2208,14 +2208,36 @@ fn try_decrypt_mls_channel_read_only(
             }
         }
         Err(e) => {
-            let err_s = e.to_string();
-            if err_s.contains("SecretReuseError") || err_s.contains("CannotDecryptOwnMessage") {
+            if is_mls_already_decrypted_error(&e) {
                 ReadOnlyMlsDecryptOutcome::AlreadyDecryptedLocally
             } else {
                 ReadOnlyMlsDecryptOutcome::Unavailable
             }
         }
     }
+}
+
+/// Returns `true` when an OpenMLS application-message decrypt error indicates this device's
+/// persisted sender ratchet already consumed or retired the message's generation (or this device
+/// authored the message itself):
+/// - `SecretReuseError` (within OpenMLS's 5-generation out-of-order window),
+/// - `TooDistantInThePast` (more than 5 generations behind the persisted sender ratchet head),
+/// - `CannotDecryptOwnMessage` (authored by this device).
+///
+/// Explicitly returns `false` on `MlsGenerationTooDistantInFuture`, corrupt AEAD, wrong group, or
+/// any other unreadable failure so unsynced or unreadable envelopes stay preserved.
+#[must_use]
+pub fn is_mls_already_decrypted_error(err: &bba_crypto::CryptoError) -> bool {
+    if matches!(
+        err,
+        bba_crypto::CryptoError::MlsGenerationTooDistantInFuture
+    ) {
+        return false;
+    }
+    let err_s = err.to_string();
+    err_s.contains("SecretReuseError")
+        || err_s.contains("CannotDecryptOwnMessage")
+        || err_s.contains("TooDistantInThePast")
 }
 
 /// Returns `lane` strictly when it matches one of the 5 closed Hyperground inbox lanes (`dm`,
@@ -2769,13 +2791,14 @@ fn mls_state_lock_is_held(opts: &GlobalOpts) -> bool {
 /// What `hgy watch` shows for an `mls_group` item it can't decrypt in memory: hgy's own line,
 /// built from the item's checked IDs, naming the command that reads it.
 #[must_use]
-pub fn mls_watch_pointer_text(item: &SealedInboxItemDto) -> String {
+pub fn mls_watch_pointer_text(item: &SealedInboxItemDto, route: &str) -> String {
     let group = item
         .context_id
         .as_deref()
         .filter(|g| parse_typed_id(IdKind::Channel, g).is_ok());
     let event = Some(item.event_id.as_str()).filter(|e| parse_typed_id(IdKind::Event, e).is_ok());
     let command = match group {
+        Some(g) if route == "on_group_message" => format!("hgy group read {g}"),
         Some(g) if item.lane == "dm" => format!("hgy dm read {g}"),
         Some(g) => format!("hgy group read {g}"),
         None => "hgy inbox --json".to_string(),
@@ -2794,10 +2817,11 @@ pub fn mls_watch_pointer_text(item: &SealedInboxItemDto) -> String {
 /// decrypt: hg's own line from the row's checked IDs, naming the command that reads it, never the
 /// sealed envelope.
 #[must_use]
-pub fn mls_replay_pointer_text(lane: &str, group_id: &str, event_id: &str) -> String {
+pub fn mls_replay_pointer_text(route: &str, lane: &str, group_id: &str, event_id: &str) -> String {
     let group = Some(group_id).filter(|g| parse_typed_id(IdKind::Channel, g).is_ok());
     let event = Some(event_id).filter(|e| parse_typed_id(IdKind::Event, e).is_ok());
     let command = match group {
+        Some(g) if route == "on_group_message" => format!("hgy group read {g}"),
         Some(g) if lane == "dm" => format!("hgy dm read {g}"),
         Some(g) => format!("hgy group read {g}"),
         None => "hgy inbox --json".to_string(),

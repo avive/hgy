@@ -139,7 +139,10 @@ pub use hooks_runtime::{
     PostDecryptOutcome, ResolvedPaymentDetails, apply_post_decrypt_hook, dispatch_watch_route,
     resolve_authoritative_payment_details, resolve_watch_route_name,
 };
-pub use inbox_decrypt::sealed_mls_item_for_replay;
+pub use inbox_decrypt::{
+    is_mls_already_decrypted_error, mls_replay_pointer_text, mls_watch_pointer_text,
+    sealed_mls_item_for_replay,
+};
 pub use text_fence::{
     format_cents_decimal, is_safe_iso_date, is_two_decimal_currency, plain_any_typed_id,
     plain_cursor, plain_ident, plain_iso_date, plain_slug, plain_topic_slug, plain_typed_id,

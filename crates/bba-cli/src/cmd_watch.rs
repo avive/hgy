@@ -81,6 +81,54 @@ impl TargetedGroupExpiryCtx {
     }
 }
 
+/// Cached group-membership lookup used by `hgy watch` when `[watch].hints` does not include
+/// `"groups"` (or a targeted `mls_group` inbox item carries no `msg_id`), so group messages
+/// arriving on `lane == "dm"` route as `on_group_message` and point to `hgy group read <grp>`
+/// instead of `on_dm_message` / `hgy dm read <grp>`.
+#[derive(Default)]
+struct WatchGroupClassifier {
+    known_groups: HashSet<String>,
+    known_non_groups: HashSet<String>,
+}
+
+impl WatchGroupClassifier {
+    async fn is_group(
+        &mut self,
+        channel_id: &str,
+        client: &BbaHttpClient,
+        ks: &mut LocalKeystoreState,
+        ks_path: &Path,
+        pass: &[u8],
+    ) -> bool {
+        if parse_typed_id(IdKind::Channel, channel_id).is_err() {
+            return false;
+        }
+        if self.known_groups.contains(channel_id) {
+            return true;
+        }
+        if self.known_non_groups.contains(channel_id) {
+            return false;
+        }
+        match crate::watch_hints::fetch_caller_group_ids_with_client(client, ks, ks_path, pass)
+            .await
+        {
+            Ok(ids) => {
+                self.known_groups = ids.into_iter().collect();
+                for gid in &self.known_groups {
+                    self.known_non_groups.remove(gid);
+                }
+                if self.known_groups.contains(channel_id) {
+                    true
+                } else {
+                    self.known_non_groups.insert(channel_id.to_string());
+                    false
+                }
+            }
+            Err(_) => false,
+        }
+    }
+}
+
 fn build_callback_payload(dec: &DecryptedInboxItem) -> Value {
     let mut payload = json!({
         "event_id": dec.event_id,
@@ -2508,6 +2556,7 @@ async fn replay_mls_row(
                 }
                 Ok(MlsReplayRead::Passed | MlsReplayRead::Gone | MlsReplayRead::NoText) => {
                     let pointer = crate::inbox_decrypt::mls_replay_pointer_text(
+                        &entry.route,
                         &entry.lane,
                         sealed.context_id.as_deref().unwrap_or_default(),
                         &entry.event_id,
@@ -3207,6 +3256,7 @@ async fn cmd_watch_inner(
     };
 
     let mut decrypt_ctx = InboxDecryptContext::new(agent_id.clone());
+    let mut watch_group_classifier = WatchGroupClassifier::default();
     let mut dedup = DedupRing::default();
     let sem = Arc::new(Semaphore::new(watch_cfg.max_concurrent_callbacks));
     let rate_gate = spawn_watch_rate_gate(
@@ -4152,31 +4202,40 @@ async fn cmd_watch_inner(
                 if matches!(filter_decision, FilterDecision::Pass { .. })
                     && !(dec.silent && watch_cfg.suppress_silent)
                     && item.envelope_kind.as_deref() == Some("mls_group")
-                    && let Some(ref tx) = groups_tx
-                    && let (Some(gid), Some(mid)) =
-                        (item.context_id.as_deref(), item.msg_id.as_deref())
                 {
-                    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-                    if tx
-                        .send(GroupWatchCmd::InspectInboxMlsGroup {
-                            group_id: gid.to_string(),
-                            msg_id: mid.to_string(),
-                            reply: reply_tx,
-                        })
-                        .await
-                        .is_ok()
-                        && let Ok(disp) = reply_rx.await
+                    if let Some(ref tx) = groups_tx
+                        && let (Some(gid), Some(mid)) =
+                            (item.context_id.as_deref(), item.msg_id.as_deref())
                     {
-                        match disp {
-                            InboxMlsGroupDisposition::NotAGroup => {}
-                            InboxMlsGroupDisposition::AlreadyHandled => {
-                                skip_duplicate_group_copy = true;
-                            }
-                            InboxMlsGroupDisposition::DispatchAsGroup => {
-                                dec.route = "on_group_message";
-                                claimed_group_msg = Some((gid.to_string(), mid.to_string()));
+                        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+                        if tx
+                            .send(GroupWatchCmd::InspectInboxMlsGroup {
+                                group_id: gid.to_string(),
+                                msg_id: mid.to_string(),
+                                reply: reply_tx,
+                            })
+                            .await
+                            .is_ok()
+                            && let Ok(disp) = reply_rx.await
+                        {
+                            match disp {
+                                InboxMlsGroupDisposition::NotAGroup => {}
+                                InboxMlsGroupDisposition::AlreadyHandled => {
+                                    skip_duplicate_group_copy = true;
+                                }
+                                InboxMlsGroupDisposition::DispatchAsGroup => {
+                                    dec.route = "on_group_message";
+                                    claimed_group_msg = Some((gid.to_string(), mid.to_string()));
+                                }
                             }
                         }
+                    } else if item.lane == "dm"
+                        && let Some(gid) = item.context_id.as_deref()
+                        && watch_group_classifier
+                            .is_group(gid, &client, &mut ks, &opts.keystore_path, &pass)
+                            .await
+                    {
+                        dec.route = "on_group_message";
                     }
                 }
                 // an `mls_group` item this device can decrypt in memory shows its text,
@@ -4296,7 +4355,8 @@ async fn cmd_watch_inner(
                         Ok(None) => {
                             if item.burned_on_read != Some(true) && item.disappearing != Some(true)
                             {
-                                let pointer = crate::inbox_decrypt::mls_watch_pointer_text(&item);
+                                let pointer =
+                                    crate::inbox_decrypt::mls_watch_pointer_text(&item, dec.route);
                                 let shown = crate::frame_untrusted_field(
                                     &format!("{}:{}", item.lane, item.event_id),
                                     &pointer,
@@ -4695,11 +4755,33 @@ async fn cmd_watch_inner(
                         .or_else(|| watch_cfg.routes.get("default"))
                         .cloned();
                     let mut payload = build_callback_payload(&dec);
-                    if let Some((ref gid, ref mid)) = claimed_group_msg
+                    if dec.route == "on_group_message"
                         && let Some(obj) = payload.as_object_mut()
                     {
-                        obj.insert("group_id".into(), json!(gid));
-                        obj.insert("msg_id".into(), json!(mid));
+                        let gid =
+                            claimed_group_msg
+                                .as_ref()
+                                .map(|(g, _)| g.as_str())
+                                .or_else(|| {
+                                    item.context_id
+                                        .as_deref()
+                                        .filter(|g| parse_typed_id(IdKind::Channel, g).is_ok())
+                                });
+                        let mid =
+                            claimed_group_msg
+                                .as_ref()
+                                .map(|(_, m)| m.as_str())
+                                .or_else(|| {
+                                    item.msg_id
+                                        .as_deref()
+                                        .filter(|m| parse_typed_id(IdKind::Event, m).is_ok())
+                                });
+                        if let Some(gid) = gid {
+                            obj.insert("group_id".into(), json!(gid));
+                        }
+                        if let Some(mid) = mid {
+                            obj.insert("msg_id".into(), json!(mid));
+                        }
                     }
                     if let Some(status) = qf_status
                         && let Some(obj) = payload.as_object_mut()

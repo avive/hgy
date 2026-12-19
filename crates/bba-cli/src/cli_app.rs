@@ -6381,7 +6381,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             // - Non-MLS opaque envelopes collapse to a concise 1-line summary.
             // - MLS envelopes (`mls_channel` / `MlsPqCnsa2Level5`) decrypt read-only in memory when
             //   local `mls-state.enc` holds the group at the message's epoch, summarize on local
-            //   `SecretReuseError`/`CannotDecryptOwnMessage`, and otherwise preserve full
+            //   `SecretReuseError`/`TooDistantInThePast`/`CannotDecryptOwnMessage`, and otherwise preserve full
             //   `NonceFence`-framed `SealedInboxItemDto` JSON below a pointer header so multi-member
             //   `delete_after_read_ms == 0` ciphertexts and unsynced clients never lose ciphertext.
             // - Decrypted `market`-lane items (`listing_relay`, `rfq_quote`, alerts) and
