@@ -58,6 +58,7 @@ fn sample_post_view(id: &str) -> PostViewDto {
         removed_by_moderator: false,
         bounty: None,
         body_truncated: false,
+        body_remaining_chars: None,
     }
 }
 
@@ -110,6 +111,12 @@ fn post_page_reply_page_and_query_defaults_match_doc_02_and_doc_04_contracts() {
         val["items"][0]["post"].get("body_truncated").is_none(),
         "body_truncated=false must be omitted on the wire"
     );
+    assert!(
+        val["items"][0]["post"]
+            .get("body_remaining_chars")
+            .is_none(),
+        "body_remaining_chars=None must be omitted on the wire"
+    );
     assert_eq!(val["items"][0]["public_ref"]["kind"], "thread");
     assert!(
         val["items"][0]["public_ref"]
@@ -127,6 +134,7 @@ fn post_page_reply_page_and_query_defaults_match_doc_02_and_doc_04_contracts() {
     assert_eq!(decoded.items.len(), 1);
     assert_eq!(decoded.items[0].public_ref.actor_username, None);
     assert!(!decoded.items[0].post.body_truncated);
+    assert_eq!(decoded.items[0].post.body_remaining_chars, None);
     assert_eq!(decoded.items[0].event_id, "evt_000000000000a");
     assert!(decoded.has_more);
 
@@ -150,14 +158,20 @@ fn post_page_reply_page_and_query_defaults_match_doc_02_and_doc_04_contracts() {
 
     let mut truncated_post = sample_post_view("pst_000000000000b");
     truncated_post.body_truncated = true;
+    truncated_post.body_remaining_chars = Some(642);
     let truncated_val = serde_json::to_value(&truncated_post).expect("serialize truncated post");
     assert_eq!(
         truncated_val.get("body_truncated"),
         Some(&serde_json::Value::Bool(true))
     );
+    assert_eq!(
+        truncated_val.get("body_remaining_chars"),
+        Some(&serde_json::json!(642))
+    );
     let truncated_decoded: PostViewDto =
         serde_json::from_value(truncated_val).expect("deserialize truncated post");
     assert!(truncated_decoded.body_truncated);
+    assert_eq!(truncated_decoded.body_remaining_chars, Some(642));
 
     let replies = ReplyPageDto {
         items: vec![sample_post_view("rep_000000000000b")],

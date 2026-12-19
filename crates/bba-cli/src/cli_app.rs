@@ -1010,6 +1010,7 @@ pub(crate) fn validate_facts_only_view(post: &PostViewDto) -> Result<(), CliErro
         || post.lon.is_some()
         || post.moderation_status.is_some()
         || post.body_truncated
+        || post.body_remaining_chars.is_some()
     {
         return Err(fail());
     }
@@ -1161,11 +1162,14 @@ fn emit_post_only_tree_note(post: &PostViewDto) {
     }
 }
 
-/// Print a one-line stderr hint when `hgy read` renders a post whose body was truncated at the
-/// requested tier (`compact` caps bodies at 500 chars ending in `...`; `glance` omits the body
-/// entirely) so callers know to pass `--tier full` to fetch the complete post.
-fn emit_post_body_truncated_note(post: &PostViewDto) {
-    let truncated_tier = match post.tier {
+/// Return the tier label (`"compact"` or `"glance"`) when `post` was truncated by its requested
+/// read tier, or `None` for full/untruncated posts, `facts_only` projections, tombstones, and
+/// moderator-removed placeholders.
+fn post_body_truncated_tier(post: &PostViewDto) -> Option<&'static str> {
+    if post.facts.is_some() || post.deleted_tombstone || post.removed_by_moderator {
+        return None;
+    }
+    match post.tier {
         ReadTier::Compact
             if post.markdown_body.is_some()
                 && (post.body_truncated
@@ -1178,8 +1182,78 @@ fn emit_post_body_truncated_note(post: &PostViewDto) {
         }
         ReadTier::Glance if post.markdown_body.is_none() => Some("glance"),
         _ => None,
+    }
+}
+
+/// Prefer `post.id` when it is a well-formed typed ID; fall back to the CLI-validated `target_id`
+/// so a hostile server can never inject arbitrary text into `hgy read <id> --tier full`.
+fn safe_read_target_id<'a>(post_id: &'a str, target_id: &'a str) -> &'a str {
+    if crate::text_fence::is_safe_any_typed_id(post_id) {
+        post_id
+    } else {
+        target_id
+    }
+}
+
+/// Append an inline structural STDOUT notice right after a truncated post body inside the outer
+/// fence (`## … N more characters: run \`hgy read <id> --tier full\``, falling back to
+/// `## … truncated at <tier> tier: run \`hgy read <id> --tier full\`` when talking to older
+/// servers without `body_remaining_chars` or at `glance` tier).
+fn push_post_body_truncated_stdout_notice(
+    out: &mut crate::text_fence::TextOutputBuilder,
+    post: &PostViewDto,
+    target_id: &str,
+) {
+    let Some(tier_label) = post_body_truncated_tier(post) else {
+        return;
     };
-    if let Some(tier_label) = truncated_tier {
+    let safe_id = safe_read_target_id(&post.id, target_id);
+    let mut h = out.header();
+    if tier_label == "compact"
+        && let Some(remaining) = post.body_remaining_chars.filter(|&n| n > 0)
+    {
+        h.lit("## … ")
+            .u64(remaining)
+            .lit(if remaining == 1 {
+                " more character: run `hgy read "
+            } else {
+                " more characters: run `hgy read "
+            })
+            .any_id(PeerFieldLabel::PostId, safe_id)
+            .lit(" --tier full`");
+    } else {
+        h.lit("## … truncated at ")
+            .lit(tier_label)
+            .lit(" tier: run `hgy read ")
+            .any_id(PeerFieldLabel::PostId, safe_id)
+            .lit(" --tier full`");
+    }
+    h.finish();
+}
+
+/// Attach additive `"truncated": true` and `"next_command"` fields to a serialized `hgy read --json`
+/// post object whenever the post body was truncated by its read tier.
+fn attach_post_truncation_json_fields(
+    value: &mut Value,
+    truncated_tier: Option<&'static str>,
+    safe_id: &str,
+) {
+    if truncated_tier.is_some()
+        && let Some(map) = value.as_object_mut()
+    {
+        map.insert("truncated".to_string(), json!(true));
+        map.insert(
+            "next_command".to_string(),
+            json!(format!("hgy read {safe_id} --tier full")),
+        );
+    }
+}
+
+/// Print a one-line stderr hint when `hgy read` renders a post whose body was truncated at the
+/// requested tier (`compact` caps bodies at 500 chars ending in `...`; `glance` omits the body
+/// entirely) so callers know to pass `--tier full` to fetch the complete post.
+fn emit_post_body_truncated_note(post: &PostViewDto) {
+    if let Some(tier_label) = post_body_truncated_tier(post) {
         crate::cli_eprintln!(
             "note: post body truncated at {tier_label} tier; pass --tier full to fetch the full post"
         );
@@ -2663,7 +2737,11 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                 && min_rep.is_some_and(|mr| mr.include_filtered)
         };
         if opts.json_output {
+            let truncated_tier = post_body_truncated_tier(&post);
+            let safe_id = safe_read_target_id(&post.id, &target).to_string();
             let framed_post = frame_post_view(post, opts.unsafe_raw)?;
+            let mut framed_post_val = serde_json::to_value(&framed_post).unwrap_or_default();
+            attach_post_truncation_json_fields(&mut framed_post_val, truncated_tier, &safe_id);
             let mut framed_replies: Vec<Value> = Vec::with_capacity(replies.len());
             for (i, r) in replies.into_iter().enumerate() {
                 if hidden(i) {
@@ -2679,7 +2757,7 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                 framed_replies.push(v);
             }
             let mut payload = json!({
-                "post": framed_post,
+                "post": framed_post_val,
                 "replies": framed_replies,
                 "replies_has_more": replies_has_more,
             });
@@ -2703,6 +2781,9 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                     out.header().post_meta(&post, false).finish();
                 }
                 crate::cmd_posts::push_post_view_peer_fields(&mut out, &post);
+                if !opts.unsafe_raw {
+                    push_post_body_truncated_stdout_notice(&mut out, &post, &target);
+                }
                 emit_post_body_truncated_note(&post);
             }
             if replies.is_empty() {
@@ -2799,10 +2880,14 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
     }
 
     if opts.json_output {
+        let truncated_tier = post_body_truncated_tier(&post);
+        let safe_id = safe_read_target_id(&post.id, &target).to_string();
         let framed = frame_post_view(post, opts.unsafe_raw)?;
+        let mut value = serde_json::to_value(&framed).unwrap_or_default();
+        attach_post_truncation_json_fields(&mut value, truncated_tier, &safe_id);
         println!(
             "{}",
-            serde_json::to_string_pretty(&framed).unwrap_or_default()
+            serde_json::to_string_pretty(&value).unwrap_or_default()
         );
     } else if post.facts.is_some() {
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
@@ -2816,6 +2901,9 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
             out.header().post_meta(&post, false).finish();
         }
         crate::cmd_posts::push_post_view_peer_fields(&mut out, &post);
+        if !opts.unsafe_raw {
+            push_post_body_truncated_stdout_notice(&mut out, &post, &target);
+        }
         out.print_always_wrapped(&format!("read:{}", post.id))?;
         emit_post_body_truncated_note(&post);
         emit_post_only_tree_note(&post);
@@ -3261,7 +3349,7 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             || min_rep.is_some();
         if q.trim().is_empty() && !has_effective_filter {
             out.push_label(
-                "Note: no search words or filters were given, so these are recent posts; pass words (`hgy search \"<words>\"`) or filter with `--board`, `--community`, `--tag`, `--grounding`, `--min-rep`, or place flags.",
+                "Note: no search words or filters were given, so these are posts from across hg; pass words (`hgy search \"<words>\"`) or filter with `--board`, `--community`, `--tag`, `--grounding`, `--min-rep`, or place flags.",
             );
         }
         if hits.is_empty() {

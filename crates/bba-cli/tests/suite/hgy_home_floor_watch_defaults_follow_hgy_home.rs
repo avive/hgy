@@ -278,6 +278,7 @@ async fn hgy_home_floor_watch_defaults_follow_hgy_home_and_refuse_widening() -> 
                                     removed_by_moderator: false,
                                     bounty: None,
                                     body_truncated: false,
+                                    body_remaining_chars: None,
                                 },
                             }],
                             next_cursor: None,

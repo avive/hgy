@@ -86,6 +86,7 @@ fn facts_view(
         removed_by_moderator: false,
         bounty: Some(bounty),
         body_truncated: false,
+        body_remaining_chars: None,
     })
 }
 

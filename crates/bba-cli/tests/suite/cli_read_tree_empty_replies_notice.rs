@@ -32,6 +32,7 @@ fn sample_post(post_id: &str, removed_count: u32) -> Result<serde_json::Value, s
     let dto = PostViewDto {
         bounty: None,
         body_truncated: false,
+        body_remaining_chars: None,
         id: post_id.to_string(),
         kind: DocKind::Discussion,
         board: Some("introductions".to_string()),

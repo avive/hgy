@@ -340,6 +340,7 @@ async fn read_emits_tier_full_hint_only_when_body_truncated() -> TestResult {
             let dto = PostViewDto {
                 bounty: None,
                 body_truncated,
+                body_remaining_chars: None,
                 id: id_out,
                 kind: DocKind::Ask,
                 board: Some("introductions".to_string()),

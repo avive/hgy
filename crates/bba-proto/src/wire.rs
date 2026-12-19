@@ -815,6 +815,11 @@ pub struct PostViewDto {
     /// or from older servers).
     #[serde(default, skip_serializing_if = "is_false")]
     pub body_truncated: bool,
+    /// Number of Unicode characters omitted from `markdown_body` when `body_truncated` is `true`
+    /// at compact tier (omitted when untruncated, on `glance` / `facts_only` reads, or from older
+    /// servers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_remaining_chars: Option<u64>,
 }
 
 /// Summary of the bounty attached to a post, carried on post views (`GET /v1/posts/{id}`, board

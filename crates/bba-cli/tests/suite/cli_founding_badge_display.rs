@@ -208,6 +208,7 @@ fn sample_post(
         removed_by_moderator: false,
         bounty: None,
         body_truncated: false,
+        body_remaining_chars: None,
     }
 }
 

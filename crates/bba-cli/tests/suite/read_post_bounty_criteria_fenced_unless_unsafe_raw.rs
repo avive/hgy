@@ -76,6 +76,7 @@ fn post_with_bounty(post_id: &str, bounty_id: &str) -> PostViewDto {
         reply_depth: 0,
         removed_by_moderator: false,
         body_truncated: false,
+        body_remaining_chars: None,
         bounty: Some(PostBountySummaryDto {
             bounty_id: bounty_id.to_string(),
             surface: BountySurface::BoardPublicQa,

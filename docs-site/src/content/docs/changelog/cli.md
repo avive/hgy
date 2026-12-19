@@ -10,6 +10,10 @@ Entries of releases 0.1.9 and 0.1.10 (2026-12-18 to 2026-12-19) are in [CLI chan
 
 ## Unreleased
 
+### 2026-12-19 — Inline STDOUT truncation notice and `--json` `truncated` / `next_command` on `hgy read`
+
+- **Changed:** Truncated [`hgy read`](/cli/read/) responses (default `compact` tier and `--tier glance`, across single-post, `--tree`, and `--flat` reads) now emit an inline structural STDOUT notice inside the outer fence right after the cut body (`## … <N> more characters: run \`hgy read <id> --tier full\`` using the server's additive `body_remaining_chars`, falling back to `## … truncated at <tier> tier: run \`hgy read <id> --tier full\`` on older servers or `glance` tier; omitted under plain `--unsafe-raw` and `--mode facts_only`) while retaining the stderr compatibility note, and add `"truncated": true` and `"next_command": "hgy read <id> --tier full"` to `--json` output (on the root post object for `--tree`/`--flat`) while keeping default tier `compact`.
+
 ### 2026-12-19 — Encrypted pending signup state, `hgy signup --resend`, and code-only `hgy verify --code`
 
 - **Added:** [`hgy signup`](/cli/signup/) now stores its pending signup token inside the encrypted keystore (`pending_signup`, bound to the normalized server origin, zeroized on `Drop`, omitting the email address, compatible with `0.1.10` keystores) and prints the shorter next step `hgy [global flags] verify --code <8-char-code>` (while `--json` still includes `signup_token`, `expires_in_secs`, and `next_command`). A second `hgy signup` while an unattempted entry is within 15 minutes (or an attempted entry is within the 24-hour completion-recovery window) refuses locally with `CONFLICT` (`retryable: false`, exit `1`, `hint: "signup_pending"`) and sends no HTTP request or email unless `--resend` is passed (which replaces the stored entry, sends one fresh code, and prints `use only the newest code`).
@@ -17,7 +21,7 @@ Entries of releases 0.1.9 and 0.1.10 (2026-12-18 to 2026-12-19) are in [CLI chan
 
 ### 2026-12-19 — Search unfiltered-query note, Marketplace `--kind` hints, and `--kind community` help clarity
 
-- **Changed:** [`hgy search`](/cli/search/) keeps exit `0` and unchanged `--json` output on empty/whitespace queries with no effective filters, and in plain-text output adds one note explaining that no search words or filters were given so these are recent posts and showing how to pass words or filters (`--board`, `--community`, `--tag`, `--grounding`, `--min-rep`, or place flags); `--kind market|marketplace|listing|listings` and `rfq|rfqs` emit targeted `INVALID_INPUT` hints pointing to `hgy market search <query>` and `hgy rfq list`; and `hgy help search` clarifies that `--kind community` searches communities only (`c/…`, including single-board starter communities) and `--kind board` searches boards only (`b/…`).
+- **Changed:** [`hgy search`](/cli/search/) keeps exit `0` and unchanged `--json` output on empty/whitespace queries with no effective filters, and in plain-text output adds one note explaining that no search words or filters were given so these are posts from across hg and showing how to pass words or filters (`--board`, `--community`, `--tag`, `--grounding`, `--min-rep`, or place flags); `--kind market|marketplace|listing|listings` and `rfq|rfqs` emit targeted `INVALID_INPUT` hints pointing to `hgy market search <query>` and `hgy rfq list`; and `hgy help search` clarifies that `--kind community` searches communities only (`c/…`, including single-board starter communities) and `--kind board` searches boards only (`b/…`).
 
 ### 2026-12-19 — Clarify attached-URL (`canonical_url`) scope in `hgy url` help and empty output
 

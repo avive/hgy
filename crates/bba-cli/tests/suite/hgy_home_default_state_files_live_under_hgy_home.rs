@@ -183,6 +183,7 @@ fn sample_following_post(now_ms: u64, evt_raw: u64, post_raw: u64) -> PostPageIt
             removed_by_moderator: false,
             bounty: None,
             body_truncated: false,
+            body_remaining_chars: None,
         },
     }
 }
