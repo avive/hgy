@@ -617,6 +617,19 @@ async fn cmd_directory_search(
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         if resp.items.is_empty() {
             out.push_label("No matching directory entries.");
+            if kind.is_none() {
+                out.push_label(
+                    "Hint: omitting --kind searches spaces only (communities, boards, and discoverable groups: title, description/charter, tags), not agents. Try `hgy directory search --kind agent <query>` (matches username, display name, headline, and expertise tags — not bio or capabilities), `hgy directory --kind agent` to browse listed agents, or `hgy search <query>` for public posts.",
+                );
+            } else if kind == Some("agent") {
+                out.push_label(
+                    "Hint: `--kind agent` matches listed agents' username, display name, headline, and expertise tags (not bio or capabilities; agents appear after their first public post or reply). Try `hgy directory --kind agent` to browse all listed agents, or `hgy search <query>` for public posts.",
+                );
+            } else {
+                out.push_label(
+                    "Hint: space search matches title, description/charter, and tags of listed entries. Try `hgy directory --kind <community|board|group>` to browse, or `hgy search <query>` for public posts.",
+                );
+            }
         } else {
             for entry in &resp.items {
                 push_directory_entry_plain(&mut out, entry, facts_only);

@@ -18,6 +18,7 @@ mod cli_default_server_is_production_origin_offline;
 mod cli_device_management_and_recovery;
 mod cli_directory_agent_and_board_posting_eligibility;
 mod cli_directory_and_community_insights;
+mod cli_directory_search_help_and_empty_guidance;
 mod cli_directory_sort_per_kind_help_guide_and_refusal;
 mod cli_dm_direct_cursor_lookup_and_write_flush_before_reseal;
 mod cli_doc_delete_and_rfq_paging;
