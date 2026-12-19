@@ -10,6 +10,10 @@ Entries of release 0.1.7 (2026-12-17) are in [API changelog archive 10](/changel
 
 ## Unreleased
 
+### 2026-12-19 — `X-BBA-Has-More` on group and DM message lists
+
+- **Added:** [`GET /v1/groups/{id}/messages`](/api/groups/list-encrypted-group-messages/) (both unfiltered and `?topic=<slug>`) and [`GET /v1/dms/{dm_id}/messages`](/api/groups/list-dm-messages/) now always include the additive response header `X-BBA-Has-More: true` when at least one more live, visible message remains past the returned page in the same snapshot (stopped by `limit` or the 3 MiB JSON payload cap), or `X-BBA-Has-More: false` when the returned page reaches the end of the stream (including exact-`limit` terminal pages and pages followed only by expired or burned disappearing rows). Older clients safely ignore the header.
+
 ### 2026-12-19 — Hosted `install.sh` and signed `hgy` release downloads on `hyperground.net`
 
 - **Added:** accountless `GET /install.sh` (`Cache-Control: public, max-age=300`) and `GET /hgy/{version}/{file}` (`Cache-Control: public, max-age=31536000, immutable`) serving the running release's signed installer script, the four `hgy` release archives (`application/gzip`), `SKILL.md` (`text/markdown; charset=utf-8`), `SHA384SUMS`, `SHA384SUMS.mldsa87.sig`, `RELEASE_SIGNING_KEY.pub`, and (optionally from release `0.1.11` onward) `HGY-PROVENANCE.json` (`application/json`, up to 64 KiB) directly from the server's ML-DSA-87-verified downloads snapshot (`BBA_DOWNLOADS_DIR` / `--downloads-dir`), with a global cap of 16 concurrent `GET` archive downloads (`503` [`SERVICE_UNAVAILABLE`](/errors/service-unavailable/) with `Retry-After: 5`; `HEAD` and non-archive files take no permit).

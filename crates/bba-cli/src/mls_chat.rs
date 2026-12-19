@@ -2047,6 +2047,7 @@ pub(crate) async fn ingest_mls_channel_page_with_shared_context(
         }
     }
 
+    let mut server_page_has_more: Option<bool> = None;
     let mut wire_msgs: Vec<EncryptedGroupMessageViewDto> = if drain_local_pending_only {
         Vec::new()
     } else {
@@ -2058,13 +2059,21 @@ pub(crate) async fn ingest_mls_channel_page_with_shared_context(
                 pass,
             )
             .await;
-        let (msgs, _resp_headers, resp_clock) = match fetched {
+        let (msgs, resp_headers, resp_clock) = match fetched {
             Ok(v) => v,
             Err(err) => {
                 settle_on_early_err(&session, &budget_reservation);
                 return Err(err);
             }
         };
+        server_page_has_more = resp_headers
+            .get("x-bba-has-more")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| match s.trim().to_ascii_lowercase().as_str() {
+                "true" => Some(true),
+                "false" => Some(false),
+                _ => None,
+            });
         if let Some(anchor) = resp_clock {
             let warn_prefix = if target.is_dm() {
                 "hgy dm read: "
@@ -2087,6 +2096,17 @@ pub(crate) async fn ingest_mls_channel_page_with_shared_context(
     // NEVER trick an unfiltered paginated read (e.g. `--limit 1` returning only epoch E) into
     // advancing past epoch E while unread epoch E messages remain on subsequent server pages.
     let server_page_empty = !drain_local_pending_only && wire_msgs.is_empty();
+    // When the server explicitly reports `X-BBA-Has-More: false` on an unfiltered page, no unseen
+    // messages remain past this page in the same snapshot, so `hgy` can safely merge retained
+    // pending rows and advance across waiting MLS epoch boundaries in a single pass. Older servers
+    // that omit `X-BBA-Has-More` keep the prior empty-page fallback.
+    let server_page_at_stream_end = !topic_filtered_pre
+        && !drain_local_pending_only
+        && match server_page_has_more {
+            Some(false) => true,
+            Some(true) => false,
+            None => server_page_empty,
+        };
     let server_page_max_epoch = wire_msgs.iter().map(|m| m.mls_epoch).max();
     let server_page_last_msg_id = wire_msgs.last().map(|m| m.msg_id.clone());
     let server_page_last_raw = server_page_last_msg_id
@@ -2313,7 +2333,7 @@ pub(crate) async fn ingest_mls_channel_page_with_shared_context(
                     skipped_beyond_cursor_pending = true;
                     continue;
                 }
-            } else if let Some(last_raw) = server_page_last_raw {
+            } else if !server_page_at_stream_end && let Some(last_raw) = server_page_last_raw {
                 // Always merge retained rows belonging to an epoch strictly below the page's max
                 // epoch (about to be retired under `max_past_epochs(0)`) and scheduled DMs at or
                 // below the active/page epoch (which use MLS-Exporter static keys, never advancing
@@ -2992,9 +3012,12 @@ pub(crate) async fn ingest_mls_channel_page_with_shared_context(
     // - If an unfiltered page crosses into newer epoch(s) (`max_wire_epoch > local_epoch_before_sync`),
     //   advance strictly up to `Some(max_wire_epoch)` so we decrypt every message on this page
     //   epoch-by-epoch without overshooting into `max_wire_epoch + 1`.
-    // - If an unfiltered `wire_msgs` page is empty, advance freely to the current tip (`None`).
+    // - If an unfiltered page reaches the end of the server's message stream (`X-BBA-Has-More:
+    //   false`, or an empty `[]` page against older servers that omit `X-BBA-Has-More`), advance
+    //   freely to the current tip (`None`) after draining the current epoch's messages.
     // - Compute the safe epoch boundary strictly from the UNTOUCHED unfiltered server page
-    //   (`server_page_empty`, `server_page_max_epoch`), NEVER from locally merged retry entries.
+    //   (`server_page_at_stream_end`, `server_page_max_epoch`), NEVER from locally merged retry
+    //   entries.
     // - Additionally stop epoch advancement at the earliest epoch containing any recoverable
     //   dependency failure (`key_lookup_errors`) so `max_past_epochs(0)` never discards the epoch
     //   key required to decrypt a consumed burn-on-read scheduled DM on retry.
@@ -3048,7 +3071,7 @@ pub(crate) async fn ingest_mls_channel_page_with_shared_context(
     };
     let base_sync_epoch_cap: Option<Option<u64>> = if topic_filtered {
         None
-    } else if server_page_empty {
+    } else if server_page_at_stream_end {
         Some(None)
     } else if server_page_max_epoch.is_some_and(|max_ep| max_ep > local_epoch_before_sync) {
         Some(server_page_max_epoch)
@@ -3109,7 +3132,7 @@ pub(crate) async fn ingest_mls_channel_page_with_shared_context(
         .map(|g| g.epoch().as_u64())
         .unwrap_or(local_epoch_before_sync);
 
-    if server_page_empty && !topic_filtered && sync_error.is_none() {
+    if server_page_at_stream_end && !topic_filtered && sync_error.is_none() {
         let max_merged_raw = wire_msgs
             .iter()
             .filter_map(|m| parse_typed_id(IdKind::Event, &m.msg_id).ok())
