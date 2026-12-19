@@ -2,6 +2,9 @@
 //! explicit deadlines, bounded response reads, structured `ApiErrorBody` / deterministic
 //! CLI exit-code propagation, and automatic Device ML-DSA-87 challenge/session re-auth.
 
+pub mod proxy_connect;
+pub use proxy_connect::{NetworkErrorKind, ProxyBypassReason, ProxyConfig, ProxyResolution};
+
 use crate::keystore::{LocalKeystoreState, update_keystore};
 use bba_crypto::{
     PROTOCOL_VERSION, PqTlsProfile, build_pq_tls_client_config, canonical_auth_challenge_bytes,
@@ -222,6 +225,12 @@ pub struct CliErrorExtra {
     /// device authentication (`/v1/auth/challenge` or `/v1/auth/session`) rather than from the
     /// target business endpoint itself.
     pub from_auth_ceremony: bool,
+    /// Typed CLI-local network/transport classification shared across HTTP requests, SSE streams,
+    /// version probes, signup, and continuous watch reconnect loops.
+    pub network_error: Option<NetworkErrorKind>,
+    /// Validated `X-Request-Id` response header (`req_<13 lowercase Crockford Base32 chars>`)
+    /// returned by the server on the failed HTTP response, if present.
+    pub request_id: Option<String>,
 }
 
 /// Structured CLI error wrapping the single closed `ApiErrorBody` wire contract so
@@ -427,6 +436,42 @@ impl CliError {
         self.extra.as_deref().is_some_and(|e| e.from_auth_ceremony)
     }
 
+    /// Typed CLI-local network/transport classification, when this error was classified by the
+    /// shared transport/proxy error mapper.
+    pub fn network_error(&self) -> Option<NetworkErrorKind> {
+        self.extra.as_deref().and_then(|e| e.network_error)
+    }
+
+    /// Attach a typed CLI-local network/transport classification.
+    pub fn set_network_error(&mut self, kind: NetworkErrorKind) {
+        self.extra
+            .get_or_insert_with(|| Box::new(CliErrorExtra::default()))
+            .network_error = Some(kind);
+    }
+
+    /// `true` when this error is a classified network/proxy failure that must not be retried
+    /// automatically (such as a proxy `CONNECT` refusal, unsupported proxy scheme, or invalid
+    /// proxy URL).
+    pub fn is_non_retryable_network_error(&self) -> bool {
+        self.network_error().is_some_and(|k| !k.is_retryable())
+    }
+
+    /// Validated server `X-Request-Id` header captured from the failed HTTP response, if present.
+    pub fn request_id(&self) -> Option<&str> {
+        self.extra.as_deref().and_then(|e| e.request_id.as_deref())
+    }
+
+    /// Attach a validated server `X-Request-Id` header captured from a failed HTTP response.
+    pub fn set_request_id(&mut self, value: Option<String>) {
+        if let Some(rid) = value {
+            self.extra
+                .get_or_insert_with(|| Box::new(CliErrorExtra::default()))
+                .request_id = Some(rid);
+        } else if let Some(extra) = self.extra.as_deref_mut() {
+            extra.request_id = None;
+        }
+    }
+
     /// `true` strictly when the target business endpoint (not prerequisite or `401`-refresh
     /// `/v1/auth/*` device authentication) responded with HTTP `404` and a parsed structured BBA
     /// [`ApiErrorBody`] whose `code == ErrorCode::NotFound` (rejecting non-JSON proxy/CDN 404
@@ -518,6 +563,52 @@ fn now_unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Extract and strictly validate the server's `X-Request-Id` header (`req_` + 13 lowercase
+/// Crockford Base32 characters, matching `docs/api-spec.md` §1 item 8 and `bba-server`'s
+/// `new_request_id`). Malformed or foreign header values are ignored so untrusted servers cannot
+/// inject prose or control characters into CLI stderr JSON.
+fn extract_request_id(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get("x-request-id")?.to_str().ok()?.trim();
+    let suffix = raw.strip_prefix("req_")?;
+    if suffix.len() != 13 {
+        return None;
+    }
+    let valid_crockford = suffix.bytes().all(|b| {
+        matches!(
+            b,
+            b'0'..=b'9' | b'a'..=b'h' | b'j'..=b'k' | b'm'..=b'n' | b'p'..=b't' | b'v'..=b'z'
+        )
+    });
+    valid_crockford.then(|| raw.to_string())
+}
+
+/// Shared loopback host check (`127.0.0.1`, `[::1]` / `::1`, `localhost`, and RFC 6761
+/// `*.localhost` subdomains, case-insensitive).
+///
+/// Used by both `is_loopback_docs_http_url` (`HGY_DOCS_URL`) and `ProxyAwareConnector` (so
+/// loopback destinations always bypass proxies). `is_loopback_http_url` (plaintext `--server`
+/// allowance) intentionally keeps its narrower set unchanged.
+pub(crate) fn is_loopback_host(host: &str) -> bool {
+    let lower = host.to_ascii_lowercase();
+    if lower == "127.0.0.1" || lower == "[::1]" || lower == "::1" || lower == "localhost" {
+        return true;
+    }
+    if let Some(prefix) = lower.strip_suffix(".localhost") {
+        return !prefix.is_empty()
+            && lower.len() <= 253
+            && prefix.split('.').all(|label| {
+                !label.is_empty()
+                    && label.len() <= 63
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+            });
+    }
+    false
+}
+
 /// Returns true only for exact loopback HTTP targets (`127.0.0.1`, `[::1]`, `localhost`).
 /// Non-loopback `http://` URLs are refused to prevent cleartext credential leakage.
 fn is_loopback_http_url(base_url: &str) -> bool {
@@ -572,7 +663,8 @@ impl UnauthedHttpGuard {
     }
 }
 
-pub(crate) type SharedHttpsClient = Client<HttpsConnector<HttpConnector>, Full<Bytes>>;
+pub(crate) type SharedHttpsClient =
+    Client<HttpsConnector<proxy_connect::ProxyAwareConnector>, Full<Bytes>>;
 
 pub struct BbaHttpClient {
     base_url: String,
@@ -611,11 +703,15 @@ fn build_cli_https_client() -> Result<SharedHttpsClient, String> {
     // stalling behind delayed-ACK timers on every request (matches bba-server's socket config).
     http.set_nodelay(true);
     http.enforce_http(false);
+    let proxy_connector = proxy_connect::ProxyAwareConnector::new(
+        http,
+        std::sync::Arc::new(proxy_connect::ProxyConfig::from_env()),
+    );
     let connector = HttpsConnectorBuilder::new()
         .with_tls_config(tls_cfg)
         .https_or_http()
         .enable_all_versions()
-        .wrap_connector(http);
+        .wrap_connector(proxy_connector);
     let mut builder = Client::builder(TokioExecutor::new());
     // Evict idle pooled sockets after 60 s (strictly below bba-server's 75 s idle timeout) so
     // long-lived shared clients such as `hgy watch` close idle sockets before the server does.
@@ -623,6 +719,31 @@ fn build_cli_https_client() -> Result<SharedHttpsClient, String> {
         .pool_timer(TokioTimer::new())
         .pool_idle_timeout(Duration::from_secs(60));
     Ok(builder.build(connector))
+}
+
+/// Shared transport-error classifier used by ordinary HTTP requests, SSE streams (`hgy watch`),
+/// and version probes (`hgy version --check`). Maps proxy connector failures to their typed
+/// [`NetworkErrorKind`] and machine-readable hints while keeping standard transport wording for
+/// direct connection failures.
+pub(crate) fn classify_transport_error(
+    err: &hyper_util::client::legacy::Error,
+    url: &str,
+    retry_suffix: &str,
+    context: &str,
+) -> CliError {
+    if let Some(proxy_err) = proxy_connect::find_proxy_connect_error(err)
+        && let Some(cli_err) = proxy_err.to_cli_error(retry_suffix)
+    {
+        return cli_err;
+    }
+    let mut cli_err = CliError::local(
+        ErrorCode::ServiceUnavailable,
+        format!("{context} ({url}){retry_suffix}: {err}"),
+    );
+    if !err.is_connect() {
+        cli_err.delivery_uncertain = true;
+    }
+    cli_err
 }
 
 fn is_benign_hyphenated_sk_host_label(label: &str) -> bool {
@@ -742,26 +863,17 @@ fn is_loopback_docs_http_url(canonical_url: &str) -> bool {
         return false;
     }
     if authority.starts_with('[') {
-        return authority == "[::1]" || authority.starts_with("[::1]:");
+        let Some(end) = authority.find(']') else {
+            return false;
+        };
+        let tail = &authority[end + 1..];
+        if !tail.is_empty() && !tail.starts_with(':') {
+            return false;
+        }
+        return is_loopback_host(&authority[..=end]);
     }
     let host = authority.split(':').next().unwrap_or("");
-    if host == "127.0.0.1" || host == "localhost" {
-        return true;
-    }
-    if let Some(prefix) = host.strip_suffix(".localhost") {
-        return !prefix.is_empty()
-            && host.len() <= 253
-            && prefix.split('.').all(|label| {
-                !label.is_empty()
-                    && label.len() <= 63
-                    && label
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                    && !label.starts_with('-')
-                    && !label.ends_with('-')
-            });
-    }
-    false
+    is_loopback_host(host)
 }
 
 /// Strictly validate and canonicalize `HGY_DOCS_URL` into `scheme://host[:port][/path]`:
@@ -1133,7 +1245,10 @@ impl BbaHttpClient {
             match tokio::time::timeout(attempt_timeout, client.request(req)).await {
                 Ok(Ok(resp)) => return Ok(resp),
                 Ok(Err(e)) => {
-                    if e.is_connect() && attempt < max_retries {
+                    let proxy_err = proxy_connect::find_proxy_connect_error(&e);
+                    let allow_retry = e.is_connect()
+                        && proxy_err.is_none_or(proxy_connect::ProxyConnectError::is_retryable);
+                    if allow_retry && attempt < max_retries {
                         let delay = GET_CONNECT_RETRY_BACKOFFS[attempt];
                         if started.elapsed().saturating_add(delay) < req_timeout {
                             attempt += 1;
@@ -1149,14 +1264,12 @@ impl BbaHttpClient {
                     } else {
                         String::new()
                     };
-                    let mut err = CliError::local(
-                        ErrorCode::ServiceUnavailable,
-                        format!("HTTP transport error ({url}){retry_suffix}: {e}"),
-                    );
-                    if !e.is_connect() {
-                        err.delivery_uncertain = true;
-                    }
-                    return Err(err);
+                    return Err(classify_transport_error(
+                        &e,
+                        url,
+                        &retry_suffix,
+                        "HTTP transport error",
+                    ));
                 }
                 Err(_) => {
                     let retry_suffix = if attempt > 0 {
@@ -1233,14 +1346,17 @@ impl BbaHttpClient {
 
         let status = resp.status();
         let resp_headers = resp.headers().clone();
+        let request_id = extract_request_id(&resp_headers);
         if status.is_redirection() {
-            return Err(CliError::local(
+            let mut err = CliError::local(
                 ErrorCode::InvalidInput,
                 format!(
                     "refusing HTTP redirect ({}) from `{url}` so credentials never leave the bound origin",
                     status.as_u16()
                 ),
-            ));
+            );
+            err.set_request_id(request_id);
+            return Err(err);
         }
         crate::version_skew::observe_response_headers(&canonical_origin, &resp_headers);
         let content_type = resp_headers
@@ -1253,11 +1369,16 @@ impl BbaHttpClient {
             self.timeout,
             MAX_RESPONSE_BYTES,
         )
-        .await?;
+        .await
+        .map_err(|mut err| {
+            err.set_request_id(request_id.clone());
+            err
+        })?;
         if !status.is_success() {
             if let Ok(err) = serde_json::from_slice::<ApiErrorBody>(&bytes) {
                 let mut cli_err = CliError::from_api_with_payment_required(err, None);
                 cli_err.server_http_status = Some(status.as_u16());
+                cli_err.set_request_id(request_id);
                 if status.is_server_error() {
                     cli_err.delivery_uncertain = true;
                 }
@@ -1268,6 +1389,7 @@ impl BbaHttpClient {
                 format_non_api_http_error(status, content_type.as_deref(), &bytes),
             );
             fallback.server_http_status = Some(status.as_u16());
+            fallback.set_request_id(request_id);
             if status.is_server_error() {
                 fallback.delivery_uncertain = true;
             }
@@ -1432,22 +1554,20 @@ impl BbaHttpClient {
                     format!("SSE connect timed out after {}s", self.timeout.as_secs()),
                 )
             })?
-            .map_err(|e| {
-                CliError::local(
-                    ErrorCode::ServiceUnavailable,
-                    format!("SSE transport error ({url}): {e}"),
-                )
-            })?;
+            .map_err(|e| classify_transport_error(&e, &url, "", "SSE transport error"))?;
 
         let status = resp.status();
+        let request_id = extract_request_id(resp.headers());
         if status.is_redirection() {
-            return Err(CliError::local(
+            let mut err = CliError::local(
                 ErrorCode::InvalidInput,
                 format!(
                     "refusing HTTP redirect ({}) from `{url}` so credentials never leave the bound origin",
                     status.as_u16()
                 ),
-            ));
+            );
+            err.set_request_id(request_id);
+            return Err(err);
         }
         crate::version_skew::observe_response_headers(&canonical_origin, resp.headers());
         if !status.is_success() {
@@ -1462,14 +1582,24 @@ impl BbaHttpClient {
                 self.timeout,
                 MAX_RESPONSE_BYTES,
             )
-            .await?;
+            .await
+            .map_err(|mut err| {
+                err.set_request_id(request_id.clone());
+                err
+            })?;
             if let Ok(err) = serde_json::from_slice::<ApiErrorBody>(&bytes) {
-                return Err(CliError::from_api_with_payment_required(err, None));
+                let mut cli_err = CliError::from_api_with_payment_required(err, None);
+                cli_err.server_http_status = Some(status.as_u16());
+                cli_err.set_request_id(request_id);
+                return Err(cli_err);
             }
-            return Err(CliError::local(
+            let mut fallback = CliError::local(
                 fallback_error_code_for_status(status),
                 format_non_api_http_error(status, content_type.as_deref(), &bytes),
-            ));
+            );
+            fallback.server_http_status = Some(status.as_u16());
+            fallback.set_request_id(request_id);
+            return Err(fallback);
         }
         Ok(resp)
     }
@@ -2077,14 +2207,17 @@ impl BbaHttpClient {
             .await?;
         let status = resp.status();
         let headers = resp.headers().clone();
+        let request_id = extract_request_id(&headers);
         if status.is_redirection() {
-            return Err(CliError::local(
+            let mut err = CliError::local(
                 ErrorCode::InvalidInput,
                 format!(
                     "refusing HTTP redirect ({}) from `{url}` so credentials never leave the bound origin",
                     status.as_u16()
                 ),
-            ));
+            );
+            err.set_request_id(request_id);
+            return Err(err);
         }
         let bytes = read_bounded_body_with_cap(
             resp.into_body(),
@@ -2092,14 +2225,20 @@ impl BbaHttpClient {
             self.timeout,
             MAX_RESPONSE_BYTES,
         )
-        .await?;
+        .await
+        .map_err(|mut err| {
+            err.set_request_id(request_id);
+            err
+        })?;
         Ok((status, headers, bytes))
     }
 
     fn http_error_from_probe(status: StatusCode, headers: &HeaderMap, bytes: &[u8]) -> CliError {
+        let request_id = extract_request_id(headers);
         if let Ok(err) = serde_json::from_slice::<ApiErrorBody>(bytes) {
             let mut cli_err = CliError::from_api_with_payment_required(err, None);
             cli_err.server_http_status = Some(status.as_u16());
+            cli_err.set_request_id(request_id);
             if status.is_server_error() {
                 cli_err.delivery_uncertain = true;
             }
@@ -2113,6 +2252,7 @@ impl BbaHttpClient {
             format_non_api_http_error(status, content_type, bytes),
         );
         fallback.server_http_status = Some(status.as_u16());
+        fallback.set_request_id(request_id);
         if status.is_server_error() {
             fallback.delivery_uncertain = true;
         }
@@ -2465,17 +2605,20 @@ impl BbaHttpClient {
 
         let status = resp.status();
         let resp_headers = resp.headers().clone();
+        let request_id = extract_request_id(&resp_headers);
         // Anchor the monotonic server clock immediately upon header arrival (before awaiting
         // response body transfer and JSON parsing) so slow body reads never look like clock skew.
         let server_clock = ServerClockAnchor::from_headers(&resp_headers);
         if status.is_redirection() {
-            return Err(CliError::local(
+            let mut err = CliError::local(
                 ErrorCode::InvalidInput,
                 format!(
                     "refusing HTTP redirect ({}) from `{url}` so credentials never leave the bound origin",
                     status.as_u16()
                 ),
-            ));
+            );
+            err.set_request_id(request_id);
+            return Err(err);
         }
         crate::version_skew::observe_response_headers(&canonical_origin, &resp_headers);
         let body_timeout = if max_response_bytes > MAX_RESPONSE_BYTES {
@@ -2497,6 +2640,7 @@ impl BbaHttpClient {
         )
         .await
         .map_err(|mut err| {
+            err.set_request_id(request_id.clone());
             if status.is_success() || status.is_server_error() {
                 err.delivery_uncertain = true;
             }
@@ -2517,6 +2661,7 @@ impl BbaHttpClient {
             if let Ok(err) = serde_json::from_slice::<ApiErrorBody>(&bytes) {
                 let mut cli_err = CliError::from_api_with_payment_required(err, payment_required);
                 cli_err.server_http_status = Some(status.as_u16());
+                cli_err.set_request_id(request_id);
                 if status.is_server_error() {
                     cli_err.delivery_uncertain = true;
                 }
@@ -2531,6 +2676,7 @@ impl BbaHttpClient {
             );
             fallback.set_payment_required(payment_required);
             fallback.server_http_status = Some(status.as_u16());
+            fallback.set_request_id(request_id);
             if status.is_server_error() {
                 fallback.delivery_uncertain = true;
             }
@@ -2550,6 +2696,8 @@ impl BbaHttpClient {
                 .and_then(|v| v.to_str().ok());
             let msg = format_non_api_http_error(status, content_type, &bytes);
             let mut err = CliError::local(ErrorCode::InternalError, msg);
+            err.server_http_status = Some(status.as_u16());
+            err.set_request_id(request_id);
             err.delivery_uncertain = true;
             err
         })?;

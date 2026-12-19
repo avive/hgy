@@ -67,6 +67,14 @@ if [ -n "$ENV_FILE" ]; then
         printf 'XDG_CACHE_HOME=%s\n' "$DIR/.cache"
         printf 'XDG_STATE_HOME=%s\n' "$DIR/.local/state"
         printf 'XDG_DATA_HOME=%s\n' "$DIR/.local/share"
+        # Clear any inherited proxy variables so non-proxy tests never talk to a host proxy;
+        # leave unset variables unset so proxy-reason checks still distinguish unset vs empty.
+        for var in HTTPS_PROXY https_proxy ALL_PROXY all_proxy NO_PROXY no_proxy HTTP_PROXY http_proxy; do
+            eval "is_set=\${$var+x}"
+            if [ -n "$is_set" ]; then
+                printf '%s=\n' "$var"
+            fi
+        done
     } >> "$ENV_FILE"
 else
     printf '%s\n' "$DIR"

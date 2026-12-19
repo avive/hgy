@@ -3100,12 +3100,22 @@ async fn cmd_watch_inner(
         .ensure_session_token(&mut ks, &opts.keystore_path, &pass)
         .await?;
     // Ensure this device has published/healthy PQ-MLS KeyPackages before entering the SSE loop so
-    // peers can start encrypted DMs while `hgy watch` is running.
-    let _ =
+    // peers can start encrypted DMs while `hgy watch` is running. Best-effort for ordinary server
+    // or local MLS issues, but never swallow a terminal proxy refusal / invalid proxy config.
+    if let Err(err) =
         crate::mls_sync::MlsSession::ensure_key_packages_best_effort(opts, &client, &mut ks, &pass)
-            .await;
+            .await
+        && err.is_non_retryable_network_error()
+    {
+        return Err(err);
+    }
     // Prune deleted/orphaned seller keys from the encrypted `item_keys` slot at startup (Doc 06 §4).
-    let _ = crate::cmd_item::keys_slot::prune_item_keys_slot(opts, &client, &mut ks, &pass).await;
+    if let Err(err) =
+        crate::cmd_item::keys_slot::prune_item_keys_slot(opts, &client, &mut ks, &pass).await
+        && err.is_non_retryable_network_error()
+    {
+        return Err(err);
+    }
 
     let mut filter_engine = if no_filter {
         None
@@ -3550,7 +3560,10 @@ async fn cmd_watch_inner(
                                 auth_err.body.message
                             );
                         }
-                        if once || auth_err.body.code == ErrorCode::CliOutdated {
+                        if once
+                            || auth_err.body.code == ErrorCode::CliOutdated
+                            || auth_err.is_non_retryable_network_error()
+                        {
                             let _ = stop_tx.send(true);
                             drain_and_flush(
                                 &mut join_set,
@@ -3587,7 +3600,10 @@ async fn cmd_watch_inner(
                 if err.body.code != ErrorCode::CliOutdated {
                     crate::cli_eprintln!("hgy watch: stream connect error: {}", err.body.message);
                 }
-                if once || err.body.code == ErrorCode::CliOutdated {
+                if once
+                    || err.body.code == ErrorCode::CliOutdated
+                    || err.is_non_retryable_network_error()
+                {
                     let _ = stop_tx.send(true);
                     drain_and_flush(
                         &mut join_set,

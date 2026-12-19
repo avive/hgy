@@ -303,6 +303,7 @@ pub async fn run_from_env() -> ExitCode {
             .then_some("hgy profile set-wallet --address <0x…>");
             let line = if json_stderr
                 || wallet_next_command.is_some()
+                || err.request_id().is_some()
                 || err.payment_required().is_some()
                 || err.hooks_floor_warning().is_some()
                 || err.settled_access_pass().is_some()
@@ -326,6 +327,9 @@ pub async fn run_from_env() -> ExitCode {
                             Value::String(crate::stderr_out::StderrLevel::Error.as_str().into()),
                         );
                         obj.entry("hint".to_string()).or_insert(Value::Null);
+                    }
+                    if let Some(rid) = err.request_id() {
+                        obj.insert("request_id".into(), Value::String(rid.to_string()));
                     }
                     if let Some(pr) = err.payment_required() {
                         obj.insert("payment_required".into(), Value::String(pr.to_string()));
@@ -3813,7 +3817,7 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         .post_json("/v1/signup/request", &req, None)
         .await
         .map_err(|mut err| {
-        if !err.parsed_from_api_error {
+        if !err.parsed_from_api_error && err.network_error().is_none() && err.body.hint.is_none() {
             err.body = err.body.with_hint(
                 "run `hgy signup` again on the same server and use the new token and code",
             );

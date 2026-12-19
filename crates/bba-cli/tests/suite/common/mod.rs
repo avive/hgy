@@ -1,1 +1,3 @@
+pub mod connect_proxy_double;
+pub mod https_test_server;
 pub mod market_relay_mock;

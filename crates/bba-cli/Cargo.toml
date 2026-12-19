@@ -42,6 +42,7 @@ http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 hyper-rustls.workspace = true
+tower-service.workspace = true
 lexopt.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -53,3 +54,5 @@ libc.workspace = true
 
 [dev-dependencies]
 pulldown-cmark.workspace = true
+rcgen.workspace = true
+tokio-rustls.workspace = true
