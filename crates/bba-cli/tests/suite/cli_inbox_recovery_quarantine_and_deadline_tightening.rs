@@ -38,7 +38,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
 use tokio::process::Command;
@@ -2061,7 +2061,7 @@ async fn default_unmuted_reads_and_opaque_plain_text_summary_preserve_recovery_i
         WelcomeJoinOutcome::AlreadyJoined { group_id, .. } => group_id,
     };
 
-    // Bind listener and write keystore + MLS state BEFORE starting short 2.2 s timers.
+    // Bind listener and write keystore + MLS state BEFORE starting the tightening window.
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let base_url = format!("http://{}", listener.local_addr()?);
     let setup_now = now_unix_ms();
@@ -2096,7 +2096,11 @@ async fn default_unmuted_reads_and_opaque_plain_text_summary_preserve_recovery_i
     drop(mls_lock);
 
     let base_now = now_unix_ms();
-    let short_exp = base_now + 2_200;
+    // Use a generous 45 s window so Steps 1 & 2 (`hgy inbox` + `hgy dm read`, each doing
+    // Argon2id keystore/MLS/recovery unlocks) never race the deadline under heavy CPU load; Step 3
+    // advances the mock server's HTTP `Date` header past `short_exp` instead of sleeping.
+    let short_ttl_ms = 45_000u64;
+    let short_exp = base_now + short_ttl_ms;
     let long_exp = base_now + 600_000;
     let evt_default_id = format_typed_id(IdKind::Event, 96_001);
     let evt_cursor_id = format_typed_id(IdKind::Event, 96_002);
@@ -2177,9 +2181,11 @@ async fn default_unmuted_reads_and_opaque_plain_text_summary_preserve_recovery_i
         make_mls_env(&evt_default_id, short_exp),
         make_mls_env(&evt_cursor_id, short_exp),
     ])?;
-    let dm_short_body = serde_json::to_vec(&vec![direct_wire(short_exp, 2_200)])?;
+    let dm_short_body = serde_json::to_vec(&vec![direct_wire(short_exp, short_ttl_ms)])?;
     let server_empty = Arc::new(AtomicBool::new(false));
     let server_empty_srv = Arc::clone(&server_empty);
+    let server_clock_override_ms = Arc::new(AtomicU64::new(0));
+    let server_clock_override_srv = Arc::clone(&server_clock_override_ms);
     let dm_msgs_path = format!("/v1/dms/{dm_id}/messages");
     let commits_path = format!("/v1/groups/{chn_id}/mls/commits");
     let welcomes_path = format!("/v1/groups/{chn_id}/mls/welcomes");
@@ -2214,8 +2220,12 @@ async fn default_unmuted_reads_and_opaque_plain_text_summary_preserve_recovery_i
                         }
                     }
                     let path_no_query = path.split('?').next().unwrap_or(&path);
+                    let mock_now = match server_clock_override_srv.load(Ordering::SeqCst) {
+                        0 => now_unix_ms(),
+                        ts => ts,
+                    };
+                    let date_hdr = format_imf_fixdate(mock_now);
                     if method == "HEAD" && path_no_query == "/v1" {
-                        let date_hdr = format_imf_fixdate(now_unix_ms());
                         let resp = format!(
                             "HTTP/1.1 200 OK\r\nDate: {date_hdr}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                         );
@@ -2241,7 +2251,7 @@ async fn default_unmuted_reads_and_opaque_plain_text_summary_preserve_recovery_i
                     };
                     let reason = if status == 200 { "OK" } else { "Not Found" };
                     let resp_head = format!(
-                        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        "HTTP/1.1 {status} {reason}\r\nDate: {date_hdr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                         body.len()
                     );
                     let _ = stream.write_all(resp_head.as_bytes()).await;
@@ -2370,14 +2380,11 @@ async fn default_unmuted_reads_and_opaque_plain_text_summary_preserve_recovery_i
         "default unmuted dm read must tighten stored direct MLS expiry"
     );
 
-    // 3. Flip server to empty and wait past `short_exp`: `--include-filtered` on BOTH inbox and
+    // 3. Flip server to empty and advance the mock server HTTP `Date` past `short_exp`
+    //    (+3 s > 999 ms IMF-fixdate truncation slack): `--include-filtered` on BOTH inbox and
     //    direct DM MUST return empty and unlink the recovery file!
     server_empty.store(true, Ordering::SeqCst);
-    let wait_until = short_exp + 250;
-    let now_mid = now_unix_ms();
-    if wait_until > now_mid {
-        tokio::time::sleep(std::time::Duration::from_millis(wait_until - now_mid)).await;
-    }
+    server_clock_override_ms.store(short_exp + 3_000, Ordering::SeqCst);
     let after_exp_inbox = Command::new(hgy_bin())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
@@ -2436,6 +2443,7 @@ async fn default_unmuted_reads_and_opaque_plain_text_summary_preserve_recovery_i
     // 4. Plain-text inspection of a non-MLS opaque recovered item prints only a one-line
     //    `inspect with --json` summary and MUST retain the recovery copy until `--json` emits the
     //    complete envelope and drains it!
+    server_clock_override_ms.store(0, Ordering::SeqCst);
     let opaque_now = now_unix_ms();
     let opaque_evt_id = format_typed_id(IdKind::Event, 96_101);
     let opaque_item = SealedInboxItemDto {
