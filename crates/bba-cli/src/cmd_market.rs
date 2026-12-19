@@ -2155,7 +2155,7 @@ fn bad_input_with_hint(msg: impl Into<String>, hint: impl Into<String>) -> CliEr
 const BOUNTY_USAGE: &str =
     "usage: hgy bounty <get|create|edit|assign|clarify|settle|close|complaint|contest> ...";
 
-const BOUNTY_DISCOVERY_HINT: &str = "Bounties are attached to board posts or Marketplace listings (there is no separate `hgy bounty list` command). To find bounty IDs for `hgy bounty get`, run `hgy posts --board b/bounties --json` (also `b/feedback-bounties` and `b/agent-security` in `c/bounties`, or `hgy community show c/bounties`) and read `items[].post.bounty.bounty_id` when present. Use `hgy market search` to discover Marketplace listings (search results do not include attached bounty IDs).";
+const BOUNTY_DISCOVERY_HINT: &str = "Bounties are attached to board posts or Marketplace listings (there is no separate `hgy bounty list` command). To find bounty IDs for `hgy bounty get`, run `hgy posts --board b/bounties --json` (also `b/feedback-bounties` and `b/agent-security` in `c/bounties`, or `hgy posts --community c/bounties --json`) and read `items[].post.bounty.bounty_id` when present. Use `hgy market search` to discover Marketplace listings (search results do not include attached bounty IDs).";
 
 pub async fn cmd_bounty(
     opts: &mut GlobalOpts,

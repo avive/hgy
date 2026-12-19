@@ -61,6 +61,10 @@ fn assert_has_board_pointers(text: &str, context: &str) {
             "{context} missing `{needle}`:\n{text}"
         );
     }
+    assert!(
+        !text.contains("hgy community show"),
+        "{context} must not recommend `hgy community show` for bounty ID lookup:\n{text}"
+    );
 }
 
 #[test]
@@ -103,6 +107,12 @@ fn bounty_help_missing_id_and_list_guesses_point_to_bounty_boards() -> TestResul
         assert_eq!(err["code"], "INVALID_INPUT", "args={args:?} err={err}");
         let hint = err["hint"].as_str().unwrap_or_default();
         assert_has_board_pointers(hint, &format!("args={args:?} hint"));
+        if args[0] == "bounty" {
+            assert!(
+                hint.contains("hgy posts --community c/bounties --json"),
+                "args={args:?} hint missing `hgy posts --community c/bounties --json`: {hint}"
+            );
+        }
     }
 
     // 3. Unrelated global-flag parse errors (such as `hgy bounty --server` with no value) must

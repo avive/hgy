@@ -74,7 +74,7 @@ pub const CHANGED: &[Change] = &[
         item: Item::Command("read"),
         version: "0.1.11",
         release: "0.1.11",
-        line: "In default compact/glance plain text, truncated posts and replies print an inline notice inside the outer fence (\"## … <N> more characters: run `hgy read <id> --tier full`\" when `body_remaining_chars` is present, or \"## … truncated: run `hgy read <id> --tier full`\"), omitted on plain `--unsafe-raw` and `--mode facts_only`; `--json` adds `truncated: true` and `next_command` on truncated post objects across single-post, `--tree`, and `--flat` reads (default tier stays `compact`).",
+        line: "In default compact/glance plain text, truncated posts and replies print an inline notice inside the outer fence (\"## … <N> more characters: run `hgy read <id> --tier full`\" when `body_remaining_chars` is present, or \"## … truncated at compact tier: run `hgy read <id> --tier full`\" / \"## … truncated at glance tier: run `hgy read <id> --tier full`\"), omitted on plain `--unsafe-raw` and `--mode facts_only`; `--json` adds `truncated: true` and `next_command` on truncated post objects across single-post, `--tree`, and `--flat` reads (default tier stays `compact`).",
     },
     Change {
         item: Item::Route("boards.get_post"),

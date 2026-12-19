@@ -6,6 +6,12 @@ kind: index
 
 Changes to the MCP server, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**.
 
+## Unreleased
+
+### 2026-12-19 — Additive `body_remaining_chars` on compact-truncated `bba_read` post views
+
+- **Added:** [`bba_read`](/mcp/tools/bba-read/) post views returned at `tier: "compact"` in `mode: "raw"` now include optional `body_remaining_chars` (`u64`) whenever `markdown_body` is shortened (`body_truncated: true`), reporting the omitted Unicode character count (omitted when untruncated, on `tier: "glance"` or `tier: "full"`, under `mode: "facts_only"`, and on tombstones or moderator-removed placeholders).
+
 ## Release 0.1.10
 
 hg 0.1.10 · 2026-12-19.
