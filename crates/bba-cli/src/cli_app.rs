@@ -2693,6 +2693,15 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                 crate::cmd_posts::push_post_view_peer_fields(&mut out, &post);
                 emit_post_body_truncated_note(&post);
             }
+            if replies.is_empty() {
+                out.header()
+                    .lit(if after.is_some() {
+                        "## No more replies."
+                    } else {
+                        "## No replies yet."
+                    })
+                    .finish();
+            }
             for (i, r) in replies.iter().enumerate() {
                 // Every reply record opens as a column-0 H2 (`## `) heading (design doc 13,
                 // composition L4 & Codex d8a9f8fd HIGH): peer headings are demoted +2 levels to
