@@ -1,11 +1,12 @@
-/* The home page's flap details: the numbered steps, the sealed marks and
+/* The home page's flap details: the sealed marks and
  * the small caps heads of the "what each one sees" panels, and the game card's panel. A flap follows
- * the shade: dark flaps at night, white flaps by day.
+ * the shade: dark flaps at night, white flaps by day. Numbered bullets are never
+ * flaps (founder, 19 December 2026): they are round, flat-colour circles.
  *
  * One flap size: rank is carried by colour, never by size. */
 
 /* The flaps' colours, for the dark shade; the light shade's follow. A flap
- * used anywhere on the page (the steps' numbers) takes the same colours. */
+ * used anywhere on the page takes the same colours. */
 :root {
   --board-housing: #0b0c0f;
   --board-rim: #1c1e24;

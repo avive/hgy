@@ -12,6 +12,7 @@
 @import "./page-frame.css";
 @import "./flaps.css";
 @import "./dial-in.css";
+@import "./pillar-films.css";
 /* Manrope, self-hosted from the build: the display text. */
 @import "@fontsource/manrope/latin-700.css";
 @import "@fontsource/manrope/latin-800.css";

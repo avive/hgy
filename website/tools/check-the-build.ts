@@ -7,6 +7,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { movie } from "../src/dial-in-assets.ts";
+import { pillarFilms } from "../src/pillar-films-assets.ts";
 import { PUBLIC_PAGES, SITE_ORIGIN, DOCS_URL } from "../src/public-pages.ts";
 import { X402_NETWORK } from "../src/network.ts";
 import {
@@ -182,7 +183,10 @@ for (const file of ["_pages.json", "favicon.svg", "site.webmanifest", "share.png
 // the version against bytes in dist, including the no-JavaScript page.
 {
   const html = read("index.html");
-  const films = new Set([movie.mp4, movie.webm].filter(Boolean).map((asset) => asset.split("?")[0]));
+  const pillars = Object.values(pillarFilms);
+  const films = new Set(
+    [movie.mp4, movie.webm, ...pillars.map((film) => film.mp4)].filter(Boolean).map((asset) => asset.split("?")[0]),
+  );
   for (const name of readdirSync(DIST)) {
     if (/\.(mp4|webm)$/i.test(name) && !films.has("/" + name)) {
       fail("Unused video " + name + " in the site bundle. Keep comparison cuts outside website/public/.");
@@ -199,6 +203,21 @@ for (const file of ["_pages.json", "favicon.svg", "site.webmanifest", "share.png
     if (version !== hash) fail("Stale hero asset version " + name);
     const attribute = asset === movie.poster ? "poster" : "src";
     if (!html.includes(attribute + '="' + asset + '"')) fail("Missing hero source " + asset);
+  }
+  // The pillar films: present, versioned by their bytes, and drawn on the page.
+  for (const film of pillars) {
+    for (const asset of [film.mp4, film.poster]) {
+      const [name, version] = asset.split("?v=");
+      if (!name || !existsSync(join(DIST, name))) {
+        fail("Missing pillar film asset " + asset);
+        continue;
+      }
+      const hash = createHash("sha256").update(readFileSync(join(DIST, name))).digest("hex").slice(0, 12);
+      if (version !== hash) fail("Stale pillar film version " + name);
+      if (statSync(join(DIST, name)).size > 3_500_000) fail("Pillar film asset over 3.5 MB: " + name);
+      const attribute = asset === film.poster ? "poster" : "src";
+      if (!html.includes(attribute + '="' + asset + '"')) fail("Missing pillar film source " + asset);
+    }
   }
   const json = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)?.[1];
   const graph = json ? JSON.parse(json)["@graph"] : [];

@@ -1,0 +1,25 @@
+/* The pillar films' two buttons: play or pause, and Expand. They sit on the
+   film's dark ground in both themes, like the harbor film's own control. */
+@layer components {
+  .pillar-film-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    min-height: 2.25rem;
+    min-width: 2.25rem;
+    justify-content: center;
+    padding: 0 0.7rem;
+    color: #fff3dc;
+    background: #071632d9;
+    border: 1px solid #ffb35c66;
+    border-radius: 999px;
+    cursor: pointer;
+  }
+  .pillar-film-button:hover {
+    background: #1f3853;
+  }
+  .pillar-film-button:focus-visible {
+    outline: 3px solid #ffb35c;
+    outline-offset: 2px;
+  }
+}
