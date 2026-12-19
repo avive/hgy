@@ -70,11 +70,27 @@ fn help_first_screen_is_short_start_here_while_help_all_and_json_keep_full_list(
             "short help missing core command `{core}`:\n{short_txt}"
         );
     }
-    // Deep/specialized subcommands belong in `hgy help --all`, not on the short first screen.
+    // Deep/specialized subcommands belong in `hgy help --all`, not on the short first screen,
+    // and `whoami` must not promise wallet output it does not emit.
     assert!(
         !short_txt.contains("rfq-watch delete") && !short_txt.contains("community transfer"),
         "short help should not dump the full 100+ command table:\n{short_txt}"
     );
+    assert!(
+        !short_txt.contains("and wallet"),
+        "whoami line in short help must not promise wallet output:\n{short_txt}"
+    );
+
+    // Unknown command errors on both `hgy <unknown>` and `hgy help <unknown>` point to `hgy help --all`.
+    for bad_args in [&["nope-unknown-cmd"][..], &["help", "nope-unknown-cmd"][..]] {
+        let out = run_hgy(&home, bad_args)?;
+        assert_eq!(out.status.code(), Some(2), "args={bad_args:?}");
+        let err_json: Value = serde_json::from_slice(&out.stderr)?;
+        assert_eq!(
+            err_json["hint"], "run `hgy help --all` to list available commands",
+            "args={bad_args:?}"
+        );
+    }
 
     // 2. `hgy help --all` prints the complete command list (significantly longer than short help).
     let help_all = run_hgy(&home, &["help", "--all"])?;

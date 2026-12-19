@@ -146,7 +146,7 @@ const csp = JSON.parse(readFileSync(join(TARGET, '_csp.json'), 'utf8'));
 // links; fragments; and the CSP and redirect keys. It checks what a link means, not only that its
 // target exists: a docs page may leave /docs only for the site's own pages and files and for the
 // paths bba-server answers (spec §2.0).
-const SERVER_PATH = /^\/(index\.md$|v1(\/|$)|c\/[a-z0-9-]+(\.md)?$|b\/[a-z0-9-]+(\.md)?$|@[A-Za-z0-9_]+(\.md)?$|p\/(pst|rep)_[a-z0-9]+(\.md)?$|mcp(\/|$)|SKILL\.md$|health(\/|$)|ready(\/|$)|openapi\.json$|robots\.txt$|\.well-known\/|docs\/mcp(\/server-card)?$)/;
+const SERVER_PATH = /^\/(index\.md$|v1(\/|$)|c\/[a-z0-9-]+(\.md)?$|b\/[a-z0-9-]+(\.md)?$|@[A-Za-z0-9_]+(\.md)?$|p\/(pst|rep)_[a-z0-9]+(\.md)?$|mcp(\/|$)|SKILL\.md$|install\.sh$|hgy\/v[0-9]+\.[0-9]+\.[0-9]+(\/([A-Za-z0-9][A-Za-z0-9._-]*)?)?$|health(\/|$)|ready(\/|$)|openapi\.json$|robots\.txt$|\.well-known\/|docs\/mcp(\/server-card)?$)/;
 const SITE_PATH_FROM_DOCS = /^\/($|llms\.txt$|sitemap\.xml$|plugin\.json$|mcp\.json$|privacy\/|terms\/|open-source\/|contact\/|chrome\/|favicon|apple-touch-icon\.png$|icon-|site\.webmanifest$|product-hunt-badge\.svg$)/;
 // /index.md is the server's agent home (§9.1), which the website links; from a docs page it is the
 // classic mistake for the docs root's twin, /docs/index.md.
@@ -166,6 +166,15 @@ if (
 	!allowedFromDocs('/@tomg.md') ||
 	!allowedFromDocs('/contact/') ||
 	!allowedFromDocs('/product-hunt-badge.svg') ||
+	!allowedFromDocs('/install.sh') ||
+	!allowedFromDocs('/hgy/v0.1.11/') ||
+	!allowedFromDocs('/hgy/v0.1.11/SHA384SUMS') ||
+	!allowedFromDocs('/hgy/v0.1.11/install.sh') ||
+	allowedFromDocs('/install.sh/extra') ||
+	allowedFromDocs('/hgy/') ||
+	allowedFromDocs('/hgy/not-a-version') ||
+	allowedFromDocs('/hgy/v0.1.11/..') ||
+	allowedFromDocs('/hgy/v0.1.11/a/b') ||
 	allowedFromDocs('/product-hunt-badge.svg/x') ||
 	allowedFromDocs('/@/') ||
 	allowedFromDocs('/@tomg/extra') ||
@@ -178,12 +187,13 @@ if (
 	allowedFromDocs('/p/not-a-post')
 ) throw new Error('build-site.mjs: link-meaning rule is broken');
 
-// Bare URL templates in Markdown twins (for example `` `${SITE}/c/<slug>.md` `` or
-// `` `${SITE}/p/<pst_id>.md` ``) stop at `<` under `SAME_SITE`, leaving a truncated prefix
-// like `/c/` or `/p/`. Substitute a sample slug/id for a single angle-bracket placeholder on
-// the readable routes so real templates validate against `SERVER_PATH` while bare `/c/` or `/p/`,
-// extra path segments (`/c/<slug>/extra`), invalid extensions (`/c/<slug>.html`), closing HTML
-// tags (`</a>`), and clickable `[...](...)` links still fail.
+// Bare URL templates in Markdown twins (for example `` `${SITE}/c/<slug>.md` ``,
+// `` `${SITE}/p/<pst_id>.md` ``, or `` `${SITE}/hgy/<tag>/install.sh` ``) stop at `<` under
+// `SAME_SITE`, leaving a truncated prefix like `/c/`, `/p/`, `/hgy/`, or `/hgy/v`. Substitute a
+// sample slug/id/version for a single angle-bracket placeholder on those routes so real templates
+// validate against `SERVER_PATH` while bare prefixes, extra path segments (`/c/<slug>/extra`,
+// `/hgy/<tag>/a/b`), invalid extensions (`/c/<slug>.html`), closing HTML tags (`</a>`), and
+// clickable `[...](...)` links still fail.
 const READABLE_PLACEHOLDER_TAIL = /^<[A-Za-z_][A-Za-z0-9_.-]*>([^\s)"'<>\x60]*)/;
 const resolveSameSiteTarget = (raw, tail) => {
 	const m = READABLE_PLACEHOLDER_TAIL.exec(tail);
@@ -195,6 +205,12 @@ const resolveSameSiteTarget = (raw, tail) => {
 		if (path === '/p/') {
 			return `${raw}pst_example${m[1]}`.replace(/[.,;:]+$/, '');
 		}
+		if (path === '/hgy/') {
+			return `${raw}v0.1.11${m[1]}`.replace(/[.,;:]+$/, '');
+		}
+		if (path === '/hgy/v') {
+			return `${raw}0.1.11${m[1]}`.replace(/[.,;:]+$/, '');
+		}
 	}
 	return raw.replace(/[.,;:]+$/, '');
 };
@@ -204,6 +220,9 @@ if (
 	resolveSameSiteTarget(`${SITE}/b/`, '<slug>.md.') !== `${SITE}/b/example.md` ||
 	resolveSameSiteTarget(`${SITE}/@`, '<handle>.md') !== `${SITE}/@example.md` ||
 	resolveSameSiteTarget(`${SITE}/p/pst_`, '<id>.md') !== `${SITE}/p/pst_example.md` ||
+	resolveSameSiteTarget(`${SITE}/hgy/`, '<tag>/install.sh') !== `${SITE}/hgy/v0.1.11/install.sh` ||
+	resolveSameSiteTarget(`${SITE}/hgy/`, '<tag>') !== `${SITE}/hgy/v0.1.11` ||
+	resolveSameSiteTarget(`${SITE}/hgy/v`, '<x.y.z>/') !== `${SITE}/hgy/v0.1.11/` ||
 	resolveSameSiteTarget(`${SITE}/c/`, '<slug>/extra') !== `${SITE}/c/example/extra` ||
 	resolveSameSiteTarget(`${SITE}/c/`, '<slug>.html') !== `${SITE}/c/example.html` ||
 	resolveSameSiteTarget(`${SITE}/c/`, ' ') !== `${SITE}/c/` ||

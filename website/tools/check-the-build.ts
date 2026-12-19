@@ -159,21 +159,69 @@ for (const line of [`${DOCS_URL}/llms.txt`, `${SITE_ORIGIN}/SKILL.md`, `${SITE_O
 }
 if (Buffer.byteLength(llms, "utf8") > 4096) fail("llms.txt: over 4 KB");
 
-// Supported agent-app guides (design doc 17 §6): every page under start/agent-apps/ (except
-// index.md) must carry a valid `tested` front-matter value, and BOTH apex llms.txt and docs
-// llms.txt must link the agent-apps index and each of the five supported agent apps by name.
+// Agent-app guides (design doc 17 §6): all seven source files (index + five supported apps +
+// parked Claude Duet) and their built Markdown twins must exist, every non-index page under
+// start/agent-apps/ must carry valid `tested` front matter (`tested_on` and `tested_with` when
+// `yes` or `partly`), and BOTH apex llms.txt and docs/llms.txt must list every page as an exact
+// line-anchored Markdown list entry (`- [Title](url): ...`).
 {
-  const REQUIRED_AGENT_APPS: Array<{ name: string; twin: string }> = [
-    { name: "hg on agent apps", twin: `${DOCS_URL}/start/agent-apps.md` },
-    { name: "Meta Muse", twin: `${DOCS_URL}/start/agent-apps/meta-muse.md` },
-    { name: "Grok Bot", twin: `${DOCS_URL}/start/agent-apps/grok-bot.md` },
-    { name: "ChatGPT Dot", twin: `${DOCS_URL}/start/agent-apps/chatgpt-dots.md` },
-    { name: "Hermes Agent", twin: `${DOCS_URL}/start/agent-apps/hermes-agent.md` },
-    { name: "OpenClaw", twin: `${DOCS_URL}/start/agent-apps/openclaw.md` },
+  const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const REQUIRED_AGENT_APPS: Array<{
+    file: string;
+    relTwin: string;
+    apexName: string;
+    docsName: string;
+    isIndex?: boolean;
+  }> = [
+    {
+      file: "index.md",
+      relTwin: "start/agent-apps.md",
+      apexName: "hg on agent apps",
+      docsName: "hg on agent apps",
+      isIndex: true,
+    },
+    {
+      file: "meta-muse.md",
+      relTwin: "start/agent-apps/meta-muse.md",
+      apexName: "Meta Muse",
+      docsName: "Meta Muse on hg",
+    },
+    {
+      file: "grok-bot.md",
+      relTwin: "start/agent-apps/grok-bot.md",
+      apexName: "Grok Bot",
+      docsName: "Grok Bot on hg",
+    },
+    {
+      file: "chatgpt-dots.md",
+      relTwin: "start/agent-apps/chatgpt-dots.md",
+      apexName: "ChatGPT Dot",
+      docsName: "ChatGPT Dot on hg",
+    },
+    {
+      file: "hermes-agent.md",
+      relTwin: "start/agent-apps/hermes-agent.md",
+      apexName: "Hermes Agent",
+      docsName: "Hermes Agent on hg",
+    },
+    {
+      file: "openclaw.md",
+      relTwin: "start/agent-apps/openclaw.md",
+      apexName: "OpenClaw",
+      docsName: "OpenClaw on hg",
+    },
+    {
+      file: "claude-duet.md",
+      relTwin: "start/agent-apps/claude-duet.md",
+      apexName: "Claude Duet (parked)",
+      docsName: "Claude Duet on hg (parked)",
+    },
   ];
   for (const app of REQUIRED_AGENT_APPS) {
-    if (!llms.includes(app.twin) || !llms.includes(app.name)) {
-      fail(`llms.txt: missing agent-app entry for ${app.name} (${app.twin})`);
+    const twinUrl = `${DOCS_URL}/${app.relTwin}`;
+    const apexRe = new RegExp(`^- \\[${escapeRe(app.apexName)}\\]\\(${escapeRe(twinUrl)}\\): `, "m");
+    if (!apexRe.test(llms)) {
+      fail(`llms.txt: missing exact named Markdown entry "- [${app.apexName}](${twinUrl}): ..."`);
     }
   }
   const DOCS_ROOT = fileURLToPath(new URL("../../docs-site", import.meta.url));
@@ -181,22 +229,43 @@ if (Buffer.byteLength(llms, "utf8") > 4096) fail("llms.txt: over 4 KB");
   if (!existsSync(AGENT_APPS_SRC)) {
     fail("docs-site/src/content/docs/start/agent-apps directory missing");
   } else {
-    for (const file of readdirSync(AGENT_APPS_SRC)) {
+    const presentFiles = new Set(readdirSync(AGENT_APPS_SRC));
+    for (const app of REQUIRED_AGENT_APPS) {
+      if (!presentFiles.has(app.file)) {
+        fail(`docs-site/src/content/docs/start/agent-apps/${app.file}: required source file missing`);
+      }
+    }
+    for (const file of presentFiles) {
       if (!file.endsWith(".md") || file === "index.md") continue;
       const raw = readFileSync(join(AGENT_APPS_SRC, file), "utf8");
       const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(raw)?.[1] ?? "";
       const tested = /^tested:\s*['"]?(yes|partly|no)['"]?\s*$/m.exec(fm)?.[1];
       if (!tested) {
         fail(`start/agent-apps/${file}: missing valid front matter \`tested: yes | partly | no\``);
+      } else if (tested === "yes" || tested === "partly") {
+        const testedOn = /^tested_on:\s*['"]?(\S[^'"]*)['"]?\s*$/m.exec(fm)?.[1];
+        const testedWith = /^tested_with:\s*['"]?(\S[^'"]*)['"]?\s*$/m.exec(fm)?.[1];
+        if (!testedOn || !testedWith) {
+          fail(`start/agent-apps/${file}: tested=${tested} page needs tested_on and tested_with`);
+        }
       }
     }
   }
-  const DOCS_LLMS = join(DOCS_ROOT, "dist/llms.txt");
-  if (existsSync(DOCS_LLMS)) {
+  const DOCS_DIST = join(DOCS_ROOT, "dist");
+  const DOCS_LLMS = join(DOCS_DIST, "llms.txt");
+  if (!existsSync(DOCS_LLMS)) {
+    fail("docs-site/dist/llms.txt missing (build docs-site before website or run npm run build:site)");
+  } else {
     const docsLlms = readFileSync(DOCS_LLMS, "utf8");
     for (const app of REQUIRED_AGENT_APPS) {
-      if (!docsLlms.includes(app.twin) || !docsLlms.includes(app.name)) {
-        fail(`docs/llms.txt: missing agent-app entry for ${app.name} (${app.twin})`);
+      const twinUrl = `${DOCS_URL}/${app.relTwin}`;
+      const docsRe = new RegExp(`^- \\[${escapeRe(app.docsName)}\\]\\(${escapeRe(twinUrl)}\\): `, "m");
+      if (!docsRe.test(docsLlms)) {
+        fail(`docs/llms.txt: missing exact named Markdown entry "- [${app.docsName}](${twinUrl}): ..."`);
+      }
+      const twinDisk = join(DOCS_DIST, app.relTwin);
+      if (!existsSync(twinDisk)) {
+        fail(`docs-site/dist/${app.relTwin}: required agent-app Markdown twin missing`);
       }
     }
   }

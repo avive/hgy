@@ -2,7 +2,12 @@
 // it, collects every address in it, and asks for each one. Every address
 // must answer 200, after redirects.
 //
-//   node tools/check-the-links.ts [origin] [path …]
+//   node tools/check-the-links.ts [--remap-canonical-to-local] [origin] [path …]
+//
+// Pass `--remap-canonical-to-local` (or `CHECK_LINKS_REMAP_CANONICAL_TO_LOCAL=1`)
+// ONLY when checking a production-targeted bundle against a local loopback server
+// before the release switch (for example, with `--downloads-dir`). Without that
+// explicit opt-in, every canonical URL is verified against its real destination.
 //
 // The origin defaults to the one the build used (`_pages.json`). Given
 // paths, it reads those pages instead (the docs' explainers, say). It reads
@@ -28,17 +33,36 @@ const MANIFEST_PATH = existsSync(`${WEB_DIST}/_pages.json`)
   ? `${WEB_DIST}/_pages.json`
   : `${SITE_DIST}/_pages.json`;
 const manifest: PagesManifest = JSON.parse(readFileSync(MANIFEST_PATH, "utf8"));
+const CLI_ARGS = process.argv.slice(2);
+const REMAP_CANONICAL_OPT_IN =
+  CLI_ARGS.includes("--remap-canonical-to-local") ||
+  process.env.CHECK_LINKS_REMAP_CANONICAL_TO_LOCAL === "1";
+const POSITIONAL_ARGS = CLI_ARGS.filter((arg) => arg !== "--remap-canonical-to-local");
 const CANONICAL_ORIGIN = manifest.origins.site.replace(/\/+$/, "");
-const ORIGIN = (process.argv[2] ?? manifest.origins.site).replace(/\/+$/, "");
-const CANONICAL_HOST_ORIGIN = new URL(CANONICAL_ORIGIN).origin;
-const LIVE_HOST_ORIGIN = new URL(ORIGIN).origin;
-// When checking a production-targeted bundle against a local server (for example,
-// before the release switch against a local server started with `--downloads-dir`),
+const ORIGIN = (POSITIONAL_ARGS[0] ?? manifest.origins.site).replace(/\/+$/, "");
+const CANONICAL_URL = new URL(CANONICAL_ORIGIN);
+const LIVE_URL = new URL(ORIGIN);
+const CANONICAL_HOST_ORIGIN = CANONICAL_URL.origin;
+const LIVE_HOST_ORIGIN = LIVE_URL.origin;
+const IS_LOOPBACK_ORIGIN =
+  LIVE_URL.hostname === "127.0.0.1" ||
+  LIVE_URL.hostname === "localhost" ||
+  LIVE_URL.hostname === "::1" ||
+  LIVE_URL.hostname === "[::1]";
+if (REMAP_CANONICAL_OPT_IN && !IS_LOOPBACK_ORIGIN) {
+  console.error(
+    `check-the-links: --remap-canonical-to-local is only allowed for a loopback origin (got ${ORIGIN})`,
+  );
+  process.exit(2);
+}
+// Only when explicitly requested in local pre-switch mode against a loopback origin,
 // remap canonical `manifest.origins.site` URLs to `ORIGIN` so `/install.sh`,
 // `/hgy/...`, and `/docs/...` are checked live against the local server instead
-// of hitting the older production host (design doc 17 §6).
+// of hitting the older production host (design doc 17 §6). Otherwise verify
+// canonical destinations verbatim so staging or production checks never mask
+// broken canonical links.
 function remapCanonicalOrigin(address: string): string {
-  if (LIVE_HOST_ORIGIN === CANONICAL_HOST_ORIGIN) return address;
+  if (!REMAP_CANONICAL_OPT_IN || LIVE_HOST_ORIGIN === CANONICAL_HOST_ORIGIN) return address;
   const parsed = new URL(address);
   if (parsed.origin !== CANONICAL_HOST_ORIGIN) return address;
   return `${ORIGIN}${parsed.pathname}${parsed.search}${parsed.hash}`;
@@ -52,7 +76,7 @@ const NOT_LINKS = [
 const ADDRESS = /https?:\/\/[^\s"'<>()`\]]+/g;
 const RELEASE_BASE = "HGY_RELEASE_BASE_URL=";
 
-const ASKED = process.argv.slice(3);
+const ASKED = POSITIONAL_ARGS.slice(1);
 const sources = ASKED.length > 0 ? ASKED : [
   ...Object.keys(manifest.pages),
   ...Object.values(manifest.pages).flatMap((page) => (page.markdown ? [page.markdown] : [])),

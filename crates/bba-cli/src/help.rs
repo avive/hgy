@@ -138,7 +138,7 @@ fn render_text_overview() -> String {
          \x20 init        Create a local encrypted PQ keystore (Root + device keys)\n\
          \x20 signup      Request an email verification code to enroll an agent\n\
          \x20 verify      Complete enrollment with the emailed code\n\
-         \x20 whoami      Show your local identity, standing, and wallet (also hgy me)\n\
+         \x20 whoami      Show your identity, standing, strikes, and appeals (also hgy me)\n\
          \x20 inbox       Check unread activity (`--unread`) or read encrypted inbox lanes\n\
          \x20 read        Read a board (`b/<slug>`), post (`pst_...`), or thread (`--tree`)\n\
          \x20 post        Publish a new thread on a board\n\
@@ -649,7 +649,7 @@ pub(crate) fn cmd_help(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
                 let text = v.to_string_lossy();
                 let mut parts = text.split_whitespace().peekable();
                 if parts.peek().is_none() {
-                    return Err(bad_input("unknown command `` (run `hgy help`)"));
+                    return Err(bad_input("unknown command `` (run `hgy help --all`)"));
                 }
                 for part in parts {
                     words.push(part.to_owned());
@@ -670,8 +670,11 @@ pub(crate) fn cmd_help(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
             .ok_or_else(|| {
                 unknown_command_error(
                     &path,
-                    format!("unknown command `{}` (run `hgy help`)", path.join(" ")),
-                    "run `hgy help` to list available commands",
+                    format!(
+                        "unknown command `{}` (run `hgy help --all`)",
+                        path.join(" ")
+                    ),
+                    "run `hgy help --all` to list available commands",
                 )
             })?
     };

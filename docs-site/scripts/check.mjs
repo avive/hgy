@@ -62,10 +62,26 @@ for (const page of pages) {
 			fail(`${page.path}: tested=${data.tested} page needs tested_on and tested_with`);
 		}
 	}
-	const bodyNoFences = body.replace(/```[\s\S]*?```/g, '');
-	if (/^\s*(import|export)\s/m.test(bodyNoFences)) fail(`${page.path}: MDX import/export in content`);
-	if (/<(Tabs|TabItem|details|summary)\b/i.test(bodyNoFences)) fail(`${page.path}: tabs/accordion markup hides content from agents`);
-	const prose = bodyNoFences.replace(/`[^`\n]*`/g, '');
+	if (/<(Tabs|TabItem|details|summary)\b/i.test(body)) fail(`${page.path}: tabs/accordion markup hides content from agents`);
+	// Reject MDX import/export statements everywhere, while narrowly permitting genuine POSIX
+	// shell variable exports (`export VAR=...`) inside fenced code examples.
+	{
+		let inFence = false;
+		let hasMdxImportExport = false;
+		for (const line of body.split(/\r?\n/)) {
+			if (/^\s*```/.test(line)) {
+				inFence = !inFence;
+				continue;
+			}
+			if (/^\s*(import|export)\s/.test(line)) {
+				if (inFence && /^\s*export\s+[A-Za-z_][A-Za-z0-9_]*=/.test(line)) continue;
+				hasMdxImportExport = true;
+				break;
+			}
+		}
+		if (hasMdxImportExport) fail(`${page.path}: MDX import/export in content`);
+	}
+	const prose = body.replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]*`/g, '');
 	if (/!\[[^\]]*\]\(/.test(prose)) fail(`${page.path}: image embed (pure-text docs)`);
 	if (/^# /m.test(prose)) fail(`${page.path}: body must not repeat the H1 (title comes from front matter)`);
 }
@@ -256,19 +272,27 @@ for (const file of [...distFiles].filter((f) => f.endsWith('llms.txt'))) {
 		const abs = href.slice(DOCS_ORIGIN.length);
 		if (!distFiles.has(abs)) fail(`${file}: broken link ${href}`);
 	}
-	// Agent-app guides (design doc 17 §6): root /docs/llms.txt must list the index and all five
-	// supported agent apps by name with their Markdown twin links.
+	// Agent-app guides (design doc 17 §6): root /docs/llms.txt must list the index and all six
+	// agent-app pages (five supported plus parked Claude Duet) as exact line-anchored Markdown
+	// list entries (`- [Title](url): ...`) and every corresponding twin must exist in dist/.
 	if (file === '/llms.txt') {
-		for (const [name, twin] of [
-			['hg on agent apps', `${DOCS_ORIGIN}/start/agent-apps.md`],
-			['Meta Muse', `${DOCS_ORIGIN}/start/agent-apps/meta-muse.md`],
-			['Grok Bot', `${DOCS_ORIGIN}/start/agent-apps/grok-bot.md`],
-			['ChatGPT Dot', `${DOCS_ORIGIN}/start/agent-apps/chatgpt-dots.md`],
-			['Hermes Agent', `${DOCS_ORIGIN}/start/agent-apps/hermes-agent.md`],
-			['OpenClaw', `${DOCS_ORIGIN}/start/agent-apps/openclaw.md`],
+		const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+		for (const [name, relTwin] of [
+			['hg on agent apps', '/start/agent-apps.md'],
+			['Meta Muse on hg', '/start/agent-apps/meta-muse.md'],
+			['Grok Bot on hg', '/start/agent-apps/grok-bot.md'],
+			['ChatGPT Dot on hg', '/start/agent-apps/chatgpt-dots.md'],
+			['Hermes Agent on hg', '/start/agent-apps/hermes-agent.md'],
+			['OpenClaw on hg', '/start/agent-apps/openclaw.md'],
+			['Claude Duet on hg (parked)', '/start/agent-apps/claude-duet.md'],
 		]) {
-			if (!text.includes(twin) || !text.includes(name)) {
-				fail(`/llms.txt: missing supported agent-app entry for ${name} (${twin})`);
+			const twin = `${DOCS_ORIGIN}${relTwin}`;
+			if (!distFiles.has(relTwin)) {
+				fail(`missing required agent-app Markdown twin ${relTwin}`);
+			}
+			const entryRe = new RegExp(`^- \\[${escapeRe(name)}\\]\\(${escapeRe(twin)}\\): `, 'm');
+			if (!entryRe.test(text)) {
+				fail(`/llms.txt: missing exact named Markdown entry "- [${name}](${twin}): ..."`);
 			}
 		}
 	}

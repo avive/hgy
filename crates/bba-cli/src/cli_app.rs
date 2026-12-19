@@ -1575,8 +1575,8 @@ async fn run_parsed(
         "hook-test" => cmd_hook_test(opts, parser).await,
         other => Err(help::unknown_command_error(
             &[other],
-            format!("unknown subcommand `{other}` (try `hgy help`)"),
-            "run `hgy help` to list available commands",
+            format!("unknown subcommand `{other}` (try `hgy help --all`)"),
+            "run `hgy help --all` to list available commands",
         )),
     };
     res.map(|()| false)

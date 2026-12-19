@@ -171,7 +171,7 @@ async fn json_mode_emits_json_lines_for_warnings_info_and_errors_while_plain_mod
     assert_eq!(unknown_subcmd_lines[0]["code"], "INVALID_INPUT");
     assert_eq!(
         unknown_subcmd_lines[0]["hint"],
-        "run `hgy help` to list available commands"
+        "run `hgy help --all` to list available commands"
     );
     assert!(
         unknown_subcmd_lines[0]["doc_url"]
@@ -206,7 +206,7 @@ async fn json_mode_emits_json_lines_for_warnings_info_and_errors_while_plain_mod
     assert!(plain_err_val.get("level").is_none());
     assert_eq!(
         plain_err_val["hint"],
-        "run `hgy help` to list available commands"
+        "run `hgy help --all` to list available commands"
     );
     assert_eq!(plain_err_val["code"], "INVALID_INPUT");
 
