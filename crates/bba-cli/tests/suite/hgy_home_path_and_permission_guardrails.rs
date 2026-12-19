@@ -60,7 +60,9 @@ fn write_mode(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
 async fn hgy_home_path_and_permission_guardrails() -> TestResult {
     let dir = TempDirGuard::new("guardrails")?;
     let home = dir.path().join("home");
+    let passwd_home = dir.path().join("passwd-home");
     fs::create_dir_all(&home)?;
+    fs::create_dir_all(&passwd_home)?;
     let pass_file = dir.path().join("pass.txt");
     write_mode(&pass_file, b"guardrail-pass-37\n", 0o600)?;
 
@@ -78,6 +80,7 @@ async fn hgy_home_path_and_permission_guardrails() -> TestResult {
     // and never touches `$HOME/.hgy` or `--keystore`.
     let assert_refused = |hgy_home_val: &str, use_explicit_ks: bool| {
         let home = home.clone();
+        let passwd_home = passwd_home.clone();
         let pass_file = pass_file.clone();
         let explicit_ks = explicit_ks.clone();
         let val = hgy_home_val.to_string();
@@ -85,6 +88,7 @@ async fn hgy_home_path_and_permission_guardrails() -> TestResult {
             let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"));
             cmd.env_clear()
                 .env("HOME", &home)
+                .env("BBA_TEST_PASSWD_HOME", &passwd_home)
                 .env("HGY_HOME", &val)
                 .env("HGY_PASSPHRASE_FILE", &pass_file)
                 .env("PATH", "/usr/bin:/bin")
@@ -163,6 +167,7 @@ async fn hgy_home_path_and_permission_guardrails() -> TestResult {
         let out_blank = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
             .env_clear()
             .env("HOME", &h)
+            .env("BBA_TEST_PASSWD_HOME", &passwd_home)
             .env("HGY_HOME", blank_val)
             .env("HGY_PASSPHRASE_FILE", &pass_file)
             .env("PATH", "/usr/bin:/bin")
@@ -183,6 +188,7 @@ async fn hgy_home_path_and_permission_guardrails() -> TestResult {
     let out_tilde = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
         .env_clear()
         .env("HOME", &tilde_home)
+        .env("BBA_TEST_PASSWD_HOME", &passwd_home)
         .env("HGY_HOME", "~/my-agent-state")
         .env("HGY_PASSPHRASE_FILE", &pass_file)
         .env("PATH", "/usr/bin:/bin")
@@ -201,6 +207,315 @@ async fn hgy_home_path_and_permission_guardrails() -> TestResult {
         fs::symlink_metadata(&created)?.permissions().mode() & 0o777,
         0o700
     );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn explicit_parent_dir_traversal_foreign_default_and_writable_warnings() -> TestResult {
+    let dir = TempDirGuard::new("parent-dir-hardening")?;
+    let home = dir.path().join("home");
+    let passwd_home = dir.path().join("passwd-home");
+    let valid_hgy_home = dir.path().join("valid-hgy-home");
+    fs::create_dir_all(&home)?;
+    fs::create_dir_all(&passwd_home)?;
+    fs::create_dir_all(&valid_hgy_home)?;
+    #[cfg(unix)]
+    fs::set_permissions(&valid_hgy_home, fs::Permissions::from_mode(0o700))?;
+
+    let pass_file = dir.path().join("pass.txt");
+    write_mode(&pass_file, b"guardrail-pass-37b\n", 0o600)?;
+
+    #[cfg(unix)]
+    {
+        // 1. Traversal (`..`) through missing segment must fail closed without creating `missing`
+        //    or chmodding the pre-existing ancestor directory.
+        let workspace = dir.path().join("workspace");
+        fs::create_dir_all(&workspace)?;
+        fs::set_permissions(&workspace, fs::Permissions::from_mode(0o755))?;
+        let bad_ks = workspace
+            .join("missing")
+            .join("..")
+            .join("keys")
+            .join("keystore.json");
+        let out_trav_ks = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("HOME", &home)
+            .env("BBA_TEST_PASSWD_HOME", &passwd_home)
+            .env("HGY_HOME", &valid_hgy_home)
+            .env("HGY_PASSPHRASE_FILE", &pass_file)
+            .env("PATH", "/usr/bin:/bin")
+            .args([
+                "--json",
+                "--keystore",
+                bad_ks.to_str().ok_or("utf8")?,
+                "init",
+                "--label",
+                "trav-ks",
+            ])
+            .output()
+            .await?;
+        assert!(
+            !out_trav_ks.status.success(),
+            "`..` keystore traversal must fail"
+        );
+        let trav_err: Value = serde_json::from_slice(&out_trav_ks.stderr)?;
+        assert!(
+            trav_err["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("..")),
+            "expected `..` refusal error: {trav_err}"
+        );
+        assert!(
+            !workspace.join("missing").exists(),
+            "missing dir before `..` must not be created"
+        );
+        assert!(
+            !workspace.join("keys").exists(),
+            "target dir after `..` must not be created"
+        );
+        assert_eq!(
+            fs::symlink_metadata(&workspace)?.permissions().mode() & 0o777,
+            0o755,
+            "existing workspace permissions must NEVER change on traversal attempt"
+        );
+
+        let good_ks = dir.path().join("clean-0700").join("ks.json");
+        let bad_backup = workspace.join("missing").join("..").join("backup.hex");
+        let out_trav_bk = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("HOME", &home)
+            .env("BBA_TEST_PASSWD_HOME", &passwd_home)
+            .env("HGY_PASSPHRASE_FILE", &pass_file)
+            .env("PATH", "/usr/bin:/bin")
+            .args([
+                "--json",
+                "--keystore",
+                good_ks.to_str().ok_or("utf8")?,
+                "init",
+                "--device-only",
+                "--root-backup-file",
+                bad_backup.to_str().ok_or("utf8")?,
+                "--label",
+                "trav-bk",
+            ])
+            .output()
+            .await?;
+        assert!(
+            !out_trav_bk.status.success(),
+            "`..` root-backup-file traversal must fail"
+        );
+        assert!(!workspace.join("missing").exists());
+        assert_eq!(
+            fs::symlink_metadata(&workspace)?.permissions().mode() & 0o777,
+            0o755
+        );
+
+        // 2. Explicit paths in an existing `0o755` dir keep `0o755` silently (no chmod, no warning).
+        let explicit_0755 = dir.path().join("explicit-0755");
+        fs::create_dir_all(&explicit_0755)?;
+        fs::set_permissions(&explicit_0755, fs::Permissions::from_mode(0o755))?;
+        let out_0755 = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("HOME", &home)
+            .env("BBA_TEST_PASSWD_HOME", &passwd_home)
+            .env("HGY_HOME", &valid_hgy_home)
+            .env("HGY_KEYSTORE", explicit_0755.join("ks.json"))
+            .env("HGY_PASSPHRASE_FILE", &pass_file)
+            .env("PATH", "/usr/bin:/bin")
+            .args(["--json", "init", "--label", "ok-755"])
+            .output()
+            .await?;
+        assert!(
+            out_0755.status.success(),
+            "0755 explicit dir failed: {}",
+            String::from_utf8_lossy(&out_0755.stderr)
+        );
+        assert_eq!(
+            fs::symlink_metadata(&explicit_0755)?.permissions().mode() & 0o777,
+            0o755
+        );
+        let stderr_0755 = String::from_utf8_lossy(&out_0755.stderr);
+        assert!(
+            !stderr_0755.contains("writable_parent_directory"),
+            "0755 is not group/world-writable and must not warn: {stderr_0755}"
+        );
+
+        // 3. Explicit `HGY_KEYSTORE` and `--root-backup-file` into existing group/world-writable
+        //    directories keep working without chmodding them, and emit a single one-line stderr
+        //    warning (plain and JSON modes) deduplicated per directory per process.
+        let shared_0777 = dir.path().join("shared-0777");
+        fs::create_dir_all(&shared_0777)?;
+        fs::set_permissions(&shared_0777, fs::Permissions::from_mode(0o777))?;
+        let ks_0777 = shared_0777.join("ks.json");
+        let bk_0777 = shared_0777.join("root-backup.hex");
+        let out_0777_plain = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("HOME", &home)
+            .env("BBA_TEST_PASSWD_HOME", &passwd_home)
+            .env("HGY_HOME", &valid_hgy_home)
+            .env("HGY_KEYSTORE", &ks_0777)
+            .env("HGY_PASSPHRASE_FILE", &pass_file)
+            .env("PATH", "/usr/bin:/bin")
+            .args([
+                "init",
+                "--device-only",
+                "--root-backup-file",
+                bk_0777.to_str().ok_or("utf8")?,
+                "--label",
+                "warn-777",
+            ])
+            .output()
+            .await?;
+        assert!(
+            out_0777_plain.status.success(),
+            "0777 explicit dir must keep working: {}",
+            String::from_utf8_lossy(&out_0777_plain.stderr)
+        );
+        assert!(ks_0777.is_file());
+        assert!(bk_0777.is_file());
+        assert_eq!(
+            fs::symlink_metadata(&shared_0777)?.permissions().mode() & 0o777,
+            0o777,
+            "existing writable explicit dir must never be chmod'ed"
+        );
+        let warn_lines_plain: Vec<&str> = std::str::from_utf8(&out_0777_plain.stderr)?
+            .lines()
+            .filter(|l| l.contains("group- or world-writable"))
+            .collect();
+        assert_eq!(
+            warn_lines_plain.len(),
+            1,
+            "expected exactly one warning line for shared 0777 dir, got stderr={}",
+            String::from_utf8_lossy(&out_0777_plain.stderr)
+        );
+
+        let shared_0775 = dir.path().join("shared-0775");
+        fs::create_dir_all(&shared_0775)?;
+        fs::set_permissions(&shared_0775, fs::Permissions::from_mode(0o775))?;
+        let out_0775_dot_json = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .current_dir(&shared_0775)
+            .env_clear()
+            .env("HOME", &home)
+            .env("BBA_TEST_PASSWD_HOME", &passwd_home)
+            .env("HGY_HOME", &valid_hgy_home)
+            .env("HGY_PASSPHRASE_FILE", &pass_file)
+            .env("PATH", "/usr/bin:/bin")
+            .args([
+                "--json",
+                "--keystore",
+                "./dot-ks.json",
+                "init",
+                "--label",
+                "warn-dot-775",
+            ])
+            .output()
+            .await?;
+        assert!(
+            out_0775_dot_json.status.success(),
+            "0775 `.` explicit dir must keep working: {}",
+            String::from_utf8_lossy(&out_0775_dot_json.stderr)
+        );
+        assert_eq!(
+            fs::symlink_metadata(&shared_0775)?.permissions().mode() & 0o777,
+            0o775
+        );
+        let _: Value = serde_json::from_slice(&out_0775_dot_json.stdout)?;
+        let warn_json_lines: Vec<Value> = std::str::from_utf8(&out_0775_dot_json.stderr)?
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|v| v["code"].as_str() == Some("writable_parent_directory"))
+            .collect();
+        assert_eq!(
+            warn_json_lines.len(),
+            1,
+            "expected one JSON warn line for 0775 `.`, stderr={}",
+            String::from_utf8_lossy(&out_0775_dot_json.stderr)
+        );
+        assert_eq!(warn_json_lines[0]["level"].as_str(), Some("warn"));
+
+        // 4. Failing command whose best-effort last-error sidecar lands in `0o777` dir must keep
+        //    stderr strictly a single JSON error object without warning pollution.
+        let out_err_0777 = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("HOME", &home)
+            .env("BBA_TEST_PASSWD_HOME", &passwd_home)
+            .env("HGY_CONNECT_RETRIES", "0")
+            .env("HGY_KEYSTORE", &ks_0777)
+            .env("PATH", "/usr/bin:/bin")
+            .args([
+                "--json",
+                "--server",
+                "http://127.0.0.1:1",
+                "read",
+                "pst_6h8k1ev8w0000",
+            ])
+            .output()
+            .await?;
+        assert!(!out_err_0777.status.success());
+        let err_single: Value = serde_json::from_slice(&out_err_0777.stderr)
+            .expect("stderr must remain a single JSON error object on failure");
+        assert!(err_single["code"].as_str().is_some(), "{err_single}");
+
+        // 5. Foreign-owned default `~/.hgy`, `~/.config/hgy`, and missing nested subdir under it
+        //    must be refused without modifying directory permissions.
+        #[cfg(feature = "test-doubles")]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            let foreign_home = dir.path().join("foreign-home");
+            let foreign_hgy = foreign_home.join(".hgy");
+            let foreign_cfg = foreign_home.join(".config").join("hgy");
+            fs::create_dir_all(&foreign_hgy)?;
+            fs::create_dir_all(&foreign_cfg)?;
+            fs::set_permissions(&foreign_hgy, fs::Permissions::from_mode(0o755))?;
+            fs::set_permissions(&foreign_cfg, fs::Permissions::from_mode(0o755))?;
+            let actual_uid = fs::symlink_metadata(&foreign_hgy)?.uid();
+            let wrong_euid = actual_uid.saturating_add(1);
+            let roots = vec![foreign_hgy.clone(), foreign_cfg.clone()];
+
+            for target in [
+                foreign_hgy.as_path(),
+                foreign_cfg.as_path(),
+                foreign_hgy.join("nested").as_path(),
+            ] {
+                let err = bba_cli::hooks_state::ensure_private_parent_dir_with_euid_for_test(
+                    target, "state", wrong_euid, &roots,
+                )
+                .expect_err("foreign-owned default hgy state tree must be refused");
+                assert!(
+                    err.contains("owned by uid"),
+                    "expected UID refusal error for {}: {err}",
+                    target.display()
+                );
+            }
+            assert!(!foreign_hgy.join("nested").exists());
+            assert_eq!(
+                fs::symlink_metadata(&foreign_hgy)?.permissions().mode() & 0o777,
+                0o755
+            );
+            assert_eq!(
+                fs::symlink_metadata(&foreign_cfg)?.permissions().mode() & 0o777,
+                0o755
+            );
+
+            // Direct helper call on a pre-existing loose directory must refuse without chmodding.
+            let loose_pre = dir.path().join("direct-create-loose");
+            fs::create_dir_all(&loose_pre)?;
+            fs::set_permissions(&loose_pre, fs::Permissions::from_mode(0o755))?;
+            let pre_err =
+                bba_cli::hooks_config::create_private_dir_0700_for_test(&loose_pre, "keystore")
+                    .expect_err("pre-existing 0755 dir passed to private dir creator must fail");
+            assert!(
+                pre_err.contains("mode 0700"),
+                "expected 0700 requirement error: {pre_err}"
+            );
+            assert_eq!(
+                fs::symlink_metadata(&loose_pre)?.permissions().mode() & 0o777,
+                0o755,
+                "pre-existing dir must never be chmod'ed on AlreadyExists/existing check"
+            );
+        }
+    }
 
     Ok(())
 }

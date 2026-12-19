@@ -98,6 +98,7 @@ fn write_mode(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
 
 async fn run_hgy(
     home: &Path,
+    passwd_home: &Path,
     hgy_home: &Path,
     pass_file: &Path,
     args: &[&str],
@@ -105,6 +106,7 @@ async fn run_hgy(
     tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
         .env_clear()
         .env("HOME", home)
+        .env("BBA_TEST_PASSWD_HOME", passwd_home)
         .env("HGY_HOME", hgy_home)
         .env("HGY_PASSPHRASE_FILE", pass_file)
         .env("PATH", "/usr/bin:/bin")
@@ -185,7 +187,9 @@ fn sample_following_post(now_ms: u64, evt_raw: u64, post_raw: u64) -> PostPageIt
 async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
     let dir = TempDirGuard::new("state-files")?;
     let home = dir.path().join("home");
+    let passwd_home = dir.path().join("passwd-home");
     fs::create_dir_all(&home)?;
+    fs::create_dir_all(&passwd_home)?;
     // Deliberately do NOT create `hgy_home` ahead of time so we also prove `hgy` creates it 0700.
     let hgy_home = dir.path().join("dedicated-hgy-home");
     let pass_file = dir.path().join("pass.txt");
@@ -811,7 +815,14 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
 
     // Part (a): No `hooks.toml` anywhere — initialize, enroll, group create, suppress inbox item,
     // failing command, and `watch --once --stdout`.
-    let out_init = run_hgy(&home, &hgy_home, &pass_file, &["init", "--label", "h2-dev"]).await?;
+    let out_init = run_hgy(
+        &home,
+        &passwd_home,
+        &hgy_home,
+        &pass_file,
+        &["init", "--label", "h2-dev"],
+    )
+    .await?;
     assert!(
         out_init.status.success(),
         "init failed: {}",
@@ -829,6 +840,7 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
 
     let out_signup = run_hgy(
         &home,
+        &passwd_home,
         &hgy_home,
         &pass_file,
         &[
@@ -850,6 +862,7 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
 
     let out_verify = run_hgy(
         &home,
+        &passwd_home,
         &hgy_home,
         &pass_file,
         &[
@@ -871,6 +884,7 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
 
     let out_grp = run_hgy(
         &home,
+        &passwd_home,
         &hgy_home,
         &pass_file,
         &["--server", &server_url, "group", "create"],
@@ -889,6 +903,7 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
 
     let out_mute = run_hgy(
         &home,
+        &passwd_home,
         &hgy_home,
         &pass_file,
         &["--server", &server_url, "mute", "keyword", "secret-noise"],
@@ -902,6 +917,7 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
 
     let out_inbox = run_hgy(
         &home,
+        &passwd_home,
         &hgy_home,
         &pass_file,
         &["--server", &server_url, "inbox", "--lane", "social"],
@@ -916,6 +932,7 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
     let out_fail = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
         .env_clear()
         .env("HOME", &home)
+        .env("BBA_TEST_PASSWD_HOME", &passwd_home)
         .env("HGY_HOME", &hgy_home)
         .env("HGY_PASSPHRASE_FILE", &pass_file)
         .env("HGY_CONNECT_RETRIES", "0")
@@ -932,6 +949,7 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
 
     let out_watch = run_hgy(
         &home,
+        &passwd_home,
         &hgy_home,
         &pass_file,
         &["--server", &server_url, "watch", "--once", "--stdout"],
@@ -981,6 +999,7 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
     let hooks_str = hooks_cfg.to_string_lossy().into_owned();
     let out_watch_hints = run_hgy(
         &home,
+        &passwd_home,
         &hgy_home,
         &pass_file,
         &[

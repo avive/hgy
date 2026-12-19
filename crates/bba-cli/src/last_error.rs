@@ -30,7 +30,8 @@ use crate::bad_input;
 use crate::client::{CliError, validate_server_origin_url};
 use crate::hooks_runtime::now_unix_ms;
 use crate::hooks_state::{
-    read_private_regular_file, with_private_file_lock, write_atomic_private_file,
+    read_private_regular_file, with_private_file_lock, with_private_file_lock_quiet,
+    write_atomic_private_file_quiet,
 };
 use crate::mls_state::LocalFileWipeOutcome;
 use bba_proto::ErrorCode;
@@ -203,7 +204,7 @@ pub fn record_last_error_best_effort(
     if bytes.len() > MAX_LAST_ERROR_FILE_BYTES {
         return;
     }
-    let _ = with_private_file_lock(&path, || {
+    let _ = with_private_file_lock_quiet(&path, || {
         // Under the lock, establish ownership of any pre-existing file before replacing it so an
         // unrelated user file or another keystore at the target path is never clobbered.
         #[cfg(unix)]
@@ -229,7 +230,7 @@ pub fn record_last_error_best_effort(
         {
             return Err("existing file is not a recognized hgy last-error sidecar".to_string());
         }
-        write_atomic_private_file(&path, &bytes)
+        write_atomic_private_file_quiet(&path, &bytes)
     });
 }
 

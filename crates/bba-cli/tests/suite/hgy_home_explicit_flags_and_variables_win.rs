@@ -103,8 +103,10 @@ fn explicit_vars_and_flags_beat_hgy_home_in_deterministic_resolvers() -> TestRes
 async fn hgy_home_explicit_flags_and_variables_win_e2e() -> TestResult {
     let dir = TempDirGuard::new("precedence")?;
     let home = dir.path().join("home");
+    let passwd_home = dir.path().join("passwd-home");
     let hgy_home = dir.path().join("hgy-home");
     fs::create_dir_all(&home)?;
+    fs::create_dir_all(&passwd_home)?;
     fs::create_dir_all(&hgy_home)?;
     #[cfg(unix)]
     fs::set_permissions(&hgy_home, fs::Permissions::from_mode(0o700))?;
@@ -119,6 +121,7 @@ async fn hgy_home_explicit_flags_and_variables_win_e2e() -> TestResult {
     let out_flag = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
         .env_clear()
         .env("HOME", &home)
+        .env("BBA_TEST_PASSWD_HOME", &passwd_home)
         .env("HGY_HOME", &hgy_home)
         .env("HGY_KEYSTORE", &env_ks)
         .env("HGY_PASSPHRASE_FILE", &pass_file)
@@ -145,6 +148,7 @@ async fn hgy_home_explicit_flags_and_variables_win_e2e() -> TestResult {
     let out_env_ks = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
         .env_clear()
         .env("HOME", &home)
+        .env("BBA_TEST_PASSWD_HOME", &passwd_home)
         .env("HGY_HOME", &hgy_home)
         .env("HGY_KEYSTORE", &env_ks)
         .env("HGY_PASSPHRASE_FILE", &pass_file)
@@ -306,6 +310,7 @@ async fn hgy_home_explicit_flags_and_variables_win_e2e() -> TestResult {
     let out_mls_env = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
         .env_clear()
         .env("HOME", &home)
+        .env("BBA_TEST_PASSWD_HOME", &passwd_home)
         .env("HGY_HOME", &hgy_home)
         .env("HGY_KEYSTORE", &env_ks)
         .env("HGY_MLS_STATE", &env_mls)
@@ -325,6 +330,7 @@ async fn hgy_home_explicit_flags_and_variables_win_e2e() -> TestResult {
     let out_mls_flag = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
         .env_clear()
         .env("HOME", &home)
+        .env("BBA_TEST_PASSWD_HOME", &passwd_home)
         .env("HGY_HOME", &hgy_home)
         .env("HGY_KEYSTORE", &env_ks)
         .env("HGY_MLS_STATE", &env_mls)

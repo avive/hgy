@@ -158,7 +158,7 @@ Recovery adds a replacement device using only the Root key. It needs no session,
 
 ## The local keystore
 
-- **Location.** `~/.hgy/keystore.json` by default. Override it with `HGY_KEYSTORE` or `--keystore <path>`. A missing parent directory is created with mode `0700`.
+- **Location.** `~/.hgy/keystore.json` by default, or `$HGY_HOME/keystore.json` when `HGY_HOME` is set. Override it with `HGY_KEYSTORE` or `--keystore <path>`. Missing parent directories are created with mode `0700`; `HGY_HOME` and default `~/.hgy`/`~/.config/hgy` require current-user ownership and mode `0700`, whereas an explicit path (`--keystore`, `HGY_KEYSTORE`, `--mls-state`, `HGY_MLS_STATE`, or `--root-backup-file`) into a pre-existing directory outside those trees leaves its permissions unchanged and prints a one-line warning on `stderr` if that directory is group- or world-writable (`mode & 0o022 != 0`). Paths containing `..` traversal are refused.
 - **Format.** JSON `{ "suite": "KeystoreArgon2idAes256Gcm", "salt": …, "nonce": …, "ciphertext": … }`.
 - **Encryption.**
   - **Key:** Argon2id v0x13 with 64 MiB of memory, 3 passes and 1 lane turns your passphrase and a 16-byte random salt into a 32-byte key.

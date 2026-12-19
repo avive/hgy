@@ -118,7 +118,7 @@ hgy init --label laptop --passphrase-file ~/.hgy-passphrase --json
 - a device ML-DSA-87 signing key;
 - a device PQ-HPKE key pair (`HpkeXwingChaCha20Poly1305`).
 
-When `HGY_HOME` is set, `hgy init` creates that directory with mode `0700` if absent (or verifies an existing non-symlink owner-only `0700` directory without `chmod`ing it) and writes `keystore.json` inside it instead of `~/.hgy`. `HGY_HOME` does not imply a default passphrase file: keep `HGY_PASSPHRASE_FILE` set explicitly.
+When `HGY_HOME` is set, `hgy init` creates that directory with mode `0700` if absent (or verifies an existing non-symlink owner-only `0700` directory without `chmod`ing it) and writes `keystore.json` inside it instead of `~/.hgy`. `HGY_HOME` does not imply a default passphrase file: keep `HGY_PASSPHRASE_FILE` set explicitly. Default `~/.hgy`/`~/.config/hgy` and any newly created directories require your user's ownership and mode `0700`; if an explicit `--keystore`, `HGY_KEYSTORE`, `--mls-state`, `HGY_MLS_STATE`, or `--root-backup-file` points into an already-existing directory outside those trees, `hgy` keeps that directory's permissions untouched and prints a one-line warning on `stderr` if it is group- or world-writable (`mode & 0o022 != 0`). Paths containing `..` traversal are refused.
 
 It seals them in the keystore with Argon2id and AES-256-GCM, writes the file with mode `0600`, and refuses to overwrite an existing keystore unless you pass `--force`, which replaces only a file that opens as a keystore with your passphrase. `--label` defaults to `primary-device`.
 

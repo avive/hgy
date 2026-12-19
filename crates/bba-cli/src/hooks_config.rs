@@ -959,40 +959,116 @@ pub(crate) fn parse_hgy_home_candidate_with_homes(
     Ok(Some(normalized))
 }
 
+fn dir_create_err(label: &str, msg: impl Into<String>) -> CliError {
+    if label == "HGY_HOME" {
+        hgy_home_err(msg)
+    } else {
+        bad_input(msg)
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn open_dir_nofollow(dir: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    opts.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+    opts.open(dir)
+}
+
+#[cfg(all(unix, feature = "test-doubles"))]
+pub fn create_private_dir_0700_for_test(dir: &Path, label: &str) -> Result<(), String> {
+    create_private_dir_0700(dir, label).map_err(|e| e.body.message)
+}
+
 #[cfg(unix)]
 pub(crate) fn create_private_dir_0700(dir: &Path, label: &str) -> Result<(), CliError> {
     use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
+    if dir.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(dir_create_err(
+            label,
+            format!(
+                "refusing path with `..` traversal for {label} directory {}; use a direct path without `..`",
+                dir.display()
+            ),
+        ));
+    }
+    let normalized: PathBuf = dir.components().collect();
+    if normalized.as_os_str().is_empty() {
+        return Err(dir_create_err(
+            label,
+            format!("refusing empty {label} directory path"),
+        ));
+    }
+    let euid = current_effective_uid().map_err(|e| dir_create_err(label, e))?;
+
     // Collect missing tail segments down from the deepest existing ancestor so every newly created
-    // segment (while leaving existing system/user ancestors untouched) gets mode 0700 verified.
+    // segment (while leaving existing system/user ancestors untouched) gets mode 0700 verified via
+    // a no-follow directory handle without ever chmodding an `AlreadyExists` directory.
     let mut missing_tail: Vec<PathBuf> = Vec::new();
-    let mut cursor = dir.to_path_buf();
+    let mut cursor = normalized;
     loop {
         match std::fs::symlink_metadata(&cursor) {
             Ok(meta) => {
                 // On macOS `/tmp` and `/var` are OS symlinks to `/private/...`; verify non-symlink
                 // via `metadata().is_dir()` when it is an already-existing ancestor above `missing_tail`,
-                // while rejecting any existing non-directory or user symlink leaf directly.
+                // while verifying any already-present target directory strictly via O_NOFOLLOW.
                 if missing_tail.is_empty() {
                     if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                        return Err(hgy_home_err(format!(
-                            "refusing symlink or non-directory {label} {}; point {label} at a dedicated private 0700 directory",
-                            cursor.display()
-                        )));
+                        return Err(dir_create_err(
+                            label,
+                            format!(
+                                "refusing symlink or non-directory {label} {}; point {label} at a dedicated private 0700 directory",
+                                cursor.display()
+                            ),
+                        ));
+                    }
+                    let handle = open_dir_nofollow(&cursor).map_err(|err| {
+                        dir_create_err(
+                            label,
+                            format!(
+                                "open existing {label} directory {} without following symlinks: {err}",
+                                cursor.display()
+                            ),
+                        )
+                    })?;
+                    let fmeta = handle.metadata().map_err(|err| {
+                        dir_create_err(
+                            label,
+                            format!("stat existing {label} {}: {err}", cursor.display()),
+                        )
+                    })?;
+                    let mode = fmeta.permissions().mode() & 0o777;
+                    if !fmeta.file_type().is_dir() || fmeta.uid() != euid || (mode & 0o077) != 0 {
+                        return Err(dir_create_err(
+                            label,
+                            format!(
+                                "{label} directory {} must be owned by current user (uid={euid}) with mode 0700 (found uid={}, mode={mode:04o})",
+                                cursor.display(),
+                                fmeta.uid()
+                            ),
+                        ));
                     }
                     return Ok(());
                 }
                 // Check intermediate ancestor is a directory (`metadata` follows OS `/tmp`/`/var`).
                 let target_meta = std::fs::metadata(&cursor).map_err(|err| {
-                    hgy_home_err(format!(
-                        "stat existing ancestor {} for {label}: {err}",
-                        cursor.display()
-                    ))
+                    dir_create_err(
+                        label,
+                        format!(
+                            "stat existing ancestor {} for {label}: {err}",
+                            cursor.display()
+                        ),
+                    )
                 })?;
                 if !target_meta.is_dir() {
-                    return Err(hgy_home_err(format!(
-                        "ancestor path {} for {label} is not a directory",
-                        cursor.display()
-                    )));
+                    return Err(dir_create_err(
+                        label,
+                        format!(
+                            "ancestor path {} for {label} is not a directory",
+                            cursor.display()
+                        ),
+                    ));
                 }
                 break;
             }
@@ -1007,51 +1083,63 @@ pub(crate) fn create_private_dir_0700(dir: &Path, label: &str) -> Result<(), Cli
                 cursor = parent.to_path_buf();
             }
             Err(e) => {
-                return Err(hgy_home_err(format!(
-                    "cannot stat {label} {}: {e}",
-                    cursor.display()
-                )));
+                return Err(dir_create_err(
+                    label,
+                    format!("cannot stat {label} {}: {e}", cursor.display()),
+                ));
             }
         }
     }
 
-    let euid = current_effective_uid().map_err(hgy_home_err)?;
     for segment in missing_tail.into_iter().rev() {
-        match std::fs::DirBuilder::new().mode(0o700).create(&segment) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        let created_by_us = match std::fs::DirBuilder::new().mode(0o700).create(&segment) {
+            Ok(()) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
             Err(e) => {
-                return Err(hgy_home_err(format!(
-                    "create private {label} {}: {e}",
-                    segment.display()
-                )));
+                return Err(dir_create_err(
+                    label,
+                    format!("create private {label} {}: {e}", segment.display()),
+                ));
             }
-        }
-        std::fs::set_permissions(&segment, std::fs::Permissions::from_mode(0o700)).map_err(
-            |err| {
-                hgy_home_err(format!(
-                    "set 0700 permissions on newly created {label} {}: {err}",
+        };
+        let handle = open_dir_nofollow(&segment).map_err(|err| {
+            dir_create_err(
+                label,
+                format!(
+                    "open {label} directory {} without following symlinks: {err}",
                     segment.display()
-                ))
-            },
-        )?;
-        let created_meta = std::fs::symlink_metadata(&segment).map_err(|err| {
-            hgy_home_err(format!(
-                "stat newly created {label} {}: {err}",
-                segment.display()
-            ))
+                ),
+            )
+        })?;
+        if created_by_us {
+            // Apply fchmod on the opened O_NOFOLLOW directory descriptor strictly for directories
+            // this call created (clearing any inherited setgid/default-ACL group/other bits), never
+            // modifying permissions on an `AlreadyExists` directory.
+            handle
+                .set_permissions(std::fs::Permissions::from_mode(0o700))
+                .map_err(|err| {
+                    dir_create_err(
+                        label,
+                        format!(
+                            "set 0700 permissions on newly created {label} {}: {err}",
+                            segment.display()
+                        ),
+                    )
+                })?;
+        }
+        let created_meta = handle.metadata().map_err(|err| {
+            dir_create_err(label, format!("stat {label} {}: {err}", segment.display()))
         })?;
         let mode = created_meta.permissions().mode() & 0o777;
-        if created_meta.file_type().is_symlink()
-            || !created_meta.file_type().is_dir()
-            || created_meta.uid() != euid
-            || (mode & 0o077) != 0
-        {
-            return Err(hgy_home_err(format!(
-                "newly created {label} {} failed private 0700 verification (uid={}, mode={mode:04o})",
-                segment.display(),
-                created_meta.uid()
-            )));
+        if !created_meta.file_type().is_dir() || created_meta.uid() != euid || (mode & 0o077) != 0 {
+            return Err(dir_create_err(
+                label,
+                format!(
+                    "{label} directory {} failed private 0700 verification (uid={}, mode={mode:04o})",
+                    segment.display(),
+                    created_meta.uid()
+                ),
+            ));
         }
     }
     Ok(())
@@ -1076,6 +1164,23 @@ fn validate_or_create_private_hgy_home(dir: &Path) -> Result<(), CliError> {
                         "HGY_HOME {} must be owned by the current user (uid={euid}) with mode 0700 (found uid={}, mode={mode:04o}); never chmoding pre-existing directory — point HGY_HOME at a dedicated private 0700 directory",
                         dir.display(),
                         meta.uid()
+                    )));
+                }
+                let handle = open_dir_nofollow(dir).map_err(|err| {
+                    hgy_home_err(format!(
+                        "open HGY_HOME {} without following symlinks: {err}",
+                        dir.display()
+                    ))
+                })?;
+                let fmeta = handle.metadata().map_err(|err| {
+                    hgy_home_err(format!("stat HGY_HOME {}: {err}", dir.display()))
+                })?;
+                let fmode = fmeta.permissions().mode() & 0o777;
+                if !fmeta.file_type().is_dir() || fmeta.uid() != euid || (fmode & 0o077) != 0 {
+                    return Err(hgy_home_err(format!(
+                        "HGY_HOME {} must be owned by the current user (uid={euid}) with mode 0700 (found uid={}, mode={fmode:04o}); never chmoding pre-existing directory — point HGY_HOME at a dedicated private 0700 directory",
+                        dir.display(),
+                        fmeta.uid()
                     )));
                 }
             }

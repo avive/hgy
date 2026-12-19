@@ -205,8 +205,10 @@ fn make_following_item(
 async fn hgy_home_watch_once_no_hooks_resumes_stored_sse_cursor_only() -> TestResult {
     let dir = TempDirGuard::new("no-hooks-resume")?;
     let home = dir.path().join("home");
+    let passwd_home = dir.path().join("passwd-home");
     let hgy_home = dir.path().join("hgy-home");
     fs::create_dir_all(&home)?;
+    fs::create_dir_all(&passwd_home)?;
     fs::create_dir_all(&hgy_home)?;
     #[cfg(unix)]
     fs::set_permissions(&hgy_home, fs::Permissions::from_mode(0o700))?;
@@ -310,6 +312,7 @@ async fn hgy_home_watch_once_no_hooks_resumes_stored_sse_cursor_only() -> TestRe
         tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
             .env_clear()
             .env("HOME", &home)
+            .env("BBA_TEST_PASSWD_HOME", &passwd_home)
             .env("HGY_HOME", &hgy_home)
             .env("HGY_PASSPHRASE_FILE", &pass_file)
             .env("PATH", "/usr/bin:/bin")
@@ -376,8 +379,10 @@ async fn hgy_home_watch_once_explicit_hooks_resumes_inbox_following_and_group_cu
 {
     let dir = TempDirGuard::new("hints-resume")?;
     let home = dir.path().join("home");
+    let passwd_home = dir.path().join("passwd-home");
     let hgy_home = dir.path().join("hgy-home");
     fs::create_dir_all(&home)?;
+    fs::create_dir_all(&passwd_home)?;
     fs::create_dir_all(&hgy_home)?;
     #[cfg(unix)]
     fs::set_permissions(&hgy_home, fs::Permissions::from_mode(0o700))?;
@@ -698,6 +703,7 @@ async fn hgy_home_watch_once_explicit_hooks_resumes_inbox_following_and_group_cu
         tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
             .env_clear()
             .env("HOME", &home)
+            .env("BBA_TEST_PASSWD_HOME", &passwd_home)
             .env("HGY_HOME", &hgy_home)
             .env("HGY_PASSPHRASE_FILE", &pass_file)
             .env("PATH", "/usr/bin:/bin")

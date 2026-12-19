@@ -247,69 +247,278 @@ pub fn read_private_regular_file(
     Ok(Some(raw))
 }
 
-/// Returns `true` when `dir` is a real (non-symlink), current-UID-owned directory at or inside
-/// `hgy`'s default `~/.hgy` or `~/.config/hgy` trees (via `$HOME` or OS `passwd` home).
-/// Never includes `HGY_HOME`, whose pre-existing permissions are verified strictly without `chmod`.
 #[cfg(unix)]
-fn is_hgy_owned_state_dir(dir: &Path, euid: u32) -> bool {
-    use std::os::unix::fs::MetadataExt as _;
-    let Ok(meta) = fs::symlink_metadata(dir) else {
-        return false;
-    };
-    if meta.file_type().is_symlink() || !meta.file_type().is_dir() || meta.uid() != euid {
-        return false;
+fn record_writable_dir_warned(dev: u64, ino: u64) -> bool {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    // Deduplicate writable-parent warnings within one CLI process without locks (`clippy.toml`
+    // forbids `Mutex`), while keeping separate test directories (`dev, ino`) independent.
+    const SLOTS: usize = 32;
+    #[allow(
+        clippy::declare_interior_mutable_const,
+        reason = "fixed-size lock-free AtomicU64 deduplication ring for per-process stderr warnings"
+    )]
+    const ZERO_SLOT: AtomicU64 = AtomicU64::new(0);
+    static WARNED_DEV_INO: [AtomicU64; SLOTS] = [ZERO_SLOT; SLOTS];
+
+    let mut x = dev.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ ino.rotate_left(29);
+    x ^= x >> 30;
+    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x ^= x >> 27;
+    let tag = x | 1;
+    let start = (tag as usize) % SLOTS;
+    for offset in 0..SLOTS {
+        let slot = &WARNED_DEV_INO[(start + offset) % SLOTS];
+        let cur = slot.load(Ordering::Acquire);
+        if cur == tag {
+            return false;
+        }
+        if cur == 0
+            && slot
+                .compare_exchange(0, tag, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        {
+            return true;
+        }
     }
-    let Ok(canon_dir) = fs::canonicalize(dir) else {
-        return false;
-    };
+    true
+}
+
+#[cfg(unix)]
+fn default_hgy_state_roots() -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Ok(home) = std::env::var("HOME")
         && !home.trim().is_empty()
     {
-        let h = PathBuf::from(home);
+        let h: PathBuf = Path::new(home.trim()).components().collect();
         roots.push(h.join(".hgy"));
         roots.push(h.join(".config").join("hgy"));
     }
     if let Some(pw_home) = crate::hooks_config::os_passwd_home_dir() {
-        roots.push(pw_home.join(".hgy"));
-        roots.push(pw_home.join(".config").join("hgy"));
+        let h: PathBuf = pw_home.components().collect();
+        roots.push(h.join(".hgy"));
+        roots.push(h.join(".config").join("hgy"));
     }
-    roots.into_iter().any(|root| {
-        fs::symlink_metadata(&root)
-            .is_ok_and(|m| m.file_type().is_dir() && !m.file_type().is_symlink() && m.uid() == euid)
-            && fs::canonicalize(&root).ok().is_some_and(|canon_root| {
-                canon_dir == canon_root || canon_dir.starts_with(&canon_root)
-            })
-    })
+    roots
+}
+
+/// Returns the default `hgy` state tree roots (`~/.hgy`, `~/.config/hgy` via `$HOME` or OS `passwd`
+/// home) that contain `dir` lexically or canonically — regardless of UID so a foreign-owned
+/// `~/.hgy` or `~/.config/hgy` cannot bypass ownership verification.
+/// Never includes `HGY_HOME`, whose pre-existing permissions are verified strictly without `chmod`.
+#[cfg(unix)]
+fn matching_default_hgy_state_roots(dir: &Path, custom_roots: Option<&[PathBuf]>) -> Vec<PathBuf> {
+    let canon_dir = fs::canonicalize(dir).ok();
+    let owned_roots;
+    let roots: &[PathBuf] = match custom_roots {
+        Some(r) => r,
+        None => {
+            owned_roots = default_hgy_state_roots();
+            &owned_roots
+        }
+    };
+    let mut matched = Vec::new();
+    for root in roots {
+        let lexical = dir == root || dir.starts_with(root);
+        let canonical = canon_dir.as_ref().is_some_and(|cd| {
+            fs::canonicalize(root)
+                .ok()
+                .is_some_and(|cr| cd == &cr || cd.starts_with(&cr))
+        });
+        if (lexical || canonical) && !matched.contains(root) {
+            matched.push(root.clone());
+        }
+    }
+    matched
+}
+
+#[cfg(unix)]
+fn verify_default_hgy_state_roots_owned(
+    dir: &Path,
+    label: &str,
+    euid: u32,
+    custom_roots: Option<&[PathBuf]>,
+) -> Result<bool, CliError> {
+    use std::os::unix::fs::MetadataExt as _;
+    let matched = matching_default_hgy_state_roots(dir, custom_roots);
+    if matched.is_empty() {
+        return Ok(false);
+    }
+    for root in matched {
+        match fs::symlink_metadata(&root) {
+            Ok(rmeta) => {
+                if rmeta.file_type().is_symlink() {
+                    return Err(crate::bad_input(format!(
+                        "refusing symlink {label} directory {}",
+                        root.display()
+                    )));
+                }
+                if !rmeta.file_type().is_dir() {
+                    return Err(crate::bad_input(format!(
+                        "{label} directory path {} is not a directory",
+                        root.display()
+                    )));
+                }
+                if rmeta.uid() != euid {
+                    return Err(crate::bad_input(format!(
+                        "refusing {label} directory {} owned by uid {} (expected {euid})",
+                        root.display(),
+                        rmeta.uid()
+                    )));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(CliError::local(
+                    ErrorCode::InternalError,
+                    format!("stat {label} directory {}: {e}", root.display()),
+                ));
+            }
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(unix)]
+fn emit_writable_parent_warning(parent: &Path, label: &str, mode: u32) {
+    let msg = format!(
+        "warning: {label} parent directory {} is group- or world-writable (mode {mode:04o}); move {label} files into a private 0700 directory or set HGY_HOME",
+        parent.display()
+    );
+    let hint = format!(
+        "move {label} files into a dedicated private 0700 directory (for example ~/.hgy or HGY_HOME)"
+    );
+    crate::stderr_out::emit_structured(
+        crate::stderr_out::StderrLevel::Warn,
+        Some("writable_parent_directory"),
+        &msg,
+        Some(&hint),
+        &msg,
+    );
+}
+
+#[cfg(unix)]
+fn open_existing_dir_for_shared_check(
+    dir: &Path,
+    label: &str,
+    allow_perm_denied_lstat_fallback: bool,
+) -> Result<(Option<File>, fs::Metadata), CliError> {
+    match crate::hooks_config::open_dir_nofollow(dir) {
+        Ok(handle) => {
+            let meta = handle.metadata().map_err(|e| {
+                CliError::local(
+                    ErrorCode::InternalError,
+                    format!("stat {label} directory {}: {e}", dir.display()),
+                )
+            })?;
+            Ok((Some(handle), meta))
+        }
+        Err(e)
+            if allow_perm_denied_lstat_fallback
+                && e.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            let meta = fs::symlink_metadata(dir).map_err(|se| {
+                CliError::local(
+                    ErrorCode::InternalError,
+                    format!("stat {label} directory {}: {se}", dir.display()),
+                )
+            })?;
+            Ok((None, meta))
+        }
+        Err(_) => match fs::symlink_metadata(dir) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    Err(crate::bad_input(format!(
+                        "refusing symlink {label} directory {}",
+                        dir.display()
+                    )))
+                } else if !meta.file_type().is_dir() {
+                    Err(crate::bad_input(format!(
+                        "{label} directory path {} is not a directory",
+                        dir.display()
+                    )))
+                } else {
+                    Err(CliError::local(
+                        ErrorCode::InternalError,
+                        format!(
+                            "open {label} directory {} without following symlinks failed",
+                            dir.display()
+                        ),
+                    ))
+                }
+            }
+            Err(se) => Err(CliError::local(
+                ErrorCode::InternalError,
+                format!("stat {label} directory {}: {se}", dir.display()),
+            )),
+        },
+    }
 }
 
 /// Shared fail-closed private parent directory helper for keystore, MLS state, inbox recovery,
 /// staging, watch cursors/DLQs, and spend ledgers:
-/// - Never follows or creates through a symlink on the target directory path (normalizing trailing
-///   `/` / `.` components before `symlink_metadata`).
+/// - Rejects any `..` (`ParentDir`) traversal before checking or creating directories.
+/// - Never follows or creates through a symlink on the target directory path (normalizing `.` and
+///   trailing slashes before inspecting or opening without following symlinks).
 /// - When `parent` targets `HGY_HOME` or a subdirectory under `HGY_HOME`, validates `HGY_HOME`
 ///   strictly (owner UID + `0700` without ever `chmod`ing a pre-existing directory) and ensures
-///   any newly created subdirectory is `0700`.
-/// - When `parent` already exists inside `~/.hgy` or `~/.config/hgy`, verifies owner UID and
-///   tightens permissions to `0o700`, propagating any permission-change error.
-/// - Never `chmod`s any other pre-existing directory (e.g. `--keystore ./ks.json` in a shared dir).
-/// - Creates new directories recursively via `0o700` + explicit `set_permissions(0o700)` +
-///   `symlink_metadata` UID/mode verification.
+///   any newly created subdirectory is `0700` via an `O_NOFOLLOW` directory handle.
+/// - When `parent` already exists inside `~/.hgy` or `~/.config/hgy`, verifies owner UID on both
+///   the root and target and tightens permissions to `0o700` via `fchmod`, refusing foreign UIDs
+///   without modifying permissions.
+/// - Keeps existing behavior for explicit pre-existing directories outside `HGY_HOME` and
+///   `~/.hgy`/`~/.config/hgy` (never `chmod`s them), emitting one warning line on `stderr` when
+///   such a directory is group- or world-writable (`mode & 0o022 != 0`).
+/// - Creates missing directories recursively at `0o700` via `O_NOFOLLOW` directory handles without
+///   ever `chmod`ing an `AlreadyExists` directory.
 pub(crate) fn ensure_private_parent_dir_shared(parent: &Path, label: &str) -> Result<(), CliError> {
-    if parent.as_os_str().is_empty() || parent == Path::new(".") {
-        let meta = fs::metadata(".").map_err(|e| {
-            CliError::local(ErrorCode::InternalError, format!("stat working dir .: {e}"))
-        })?;
-        if !meta.is_dir() {
-            return Err(crate::bad_input(format!(
-                "{label} directory `.` is not a directory"
-            )));
-        }
-        return Ok(());
+    ensure_private_parent_dir_shared_inner(parent, label, true, None, None)
+}
+
+#[cfg(all(unix, feature = "test-doubles"))]
+pub fn ensure_private_parent_dir_with_euid_for_test(
+    parent: &Path,
+    label: &str,
+    expected_euid: u32,
+    default_roots: &[PathBuf],
+) -> Result<(), String> {
+    ensure_private_parent_dir_shared_inner(
+        parent,
+        label,
+        false,
+        Some(expected_euid),
+        Some(default_roots),
+    )
+    .map_err(|e| e.body.message)
+}
+
+fn ensure_private_parent_dir_shared_inner(
+    parent: &Path,
+    label: &str,
+    warn_writable: bool,
+    expected_euid_override: Option<u32>,
+    default_roots_override: Option<&[PathBuf]>,
+) -> Result<(), CliError> {
+    #[cfg(not(unix))]
+    let _ = (expected_euid_override, default_roots_override);
+    if parent
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(crate::bad_input(format!(
+            "refusing path with `..` traversal for {label} directory {}; use a direct path without `..`",
+            parent.display()
+        )));
     }
     let clean_parent: PathBuf = parent.components().collect();
+    let is_dot = clean_parent.as_os_str().is_empty() || clean_parent == Path::new(".");
+    let target_path: &Path = if is_dot {
+        Path::new(".")
+    } else {
+        &clean_parent
+    };
+
     if let Some(hgy_home) = crate::hooks_config::configured_hgy_home_candidate()? {
-        if clean_parent == hgy_home || clean_parent.starts_with(&hgy_home) {
+        if !is_dot && (clean_parent == hgy_home || clean_parent.starts_with(&hgy_home)) {
             let validated_home = crate::hooks_config::resolve_hgy_home_dir()?.ok_or_else(|| {
                 crate::bad_input("HGY_HOME resolved to none while preparing subdirectory")
             })?;
@@ -319,53 +528,124 @@ pub(crate) fn ensure_private_parent_dir_shared(parent: &Path, label: &str) -> Re
             return ensure_private_subdir_strict(&clean_parent, label);
         }
         if hgy_home.exists()
+            && !fs::symlink_metadata(target_path).is_ok_and(|m| m.file_type().is_symlink())
             && let (Ok(canon_home), Ok(canon_parent)) =
-                (fs::canonicalize(&hgy_home), fs::canonicalize(&clean_parent))
+                (fs::canonicalize(&hgy_home), fs::canonicalize(target_path))
             && (canon_parent == canon_home || canon_parent.starts_with(&canon_home))
         {
             let _ = crate::hooks_config::resolve_hgy_home_dir()?;
-            return ensure_private_subdir_strict(&clean_parent, label);
+            if canon_parent == canon_home {
+                return Ok(());
+            }
+            return ensure_private_subdir_strict(target_path, label);
         }
     }
 
-    match fs::symlink_metadata(&clean_parent) {
+    match fs::symlink_metadata(target_path) {
         Ok(meta) => {
-            if meta.file_type().is_symlink() {
+            if !is_dot && meta.file_type().is_symlink() {
                 return Err(crate::bad_input(format!(
                     "refusing symlink {label} directory {}",
-                    clean_parent.display()
+                    target_path.display()
                 )));
             }
             if !meta.file_type().is_dir() {
                 return Err(crate::bad_input(format!(
                     "{label} directory path {} is not a directory",
-                    clean_parent.display()
+                    target_path.display()
                 )));
             }
             #[cfg(unix)]
             {
                 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-                let euid = crate::hooks_config::current_effective_uid()
-                    .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
-                if is_hgy_owned_state_dir(&clean_parent, euid) {
-                    if meta.uid() != euid {
+                let euid = match expected_euid_override {
+                    Some(uid) => uid,
+                    None => crate::hooks_config::current_effective_uid()
+                        .map_err(|e| CliError::local(ErrorCode::InternalError, e))?,
+                };
+                if verify_default_hgy_state_roots_owned(
+                    target_path,
+                    label,
+                    euid,
+                    default_roots_override,
+                )? {
+                    let (maybe_handle, verified_meta) =
+                        open_existing_dir_for_shared_check(target_path, label, true)?;
+                    if !is_dot && verified_meta.file_type().is_symlink() {
                         return Err(crate::bad_input(format!(
-                            "refusing {label} directory {} owned by uid {} (expected {euid})",
-                            clean_parent.display(),
-                            meta.uid()
+                            "refusing symlink {label} directory {}",
+                            target_path.display()
                         )));
                     }
-                    fs::set_permissions(&clean_parent, fs::Permissions::from_mode(0o700)).map_err(
-                        |e| {
+                    if !verified_meta.file_type().is_dir() {
+                        return Err(crate::bad_input(format!(
+                            "{label} directory path {} is not a directory",
+                            target_path.display()
+                        )));
+                    }
+                    if verified_meta.uid() != euid {
+                        return Err(crate::bad_input(format!(
+                            "refusing {label} directory {} owned by uid {} (expected {euid})",
+                            target_path.display(),
+                            verified_meta.uid()
+                        )));
+                    }
+                    let handle = maybe_handle.ok_or_else(|| {
+                        CliError::local(
+                            ErrorCode::InternalError,
+                            format!(
+                                "open {label} directory {} with 0700 access failed",
+                                target_path.display()
+                            ),
+                        )
+                    })?;
+                    handle
+                        .set_permissions(fs::Permissions::from_mode(0o700))
+                        .map_err(|e| {
                             CliError::local(
                                 ErrorCode::InternalError,
                                 format!(
                                     "set 0700 permissions on {label} directory {}: {e}",
-                                    clean_parent.display()
+                                    target_path.display()
                                 ),
                             )
-                        },
-                    )?;
+                        })?;
+                    let post_meta = handle.metadata().map_err(|e| {
+                        CliError::local(
+                            ErrorCode::InternalError,
+                            format!("stat {label} directory {}: {e}", target_path.display()),
+                        )
+                    })?;
+                    let post_mode = post_meta.permissions().mode() & 0o777;
+                    if post_meta.uid() != euid || (post_mode & 0o077) != 0 {
+                        return Err(crate::bad_input(format!(
+                            "{label} directory {} must be owned by current user (uid={euid}) with mode 0700 (found uid={}, mode={post_mode:04o})",
+                            target_path.display(),
+                            post_meta.uid()
+                        )));
+                    }
+                } else {
+                    let (_maybe_handle, verified_meta) =
+                        open_existing_dir_for_shared_check(target_path, label, true)?;
+                    if !is_dot && verified_meta.file_type().is_symlink() {
+                        return Err(crate::bad_input(format!(
+                            "refusing symlink {label} directory {}",
+                            target_path.display()
+                        )));
+                    }
+                    if !verified_meta.file_type().is_dir() {
+                        return Err(crate::bad_input(format!(
+                            "{label} directory path {} is not a directory",
+                            target_path.display()
+                        )));
+                    }
+                    let mode = verified_meta.permissions().mode() & 0o777;
+                    if warn_writable
+                        && (mode & 0o022) != 0
+                        && record_writable_dir_warned(verified_meta.dev(), verified_meta.ino())
+                    {
+                        emit_writable_parent_warning(target_path, label, mode);
+                    }
                 }
             }
             Ok(())
@@ -373,21 +653,32 @@ pub(crate) fn ensure_private_parent_dir_shared(parent: &Path, label: &str) -> Re
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             #[cfg(unix)]
             {
-                crate::hooks_config::create_private_dir_0700(&clean_parent, label)
+                let euid = match expected_euid_override {
+                    Some(uid) => uid,
+                    None => crate::hooks_config::current_effective_uid()
+                        .map_err(|err| CliError::local(ErrorCode::InternalError, err))?,
+                };
+                let _ = verify_default_hgy_state_roots_owned(
+                    target_path,
+                    label,
+                    euid,
+                    default_roots_override,
+                )?;
+                crate::hooks_config::create_private_dir_0700(target_path, label)
             }
             #[cfg(not(unix))]
             {
-                fs::create_dir_all(&clean_parent).map_err(|err| {
+                fs::create_dir_all(target_path).map_err(|err| {
                     CliError::local(
                         ErrorCode::InternalError,
-                        format!("create {label} directory {}: {err}", clean_parent.display()),
+                        format!("create {label} directory {}: {err}", target_path.display()),
                     )
                 })
             }
         }
         Err(e) => Err(CliError::local(
             ErrorCode::InternalError,
-            format!("stat {label} directory {}: {e}", clean_parent.display()),
+            format!("stat {label} directory {}: {e}", target_path.display()),
         )),
     }
 }
@@ -395,7 +686,7 @@ pub(crate) fn ensure_private_parent_dir_shared(parent: &Path, label: &str) -> Re
 fn ensure_private_subdir_strict(dir: &Path, label: &str) -> Result<(), CliError> {
     match fs::symlink_metadata(dir) {
         Ok(meta) => {
-            if meta.file_type().is_symlink() {
+            if dir != Path::new(".") && meta.file_type().is_symlink() {
                 return Err(crate::bad_input(format!(
                     "refusing symlink {label} directory {}",
                     dir.display()
@@ -418,6 +709,26 @@ fn ensure_private_subdir_strict(dir: &Path, label: &str) -> Result<(), CliError>
                         "{label} directory {} must be owned by current user (uid={euid}) with mode 0700 (found uid={}, mode={mode:04o})",
                         dir.display(),
                         meta.uid()
+                    )));
+                }
+                let handle = crate::hooks_config::open_dir_nofollow(dir).map_err(|e| {
+                    crate::bad_input(format!(
+                        "open {label} directory {} without following symlinks: {e}",
+                        dir.display()
+                    ))
+                })?;
+                let fmeta = handle.metadata().map_err(|e| {
+                    CliError::local(
+                        ErrorCode::InternalError,
+                        format!("stat {label} directory {}: {e}", dir.display()),
+                    )
+                })?;
+                let fmode = fmeta.permissions().mode() & 0o777;
+                if !fmeta.file_type().is_dir() || fmeta.uid() != euid || (fmode & 0o077) != 0 {
+                    return Err(crate::bad_input(format!(
+                        "{label} directory {} must be owned by current user (uid={euid}) with mode 0700 (found uid={}, mode={fmode:04o})",
+                        dir.display(),
+                        fmeta.uid()
                     )));
                 }
             }
@@ -450,16 +761,31 @@ fn ensure_private_subdir_strict(dir: &Path, label: &str) -> Result<(), CliError>
 /// Applies `0o700` ONLY when creating a new directory or when `parent` lies inside `hgy`'s own
 /// default state/config trees (`~/.hgy`, `~/.config/hgy`). Never `chmod`s an unrelated pre-existing
 /// directory or a pre-existing `HGY_HOME`.
-fn ensure_parent_dir_for_private_file(parent: &Path) -> Result<(), String> {
-    ensure_private_parent_dir_shared(parent, "state").map_err(|e| e.body.message)
+fn ensure_parent_dir_for_private_file(parent: &Path, warn_writable: bool) -> Result<(), String> {
+    ensure_private_parent_dir_shared_inner(parent, "state", warn_writable, None, None)
+        .map_err(|e| e.body.message)
 }
 
 /// Atomically write a private (`0o600` on Unix) file via unique temp file + `sync_all` + `rename`,
 /// refusing symlinks and group/world-writable files on the target path.
 pub fn write_atomic_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_atomic_private_file_inner(path, bytes, true)
+}
+
+/// Best-effort silent variant of [`write_atomic_private_file`] that suppresses writable-parent
+/// stderr warnings (used for background error sidecar recording that must never alter stderr JSON).
+pub fn write_atomic_private_file_quiet(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_atomic_private_file_inner(path, bytes, false)
+}
+
+fn write_atomic_private_file_inner(
+    path: &Path,
+    bytes: &[u8],
+    warn_writable: bool,
+) -> Result<(), String> {
     ensure_not_symlink_if_exists(path)?;
     if let Some(parent) = path.parent() {
-        ensure_parent_dir_for_private_file(parent)?;
+        ensure_parent_dir_for_private_file(parent, warn_writable)?;
     }
     let rand = random_bytes::<8>().map_err(|e| format!("rng failed: {e}"))?;
     let mut suffix = String::with_capacity(16);
@@ -511,9 +837,10 @@ impl Drop for PrivateFileLockGuard {
 fn acquire_private_lock_with_suffix(
     target_path: &Path,
     suffix: &str,
+    warn_writable: bool,
 ) -> Result<PrivateFileLockGuard, String> {
     if let Some(parent) = target_path.parent() {
-        ensure_parent_dir_for_private_file(parent)?;
+        ensure_parent_dir_for_private_file(parent, warn_writable)?;
     }
     let file_name = target_path
         .file_name()
@@ -605,7 +932,7 @@ fn acquire_private_lock_with_suffix(
 /// `hgy watch --replay-dlq` runs so overlapping replays cannot double-dispatch identical DLQ
 /// entries, while keeping the short-lived `.<dlq>.lock` free for live `hgy watch` appends.
 pub fn acquire_dlq_replay_lock(dlq_path: &Path) -> Result<PrivateFileLockGuard, String> {
-    acquire_private_lock_with_suffix(dlq_path, ".replay.lock")
+    acquire_private_lock_with_suffix(dlq_path, ".replay.lock", true)
 }
 
 /// Acquire an exclusive OS interprocess advisory lock on a companion `.<name>.lock` file beside
@@ -614,7 +941,16 @@ pub fn with_private_file_lock<T>(
     target_path: &Path,
     f: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
-    let _guard = acquire_private_lock_with_suffix(target_path, ".lock")?;
+    let _guard = acquire_private_lock_with_suffix(target_path, ".lock", true)?;
+    f()
+}
+
+/// Silent variant of [`with_private_file_lock`] suppressing writable-parent stderr warnings.
+pub fn with_private_file_lock_quiet<T>(
+    target_path: &Path,
+    f: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let _guard = acquire_private_lock_with_suffix(target_path, ".lock", false)?;
     f()
 }
 

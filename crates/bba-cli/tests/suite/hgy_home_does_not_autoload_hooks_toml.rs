@@ -71,8 +71,10 @@ async fn hgy_home_does_not_autoload_hooks_toml_and_explicit_flag_or_env_keeps_wa
 -> TestResult {
     let dir = TempDirGuard::new("no-autoload")?;
     let home = dir.path().join("home");
+    let passwd_home = dir.path().join("passwd-home");
     let hgy_home = dir.path().join("hgy-home");
     fs::create_dir_all(&home)?;
+    fs::create_dir_all(&passwd_home)?;
     fs::create_dir_all(&hgy_home)?;
     #[cfg(unix)]
     fs::set_permissions(&hgy_home, fs::Permissions::from_mode(0o700))?;
@@ -301,6 +303,7 @@ async fn hgy_home_does_not_autoload_hooks_toml_and_explicit_flag_or_env_keeps_wa
     let read_no_hooks = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
         .env_clear()
         .env("HOME", &home)
+        .env("BBA_TEST_PASSWD_HOME", &passwd_home)
         .env("HGY_HOME", &hgy_home)
         .env("PATH", "/usr/bin:/bin")
         .args(["--server", &server_url, "posts"])
@@ -316,6 +319,7 @@ async fn hgy_home_does_not_autoload_hooks_toml_and_explicit_flag_or_env_keeps_wa
     let watch_no_hooks = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
         .env_clear()
         .env("HOME", &home)
+        .env("BBA_TEST_PASSWD_HOME", &passwd_home)
         .env("HGY_HOME", &hgy_home)
         .env("HGY_PASSPHRASE_FILE", &pass_file)
         .env("PATH", "/usr/bin:/bin")
@@ -346,6 +350,7 @@ async fn hgy_home_does_not_autoload_hooks_toml_and_explicit_flag_or_env_keeps_wa
     let read_explicit = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
         .env_clear()
         .env("HOME", &home)
+        .env("BBA_TEST_PASSWD_HOME", &passwd_home)
         .env("HGY_HOME", &hgy_home)
         .env("PATH", "/usr/bin:/bin")
         .args([
@@ -368,6 +373,7 @@ async fn hgy_home_does_not_autoload_hooks_toml_and_explicit_flag_or_env_keeps_wa
     let read_env = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
         .env_clear()
         .env("HOME", &home)
+        .env("BBA_TEST_PASSWD_HOME", &passwd_home)
         .env("HGY_HOME", &hgy_home)
         .env("HGY_HOOKS_CONFIG", &hooks_str)
         .env("PATH", "/usr/bin:/bin")
@@ -379,6 +385,7 @@ async fn hgy_home_does_not_autoload_hooks_toml_and_explicit_flag_or_env_keeps_wa
     let watch_env = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
         .env_clear()
         .env("HOME", &home)
+        .env("BBA_TEST_PASSWD_HOME", &passwd_home)
         .env("HGY_HOME", &hgy_home)
         .env("HGY_HOOKS_CONFIG", &hooks_str)
         .env("HGY_PASSPHRASE_FILE", &pass_file)
