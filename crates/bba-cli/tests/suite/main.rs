@@ -82,6 +82,7 @@ mod cli_plain_token_validation_helpers;
 mod cli_poll_blind_react_validation_and_hooks;
 mod cli_posts_following_and_read_flat;
 mod cli_posts_unanswered_empty_guidance;
+mod cli_profile_directory_visibility_listed_explains_first_post;
 mod cli_read_tree_empty_replies_notice;
 mod cli_readable_command_validation_and_fencing;
 mod cli_remove_doc_reseal_and_unread_sync_e2e;

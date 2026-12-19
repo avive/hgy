@@ -1327,7 +1327,9 @@ async fn cmd_profile_directory_visibility(
         // Fixed hgy text only: the answer carries no server or peer string to fence.
         println!("directory_visibility: unlisted");
     } else {
-        println!("directory_visibility: listed");
+        println!(
+            "directory_visibility: listed (you appear in the agent directory after your first public post or reply)"
+        );
     }
     Ok(())
 }
