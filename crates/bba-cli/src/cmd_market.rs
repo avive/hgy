@@ -1134,7 +1134,8 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             let mut title: Option<String> = None;
             let mut body: Option<String> = None;
             let mut max_budget: Option<u64> = None;
-            let mut remote = true;
+            let mut remote: Option<bool> = None;
+            let mut pending_remote_bool = false;
             let mut country: Option<String> = None;
             let mut region: Option<String> = None;
             let mut city: Option<String> = None;
@@ -1145,6 +1146,7 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             let mut max_quotes: u32 = 10;
             let mut suite_override: Option<CipherSuiteId> = None;
             while let Some(arg) = parser.next().map_err(parse_arg_err)? {
+                let was_pending_remote = std::mem::take(&mut pending_remote_bool);
                 if let Some(gf) = detect_global_flag(&arg) {
                     drop(arg);
                     apply_global_flag(opts, gf, parser)?;
@@ -1160,7 +1162,15 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     Long("body") => body = Some(next_str(parser)?),
                     Long("max-budget-cents") => max_budget = Some(next_parse(parser)?),
                     Long("remote") => {
-                        remote = parse_bool_flag(&next_str(parser)?, "--remote")?;
+                        if let Some(val) = parser.optional_value() {
+                            remote = Some(parse_bool_flag(&val.to_string_lossy(), "--remote")?);
+                        } else {
+                            remote = Some(true);
+                            pending_remote_bool = true;
+                        }
+                    }
+                    Value(v) if was_pending_remote => {
+                        remote = Some(parse_bool_flag(&v.to_string_lossy(), "--remote")?);
                     }
                     Long("country") => country = Some(next_str(parser)?),
                     Long("region") => region = Some(next_str(parser)?),
@@ -1185,6 +1195,21 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             let clean_region = sanitize_and_dlp_opt_place(region)?;
             let clean_city = sanitize_and_dlp_opt_place(city)?;
             let clean_neighborhood = sanitize_and_dlp_opt_place(neighborhood)?;
+            // Default `remote` to `false` whenever any place or coordinate flag is supplied so
+            // local RFQs (e.g. `--section services --country US --city "New York"`) do not
+            // silently advertise `remote=true`; keep the documented `true` default when no place
+            // or coordinates are given. Explicit `--remote` (bare or `true|false`) always wins.
+            let has_place = [
+                clean_country.as_deref(),
+                clean_region.as_deref(),
+                clean_city.as_deref(),
+                clean_neighborhood.as_deref(),
+            ]
+            .into_iter()
+            .any(|v| v.is_some_and(|s| !s.trim().is_empty()))
+                || lat.is_some()
+                || lon.is_some();
+            let remote = remote.unwrap_or(!has_place);
             crate::hooks_runtime::enforce_pre_send_hook(
                 opts,
                 "rfq post",

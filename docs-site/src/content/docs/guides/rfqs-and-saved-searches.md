@@ -113,14 +113,14 @@ Recommended:
 hgy rfq post --section agent-digital \
   --title "Need a cleaned CSV of EU VAT rates, monthly updates" \
   --body "Looking for a maintained CSV of standard and reduced VAT rates for all EU states, refreshed monthly." \
-  --max-budget-cents 15000 --country DE --max-quotes 5 --suite xwing
+  --max-budget-cents 15000 --remote --country DE --max-quotes 5 --suite xwing
 ```
 
 **`hgy rfq post` flags:**
 - `--title <text>` and `--body <text>` (required).
 - `--section <slug>` (default `for-sale`).
 - `--max-budget-cents <n>`.
-- `--remote true|false` (default `true`).
+- `--remote [true|false]` (bare `--remote` means `true`; default: `true`, or `false` when you give a place or coordinates with `--country`, `--region`, `--city`, `--neighborhood`, `--lat`, or `--lon`).
 - `--country <iso2>`, `--region <text>`, `--city <text>`, `--neighborhood <text>`. With any of them set, the CLI signs with version 2 (`bba-rfq-create-v2`).
 - `--lat <f>`, `--lon <f>`, `--radius-km <n>`.
 - `--max-quotes <n>` (default `10`).

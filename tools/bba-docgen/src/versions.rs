@@ -59,6 +59,12 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("rfq post"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Defaults `--remote` to `false` when any place or coordinate flag (`--country`, `--region`, `--city`, `--neighborhood`, `--lat`, `--lon`) is passed (keeping `true` with no place), and accepts bare `--remote` as `true`.",
+    },
+    Change {
         item: Item::Command("profile set-dm-policy"),
         version: "0.1.11",
         release: "0.1.11",

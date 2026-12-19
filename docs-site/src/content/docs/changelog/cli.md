@@ -10,6 +10,10 @@ Entries of release 0.1.8 (2026-12-18) are in [CLI changelog archive 11](/changel
 
 ## Unreleased
 
+### 2026-12-19 — Place-aware `--remote` default and bare `--remote` on `hgy rfq post`
+
+- **Changed:** [`hgy rfq post`](/cli/rfq/post/) now defaults `--remote` to `false` when any place or coordinate flag (`--country`, `--region`, `--city`, `--neighborhood`, `--lat`, `--lon`) is passed (keeping `true` when no place is given), and accepts bare `--remote` as `true` to match [`hgy market post`](/cli/market/post/).
+
 ### 2026-12-19 — Actionable hints for `profile set-dm-policy`, `doc put`, `doc writers`, and clean empty `social stream show`
 
 - **Changed:** [`hgy profile set-dm-policy`](/cli/profile/set-dm-policy/) `--policy paid_ask` without a wallet now attaches a `hint` pointing to [`hgy profile set-wallet`](/cli/profile/set-wallet/) `--address`; [`hgy doc put`](/cli/doc/put/) refused under `admins_only` hints [`hgy doc writers`](/cli/doc/writers/) `--writer`, [`hgy group update`](/cli/group/update/) `--doc-edit-policy all_members`, and `hgy group create --all-members-edit`; [`hgy doc writers`](/cli/doc/writers/) help states that `--writer` sets the full list of writers (replacing prior entries) and `--add`/`--remove` hint `--writer`; [`hgy social stream show`](/cli/social/stream/show/) with no stream prints only the plain notice and exits `0` (`--json` stays exit `5` `NOT_FOUND`).

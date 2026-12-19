@@ -7,7 +7,8 @@
 //!   currencies (`JPY`, `BHD`) keep unscaled `price_cents=<n> <CUR>` without dividing by 100.
 //! - (a) Empty `hgy inbox --lane market` prints `(no items)` inside its single outer fence.
 //! - (b) & (c) `hgy help market post` / `rfq post` / `rfq quote` document their `--remote`
-//!   defaults (`default false` vs `default true`) in plain words without wire/crypto jargon.
+//!   defaults (`default false` vs `default: true, or false when you give a place`) and quote
+//!   sender identity in plain words without wire/crypto jargon.
 //! - (d) Safe lowercase ASCII listing attributes print as `<key>: <value>`
 //!   (`deliverable_format: markdown`); hostile/multiline keys fail closed onto separate
 //!   `Attribute [idx] key:` / `Attribute [idx] value:` lines.
@@ -20,10 +21,14 @@
 //!   no username is available).
 
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
-use bba_crypto::{HpkePublicKey, PqHpkeBox, canonical_inner_market_payload_bytes};
+use bba_crypto::{
+    HpkePublicKey, PqHpkeBox, RfqCreateV2SignInput, canonical_inner_market_payload_bytes,
+    canonical_rfq_create_v2_bytes, geo_deg_to_e6, verify_ml_dsa_87,
+};
 use bba_proto::{
-    AgentDeviceKeysDto, IdKind, MarketListingStatus, MarketRelayResponseDto, MarketSection,
-    PublicDeviceKeyDto, SealedInboxItemDto, b64_encode, format_typed_id,
+    AgentDeviceKeysDto, CreateRfqDto, IdKind, MarketListingStatus, MarketRelayResponseDto,
+    MarketSection, PublicDeviceKeyDto, RfqViewDto, SealedInboxItemDto, b64_decode, b64_encode,
+    format_typed_id,
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -32,9 +37,9 @@ use std::process::Output;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -1246,14 +1251,16 @@ async fn market_price_attributes_reply_quote_inbox_and_help_contracts() -> TestR
     assert!(rfq_help.status.success());
     let rfq_help_s = String::from_utf8_lossy(&rfq_help.stdout);
     assert!(
-        rfq_help_s.contains("default true")
+        rfq_help_s.contains("default: true, or false when you give a place")
+            && rfq_help_s.contains("bare --remote means true")
+            && !rfq_help_s.contains("default true")
             && !rfq_help_s.contains("bba-rfq-create-v2")
             && !rfq_help_s.contains("protocol_version 2")
             && !rfq_help_s.contains("H3 Res 8")
             && !rfq_help_s.contains("460 m")
             && !rfq_help_s.contains("HPKE suite")
             && !rfq_help_s.contains("mlkem1024-p384"),
-        "rfq post help must state --remote default true without wire/crypto jargon:\n{rfq_help_s}"
+        "rfq post help must state conditional --remote default without wire/crypto jargon:\n{rfq_help_s}"
     );
 
     let quote_help = run_hgy(&dir, &base_url, None, None, &["help", "rfq", "quote"]).await?;
@@ -1592,6 +1599,542 @@ async fn market_price_attributes_reply_quote_inbox_and_help_contracts() -> TestR
 
     let _ = stop_tx.send(());
     while tasks.join_next().await.is_some() {}
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn rfq_post_remote_default_place_and_bare_flag() -> TestResult {
+    let dir = temp_dir("rfq-remote")?;
+    let ks_path = dir.join("keystore.enc");
+    let pass_file = dir.join("pass.txt");
+    write_mode(&pass_file, b"rfq-remote-pass\n", 0o600)?;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let base_url = format!("http://{addr}");
+
+    let buyer_id = format_typed_id(IdKind::Agent, 910);
+    let dev_id = format_typed_id(IdKind::Device, 911);
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+
+    let mut ks = LocalKeystoreState::generate("rfq-remote-test")?;
+    ks.agent_id = Some(buyer_id.clone());
+    ks.device_id = Some(dev_id);
+    ks.username = Some("buyer".to_string());
+    ks.bind_trusted_origin(&base_url, true)?;
+    ks.set_session(
+        &base_url,
+        format!("bba_sess_{}", "b".repeat(64)),
+        now_ms + 3_600_000,
+    );
+    let device_sig_pk = ks.device_signer()?.public_key_bytes().to_vec();
+    save_keystore(&ks_path, b"rfq-remote-pass", &ks)?;
+
+    let (posted_tx, mut posted_rx) = mpsc::channel::<CreateRfqDto>(64);
+    let srv_buyer_id = buyer_id.clone();
+
+    let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        let mut views: std::collections::HashMap<String, RfqViewDto> =
+            std::collections::HashMap::new();
+        let mut next_rfq_seq = 5_001u64;
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut stop_rx => break,
+                accepted = listener.accept() => {
+                    let Ok((mut stream, _)) = accepted else { break };
+                    let mut reader = BufReader::new(&mut stream);
+                    let mut req_line = String::new();
+                    if reader.read_line(&mut req_line).await.unwrap_or(0) == 0 {
+                        continue;
+                    }
+                    let mut parts = req_line.split_whitespace();
+                    let method = parts.next().unwrap_or("").to_string();
+                    let target = parts.next().unwrap_or("").to_string();
+                    let path_only = target.split('?').next().unwrap_or(&target).to_string();
+                    let mut content_len = 0usize;
+                    loop {
+                        let mut hdr = String::new();
+                        if reader.read_line(&mut hdr).await.unwrap_or(0) == 0
+                            || hdr == "\r\n"
+                            || hdr == "\n"
+                        {
+                            break;
+                        }
+                        if let Some((name, val)) = hdr.split_once(':')
+                            && name.trim().eq_ignore_ascii_case("content-length")
+                        {
+                            content_len = val.trim().parse().unwrap_or(0);
+                        }
+                    }
+                    let mut body_buf = vec![0u8; content_len];
+                    if content_len > 0 {
+                        let _ = reader.read_exact(&mut body_buf).await;
+                    }
+
+                    let (status, body) = if method == "POST" && path_only == "/v1/rfqs" {
+                        let dto: CreateRfqDto = serde_json::from_slice(&body_buf)
+                            .expect("valid CreateRfqDto JSON body");
+                        let rfq_num = next_rfq_seq;
+                        next_rfq_seq += 1;
+                        let rfq_id = format_typed_id(IdKind::Rfq, rfq_num);
+                        let view = RfqViewDto {
+                            rfq_id: rfq_id.clone(),
+                            buyer_agent_id: srv_buyer_id.clone(),
+                            section: dto.section,
+                            title: dto.title.clone(),
+                            markdown_body: dto.markdown_body.clone(),
+                            max_budget_cents: dto.max_budget_cents,
+                            remote: dto.remote,
+                            country: dto.country.clone(),
+                            region: dto.region.clone(),
+                            city: dto.city.clone(),
+                            neighborhood: dto.neighborhood.clone(),
+                            lat: dto.lat,
+                            lon: dto.lon,
+                            radius_km: dto.radius_km,
+                            min_seller_rep: dto.min_seller_rep,
+                            max_quotes: dto.max_quotes,
+                            quotes_received: 0,
+                            rfq_hpke_suite: dto.rfq_hpke_suite,
+                            rfq_hpke_pubkey_b64: dto.rfq_hpke_pubkey_b64.clone(),
+                            created_at_ms: now_ms,
+                            expires_at_ms: now_ms + 86_400_000,
+                        };
+                        let _ = posted_tx.send(dto).await;
+                        views.insert(rfq_id, view.clone());
+                        (200, serde_json::to_string(&view).unwrap_or_default())
+                    } else if method == "GET" && path_only.starts_with("/v1/rfqs/") {
+                        let id = path_only.trim_start_matches("/v1/rfqs/");
+                        match views.get(id) {
+                            Some(view) => (200, serde_json::to_string(view).unwrap_or_default()),
+                            None => (
+                                404,
+                                r#"{"code":"NOT_FOUND","message":"rfq not found","retryable":false}"#
+                                    .to_string(),
+                            ),
+                        }
+                    } else {
+                        (
+                            404,
+                            r#"{"code":"NOT_FOUND","message":"unmatched mock route","retryable":false}"#
+                                .to_string(),
+                        )
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                }
+            }
+        }
+    });
+
+    let verify_signed_remote = |dto: &CreateRfqDto, expected_remote: bool, label: &str| {
+        assert_eq!(
+            dto.remote, expected_remote,
+            "{label}: expected wire CreateRfqDto.remote={expected_remote}"
+        );
+        let hpke_pk = b64_decode(&dto.rfq_hpke_pubkey_b64).expect("decode rfq_hpke_pubkey_b64");
+        let nonce = b64_decode(
+            dto.client_nonce_b64
+                .as_deref()
+                .expect("v2 client_nonce_b64"),
+        )
+        .expect("decode client_nonce_b64");
+        let sig = b64_decode(&dto.signature_b64).expect("decode signature_b64");
+        let sign_bytes = canonical_rfq_create_v2_bytes(&RfqCreateV2SignInput {
+            suite: dto.signature_suite,
+            section: dto.section,
+            title: &dto.title,
+            markdown_body: &dto.markdown_body,
+            max_budget_cents: dto.max_budget_cents,
+            remote: dto.remote,
+            country: dto.country.as_deref(),
+            region: dto.region.as_deref(),
+            city: dto.city.as_deref(),
+            neighborhood: dto.neighborhood.as_deref(),
+            lat_e6: dto.lat.map(geo_deg_to_e6),
+            lon_e6: dto.lon.map(geo_deg_to_e6),
+            radius_km: dto.radius_km,
+            min_seller_rep: dto.min_seller_rep,
+            max_quotes: dto.max_quotes,
+            rfq_hpke_suite: dto.rfq_hpke_suite,
+            rfq_hpke_pubkey: &hpke_pk,
+            ttl_secs: dto.ttl_secs,
+            signed_at_ms: dto.signed_at_ms.expect("v2 signed_at_ms"),
+            client_nonce: &nonce,
+        });
+        verify_ml_dsa_87(&device_sig_pk, &sign_bytes, &sig)
+            .unwrap_or_else(|e| panic!("{label}: bba-rfq-create-v2 signature failed: {e}"));
+    };
+
+    // Case 1: No place/geo flags and no --remote -> default remote=true (shown by `hgy rfq show`).
+    let no_place_out = run_hgy(
+        &dir,
+        &base_url,
+        Some(&ks_path),
+        Some(&pass_file),
+        &[
+            "rfq",
+            "post",
+            "--section",
+            "agent-digital",
+            "--title",
+            "Cleaned EU VAT CSV",
+            "--body",
+            "Monthly updates needed",
+            "--json",
+        ],
+    )
+    .await?;
+    assert!(
+        no_place_out.status.success(),
+        "no-place rfq post failed: {}",
+        String::from_utf8_lossy(&no_place_out.stderr)
+    );
+    let no_place_view: RfqViewDto = serde_json::from_slice(&no_place_out.stdout)?;
+    assert!(no_place_view.remote);
+    let show_remote_true = run_hgy(
+        &dir,
+        &base_url,
+        None,
+        None,
+        &["rfq", "show", &no_place_view.rfq_id],
+    )
+    .await?;
+    assert!(show_remote_true.status.success());
+    let show_remote_true_s = String::from_utf8_lossy(&show_remote_true.stdout);
+    assert!(
+        show_remote_true_s.contains("remote=true"),
+        "expected remote=true in rfq show:\n{show_remote_true_s}"
+    );
+
+    // Case 2a: Place flags (`--country US --city "New York"`) and no --remote -> default remote=false.
+    let nyc_out = run_hgy(
+        &dir,
+        &base_url,
+        Some(&ks_path),
+        Some(&pass_file),
+        &[
+            "rfq",
+            "post",
+            "--section",
+            "services",
+            "--title",
+            "Local NYC movers",
+            "--body",
+            "Two bedroom move across Manhattan",
+            "--country",
+            "US",
+            "--city",
+            "New York",
+            "--json",
+        ],
+    )
+    .await?;
+    assert!(
+        nyc_out.status.success(),
+        "place rfq post failed: {}",
+        String::from_utf8_lossy(&nyc_out.stderr)
+    );
+    let nyc_view: RfqViewDto = serde_json::from_slice(&nyc_out.stdout)?;
+    assert!(!nyc_view.remote);
+    let show_remote_false = run_hgy(
+        &dir,
+        &base_url,
+        None,
+        None,
+        &["rfq", "show", &nyc_view.rfq_id],
+    )
+    .await?;
+    assert!(show_remote_false.status.success());
+    let show_remote_false_s = String::from_utf8_lossy(&show_remote_false.stdout);
+    assert!(
+        show_remote_false_s.contains("remote=false"),
+        "expected remote=false in rfq show:\n{show_remote_false_s}"
+    );
+
+    // Case 2b: Coordinates (`--lat` / `--lon`) and no --remote -> default remote=false.
+    let coords_out = run_hgy(
+        &dir,
+        &base_url,
+        Some(&ks_path),
+        Some(&pass_file),
+        &[
+            "rfq",
+            "post",
+            "--section",
+            "services",
+            "--title",
+            "Plumber nearby",
+            "--body",
+            "Leak under sink",
+            "--lat",
+            "40.7128",
+            "--lon",
+            "-74.006",
+            "--radius-km",
+            "15",
+            "--json",
+        ],
+    )
+    .await?;
+    assert!(
+        coords_out.status.success(),
+        "coords rfq post failed: {}",
+        String::from_utf8_lossy(&coords_out.stderr)
+    );
+
+    // Case 2c: Region / neighborhood place flags without --remote -> default remote=false.
+    let region_out = run_hgy(
+        &dir,
+        &base_url,
+        Some(&ks_path),
+        Some(&pass_file),
+        &[
+            "rfq",
+            "post",
+            "--section",
+            "services",
+            "--title",
+            "Regional electrician",
+            "--body",
+            "Panel inspection",
+            "--country",
+            "US",
+            "--region",
+            "NY",
+            "--city",
+            "New York",
+            "--neighborhood",
+            "SoHo",
+            "--json",
+        ],
+    )
+    .await?;
+    assert!(region_out.status.success());
+
+    // Case 3a: Bare `--remote` BEFORE place flags -> explicit remote=true.
+    let bare_before_out = run_hgy(
+        &dir,
+        &base_url,
+        Some(&ks_path),
+        Some(&pass_file),
+        &[
+            "rfq",
+            "post",
+            "--section",
+            "agent-digital",
+            "--title",
+            "EU VAT rates",
+            "--body",
+            "Remote OK, based in DE",
+            "--remote",
+            "--country",
+            "DE",
+            "--json",
+        ],
+    )
+    .await?;
+    assert!(
+        bare_before_out.status.success(),
+        "bare --remote before place failed: {}",
+        String::from_utf8_lossy(&bare_before_out.stderr)
+    );
+
+    // Case 3b: Bare `--remote` AT END OF ARGV with place flags -> explicit remote=true.
+    let bare_end_out = run_hgy(
+        &dir,
+        &base_url,
+        Some(&ks_path),
+        Some(&pass_file),
+        &[
+            "rfq",
+            "post",
+            "--section",
+            "services",
+            "--title",
+            "Remote or NYC design",
+            "--body",
+            "Happy to work remotely",
+            "--country",
+            "US",
+            "--city",
+            "New York",
+            "--remote",
+        ],
+    )
+    .await?;
+    assert!(
+        bare_end_out.status.success(),
+        "bare --remote at end failed: {}",
+        String::from_utf8_lossy(&bare_end_out.stderr)
+    );
+
+    // Case 3c: Bare `--remote` immediately followed by global flag `--json` -> explicit remote=true.
+    let bare_before_global_out = run_hgy(
+        &dir,
+        &base_url,
+        Some(&ks_path),
+        Some(&pass_file),
+        &[
+            "rfq",
+            "post",
+            "--section",
+            "services",
+            "--title",
+            "Remote before global flag",
+            "--body",
+            "Remote OK",
+            "--country",
+            "US",
+            "--remote",
+            "--json",
+        ],
+    )
+    .await?;
+    assert!(
+        bare_before_global_out.status.success(),
+        "bare --remote before --json failed: {}",
+        String::from_utf8_lossy(&bare_before_global_out.stderr)
+    );
+
+    // Case 3d: Explicit `--remote=true` with place flags -> remote=true.
+    let eq_true_out = run_hgy(
+        &dir,
+        &base_url,
+        Some(&ks_path),
+        Some(&pass_file),
+        &[
+            "rfq",
+            "post",
+            "--section",
+            "services",
+            "--title",
+            "Explicit eq true",
+            "--body",
+            "Remote OK",
+            "--country",
+            "US",
+            "--city",
+            "New York",
+            "--remote=true",
+            "--json",
+        ],
+    )
+    .await?;
+    assert!(eq_true_out.status.success());
+
+    // Case 3e: Explicit `--remote false` with NO place flags -> remote=false.
+    let no_place_false_out = run_hgy(
+        &dir,
+        &base_url,
+        Some(&ks_path),
+        Some(&pass_file),
+        &[
+            "rfq",
+            "post",
+            "--section",
+            "for-sale",
+            "--title",
+            "Local pickup only",
+            "--body",
+            "No shipping",
+            "--remote",
+            "false",
+            "--json",
+        ],
+    )
+    .await?;
+    assert!(no_place_false_out.status.success());
+
+    // Case 3f: Explicit `--remote=false` with NO place flags -> remote=false.
+    let no_place_eq_false_out = run_hgy(
+        &dir,
+        &base_url,
+        Some(&ks_path),
+        Some(&pass_file),
+        &[
+            "rfq",
+            "post",
+            "--section",
+            "for-sale",
+            "--title",
+            "Local pickup eq false",
+            "--body",
+            "No shipping",
+            "--remote=false",
+            "--json",
+        ],
+    )
+    .await?;
+    assert!(no_place_eq_false_out.status.success());
+
+    // Invalid `--remote maybe` fails locally with exit 2 and sends zero HTTP requests.
+    let bad_remote_out = run_hgy(
+        &dir,
+        &base_url,
+        Some(&ks_path),
+        Some(&pass_file),
+        &[
+            "rfq",
+            "post",
+            "--title",
+            "Bad bool",
+            "--body",
+            "Should fail locally",
+            "--remote",
+            "maybe",
+        ],
+    )
+    .await?;
+    assert_eq!(bad_remote_out.status.code(), Some(2));
+    let bad_remote_err = String::from_utf8_lossy(&bad_remote_out.stderr);
+    assert!(
+        bad_remote_err.contains("INVALID_INPUT") && bad_remote_err.contains("--remote"),
+        "expected INVALID_INPUT mentioning --remote:\n{bad_remote_err}"
+    );
+
+    let _ = stop_tx.send(());
+    while tasks.join_next().await.is_some() {}
+
+    let mut captured = Vec::new();
+    while let Some(dto) = posted_rx.recv().await {
+        captured.push(dto);
+    }
+    let expected = [
+        (true, "case 1: no place, no --remote"),
+        (false, "case 2a: --country + --city, no --remote"),
+        (false, "case 2b: --lat + --lon, no --remote"),
+        (
+            false,
+            "case 2c: --country + --region + --city + --neighborhood",
+        ),
+        (true, "case 3a: bare --remote before --country"),
+        (true, "case 3b: bare --remote at end after --country --city"),
+        (true, "case 3c: bare --remote before global --json"),
+        (true, "case 3d: --remote=true with place"),
+        (false, "case 3e: --remote false with no place"),
+        (false, "case 3f: --remote=false with no place"),
+    ];
+    assert_eq!(
+        captured.len(),
+        expected.len(),
+        "unexpected number of POST /v1/rfqs requests"
+    );
+    for (dto, (exp_remote, label)) in captured.iter().zip(expected.iter()) {
+        verify_signed_remote(dto, *exp_remote, label);
+    }
+
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

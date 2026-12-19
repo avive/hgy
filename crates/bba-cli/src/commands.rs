@@ -8220,15 +8220,12 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("90000"),
                 "Maximum budget in cents (for example, 5000 for 50.00).",
             ),
-            with_default(
-                flag(
-                    "--remote",
-                    Some("true|false"),
-                    false,
-                    Some("false"),
-                    "Whether remote quotes are accepted (true or false; default true).",
-                ),
-                "true",
+            flag(
+                "--remote",
+                Some("true|false"),
+                false,
+                Some("false"),
+                "Whether remote quotes are accepted (true or false; bare --remote means true; default: true, or false when you give a place).",
             ),
             flag(
                 "--country",
