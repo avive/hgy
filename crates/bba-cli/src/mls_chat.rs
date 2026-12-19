@@ -917,6 +917,12 @@ pub(crate) async fn execute_mls_payload_send(
                                         )
                                         .lit(")");
                                 }
+                                push_mls_timer_header_suffix(
+                                    &mut h,
+                                    delete_after_read_ms,
+                                    expires_in_ms,
+                                    None,
+                                );
                                 h.finish();
                             }
                             name.push_text(&mut out);
@@ -924,7 +930,13 @@ pub(crate) async fn execute_mls_payload_send(
                         }
                         MlsChatTarget::Dm { dm_id, .. } => {
                             let safe_dm = crate::text_fence::plain_typed_id(IdKind::Dm, dm_id);
-                            println!("{action} {safe_msg_id} to DM {safe_dm}");
+                            let timer =
+                                format_mls_timer_clauses(delete_after_read_ms, expires_in_ms, None);
+                            if timer.is_empty() {
+                                println!("{action} {safe_msg_id} to DM {safe_dm}");
+                            } else {
+                                println!("{action} {safe_msg_id} to DM {safe_dm} ({timer})");
+                            }
                         }
                     }
                 } else if !announce {
@@ -1346,6 +1358,7 @@ impl DeferredMlsReadCommit {
 pub(crate) struct MlsOutputTimerMeta {
     pub(crate) created_at_ms: u64,
     pub(crate) expires_at_ms: u64,
+    pub(crate) expires_in_ms: Option<u64>,
     pub(crate) delete_after_read_ms: Option<u64>,
     pub(crate) disappearing: bool,
     pub(crate) server_now_at_fetch_ms: Option<u64>,
@@ -1414,6 +1427,95 @@ pub enum MlsIngestOutcome {
 /// (Step 4 of doc 05 §4.3).
 fn is_timer_mls_message(wire: &EncryptedGroupMessageViewDto) -> bool {
     wire.delete_after_read_ms.is_some() || wire.expires_in_ms.is_some()
+}
+
+/// Format a positive millisecond timer duration cleanly without losing sub-second or non-round
+/// precision (`86_400_000 -> 1 d`, `3_600_000 -> 1 h`, `> 60_000 -> N min`, `1_000 -> N s`,
+/// otherwise `N ms`).
+pub(crate) fn format_timer_duration_parts(ms: u64) -> (u64, &'static str) {
+    if ms > 0 && ms.is_multiple_of(86_400_000) {
+        (ms / 86_400_000, "d")
+    } else if ms > 0 && ms.is_multiple_of(3_600_000) {
+        (ms / 3_600_000, "h")
+    } else if ms > 60_000 && ms.is_multiple_of(60_000) {
+        (ms / 60_000, "min")
+    } else if ms > 0 && ms.is_multiple_of(1_000) {
+        (ms / 1_000, "s")
+    } else {
+        (ms, "ms")
+    }
+}
+
+/// Build the semicolon-separated timer clauses (`deleted after it's read`, `deleted N s after it's
+/// read`, `expires at <UTC>` or `expires in N s`) for plain-text send/schedule confirmations.
+pub(crate) fn format_mls_timer_clauses(
+    delete_after_read_ms: Option<u64>,
+    expires_in_ms: Option<u64>,
+    expires_at_ms: Option<u64>,
+) -> String {
+    let mut parts = Vec::with_capacity(2);
+    if let Some(dar) = delete_after_read_ms {
+        if dar == 0 {
+            parts.push("deleted after it's read".to_string());
+        } else {
+            let (n, unit) = format_timer_duration_parts(dar);
+            parts.push(format!("deleted {n} {unit} after it's read"));
+        }
+    }
+    if let Some(exp_in) = expires_in_ms {
+        if let Some(exp_at) = expires_at_ms.filter(|&ts| ts > 0) {
+            parts.push(format!(
+                "expires at {}",
+                crate::http_date::format_iso8601_utc_ms(exp_at)
+            ));
+        } else {
+            let (n, unit) = format_timer_duration_parts(exp_in);
+            parts.push(format!("expires in {n} {unit}"));
+        }
+    }
+    parts.join("; ")
+}
+
+/// Append ` (<timer clauses>)` onto a trusted `HeaderLine` whenever `delete_after_read_ms` or
+/// `expires_in_ms` is present. Passes `Some(expires_at_ms)` on recipient reads so `expires_in_ms`
+/// shows the exact UTC expiry timestamp (`expires_at_ms`), or `None` on immediate send confirmations
+/// so `expires_in_ms` shows `expires in N s`.
+pub(crate) fn push_mls_timer_header_suffix(
+    h: &mut crate::text_fence::HeaderLine<'_>,
+    delete_after_read_ms: Option<u64>,
+    expires_in_ms: Option<u64>,
+    expires_at_ms: Option<u64>,
+) {
+    if delete_after_read_ms.is_none() && expires_in_ms.is_none() {
+        return;
+    }
+    h.lit(" (");
+    let mut first = true;
+    if let Some(dar) = delete_after_read_ms {
+        first = false;
+        if dar == 0 {
+            h.lit("deleted after it's read");
+        } else {
+            let (n, unit) = format_timer_duration_parts(dar);
+            h.lit("deleted ")
+                .u64(n)
+                .lit(" ")
+                .lit(unit)
+                .lit(" after it's read");
+        }
+    }
+    if let Some(exp_in) = expires_in_ms {
+        if !first {
+            h.lit("; ");
+        }
+        if let Some(exp_at) = expires_at_ms.filter(|&ts| ts > 0) {
+            h.lit("expires at ").ts(exp_at);
+        } else {
+            let (n, unit) = format_timer_duration_parts(exp_in);
+            h.lit("expires in ").u64(n).lit(" ").lit(unit);
+        }
+    }
+    h.lit(")");
 }
 
 /// Tests make the local save after a committed send fail (`HGY_TEST_FAIL_SAVE_AFTER_SEND=1`).
@@ -3940,6 +4042,7 @@ pub(crate) async fn ingest_mls_channel_page(
             MlsOutputTimerMeta {
                 created_at_ms: entry.wire.created_at_ms,
                 expires_at_ms: entry.wire.expires_at_ms,
+                expires_in_ms: entry.wire.expires_in_ms,
                 delete_after_read_ms: entry.wire.delete_after_read_ms,
                 disappearing,
                 server_now_at_fetch_ms: server_now_at_fetch,
@@ -4442,6 +4545,14 @@ pub(crate) async fn run_mls_read(
                         h.lit(" claimed_author=")
                             .id(IdKind::Agent, PeerFieldLabel::Author, author);
                     }
+                }
+                if let Some(meta) = page.output_timer_meta.get(mid) {
+                    push_mls_timer_header_suffix(
+                        &mut h,
+                        meta.delete_after_read_ms,
+                        meta.expires_in_ms,
+                        Some(meta.expires_at_ms),
+                    );
                 }
                 h.finish();
             }

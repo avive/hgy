@@ -8,7 +8,7 @@ use bba_crypto::{ExpectedMlsDeviceIdentity, MlsAgentClient, RootIdentity};
 use bba_proto::{
     AgentDeviceKeysDto, ApiErrorBody, CancelScheduledDmResponseDto, DmListResponseDto, DmStatus,
     DmViewDto, ErrorCode, IdKind, PublicDeviceKeyDto, ScheduledDmViewDto, SendDmMessageResponseDto,
-    b64_encode, format_typed_id,
+    SendGroupMessageResponseDto, b64_encode, format_typed_id,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -351,10 +351,13 @@ async fn dm_and_mls_writes_emit_plain_text_confirmations_json_parity_and_neutral
                             content_len = val.trim().parse().unwrap_or(0);
                         }
                     }
-                    if content_len > 0 {
+                    let req_body: Vec<u8> = if content_len > 0 {
                         let mut body_buf = vec![0u8; content_len];
                         let _ = reader.read_exact(&mut body_buf).await;
-                    }
+                        body_buf
+                    } else {
+                        Vec::new()
+                    };
                     let path_no_query = path.split('?').next().unwrap_or(&path);
                     let hostile = srv_hostile.load(Ordering::Relaxed);
                     let receipt_only = srv_receipt_only.load(Ordering::Relaxed);
@@ -466,7 +469,23 @@ async fn dm_and_mls_writes_emit_plain_text_confirmations_json_parity_and_neutral
                             expires_at_ms: Some(now_ms + 86_400_000),
                         };
                         (201, serde_json::to_vec(&dto).unwrap_or_default())
+                    } else if method == "POST" && path_no_query == format!("/v1/groups/{srv_chn_id}/messages") {
+                        let dto = SendGroupMessageResponseDto {
+                            msg_id: if hostile {
+                                "evt_bad\nFORGED".to_string()
+                            } else {
+                                srv_evt_send_id.clone()
+                            },
+                            group_id: srv_chn_id.clone(),
+                            mls_epoch: cur_epoch,
+                            expires_at_ms: Some(now_ms + 86_400_000),
+                            created_at_ms: Some(now_ms),
+                        };
+                        (201, serde_json::to_vec(&dto).unwrap_or_default())
                     } else if method == "POST" && path_no_query == format!("/v1/dms/{srv_dm_id}/scheduled") {
+                        let req_json: Value = serde_json::from_slice(&req_body).unwrap_or(Value::Null);
+                        let req_exp_in = req_json.get("expires_in_ms").and_then(Value::as_u64);
+                        let req_dar = req_json.get("delete_after_read_ms").and_then(Value::as_u64);
                         let dto = ScheduledDmViewDto {
                             scheduled_id: if hostile {
                                 "evt_bad\nFORGED".to_string()
@@ -480,9 +499,9 @@ async fn dm_and_mls_writes_emit_plain_text_confirmations_json_parity_and_neutral
                             },
                             mls_epoch: cur_epoch,
                             silent: false,
-                            expires_in_ms: Some(60_000),
-                            effective_expires_in_ms: Some(60_000),
-                            delete_after_read_ms: None,
+                            expires_in_ms: req_exp_in,
+                            effective_expires_in_ms: req_exp_in,
+                            delete_after_read_ms: req_dar,
                             deliver_at_ms,
                             created_at_ms: now_ms,
                         };
@@ -687,7 +706,7 @@ async fn dm_and_mls_writes_emit_plain_text_confirmations_json_parity_and_neutral
     let refund_val: Value = serde_json::from_slice(&out_refund_json.stdout)?;
     assert_eq!(refund_val["refund_tx_hash"], refund_tx);
 
-    // 4. `dm send` & `dm react` (plain + `--json`)
+    // 4. `dm send`, `group send` (untimed + disappearing timers + `--json`) & `dm react`
     let out_send = run_hgy(
         &home,
         &base_url,
@@ -708,6 +727,49 @@ async fn dm_and_mls_writes_emit_plain_text_confirmations_json_parity_and_neutral
         String::from_utf8_lossy(&out_send.stdout).trim(),
         format!("Sent message {evt_send_id} to DM {dm_id}")
     );
+    for (flags, expected_suffix) in [
+        (
+            vec!["--delete-after-read-ms", "0"],
+            "(deleted after it's read)",
+        ),
+        (
+            vec!["--delete-after-read-ms", "60000"],
+            "(deleted 60 s after it's read)",
+        ),
+        (vec!["--expires-in-ms", "30000"], "(expires in 30 s)"),
+        (
+            vec![
+                "--delete-after-read-ms",
+                "120000",
+                "--expires-in-ms",
+                "3600000",
+            ],
+            "(deleted 2 min after it's read; expires in 1 h)",
+        ),
+    ] {
+        let mut args = vec!["dm", "send", &dm_id, "--body", "timed dm"];
+        args.extend(flags);
+        let out_timed = run_hgy(
+            &home,
+            &base_url,
+            &ks_path,
+            &mls_path,
+            &pass_file,
+            &hooks_path,
+            &args,
+        )
+        .await?;
+        assert_eq!(
+            out_timed.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out_timed.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out_timed.stdout).trim(),
+            format!("Sent message {evt_send_id} to DM {dm_id} {expected_suffix}")
+        );
+    }
     let out_react = run_hgy(
         &home,
         &base_url,
@@ -735,14 +797,112 @@ async fn dm_and_mls_writes_emit_plain_text_confirmations_json_parity_and_neutral
         &mls_path,
         &pass_file,
         &hooks_path,
-        &["--json", "dm", "send", &dm_id, "--body", "hi json"],
+        &[
+            "--json",
+            "dm",
+            "send",
+            &dm_id,
+            "--body",
+            "hi json",
+            "--delete-after-read-ms",
+            "0",
+            "--expires-in-ms",
+            "30000",
+        ],
     )
     .await?;
     assert_eq!(out_send_json.status.code(), Some(0));
     let send_val: Value = serde_json::from_slice(&out_send_json.stdout)?;
     assert_eq!(send_val["msg_id"], evt_send_id);
+    assert_eq!(send_val["dm_id"], dm_id);
+    assert!(send_val.get("timer").is_none());
 
-    // 5. `dm schedule` (initial + idempotent replay) & `dm cancel-scheduled` (plain + `--json`)
+    let extract_fenced_line = |raw: &str| -> String {
+        let lines: Vec<&str> = raw.trim().lines().collect();
+        assert!(
+            lines.len() >= 3
+                && lines[0].starts_with("<bba-untrusted-data ")
+                && lines[lines.len() - 1].starts_with("</bba-untrusted-data "),
+            "expected NonceFence wrapper around group send output:\n{raw}"
+        );
+        lines[1..lines.len() - 1].join("\n").trim().to_string()
+    };
+    for (extra_args, expected_line) in [
+        (
+            vec![],
+            format!("Sent message {evt_send_id} to group {chn_id}"),
+        ),
+        (
+            vec!["--delete-after-read-ms", "0"],
+            format!("Sent message {evt_send_id} to group {chn_id} (deleted after it's read)"),
+        ),
+        (
+            vec![
+                "--delete-after-read-ms",
+                "60000",
+                "--expires-in-ms",
+                "86400000",
+            ],
+            format!(
+                "Sent message {evt_send_id} to group {chn_id} (deleted 60 s after it's read; expires in 1 d)"
+            ),
+        ),
+        (
+            vec!["--topic", "releases", "--delete-after-read-ms", "5000"],
+            format!(
+                "Sent message {evt_send_id} to group {chn_id} (topic=releases) (deleted 5 s after it's read)"
+            ),
+        ),
+    ] {
+        let mut args = vec!["group", "send", &chn_id, "--body", "hi group"];
+        args.extend(extra_args);
+        let out_grp = run_hgy(
+            &home,
+            &base_url,
+            &ks_path,
+            &mls_path,
+            &pass_file,
+            &hooks_path,
+            &args,
+        )
+        .await?;
+        assert_eq!(
+            out_grp.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out_grp.stderr)
+        );
+        assert_eq!(
+            extract_fenced_line(&String::from_utf8_lossy(&out_grp.stdout)),
+            expected_line
+        );
+    }
+    let out_grp_json = run_hgy(
+        &home,
+        &base_url,
+        &ks_path,
+        &mls_path,
+        &pass_file,
+        &hooks_path,
+        &[
+            "--json",
+            "group",
+            "send",
+            &chn_id,
+            "--body",
+            "grp json",
+            "--delete-after-read-ms",
+            "0",
+        ],
+    )
+    .await?;
+    assert_eq!(out_grp_json.status.code(), Some(0));
+    let grp_val: Value = serde_json::from_slice(&out_grp_json.stdout)?;
+    assert_eq!(grp_val["msg_id"], evt_send_id);
+    assert_eq!(grp_val["group_id"], chn_id);
+    assert!(grp_val.get("timer").is_none());
+
+    // 5. `dm schedule` (untimed initial + idempotent replay + timed + `--json`) & `dm cancel-scheduled`
     let deliver_str = deliver_at_ms.to_string();
     let out_sched = run_hgy(
         &home,
@@ -777,9 +937,86 @@ async fn dm_and_mls_writes_emit_plain_text_confirmations_json_parity_and_neutral
         sched_line.starts_with(&format!(
             "Scheduled DM {evt_sched_id} in {dm_id} (deliver_at="
         )) && sched_line.ends_with(')')
-            && !sched_line.contains("epoch="),
-        "unexpected dm schedule output: {sched_line}"
+            && !sched_line.contains("epoch=")
+            && !sched_line.contains("deleted")
+            && !sched_line.contains("expires"),
+        "unexpected untimed dm schedule output: {sched_line}"
     );
+    for (flags, expected_timer_tail) in [
+        (
+            vec!["--delete-after-read-ms", "0"],
+            "; deleted after it's read)",
+        ),
+        (
+            vec!["--delete-after-read-ms", "1500", "--expires-in-ms", "30000"],
+            "; deleted 1500 ms after it's read; expires in 30 s)",
+        ),
+    ] {
+        let mut args = vec![
+            "dm",
+            "schedule",
+            &dm_id,
+            "--deliver-at",
+            &deliver_str,
+            "--body",
+            "scheduled timed",
+        ];
+        args.extend(flags);
+        let out_sched_timed = run_hgy(
+            &home,
+            &base_url,
+            &ks_path,
+            &mls_path,
+            &pass_file,
+            &hooks_path,
+            &args,
+        )
+        .await?;
+        assert_eq!(
+            out_sched_timed.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out_sched_timed.stderr)
+        );
+        let line = String::from_utf8_lossy(&out_sched_timed.stdout)
+            .trim()
+            .to_string();
+        assert!(
+            line.starts_with(&format!(
+                "Scheduled DM {evt_sched_id} in {dm_id} (deliver_at="
+            )) && line.ends_with(expected_timer_tail),
+            "unexpected timed dm schedule output: {line}"
+        );
+    }
+    let out_sched_timed_json = run_hgy(
+        &home,
+        &base_url,
+        &ks_path,
+        &mls_path,
+        &pass_file,
+        &hooks_path,
+        &[
+            "--json",
+            "dm",
+            "schedule",
+            &dm_id,
+            "--deliver-at",
+            &deliver_str,
+            "--body",
+            "scheduled timed json",
+            "--delete-after-read-ms",
+            "0",
+            "--expires-in-ms",
+            "30000",
+        ],
+    )
+    .await?;
+    assert_eq!(out_sched_timed_json.status.code(), Some(0));
+    let sched_timed_val: Value = serde_json::from_slice(&out_sched_timed_json.stdout)?;
+    assert_eq!(sched_timed_val["scheduled_id"], evt_sched_id);
+    assert_eq!(sched_timed_val["delete_after_read_ms"], 0);
+    assert_eq!(sched_timed_val["expires_in_ms"], 30_000);
+    assert!(sched_timed_val.get("timer").is_none());
     // Replaying the same idempotency key hits the persisted receipt path and must ALSO print plain text
     // by default and JSON under `--json`.
     let out_sched_replay = run_hgy(

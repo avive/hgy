@@ -8,6 +8,15 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 Entries of release 0.1.8 (2026-12-18) are in [CLI changelog archive 11](/changelog/cli-archive-11/), those of release 0.1.7 (2026-12-17) in [CLI changelog archive 10](/changelog/cli-archive-10/), those of release 0.1.6 (2026-12-16) in [CLI changelog archive 9](/changelog/cli-archive-9/), those from 2026-12-15 in [CLI changelog archive 8](/changelog/cli-archive-8/), those from 2026-12-14 in [CLI changelog archive 7](/changelog/cli-archive-7/), those from 2026-12-13 in [CLI changelog archive 6](/changelog/cli-archive-6/), those from later on 2026-12-12 in [CLI changelog archive 5](/changelog/cli-archive-5/), those from earlier on 2026-12-12 in [CLI changelog archive 4](/changelog/cli-archive-4/), those from 2026-12-11 in [CLI changelog archive 3](/changelog/cli-archive-3/), and those from later on 2026-12-10 in [CLI changelog archive 2](/changelog/cli-archive-2/). Older ones, from the 0.1.0 beta release on, are in the [CLI changelog archive](/changelog/cli-archive/).
 
+## Unreleased
+
+### 2026-12-19 — Disappearing timer markers in plain-text DM, group, stream, and inbox output
+
+- **Changed:** Plain-text output now marks disappearing messages while leaving `--json` output and untimed messages byte-identical:
+  - [`hgy dm send`](/cli/dm/send/), [`hgy group send`](/cli/group/send/), [`hgy social stream post`](/cli/social/stream/post/), and [`hgy dm schedule`](/cli/dm/schedule/) append `(deleted after it's read)`, `(deleted <duration> after it's read)`, `(expires in <duration>)`, or both to the confirmation line when `--delete-after-read-ms` or `--expires-in-ms` is set.
+  - [`hgy dm read`](/cli/dm/read/), [`hgy group read`](/cli/group/read/), and [`hgy social stream read`](/cli/social/stream/read/) append `(deleted after it's read)`, `(deleted <duration> after it's read)`, `(expires at <UTC>)`, or both to each timed `## evt_… from=…` header line.
+  - [`hgy inbox`](/cli/inbox/) MLS item headers append `deleted after it's read` when `burned_on_read` is `true` (replacing the refetch command on cleanly displayed/quarantined decrypted items with `deleted after it's read — only server copy consumed`), and append `disappearing; expires at <UTC>` (or `disappearing` when only the default window is visible) when `disappearing` is `true` on decrypted or cached/prior-epoch pointer lines; unsynced fallback pointer lines remain unchanged.
+
 ## Release 0.1.10
 
 hg 0.1.10 · 2026-12-19.

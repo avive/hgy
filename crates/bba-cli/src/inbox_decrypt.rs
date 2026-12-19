@@ -1540,12 +1540,32 @@ impl InboxDecryptContext {
             _ => String::new(),
         };
 
+        let disappearing_label = || -> String {
+            if item.expires_at_ms > 0
+                && item.expires_at_ms.saturating_sub(item.created_at_ms)
+                    < bba_proto::DEFAULT_RELAY_RETENTION_MS
+            {
+                format!(
+                    "disappearing; expires at {}",
+                    crate::http_date::format_iso8601_utc_ms(item.expires_at_ms)
+                )
+            } else {
+                "disappearing".to_string()
+            }
+        };
+        let pointer_timer_clause = if item.burned_on_read == Some(true) {
+            "; deleted after it's read".to_string()
+        } else if item.disappearing == Some(true) {
+            format!("; {}", disappearing_label())
+        } else {
+            String::new()
+        };
         let fingerprint_hex = mls_item_ciphertext_fingerprint_hex(item);
         match try_decrypt_mls_channel_read_only(item, mls_snapshot, mls_groups) {
             ReadOnlyMlsDecryptOutcome::PriorEpoch(msg_epoch) => {
                 return Ok(MlsPlainTextRender {
                     text: format!(
-                        "[{tag}] {target_prefix}event={event_id} ts={ts} (prior epoch {msg_epoch}; forward secrecy) — read with `{read_cmd}`{name_nl}"
+                        "[{tag}] {target_prefix}event={event_id} ts={ts} (prior epoch {msg_epoch}; forward secrecy{pointer_timer_clause}) — read with `{read_cmd}`{name_nl}"
                     ),
                     mute_reason: None,
                     matched_mute: None,
@@ -1560,7 +1580,7 @@ impl InboxDecryptContext {
             ReadOnlyMlsDecryptOutcome::AlreadyDecryptedLocally => {
                 return Ok(MlsPlainTextRender {
                     text: format!(
-                        "[{tag}] {target_prefix}event={event_id} ts={ts} (already decrypted locally) — read with `{read_cmd}`{name_nl}"
+                        "[{tag}] {target_prefix}event={event_id} ts={ts} (already decrypted locally{pointer_timer_clause}) — read with `{read_cmd}`{name_nl}"
                     ),
                     mute_reason: None,
                     matched_mute: None,
@@ -1634,6 +1654,7 @@ impl InboxDecryptContext {
                 }
                 let mut quarantined_fenced: Option<String> = None;
                 let mut hook_quarantined = false;
+                let mut hook_failed = false;
                 if !hook_parts.is_empty() {
                     let combined = hook_parts.join("\n---\n");
                     let pd = apply_post_decrypt_hook(
@@ -1648,6 +1669,7 @@ impl InboxDecryptContext {
                     if pd.quarantined || pd.hook_failed {
                         quarantined_fenced = Some(pd.fenced_body);
                         hook_quarantined = pd.quarantined && !pd.hook_failed;
+                        hook_failed = pd.hook_failed;
                     }
                 }
                 let pi_suffix = if ren.pi_warnings.is_empty() {
@@ -1655,8 +1677,22 @@ impl InboxDecryptContext {
                 } else {
                     format!(" [pi_warnings={}]", ren.pi_warnings.join(","))
                 };
+                let is_unsupported =
+                    matches!(ren.rendered, RenderedMlsPayload::UnsupportedVersion { .. });
+                let retained_after_print = hook_failed || is_unsupported;
+                let decrypted_tail = if item.burned_on_read == Some(true) {
+                    if retained_after_print {
+                        format!(" (deleted after it's read) — read with `{read_cmd}`")
+                    } else {
+                        " (deleted after it's read — only server copy consumed)".to_string()
+                    }
+                } else if item.disappearing == Some(true) {
+                    format!(" ({}) — read with `{read_cmd}`", disappearing_label())
+                } else {
+                    format!(" — read with `{read_cmd}`")
+                };
                 let header = format!(
-                    "[{tag}] {target_prefix}event={event_id} {sender_part}ts={ts}{pi_suffix} — read with `{read_cmd}`{name_nl}"
+                    "[{tag}] {target_prefix}event={event_id} {sender_part}ts={ts}{pi_suffix}{decrypted_tail}{name_nl}"
                 );
                 if let Some(q_body) = quarantined_fenced {
                     return Ok(MlsPlainTextRender {
@@ -1747,7 +1783,7 @@ impl InboxDecryptContext {
                         if parse_typed_id(IdKind::Event, &target_msg_id).is_ok() {
                             return Ok(MlsPlainTextRender {
                                 text: format!(
-                                    "[{tag}] {target_prefix}event={event_id} {sender_part}ts={ts} reaction={react_label} target={target_msg_id} — read with `{read_cmd}`{name_nl}"
+                                    "[{tag}] {target_prefix}event={event_id} {sender_part}ts={ts} reaction={react_label} target={target_msg_id}{decrypted_tail}{name_nl}"
                                 ),
                                 mute_reason: mls_mute_reason,
                                 matched_mute,
@@ -1763,7 +1799,7 @@ impl InboxDecryptContext {
                         let fenced_target = fence.wrap(&item.event_id, &target_msg_id);
                         return Ok(MlsPlainTextRender {
                             text: format!(
-                                "[{tag}] {target_prefix}event={event_id} {sender_part}ts={ts} reaction={react_label} — read with `{read_cmd}`{name_nl}\n{fenced_target}"
+                                "[{tag}] {target_prefix}event={event_id} {sender_part}ts={ts} reaction={react_label}{decrypted_tail}{name_nl}\n{fenced_target}"
                             ),
                             mute_reason: mls_mute_reason,
                             matched_mute,

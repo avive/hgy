@@ -10,23 +10,29 @@
 //!   lossless across all items, renders `hgy group pay` concisely, and lists active `evt_` invite
 //!   link IDs in plain-text `hgy group update`.
 
-use bba_cli::keystore::{load_keystore, update_keystore};
+use bba_cli::keystore::{LocalKeystoreState, load_keystore, save_keystore, update_keystore};
+use bba_cli::mls_state::{acquire_mls_state_lock, load_or_init_mls_state};
 use bba_crypto::{
-    HpkePublicKey, PqHpkeBox, RootIdentity, canonical_inner_market_payload_bytes,
-    saved_message_aead_aad, seal_dm_request, seal_ephemeral_inbox_alert,
+    ExpectedMlsDeviceIdentity, HpkePublicKey, MlsAgentClient, PqHpkeBox, RootIdentity,
+    WelcomeJoinOutcome, canonical_inner_market_payload_bytes, saved_message_aead_aad,
+    seal_dm_request, seal_ephemeral_inbox_alert,
 };
 use bba_proto::{
     AccessAdmissionKind, AccessPassDto, AccessPlaceKind, AgentDeviceKeysDto, CipherSuiteId,
-    DirectoryJoinMode, DmListResponseDto, DmStatus, DmViewDto, GroupDto, GroupInviteLinkMode,
-    GroupInviteLinkViewDto, GroupMembershipDto, GroupPayMode, IdKind, LivingDocEditPolicy,
-    PublicDeviceKeyDto, SealedInboxItemDto, UpdateGroupResponseDto, UploadKeyPackagesResponseDto,
-    b64_encode, format_typed_id,
+    DEFAULT_RELAY_RETENTION_MS, DirectoryJoinMode, DmListResponseDto, DmStatus, DmViewDto,
+    EncryptedGroupMessageViewDto, GroupDto, GroupInviteLinkMode, GroupInviteLinkViewDto,
+    GroupMembershipDto, GroupPayMode, IdKind, LivingDocEditPolicy, MlsAppPayloadV2,
+    PublicDeviceKeyDto, ReactionKind, SealedInboxItemDto, UpdateGroupResponseDto,
+    UploadKeyPackagesResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id,
 };
 use http::StatusCode;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -1992,6 +1998,990 @@ async fn h28_unsynced_mls_burned_hostile_ids_and_group_update_validation()
 
     let _ = stop_b.send(()).await;
     while tasks_b.join_next().await.is_some() {}
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dst)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(dst, fs::Permissions::from_mode(0o700))?;
+    }
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let to = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_recursive(&entry.path(), &to)?;
+        } else if ty.is_file() {
+            fs::copy(entry.path(), &to)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                fs::set_permissions(&to, fs::Permissions::from_mode(0o600))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn run_hgy_with_mls(
+    home: &Path,
+    server_url: &str,
+    ks_path: &Path,
+    mls_path: &Path,
+    pass_file: &Path,
+    extra_args: &[&str],
+) -> std::io::Result<Output> {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
+    cmd.args(extra_args)
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_SERVER", server_url)
+        .env("HGY_KEYSTORE", ks_path)
+        .env("HGY_MLS_STATE", mls_path)
+        .env("HGY_PASSPHRASE_FILE", pass_file);
+    cmd.output().await
+}
+
+#[tokio::test]
+async fn mls_read_and_inbox_plain_text_timer_markers_and_json_parity()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = temp_dir("timer-markers")?;
+    let pass = "timer-markers-strong-passphrase";
+    let pass_file = dir.join("pass.txt");
+    write_mode(&pass_file, format!("{pass}\n").as_bytes(), 0o600)?;
+
+    let alice_aid = 830_001u64;
+    let alice_did = 930_001u64;
+    let bob_aid = 830_002u64;
+    let bob_did = 930_002u64;
+    let group_chn_raw = 730_001u64;
+    let dm_backing_chn_raw = 730_002u64;
+    let dm_raw = 730_003u64;
+
+    let alice_id = format_typed_id(IdKind::Agent, alice_aid);
+    let alice_dev_id = format_typed_id(IdKind::Device, alice_did);
+    let bob_id = format_typed_id(IdKind::Agent, bob_aid);
+    let bob_dev_id = format_typed_id(IdKind::Device, bob_did);
+    let group_chn = format_typed_id(IdKind::Channel, group_chn_raw);
+    let dm_backing_chn = format_typed_id(IdKind::Channel, dm_backing_chn_raw);
+    let dm_id = format_typed_id(IdKind::Dm, dm_raw);
+
+    let mut alice_ks = LocalKeystoreState::generate("alice-timer-dev")?;
+    alice_ks.agent_id = Some(alice_id.clone());
+    alice_ks.device_id = Some(alice_dev_id.clone());
+    let alice_root = RootIdentity::from_seed(alice_ks.root_seed.expect("alice root seed"))?;
+    let alice_signer = alice_ks.device_signer()?;
+
+    let mut bob_ks = LocalKeystoreState::generate("bob-timer-dev")?;
+    bob_ks.agent_id = Some(bob_id.clone());
+    bob_ks.device_id = Some(bob_dev_id.clone());
+    let bob_signer = bob_ks.device_signer()?;
+
+    let alice_mls = MlsAgentClient::new_bound(alice_aid, alice_did, &alice_signer)?;
+    let mut bob_mls = MlsAgentClient::new_bound(bob_aid, bob_did, &bob_signer)?;
+    let expected_bob = ExpectedMlsDeviceIdentity {
+        agent_id: bob_aid,
+        device_id: bob_did,
+        device_signing_pubkey: bob_signer.public_key_bytes().to_vec(),
+    };
+    let resolve_pk = |aid: u64, did: u64| -> Option<Vec<u8>> {
+        if aid == alice_aid && did == alice_did {
+            Some(alice_signer.public_key_bytes().to_vec())
+        } else if aid == bob_aid && did == bob_did {
+            Some(bob_signer.public_key_bytes().to_vec())
+        } else {
+            None
+        }
+    };
+
+    // Group A (shared group): produce one epoch-0 prior ciphertext BEFORE adding Bob, then add Bob
+    // at epoch 1 and encrypt distinct generation ciphertexts.
+    let mut alice_group = alice_mls.create_group()?;
+    let ct_grp_e0_prior = alice_mls.encrypt_mls_app_payload_v2(
+        &mut alice_group,
+        &MlsAppPayloadV2::Message {
+            body: "epoch-0 prior".into(),
+            reply_to: None,
+            quote: None,
+        },
+    )?;
+    let bob_kp_grp = bob_mls.create_key_package_bytes(false)?;
+    let staged_grp = alice_mls.stage_add_members_from_key_package_bytes(
+        &mut alice_group,
+        &[(&bob_kp_grp, &expected_bob)],
+    )?;
+    alice_mls.merge_pending_commit(&mut alice_group)?;
+    let bob_group = match bob_mls.join_from_welcome_bytes(
+        &staged_grp.welcome_bytes,
+        Some(&staged_grp.ratchet_tree_bytes),
+        resolve_pk,
+    )? {
+        WelcomeJoinOutcome::Joined(g) => g,
+        WelcomeJoinOutcome::AlreadyJoined { .. } => panic!("expected Joined group"),
+    };
+    assert_eq!(bob_group.epoch().as_u64(), 1);
+
+    // Group B (DM backing channel) at epoch 1.
+    let mut alice_dm_group = alice_mls.create_group()?;
+    let bob_kp_dm = bob_mls.create_key_package_bytes(false)?;
+    let staged_dm = alice_mls.stage_add_members_from_key_package_bytes(
+        &mut alice_dm_group,
+        &[(&bob_kp_dm, &expected_bob)],
+    )?;
+    alice_mls.merge_pending_commit(&mut alice_dm_group)?;
+    let bob_dm_group = match bob_mls.join_from_welcome_bytes(
+        &staged_dm.welcome_bytes,
+        Some(&staged_dm.ratchet_tree_bytes),
+        resolve_pk,
+    )? {
+        WelcomeJoinOutcome::Joined(g) => g,
+        WelcomeJoinOutcome::AlreadyJoined { .. } => panic!("expected Joined dm group"),
+    };
+    assert_eq!(bob_dm_group.epoch().as_u64(), 1);
+
+    for _ in 0..3 {
+        let _ = bob_mls.create_key_package_bytes(false)?;
+    }
+    let _ = bob_mls.create_key_package_bytes(true)?;
+
+    let evt_grp_untimed = format_typed_id(IdKind::Event, 630_001);
+    let evt_grp_burn = format_typed_id(IdKind::Event, 630_002);
+    let evt_grp_dar60 = format_typed_id(IdKind::Event, 630_003);
+    let evt_grp_exp_in = format_typed_id(IdKind::Event, 630_004);
+    let evt_grp_both = format_typed_id(IdKind::Event, 630_005);
+    let evt_grp_prior = format_typed_id(IdKind::Event, 630_006);
+    let evt_grp_react_disp = format_typed_id(IdKind::Event, 630_007);
+    let evt_grp_long_disp = format_typed_id(IdKind::Event, 630_008);
+    let evt_inbox_prior_burn = format_typed_id(IdKind::Event, 630_009);
+    let evt_inbox_prior_disp = format_typed_id(IdKind::Event, 630_010);
+
+    let evt_dm_burn = format_typed_id(IdKind::Event, 630_101);
+    let evt_dm_exp_in = format_typed_id(IdKind::Event, 630_102);
+    let evt_dm_react_burn = format_typed_id(IdKind::Event, 630_103);
+    let evt_dm_untimed = format_typed_id(IdKind::Event, 630_104);
+
+    let ct_grp_untimed = alice_mls.encrypt_mls_app_payload_v2(
+        &mut alice_group,
+        &MlsAppPayloadV2::Message {
+            body: "grp untimed body".into(),
+            reply_to: None,
+            quote: None,
+        },
+    )?;
+    let ct_grp_burn = alice_mls.encrypt_mls_app_payload_v2(
+        &mut alice_group,
+        &MlsAppPayloadV2::Message {
+            body: "grp burn body".into(),
+            reply_to: None,
+            quote: None,
+        },
+    )?;
+    let ct_grp_dar60 = alice_mls.encrypt_mls_app_payload_v2(
+        &mut alice_group,
+        &MlsAppPayloadV2::Message {
+            body: "grp dar 60s body".into(),
+            reply_to: None,
+            quote: None,
+        },
+    )?;
+    let ct_grp_exp_in = alice_mls.encrypt_mls_app_payload_v2(
+        &mut alice_group,
+        &MlsAppPayloadV2::Message {
+            body: "grp exp 30s body".into(),
+            reply_to: None,
+            quote: None,
+        },
+    )?;
+    let ct_grp_both = alice_mls.encrypt_mls_app_payload_v2(
+        &mut alice_group,
+        &MlsAppPayloadV2::Message {
+            body: "grp both body".into(),
+            reply_to: None,
+            quote: None,
+        },
+    )?;
+    let ct_grp_react_disp = alice_mls.encrypt_mls_app_payload_v2(
+        &mut alice_group,
+        &MlsAppPayloadV2::Reaction {
+            target_msg_id: evt_grp_untimed.clone(),
+            reaction: Some(ReactionKind::Ack),
+        },
+    )?;
+    let ct_grp_long_disp = alice_mls.encrypt_mls_app_payload_v2(
+        &mut alice_group,
+        &MlsAppPayloadV2::Message {
+            body: "grp long disappearing".into(),
+            reply_to: None,
+            quote: None,
+        },
+    )?;
+
+    let ct_dm_burn = alice_mls.encrypt_mls_app_payload_v2(
+        &mut alice_dm_group,
+        &MlsAppPayloadV2::Message {
+            body: "dm burn body".into(),
+            reply_to: None,
+            quote: None,
+        },
+    )?;
+    let ct_dm_exp_in = alice_mls.encrypt_mls_app_payload_v2(
+        &mut alice_dm_group,
+        &MlsAppPayloadV2::Message {
+            body: "dm exp 30s body".into(),
+            reply_to: None,
+            quote: None,
+        },
+    )?;
+    let ct_dm_react_burn = alice_mls.encrypt_mls_app_payload_v2(
+        &mut alice_dm_group,
+        &MlsAppPayloadV2::Reaction {
+            target_msg_id: evt_dm_exp_in.clone(),
+            reaction: Some(ReactionKind::Seen),
+        },
+    )?;
+    let ct_dm_untimed = alice_mls.encrypt_mls_app_payload_v2(
+        &mut alice_dm_group,
+        &MlsAppPayloadV2::Message {
+            body: "dm untimed body".into(),
+            reply_to: None,
+            quote: None,
+        },
+    )?;
+
+    let now_ms = now_unix_ms();
+    let ts_val = now_ms.saturating_sub(2_000);
+    let ts_iso = iso8601_utc_ms(ts_val);
+    let future_exp = now_ms.saturating_add(7 * 86_400_000);
+    let exp_ts_1 = now_ms.saturating_add(30_000);
+    let exp_ts_1_iso = iso8601_utc_ms(exp_ts_1);
+    let exp_ts_2 = now_ms.saturating_add(60_000);
+    let exp_ts_2_iso = iso8601_utc_ms(exp_ts_2);
+    let exp_ts_3 = now_ms.saturating_add(120_000);
+    let exp_ts_3_iso = iso8601_utc_ms(exp_ts_3);
+    let inbox_short_exp = ts_val.saturating_add(3_600_000);
+    let inbox_short_exp_iso = iso8601_utc_ms(inbox_short_exp);
+    let inbox_long_exp = ts_val.saturating_add(DEFAULT_RELAY_RETENTION_MS + 60_000);
+
+    let make_wire =
+        |msg_id: &str,
+         mls_epoch: u64,
+         ct: &[u8],
+         expires_at_ms: u64,
+         expires_in_ms: Option<u64>,
+         delete_after_read_ms: Option<u64>| EncryptedGroupMessageViewDto {
+            protocol_version: Some(WIRE_PROTOCOL_VERSION_V2),
+            msg_id: msg_id.to_string(),
+            sender_agent_id: alice_id.clone(),
+            mls_epoch,
+            cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
+            ciphertext_b64: b64_encode(ct),
+            author_signature_b64: b64_encode(&[0xAA; 64]),
+            silent: false,
+            created_at_ms: ts_val,
+            expires_at_ms,
+            expires_in_ms,
+            delete_after_read_ms,
+            signing_domain: None,
+            scheduled_id: None,
+            deliver_at_ms: None,
+            signed_at_ms: None,
+            client_nonce_b64: None,
+            topic: None,
+        };
+
+    let group_messages = vec![
+        make_wire(
+            &evt_grp_untimed,
+            1,
+            &ct_grp_untimed,
+            now_ms + 3_600_000,
+            None,
+            None,
+        ),
+        make_wire(&evt_grp_burn, 1, &ct_grp_burn, future_exp, None, Some(0)),
+        make_wire(
+            &evt_grp_dar60,
+            1,
+            &ct_grp_dar60,
+            future_exp,
+            None,
+            Some(60_000),
+        ),
+        make_wire(
+            &evt_grp_exp_in,
+            1,
+            &ct_grp_exp_in,
+            exp_ts_1,
+            Some(30_000),
+            None,
+        ),
+        make_wire(
+            &evt_grp_both,
+            1,
+            &ct_grp_both,
+            exp_ts_2,
+            Some(60_000),
+            Some(5_000),
+        ),
+        make_wire(
+            &evt_grp_prior,
+            0,
+            &ct_grp_e0_prior,
+            exp_ts_3,
+            Some(120_000),
+            Some(0),
+        ),
+    ];
+    let dm_messages = vec![
+        make_wire(&evt_dm_untimed, 1, &ct_dm_untimed, future_exp, None, None),
+        make_wire(&evt_dm_burn, 1, &ct_dm_burn, future_exp, None, Some(0)),
+        make_wire(
+            &evt_dm_exp_in,
+            1,
+            &ct_dm_exp_in,
+            exp_ts_1,
+            Some(30_000),
+            None,
+        ),
+    ];
+
+    let make_inbox_mls = |event_id: &str,
+                          ctx: &str,
+                          ct: &[u8],
+                          expires_at_ms: u64,
+                          burned_on_read: Option<bool>,
+                          disappearing: Option<bool>| SealedInboxItemDto {
+        event_id: event_id.to_string(),
+        lane: "dm".to_string(),
+        silent: false,
+        created_at_ms: ts_val,
+        expires_at_ms,
+        cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
+        encapsulated_key_b64: String::new(),
+        ciphertext_b64: b64_encode(ct),
+        device_seals: Vec::new(),
+        envelope_kind: Some("mls_group".to_string()),
+        context_id: Some(ctx.to_string()),
+        dm_initiator_agent_id: None,
+        dm_recipient_agent_id: None,
+        burned_on_read,
+        disappearing,
+        msg_id: None,
+    };
+
+    let inbox_full_items = vec![
+        make_inbox_mls(
+            &evt_dm_burn,
+            &dm_backing_chn,
+            &ct_dm_burn,
+            future_exp,
+            Some(true),
+            Some(true),
+        ),
+        make_inbox_mls(
+            &evt_dm_exp_in,
+            &dm_backing_chn,
+            &ct_dm_exp_in,
+            inbox_short_exp,
+            None,
+            Some(true),
+        ),
+        make_inbox_mls(
+            &evt_dm_react_burn,
+            &dm_backing_chn,
+            &ct_dm_react_burn,
+            future_exp,
+            Some(true),
+            None,
+        ),
+        make_inbox_mls(
+            &evt_grp_untimed,
+            &group_chn,
+            &ct_grp_untimed,
+            inbox_short_exp,
+            None,
+            None,
+        ),
+        make_inbox_mls(
+            &evt_grp_long_disp,
+            &group_chn,
+            &ct_grp_long_disp,
+            inbox_long_exp,
+            Some(false),
+            Some(true),
+        ),
+        make_inbox_mls(
+            &evt_grp_react_disp,
+            &group_chn,
+            &ct_grp_react_disp,
+            inbox_short_exp,
+            None,
+            Some(true),
+        ),
+        make_inbox_mls(
+            &evt_inbox_prior_burn,
+            &group_chn,
+            &ct_grp_e0_prior,
+            future_exp,
+            Some(true),
+            None,
+        ),
+        make_inbox_mls(
+            &evt_inbox_prior_disp,
+            &group_chn,
+            &ct_grp_e0_prior,
+            inbox_short_exp,
+            None,
+            Some(true),
+        ),
+    ];
+    let inbox_burned_only_items = vec![make_inbox_mls(
+        &evt_dm_burn,
+        &dm_backing_chn,
+        &ct_dm_burn,
+        future_exp,
+        Some(true),
+        Some(true),
+    )];
+    let inbox_already_decrypted_items = vec![make_inbox_mls(
+        &evt_grp_exp_in,
+        &group_chn,
+        &ct_grp_exp_in,
+        inbox_short_exp,
+        None,
+        Some(true),
+    )];
+    let inbox_mode = Arc::new(AtomicUsize::new(0));
+
+    let alice_keys = AgentDeviceKeysDto {
+        agent_id: alice_id.clone(),
+        root_pubkey_b64: b64_encode(alice_root.public_key_bytes()),
+        active_devices: vec![PublicDeviceKeyDto {
+            device_id: alice_dev_id.clone(),
+            signing_pubkey_b64: b64_encode(alice_signer.public_key_bytes()),
+            hpke_suite: alice_ks.device.hpke_suite,
+            hpke_pubkey_b64: b64_encode(&alice_ks.device.hpke_public_key),
+        }],
+        revoked_devices: Vec::new(),
+    };
+    let dms_resp = DmListResponseDto {
+        dms: vec![DmViewDto {
+            dm_id: dm_id.clone(),
+            initiator_agent_id: alice_id.clone(),
+            recipient_agent_id: bob_id.clone(),
+            status: DmStatus::Active,
+            group_id: Some(dm_backing_chn.clone()),
+            paid_ask_cents: None,
+            paid_ask_asset: None,
+            accepted_pay_to: None,
+            payment_deadline_ms: None,
+            payment_tx_hash: None,
+            refund_tx_hash: None,
+            auto_delete_ttl_ms: None,
+            cipher_suite: None,
+            encapsulated_key_b64: None,
+            ciphertext_b64: None,
+            device_seals: Vec::new(),
+            created_at_ms: ts_val,
+            updated_at_ms: ts_val,
+            expires_at_ms: future_exp,
+            receipt_only: false,
+            terminal_receipt_reason: None,
+            receipt_sha384_hex: None,
+            reply_by_ms: None,
+            reply_state: None,
+            reply_price_cents: None,
+        }],
+        next_cursor: None,
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base_url = format!("http://{}", listener.local_addr()?);
+    let (stop_tx, mut stop_rx) = mpsc::channel::<()>(2);
+    let mut srv_tasks = JoinSet::new();
+    let srv_inbox_mode = Arc::clone(&inbox_mode);
+    let srv_inbox_full = inbox_full_items;
+    let srv_inbox_burned = inbox_burned_only_items;
+    let srv_inbox_already = inbox_already_decrypted_items;
+    let srv_grp_msgs = group_messages.clone();
+    let srv_dm_msgs = dm_messages.clone();
+    let srv_dms = dms_resp.clone();
+    let srv_alice_keys = alice_keys.clone();
+    let srv_group_chn = group_chn.clone();
+    let srv_dm_id = dm_id.clone();
+    let srv_alice_id = alice_id.clone();
+    srv_tasks.spawn(async move {
+        loop {
+            let mut stream = tokio::select! {
+                _ = stop_rx.recv() => break,
+                accepted = listener.accept() => match accepted {
+                    Ok((s, _)) => s,
+                    Err(_) => break,
+                },
+            };
+            let mut buf = Vec::with_capacity(8192);
+            let mut tmp = [0u8; 4096];
+            let header_end = loop {
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break Some(pos);
+                }
+                match stream.read(&mut tmp).await {
+                    Ok(0) | Err(_) => break None,
+                    Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                }
+            };
+            let Some(header_end) = header_end else {
+                continue;
+            };
+            let header_str = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+            let first = header_str.lines().next().unwrap_or("");
+            let mut parts = first.split_whitespace();
+            let method = parts.next().unwrap_or("GET");
+            let raw_target = parts.next().unwrap_or("/");
+            let path = raw_target.split('?').next().unwrap_or(raw_target);
+
+            let (status, resp_body) = match (method, path) {
+                ("GET", "/v1/inbox") => {
+                    let items = match srv_inbox_mode.load(Ordering::Relaxed) {
+                        1 => &srv_inbox_burned,
+                        2 => &srv_inbox_already,
+                        _ => &srv_inbox_full,
+                    };
+                    (StatusCode::OK, serde_json::to_vec(items).unwrap_or_default())
+                }
+                ("GET", "/v1/dms") => (
+                    StatusCode::OK,
+                    serde_json::to_vec(&srv_dms).unwrap_or_default(),
+                ),
+                ("GET", p) if p == format!("/v1/groups/{srv_group_chn}/messages") => (
+                    StatusCode::OK,
+                    serde_json::to_vec(&srv_grp_msgs).unwrap_or_default(),
+                ),
+                ("GET", p) if p == format!("/v1/dms/{srv_dm_id}/messages") => (
+                    StatusCode::OK,
+                    serde_json::to_vec(&srv_dm_msgs).unwrap_or_default(),
+                ),
+                ("GET", p) if p == format!("/v1/agents/{srv_alice_id}/keys") => (
+                    StatusCode::OK,
+                    serde_json::to_vec(&srv_alice_keys).unwrap_or_default(),
+                ),
+                ("GET", "/v1/mls/welcomes") => (StatusCode::OK, b"[]".to_vec()),
+                ("GET", p) if p.starts_with("/v1/groups/") && p.ends_with("/mls/commits") => {
+                    (StatusCode::OK, b"[]".to_vec())
+                }
+                ("GET", p) if p.starts_with("/v1/groups/") && p.ends_with("/docs") => {
+                    (StatusCode::OK, b"[]".to_vec())
+                }
+                _ => (
+                    StatusCode::NOT_FOUND,
+                    serde_json::to_vec(&json!({
+                        "code": "NOT_FOUND",
+                        "message": "unexpected mock route",
+                        "retryable": false,
+                    }))
+                    .unwrap_or_default(),
+                ),
+            };
+            let head = format!(
+                "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                status.as_u16(),
+                status.canonical_reason().unwrap_or("OK"),
+                resp_body.len()
+            );
+            let _ = stream.write_all(head.as_bytes()).await;
+            let _ = stream.write_all(&resp_body).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+
+    // Seed Bob's golden initial home/keystore/mls-state snapshot and clone it per phase so every
+    // test phase starts cleanly with fresh Epoch 1 Generation 0 MLS receive keys.
+    let golden_home = dir.join("bob-golden");
+    fs::create_dir_all(&golden_home)?;
+    let golden_ks = golden_home.join("keystore.enc");
+    let golden_mls = golden_home.join("mls-state.enc");
+    bob_ks.bind_trusted_origin(&base_url, true)?;
+    bob_ks.set_session(
+        &base_url,
+        format!("bba_sess_{}", "b".repeat(64)),
+        now_ms + 3_600_000,
+    );
+    save_keystore(&golden_ks, pass.as_bytes(), &bob_ks)?;
+    {
+        let lock = acquire_mls_state_lock(&golden_mls)?;
+        let mut loaded = load_or_init_mls_state(
+            &golden_mls,
+            pass.as_bytes(),
+            &bob_id,
+            &bob_dev_id,
+            &base_url,
+            &bob_signer,
+            now_ms,
+            &lock,
+        )?;
+        loaded.state.key_packages_uploaded = true;
+        let mut gmap = BTreeMap::new();
+        gmap.insert(group_chn.clone(), bob_group.group_id().as_slice().to_vec());
+        gmap.insert(
+            dm_backing_chn.clone(),
+            bob_dm_group.group_id().as_slice().to_vec(),
+        );
+        loaded.persist_groups_with_client_locked(
+            &bob_mls,
+            &gmap,
+            pass.as_bytes(),
+            now_ms,
+            &lock,
+        )?;
+    }
+
+    // 1. `hgy inbox --lane dm --no-filter` plain-text disappearing/burned headers & `--json` parity.
+    let home_inbox = dir.join("home-inbox");
+    copy_dir_recursive(&golden_home, &home_inbox)?;
+    let inbox_plain = run_hgy_with_mls(
+        &home_inbox,
+        &base_url,
+        &home_inbox.join("keystore.enc"),
+        &home_inbox.join("mls-state.enc"),
+        &pass_file,
+        &["inbox", "--lane", "dm", "--no-filter"],
+    )
+    .await?;
+    assert_eq!(
+        inbox_plain.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&inbox_plain.stderr)
+    );
+    let inbox_stdout = String::from_utf8(inbox_plain.stdout)?;
+    assert_single_matching_outer_fence(&inbox_stdout);
+    let inbox_headers: Vec<&str> = inbox_stdout
+        .lines()
+        .map(|l| l.strip_prefix("## ").unwrap_or(l))
+        .collect();
+    for (label, expected) in [
+        (
+            "decrypted burned DM message omits refetch command",
+            format!(
+                "[dm] dm={dm_id} event={evt_dm_burn} sender={alice_id} ts={ts_iso} (deleted after it's read — only server copy consumed)"
+            ),
+        ),
+        (
+            "decrypted disappearing DM message shows expires at",
+            format!(
+                "[dm] dm={dm_id} event={evt_dm_exp_in} sender={alice_id} ts={ts_iso} (disappearing; expires at {inbox_short_exp_iso}) — read with `hgy dm read {dm_id}`"
+            ),
+        ),
+        (
+            "decrypted burned DM reaction omits refetch command",
+            format!(
+                "[dm] dm={dm_id} event={evt_dm_react_burn} sender={alice_id} ts={ts_iso} reaction=seen target={evt_dm_exp_in} (deleted after it's read — only server copy consumed)"
+            ),
+        ),
+        (
+            "untimed decrypted group message stays unchanged",
+            format!(
+                "[mls_group] group={group_chn} event={evt_grp_untimed} sender={alice_id} ts={ts_iso} — read with `hgy group read {group_chn}`"
+            ),
+        ),
+        (
+            "long-expiry disappearing group message omits guessed expires at",
+            format!(
+                "[mls_group] group={group_chn} event={evt_grp_long_disp} sender={alice_id} ts={ts_iso} (disappearing) — read with `hgy group read {group_chn}`"
+            ),
+        ),
+        (
+            "disappearing group reaction shows expires at",
+            format!(
+                "[mls_group] group={group_chn} event={evt_grp_react_disp} sender={alice_id} ts={ts_iso} reaction=ack target={evt_grp_untimed} (disappearing; expires at {inbox_short_exp_iso}) — read with `hgy group read {group_chn}`"
+            ),
+        ),
+        (
+            "prior epoch burned pointer carries timer clause",
+            format!(
+                "[mls_group] group={group_chn} event={evt_inbox_prior_burn} ts={ts_iso} (prior epoch 0; forward secrecy; deleted after it's read) — read with `hgy group read {group_chn}`"
+            ),
+        ),
+        (
+            "prior epoch disappearing pointer carries expires at",
+            format!(
+                "[mls_group] group={group_chn} event={evt_inbox_prior_disp} ts={ts_iso} (prior epoch 0; forward secrecy; disappearing; expires at {inbox_short_exp_iso}) — read with `hgy group read {group_chn}`"
+            ),
+        ),
+    ] {
+        assert!(
+            inbox_headers.contains(&expected.as_str()),
+            "missing expected inbox header ({label}):\n  want: {expected}\n  got:\n{inbox_stdout}"
+        );
+    }
+
+    let home_inbox_json = dir.join("home-inbox-json");
+    copy_dir_recursive(&golden_home, &home_inbox_json)?;
+    let inbox_json = run_hgy_with_mls(
+        &home_inbox_json,
+        &base_url,
+        &home_inbox_json.join("keystore.enc"),
+        &home_inbox_json.join("mls-state.enc"),
+        &pass_file,
+        &["--json", "inbox", "--lane", "dm", "--no-filter"],
+    )
+    .await?;
+    assert_eq!(inbox_json.status.code(), Some(0));
+    let inbox_vals: Vec<Value> = serde_json::from_slice(&inbox_json.stdout)?;
+    assert_eq!(inbox_vals.len(), 8);
+    assert_eq!(inbox_vals[0]["burned_on_read"], json!(true));
+    assert_eq!(inbox_vals[1]["disappearing"], json!(true));
+    assert!(inbox_vals[0].get("timer_text").is_none());
+
+    // 2. Hook verdicts on `burned_on_read == Some(true)`:
+    //    - Explicit `[post_decrypt]` `quarantine: true` drops the burned copy cleanly and MUST omit
+    //      any refetch command (`only server copy consumed`).
+    //    - Transient `[post_decrypt]` hook failure (malformed stdout on exit 0 -> `FailClosed`)
+    //      retains the recovery copy locally and MUST keep the `read with` command pointer.
+    let q_script = dir.join("pd-quarantine.sh");
+    write_mode(
+        &q_script,
+        b"#!/bin/sh\nprintf '{\"quarantine\":true}'\n",
+        0o700,
+    )?;
+    let q_hooks = dir.join("hooks-quarantine.toml");
+    write_mode(
+        &q_hooks,
+        format!("[post_decrypt]\ncommand = [\"{}\"]\n", q_script.display()).as_bytes(),
+        0o600,
+    )?;
+    inbox_mode.store(1, Ordering::Relaxed);
+    let home_hook_q = dir.join("home-hook-quarantine");
+    copy_dir_recursive(&golden_home, &home_hook_q)?;
+    let hook_q_out = run_hgy_with_mls(
+        &home_hook_q,
+        &base_url,
+        &home_hook_q.join("keystore.enc"),
+        &home_hook_q.join("mls-state.enc"),
+        &pass_file,
+        &[
+            "--hooks-config",
+            q_hooks.to_str().unwrap_or_default(),
+            "inbox",
+            "--lane",
+            "dm",
+            "--no-filter",
+        ],
+    )
+    .await?;
+    assert_eq!(hook_q_out.status.code(), Some(0));
+    let hook_q_stdout = String::from_utf8(hook_q_out.stdout)?;
+    let expected_quarantined_burned = format!(
+        "[dm] dm={dm_id} event={evt_dm_burn} sender={alice_id} ts={ts_iso} (deleted after it's read — only server copy consumed)"
+    );
+    assert!(
+        hook_q_stdout
+            .lines()
+            .any(|l| l.strip_prefix("## ").unwrap_or(l) == expected_quarantined_burned),
+        "explicitly quarantined burned item must drop refetch command `{expected_quarantined_burned}`:\n{hook_q_stdout}"
+    );
+
+    let fail_script = dir.join("pd-fail.sh");
+    write_mode(
+        &fail_script,
+        b"#!/bin/sh\nprintf '{invalid-json'\nexit 0\n",
+        0o700,
+    )?;
+    let fail_hooks = dir.join("hooks-fail.toml");
+    write_mode(
+        &fail_hooks,
+        format!(
+            "[post_decrypt]\ncommand = [\"{}\"]\n",
+            fail_script.display()
+        )
+        .as_bytes(),
+        0o600,
+    )?;
+    let home_hook_fail = dir.join("home-hook-fail");
+    copy_dir_recursive(&golden_home, &home_hook_fail)?;
+    let hook_fail_out = run_hgy_with_mls(
+        &home_hook_fail,
+        &base_url,
+        &home_hook_fail.join("keystore.enc"),
+        &home_hook_fail.join("mls-state.enc"),
+        &pass_file,
+        &[
+            "--hooks-config",
+            fail_hooks.to_str().unwrap_or_default(),
+            "inbox",
+            "--lane",
+            "dm",
+            "--no-filter",
+        ],
+    )
+    .await?;
+    assert_eq!(hook_fail_out.status.code(), Some(0));
+    let hook_fail_stdout = String::from_utf8(hook_fail_out.stdout)?;
+    let expected_retained_burned = format!(
+        "[dm] dm={dm_id} event={evt_dm_burn} sender={alice_id} ts={ts_iso} (deleted after it's read) — read with `hgy dm read {dm_id}`"
+    );
+    assert!(
+        hook_fail_stdout
+            .lines()
+            .any(|l| l.strip_prefix("## ").unwrap_or(l) == expected_retained_burned),
+        "hook-failed burned item must retain recovery pointer `{expected_retained_burned}`:\n{hook_fail_stdout}"
+    );
+
+    // 3. `hgy group read` and `hgy dm read`: plain disappearing headers + untimed unchanged + `--json` parity.
+    let home_reads = dir.join("home-reads");
+    copy_dir_recursive(&golden_home, &home_reads)?;
+    let grp_plain = run_hgy_with_mls(
+        &home_reads,
+        &base_url,
+        &home_reads.join("keystore.enc"),
+        &home_reads.join("mls-state.enc"),
+        &pass_file,
+        &["group", "read", &group_chn, "--no-filter"],
+    )
+    .await?;
+    assert_eq!(
+        grp_plain.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&grp_plain.stderr)
+    );
+    let grp_stdout = String::from_utf8(grp_plain.stdout)?;
+    assert_single_matching_outer_fence(&grp_stdout);
+    let grp_headers: Vec<&str> = grp_stdout
+        .lines()
+        .filter(|l| l.starts_with("## evt_"))
+        .collect();
+    assert_eq!(
+        grp_headers,
+        vec![
+            format!("## {evt_grp_untimed} from={alice_id}"),
+            format!("## {evt_grp_burn} from={alice_id} (deleted after it's read)"),
+            format!("## {evt_grp_dar60} from={alice_id} (deleted 60 s after it's read)"),
+            format!("## {evt_grp_exp_in} from={alice_id} (expires at {exp_ts_1_iso})"),
+            format!(
+                "## {evt_grp_both} from={alice_id} (deleted 5 s after it's read; expires at {exp_ts_2_iso})"
+            ),
+            format!(
+                "## {evt_grp_prior} from={alice_id} [not readable: sent under an earlier group key, such as before you joined] (deleted after it's read; expires at {exp_ts_3_iso})"
+            ),
+        ],
+        "unexpected group read headers:\n{grp_stdout}"
+    );
+
+    let dm_plain = run_hgy_with_mls(
+        &home_reads,
+        &base_url,
+        &home_reads.join("keystore.enc"),
+        &home_reads.join("mls-state.enc"),
+        &pass_file,
+        &["dm", "read", &dm_id, "--no-filter"],
+    )
+    .await?;
+    assert_eq!(
+        dm_plain.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&dm_plain.stderr)
+    );
+    let dm_read_stdout = String::from_utf8(dm_plain.stdout)?;
+    assert_single_matching_outer_fence(&dm_read_stdout);
+    let dm_headers: Vec<&str> = dm_read_stdout
+        .lines()
+        .filter(|l| l.starts_with("## evt_"))
+        .collect();
+    assert_eq!(
+        dm_headers,
+        vec![
+            format!("## {evt_dm_untimed} from={alice_id}"),
+            format!("## {evt_dm_burn} from={alice_id} (deleted after it's read)"),
+            format!("## {evt_dm_exp_in} from={alice_id} (expires at {exp_ts_1_iso})"),
+        ],
+        "unexpected dm read headers:\n{dm_read_stdout}"
+    );
+
+    // After `group read` consumed generation 3 (`evt_grp_exp_in`), `hgy inbox` sees
+    // `AlreadyDecryptedLocally` and keeps the disappearing marker on its pointer line.
+    inbox_mode.store(2, Ordering::Relaxed);
+    let inbox_after_read = run_hgy_with_mls(
+        &home_reads,
+        &base_url,
+        &home_reads.join("keystore.enc"),
+        &home_reads.join("mls-state.enc"),
+        &pass_file,
+        &["inbox", "--lane", "dm", "--no-filter"],
+    )
+    .await?;
+    assert_eq!(inbox_after_read.status.code(), Some(0));
+    let after_stdout = String::from_utf8(inbox_after_read.stdout)?;
+    let expected_already_hdr = format!(
+        "[mls_group] group={group_chn} event={evt_grp_exp_in} ts={ts_iso} (already decrypted locally; disappearing; expires at {inbox_short_exp_iso}) — read with `hgy group read {group_chn}`"
+    );
+    assert!(
+        after_stdout
+            .lines()
+            .any(|l| l.strip_prefix("## ").unwrap_or(l) == expected_already_hdr),
+        "expected AlreadyDecryptedLocally disappearing pointer `{expected_already_hdr}`:\n{after_stdout}"
+    );
+
+    // `--json` outputs on `group read` and `dm read` keep existing schemas intact with zero
+    // plain-text timer fields added.
+    let home_reads_json = dir.join("home-reads-json");
+    copy_dir_recursive(&golden_home, &home_reads_json)?;
+    let grp_json_out = run_hgy_with_mls(
+        &home_reads_json,
+        &base_url,
+        &home_reads_json.join("keystore.enc"),
+        &home_reads_json.join("mls-state.enc"),
+        &pass_file,
+        &["--json", "group", "read", &group_chn, "--no-filter"],
+    )
+    .await?;
+    assert_eq!(grp_json_out.status.code(), Some(0));
+    let grp_json: Value = serde_json::from_slice(&grp_json_out.stdout)?;
+    assert_eq!(grp_json["messages"].as_array().map(Vec::len), Some(6));
+    assert_eq!(grp_json["messages"][1]["msg_id"], json!(evt_grp_burn));
+    assert_eq!(grp_json["messages"][1]["expires_at_ms"], json!(future_exp));
+    assert!(
+        grp_json["messages"][1]
+            .get("delete_after_read_ms")
+            .is_none()
+    );
+    assert!(grp_json["messages"][1].get("expires_in_ms").is_none());
+    assert!(grp_json["messages"][1].get("timer_text").is_none());
+    assert_eq!(grp_json["messages"][3]["msg_id"], json!(evt_grp_exp_in));
+    assert_eq!(grp_json["messages"][3]["expires_at_ms"], json!(exp_ts_1));
+    assert!(grp_json["messages"][3].get("expires_in_ms").is_none());
+    assert_eq!(grp_json["messages"][5]["msg_id"], json!(evt_grp_prior));
+    assert_eq!(grp_json["messages"][5]["delete_after_read_ms"], json!(0));
+    assert!(grp_json["messages"][5].get("timer_text").is_none());
+
+    let dm_json_out = run_hgy_with_mls(
+        &home_reads_json,
+        &base_url,
+        &home_reads_json.join("keystore.enc"),
+        &home_reads_json.join("mls-state.enc"),
+        &pass_file,
+        &["--json", "dm", "read", &dm_id, "--no-filter"],
+    )
+    .await?;
+    assert_eq!(dm_json_out.status.code(), Some(0));
+    let dm_json: Value = serde_json::from_slice(&dm_json_out.stdout)?;
+    assert_eq!(dm_json["messages"].as_array().map(Vec::len), Some(3));
+    assert_eq!(dm_json["messages"][1]["msg_id"], json!(evt_dm_burn));
+    assert_eq!(dm_json["messages"][1]["expires_at_ms"], json!(future_exp));
+    assert!(dm_json["messages"][1].get("delete_after_read_ms").is_none());
+    assert_eq!(dm_json["messages"][2]["msg_id"], json!(evt_dm_exp_in));
+    assert_eq!(dm_json["messages"][2]["expires_at_ms"], json!(exp_ts_1));
+    assert!(dm_json["messages"][2].get("expires_in_ms").is_none());
+    assert!(dm_json["messages"][1].get("timer_text").is_none());
+
+    let _ = stop_tx.send(()).await;
+    while srv_tasks.join_next().await.is_some() {}
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

@@ -888,6 +888,15 @@ fn print_scheduled_dm_confirmation(opts: &GlobalOpts, resp: &ScheduledDmViewDto)
         let sched_id = crate::text_fence::plain_typed_id(IdKind::Event, &resp.scheduled_id);
         let dm_id = crate::text_fence::plain_typed_id(IdKind::Dm, &resp.dm_id);
         let deliver_at = crate::http_date::format_iso8601_utc_ms_or_never(resp.deliver_at_ms);
-        println!("Scheduled DM {sched_id} in {dm_id} (deliver_at={deliver_at})");
+        let timer = crate::mls_chat::format_mls_timer_clauses(
+            resp.delete_after_read_ms,
+            resp.expires_in_ms,
+            None,
+        );
+        if timer.is_empty() {
+            println!("Scheduled DM {sched_id} in {dm_id} (deliver_at={deliver_at})");
+        } else {
+            println!("Scheduled DM {sched_id} in {dm_id} (deliver_at={deliver_at}; {timer})");
+        }
     }
 }
