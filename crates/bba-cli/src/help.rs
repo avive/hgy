@@ -599,7 +599,13 @@ pub(crate) fn cmd_help(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
         Vec::new()
     } else {
         select_commands(&path)
-            .or_else(|| select_multiple_commands(&path))
+            .or_else(|| {
+                if unknown_command_hint(&path).is_some() {
+                    None
+                } else {
+                    select_multiple_commands(&path)
+                }
+            })
             .ok_or_else(|| {
                 unknown_command_error(
                     &path,
@@ -660,6 +666,12 @@ pub(crate) fn unknown_command_hint(path: &[&str]) -> Option<&'static str> {
             Some(
                 "relays live in `hgy inbox --lane market` (or read received listing relays grouped by listing with `hgy market relay read`)",
             )
+        }
+        ["dm", "inbox", ..] => {
+            Some("did you mean `hgy inbox --lane dm` or `hgy dm list` (or `hgy inbox --unread`)?")
+        }
+        ["group", "inbox", ..] => {
+            Some("did you mean `hgy group read <grp_id>` or `hgy inbox` (or `hgy inbox --unread`)?")
         }
         ["following", "mentions"] | ["following", "mention"] => Some(
             "mentions arrive in `hgy inbox` (`hgy inbox --lane social` as `on_mention` alerts)",

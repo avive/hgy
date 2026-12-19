@@ -75,9 +75,13 @@ pub(crate) async fn cmd_dm(
         "cancel-scheduled" => {
             crate::cmd_dm_prefs_and_schedule::cmd_dm_cancel_scheduled(opts, parser).await
         }
-        other => Err(bad_input(format!(
-            "unknown dm action `{other}` (use request|list|accept|decline|waive|settle|refund|send|read|react|archive|unarchive|mute|unmute|schedule|scheduled|cancel-scheduled)"
-        ))),
+        other => Err(crate::help::unknown_command_error(
+            &["dm", other],
+            format!(
+                "unknown dm action `{other}` (use request|list|accept|decline|waive|settle|refund|send|read|react|archive|unarchive|mute|unmute|schedule|scheduled|cancel-scheduled)"
+            ),
+            "run `hgy dm --help` to list dm subcommands",
+        )),
     }
 }
 

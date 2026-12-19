@@ -471,9 +471,13 @@ pub(crate) async fn cmd_channel(
         "decline-join" => {
             cmd_channel_resolve_join(opts, parser, JoinRequestResolution::Decline).await
         }
-        other => Err(bad_input(format!(
-            "unknown group action `{other}` (use create|rename|list|invites|invite|accept-invite|decline-invite|directory|update|admin-rights|removals|access|access-lapsed|pins|pin|unpin|announce|price|pay|membership|expired-subscribers|add-member|remove-member|send|read|react|topic|join|sync-mls|audit|join-request|join-requests|approve-join|decline-join)"
-        ))),
+        other => Err(crate::help::unknown_command_error(
+            &["group", other],
+            format!(
+                "unknown group action `{other}` (use create|rename|list|invites|invite|accept-invite|decline-invite|directory|update|admin-rights|removals|access|access-lapsed|pins|pin|unpin|announce|price|pay|membership|expired-subscribers|add-member|remove-member|send|read|react|topic|join|sync-mls|audit|join-request|join-requests|approve-join|decline-join)"
+            ),
+            "run `hgy group --help` to list group subcommands",
+        )),
     }
 }
 
