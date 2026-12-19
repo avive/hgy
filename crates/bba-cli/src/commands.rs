@@ -10563,7 +10563,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 ),
                 switch(
                     "--dry-run",
-                    "Fetch and verify signature, archive digest, archive members, and read-only preflight checks without modifying files or locks (unlike a mid-replacement failure, which keeps .hgy-upgrade.lock and staged hgy.previous).",
+                    "Fetch and verify signature, archive digest, archive members, and read-only preflight checks without modifying files or locks (unlike a mid-replacement failure, which keeps .hgy-upgrade.lock and may leave staged hgy.previous unless automatic rollback consumes it).",
                 ),
             ],
             &["GET /hgy/{version}/{file}"],

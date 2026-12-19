@@ -1507,6 +1507,7 @@ fn load_single_hooks_file(
     explicit: bool,
     require_root_owned: bool,
     expand_home: Option<&Path>,
+    unconfigured_watch_default_dir: Option<&Path>,
     watch_default_dir: Option<&Path>,
     pre_pay_default_dir: Option<&Path>,
 ) -> Result<Option<(HooksConfig, LoadedFileIdentity)>, CliError> {
@@ -1593,9 +1594,14 @@ fn load_single_hooks_file(
             path.display()
         ))
     })?;
-    let parsed =
-        parse_hooks_toml_with_dirs(&text, expand_home, watch_default_dir, pre_pay_default_dir)
-            .map_err(|msg| bad_input(format!("invalid hooks config {}: {msg}", path.display())))?;
+    let parsed = parse_hooks_toml_with_dirs(
+        &text,
+        expand_home,
+        unconfigured_watch_default_dir,
+        watch_default_dir,
+        pre_pay_default_dir,
+    )
+    .map_err(|msg| bad_input(format!("invalid hooks config {}: {msg}", path.display())))?;
     #[cfg(unix)]
     if require_root_owned {
         crate::hooks_path_guard::validate_root_owned_hooks_commands(&parsed)?;
@@ -2119,6 +2125,16 @@ pub fn load_hooks_config_with_paths(
     Ok(load_hooks_config_detailed_with_paths(explicit_cli, paths)?.config)
 }
 
+/// Non-creating variant of [`load_hooks_config_with_paths`] for read-only preflight probes
+/// (compiled strictly under `test-doubles`).
+#[cfg(feature = "test-doubles")]
+pub fn load_hooks_config_with_paths_no_create(
+    explicit_cli: Option<&Path>,
+    paths: &FloorPaths,
+) -> Result<Option<HooksConfig>, CliError> {
+    Ok(load_hooks_config_detailed_with_paths_no_create(explicit_cli, paths)?.config)
+}
+
 #[cfg(feature = "test-doubles")]
 pub(crate) fn load_hooks_config_detailed_with_paths(
     explicit_cli: Option<&Path>,
@@ -2175,6 +2191,13 @@ fn load_hooks_layers_inner(
     let passwd_home_opt = passwd_home_res.as_ref().ok().map(PathBuf::as_path);
     let floor_pre_pay_dir = passwd_home_opt.map(|h| h.join(".hgy"));
     let floor_watch_dir = hgy_home.clone().or_else(|| floor_pre_pay_dir.clone());
+    // Files that declare neither `[watch]` nor `[watch.routes.*]` keep the unconfigured
+    // `WatchDaemonConfig` default precedence (`HGY_HOME` -> `$HOME/.hgy` -> `<passwd_home>/.hgy` ->
+    // relative `.hgy`), resolved without creating missing `HGY_HOME` directories on disk.
+    let unconfigured_watch_default_dir = hgy_home
+        .clone()
+        .or_else(|| env_home.as_ref().map(|h| h.join(".hgy")))
+        .or_else(|| floor_pre_pay_dir.clone());
     let mut active_floor: Option<(HooksConfig, Vec<LoadedFileIdentity>)> = None;
     let mut owner_floor_loaded = false;
     let mut system_floor_ctx: Option<SystemFloorContext> = None;
@@ -2190,6 +2213,7 @@ fn load_hooks_layers_inner(
             false,
             require_system_root_owned,
             passwd_home_opt,
+            unconfigured_watch_default_dir.as_deref(),
             floor_watch_dir.as_deref(),
             floor_pre_pay_dir.as_deref(),
         )?;
@@ -2221,6 +2245,7 @@ fn load_hooks_layers_inner(
                 false,
                 false,
                 Some(passwd_home.as_path()),
+                unconfigured_watch_default_dir.as_deref(),
                 floor_watch_dir.as_deref(),
                 floor_pre_pay_dir.as_deref(),
             )?;
@@ -2258,6 +2283,7 @@ fn load_hooks_layers_inner(
                 false,
                 false,
                 effective_override_home,
+                unconfigured_watch_default_dir.as_deref(),
                 override_state_dir.as_deref(),
                 override_state_dir.as_deref(),
             )?;
@@ -2286,6 +2312,7 @@ fn load_hooks_layers_inner(
                 selected_explicit,
                 false,
                 effective_override_home,
+                unconfigured_watch_default_dir.as_deref(),
                 override_state_dir.as_deref(),
                 override_state_dir.as_deref(),
             )?;
@@ -2500,12 +2527,14 @@ pub fn parse_hooks_toml(src: &str) -> Result<HooksConfig, String> {
         home.as_deref(),
         state_dir.as_deref(),
         state_dir.as_deref(),
+        state_dir.as_deref(),
     )
 }
 
 fn parse_hooks_toml_with_dirs(
     src: &str,
     expand_home: Option<&Path>,
+    unconfigured_watch_default_dir: Option<&Path>,
     watch_default_dir: Option<&Path>,
     pre_pay_default_dir: Option<&Path>,
 ) -> Result<HooksConfig, String> {
@@ -2575,7 +2604,7 @@ fn parse_hooks_toml_with_dirs(
         table.insert(key.to_string(), parsed_val);
     }
 
-    let mut cfg = HooksConfig::with_default_watch_dir(watch_default_dir);
+    let mut cfg = HooksConfig::with_default_watch_dir(unconfigured_watch_default_dir);
 
     if let Some(table) = sections.remove(&SectionId::PreSend) {
         cfg.pre_send.push(build_pre_send(table)?);
