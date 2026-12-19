@@ -222,7 +222,7 @@ impl<'a> Text<'a> {
     /// containing only horizontal whitespace and Markdown emphasis markers (`*`, `_`; never `~`
     /// strikethrough), and at least one horizontal whitespace character (so `no*Pay` without a
     /// space cannot bridge).
-    pub(super) fn neg_gap_ok(&self, i: usize) -> bool {
+    fn neg_gap_ok(&self, i: usize) -> bool {
         if i == 0 || self.tok_clause(i - 1) != self.tok_clause(i) {
             return false;
         }
@@ -308,8 +308,7 @@ impl<'a> Text<'a> {
     /// - `not` / `never`,
     ///
     /// where the negator (`not`/`never`/`isn't`/`isnt`/`aren't`/`arent`) is followed directly
-    /// across [`Self::neg_gap_ok`] (optionally after one narrow adverb: `currently`, `presently`,
-    /// `really`, `ever`, `yet`) by a refusal word (`accepted`, `allowed`, `permitted`,
+    /// across [`Self::neg_gap_ok`] by a refusal word (`accepted`, `allowed`, `permitted`,
     /// `supported`, `taken`, `used`, `ok`, `okay`, `fine`, `welcome`, `possible`, `available`) or
     /// by `an option`.
     ///
@@ -424,20 +423,12 @@ impl<'a> Text<'a> {
     }
 
     /// Returns the predicate's last token index when negator `neg_tok` (`not`, `never`, `isn't`,
-    /// `isnt`, `aren't`, `arent`) is followed across [`Self::neg_gap_ok`] in the same clause
-    /// (optionally across one narrow temporal/degree adverb) by one of `refusal_words` or `an
-    /// option`.
+    /// `isnt`, `aren't`, `arent`) is followed directly across [`Self::neg_gap_ok`] in the same
+    /// clause by one of `refusal_words` or `an option`.
     fn refusal_predicate_after(&self, neg_tok: usize, refusal_words: &[&str]) -> Option<usize> {
-        const ADVERBS: &[&str] = &["currently", "presently", "really", "ever", "yet"];
-        let mut next = neg_tok + 1;
+        let next = neg_tok + 1;
         if next >= self.len() || !self.neg_gap_ok(next) {
             return None;
-        }
-        if self.tok_is(next, ADVERBS) {
-            next += 1;
-            if next >= self.len() || !self.neg_gap_ok(next) {
-                return None;
-            }
         }
         if self.tok_is(next, refusal_words) {
             return Some(next);
