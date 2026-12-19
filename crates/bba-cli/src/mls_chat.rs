@@ -2564,10 +2564,18 @@ pub(crate) async fn ingest_mls_channel_page(
     }
     let device_keys_snap = session.device_keys_snapshot();
     let mut ratchet_distance_deferred: BTreeSet<usize> = BTreeSet::new();
-    // Messages this device decrypted before (their ratchet secret is spent): a page that fetches
-    // one again, as the first contiguous page after a `--since` skip can, reports it as
-    // `already_decrypted_locally`, never as malformed, and never sets it aside.
+    // Messages this device decrypted before (their ratchet secret is spent: `SecretReuseError` /
+    // `CannotDecryptOwnMessage`): a page that fetches one again reports `already_decrypted_locally`,
+    // never malformed, and never sets it aside.
     let already_decrypted_idx: std::cell::RefCell<BTreeSet<usize>> =
+        std::cell::RefCell::new(BTreeSet::new());
+    // Same-epoch messages whose generation fell more than OpenMLS's 5-generation out-of-order
+    // window behind the persisted sender ratchet head (`TooDistantInThePast`) with no cached
+    // local plaintext: OpenMLS checks generation distance before checking whether the secret was
+    // ever used, so these may be unread skipped messages and MUST report
+    // `unavailable_past_generation_forward_secrecy` (never `already_decrypted_locally`, so feeds
+    // never treat them as consumed).
+    let past_generation_unreadable_idx: std::cell::RefCell<BTreeSet<usize>> =
         std::cell::RefCell::new(BTreeSet::new());
 
     let drain_epoch = |mls: &bba_crypto::MlsAgentClient,
@@ -2697,8 +2705,10 @@ pub(crate) async fn ingest_mls_channel_page(
                 }
                 Err(err) => {
                     deferred_distance.remove(&idx);
-                    if crate::inbox_decrypt::is_mls_already_decrypted_error(&err) {
+                    if crate::inbox_decrypt::is_mls_secret_reuse_or_own_error(&err) {
                         let _ = already_decrypted_idx.borrow_mut().insert(idx);
+                    } else if crate::inbox_decrypt::is_mls_past_generation_error(&err) {
+                        let _ = past_generation_unreadable_idx.borrow_mut().insert(idx);
                     }
                 }
             }
@@ -3305,6 +3315,8 @@ pub(crate) async fn ingest_mls_channel_page(
                 "deferred_ratchet_forward_distance"
             } else if already_decrypted_idx.borrow().contains(&idx) {
                 "already_decrypted_locally"
+            } else if past_generation_unreadable_idx.borrow().contains(&idx) {
+                "unavailable_past_generation_forward_secrecy"
             } else if wire.mls_epoch < group_epoch_after {
                 "unavailable_past_epoch_forward_secrecy"
             } else {
@@ -3939,7 +3951,8 @@ pub(crate) async fn ingest_mls_channel_page(
                     obj.insert("key_lookup_error".into(), json!(lookup_err));
                 }
                 if status != "malformed"
-                    && (status != "unavailable_past_epoch_forward_secrecy"
+                    && ((status != "unavailable_past_epoch_forward_secrecy"
+                        && status != "unavailable_past_generation_forward_secrecy")
                         || entry.wire.delete_after_read_ms.is_some())
                 {
                     // Preserve the complete lossless wire envelope (including `expires_in_ms`,
@@ -5568,8 +5581,10 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
                 });
             }
             Err(err) => {
-                let status = if crate::inbox_decrypt::is_mls_already_decrypted_error(&err) {
+                let status = if crate::inbox_decrypt::is_mls_secret_reuse_or_own_error(&err) {
                     "already_decrypted_locally"
+                } else if crate::inbox_decrypt::is_mls_past_generation_error(&err) {
+                    "unavailable_past_generation_forward_secrecy"
                 } else {
                     "malformed"
                 };

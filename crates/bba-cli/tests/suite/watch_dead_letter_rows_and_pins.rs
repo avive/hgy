@@ -2873,5 +2873,82 @@ fn quarantine_spool_and_recovery_retirement_matches_distinct_msg_id() {
         "user-filtered muted_keyword row must stay untouched"
     );
 
+    // 3. `remove_file` errors when unlinking an emptied recovery file MUST propagate (never return
+    //    `Ok` while the stale file remains on disk), while retrying once permissions are restored
+    //    unlinks cleanly.
+    #[cfg(unix)]
+    {
+        use bba_cli::inbox_recovery::resolve_inbox_recovery_paths;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let ro_dir = dir.join("ro-recovery");
+        std::fs::create_dir_all(&ro_dir).expect("create ro dir");
+        let ro_ks = ro_dir.join("keystore.json");
+        let ro_ctx = InboxRecoveryContext {
+            keystore_path: &ro_ks,
+            passphrase: pass,
+            agent_id: &agent,
+            device_id: &device,
+            trusted_origin: origin,
+            now_ms,
+        };
+        let evt_ro = format_typed_id(IdKind::Event, 14_390);
+        let msg_ro = format_typed_id(IdKind::Event, 14_391);
+        save_suppressed_inbox_items_with_cursors_cached(
+            &ro_ctx,
+            &[(
+                make_item(&evt_ro, Some(&msg_ro)),
+                UNSTAGED_BURNED_REASON.to_string(),
+                Vec::new(),
+            )],
+            Some(now_ms),
+            Some(&mut cache),
+        )
+        .expect("save single recovery row");
+        let (rec_path, _) = resolve_inbox_recovery_paths(&ro_ks);
+        assert!(rec_path.exists(), "recovery file must exist before drain");
+
+        // Make parent dir read+execute only (`0o500`): existing `.lock` remains lockable, while
+        // `remove_file(&rec_path)` fails with `EACCES`.
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o500))
+            .expect("chmod 0500");
+        let ro_targets: HashSet<String> = [msg_ro.clone()].into_iter().collect();
+        let drain_err = drain_quarantined_delivery_retry_inbox_items_cached(
+            &ro_ctx,
+            &ro_targets,
+            Some(now_ms),
+            Some(&mut cache),
+        );
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o700))
+            .expect("restore 0700");
+        let err = drain_err.expect_err(
+            "drain MUST propagate remove_file EACCES instead of reporting success while file survives",
+        );
+        assert!(
+            err.body
+                .message
+                .contains("failed removing empty encrypted inbox recovery"),
+            "unexpected remove_file error: {}",
+            err.body.message
+        );
+        assert!(
+            rec_path.exists(),
+            "recovery file stayed on disk when unlink failed"
+        );
+
+        let retried = drain_quarantined_delivery_retry_inbox_items_cached(
+            &ro_ctx,
+            &ro_targets,
+            Some(now_ms),
+            Some(&mut cache),
+        )
+        .expect("retry after restoring directory permissions must succeed");
+        assert_eq!(retried, 1);
+        assert!(
+            !rec_path.exists(),
+            "recovery file must be unlinked once remove_file succeeds"
+        );
+    }
+
     let _ = std::fs::remove_dir_all(&dir);
 }

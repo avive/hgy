@@ -863,8 +863,11 @@ async fn run_following_pass(
 /// `on_group_message` and deduplicate strictly once per `msg_id`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InboxMlsGroupDisposition {
-    /// `context_id` is a 1:1 DM backing channel, not a non-DM group.
+    /// `context_id` is a confirmed 1:1 DM backing channel, not a non-DM group.
     NotAGroup,
+    /// Group membership lookup failed (e.g. `429` or timeout), so `context_id` could not be
+    /// classified; defer without dispatching to `on_dm_message` or advancing the cursor.
+    Unknown,
     /// `msg_id` was already handled (or is currently in flight); acknowledge without re-dispatching.
     AlreadyHandled,
     /// `context_id` is a group and `msg_id` is claimed for this inbox copy; dispatch `on_group_message`
@@ -907,6 +910,7 @@ pub(crate) struct GroupsWatchConfig {
 struct GroupsWatchState {
     cursors: BTreeMap<String, GroupWatchCursorEntry>,
     known_groups: HashSet<String>,
+    known_non_groups: HashSet<String>,
     in_flight_inbox: HashSet<(String, String)>,
     due_queue: VecDeque<String>,
     due_set: HashSet<String>,
@@ -1019,6 +1023,7 @@ async fn handle_group_cmd(
         GroupWatchCmd::HintGroups(ids) => {
             for gid in ids {
                 if parse_typed_id(IdKind::Channel, &gid).is_ok() {
+                    st.known_non_groups.remove(&gid);
                     st.known_groups.insert(gid.clone());
                     st.enqueue_group(gid);
                 }
@@ -1027,6 +1032,9 @@ async fn handle_group_cmd(
         GroupWatchCmd::HintAll => match fetch_caller_group_ids(cfg).await {
             Ok(ids) => {
                 st.known_groups = ids.iter().cloned().collect();
+                for gid in &st.known_groups {
+                    st.known_non_groups.remove(gid);
+                }
                 for gid in ids {
                     st.enqueue_group(gid);
                 }
@@ -1040,10 +1048,29 @@ async fn handle_group_cmd(
             msg_id,
             reply,
         } => {
-            if !st.known_groups.contains(&group_id)
-                && let Ok(ids) = fetch_caller_group_ids(cfg).await
-            {
-                st.known_groups = ids.into_iter().collect();
+            if parse_typed_id(IdKind::Channel, &group_id).is_err() {
+                let _ = reply.send(InboxMlsGroupDisposition::NotAGroup);
+                return;
+            }
+            if !st.known_groups.contains(&group_id) && !st.known_non_groups.contains(&group_id) {
+                match fetch_caller_group_ids(cfg).await {
+                    Ok(ids) => {
+                        st.known_groups = ids.into_iter().collect();
+                        for gid in &st.known_groups {
+                            st.known_non_groups.remove(gid);
+                        }
+                        if !st.known_groups.contains(&group_id) {
+                            st.known_non_groups.insert(group_id.clone());
+                        }
+                    }
+                    Err(err) => {
+                        crate::cli_eprintln!(
+                            "hgy watch: could not classify mls_group {group_id} ({err}); deferring"
+                        );
+                        let _ = reply.send(InboxMlsGroupDisposition::Unknown);
+                        return;
+                    }
+                }
             }
             if !st.known_groups.contains(&group_id) {
                 let _ = reply.send(InboxMlsGroupDisposition::NotAGroup);
@@ -1133,6 +1160,7 @@ pub(crate) fn spawn_groups_watch_worker(
                 &cfg.device_id,
             ),
             known_groups: HashSet::new(),
+            known_non_groups: HashSet::new(),
             in_flight_inbox: HashSet::new(),
             due_queue: VecDeque::new(),
             due_set: HashSet::new(),
@@ -1299,7 +1327,7 @@ pub(crate) fn spawn_groups_watch_worker(
                     let _ = reply.send(durably_saved);
                 }
                 GroupWatchCmd::InspectInboxMlsGroup { reply, .. } => {
-                    let _ = reply.send(InboxMlsGroupDisposition::NotAGroup);
+                    let _ = reply.send(InboxMlsGroupDisposition::Unknown);
                 }
                 GroupWatchCmd::FinishOnce(reply) => {
                     let _ = reply.send(());

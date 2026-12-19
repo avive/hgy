@@ -81,10 +81,21 @@ impl TargetedGroupExpiryCtx {
     }
 }
 
+/// Three-state classification for a `lane == "dm"` `mls_group` inbox item's `context_id`:
+/// confirmed non-DM group, confirmed 1:1 DM backing channel, or unknown (membership export failed
+/// with e.g. `429` or timeout) which must be deferred rather than misrouted to `on_dm_message`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WatchChannelKind {
+    Group,
+    Dm,
+    Unknown,
+}
+
 /// Cached group-membership lookup used by `hgy watch` when `[watch].hints` does not include
 /// `"groups"` (or a targeted `mls_group` inbox item carries no `msg_id`), so group messages
 /// arriving on `lane == "dm"` route as `on_group_message` and point to `hgy group read <grp>`
-/// instead of `on_dm_message` / `hgy dm read <grp>`.
+/// instead of `on_dm_message` / `hgy dm read <grp>`, and transient lookup failures defer without
+/// dispatching to `on_dm_message`.
 #[derive(Default)]
 struct WatchGroupClassifier {
     known_groups: HashSet<String>,
@@ -92,22 +103,23 @@ struct WatchGroupClassifier {
 }
 
 impl WatchGroupClassifier {
-    async fn is_group(
+    async fn classify(
         &mut self,
         channel_id: &str,
+        event_id: &str,
         client: &BbaHttpClient,
         ks: &mut LocalKeystoreState,
         ks_path: &Path,
         pass: &[u8],
-    ) -> bool {
+    ) -> WatchChannelKind {
         if parse_typed_id(IdKind::Channel, channel_id).is_err() {
-            return false;
+            return WatchChannelKind::Dm;
         }
         if self.known_groups.contains(channel_id) {
-            return true;
+            return WatchChannelKind::Group;
         }
         if self.known_non_groups.contains(channel_id) {
-            return false;
+            return WatchChannelKind::Dm;
         }
         match crate::watch_hints::fetch_caller_group_ids_with_client(client, ks, ks_path, pass)
             .await
@@ -118,13 +130,18 @@ impl WatchGroupClassifier {
                     self.known_non_groups.remove(gid);
                 }
                 if self.known_groups.contains(channel_id) {
-                    true
+                    WatchChannelKind::Group
                 } else {
                     self.known_non_groups.insert(channel_id.to_string());
-                    false
+                    WatchChannelKind::Dm
                 }
             }
-            Err(_) => false,
+            Err(err) => {
+                crate::cli_eprintln!(
+                    "hgy watch: could not classify mls_group {channel_id} for {event_id} ({err}); deferring without advancing cursor"
+                );
+                WatchChannelKind::Unknown
+            }
         }
     }
 }
@@ -4199,6 +4216,7 @@ async fn cmd_watch_inner(
                 // must never hand back the claim and skip it. Preserve the sealed envelope in the
                 // DLQ (when a route is configured) or intact on stdout (when unrouted).
                 let mut locked_burned_mls = false;
+                let mut defer_unknown_group_classification = false;
                 if matches!(filter_decision, FilterDecision::Pass { .. })
                     && !(dec.silent && watch_cfg.suppress_silent)
                     && item.envelope_kind.as_deref() == Some("mls_group")
@@ -4220,6 +4238,9 @@ async fn cmd_watch_inner(
                         {
                             match disp {
                                 InboxMlsGroupDisposition::NotAGroup => {}
+                                InboxMlsGroupDisposition::Unknown => {
+                                    defer_unknown_group_classification = true;
+                                }
                                 InboxMlsGroupDisposition::AlreadyHandled => {
                                     skip_duplicate_group_copy = true;
                                 }
@@ -4228,15 +4249,85 @@ async fn cmd_watch_inner(
                                     claimed_group_msg = Some((gid.to_string(), mid.to_string()));
                                 }
                             }
+                        } else {
+                            defer_unknown_group_classification = true;
                         }
                     } else if item.lane == "dm"
                         && let Some(gid) = item.context_id.as_deref()
-                        && watch_group_classifier
-                            .is_group(gid, &client, &mut ks, &opts.keystore_path, &pass)
-                            .await
                     {
-                        dec.route = "on_group_message";
+                        match watch_group_classifier
+                            .classify(
+                                gid,
+                                &item.event_id,
+                                &client,
+                                &mut ks,
+                                &opts.keystore_path,
+                                &pass,
+                            )
+                            .await
+                        {
+                            WatchChannelKind::Group => {
+                                dec.route = "on_group_message";
+                            }
+                            WatchChannelKind::Dm => {}
+                            WatchChannelKind::Unknown => {
+                                defer_unknown_group_classification = true;
+                            }
+                        }
                     }
+                }
+                if defer_unknown_group_classification {
+                    // Preserve any burn-on-read envelope whose sole server copy was consumed on
+                    // SSE delivery before deferring without advancing the cursor or misrouting to
+                    // `on_dm_message`.
+                    if item.burned_on_read == Some(true) {
+                        let ks_path = opts.keystore_path.clone();
+                        let pass_z = Zeroizing::new(pass.clone());
+                        let agt = agent_id.clone();
+                        let dev = device_id.clone();
+                        let orig = recovery_origin.clone();
+                        let item_clone = item.clone();
+                        let rec_now = now_unix_ms();
+                        let rec_srv_now = received_server_now_ms;
+                        let mut cache_for_job = std::mem::take(&mut recovery_key_cache);
+                        if let Ok((save_res, returned_cache)) = tokio::task::spawn_blocking(
+                            move || {
+                                let rec_ctx = crate::inbox_recovery::InboxRecoveryContext {
+                                    keystore_path: &ks_path,
+                                    passphrase: &pass_z,
+                                    agent_id: &agt,
+                                    device_id: &dev,
+                                    trusted_origin: &orig,
+                                    now_ms: rec_now,
+                                };
+                                let res = crate::inbox_recovery::save_suppressed_inbox_items_with_cursors_cached(
+                                    &rec_ctx,
+                                    &[(
+                                        item_clone,
+                                        crate::inbox_recovery::UNSTAGED_WATCH_BURNED_REASON
+                                            .to_string(),
+                                        Vec::new(),
+                                    )],
+                                    rec_srv_now,
+                                    Some(&mut cache_for_job),
+                                );
+                                (res, cache_for_job)
+                            },
+                        )
+                        .await
+                        {
+                            recovery_key_cache = returned_cache;
+                            if let Err(rec_err) = save_res {
+                                crate::cli_eprintln!(
+                                    "hgy watch: failed preserving unclassified burned delivery {} in encrypted local recovery: {}",
+                                    dec.event_id,
+                                    rec_err.body.message
+                                );
+                            }
+                        }
+                    }
+                    tracker.record_failed_blocking(&ev_id);
+                    continue;
                 }
                 // an `mls_group` item this device can decrypt in memory shows its text,
                 // screened by `[post_decrypt]` and fenced as `hgy inbox` shows it, and stays unread

@@ -1883,6 +1883,9 @@ fn unreadable_message_reason(decrypt_status: &str) -> Option<&'static str> {
         "unavailable_past_epoch_forward_secrecy" => {
             "not readable: sent under an earlier group key, such as before you joined"
         }
+        "unavailable_past_generation_forward_secrecy" => {
+            "this message can no longer be decrypted on this device"
+        }
         "expired_undecrypted" => "not readable: it expired before it could be decrypted",
         "malformed" => "not readable: malformed message",
         "already_decrypted_locally" => "not readable again: already decrypted on this device",

@@ -1456,8 +1456,11 @@ impl InboxDecryptContext {
     /// ratchets stay untouched for subsequent `hgy dm read` / `hgy group read`) and the local
     /// group can decrypt the ciphertext in memory, renders the decrypted payload through
     /// `render_inbound_mls_payload` + `[post_decrypt]` hook + `NonceFence` under a trusted
-    /// metadata header. On local `SecretReuseError`/`TooDistantInThePast`/`CannotDecryptOwnMessage`
-    /// (already decrypted or authored by this device), emits a concise single-line pointer. Otherwise always preserves
+    /// metadata header. On local `SecretReuseError`/`CannotDecryptOwnMessage` (or
+    /// `TooDistantInThePast` backed by local decryption evidence for `(group_id, msg_id)`), emits
+    /// a concise `(already decrypted locally)` line; on `TooDistantInThePast` without local
+    /// decryption evidence (such as a skipped generation), emits a concise line stating the
+    /// message can no longer be decrypted on this device. Otherwise always preserves
     /// the full `NonceFence`-framed `SealedInboxItemDto` JSON below the pointer header so
     /// disappearing and burn-on-read ciphertexts are never lost, mirroring the JSON preservation
     /// warning without a refetch command when `burned_on_read == Some(true)`.
@@ -1585,6 +1588,21 @@ impl InboxDecryptContext {
                 return Ok(MlsPlainTextRender {
                     text: format!(
                         "[{tag}] {target_prefix}event={event_id} ts={ts} (already decrypted locally{pointer_timer_clause}) — read with `{read_cmd}`{name_nl}"
+                    ),
+                    mute_reason: None,
+                    matched_mute: None,
+                    ratchet_passed: true,
+                    state_unavailable: false,
+                    fingerprint_hex,
+                    decrypted_usable_plaintext: false,
+                    hook_quarantined: false,
+                    screened_kept_copy: None,
+                });
+            }
+            ReadOnlyMlsDecryptOutcome::PastGenerationUnreadable => {
+                return Ok(MlsPlainTextRender {
+                    text: format!(
+                        "[{tag}] {target_prefix}event={event_id} ts={ts} (this message can no longer be decrypted on this device{pointer_timer_clause}) — read with `{read_cmd}`{name_nl}"
                     ),
                     mute_reason: None,
                     matched_mute: None,
@@ -1987,6 +2005,7 @@ impl InboxDecryptContext {
             }
             ReadOnlyMlsDecryptOutcome::PriorEpoch(_)
             | ReadOnlyMlsDecryptOutcome::AlreadyDecryptedLocally
+            | ReadOnlyMlsDecryptOutcome::PastGenerationUnreadable
             | ReadOnlyMlsDecryptOutcome::ScheduledDmExporter => (
                 MlsJsonMuteEval::RatchetPassed {
                     fingerprint_hex: fallback_fp,
@@ -2012,6 +2031,10 @@ enum ReadOnlyMlsDecryptOutcome {
     },
     PriorEpoch(u64),
     AlreadyDecryptedLocally,
+    /// Same-epoch generation fell behind OpenMLS's out-of-order window (`TooDistantInThePast`)
+    /// without local decryption evidence for `(group_id, msg_id)` (for example a skipped unread
+    /// generation or an entry evicted past the local cache cap).
+    PastGenerationUnreadable,
     /// Scheduled-DM exporter envelope (`BBASDM02`), which `hgy inbox` intentionally
     /// leaves to `hgy dm read` rather than treating as unavailable MLS state.
     ScheduledDmExporter,
@@ -2208,8 +2231,18 @@ fn try_decrypt_mls_channel_read_only(
             }
         }
         Err(e) => {
-            if is_mls_already_decrypted_error(&e) {
+            if is_mls_secret_reuse_or_own_error(&e) {
                 ReadOnlyMlsDecryptOutcome::AlreadyDecryptedLocally
+            } else if is_mls_past_generation_error(&e) {
+                let decrypted_here = item
+                    .msg_id
+                    .as_deref()
+                    .is_some_and(|mid| snapshot.was_decrypted_locally(chn_id, mid));
+                if decrypted_here {
+                    ReadOnlyMlsDecryptOutcome::AlreadyDecryptedLocally
+                } else {
+                    ReadOnlyMlsDecryptOutcome::PastGenerationUnreadable
+                }
             } else {
                 ReadOnlyMlsDecryptOutcome::Unavailable
             }
@@ -2217,17 +2250,14 @@ fn try_decrypt_mls_channel_read_only(
     }
 }
 
-/// Returns `true` when an OpenMLS application-message decrypt error indicates this device's
-/// persisted sender ratchet already consumed or retired the message's generation (or this device
-/// authored the message itself):
-/// - `SecretReuseError` (within OpenMLS's 5-generation out-of-order window),
-/// - `TooDistantInThePast` (more than 5 generations behind the persisted sender ratchet head),
-/// - `CannotDecryptOwnMessage` (authored by this device).
+/// Returns `true` strictly when OpenMLS reports that a same-epoch message's secret was already
+/// consumed on this device (`SecretReuseError`) or that this device authored the message itself
+/// (`CannotDecryptOwnMessage`).
 ///
-/// Explicitly returns `false` on `MlsGenerationTooDistantInFuture`, corrupt AEAD, wrong group, or
-/// any other unreadable failure so unsynced or unreadable envelopes stay preserved.
+/// Explicitly excludes `TooDistantInThePast` (which OpenMLS can return on a first decrypt attempt
+/// for a skipped generation) and `MlsGenerationTooDistantInFuture`.
 #[must_use]
-pub fn is_mls_already_decrypted_error(err: &bba_crypto::CryptoError) -> bool {
+pub fn is_mls_secret_reuse_or_own_error(err: &bba_crypto::CryptoError) -> bool {
     if matches!(
         err,
         bba_crypto::CryptoError::MlsGenerationTooDistantInFuture
@@ -2235,9 +2265,23 @@ pub fn is_mls_already_decrypted_error(err: &bba_crypto::CryptoError) -> bool {
         return false;
     }
     let err_s = err.to_string();
-    err_s.contains("SecretReuseError")
-        || err_s.contains("CannotDecryptOwnMessage")
-        || err_s.contains("TooDistantInThePast")
+    err_s.contains("SecretReuseError") || err_s.contains("CannotDecryptOwnMessage")
+}
+
+/// Returns `true` strictly when OpenMLS reports `TooDistantInThePast` — the message's generation
+/// fell more than OpenMLS's 5-generation out-of-order window behind the persisted sender ratchet
+/// head. Because OpenMLS checks generation distance before checking secret consumption, callers
+/// MUST NOT label this as already decrypted unless they hold local decryption evidence for the
+/// specific `(group_id, msg_id)`.
+#[must_use]
+pub fn is_mls_past_generation_error(err: &bba_crypto::CryptoError) -> bool {
+    if matches!(
+        err,
+        bba_crypto::CryptoError::MlsGenerationTooDistantInFuture
+    ) {
+        return false;
+    }
+    err.to_string().contains("TooDistantInThePast")
 }
 
 /// Returns `lane` strictly when it matches one of the 5 closed Hyperground inbox lanes (`dm`,
@@ -2704,6 +2748,7 @@ impl MlsReadOnlyBatch {
                 .map_or(MlsReplayRead::NoText, MlsReplayRead::Readable),
                 ReadOnlyMlsDecryptOutcome::PriorEpoch(_)
                 | ReadOnlyMlsDecryptOutcome::AlreadyDecryptedLocally
+                | ReadOnlyMlsDecryptOutcome::PastGenerationUnreadable
                 | ReadOnlyMlsDecryptOutcome::ScheduledDmExporter => MlsReplayRead::Passed,
                 ReadOnlyMlsDecryptOutcome::Unavailable => MlsReplayRead::Unavailable,
             },

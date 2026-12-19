@@ -3092,6 +3092,26 @@ pub fn drain_recovered_inbox_items(
     drain_recovered_inbox_items_cached(ctx, event_ids, None, None)
 }
 
+/// Remove an emptied `inbox-filtered-recovery.enc` file under the recovery lock, ignoring
+/// `NotFound` and propagating every other filesystem deletion error so callers never treat a
+/// failed unlink as a clean drain.
+fn remove_empty_recovery_locked(path: &Path, parent: &Path) -> Result<(), CliError> {
+    match std::fs::remove_file(path) {
+        Ok(()) => {
+            sync_parent_dir(parent);
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(CliError::local(
+            ErrorCode::InternalError,
+            format!(
+                "failed removing empty encrypted inbox recovery {}: {e}",
+                path.display()
+            ),
+        )),
+    }
+}
+
 /// Cached, server-clock-aware variant of [`drain_recovered_inbox_items`].
 pub fn drain_recovered_inbox_items_cached(
     ctx: &InboxRecoveryContext<'_>,
@@ -3131,8 +3151,7 @@ pub fn drain_recovered_inbox_items_cached(
         return Ok(0);
     }
     if state.is_empty_for_unlink() {
-        let _ = std::fs::remove_file(&path);
-        sync_parent_dir(parent);
+        remove_empty_recovery_locked(&path, parent)?;
     } else {
         save_recovery_locked(&path, ctx.passphrase, &mut state, &lock, key_cache)?;
     }
@@ -3186,8 +3205,7 @@ pub fn drain_quarantined_delivery_retry_inbox_items_cached(
         return Ok(0);
     }
     if state.is_empty_for_unlink() {
-        let _ = std::fs::remove_file(&path);
-        sync_parent_dir(parent);
+        remove_empty_recovery_locked(&path, parent)?;
     } else {
         save_recovery_locked(&path, ctx.passphrase, &mut state, &lock, key_cache)?;
     }
@@ -3243,8 +3261,7 @@ pub fn drain_recovered_mls_messages_cached(
         return Ok(0);
     }
     if state.is_empty_for_unlink() {
-        let _ = std::fs::remove_file(&path);
-        sync_parent_dir(parent);
+        remove_empty_recovery_locked(&path, parent)?;
     } else {
         save_recovery_locked(&path, ctx.passphrase, &mut state, &lock, key_cache)?;
     }
@@ -3377,8 +3394,7 @@ pub fn tighten_existing_recovered_inbox_deadlines_cached(
         return Ok(0);
     }
     if state.is_empty_for_unlink() {
-        let _ = std::fs::remove_file(&path);
-        sync_parent_dir(parent);
+        remove_empty_recovery_locked(&path, parent)?;
     } else {
         save_recovery_locked(&path, ctx.passphrase, &mut state, &lock, key_cache)?;
     }
@@ -3507,8 +3523,7 @@ pub fn tighten_existing_recovered_mls_deadlines_cached(
         return Ok(0);
     }
     if state.is_empty_for_unlink() {
-        let _ = std::fs::remove_file(&path);
-        sync_parent_dir(parent);
+        remove_empty_recovery_locked(&path, parent)?;
     } else {
         save_recovery_locked(&path, ctx.passphrase, &mut state, &lock, key_cache)?;
     }

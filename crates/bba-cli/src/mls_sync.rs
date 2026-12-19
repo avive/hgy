@@ -446,6 +446,11 @@ pub(crate) struct ReadOnlyMlsSnapshot {
     /// Each group's private name as this device last verified it (its `<grp_id>.name.enc`
     /// record, design doc 16 §3.3), by canonical group ID.
     group_names: BTreeMap<String, crate::group_name::GroupNameStatus>,
+    /// Verified local decryption evidence `(channel_id, msg_id)` from `cached_messages` (excluding
+    /// pre-delivery scheduled-DM placeholders) so `TooDistantInThePast` on a read-only inbox check
+    /// labels a message `(already decrypted locally)` strictly when this device actually decrypted
+    /// that specific `(channel_id, msg_id)` and never for a skipped unread generation.
+    decrypted_msg_ids: std::collections::BTreeSet<(String, String)>,
 }
 
 /// Decrypted payloads by `(channel_id, msg_id)`: the sender and the raw payload bytes, scrubbed
@@ -528,6 +533,16 @@ impl ReadOnlyMlsSnapshot {
                 );
             }
         }
+        let decrypted_msg_ids: std::collections::BTreeSet<(String, String)> = session
+            .state
+            .cached_messages
+            .values()
+            .filter(|c| {
+                !c.is_scheduled_placeholder
+                    && (group_ids.is_empty() || group_ids.contains(&c.channel_id))
+            })
+            .map(|c| (c.channel_id.clone(), c.event_id.clone()))
+            .collect();
         let group_names: BTreeMap<String, crate::group_name::GroupNameStatus> = session
             .channel_group_ids
             .keys()
@@ -551,7 +566,19 @@ impl ReadOnlyMlsSnapshot {
             kept_decrypted,
             cached_decrypted,
             group_names,
+            decrypted_msg_ids,
         }))
+    }
+
+    /// Returns `true` strictly when local `mls-state.enc` holds decryption evidence for this exact
+    /// `(channel_id, msg_id)` (never inferred from a fetch watermark).
+    #[must_use]
+    pub(crate) fn was_decrypted_locally(&self, channel_id: &str, msg_id: &str) -> bool {
+        self.decrypted_msg_ids
+            .contains(&(channel_id.to_string(), msg_id.to_string()))
+            || self
+                .kept_decrypted
+                .contains_key(&(channel_id.to_string(), msg_id.to_string()))
     }
 
     /// The group's name as this device last verified it (design doc 16 §3.3): `unknown` when it
