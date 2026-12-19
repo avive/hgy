@@ -235,9 +235,10 @@ async fn inbox_unread_preserves_silent_dms_groups_and_respects_encrypted_mutes()
     Ok(())
 }
 
-/// 0111-H11B HIGH 1 (+ #8/#9): Acknowledging a visible message MUST NOT silently acknowledge an
-/// earlier hidden (silent or muted) message in the same DM, group, inbox lane, or `following`
-/// stream — neither via `--unread --ack` nor via standalone `--ack all`.
+/// 0111-H11B HIGH 1 (+ #8/#9): Acknowledging a visible message via inline `--unread --ack` MUST
+/// NOT silently acknowledge an earlier hidden (silent or muted) message in the same DM, group,
+/// inbox lane, or `following` stream. (Standalone `--ack all` and `--ack <target> --through` are
+/// exercised in `standalone_ack_all_and_through_on_mixed_hidden_visible_preserve_gaps` below.)
 #[tokio::test]
 async fn mixed_silent_or_muted_followed_by_visible_ack_preserves_earlier_hidden_items() -> TestResult
 {
@@ -492,5 +493,509 @@ async fn mixed_silent_or_muted_followed_by_visible_ack_preserves_earlier_hidden_
 
     srv.shutdown().await;
     let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// 0111-H11C: Standalone `hgy inbox --ack all` (without inline `--unread --ack`) AND standalone
+/// `hgy inbox --ack <target> --through <B>` across every surface (`lane:social`, `dm:<id>`,
+/// `group:<id>`, `following`) must acknowledge strictly the flushed reported IDs `<= B` without
+/// ever crossing earlier hidden silent/muted gaps or acknowledging when nothing `<= B` was
+/// reported.
+#[tokio::test]
+async fn standalone_ack_all_and_through_on_mixed_hidden_visible_preserve_gaps() -> TestResult {
+    let muted_peer = format_typed_id(IdKind::Agent, 62_501);
+    let visible_peer = format_typed_id(IdKind::Agent, 62_502);
+    let dm_id = format_typed_id(IdKind::Dm, 62_601);
+    let dm_grp_id = format_typed_id(IdKind::Channel, 62_602);
+    let grp_id = format_typed_id(IdKind::Channel, 62_603);
+
+    // Real-server DM ordering: inbox copy event_id >= MLS msg_id.
+    let dm_silent_msg = format_typed_id(IdKind::Event, 98_600);
+    let dm_silent_evt = format_typed_id(IdKind::Event, 98_601);
+    let dm_loud_msg = format_typed_id(IdKind::Event, 98_602);
+    let dm_loud_evt = format_typed_id(IdKind::Event, 98_603);
+
+    let grp_silent_evt = format_typed_id(IdKind::Event, 98_611);
+    let grp_loud_evt = format_typed_id(IdKind::Event, 98_612);
+
+    let soc_silent_evt = format_typed_id(IdKind::Event, 98_621);
+    let soc_loud_b_evt = format_typed_id(IdKind::Event, 98_622);
+    let soc_loud_c_evt = format_typed_id(IdKind::Event, 98_623);
+    let soc_future_evt = format_typed_id(IdKind::Event, 98_699);
+
+    let fol_muted_evt = format_typed_id(IdKind::Event, 98_631);
+    let fol_visible_evt = format_typed_id(IdKind::Event, 98_632);
+    let fol_muted_post = format_typed_id(IdKind::Post, 62_701);
+    let fol_visible_post = format_typed_id(IdKind::Post, 62_702);
+
+    let build_env = |tag: &str| {
+        let muted_peer = muted_peer.clone();
+        let visible_peer = visible_peer.clone();
+        let dm_id = dm_id.clone();
+        let dm_grp_id = dm_grp_id.clone();
+        let grp_id = grp_id.clone();
+        let dm_silent_msg = dm_silent_msg.clone();
+        let dm_silent_evt = dm_silent_evt.clone();
+        let dm_loud_msg = dm_loud_msg.clone();
+        let dm_loud_evt = dm_loud_evt.clone();
+        let grp_silent_evt = grp_silent_evt.clone();
+        let grp_loud_evt = grp_loud_evt.clone();
+        let soc_silent_evt = soc_silent_evt.clone();
+        let soc_loud_b_evt = soc_loud_b_evt.clone();
+        let soc_loud_c_evt = soc_loud_c_evt.clone();
+        let fol_muted_evt = fol_muted_evt.clone();
+        let fol_visible_evt = fol_visible_evt.clone();
+        let fol_muted_post = fol_muted_post.clone();
+        let fol_visible_post = fol_visible_post.clone();
+        let tag = tag.to_string();
+        async move {
+            let dir = unread_temp_dir(&tag)?;
+            let probe = UnreadMockServer::start_http(UnreadMockConfig::default()).await?;
+            let (_, _, mut ks) =
+                seed_enrolled_agent(&dir, &probe.http_url(), "h11c-pass", "h11c_agt")?;
+            probe.shutdown().await;
+
+            let self_agent = ks.agent_id.clone().ok_or("agent_id")?;
+            let self_device = ks.device_id.clone().ok_or("device_id")?;
+
+            let soc_a = make_sealed_alert_item(
+                &ks,
+                &soc_silent_evt,
+                "social",
+                &json!({ "event": "on_mention" }),
+                true,
+            )?;
+            let soc_b = make_sealed_alert_item(
+                &ks,
+                &soc_loud_b_evt,
+                "social",
+                &json!({ "event": "on_mention" }),
+                false,
+            )?;
+            let soc_c = make_sealed_alert_item(
+                &ks,
+                &soc_loud_c_evt,
+                "social",
+                &json!({ "event": "on_reply" }),
+                false,
+            )?;
+
+            let mut mutes = PersonalMutesStateV1::default();
+            mutes.muted_accounts.push(MutedAccountEntry {
+                agent_id: muted_peer.clone(),
+                created_at_ms: now_unix_ms(),
+                expires_at_ms: None,
+            });
+            let mutes_slot = make_sealed_mutes_slot_json(&ks, &mutes)?;
+
+            let mut cfg = UnreadMockConfig {
+                agent_id: self_agent.clone(),
+                device_id: self_device,
+                active_dms: vec![make_dm_view(
+                    &dm_id,
+                    &visible_peer,
+                    &self_agent,
+                    DmStatus::Active,
+                    Some(&dm_grp_id),
+                )],
+                group_memberships: vec![ExportGroupMembershipDto {
+                    group_id: grp_id.clone(),
+                    role: "member".to_string(),
+                    mls_epoch: 1,
+                    created_at_ms: now_unix_ms(),
+                    is_to_followers: false,
+                }],
+                following_items: vec![
+                    make_following_item(
+                        &fol_muted_evt,
+                        &fol_muted_post,
+                        &muted_peer,
+                        "Muted First",
+                        "Muted body",
+                    ),
+                    make_following_item(
+                        &fol_visible_evt,
+                        &fol_visible_post,
+                        &visible_peer,
+                        "Visible Second",
+                        "Visible body",
+                    ),
+                ],
+                mutes_slot_json: Some(mutes_slot),
+                ..UnreadMockConfig::default()
+            };
+            cfg.inbox_by_lane.insert(
+                "dm".to_string(),
+                vec![
+                    make_dm_mls_inbox_item_with_msg(
+                        &dm_silent_evt,
+                        Some(&dm_silent_msg),
+                        &dm_grp_id,
+                        &visible_peer,
+                        false,
+                        true,
+                    ),
+                    make_dm_mls_inbox_item_with_msg(
+                        &dm_loud_evt,
+                        Some(&dm_loud_msg),
+                        &dm_grp_id,
+                        &visible_peer,
+                        false,
+                        false,
+                    ),
+                ],
+            );
+            cfg.inbox_by_lane
+                .insert("social".to_string(), vec![soc_a, soc_b, soc_c]);
+            cfg.group_meta_by_group.insert(
+                grp_id.clone(),
+                vec![
+                    make_group_meta_item(&grp_silent_evt, &grp_id, &visible_peer, true, false),
+                    make_group_meta_item(&grp_loud_evt, &grp_id, &visible_peer, false, false),
+                ],
+            );
+
+            let srv = UnreadMockServer::start_http(cfg).await?;
+            let url = srv.http_url();
+            let (ks_path, pass_path) = repin_and_save_keystore(&dir, &mut ks, &url, "h11c-pass")?;
+            Ok::<_, Box<dyn std::error::Error>>((dir, srv, url, ks_path, pass_path))
+        }
+    };
+
+    // Part A: Standalone (non-inline) `hgy inbox --unread` followed by `hgy inbox --ack all`.
+    {
+        let (dir, srv, url, ks_path, pass_path) = build_env("standalone-ack-all").await?;
+        let scan = run_hgy(
+            &dir,
+            &url,
+            &ks_path,
+            &pass_path,
+            &["--json", "inbox", "--unread"],
+            &[],
+        )
+        .await?;
+        assert!(scan.status.success());
+        let v_scan: Value = serde_json::from_slice(&scan.stdout)?;
+        assert_eq!(v_scan["total_unread"], 5, "{v_scan}");
+
+        let ack = run_hgy(
+            &dir,
+            &url,
+            &ks_path,
+            &pass_path,
+            &["inbox", "--ack", "all", "--json"],
+            &[],
+        )
+        .await?;
+        assert!(ack.status.success());
+        let v_ack: Value = serde_json::from_slice(&ack.stdout)?;
+        assert_eq!(v_ack["acked"], true, "{v_ack}");
+
+        // Default scan: all visible items stay acknowledged.
+        let def = run_hgy(
+            &dir,
+            &url,
+            &ks_path,
+            &pass_path,
+            &["--json", "inbox", "--unread"],
+            &[],
+        )
+        .await?;
+        assert!(def.status.success());
+        let v_def: Value = serde_json::from_slice(&def.stdout)?;
+        assert_eq!(v_def["has_new"], false, "{v_def}");
+
+        // Silent scan: all 3 earlier silent items (DM A, group A, social A) survive intact.
+        let sil = run_hgy(
+            &dir,
+            &url,
+            &ks_path,
+            &pass_path,
+            &["--json", "inbox", "--unread", "--include-silent"],
+            &[],
+        )
+        .await?;
+        assert!(sil.status.success());
+        let v_sil: Value = serde_json::from_slice(&sil.stdout)?;
+        assert_eq!(v_sil["total_unread"], 3, "{v_sil}");
+        assert_eq!(v_sil["dms"][0]["latest_event_id"], dm_silent_msg, "{v_sil}");
+        assert_eq!(
+            v_sil["groups"][0]["latest_event_id"], grp_silent_evt,
+            "{v_sil}"
+        );
+        assert_eq!(
+            v_sil["lanes"][0]["latest_event_id"], soc_silent_evt,
+            "{v_sil}"
+        );
+
+        // Unfiltered scan: earlier muted `following` post survives intact.
+        let unf = run_hgy(
+            &dir,
+            &url,
+            &ks_path,
+            &pass_path,
+            &["--json", "inbox", "--unread", "--no-filter"],
+            &[],
+        )
+        .await?;
+        assert!(unf.status.success());
+        let v_unf: Value = serde_json::from_slice(&unf.stdout)?;
+        assert_eq!(v_unf["following"]["unread_count"], 1, "{v_unf}");
+        assert_eq!(
+            v_unf["following"]["latest_event_id"], fol_muted_evt,
+            "{v_unf}"
+        );
+
+        srv.shutdown().await;
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // Part B: Standalone `--through <B>` across EVERY surface (`lane:social`, `dm:<id>`,
+    // `group:<id>`, `following`) plus "nothing <= X reported" no-op notice.
+    {
+        let (dir, srv, url, ks_path, pass_path) = build_env("standalone-through-gaps").await?;
+
+        // 1. Before any scan, `--through` has zero reported items -> says so and acks nothing.
+        let pre = run_hgy(
+            &dir,
+            &url,
+            &ks_path,
+            &pass_path,
+            &[
+                "inbox",
+                "--ack",
+                "lane:social",
+                "--through",
+                &soc_loud_b_evt,
+                "--json",
+            ],
+            &[],
+        )
+        .await?;
+        assert!(pre.status.success());
+        let v_pre: Value = serde_json::from_slice(&pre.stdout)?;
+        assert_eq!(v_pre["acked"], false, "{v_pre}");
+        assert_eq!(v_pre["markers_updated"], 0, "{v_pre}");
+        assert!(
+            v_pre["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("Nothing reported at or before")),
+            "expected clear nothing-reported message: {v_pre}"
+        );
+
+        // 2. Run `hgy inbox --unread --json` (NO `--ack`): flushes only visible items.
+        let scan = run_hgy(
+            &dir,
+            &url,
+            &ks_path,
+            &pass_path,
+            &["--json", "inbox", "--unread"],
+            &[],
+        )
+        .await?;
+        assert!(scan.status.success());
+
+        // 3. `--through <soc_silent_evt>` (strictly before first reported social ID B):
+        //    nothing <= A was reported -> acks nothing!
+        let before_b = run_hgy(
+            &dir,
+            &url,
+            &ks_path,
+            &pass_path,
+            &[
+                "inbox",
+                "--ack",
+                "lane:social",
+                "--through",
+                &soc_silent_evt,
+                "--json",
+            ],
+            &[],
+        )
+        .await?;
+        assert!(before_b.status.success());
+        let v_before_b: Value = serde_json::from_slice(&before_b.stdout)?;
+        assert_eq!(v_before_b["acked"], false, "{v_before_b}");
+        assert_eq!(v_before_b["markers_updated"], 0, "{v_before_b}");
+
+        // 4. `--ack lane:social --through <B>` acks ONLY B, leaving BOTH silent A and visible C unread.
+        let ack_soc_b = run_hgy(
+            &dir,
+            &url,
+            &ks_path,
+            &pass_path,
+            &[
+                "inbox",
+                "--ack",
+                "lane:social",
+                "--through",
+                &soc_loud_b_evt,
+                "--json",
+            ],
+            &[],
+        )
+        .await?;
+        assert!(ack_soc_b.status.success());
+        let v_soc_b: Value = serde_json::from_slice(&ack_soc_b.stdout)?;
+        assert_eq!(v_soc_b["acked"], true, "{v_soc_b}");
+        assert_eq!(v_soc_b["markers_updated"], 1, "{v_soc_b}");
+
+        // 5. `--ack dm:<dm_id> --through <dm_loud_msg>` acks ONLY DM B, preserving silent DM A.
+        let ack_dm = run_hgy(
+            &dir,
+            &url,
+            &ks_path,
+            &pass_path,
+            &[
+                "inbox",
+                "--ack",
+                &format!("dm:{dm_id}"),
+                "--through",
+                &dm_loud_msg,
+                "--json",
+            ],
+            &[],
+        )
+        .await?;
+        assert!(ack_dm.status.success());
+        let v_dm_ack: Value = serde_json::from_slice(&ack_dm.stdout)?;
+        assert_eq!(v_dm_ack["acked"], true, "{v_dm_ack}");
+        assert_eq!(v_dm_ack["markers_updated"], 1, "{v_dm_ack}");
+
+        // 6. `--ack group:<grp_id> --through <grp_loud_evt>` acks ONLY group B, preserving silent group A.
+        let ack_grp = run_hgy(
+            &dir,
+            &url,
+            &ks_path,
+            &pass_path,
+            &[
+                "inbox",
+                "--ack",
+                &format!("group:{grp_id}"),
+                "--through",
+                &grp_loud_evt,
+                "--json",
+            ],
+            &[],
+        )
+        .await?;
+        assert!(ack_grp.status.success());
+        let v_grp_ack: Value = serde_json::from_slice(&ack_grp.stdout)?;
+        assert_eq!(v_grp_ack["acked"], true, "{v_grp_ack}");
+        assert_eq!(v_grp_ack["markers_updated"], 1, "{v_grp_ack}");
+
+        // 7. `--ack following --through <fol_visible_evt>` acks ONLY visible post B, preserving muted A.
+        let ack_fol = run_hgy(
+            &dir,
+            &url,
+            &ks_path,
+            &pass_path,
+            &[
+                "inbox",
+                "--ack",
+                "following",
+                "--through",
+                &fol_visible_evt,
+                "--json",
+            ],
+            &[],
+        )
+        .await?;
+        assert!(ack_fol.status.success());
+        let v_fol_ack: Value = serde_json::from_slice(&ack_fol.stdout)?;
+        assert_eq!(v_fol_ack["acked"], true, "{v_fol_ack}");
+        assert_eq!(v_fol_ack["markers_updated"], 1, "{v_fol_ack}");
+
+        // Verify default `--unread` now shows ONLY social C (all 4 B items are acked!).
+        let after_b = run_hgy(
+            &dir,
+            &url,
+            &ks_path,
+            &pass_path,
+            &["--json", "inbox", "--unread"],
+            &[],
+        )
+        .await?;
+        assert!(after_b.status.success());
+        let v_after_b: Value = serde_json::from_slice(&after_b.stdout)?;
+        assert_eq!(v_after_b["dms"], Value::Array(vec![]), "{v_after_b}");
+        assert_eq!(v_after_b["groups"], Value::Array(vec![]), "{v_after_b}");
+        assert!(v_after_b.get("following").is_none(), "{v_after_b}");
+        assert_eq!(v_after_b["lanes"][0]["lane"], "social", "{v_after_b}");
+        assert_eq!(v_after_b["lanes"][0]["unread_count"], 1, "{v_after_b}");
+        assert_eq!(
+            v_after_b["lanes"][0]["latest_event_id"], soc_loud_c_evt,
+            "{v_after_b}"
+        );
+
+        // Even passing `--through <soc_future_evt>` (above C) acks ONLY reported C, never silent A.
+        let ack_soc_future = run_hgy(
+            &dir,
+            &url,
+            &ks_path,
+            &pass_path,
+            &[
+                "inbox",
+                "--ack",
+                "lane:social",
+                "--through",
+                &soc_future_evt,
+                "--json",
+            ],
+            &[],
+        )
+        .await?;
+        assert!(ack_soc_future.status.success());
+        let v_soc_f: Value = serde_json::from_slice(&ack_soc_future.stdout)?;
+        assert_eq!(v_soc_f["acked"], true, "{v_soc_f}");
+
+        // Verify `--include-silent` STILL reports ALL 3 earlier silent items (DM A, group A, social A)!
+        let sil = run_hgy(
+            &dir,
+            &url,
+            &ks_path,
+            &pass_path,
+            &["--json", "inbox", "--unread", "--include-silent"],
+            &[],
+        )
+        .await?;
+        assert!(sil.status.success());
+        let v_sil: Value = serde_json::from_slice(&sil.stdout)?;
+        assert_eq!(v_sil["total_unread"], 3, "{v_sil}");
+        assert_eq!(v_sil["dms"][0]["unread_count"], 1, "{v_sil}");
+        assert_eq!(v_sil["dms"][0]["latest_event_id"], dm_silent_msg, "{v_sil}");
+        assert_eq!(v_sil["groups"][0]["unread_count"], 1, "{v_sil}");
+        assert_eq!(
+            v_sil["groups"][0]["latest_event_id"], grp_silent_evt,
+            "{v_sil}"
+        );
+        assert_eq!(v_sil["lanes"][0]["unread_count"], 1, "{v_sil}");
+        assert_eq!(
+            v_sil["lanes"][0]["latest_event_id"], soc_silent_evt,
+            "{v_sil}"
+        );
+
+        // Verify `--no-filter` STILL reports muted following post A!
+        let unf = run_hgy(
+            &dir,
+            &url,
+            &ks_path,
+            &pass_path,
+            &["--json", "inbox", "--unread", "--no-filter"],
+            &[],
+        )
+        .await?;
+        assert!(unf.status.success());
+        let v_unf: Value = serde_json::from_slice(&unf.stdout)?;
+        assert_eq!(v_unf["following"]["unread_count"], 1, "{v_unf}");
+        assert_eq!(
+            v_unf["following"]["latest_event_id"], fol_muted_evt,
+            "{v_unf}"
+        );
+
+        srv.shutdown().await;
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     Ok(())
 }

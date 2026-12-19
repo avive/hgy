@@ -309,6 +309,7 @@ pub(crate) async fn run_inbox_unread(
                         disk.following.clear_reported();
                     }
                 }
+                true
             },
         )?;
     }
@@ -376,10 +377,12 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
             }
             InboxAckTarget::Dm(dm_id) => {
                 if let Some(ref evt) = args.through {
-                    let slot = disk.dms.entry(dm_id.clone()).or_default();
-                    slot.apply_through(evt);
-                    slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
-                    updated_count = 1;
+                    if let Some(slot) = disk.dms.get_mut(dm_id)
+                        && slot.apply_through(evt)
+                    {
+                        slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+                        updated_count = 1;
+                    }
                 } else if let Some(slot) = disk.dms.get_mut(dm_id)
                     && slot.commit_last_reported()
                 {
@@ -391,10 +394,12 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
             }
             InboxAckTarget::Group(grp_id) => {
                 if let Some(ref evt) = args.through {
-                    let slot = disk.groups.entry(grp_id.clone()).or_default();
-                    slot.apply_through(evt);
-                    slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
-                    updated_count = 1;
+                    if let Some(slot) = disk.groups.get_mut(grp_id)
+                        && slot.apply_through(evt)
+                    {
+                        slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+                        updated_count = 1;
+                    }
                 } else if let Some(slot) = disk.groups.get_mut(grp_id)
                     && slot.commit_last_reported()
                 {
@@ -406,9 +411,11 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
             }
             InboxAckTarget::Lane(lane) => {
                 if let Some(ref evt) = args.through {
-                    let slot = disk.inbox_lanes.entry(lane.clone()).or_default();
-                    slot.apply_through(evt);
-                    updated_count = 1;
+                    if let Some(slot) = disk.inbox_lanes.get_mut(lane)
+                        && slot.apply_through(evt)
+                    {
+                        updated_count = 1;
+                    }
                 } else if let Some(slot) = disk.inbox_lanes.get_mut(lane)
                     && slot.commit_last_reported()
                 {
@@ -419,8 +426,9 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
             }
             InboxAckTarget::Following => {
                 if let Some(ref evt) = args.through {
-                    disk.following.apply_through(evt);
-                    updated_count = 1;
+                    if disk.following.apply_through(evt) {
+                        updated_count = 1;
+                    }
                 } else if disk.following.commit_last_reported() {
                     updated_count = 1;
                 } else {
@@ -428,13 +436,39 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
                 }
             }
         }
+        updated_count > 0
     })?;
 
     if missing_frontier {
         return Err(bad_input(format!(
-            "no reported event frontier for `{}`; run `hgy inbox --unread` first or pass `--through <evt_id>`",
+            "no reported event frontier for `{}`; run `hgy inbox --unread` first",
             args.target.as_label()
         )));
+    }
+
+    if let Some(ref evt) = args.through
+        && updated_count == 0
+    {
+        let msg = format!(
+            "Nothing reported at or before {evt} for {}; no markers updated.",
+            args.target.as_label()
+        );
+        if opts.json_output {
+            let out = json!({
+                "acked": false,
+                "target": args.target.as_label(),
+                "through": evt,
+                "markers_updated": 0,
+                "message": msg,
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&out).unwrap_or_else(|_| "{}".to_string())
+            );
+        } else {
+            println!("{msg}");
+        }
+        return Ok(());
     }
 
     if opts.json_output {

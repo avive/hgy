@@ -41,9 +41,11 @@ pub(crate) const STORED_INBOX_LANES: [&str; 5] = ["admin", "dm", "social", "mark
 /// - `contiguous_through`: highest event ID with zero unshown/hidden items at or before it (every
 ///   earlier item was already acknowledged, permanently non-reportable like self-authored group
 ///   messages, or shown in this flushed run).
-/// - `individual_ids`: specific shown event IDs strictly after a hidden/skipped gap (silent,
-///   muted, pending DM request, or truncated-inventory unknown group) that must be acknowledged
-///   individually without advancing the contiguous watermark past the gap.
+/// - `individual_ids`: exact shown/reported event IDs from this flushed scan (both contiguous IDs
+///   `<= contiguous_through`, used to bound `--ack <target> --through <id>` strictly to flushed
+///   reported items, and post-gap IDs `> contiguous_through` after a hidden silent/muted/pending
+///   or truncated-inventory item that must be acknowledged individually without advancing the
+///   contiguous watermark past the gap).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct StreamAckDelta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -57,15 +59,28 @@ impl StreamAckDelta {
         self.contiguous_through.is_none() && self.individual_ids.is_empty()
     }
 
-    pub(crate) fn advance_contiguous(&mut self, event_id: &str) {
+    /// Advance the contiguous frontier for an already-acknowledged or permanently non-reportable
+    /// item (such as a self-authored group message) without recording it as a newly shown item.
+    pub(crate) fn advance_contiguous_only(&mut self, event_id: &str) {
         self.contiguous_through =
             pick_higher_event_id(self.contiguous_through.as_deref(), Some(event_id));
-        if let Some(read_raw) = self.contiguous_through.as_deref().and_then(event_id_raw) {
-            self.individual_ids
-                .retain(|id| event_id_raw(id).is_some_and(|r| r > read_raw));
+    }
+
+    /// Record a shown/reported item when zero hidden gaps exist at or before it: advances the
+    /// contiguous frontier AND retains the exact reported ID so `--ack <target> --through <id>`
+    /// can bound partial acknowledgements strictly to flushed reported items.
+    pub(crate) fn record_shown_contiguous(&mut self, event_id: &str) {
+        self.contiguous_through =
+            pick_higher_event_id(self.contiguous_through.as_deref(), Some(event_id));
+        if event_id_raw(event_id).is_some()
+            && self.individual_ids.len() < MAX_SPARSE_ACKED_IDS_PER_STREAM
+        {
+            self.individual_ids.insert(event_id.to_string());
         }
     }
 
+    /// Record a shown/reported item strictly after a hidden gap without advancing the contiguous
+    /// frontier past the gap.
     pub(crate) fn insert_individual(&mut self, event_id: &str) {
         let Some(evt_raw) = event_id_raw(event_id) else {
             return;
@@ -128,14 +143,90 @@ pub(crate) fn apply_delta_to_read_state(
     changed
 }
 
-pub(crate) fn apply_explicit_through_to_read_state(
+/// Acknowledge only the flushed reported IDs at or before `through` without ever crossing a
+/// hidden gap or advancing past unreported items.
+///
+/// - Reported IDs at or before both `through` and `last_reported_contig` (where zero hidden gaps
+///   preceded them) advance `read_event_id` up to the highest such reported ID.
+/// - Reported IDs strictly after `last_reported_contig` (i.e. after a hidden gap) and at or before
+///   `through` are recorded individually in `acked_ids` while leaving `read_event_id` before the
+///   gap.
+/// - Returns `true` only when at least one unacknowledged reported ID `<= through` was newly
+///   acknowledged; returns `false` (leaving all markers untouched) when nothing unacknowledged was
+///   reported at or before `through`.
+pub(crate) fn apply_reported_through_to_read_state(
     read_event_id: &mut Option<String>,
     acked_ids: &mut BTreeSet<String>,
+    last_reported_contig: &mut Option<String>,
+    last_reported_ids: &mut BTreeSet<String>,
     through: &str,
-) {
-    *read_event_id = pick_higher_event_id(read_event_id.as_deref(), Some(through));
+) -> bool {
+    let Some(through_raw) = event_id_raw(through) else {
+        return false;
+    };
+    let contig_raw = last_reported_contig
+        .as_deref()
+        .and_then(event_id_raw)
+        .unwrap_or(0);
+    let mut best_contig: Option<(u64, String)> = None;
+    let mut sparse_to_ack: Vec<String> = Vec::new();
+
+    for id in last_reported_ids.iter() {
+        let Some(raw) = event_id_raw(id) else {
+            continue;
+        };
+        if raw > through_raw {
+            continue;
+        }
+        if raw <= contig_raw {
+            if best_contig.as_ref().is_none_or(|(b, _)| raw > *b) {
+                best_contig = Some((raw, id.clone()));
+            }
+        } else {
+            sparse_to_ack.push(id.clone());
+        }
+    }
+
+    if best_contig.is_none() && sparse_to_ack.is_empty() {
+        return false;
+    }
+
+    let mut changed = false;
+    if let Some((_, ref next_contig)) = best_contig {
+        let next = pick_higher_event_id(read_event_id.as_deref(), Some(next_contig));
+        if next != *read_event_id {
+            *read_event_id = next;
+            changed = true;
+        }
+    }
     let read_raw = read_event_id.as_deref().and_then(event_id_raw).unwrap_or(0);
+    let before_len = acked_ids.len();
     acked_ids.retain(|id| event_id_raw(id).is_some_and(|r| r > read_raw));
+    if acked_ids.len() != before_len {
+        changed = true;
+    }
+    for id in &sparse_to_ack {
+        if let Some(r) = event_id_raw(id)
+            && r > read_raw
+            && !acked_ids.contains(id)
+            && acked_ids.len() < MAX_SPARSE_ACKED_IDS_PER_STREAM
+        {
+            acked_ids.insert(id.clone());
+            changed = true;
+        }
+    }
+
+    last_reported_ids.retain(|id| !is_event_acked(read_event_id.as_deref(), acked_ids, id));
+    if contig_raw > 0 {
+        let has_remaining_contig_reported = last_reported_ids
+            .iter()
+            .any(|id| event_id_raw(id).is_some_and(|r| r <= contig_raw));
+        if read_raw >= contig_raw || !has_remaining_contig_reported {
+            *last_reported_contig = None;
+        }
+    }
+
+    changed
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -230,13 +321,14 @@ impl LaneUnreadMarker {
         true
     }
 
-    pub(crate) fn apply_through(&mut self, through: &str) {
-        apply_explicit_through_to_read_state(
+    pub(crate) fn apply_through(&mut self, through: &str) -> bool {
+        apply_reported_through_to_read_state(
             &mut self.read_event_id,
             &mut self.acked_event_ids,
+            &mut self.last_reported_event_id,
+            &mut self.last_reported_event_ids,
             through,
-        );
-        self.clear_reported();
+        )
     }
 }
 
@@ -374,19 +466,30 @@ impl DmUnreadMarker {
         true
     }
 
-    pub(crate) fn apply_through(&mut self, through: &str) {
-        apply_explicit_through_to_read_state(
+    pub(crate) fn apply_through(&mut self, through: &str) -> bool {
+        let inbox_changed = apply_reported_through_to_read_state(
             &mut self.read_inbox_event_id,
             &mut self.acked_inbox_event_ids,
+            &mut self.last_reported_inbox_event_id,
+            &mut self.last_reported_inbox_event_ids,
             through,
         );
-        apply_explicit_through_to_read_state(
+        let mls_changed = apply_reported_through_to_read_state(
             &mut self.read_mls_event_id,
             &mut self.acked_mls_event_ids,
+            &mut self.last_reported_mls_event_id,
+            &mut self.last_reported_mls_event_ids,
             through,
         );
-        self.opening_acked = true;
-        self.clear_reported();
+        let mut opening_changed = false;
+        if self.last_reported_opening && inbox_changed {
+            if !self.opening_acked {
+                self.opening_acked = true;
+                opening_changed = true;
+            }
+            self.last_reported_opening = false;
+        }
+        inbox_changed || mls_changed || opening_changed
     }
 }
 
@@ -455,13 +558,14 @@ impl GroupUnreadMarker {
         true
     }
 
-    pub(crate) fn apply_through(&mut self, through: &str) {
-        apply_explicit_through_to_read_state(
+    pub(crate) fn apply_through(&mut self, through: &str) -> bool {
+        apply_reported_through_to_read_state(
             &mut self.read_event_id,
             &mut self.acked_event_ids,
+            &mut self.last_reported_event_id,
+            &mut self.last_reported_event_ids,
             through,
-        );
-        self.clear_reported();
+        )
     }
 }
 
@@ -525,13 +629,14 @@ impl FollowingUnreadMarker {
         true
     }
 
-    pub(crate) fn apply_through(&mut self, through: &str) {
-        apply_explicit_through_to_read_state(
+    pub(crate) fn apply_through(&mut self, through: &str) -> bool {
+        apply_reported_through_to_read_state(
             &mut self.read_event_id,
             &mut self.acked_event_ids,
+            &mut self.last_reported_event_id,
+            &mut self.last_reported_event_ids,
             through,
-        );
-        self.clear_reported();
+        )
     }
 }
 
@@ -928,13 +1033,13 @@ fn seed_cold_start(state: &mut UnreadStateFile, id: &UnreadStateIdentity) {
     }
 }
 
-/// Atomically reload, apply `mutate`, and persist `unread-state.json` under its companion
-/// `.unread-state.json.lock`.
+/// Atomically reload, apply `mutate`, and (when `mutate` returns `true`) persist
+/// `unread-state.json` under its companion `.unread-state.json.lock`.
 pub(crate) fn save_unread_state_merged(
     path: &Path,
     id: &UnreadStateIdentity,
     active_group_ids: Option<&BTreeSet<String>>,
-    mutate: impl FnOnce(&mut UnreadStateFile, u64),
+    mutate: impl FnOnce(&mut UnreadStateFile, u64) -> bool,
 ) -> Result<(), CliError> {
     validate_unread_state_file_safety(path)?;
     with_private_file_lock(path, || {
@@ -967,7 +1072,9 @@ pub(crate) fn save_unread_state_merged(
                 }
                 Err(msg) => return Err(msg),
             };
-        mutate(&mut disk_state, now_ms);
+        if !mutate(&mut disk_state, now_ms) {
+            return Ok(());
+        }
         disk_state.updated_at_ms = disk_state.updated_at_ms.max(now_ms);
         disk_state.enforce_bounds(active_group_ids);
         let bytes = serde_json::to_vec_pretty(&disk_state)

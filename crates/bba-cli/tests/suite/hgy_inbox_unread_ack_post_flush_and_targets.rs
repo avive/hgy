@@ -187,7 +187,8 @@ async fn inbox_unread_ack_advances_post_flush_supports_targets_and_survives_brok
     );
     assert_eq!(v_part["lanes"][0]["unread_count"], 1, "{v_part}");
 
-    // 3. Monotonicity: passing an older `--through` NEVER regresses `social` back to 2 unread.
+    // 3. Monotonicity: passing an older `--through` NEVER regresses `social` back to 2 unread and
+    //    reports that nothing new was reported at or before that cursor.
     let older_evt = format_typed_id(IdKind::Event, 92_001);
     let ack_older = run_hgy(
         &dir,
@@ -199,6 +200,12 @@ async fn inbox_unread_ack_advances_post_flush_supports_targets_and_survives_brok
     )
     .await?;
     assert!(ack_older.status.success());
+    let older_stdout = String::from_utf8_lossy(&ack_older.stdout);
+    assert!(
+        older_stdout.contains("Nothing reported at or before")
+            && older_stdout.contains("no markers updated"),
+        "expected nothing-reported notice on older --through: {older_stdout}"
+    );
     let after_older = run_hgy(
         &dir,
         &url,

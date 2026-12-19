@@ -605,7 +605,7 @@ pub(crate) async fn run_unread_scan(
                                 } else if !dm_has_gap.contains(dm_id)
                                     && let Some(acc) = dm_acc.get_mut(dm_id)
                                 {
-                                    acc.inbox_delta.advance_contiguous(&item.event_id);
+                                    acc.inbox_delta.advance_contiguous_only(&item.event_id);
                                 }
                                 acked
                             }),
@@ -621,9 +621,9 @@ pub(crate) async fn run_unread_scan(
                                 } else if !dm_has_gap.contains(&dm.dm_id)
                                     && let Some(acc) = dm_acc.get_mut(&dm.dm_id)
                                 {
-                                    acc.inbox_delta.advance_contiguous(&item.event_id);
+                                    acc.inbox_delta.advance_contiguous_only(&item.event_id);
                                     if let Some(ref mid) = item.msg_id {
-                                        acc.mls_delta.advance_contiguous(mid);
+                                        acc.mls_delta.advance_contiguous_only(mid);
                                     }
                                 }
                                 acked
@@ -635,7 +635,7 @@ pub(crate) async fn run_unread_scan(
                     };
                     if already_acked_silent {
                         if !lane_gap {
-                            lane_delta.advance_contiguous(&item.event_id);
+                            lane_delta.advance_contiguous_only(&item.event_id);
                         }
                     } else {
                         lane_gap = true;
@@ -651,7 +651,7 @@ pub(crate) async fn run_unread_scan(
                             .filter(|c| parse_typed_id(IdKind::Dm, c).is_ok())
                         else {
                             if !lane_gap {
-                                lane_delta.advance_contiguous(&item.event_id);
+                                lane_delta.advance_contiguous_only(&item.event_id);
                             }
                             continue;
                         };
@@ -688,12 +688,12 @@ pub(crate) async fn run_unread_scan(
                             .is_some_and(|m| m.opening_acked || m.is_inbox_acked(&item.event_id));
                         if already_read {
                             if !lane_gap {
-                                lane_delta.advance_contiguous(&item.event_id);
+                                lane_delta.advance_contiguous_only(&item.event_id);
                             }
                             if !dm_has_gap.contains(dm_id)
                                 && let Some(acc) = dm_acc.get_mut(dm_id)
                             {
-                                acc.inbox_delta.advance_contiguous(&item.event_id);
+                                acc.inbox_delta.advance_contiguous_only(&item.event_id);
                             }
                             continue;
                         }
@@ -725,18 +725,18 @@ pub(crate) async fn run_unread_scan(
                         if dm_has_gap.contains(dm_id) {
                             entry.inbox_delta.insert_individual(&item.event_id);
                         } else {
-                            entry.inbox_delta.advance_contiguous(&item.event_id);
+                            entry.inbox_delta.record_shown_contiguous(&item.event_id);
                         }
                         if lane_gap {
                             lane_delta.insert_individual(&item.event_id);
                         } else {
-                            lane_delta.advance_contiguous(&item.event_id);
+                            lane_delta.record_shown_contiguous(&item.event_id);
                         }
                     }
                     "mls_group" => {
                         let Some(ctx) = item.context_id.as_deref() else {
                             if !lane_gap {
-                                lane_delta.advance_contiguous(&item.event_id);
+                                lane_delta.advance_contiguous_only(&item.event_id);
                             }
                             continue;
                         };
@@ -762,14 +762,14 @@ pub(crate) async fn run_unread_scan(
                             });
                             if already_read {
                                 if !lane_gap {
-                                    lane_delta.advance_contiguous(&item.event_id);
+                                    lane_delta.advance_contiguous_only(&item.event_id);
                                 }
                                 if !dm_has_gap.contains(&dm.dm_id)
                                     && let Some(acc) = dm_acc.get_mut(&dm.dm_id)
                                 {
-                                    acc.inbox_delta.advance_contiguous(&item.event_id);
+                                    acc.inbox_delta.advance_contiguous_only(&item.event_id);
                                     if let Some(ref mid) = item.msg_id {
-                                        acc.mls_delta.advance_contiguous(mid);
+                                        acc.mls_delta.advance_contiguous_only(mid);
                                     }
                                 }
                                 continue;
@@ -798,9 +798,9 @@ pub(crate) async fn run_unread_scan(
                                     entry.mls_delta.insert_individual(mid);
                                 }
                             } else {
-                                entry.inbox_delta.advance_contiguous(&item.event_id);
+                                entry.inbox_delta.record_shown_contiguous(&item.event_id);
                                 if let Some(ref mid) = item.msg_id {
-                                    entry.mls_delta.advance_contiguous(mid);
+                                    entry.mls_delta.record_shown_contiguous(mid);
                                 }
                             }
                             if item.burn_on_read == Some(true) {
@@ -812,7 +812,7 @@ pub(crate) async fn run_unread_scan(
                             if lane_gap {
                                 lane_delta.insert_individual(&item.event_id);
                             } else {
-                                lane_delta.advance_contiguous(&item.event_id);
+                                lane_delta.record_shown_contiguous(&item.event_id);
                             }
                         } else if parse_typed_id(IdKind::Channel, ctx).is_ok() {
                             if active_group_ids.contains(ctx) {
@@ -827,7 +827,7 @@ pub(crate) async fn run_unread_scan(
                                     priority_group_ids.insert(ctx.to_string());
                                 }
                                 if !lane_gap {
-                                    lane_delta.advance_contiguous(&item.event_id);
+                                    lane_delta.advance_contiguous_only(&item.event_id);
                                 }
                             } else if dm_inventory_truncated || group_inventory_truncated {
                                 // Unknown `grp_...` while DM or group inventory hit its page cap:
@@ -835,16 +835,16 @@ pub(crate) async fn run_unread_scan(
                                 // hint and never acknowledge past it.
                                 lane_gap = true;
                             } else if !lane_gap {
-                                lane_delta.advance_contiguous(&item.event_id);
+                                lane_delta.advance_contiguous_only(&item.event_id);
                             }
                         } else if !lane_gap {
-                            lane_delta.advance_contiguous(&item.event_id);
+                            lane_delta.advance_contiguous_only(&item.event_id);
                         }
                     }
                     _ => {
                         if lane_marker.is_some_and(|m| m.is_acked(&item.event_id)) {
                             if !lane_gap {
-                                lane_delta.advance_contiguous(&item.event_id);
+                                lane_delta.advance_contiguous_only(&item.event_id);
                             }
                             continue;
                         }
@@ -866,7 +866,7 @@ pub(crate) async fn run_unread_scan(
                         if lane_gap {
                             lane_delta.insert_individual(&item.event_id);
                         } else {
-                            lane_delta.advance_contiguous(&item.event_id);
+                            lane_delta.record_shown_contiguous(&item.event_id);
                         }
                     }
                 }
@@ -908,7 +908,7 @@ pub(crate) async fn run_unread_scan(
                 }
                 if lane_marker.is_some_and(|m| m.is_acked(&item.event_id)) {
                     if !lane_gap && count > 0 {
-                        lane_delta.advance_contiguous(&item.event_id);
+                        lane_delta.advance_contiguous_only(&item.event_id);
                     }
                     continue;
                 }
@@ -941,7 +941,7 @@ pub(crate) async fn run_unread_scan(
                 if lane_gap {
                     lane_delta.insert_individual(&item.event_id);
                 } else {
-                    lane_delta.advance_contiguous(&item.event_id);
+                    lane_delta.record_shown_contiguous(&item.event_id);
                 }
             }
 
@@ -1127,7 +1127,7 @@ pub(crate) async fn run_unread_scan(
             }
             if grp_marker.is_acked(&item.event_id) {
                 if !grp_gap && unread_count > 0 {
-                    grp_delta.advance_contiguous(&item.event_id);
+                    grp_delta.advance_contiguous_only(&item.event_id);
                 }
                 continue;
             }
@@ -1135,7 +1135,7 @@ pub(crate) async fn run_unread_scan(
                 // Self-authored messages are never unread under any flag; they do NOT block
                 // contiguous advancement once a peer message is reported.
                 if !grp_gap && unread_count > 0 {
-                    grp_delta.advance_contiguous(&item.event_id);
+                    grp_delta.advance_contiguous_only(&item.event_id);
                 }
                 continue;
             }
@@ -1167,7 +1167,7 @@ pub(crate) async fn run_unread_scan(
             if grp_gap {
                 grp_delta.insert_individual(&item.event_id);
             } else {
-                grp_delta.advance_contiguous(&item.event_id);
+                grp_delta.record_shown_contiguous(&item.event_id);
             }
         }
 
@@ -1569,7 +1569,7 @@ async fn fetch_following_unread(
         }
         if marker.is_acked(&item.event_id) {
             if !gap && count > 0 {
-                delta.advance_contiguous(&item.event_id);
+                delta.advance_contiguous_only(&item.event_id);
             }
             continue;
         }
@@ -1585,7 +1585,7 @@ async fn fetch_following_unread(
         if gap {
             delta.insert_individual(&item.event_id);
         } else {
-            delta.advance_contiguous(&item.event_id);
+            delta.record_shown_contiguous(&item.event_id);
         }
     }
     if count == 0 {
