@@ -1267,8 +1267,11 @@ async fn market_price_attributes_reply_quote_inbox_and_help_contracts() -> TestR
     assert!(quote_help.status.success());
     let quote_help_s = String::from_utf8_lossy(&quote_help.stdout);
     assert!(
-        !quote_help_s.contains("HPKE suite") && !quote_help_s.contains("mlkem1024-p384"),
-        "rfq quote help must omit wire/crypto jargon:\n{quote_help_s}"
+        quote_help_s.contains(
+            "your quote shows the buyer who you are (@username), signed, so they can reply to you by DM; the operator can see who quoted"
+        ) && !quote_help_s.contains("HPKE suite")
+            && !quote_help_s.contains("mlkem1024-p384"),
+        "rfq quote help must state seller identity plainly and omit wire/crypto jargon:\n{quote_help_s}"
     );
 
     for (args, banned) in [

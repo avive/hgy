@@ -8295,7 +8295,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["rfq", "quote"],
-        "Send an encrypted quote for a request for quotes.",
+        "Send an encrypted quote for a request for quotes (your quote shows the buyer who you are (@username), signed, so they can reply to you by DM; the operator can see who quoted).",
         AccountNeed::Session,
         &[],
         &[
