@@ -51,7 +51,7 @@ async fn ssl_cert_file_and_curl_ca_bundle_alone_are_never_trusted() -> TestResul
         let msg = parsed["message"].as_str().unwrap_or("");
         assert!(
             msg.contains("hg test egress CA")
-                && msg.contains(&format!("HGY_TLS_CA_FILE=\"${env_var}\"")),
+                && msg.contains(&format!("export HGY_TLS_CA_FILE=\"${env_var}\"")),
             "{env_var} diagnostic must name issuer and exact matched variable: {msg}"
         );
     }

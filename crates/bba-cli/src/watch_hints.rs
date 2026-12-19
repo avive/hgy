@@ -669,12 +669,16 @@ async fn run_following_pass(
                 continue;
             }
 
-            let route_cfg = cfg.watch_cfg.routes.get("on_following_post").cloned();
-            if route_cfg.is_none() && !cfg.force_stdout {
-                // Doc 02 §6: an entry with no `on_following_post` route is done at once.
-                last_done_id = Some(item.event_id);
-                continue;
-            }
+            // Match the rest of `hgy watch` (`spawn_groups_watch_worker` and SSE inbox delivery):
+            // prefer `[watch.routes.on_following_post]`, fall back to `[watch.routes.default]`,
+            // and emit the NonceFence-framed NDJSON payload to stdout when neither route exists so
+            // followed posts are never silently dropped and skipped past in `following_cursor_path`.
+            let route_cfg = cfg
+                .watch_cfg
+                .routes
+                .get("on_following_post")
+                .or_else(|| cfg.watch_cfg.routes.get("default"))
+                .cloned();
 
             let mut pi_warnings: Vec<String> = Vec::new();
             for field in [

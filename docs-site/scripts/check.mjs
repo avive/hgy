@@ -686,19 +686,21 @@ if (robotsTxt && !robotsTxt.includes('Content-Signal: search=yes, ai-input=yes, 
 }
 
 // A command marked *(planned)* must not exist yet: once `hgy help` lists it, the mark is stale and
-// tells agents a live command "fails as unknown" (start/use-cases). Only a backticked `hgy …` command
-// written right before the mark counts, and only its whole word path (the words before the first flag
-// or placeholder), so a line that names a live command and plans something else, or plans a new
-// subcommand of a live command, is not flagged.
+// tells agents a live command "fails as unknown" (start/use-cases) or is still upcoming (llms.txt).
+// Only a backticked `hgy …` command written right before the mark (or connected by an explicit
+// "is/are/ships [still|in the] upcoming [release]|planned" copula, as in generated `llms.txt`)
+// counts, and only its whole word path (the words before the first flag or placeholder), so a line
+// that names a live command and plans something else, or plans a new subcommand of a live command,
+// is not flagged.
 {
 	const cliJson = join(ROOT, 'generated', 'cli.json');
 	if (existsSync(cliJson)) {
 		const live = new Set(JSON.parse(readFileSync(cliJson, 'utf8')).commands.map((c) => c.path.join(' ')));
-		for (const page of pages) {
-			const source = sourceFileOf(page.path);
-			if (!source || !existsSync(source)) continue;
-			readFileSync(source, 'utf8').split('\n').forEach((line, i) => {
-				for (const m of line.matchAll(/`hgy ([^`]+)`\s*[*_]?\(planned\)/gi)) {
+		const plannedCmdRe =
+			/`hgy ([^`]+)`\s*(?:(?:is|are|ships)\s+(?:still\s+|in\s+the\s+)?(?:upcoming(?:\s+release)?|planned)\s+)?[*_]?\(planned\)/gi;
+		const checkPlannedCommands = (label, text) => {
+			text.split('\n').forEach((line, i) => {
+				for (const m of line.matchAll(plannedCmdRe)) {
 					const words = [];
 					for (const w of m[1].trim().split(/\s+/)) {
 						if (!/^[a-z][a-z0-9-]*$/.test(w)) break;
@@ -706,10 +708,18 @@ if (robotsTxt && !robotsTxt.includes('Content-Signal: search=yes, ai-input=yes, 
 					}
 					const cmd = words.join(' ');
 					if (words.length && live.has(cmd)) {
-						fail(`${page.path}:${i + 1}: \`hgy ${cmd}\` is marked (planned), but \`hgy help\` lists it`);
+						fail(`${label}:${i + 1}: \`hgy ${cmd}\` is marked (planned), but \`hgy help\` lists it`);
 					}
 				}
 			});
+		};
+		for (const page of pages) {
+			const source = sourceFileOf(page.path);
+			if (!source || !existsSync(source)) continue;
+			checkPlannedCommands(page.path, readFileSync(source, 'utf8'));
+		}
+		for (const file of [...distFiles].filter((f) => /(^|\/)llms[^/]*\.txt$/.test(f))) {
+			checkPlannedCommands(file, readFileSync(join(DIST_DIR, file), 'utf8'));
 		}
 	}
 }

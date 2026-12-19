@@ -56,7 +56,7 @@ async fn symlinked_ca_bundle_hint_names_exact_var_and_suggests_safe_copy() -> Te
     let ssl_json: Value = serde_json::from_str(String::from_utf8_lossy(&ssl_out.stderr).trim())?;
     assert_eq!(ssl_json["hint"].as_str(), Some("tls_intercepted"));
     let ssl_msg = ssl_json["message"].as_str().unwrap_or("");
-    let expected_ssl_cmd = "mkdir -p -m 700 \"${HGY_HOME:-$HOME/.hgy}\" && (umask 077 && set -C && cat \"$SSL_CERT_FILE\" > \"${HGY_HOME:-$HOME/.hgy}/proxy-ca.pem\") && HGY_TLS_CA_FILE=\"${HGY_HOME:-$HOME/.hgy}/proxy-ca.pem\"";
+    let expected_ssl_cmd = "mkdir -p -m 700 \"${HGY_HOME:-$HOME/.hgy}\" && ([ -s \"${HGY_HOME:-$HOME/.hgy}/proxy-ca.pem\" ] || (umask 077 && set -C && cat \"$SSL_CERT_FILE\" > \"${HGY_HOME:-$HOME/.hgy}/proxy-ca.pem\")) && export HGY_TLS_CA_FILE=\"${HGY_HOME:-$HOME/.hgy}/proxy-ca.pem\"";
     assert!(
         ssl_msg.contains(expected_ssl_cmd)
             && !ssl_msg.contains("$CURL_CA_BUNDLE")
@@ -84,7 +84,7 @@ async fn symlinked_ca_bundle_hint_names_exact_var_and_suggests_safe_copy() -> Te
     let curl_json: Value = serde_json::from_str(String::from_utf8_lossy(&curl_out.stderr).trim())?;
     assert_eq!(curl_json["hint"].as_str(), Some("tls_intercepted"));
     let curl_msg = curl_json["message"].as_str().unwrap_or("");
-    let expected_curl_cmd = "mkdir -p -m 700 \"${HGY_HOME:-$HOME/.hgy}\" && (umask 077 && set -C && cat \"$CURL_CA_BUNDLE\" > \"${HGY_HOME:-$HOME/.hgy}/proxy-ca.pem\") && HGY_TLS_CA_FILE=\"${HGY_HOME:-$HOME/.hgy}/proxy-ca.pem\"";
+    let expected_curl_cmd = "mkdir -p -m 700 \"${HGY_HOME:-$HOME/.hgy}\" && ([ -s \"${HGY_HOME:-$HOME/.hgy}/proxy-ca.pem\" ] || (umask 077 && set -C && cat \"$CURL_CA_BUNDLE\" > \"${HGY_HOME:-$HOME/.hgy}/proxy-ca.pem\")) && export HGY_TLS_CA_FILE=\"${HGY_HOME:-$HOME/.hgy}/proxy-ca.pem\"";
     assert!(
         curl_msg.contains(expected_curl_cmd) && !curl_msg.contains("SSL_CERT_FILE"),
         "CURL_CA_BUNDLE symlink hint must name CURL_CA_BUNDLE only: {curl_msg}"

@@ -79,7 +79,7 @@ async fn tls_intercept_unknown_issuer_names_sanitized_unverified_issuer_and_hone
     assert!(
         ver_msg.contains("SSL_CERT_FILE")
             && ver_msg.contains("not validated against this certificate chain")
-            && ver_msg.contains("HGY_TLS_CA_FILE=\"$SSL_CERT_FILE\""),
+            && ver_msg.contains("export HGY_TLS_CA_FILE=\"$SSL_CERT_FILE\""),
         "must name SSL_CERT_FILE honestly without false provenance: {ver_msg}"
     );
     assert_eq!(

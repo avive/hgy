@@ -230,7 +230,8 @@ pub struct CliErrorExtra {
     /// version probes, signup, and continuous watch reconnect loops.
     pub network_error: Option<NetworkErrorKind>,
     /// Sanitized, length-capped **unverified** peer leaf certificate issuer captured when a TLS
-    /// handshake behind a proxy fails with `UnknownIssuer` (`tls_intercepted`).
+    /// handshake fails with `UnknownIssuer` (either behind a proxy as `tls_intercepted` or on a
+    /// direct connection with no proxy).
     pub unverified_tls_issuer: Option<TlsLeafIssuer>,
     /// Validated `X-Request-Id` response header (`req_<13 lowercase Crockford Base32 chars>`)
     /// returned by the server on the failed HTTP response, if present.
@@ -740,8 +741,9 @@ impl SharedHttpsClient {
     /// Shared transport-error classifier used by ordinary HTTP requests, SSE streams
     /// (`hgy watch`), signup, and version probes (`hgy version --check`). Maps proxy connector
     /// failures and proxied unknown-issuer TLS handshakes (`tls_intercepted`) to their typed
-    /// [`NetworkErrorKind`] and machine-readable hints while keeping standard transport wording
-    /// for direct connection failures.
+    /// [`NetworkErrorKind`] and machine-readable hints while appending the sanitized innermost
+    /// error source (and capturing the unverified leaf issuer on direct unknown-issuer TLS
+    /// handshakes) for unclassified transport failures.
     fn classify_transport_error(
         &self,
         err: &hyper_util::client::legacy::Error,
@@ -754,7 +756,8 @@ impl SharedHttpsClient {
         {
             return cli_err;
         }
-        if let Some(unknown_issuer) = find_tls_unknown_issuer_error(err)
+        let unknown_issuer = find_tls_unknown_issuer_error(err);
+        if let Some(unknown_issuer) = unknown_issuer
             && let Ok(uri) = url.parse::<http::Uri>()
             && let proxy_connect::ProxyResolution::UseProxy {
                 env_var,
@@ -768,14 +771,69 @@ impl SharedHttpsClient {
                 retry_suffix,
             );
         }
+        let detail = format_transport_error_with_source(err, unknown_issuer);
         let mut cli_err = CliError::local(
             ErrorCode::ServiceUnavailable,
-            format!("{context} ({url}){retry_suffix}: {err}"),
+            format!("{context} ({url}){retry_suffix}: {detail}"),
         );
+        if let Some(unknown_issuer) = unknown_issuer {
+            cli_err.set_unverified_tls_issuer(unknown_issuer.issuer.clone());
+        }
         if !err.is_connect() {
             cli_err.delivery_uncertain = true;
         }
         cli_err
+    }
+}
+
+const MAX_TRANSPORT_SOURCE_DETAIL_CHARS: usize = 512;
+
+fn sanitize_transport_error_detail(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_space = true;
+    for ch in raw.trim().chars() {
+        if out.chars().count() >= MAX_TRANSPORT_SOURCE_DETAIL_CHARS {
+            out.push_str("...");
+            break;
+        }
+        if ch.is_control() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = ch.is_whitespace();
+        }
+    }
+    out.trim_end().to_string()
+}
+
+/// Format an unclassified `hyper_util` transport error with its innermost `source()` detail
+/// (TLS error, DNS error, TCP refused, certificate validity error, etc.) so callers see the
+/// real failure cause instead of bare `"client error (Connect)"`. Proxy errors are handled
+/// earlier via `ProxyConnectError` and proxy credentials are never stored on the connector URI.
+fn format_transport_error_with_source(
+    err: &hyper_util::client::legacy::Error,
+    unknown_issuer: Option<&bba_crypto::TlsUnknownIssuerError>,
+) -> String {
+    let base = err.to_string();
+    let raw_detail = if let Some(u) = unknown_issuer {
+        u.to_string()
+    } else {
+        let mut cur: &(dyn std::error::Error + 'static) = err;
+        let mut leaf: Option<&(dyn std::error::Error + 'static)> = None;
+        while let Some(src) = cur.source() {
+            leaf = Some(src);
+            cur = src;
+        }
+        leaf.map(ToString::to_string).unwrap_or_default()
+    };
+    let detail = sanitize_transport_error_detail(&raw_detail);
+    if detail.is_empty() || base.contains(&detail) {
+        base
+    } else {
+        format!("{base}: {detail}")
     }
 }
 
@@ -812,10 +870,10 @@ fn build_tls_intercepted_error(
             let expanded = crate::expand_user_path(raw_path);
             match inspect_cli_tls_ca_candidate(&expanded) {
                 CliCaBundleInspect::RegularValid => format!(
-                    "TLS handshake via proxy {proxy_host} ({env_var}) failed with unknown issuer (unverified peer certificate issuer: {issuer_summary}){retry_suffix}. {ca_var} points to a local CA bundle (not validated against this certificate chain), and hgy does not trust {ca_var} automatically. If your environment's vendor runs this proxy, verify that bundle and opt in explicitly with: HGY_TLS_CA_FILE=\"${ca_var}\""
+                    "TLS handshake via proxy {proxy_host} ({env_var}) failed with unknown issuer (unverified peer certificate issuer: {issuer_summary}){retry_suffix}. {ca_var} points to a local CA bundle (not validated against this certificate chain), and hgy does not trust {ca_var} automatically. If your environment's vendor runs this proxy, verify that bundle and opt in explicitly with: export HGY_TLS_CA_FILE=\"${ca_var}\""
                 ),
                 CliCaBundleInspect::SymlinkValid => format!(
-                    "TLS handshake via proxy {proxy_host} ({env_var}) failed with unknown issuer (unverified peer certificate issuer: {issuer_summary}){retry_suffix}. {ca_var} is a symlink to a local CA bundle (not validated against this certificate chain), and HGY_TLS_CA_FILE requires a regular non-symlink file. hgy does not trust {ca_var} automatically. If your environment's vendor runs this proxy, verify that bundle, copy it to a private file, and refresh the copy if the vendor rotates its CA: mkdir -p -m 700 \"${{HGY_HOME:-$HOME/.hgy}}\" && (umask 077 && set -C && cat \"${ca_var}\" > \"${{HGY_HOME:-$HOME/.hgy}}/proxy-ca.pem\") && HGY_TLS_CA_FILE=\"${{HGY_HOME:-$HOME/.hgy}}/proxy-ca.pem\""
+                    "TLS handshake via proxy {proxy_host} ({env_var}) failed with unknown issuer (unverified peer certificate issuer: {issuer_summary}){retry_suffix}. {ca_var} is a symlink to a local CA bundle (not validated against this certificate chain), and HGY_TLS_CA_FILE requires a regular non-symlink file. hgy does not trust {ca_var} automatically. If your environment's vendor runs this proxy, verify that bundle, copy it to a private file (reuses an existing proxy-ca.pem; remove it first if the vendor rotates its CA): mkdir -p -m 700 \"${{HGY_HOME:-$HOME/.hgy}}\" && ([ -s \"${{HGY_HOME:-$HOME/.hgy}}/proxy-ca.pem\" ] || (umask 077 && set -C && cat \"${ca_var}\" > \"${{HGY_HOME:-$HOME/.hgy}}/proxy-ca.pem\")) && export HGY_TLS_CA_FILE=\"${{HGY_HOME:-$HOME/.hgy}}/proxy-ca.pem\""
                 ),
                 CliCaBundleInspect::Unusable(reason) => format!(
                     "TLS handshake via proxy {proxy_host} ({env_var}) failed with unknown issuer (unverified peer certificate issuer: {issuer_summary}){retry_suffix}. {ca_var} is set but unusable as a CA bundle ({reason}). Verify the proxy's CA certificate with your environment's vendor and pass a valid regular non-symlink PEM file (<= 1 MiB, <= 1,000 certificates) via HGY_TLS_CA_FILE."
@@ -2790,7 +2848,7 @@ impl BbaHttpClient {
     /// Run [`Self::probe_server_versions`] and assemble the `hgy version --check` network
     /// diagnostics object on both success and failure (attaching `details.network` on failure,
     /// with `issuer: null` whenever no leaf certificate arrived and the sanitized unverified leaf
-    /// issuer on `tls_intercepted`).
+    /// issuer on `tls_intercepted` or direct unknown-issuer TLS failures).
     pub async fn probe_server_versions_with_network(
         &self,
     ) -> Result<

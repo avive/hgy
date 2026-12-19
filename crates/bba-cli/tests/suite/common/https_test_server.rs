@@ -119,6 +119,9 @@ pub struct HttpsTestServerConfig {
     /// When `true`, accept PQ TLS 1.3 and read the HTTP request, then stall without replying so
     /// tests can contrast origin-response timeouts against proxy CONNECT timeouts.
     pub stall_origin_response: bool,
+    /// When `true`, mint a leaf certificate whose validity window ended in 2020 so clients trusting
+    /// the test CA fail TLS verification with `CertificateError::Expired`.
+    pub expired_leaf: bool,
 }
 
 impl Default for HttpsTestServerConfig {
@@ -134,6 +137,7 @@ impl Default for HttpsTestServerConfig {
             hgy_min_compatible_override: None,
             custom_routes: Vec::new(),
             stall_origin_response: false,
+            expired_leaf: false,
         }
     }
 }
@@ -153,7 +157,7 @@ impl HttpsTestServer {
         ca_dir: &Path,
         config: HttpsTestServerConfig,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let (ca_pem, leaf_pem, leaf_key_pem) = generate_test_ca_and_leaf()?;
+        let (ca_pem, leaf_pem, leaf_key_pem) = generate_test_ca_and_leaf(config.expired_leaf)?;
         let ca_pem_path = ca_dir.join("hg-test-ca.pem");
         write_private_file(&ca_pem_path, ca_pem.as_bytes())?;
 
@@ -235,7 +239,9 @@ impl HttpsTestServer {
     }
 }
 
-fn generate_test_ca_and_leaf() -> Result<(String, String, String), Box<dyn std::error::Error>> {
+fn generate_test_ca_and_leaf(
+    expired_leaf: bool,
+) -> Result<(String, String, String), Box<dyn std::error::Error>> {
     let mut ca_params = CertificateParams::new(Vec::<String>::new())?;
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
@@ -254,6 +260,10 @@ fn generate_test_ca_and_leaf() -> Result<(String, String, String), Box<dyn std::
         "0.0.0.0".to_string(),
         "::1".to_string(),
     ])?;
+    if expired_leaf {
+        leaf_params.not_before = rcgen::date_time_ymd(2020, 1, 1);
+        leaf_params.not_after = rcgen::date_time_ymd(2020, 1, 2);
+    }
     leaf_params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     leaf_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     let mut leaf_dn = DistinguishedName::new();
