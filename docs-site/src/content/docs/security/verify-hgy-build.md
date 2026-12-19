@@ -191,7 +191,7 @@ You can rebuild the release binaries and tarballs directly from the public [`git
 
    `scripts/build-builder-images.sh` writes each image's `.digest_ref` and installed Debian package versions to `${HG_BUILDER_ARCHIVE_DIR:-$HOME/.local/state/hg-builder-images}/hg-builder-<toolchain>-<arch>.manifest.json`; `HGY-PROVENANCE.json` records `rust_toolchain`, `cargo_lock_sha256`, and `builder_image`. Inside the builder container, compilation uses `--remap-path-prefix=/work=/bba`, `HGY_BUILD_COMMIT`, `CONST_RANDOM_SEED`, `--locked`, and `SOURCE_DATE_EPOCH`.
 
-3. Run the release build on that clean commit for `"$TARGET"` (GNU `tar` is required, e.g. `brew install gnu-tar` on macOS). Read the target-specific `source_date_epoch` (and `rust_toolchain`) from your authenticated `HGY-PROVENANCE.json` — the top-level `source_date_epoch` is omitted when assembled targets have different epochs — and for Linux musl targets read `.digest_ref` from the local builder manifest into a quoted variable (macOS targets build natively without `--container`):
+3. Run the release build on that clean commit for `"$TARGET"` (GNU `tar` is required, e.g. `brew install gnu-tar` on macOS). Native macOS builds install the pinned `"$RUST_TOOLCHAIN"` / `"$TARGET"` via `rustup` and pre-populate the Cargo cache with `cargo fetch --locked --target "$TARGET"` before invoking `scripts/release-build.sh`, because `scripts/release-build.sh` runs `cargo build --release --offline --locked` natively (and keeps the git checkout clean for `clean_source_verified`). For Linux `--container` targets, when `${CARGO_HOME:-$HOME/.cargo}/registry` already exists on the host, `scripts/release-build.sh` mounts it read-only as `/cargo-host` and also builds `--offline --locked` inside the container (when absent, the container fetches `--locked` online); the script below refreshes an existing host registry with `cargo fetch --locked` when `rustup` is available, or you can set `CARGO_HOME` to an unused path on a container-only host to bypass a partial host registry. Read the target-specific `source_date_epoch` (and `rust_toolchain`) from your authenticated `HGY-PROVENANCE.json` — the top-level `source_date_epoch` is omitted when assembled targets have different epochs — and for Linux musl targets read `.digest_ref` from the local builder manifest into a quoted variable:
 
    ```sh
    (
@@ -203,19 +203,48 @@ You can rebuild the release binaries and tarballs directly from the public [`git
      RUST_TOOLCHAIN="$(jq -er --arg t "$TARGET" '.targets[$t].rust_toolchain' "$PROV_FILE")" \
        || { printf 'FAIL: missing targets[%s].rust_toolchain in %s\n' "$TARGET" "$PROV_FILE" >&2; exit 1; }
      BUILDER_DIR="${HG_BUILDER_ARCHIVE_DIR:-$HOME/.local/state/hg-builder-images}"
+     HOST_CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
      set -- --version "%CLI_TAG%" --skip-checks --targets "$TARGET" --out-dir "/tmp/repro-%CLI_TAG%"
      case "$TARGET" in
        x86_64-unknown-linux-musl)
          IMG="$(jq -er '.digest_ref' "$BUILDER_DIR/hg-builder-${RUST_TOOLCHAIN}-amd64.manifest.json")" \
            || { printf 'FAIL: missing amd64 builder manifest in %s\n' "$BUILDER_DIR" >&2; exit 1; }
+         if [ -d "${HOST_CARGO_HOME}/registry" ] && command -v rustup >/dev/null 2>&1; then
+           if ! rustup run "$RUST_TOOLCHAIN" cargo --version >/dev/null 2>&1; then
+             rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal \
+               || { printf 'FAIL: could not install rustup toolchain %s\n' "$RUST_TOOLCHAIN" >&2; exit 1; }
+           fi
+           rustup run "$RUST_TOOLCHAIN" cargo fetch --locked --manifest-path Cargo.toml --target "$TARGET" \
+             || { printf 'FAIL: cargo fetch failed for %s\n' "$TARGET" >&2; exit 1; }
+         fi
          set -- "$@" --container --builder-image-amd64 "$IMG"
          ;;
        aarch64-unknown-linux-musl)
          IMG="$(jq -er '.digest_ref' "$BUILDER_DIR/hg-builder-${RUST_TOOLCHAIN}-arm64.manifest.json")" \
            || { printf 'FAIL: missing arm64 builder manifest in %s\n' "$BUILDER_DIR" >&2; exit 1; }
+         if [ -d "${HOST_CARGO_HOME}/registry" ] && command -v rustup >/dev/null 2>&1; then
+           if ! rustup run "$RUST_TOOLCHAIN" cargo --version >/dev/null 2>&1; then
+             rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal \
+               || { printf 'FAIL: could not install rustup toolchain %s\n' "$RUST_TOOLCHAIN" >&2; exit 1; }
+           fi
+           rustup run "$RUST_TOOLCHAIN" cargo fetch --locked --manifest-path Cargo.toml --target "$TARGET" \
+             || { printf 'FAIL: cargo fetch failed for %s\n' "$TARGET" >&2; exit 1; }
+         fi
          set -- "$@" --container --builder-image-arm64 "$IMG"
          ;;
        aarch64-apple-darwin|x86_64-apple-darwin)
+         command -v rustup >/dev/null 2>&1 \
+           || { printf 'FAIL: rustup is required for native macOS builds\n' >&2; exit 1; }
+         if ! rustup run "$RUST_TOOLCHAIN" rustc -vV >/dev/null 2>&1; then
+           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal \
+             || { printf 'FAIL: could not install rustup toolchain %s\n' "$RUST_TOOLCHAIN" >&2; exit 1; }
+         fi
+         if ! rustup target list --toolchain "$RUST_TOOLCHAIN" --installed | grep -Fxq "$TARGET"; then
+           rustup target add "$TARGET" --toolchain "$RUST_TOOLCHAIN" \
+             || { printf 'FAIL: could not install rustup target %s\n' "$TARGET" >&2; exit 1; }
+         fi
+         rustup run "$RUST_TOOLCHAIN" cargo fetch --locked --manifest-path Cargo.toml --target "$TARGET" \
+           || { printf 'FAIL: cargo fetch failed for %s\n' "$TARGET" >&2; exit 1; }
          ;;
        *)
          printf 'FAIL: unsupported TARGET %s\n' "$TARGET" >&2
