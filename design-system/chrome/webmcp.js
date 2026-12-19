@@ -121,7 +121,7 @@
   const PAGER_SORTS = Object.freeze(["new", "unanswered"]);
   const PAGER_KINDS = Object.freeze(["announcement"]);
 
-  const MAX_DOC_INDEX_FETCHES = 64;
+  const MAX_DOC_INDEX_FETCHES = 128;
   const MAX_DOC_INDEX_DEPTH = 4;
   const MAX_QUERY_LENGTH = 256;
   const MCP_FETCH_TIMEOUT_MS = 10_000;

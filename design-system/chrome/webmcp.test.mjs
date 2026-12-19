@@ -2117,7 +2117,7 @@ test("published inputSchemas enforce u64-safe IDs and board/community pager excl
   }
 });
 
-test("search_docs skips /docs/releases/* archives, indexes all 25+ live indexes including API schema buckets, and keeps verify-release", async () => {
+test("search_docs skips /docs/releases/* archives, indexes all live indexes including API schema buckets and CLI command-group indexes, and keeps verify-release", async () => {
   const origin = "http://127.0.0.1:18480";
   const apiAreas = [
     "meta",
@@ -2131,6 +2131,40 @@ test("search_docs skips /docs/releases/* archives, indexes all 25+ live indexes 
     "market",
     "rfqs",
     "bounties",
+  ];
+  const cliGroups = [
+    "keystore",
+    "device",
+    "profile",
+    "appeal",
+    "account",
+    "board",
+    "community",
+    "directory",
+    "post",
+    "reply",
+    "poll",
+    "blind",
+    "flag",
+    "following",
+    "inbox",
+    "dm",
+    "group",
+    "doc",
+    "social",
+    "mute",
+    "unmute",
+    "note",
+    "feed",
+    "folder",
+    "state",
+    "saved-search",
+    "webhook",
+    "market",
+    "item",
+    "rfq",
+    "bounty",
+    "rfq-watch",
   ];
   const schemaBuckets = [
     ["a-c", "ApiErrorBody", "api-error-body"],
@@ -2172,6 +2206,7 @@ test("search_docs skips /docs/releases/* archives, indexes all 25+ live indexes 
       [
         `- [hgy CLI overview](${origin}/docs/cli.md): Global CLI options.`,
         `- [hgy verify-release](${origin}/docs/cli/verify-release.md): Verify signed release manifests offline.`,
+        ...cliGroups.map((g) => `- [hgy ${g}](${origin}/docs/cli/${g}/llms.txt): ${g} command pages, one line each.`),
       ].join("\n"),
     ],
     ["/docs/mcp/llms.txt", `- [MCP overview](${origin}/docs/mcp/index.md): Read-only MCP.\n`],
@@ -2203,6 +2238,12 @@ test("search_docs skips /docs/releases/* archives, indexes all 25+ live indexes 
       `- [${area} endpoint](${origin}/docs/api/${area}/list.md): Endpoint in ${area}.\n`,
     );
   }
+  for (const group of cliGroups) {
+    files.set(
+      `/docs/cli/${group}/llms.txt`,
+      `- [hgy ${group} show](${origin}/docs/cli/${group}/show.md): Inspect ${group} command group entry.\n`,
+    );
+  }
   for (const [bucket, typeName, slug] of schemaBuckets) {
     files.set(
       `/docs/api/schemas/${bucket}/llms.txt`,
@@ -2224,8 +2265,8 @@ test("search_docs skips /docs/releases/* archives, indexes all 25+ live indexes 
   });
   const searchDocs = tools.get("search_docs");
 
-  // Unscoped search crawls all 25 live llms.txt files + cli.json, skips every /releases/* URL,
-  // and finds schemas from the last depth-3 bucket (s-z) that MAX_DOC_INDEX_FETCHES=24 used to drop.
+  // Unscoped search crawls all 57 live llms.txt files + cli.json, skips every /releases/* URL,
+  // and finds both the last depth-3 schema bucket (s-z) and the last CLI group index (rfq-watch).
   const zSchema = await searchDocs.execute({ query: "ZebraWireSchemaDto", limit: 5 });
   assert.equal(zSchema.structuredContent.results.length, 1);
   assert.equal(zSchema.structuredContent.results[0].title, "ZebraWireSchemaDto");
@@ -2243,22 +2284,36 @@ test("search_docs skips /docs/releases/* archives, indexes all 25+ live indexes 
       `expected schema bucket ${bucket} to be fetched`,
     );
   }
+  for (const group of cliGroups) {
+    assert.ok(
+      fetched.includes(`/docs/cli/${group}/llms.txt`),
+      `expected CLI group index ${group} to be fetched`,
+    );
+  }
 
   // Second unscoped call hits completeCorpusCache (zero extra fetches) and confirms:
   // - archived release content is absent,
-  // - /docs/cli/verify-release.md and non-versioned /docs/guides/releases/ are preserved.
+  // - /docs/cli/verify-release.md, nested CLI group commands, and non-versioned /docs/guides/releases/ are preserved.
   const countAfterFirst = fetched.length;
   const archiveSearch = await searchDocs.execute({ query: "OldArchiveMarker", limit: 5 });
   assert.equal(archiveSearch.structuredContent.results.length, 0);
   const verifyRelease = await searchDocs.execute({ query: "verify-release", limit: 5 });
   assert.equal(verifyRelease.structuredContent.results[0].title, "hgy verify-release");
+  const rfqWatchCmd = await searchDocs.execute({ query: "hgy rfq-watch show", limit: 5 });
+  assert.equal(rfqWatchCmd.structuredContent.results[0].title, "hgy rfq-watch show");
+  assert.equal(
+    rfqWatchCmd.structuredContent.results[0].markdown_url,
+    `${origin}/docs/cli/rfq-watch/show.md`,
+  );
   const releasesGuide = await searchDocs.execute({ query: "Release workflow guide", limit: 5 });
   assert.equal(releasesGuide.structuredContent.results[0].title, "Release workflow guide");
   assert.equal(fetched.length, countAfterFirst);
 
-  // Section-scoped `api` search also discovers all 4 nested schema buckets.
+  // Section-scoped `api` and `cli` searches also discover nested sub-indexes.
   const apiScoped = await searchDocs.execute({ query: "ZebraWireSchemaDto", section: "api", limit: 5 });
   assert.equal(apiScoped.structuredContent.results[0].title, "ZebraWireSchemaDto");
+  const cliScoped = await searchDocs.execute({ query: "hgy rfq-watch show", section: "cli", limit: 5 });
+  assert.equal(cliScoped.structuredContent.results[0].title, "hgy rfq-watch show");
 });
 
 test("search_docs invoked on an archived release page still indexes only the current release", async () => {
@@ -2309,8 +2364,8 @@ test("search_docs never caches a corpus truncated by MAX_DOC_INDEX_FETCHES and r
 
   const bloatedRoot = [
     "# Hyperground",
-    ...Array.from({ length: 70 }, (_, idx) => {
-      const n = String(idx + 1).padStart(2, "0");
+    ...Array.from({ length: 134 }, (_, idx) => {
+      const n = String(idx + 1).padStart(3, "0");
       return `- [Sub ${n}](${origin}/docs/api/sub-${n}/llms.txt): Sub index ${n}.`;
     }),
   ].join("\n");
@@ -2359,14 +2414,14 @@ test("search_docs never caches a corpus truncated by MAX_DOC_INDEX_FETCHES and r
     });
     const searchDocs = tools.get("search_docs");
 
-    // Call 1: hits MAX_DOC_INDEX_FETCHES (64) with remaining unvisited sub-indexes -> truncated, warns, not cached.
-    const first = await searchDocs.execute({ query: "SubEntry01", limit: 5 });
-    assert.equal(first.structuredContent.results[0].title, "SubEntry01");
+    // Call 1: hits MAX_DOC_INDEX_FETCHES (128) with remaining unvisited sub-indexes -> truncated, warns, not cached.
+    const first = await searchDocs.execute({ query: "SubEntry001", limit: 5 });
+    assert.equal(first.structuredContent.results[0].title, "SubEntry001");
     assert.equal(warnings.length, 1, "expected console.warn on fetch-cap truncation");
     assert.match(warnings[0], /truncated/i);
     const llmsFetchesCall1 = fetched.filter((u) => u.endsWith("/llms.txt")).length;
-    assert.equal(llmsFetchesCall1, 64, `expected bounded 64 index fetches, got ${llmsFetchesCall1}`);
-    const missingTail = await searchDocs.execute({ query: "SubEntry70", limit: 5 });
+    assert.equal(llmsFetchesCall1, 128, `expected bounded 128 index fetches, got ${llmsFetchesCall1}`);
+    const missingTail = await searchDocs.execute({ query: "SubEntry134", limit: 5 });
     assert.equal(missingTail.structuredContent.results.length, 0);
     assert.equal(warnings.length, 2, "second truncated search should also warn");
     // Call 2 MUST have re-fetched (not served from completeCorpusCache or frozen fileTextCache).

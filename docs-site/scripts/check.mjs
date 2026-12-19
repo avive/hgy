@@ -298,6 +298,76 @@ for (const file of [...distFiles].filter((f) => f.endsWith('llms.txt'))) {
 	}
 }
 
+// 5b. CLI llms.txt completeness & uniqueness: every CLI group index under /cli/*/llms.txt is
+// linked once from /cli/llms.txt, contains at least one command page, and every CLI nav page
+// (and every live command in generated/cli.json) appears exactly once across /cli/llms.txt and
+// its /cli/<group>/llms.txt sub-indexes (no missing, duplicate, or stray command entries).
+{
+	const cliIndexPath = '/cli/llms.txt';
+	const cliIndexText = readIf(join(DIST_DIR, cliIndexPath));
+	if (!cliIndexText) {
+		fail(`missing CLI section index ${cliIndexPath}`);
+	} else {
+		const cliSubIndexes = [...distFiles]
+			.filter((f) => f !== cliIndexPath && f.startsWith('/cli/') && f.endsWith('/llms.txt'))
+			.sort();
+		const linkedSubIndexCounts = new Map();
+		const twinCounts = new Map();
+		const extractEntries = (filePath, text) => {
+			let mdEntries = 0;
+			for (const [, href] of text.matchAll(/^- \[[^\]]+\]\(([^)\s]+)\)(?::|\s*$)/gm)) {
+				if (!href.startsWith(DOCS_ORIGIN)) continue;
+				const rel = href.slice(DOCS_ORIGIN.length);
+				if (rel.startsWith('/cli/') && rel.endsWith('/llms.txt')) {
+					if (filePath === cliIndexPath && rel !== cliIndexPath) {
+						linkedSubIndexCounts.set(rel, (linkedSubIndexCounts.get(rel) ?? 0) + 1);
+					} else {
+						fail(`${filePath}: unexpected nested CLI llms.txt link ${rel}`);
+					}
+					continue;
+				}
+				if ((rel === '/cli.md' || rel.startsWith('/cli/')) && rel.endsWith('.md')) {
+					mdEntries += 1;
+					twinCounts.set(rel, (twinCounts.get(rel) ?? 0) + 1);
+				}
+			}
+			return mdEntries;
+		};
+		extractEntries(cliIndexPath, cliIndexText);
+		for (const [sub, count] of linkedSubIndexCounts) {
+			if (count > 1) fail(`${cliIndexPath}: links ${sub} ${count} times (expected 1)`);
+		}
+		for (const sub of cliSubIndexes) {
+			if (!linkedSubIndexCounts.has(sub)) {
+				fail(`${cliIndexPath}: does not link CLI command-group index ${sub}`);
+			}
+			const countInSub = extractEntries(sub, readFileSync(join(DIST_DIR, sub), 'utf8'));
+			if (countInSub === 0) fail(`${sub}: lists zero CLI command pages`);
+		}
+		const expectedCliTwins = new Set(
+			navPaths.filter((p) => p === '/cli/' || p.startsWith('/cli/')).map(twinPathOf),
+		);
+		const cliJsonPath = join(ROOT, 'generated', 'cli.json');
+		if (existsSync(cliJsonPath)) {
+			for (const cmd of JSON.parse(readFileSync(cliJsonPath, 'utf8')).commands ?? []) {
+				if (Array.isArray(cmd.path) && cmd.path.length) {
+					expectedCliTwins.add(twinPathOf(`/cli/${cmd.path.join('/')}/`));
+				}
+			}
+		}
+		for (const twin of [...expectedCliTwins].sort()) {
+			const count = twinCounts.get(twin) ?? 0;
+			if (count === 0) fail(`CLI llms.txt indexes missing ${twin}`);
+			else if (count > 1) fail(`CLI llms.txt indexes list ${twin} ${count} times (expected 1)`);
+		}
+		for (const [twin, count] of twinCounts) {
+			if (!expectedCliTwins.has(twin)) {
+				fail(`CLI llms.txt indexes list unexpected CLI twin ${twin} (${count} time(s))`);
+			}
+		}
+	}
+}
+
 // 6. CSP completeness: every inline <script>/<style> has its hash in that page's policy.
 const sha = (text) => `'sha256-${createHash('sha256').update(text, 'utf8').digest('base64')}'`;
 const extractJsonLdBlocks = (html) =>

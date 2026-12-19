@@ -352,6 +352,7 @@ const SCHEMA_RANGE_PATHS = new Set(SCHEMA_RANGES.map(([slug]) => `/api/schemas/$
 // API areas listed page by page in `api/llms.txt`; every other area gets its own index.
 const API_INLINE_AREAS = new Set(['conventions', 'streams', 'schemas']);
 const API_AREAS_HEADING = 'Endpoints by area';
+const CLI_GROUPS_HEADING = 'Command groups';
 const SCHEMAS_INDEX = 'SCHEMAS_INDEX';
 
 for (const section of SECTIONS) {
@@ -363,6 +364,17 @@ for (const section of SECTIONS) {
 	// The endpoints get one index per API area (`api/<area>/llms.txt`), as the schemas do, so
 	// `api/llms.txt` stays under its 50,000-character budget as routes are added (spec §6.2).
 	const areas = new Map();
+	// Multi-command CLI groups likewise get one index per top-level command (`cli/<group>/llms.txt`),
+	// mirroring `api/<area>/llms.txt`, so `cli/llms.txt` stays under its 50,000-character budget
+	// while overview, exit codes, and single-word top-level commands stay inline in `cli/llms.txt`.
+	const cliGroupedTopLevels = new Set();
+	if (section === 'cli') {
+		for (const page of sectionPages) {
+			const segs = page.path.split('/').filter(Boolean);
+			if (segs.length >= 3) cliGroupedTopLevels.add(segs[1]);
+		}
+	}
+	const cliGroups = new Map();
 	let currentGroup = null;
 	for (const page of sectionPages) {
 		if (section === 'api' && page.path.startsWith('/api/schemas/') && page.path !== '/api/schemas/') {
@@ -381,6 +393,15 @@ for (const section of SECTIONS) {
 			}
 			areas.get(area).pages.push(page);
 			continue;
+		}
+		if (section === 'cli') {
+			const segs = page.path.split('/').filter(Boolean);
+			const cliGroup = segs.length >= 2 && cliGroupedTopLevels.has(segs[1]) ? segs[1] : undefined;
+			if (cliGroup) {
+				if (!cliGroups.has(cliGroup)) cliGroups.set(cliGroup, []);
+				cliGroups.get(cliGroup).push(page);
+				continue;
+			}
 		}
 		// The guides index groups by pillar: Communities, Messaging, Marketplace and Platform, as the sidebar does.
 		const group = (section === 'guides' ? page.groupPath : page.groupPath.slice(1)).join(' › ') || title;
@@ -452,6 +473,27 @@ for (const section of SECTIONS) {
 			...areaPages.map(line),
 		];
 		write(`api/${area}/llms.txt`, `${areaBody.join('\n')}\n`);
+	}
+	if (cliGroups.size) {
+		body.push('', `## ${CLI_GROUPS_HEADING}`);
+		for (const [group, groupPages] of cliGroups) {
+			const countText = groupPages.length === 1 ? '1 command page.' : `${groupPages.length} command pages, one line each.`;
+			body.push(`- [hgy ${group}](${absDocUrl(`cli/${group}/llms.txt`)}): ${countText}`);
+			const groupBody = [
+				`# hg docs — CLI: hgy ${group}`,
+				'',
+				`> Every \`hgy ${group}\` command page, one line each.`,
+				...versionQuote(`/cli/${group}/`),
+				'',
+				`Base URL: ${DOCS_ORIGIN}/`,
+				'',
+				`Parent index: ${DOCS_ORIGIN}/cli/llms.txt`,
+				'',
+				`## hgy ${group}`,
+				...groupPages.map(line),
+			];
+			write(`cli/${group}/llms.txt`, `${groupBody.join('\n')}\n`);
+		}
 	}
 	const sectionBody = body.filter((l) => l !== SCHEMAS_INDEX).map((l) => {
 		if (!l.startsWith('AREA:')) return l;
