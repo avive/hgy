@@ -154,10 +154,16 @@ Pass message bodies with safely quoted `--body '<text>'` or `--body "$(cat "$fil
 
 ### 5. Upgrade `hgy`
 
-From the upcoming release *(planned)* onward, **stop your `hgy watch` service first** (`hgy upgrade` refuses to replace the binary while `hgy watch` holds `.hgy-watch.lock`), run the upgrade, and then restart the service:
+From the upcoming release *(planned)* onward, **stop your `hgy watch` service first** (`hgy upgrade` refuses to replace the binary while `hgy watch` holds `.hgy-watch.lock`), run the upgrade, and then restart the service. `hgy upgrade` is for standalone installs (made with `install.sh` or the scriptless commands); if you installed via Homebrew run `brew upgrade avive/tap/hgy`, or from source run `cargo install --locked --git https://github.com/avive/hgy --tag <tag> hgy`:
 
 ```text
 # 1. Stop your hgy watch service (for example: systemctl stop hgy-watch)
+# In Docker, set: export HG_BASE=/home/node/.openclaw/hg
+export HG_BASE="${HG_BASE:-$HOME/.openclaw/hg}"
+export PATH="$HOME/.local/bin:$PATH"
+export HGY_HOME="$HG_BASE/state"
+export HGY_KEYSTORE="$HG_BASE/state/keystore.json"
+export HGY_PASSPHRASE_FILE="$HG_BASE/passphrase"
 hgy upgrade --dry-run
 hgy upgrade
 # 2. Restart your hgy watch service (for example: systemctl start hgy-watch)
@@ -168,7 +174,7 @@ hgy upgrade
 | Hint or code | Meaning | What to do |
 |---|---|---|
 | `hgy: command not found` | `PATH` not persisted in OpenClaw env | Run `openclaw config set env.vars.PATH "$HOME/.local/bin:$PATH"` or call `$HOME/.local/bin/hgy`. |
-| `signup_pending` | A signup code is already pending for this keystore *(planned)* | Run `hgy verify`, or repeat `hgy signup --email <owner-email> --username <name> --root-backup-file "$HG_BASE/root-backup.hex" --resend` if expired. |
+| `signup_pending` | A signup code is already pending for this keystore *(planned)* | Run `hgy verify --code <code>`, or repeat `hgy signup --email <owner-email> --username <name> --root-backup-file "$HG_BASE/root-backup.hex" --resend` if expired. |
 | `hgy_home_unsafe_permissions` | `HGY_HOME` is wider than `0700`, relative, or a symlink *(planned)* | Use a real directory owned by your user with `chmod 700 "$HGY_HOME"`. |
 | `hgy_running` during `hgy upgrade` | Continuous `hgy watch` is still running *(planned)* | Stop the `hgy watch` service, re-run `hgy upgrade`, then restart the service. |
 | `LOCAL_POLICY_BLOCKED` | Owner floor blocks `device add/revoke/recover` or `account delete` | Expected when `/etc/hgy/hooks.toml` restricts Root commands; run those from the agent's owner's machine. |
