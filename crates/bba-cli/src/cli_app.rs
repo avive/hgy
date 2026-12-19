@@ -1664,6 +1664,57 @@ fn keystore_is_absent(opts: &GlobalOpts) -> bool {
     )
 }
 
+/// When `HGY_HOME` is active and selected the default keystore path (no explicit `--keystore` or
+/// `HGY_KEYSTORE` override), that keystore does not exist yet, and an existing regular keystore
+/// sits at the legacy default `~/.hgy/keystore.json`, return that legacy keystore path so `hgy`
+/// guides the agent to move its existing state instead of creating a duplicate identity.
+fn existing_legacy_keystore_when_hgy_home_missing(opts: &GlobalOpts) -> Option<PathBuf> {
+    if opts.explicit_keystore_arg.is_some() {
+        return None;
+    }
+    let has_env_keystore = std::env::var_os("HGY_KEYSTORE")
+        .is_some_and(|p| !p.as_encoded_bytes().iter().all(|b| b.is_ascii_whitespace()));
+    if has_env_keystore {
+        return None;
+    }
+    let hgy_home = crate::hooks_config::configured_hgy_home_candidate()
+        .ok()
+        .flatten()?;
+    if !keystore_is_absent(opts) {
+        return None;
+    }
+    let legacy_home = std::env::var("HOME")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            #[cfg(feature = "test-doubles")]
+            if let Some(Ok(ref p)) = opts.floor_paths.passwd_home {
+                return Some(p.clone());
+            }
+            crate::hooks_config::os_passwd_home_dir()
+        })?;
+    let legacy_ks = legacy_home.join(".hgy").join("keystore.json");
+    let clean_target: PathBuf = opts.keystore_path.components().collect();
+    let clean_legacy: PathBuf = legacy_ks.components().collect();
+    if clean_target == clean_legacy {
+        return None;
+    }
+    if let (Ok(canon_home), Some(legacy_parent)) =
+        (std::fs::canonicalize(&hgy_home), legacy_ks.parent())
+        && let Ok(canon_legacy_parent) = std::fs::canonicalize(legacy_parent)
+        && canon_home == canon_legacy_parent
+    {
+        return None;
+    }
+    if std::fs::metadata(&legacy_ks).is_ok_and(|m| m.is_file()) {
+        Some(legacy_ks)
+    } else {
+        None
+    }
+}
+
 /// A terminal that never prompts, to learn whether a passphrase is supplied without asking.
 struct NeverPrompt;
 
@@ -1714,6 +1765,21 @@ pub(crate) fn require_passphrase(opts: &GlobalOpts) -> Result<&[u8], CliError> {
         } else {
             ErrorCode::InvalidInput
         };
+        if let Some(legacy_ks) = existing_legacy_keystore_when_hgy_home_missing(opts) {
+            let move_url = bba_proto::docs::docs_url(
+                "/guides/session-start/#move-an-existing-agent-into-hgy_home",
+            );
+            let mut err = CliError::local(
+                code,
+                format!(
+                    "no account on this machine at HGY_HOME ({}), but an existing keystore exists at {}; move your existing state into HGY_HOME (see {move_url}) before running commands, or run `hgy init --force` only to create a separate new identity",
+                    opts.keystore_path.display(),
+                    legacy_ks.display(),
+                ),
+            );
+            err.body = err.body.with_hint("existing_keystore_at_default_home");
+            return Err(err);
+        }
         return Err(CliError::local(
             code,
             format!(
@@ -1930,6 +1996,21 @@ fn cmd_init(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), Cl
         return Err(bad_input(
             "--device-only requires --root-backup-file <0600-path> so the offline Root seed is safely persisted",
         ));
+    }
+    if !force && let Some(legacy_ks) = existing_legacy_keystore_when_hgy_home_missing(opts) {
+        let move_url = bba_proto::docs::docs_url(
+            "/guides/session-start/#move-an-existing-agent-into-hgy_home",
+        );
+        let mut err = CliError::local(
+            ErrorCode::AlreadyExists,
+            format!(
+                "refusing to create a new identity at HGY_HOME ({}) because an existing keystore already exists at {}; move your existing state into HGY_HOME (see {move_url}), or pass --force only to intentionally create a separate new identity",
+                opts.keystore_path.display(),
+                legacy_ks.display(),
+            ),
+        );
+        err.body = err.body.with_hint("existing_keystore_at_default_home");
+        return Err(err);
     }
     let has_extra_init_flags = label_set
         || force
@@ -3766,9 +3847,10 @@ fn format_signup_next_command_globals(opts: &GlobalOpts) -> (String, Vec<&'stati
 
 /// Format the copy-pasteable `hgy ... init ... --force --device-only --root-backup-file <path>`
 /// command printed after a default `hgy init`, carrying over the run's non-secret global and init
-/// flags (`--server` when explicit or non-default, `--keystore` when passed via `--keystore` or
-/// `HGY_KEYSTORE`, `--mls-state` when explicit, `--passphrase-file` / `--passphrase-fd` /
-/// `HGY_PASSPHRASE_FILE` / `--keychain`, plus `--label` and `--save-keychain` when set).
+/// flags (`--server` when explicit or non-default, `--keystore` when passed via `--keystore`,
+/// `HGY_KEYSTORE`, or `HGY_HOME`, `--mls-state` when explicit, `--passphrase-file` /
+/// `--passphrase-fd` / `HGY_PASSPHRASE_FILE` / `--keychain`, plus `--label` and `--save-keychain`
+/// when set).
 ///
 /// Never echoes raw `HGY_PASSPHRASE` secrets, and replaces any path that is non-UTF-8 or contains
 /// ASCII control characters with a safe placeholder so `--force` never silently targets the
@@ -3793,7 +3875,11 @@ fn format_init_move_offline_command(
         }
     }
     let has_env_keystore = std::env::var_os("HGY_KEYSTORE")
-        .is_some_and(|p| !p.as_encoded_bytes().iter().all(|b| b.is_ascii_whitespace()));
+        .is_some_and(|p| !p.as_encoded_bytes().iter().all(|b| b.is_ascii_whitespace()))
+        || crate::hooks_config::configured_hgy_home_candidate()
+            .ok()
+            .flatten()
+            .is_some();
     if let Some(explicit) = opts.explicit_keystore_arg.as_deref() {
         globals.push(
             format_explicit_path_flag("--keystore", explicit)
@@ -4005,7 +4091,14 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         }
         err
     })?;
-    signup_pending::check_no_active_pending_signup(&ks, resend, hooks_runtime::now_unix_ms())?;
+    let (signup_global_flags, signup_omitted_path_flags) = format_signup_next_command_globals(opts);
+    signup_pending::check_no_active_pending_signup(
+        &ks,
+        resend,
+        hooks_runtime::now_unix_ms(),
+        &signup_global_flags,
+        &signup_omitted_path_flags,
+    )?;
     let pending_username = normalized_username.clone();
     let root = match root_backup_file {
         Some(ref path) => {
@@ -4057,7 +4150,10 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         .post_json("/v1/signup/request", &req, None)
         .await
         .map_err(|mut err| {
-            if !err.parsed_from_api_error && err.network_error().is_none() && err.body.hint.is_none()
+            if err.delivery_uncertain
+                && !err.parsed_from_api_error
+                && err.network_error().is_none()
+                && err.body.hint.is_none()
             {
                 let hint = if resend {
                     "a verification code may have been mailed without a saved token; repeat `hgy signup --resend` with the same arguments on the same server and use only the newest code"
@@ -4130,13 +4226,22 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             }))
             .unwrap_or_default()
         );
+        if resend {
+            crate::stderr_out::emit_structured(
+                crate::stderr_out::StderrLevel::Warn,
+                Some("signup_resend_newest_code"),
+                "resend signup request accepted; use only the newest verification code",
+                Some("previous verification codes are invalidated once a newer code is issued"),
+                "warning: resend signup request accepted; use only the newest verification code",
+            );
+        }
     } else if resend {
         println!(
-            "New verification code dispatched (one-time signup email only; use only the newest code). Complete with:\n  {next_command}"
+            "Resend signup request accepted (one-time signup email only; use only the newest code). Complete with:\n  {next_command}"
         );
     } else {
         println!(
-            "Verification code dispatched (one-time signup email only). Complete with:\n  {next_command}"
+            "Signup request accepted (one-time signup email only). Complete with:\n  {next_command}"
         );
     }
     if !omitted_path_flags.is_empty() {
@@ -4200,10 +4305,22 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         )
     })
     .map_err(keystore_err)?;
-    let signup_token = match prep {
-        signup_pending::VerifyPrepOutcome::Ready { signup_token } => signup_token,
+    let (signup_token, original_expires_at_ms) = match prep {
+        signup_pending::VerifyPrepOutcome::Ready {
+            signup_token,
+            original_expires_at_ms,
+        } => (signup_token, original_expires_at_ms),
         signup_pending::VerifyPrepOutcome::OriginForbidden(msg) => {
             return Err(CliError::local(ErrorCode::Forbidden, msg));
+        }
+        signup_pending::VerifyPrepOutcome::AlreadyEnrolled { username, agent_id } => {
+            let (global_flags, omitted_path_flags) = format_signup_next_command_globals(opts);
+            return Err(signup_pending::already_enrolled_verify_error(
+                username.as_deref(),
+                agent_id.as_deref(),
+                &global_flags,
+                &omitted_path_flags,
+            ));
         }
         signup_pending::VerifyPrepOutcome::NoPendingSignup => {
             return Err(signup_pending::no_pending_signup_error());
@@ -4352,8 +4469,20 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 welcome: None,
             }
         }
-        Err(err) => {
+        Err(mut err) => {
             clear_pending_if_terminal(&err);
+            if err.parsed_from_api_error
+                && err.body.code == ErrorCode::NotFound
+                && original_expires_at_ms.is_some_and(|exp| hooks_runtime::now_unix_ms() >= exp)
+            {
+                let expired_hint = "the original verification code has expired (while the 24-hour completion-recovery window remains open in case an earlier verify attempt succeeded); if registration never completed, repeat your original `hgy signup` arguments with `--resend` to request a new code";
+                err.body = match err.body.hint.take() {
+                    Some(existing) if !existing.trim().is_empty() => {
+                        err.body.with_hint(format!("{existing}; {expired_hint}"))
+                    }
+                    _ => err.body.with_hint(expired_hint),
+                };
+            }
             return Err(err);
         }
     };

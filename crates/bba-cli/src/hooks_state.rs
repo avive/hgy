@@ -346,23 +346,30 @@ fn verify_default_hgy_state_roots_owned(
     for root in matched {
         match fs::symlink_metadata(&root) {
             Ok(rmeta) => {
-                if rmeta.file_type().is_symlink() {
-                    return Err(crate::bad_input(format!(
-                        "refusing symlink {label} directory {}",
-                        root.display()
-                    )));
-                }
-                if !rmeta.file_type().is_dir() {
+                let resolved_meta = if rmeta.file_type().is_symlink() {
+                    let canon_root = fs::canonicalize(&root).map_err(|e| {
+                        crate::bad_input(format!(
+                            "cannot resolve symlink {label} directory {}: {e}",
+                            root.display()
+                        ))
+                    })?;
+                    let (_handle, cmeta) =
+                        open_existing_dir_for_shared_check(&canon_root, label, true)?;
+                    cmeta
+                } else {
+                    rmeta
+                };
+                if !resolved_meta.file_type().is_dir() {
                     return Err(crate::bad_input(format!(
                         "{label} directory path {} is not a directory",
                         root.display()
                     )));
                 }
-                if rmeta.uid() != euid {
+                if resolved_meta.uid() != euid {
                     return Err(crate::bad_input(format!(
                         "refusing {label} directory {} owned by uid {} (expected {euid})",
                         root.display(),
-                        rmeta.uid()
+                        resolved_meta.uid()
                     )));
                 }
             }
@@ -457,17 +464,20 @@ fn open_existing_dir_for_shared_check(
 /// Shared fail-closed private parent directory helper for keystore, MLS state, inbox recovery,
 /// staging, watch cursors/DLQs, and spend ledgers:
 /// - Rejects any `..` (`ParentDir`) traversal before checking or creating directories.
-/// - Never follows or creates through a symlink on the target directory path (normalizing `.` and
-///   trailing slashes before inspecting or opening without following symlinks).
 /// - When `parent` targets `HGY_HOME` or a subdirectory under `HGY_HOME`, validates `HGY_HOME`
-///   strictly (owner UID + `0700` without ever `chmod`ing a pre-existing directory) and ensures
-///   any newly created subdirectory is `0700` via an `O_NOFOLLOW` directory handle.
+///   strictly (refusing symlinked `HGY_HOME`, checking owner UID + `0700` without ever `chmod`ing
+///   a pre-existing directory) and ensures any newly created subdirectory is `0700` via an
+///   `O_NOFOLLOW` directory handle.
+/// - Outside `HGY_HOME`, resolves an existing symlinked parent directory (such as `~/.hgy ->
+///   /persistent/dir` or macOS `/tmp -> private/tmp`) to its canonical target directory (refusing
+///   dangling symlinks and non-directory targets) and applies the owner/mode checks below to that
+///   resolved target via an `O_NOFOLLOW` handle.
 /// - When `parent` already exists inside `~/.hgy` or `~/.config/hgy`, verifies owner UID on both
-///   the root and target and tightens permissions to `0o700` via `fchmod`, refusing foreign UIDs
-///   without modifying permissions.
+///   the resolved root and resolved target and tightens permissions to `0o700` via `fchmod`,
+///   refusing foreign UIDs without modifying permissions.
 /// - Keeps existing behavior for explicit pre-existing directories outside `HGY_HOME` and
 ///   `~/.hgy`/`~/.config/hgy` (never `chmod`s them), emitting one warning line on `stderr` when
-///   such a directory is group- or world-writable (`mode & 0o022 != 0`).
+///   the resolved directory is group- or world-writable (`mode & 0o022 != 0`).
 /// - Creates missing directories recursively at `0o700` via `O_NOFOLLOW` directory handles without
 ///   ever `chmod`ing an `AlreadyExists` directory.
 pub(crate) fn ensure_private_parent_dir_shared(parent: &Path, label: &str) -> Result<(), CliError> {
@@ -517,39 +527,60 @@ fn ensure_private_parent_dir_shared_inner(
         &clean_parent
     };
 
-    if let Some(hgy_home) = crate::hooks_config::configured_hgy_home_candidate()? {
-        if !is_dot && (clean_parent == hgy_home || clean_parent.starts_with(&hgy_home)) {
-            let validated_home = crate::hooks_config::resolve_hgy_home_dir()?.ok_or_else(|| {
-                crate::bad_input("HGY_HOME resolved to none while preparing subdirectory")
-            })?;
-            if clean_parent == validated_home {
-                return Ok(());
-            }
-            return ensure_private_subdir_strict(&clean_parent, label);
+    let configured_hgy_home = crate::hooks_config::configured_hgy_home_candidate()?;
+    if let Some(ref hgy_home) = configured_hgy_home
+        && !is_dot
+        && (clean_parent == *hgy_home || clean_parent.starts_with(hgy_home))
+    {
+        let validated_home = crate::hooks_config::resolve_hgy_home_dir()?.ok_or_else(|| {
+            crate::bad_input("HGY_HOME resolved to none while preparing subdirectory")
+        })?;
+        if clean_parent == validated_home {
+            return Ok(());
         }
-        if hgy_home.exists()
-            && !fs::symlink_metadata(target_path).is_ok_and(|m| m.file_type().is_symlink())
-            && let (Ok(canon_home), Ok(canon_parent)) =
-                (fs::canonicalize(&hgy_home), fs::canonicalize(target_path))
-            && (canon_parent == canon_home || canon_parent.starts_with(&canon_home))
-        {
-            let _ = crate::hooks_config::resolve_hgy_home_dir()?;
-            if canon_parent == canon_home {
-                return Ok(());
-            }
-            return ensure_private_subdir_strict(target_path, label);
-        }
+        return ensure_private_subdir_strict(&clean_parent, label);
     }
 
     match fs::symlink_metadata(target_path) {
         Ok(meta) => {
-            if !is_dot && meta.file_type().is_symlink() {
-                return Err(crate::bad_input(format!(
-                    "refusing symlink {label} directory {}",
-                    target_path.display()
-                )));
+            let resolved_target: PathBuf = if !is_dot && meta.file_type().is_symlink() {
+                fs::canonicalize(target_path).map_err(|e| {
+                    crate::bad_input(format!(
+                        "cannot resolve symlink {label} directory {}: {e}",
+                        target_path.display()
+                    ))
+                })?
+            } else {
+                target_path.to_path_buf()
+            };
+            let check_path: &Path = if is_dot {
+                Path::new(".")
+            } else {
+                &resolved_target
+            };
+            if let Some(ref hgy_home) = configured_hgy_home
+                && hgy_home.exists()
+                && let (Ok(canon_home), Ok(canon_parent)) =
+                    (fs::canonicalize(hgy_home), fs::canonicalize(check_path))
+                && (canon_parent == canon_home || canon_parent.starts_with(&canon_home))
+            {
+                let _ = crate::hooks_config::resolve_hgy_home_dir()?;
+                if canon_parent == canon_home {
+                    return Ok(());
+                }
+                return ensure_private_subdir_strict(&canon_parent, label);
             }
-            if !meta.file_type().is_dir() {
+            let target_meta = if !is_dot && meta.file_type().is_symlink() {
+                fs::symlink_metadata(check_path).map_err(|e| {
+                    CliError::local(
+                        ErrorCode::InternalError,
+                        format!("stat {label} directory {}: {e}", check_path.display()),
+                    )
+                })?
+            } else {
+                meta
+            };
+            if !target_meta.file_type().is_dir() {
                 return Err(crate::bad_input(format!(
                     "{label} directory path {} is not a directory",
                     target_path.display()
@@ -570,11 +601,11 @@ fn ensure_private_parent_dir_shared_inner(
                     default_roots_override,
                 )? {
                     let (maybe_handle, verified_meta) =
-                        open_existing_dir_for_shared_check(target_path, label, true)?;
+                        open_existing_dir_for_shared_check(check_path, label, true)?;
                     if !is_dot && verified_meta.file_type().is_symlink() {
                         return Err(crate::bad_input(format!(
                             "refusing symlink {label} directory {}",
-                            target_path.display()
+                            check_path.display()
                         )));
                     }
                     if !verified_meta.file_type().is_dir() {
@@ -626,11 +657,11 @@ fn ensure_private_parent_dir_shared_inner(
                     }
                 } else {
                     let (_maybe_handle, verified_meta) =
-                        open_existing_dir_for_shared_check(target_path, label, true)?;
+                        open_existing_dir_for_shared_check(check_path, label, true)?;
                     if !is_dot && verified_meta.file_type().is_symlink() {
                         return Err(crate::bad_input(format!(
                             "refusing symlink {label} directory {}",
-                            target_path.display()
+                            check_path.display()
                         )));
                     }
                     if !verified_meta.file_type().is_dir() {

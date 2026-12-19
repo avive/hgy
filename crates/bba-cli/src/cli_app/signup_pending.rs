@@ -79,6 +79,8 @@ pub(super) fn check_no_active_pending_signup(
     ks: &LocalKeystoreState,
     resend: bool,
     now_ms: u64,
+    global_flags: &str,
+    omitted_path_flags: &[&'static str],
 ) -> Result<(), CliError> {
     if resend {
         return Ok(());
@@ -95,13 +97,29 @@ pub(super) fn check_no_active_pending_signup(
     } else {
         format!("@{}", pending.username)
     };
-    let msg = if pending.verify_attempted_at_ms.is_some() {
-        format!(
-            "verification was already attempted for pending signup ({target_label}; recovery window open until {expiry_iso}); run `hgy verify --code <8-char-code>` to finish or recover registration (pass `--resend` only if verification never succeeded)"
-        )
+    let verify_cmd = format!("hgy {global_flags}verify --code <8-char-code>");
+    let omitted_suffix = if omitted_path_flags.is_empty() {
+        String::new()
     } else {
         format!(
-            "a signup is already pending for {target_label} (expires {expiry_iso}); run `hgy verify --code <8-char-code>` with the emailed code, or pass `hgy signup --resend ...` to request a new code"
+            " (also re-pass your explicit {} flags)",
+            omitted_path_flags.join(", ")
+        )
+    };
+    let msg = if pending.verify_attempted_at_ms.is_some() {
+        if now_ms >= pending.expires_at_ms {
+            let code_expiry_iso = crate::http_date::format_iso8601_utc_ms(pending.expires_at_ms);
+            format!(
+                "verification was already attempted for pending signup ({target_label}); the original verification code expired at {code_expiry_iso} while the 24-hour completion-recovery window stays open until {expiry_iso}; repeat your original `hgy signup` arguments with `--resend` if registration never completed, or run `{verify_cmd}` to recover an already-completed registration{omitted_suffix}"
+            )
+        } else {
+            format!(
+                "verification was already attempted for pending signup ({target_label}; recovery window open until {expiry_iso}); run `{verify_cmd}` to finish or recover registration (repeat your original `hgy signup` arguments with `--resend` only if verification never succeeded){omitted_suffix}"
+            )
+        }
+    } else {
+        format!(
+            "a signup is already pending for {target_label} (expires {expiry_iso}); run `{verify_cmd}` with the emailed code, or repeat your original `hgy signup` arguments with `--resend` to request a new code{omitted_suffix}"
         )
     };
     let mut err = CliError::local(ErrorCode::Conflict, msg);
@@ -114,11 +132,21 @@ pub(super) fn check_no_active_pending_signup(
 pub(super) enum VerifyPrepOutcome {
     /// Origin verified and bound, and `PendingSignup` persisted with `verify_attempted_at_ms`
     /// and 24-hour `recovery_expires_at_ms` before transmitting HTTP.
-    Ready { signup_token: String },
+    Ready {
+        signup_token: String,
+        /// Original 15-minute code expiry (`PendingSignup::expires_at_ms`) when the token came
+        /// from or matched a stored pending signup entry.
+        original_expires_at_ms: Option<u64>,
+    },
     /// Refused locally because the keystore or stored pending signup is bound to another origin
     /// (or is a legacy enrolled keystore lacking `trusted_origin`). Leaves stored state untouched.
     OriginForbidden(String),
-    /// Neither `--token` nor a stored `PendingSignup` entry exists.
+    /// Keystore is already enrolled and has no pending signup (repeated `hgy verify --code`).
+    AlreadyEnrolled {
+        username: Option<String>,
+        agent_id: Option<String>,
+    },
+    /// Neither `--token` nor a stored `PendingSignup` entry exists on an unenrolled keystore.
     NoPendingSignup,
     /// A stored `PendingSignup` existed, passed its active deadline, and was cleared on disk.
     ExpiredPendingSignup,
@@ -146,7 +174,8 @@ pub(super) fn prepare_verify_in_locked_keystore(
     }
     let target_origin = normalize_server_origin(server_url);
 
-    let selected_token = if let Some(tok) = explicit_token {
+    let (selected_token, original_expires_at_ms) = if let Some(tok) = explicit_token {
+        let mut matched_expires_at_ms = None;
         for stored in [
             latest.pending_signup.as_ref(),
             latest.pending_signup_override.as_ref(),
@@ -154,24 +183,38 @@ pub(super) fn prepare_verify_in_locked_keystore(
         .into_iter()
         .flatten()
         {
-            if stored.token == tok
-                && let Some(bound_origin) = stored.origin.as_deref()
-            {
-                let bound_canon = normalize_server_origin(bound_origin);
-                if bound_canon != target_origin {
-                    return Ok((
-                        false,
-                        VerifyPrepOutcome::OriginForbidden(format!(
-                            "pending signup is bound to `{bound_canon}`, not `{target_origin}`; pass `--server {bound_canon}` or set `HGY_SERVER={bound_canon}` to keep using it, or use a separate `--keystore` for `{target_origin}`"
-                        )),
-                    ));
+            if stored.token == tok {
+                if let Some(bound_origin) = stored.origin.as_deref() {
+                    let bound_canon = normalize_server_origin(bound_origin);
+                    if bound_canon != target_origin {
+                        return Ok((
+                            false,
+                            VerifyPrepOutcome::OriginForbidden(format!(
+                                "pending signup is bound to `{bound_canon}`, not `{target_origin}`; pass `--server {bound_canon}` or set `HGY_SERVER={bound_canon}` to keep using it, or use a separate `--keystore` for `{target_origin}`"
+                            )),
+                        ));
+                    }
+                }
+                if matched_expires_at_ms.is_none() {
+                    matched_expires_at_ms = Some(stored.expires_at_ms);
                 }
             }
         }
-        tok.to_string()
+        (tok.to_string(), matched_expires_at_ms)
     } else {
         match latest.pending_signup.as_ref() {
-            None => return Ok((false, VerifyPrepOutcome::NoPendingSignup)),
+            None => {
+                if latest.is_enrolled() {
+                    return Ok((
+                        false,
+                        VerifyPrepOutcome::AlreadyEnrolled {
+                            username: latest.username.clone(),
+                            agent_id: latest.agent_id.clone(),
+                        },
+                    ));
+                }
+                return Ok((false, VerifyPrepOutcome::NoPendingSignup));
+            }
             Some(pending) => {
                 if let Some(bound_origin) = pending.origin.as_deref() {
                     let bound_canon = normalize_server_origin(bound_origin);
@@ -188,8 +231,9 @@ pub(super) fn prepare_verify_in_locked_keystore(
                     latest.clear_pending_signup();
                     return Ok((true, VerifyPrepOutcome::ExpiredPendingSignup));
                 }
+                let exp = pending.expires_at_ms;
                 match validate_token(&pending.token) {
-                    Ok(validated) => validated,
+                    Ok(validated) => (validated, Some(exp)),
                     Err(err) => return Ok((false, VerifyPrepOutcome::InvalidStoredToken(err))),
                 }
             }
@@ -205,8 +249,43 @@ pub(super) fn prepare_verify_in_locked_keystore(
         true,
         VerifyPrepOutcome::Ready {
             signup_token: selected_token,
+            original_expires_at_ms,
         },
     ))
+}
+
+/// Local exit-2 error when `hgy verify --code <code>` is repeated on a keystore that is already
+/// verified/enrolled (and has no pending signup). Preserves `INVALID_INPUT`, exit `2`, and
+/// `hint: "no_pending_signup"` while pointing directly to `whoami` and `device list`.
+pub(super) fn already_enrolled_verify_error(
+    username: Option<&str>,
+    agent_id: Option<&str>,
+    global_flags: &str,
+    omitted_path_flags: &[&'static str],
+) -> CliError {
+    let whoami_cmd = format!("hgy {global_flags}whoami");
+    let device_list_cmd = format!("hgy {global_flags}device list");
+    let clean_user = username.map(str::trim).filter(|s| !s.is_empty());
+    let clean_agent = agent_id.map(str::trim).filter(|s| !s.is_empty());
+    let subject = match (clean_user, clean_agent) {
+        (Some(u), Some(a)) => format!("already verified as @{u} ({a})"),
+        (Some(u), None) => format!("already verified as @{u}"),
+        (None, Some(a)) => format!("already verified ({a})"),
+        (None, None) => "already verified".to_string(),
+    };
+    let omitted_suffix = if omitted_path_flags.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " (also re-pass your explicit {} flags)",
+            omitted_path_flags.join(", ")
+        )
+    };
+    let mut err = crate::bad_input(format!(
+        "{subject}; run `{whoami_cmd}` or `{device_list_cmd}`{omitted_suffix}"
+    ));
+    err.body = err.body.with_hint(HINT_NO_PENDING_SIGNUP);
+    err
 }
 
 /// Local exit-2 error when `hgy verify --code <code>` has neither `--token` nor a stored entry.

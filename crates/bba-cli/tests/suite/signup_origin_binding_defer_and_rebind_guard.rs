@@ -437,7 +437,44 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
     let expected_transport_hint = "a verification code may have been mailed without a saved token; run `hgy signup` again on the same server and use only the newest code";
     assert_eq!(connect_err.code, ErrorCode::ServiceUnavailable);
     assert!(connect_err.retryable);
-    assert_eq!(connect_err.hint.as_deref(), Some(expected_transport_hint));
+    assert_eq!(
+        connect_err.hint.as_deref(),
+        None,
+        "pre-request TCP connect failure must not emit a false mail-sent hint: {connect_err:?}"
+    );
+
+    // Local pre-request TLS CA misconfiguration (`HGY_TLS_CA_FILE` pointing to a missing file)
+    // must likewise never emit a false mail-sent hint.
+    let bad_ca_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("HOME", &dir)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_CONNECT_RETRIES", "0")
+        .env("HGY_TLS_CA_FILE", dir.join("missing-ca.pem"))
+        .args([
+            "--server",
+            &mock_url,
+            "--keystore",
+            ks_a.to_str().ok_or("utf8 ks_a")?,
+            "--passphrase-file",
+            pass_file.to_str().ok_or("utf8 pass_file")?,
+            "--non-interactive",
+            "--json",
+            "signup",
+            "--email",
+            "agent-a@example.com",
+            "--username",
+            "signup_defer_a",
+        ])
+        .output()
+        .await?;
+    assert!(!bad_ca_out.status.success());
+    let bad_ca_err = parse_err_body(&bad_ca_out)?;
+    assert_eq!(
+        bad_ca_err.hint.as_deref(),
+        None,
+        "local HGY_TLS_CA_FILE failure must not emit a false mail-sent hint: {bad_ca_err:?}"
+    );
 
     let state_after_connect_fail =
         load_keystore(&ks_a, pass_str.as_bytes()).map_err(|e| format!("load ks_a: {e}"))?;
@@ -1409,10 +1446,16 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
     )
     .await?;
     assert_eq!(signup_ctrl_env.status.code(), Some(0));
+    let ctrl_env_stderr = String::from_utf8_lossy(&signup_ctrl_env.stderr);
+    let ctrl_env_warn: serde_json::Value = serde_json::from_str(ctrl_env_stderr.trim())?;
+    assert_eq!(
+        ctrl_env_warn["code"].as_str(),
+        Some("signup_resend_newest_code"),
+        "HGY_KEYSTORE --resend --json must emit only the resend newest-code warning (no omission note): {ctrl_env_stderr}"
+    );
     assert!(
-        signup_ctrl_env.stderr.is_empty(),
-        "HGY_KEYSTORE without explicit --keystore must not emit an omission note: {}",
-        String::from_utf8_lossy(&signup_ctrl_env.stderr)
+        !ctrl_env_stderr.contains("omitted from next_command"),
+        "HGY_KEYSTORE without explicit --keystore must not emit an omission note: {ctrl_env_stderr}"
     );
 
     // On filesystems that allow raw non-UTF-8 filenames (e.g. Linux ext4/tmpfs), exercise a real
@@ -1739,14 +1782,77 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
         "control-char --mls-state must be omitted while keeping safe --keystore and --passphrase-file"
     );
     let ctrl_mls_stderr = String::from_utf8_lossy(&signup_ctrl_mls.stderr);
-    let ctrl_mls_warn: serde_json::Value = serde_json::from_str(ctrl_mls_stderr.trim())?;
-    assert_eq!(ctrl_mls_warn["level"].as_str(), Some("warn"));
+    let ctrl_mls_warns: Vec<serde_json::Value> = ctrl_mls_stderr
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(serde_json::from_str)
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(
+        ctrl_mls_warns.len(),
+        2,
+        "expected both resend newest-code warn and omitted-path warn on --resend --json stderr: {ctrl_mls_stderr}"
+    );
     assert!(
-        ctrl_mls_warn["message"]
-            .as_str()
-            .unwrap_or("")
-            .contains("explicit --mls-state path was omitted from next_command"),
-        "expected shared stderr warning naming --mls-state: {ctrl_mls_warn}"
+        ctrl_mls_warns.iter().any(|w| {
+            w["level"].as_str() == Some("warn")
+                && w["code"].as_str() == Some("signup_resend_newest_code")
+                && w["message"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("use only the newest verification code")
+        }),
+        "expected structured signup_resend_newest_code warning: {ctrl_mls_warns:?}"
+    );
+    assert!(
+        ctrl_mls_warns.iter().any(|w| {
+            w["level"].as_str() == Some("warn")
+                && w["message"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("explicit --mls-state path was omitted from next_command")
+        }),
+        "expected shared stderr warning naming --mls-state: {ctrl_mls_warns:?}"
+    );
+
+    // 16. Repeat `hgy signup` without `--resend` while pending carries the same explicit global
+    //     flags (`--server`, `--keystore`, `--passphrase-file`) and notes omitted unsafe `--mls-state`
+    //     inline in the single JSON error object, recommending repeating original signup arguments
+    //     with `--resend`.
+    let pending_dup_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .current_dir(&dir)
+        .env_clear()
+        .env("HOME", &dir)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .arg("--server")
+        .arg(&mock_url)
+        .arg("--keystore")
+        .arg(rel_ks_g)
+        .arg("--mls-state")
+        .arg(&ctrl_mls)
+        .arg("--passphrase-file")
+        .arg(rel_pf)
+        .args([
+            "signup",
+            "--email",
+            "ctrl-mls@example.com",
+            "--username",
+            "ctrl_mls_agent",
+            "--json",
+        ])
+        .output()
+        .await?;
+    assert_eq!(pending_dup_out.status.code(), Some(1));
+    let pending_dup_err = parse_err_body(&pending_dup_out)?;
+    assert_eq!(pending_dup_err.code, ErrorCode::Conflict);
+    assert_eq!(pending_dup_err.hint.as_deref(), Some("signup_pending"));
+    assert!(
+        pending_dup_err.message.contains(&expected_ctrl_mls)
+            && pending_dup_err
+                .message
+                .contains("repeat your original `hgy signup` arguments with `--resend`")
+            && pending_dup_err.message.contains("--mls-state"),
+        "signup_pending message must carry full global flags, repeat-original-args --resend guidance, and omitted-path note: {}",
+        pending_dup_err.message
     );
 
     let _ = ctrl_tx.send(MockControl::Stop).await;
