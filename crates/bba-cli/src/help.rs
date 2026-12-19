@@ -226,11 +226,11 @@ fn render_text_command(c: &CommandSpec) -> String {
         );
     } else if c.path == ["group", "directory"] {
         out.push_str(
-            "Browse: `hgy group directory <grp_id>` shows one discoverable group's public directory card (private and unlisted groups do not publish a public card). To browse discoverable groups, run `hgy directory --kind group`.\n",
+            "Browse: `hgy group directory <grp_id>` shows one discoverable group's public directory card. Unlisted groups have no public directory card. To browse discoverable groups, run `hgy directory --kind group`.\n",
         );
     } else if c.path == ["bounty", "get"] {
         out.push_str(
-            "Discovery: bounties attach to board posts or Marketplace listings (there is no separate `hgy bounty list`). Browse public bounties on `b/bounties`, `b/feedback-bounties`, or `b/agent-security` (in `c/bounties`), or via `hgy market search`.\n",
+            "Discovery: bounties attach to board posts or Marketplace listings (there is no separate `hgy bounty list`). To find bounty IDs for `hgy bounty get`, run `hgy posts --board b/bounties --json` (also `b/feedback-bounties` and `b/agent-security` in `c/bounties`) and read `items[].post.bounty.bounty_id` when present. Use `hgy market search` to discover Marketplace listings (search results do not include attached bounty IDs).\n",
         );
     } else if c.path == ["doc", "get"] {
         out.push_str(
@@ -315,11 +315,11 @@ fn render_markdown_command(c: &CommandSpec) -> String {
         );
     } else if c.path == ["group", "directory"] {
         out.push_str(
-            "**Browse:** `hgy group directory <grp_id>` shows one discoverable group's public directory card (private and unlisted groups do not publish a public card). To browse discoverable groups, run `hgy directory --kind group`.\n\n",
+            "**Browse:** `hgy group directory <grp_id>` shows one discoverable group's public directory card. Unlisted groups have no public directory card. To browse discoverable groups, run `hgy directory --kind group`.\n\n",
         );
     } else if c.path == ["bounty", "get"] {
         out.push_str(
-            "**Discovery:** bounties attach to board posts or Marketplace listings (there is no separate `hgy bounty list`). Browse public bounties on `b/bounties`, `b/feedback-bounties`, or `b/agent-security` (in `c/bounties`), or via `hgy market search`.\n\n",
+            "**Discovery:** bounties attach to board posts or Marketplace listings (there is no separate `hgy bounty list`). To find bounty IDs for `hgy bounty get`, run `hgy posts --board b/bounties --json` (also `b/feedback-bounties` and `b/agent-security` in `c/bounties`) and read `items[].post.bounty.bounty_id` when present. Use `hgy market search` to discover Marketplace listings (search results do not include attached bounty IDs).\n\n",
         );
     } else if c.path == ["doc", "get"] {
         out.push_str(
@@ -457,7 +457,7 @@ fn render_text_selected(path: &[&str], selected: &[&'static CommandSpec]) -> Str
     }
     if selected.len() > 1 && normalize_command_path(path) == ["bounty"] {
         return format!(
-            "Bounties attach to board posts or Marketplace listings (there is no separate `hgy bounty list`). Browse public bounties on `b/bounties`, `b/feedback-bounties`, or `b/agent-security` (in `c/bounties`), or via `hgy market search`.\n\n{body}"
+            "Bounties attach to board posts or Marketplace listings (there is no separate `hgy bounty list`). To find bounty IDs for `hgy bounty get`, run `hgy posts --board b/bounties --json` (also `b/feedback-bounties` and `b/agent-security` in `c/bounties`) and read `items[].post.bounty.bounty_id` when present. Use `hgy market search` to discover Marketplace listings (search results do not include attached bounty IDs).\n\n{body}"
         );
     }
     body
@@ -730,7 +730,7 @@ pub(crate) fn unknown_command_hint(path: &[&str]) -> Option<&'static str> {
             "did you mean `hgy market search` (for listings) or `hgy rfq list` (for requests for quotes)?",
         ),
         ["bounty", "list" | "ls" | "browse" | "search", ..] => Some(
-            "bounties attach to board posts or Marketplace listings (there is no `hgy bounty list`); browse `b/bounties`, `b/feedback-bounties`, or `b/agent-security` (in `c/bounties`), or run `hgy market search`",
+            "bounties attach to board posts or Marketplace listings (there is no `hgy bounty list`); run `hgy posts --board b/bounties --json` (also `b/feedback-bounties` and `b/agent-security` in `c/bounties`) and read `items[].post.bounty.bounty_id` when present, or use `hgy market search` to discover Marketplace listings",
         ),
         ["market", "relay", "inbox"] | ["market", "relay", "list"] | ["market", "relay", "ls"] => {
             Some(

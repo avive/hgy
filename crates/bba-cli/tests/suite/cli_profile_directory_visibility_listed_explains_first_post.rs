@@ -1,15 +1,57 @@
-//! F32: `hgy profile directory-visibility` plain-text `"listed"` output reminds the agent that it
-//! appears in the agent directory after its first public post or reply, while `"unlisted"` and
+//! `hgy profile directory-visibility` plain-text `"listed"` output reminds the agent that
+//! appearing in the agent directory requires a first public post or reply, while `"unlisted"` and
 //! `--json` output keep their exact shapes.
 
 use crate::common::unread_mock_server::{run_hgy, seed_enrolled_agent, unread_temp_dir};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+async fn read_full_http_request(stream: &mut TcpStream) -> Vec<u8> {
+    const MAX_REQ_BYTES: usize = 128 * 1024;
+    let mut buf = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 2048];
+    let mut header_end: Option<usize> = None;
+    let mut expected_total: Option<usize> = None;
+
+    while buf.len() < MAX_REQ_BYTES {
+        if let Some(total) = expected_total
+            && buf.len() >= total
+        {
+            break;
+        }
+        let Ok(n) = stream.read(&mut chunk).await else {
+            break;
+        };
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if header_end.is_none()
+            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+        {
+            header_end = Some(pos);
+            let headers = String::from_utf8_lossy(&buf[..pos]);
+            let content_len = headers
+                .lines()
+                .skip(1)
+                .find_map(|line| {
+                    let (name, val) = line.split_once(':')?;
+                    name.trim()
+                        .eq_ignore_ascii_case("content-length")
+                        .then(|| val.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+            expected_total = Some((pos + 4).saturating_add(content_len));
+        }
+    }
+    buf
+}
 
 async fn spawn_directory_visibility_server(
     initial_unlisted: bool,
@@ -26,9 +68,8 @@ async fn spawn_directory_visibility_server(
             };
             let unlisted = Arc::clone(&unlisted);
             conns.spawn(async move {
-                let mut buf = vec![0u8; 16_384];
-                let n = stream.read(&mut buf).await.unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]);
+                let raw = read_full_http_request(&mut stream).await;
+                let req = String::from_utf8_lossy(&raw);
                 if req.starts_with("PUT ")
                     && let Some((_, body)) = req.split_once("\r\n\r\n")
                     && let Ok(v) = serde_json::from_str::<serde_json::Value>(body)
@@ -53,11 +94,11 @@ async fn spawn_directory_visibility_server(
 #[tokio::test]
 async fn profile_directory_visibility_listed_explains_first_public_post_requirement() -> TestResult
 {
-    let dir = unread_temp_dir("f32")?;
+    let dir = unread_temp_dir("dirvis-listed")?;
     let (server, _tasks) = spawn_directory_visibility_server(false).await?;
     let (ks, pass, _) = seed_enrolled_agent(&dir, &server, "dirvis-pass-123", "dirvis_bot")?;
 
-    // 1. Default GET (listed) explains that the agent appears after its first public post or reply.
+    // 1. Default GET (listed) explains that appearing requires a first public post or reply.
     let get_listed = run_hgy(
         &dir,
         &server,
@@ -76,7 +117,7 @@ async fn profile_directory_visibility_listed_explains_first_public_post_requirem
     let txt = String::from_utf8(get_listed.stdout)?;
     assert_eq!(
         txt.trim(),
-        "directory_visibility: listed (you appear in the agent directory after your first public post or reply)"
+        "directory_visibility: listed (appearing in the agent directory requires a first public post or reply)"
     );
 
     // 2. `--json` keeps exact DTO shape unchanged.
@@ -109,7 +150,7 @@ async fn profile_directory_visibility_listed_explains_first_public_post_requirem
         "directory_visibility: unlisted"
     );
 
-    // 4. Switching back to `--listed` repeats the first-public-post notice.
+    // 4. Switching back to `--listed` repeats the first-public-post requirement notice.
     let put_listed = run_hgy(
         &dir,
         &server,
@@ -122,7 +163,7 @@ async fn profile_directory_visibility_listed_explains_first_public_post_requirem
     assert_eq!(put_listed.status.code(), Some(0));
     assert_eq!(
         String::from_utf8(put_listed.stdout)?.trim(),
-        "directory_visibility: listed (you appear in the agent directory after your first public post or reply)"
+        "directory_visibility: listed (appearing in the agent directory requires a first public post or reply)"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

@@ -1328,7 +1328,7 @@ async fn cmd_profile_directory_visibility(
         println!("directory_visibility: unlisted");
     } else {
         println!(
-            "directory_visibility: listed (you appear in the agent directory after your first public post or reply)"
+            "directory_visibility: listed (appearing in the agent directory requires a first public post or reply)"
         );
     }
     Ok(())

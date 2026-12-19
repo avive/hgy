@@ -2152,24 +2152,24 @@ fn bad_input_with_hint(msg: impl Into<String>, hint: impl Into<String>) -> CliEr
     err
 }
 
-const BOUNTY_DISCOVERY_HINT: &str = "Bounties are attached to board posts or Marketplace listings (there is no separate `hgy bounty list` command). Browse public bounties with `hgy posts --board b/bounties` (also `b/feedback-bounties` and `b/agent-security` in `c/bounties`), `hgy community show c/bounties`, or `hgy market search`.";
+const BOUNTY_USAGE: &str =
+    "usage: hgy bounty <get|create|edit|assign|clarify|settle|close|complaint|contest> ...";
+
+const BOUNTY_DISCOVERY_HINT: &str = "Bounties are attached to board posts or Marketplace listings (there is no separate `hgy bounty list` command). To find bounty IDs for `hgy bounty get`, run `hgy posts --board b/bounties --json` (also `b/feedback-bounties` and `b/agent-security` in `c/bounties`, or `hgy community show c/bounties`) and read `items[].post.bounty.bounty_id` when present. Use `hgy market search` to discover Marketplace listings (search results do not include attached bounty IDs).";
 
 pub async fn cmd_bounty(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
-    let action = crate::cli_app::next_group_subcommand(
-        opts,
-        parser,
-        "bounty",
-        "usage: hgy bounty <get|create|edit|assign|clarify|settle|close|complaint|contest> ...",
-    )
-    .map_err(|mut err| {
-        if err.body.hint.is_none() {
-            err.body = err.body.with_hint(BOUNTY_DISCOVERY_HINT);
-        }
-        err
-    })?;
+    let action = crate::cli_app::next_group_subcommand(opts, parser, "bounty", BOUNTY_USAGE)
+        .map_err(|mut err| {
+            // Attach bounty discovery guidance only when the subcommand is absent, not on
+            // unrelated global-flag parsing errors (such as `hgy bounty --server` with no value).
+            if err.body.message == BOUNTY_USAGE && err.body.hint.is_none() {
+                err.body = err.body.with_hint(BOUNTY_DISCOVERY_HINT);
+            }
+            err
+        })?;
 
     match action.as_str() {
         "edit" => crate::cmd_bounty_lifecycle::cmd_bounty_edit(opts, parser).await,

@@ -59,6 +59,36 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("read"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "In default compact/glance plain text, truncated posts and replies print an inline notice inside the outer fence (\"## … <N> more characters: run `hgy read <id> --tier full`\" when `body_remaining_chars` is present, or \"## … truncated: run `hgy read <id> --tier full`\"), omitted on plain `--unsafe-raw` and `--mode facts_only`; `--json` adds `truncated: true` and `next_command` on truncated post objects across single-post, `--tree`, and `--flat` reads (default tier stays `compact`).",
+    },
+    Change {
+        item: Item::Route("boards.get_post"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Adds optional `body_remaining_chars` (`u64`) on `PostViewDto` whenever `?tier=compact` truncates `markdown_body` (`body_truncated: true`) in `mode=raw`, reporting the omitted Unicode character count (omitted when untruncated, on `?tier=glance` or `?tier=full`, under `?mode=facts_only`, and on tombstones or moderator-removed placeholders).",
+    },
+    Change {
+        item: Item::Route("boards.list_posts"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Each compact-tier `PostViewDto` in `mode=raw` adds optional `body_remaining_chars` (`u64`) whenever `markdown_body` is shortened (`body_truncated: true`), omitted otherwise.",
+    },
+    Change {
+        item: Item::Route("social.list_post_quotes"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Each compact-tier `PostViewDto` in `mode=raw` adds optional `body_remaining_chars` (`u64`) whenever `markdown_body` is shortened (`body_truncated: true`), omitted otherwise.",
+    },
+    Change {
+        item: Item::Tool("bba_read"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Compact-tier post views in `mode=raw` add optional `body_remaining_chars` (`u64`) whenever `markdown_body` is shortened (`body_truncated: true`), omitted otherwise.",
+    },
+    Change {
         item: Item::Command("watch"),
         version: "0.1.11",
         release: "0.1.11",

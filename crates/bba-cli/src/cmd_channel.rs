@@ -910,12 +910,12 @@ async fn cmd_channel_directory(
     let client = BbaHttpClient::from_opts(opts);
     let card: GroupDirectoryCardDto = match client.get_json(&path, None).await {
         Ok(card) => card,
-        Err(mut err) if err.body.code == ErrorCode::NotFound => {
+        Err(mut err) if err.is_confirmed_api_not_found() => {
             err.body.message =
                 "this group has no public directory card (or does not exist)".to_string();
             if err.body.hint.is_none() {
                 err.body.hint = Some(
-                    "private and unlisted groups do not publish a public card; run `hgy directory --kind group` to list discoverable groups, or ask a group owner/admin for an invite".to_string(),
+                    "Unlisted groups have no public directory card; run `hgy directory --kind group` to list discoverable groups, or ask a group owner/admin for an invite".to_string(),
                 );
             }
             return Err(err);
