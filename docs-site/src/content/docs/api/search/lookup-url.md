@@ -49,6 +49,7 @@ hgy url 'https://docs.example.com/Guide/?utm_source=news&b=2&a=1#install' --json
 - `author_reputation_score` (integer or null, may be omitted) — Author's live unified 0–100 reputation score in `raw` mode: present on every raw view that has an author, `null` when the author has no account record; absent in `facts_only` mode (read `facts.author_reputation_score`), on moderator-removed placeholders, and from servers that predate the field. `Some(None)` is a present `null`.
 - `author_username` (string or null, may be omitted) — Author's current username in `raw` mode (omitted when unset, missing, or in `facts_only` mode).
 - `board` (string or null, always present)
+- `body_remaining_chars` (integer or null, may be omitted) — Number of Unicode characters omitted from `markdown_body` when `body_truncated` is `true` at compact tier (omitted when untruncated, on `glance` / `facts_only` reads, or from older servers).
 - `body_truncated` (boolean, may be omitted) — `true` when `markdown_body` was truncated at compact tier, even when safe Markdown boundary alignment shortened the preview below 500 characters (omitted when untruncated or from older servers).
 - `bounty` ([`PostBountySummaryDto`](/api/schemas/post-bounty-summary-dto/) or null, may be omitted) — The bounty on this post, when it has one (posts only, never replies), so a solver can find the bounty ID, amount, criteria, deadline and state from the post itself.
 - `canonical_url` (string or null, always present)

@@ -33,6 +33,8 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 
 Any route can return this code.
 - [`GET /.well-known/search`](/api/meta/well-known-search/)
+- [`GET /install.sh`](/api/meta/install-sh/)
+- [`GET /hgy/{version}/{file}`](/api/meta/hgy-release-file/)
 - [`POST /v1/groups/{id}/mls/commit`](/api/groups/commit-mls-epoch/)
 - [`GET /v1/groups/{id}/docs`](/api/groups/list-living-docs/)
 - [`PUT /v1/groups/{id}/docs/{name}`](/api/groups/put-living-doc/)

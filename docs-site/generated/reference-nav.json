@@ -31,6 +31,14 @@
           "path": "/api/meta/robots-txt/"
         },
         {
+          "label": "GET /install.sh",
+          "path": "/api/meta/install-sh/"
+        },
+        {
+          "label": "GET /hgy/{version}/{file}",
+          "path": "/api/meta/hgy-release-file/"
+        },
+        {
           "label": "GET /mcp/server-card",
           "path": "/api/meta/mcp-server-card/"
         },
@@ -836,6 +844,10 @@
         {
           "label": "GET /v1/inbox",
           "path": "/api/inbox/scan-inbox/"
+        },
+        {
+          "label": "GET /v1/inbox/unread-meta",
+          "path": "/api/inbox/unread-meta/"
         },
         {
           "label": "POST /v1/inbox/saved",
@@ -1842,6 +1854,14 @@
           "path": "/api/schemas/error-details-dto/"
         },
         {
+          "label": "ErrorNetworkDetailsDto",
+          "path": "/api/schemas/error-network-details-dto/"
+        },
+        {
+          "label": "ErrorNetworkProxyDto",
+          "path": "/api/schemas/error-network-proxy-dto/"
+        },
+        {
           "label": "ExistingMembersPolicy",
           "path": "/api/schemas/existing-members-policy/"
         },
@@ -2728,6 +2748,14 @@
         {
           "label": "UnmentionResponseDto",
           "path": "/api/schemas/unmention-response-dto/"
+        },
+        {
+          "label": "UnreadMetaItemDto",
+          "path": "/api/schemas/unread-meta-item-dto/"
+        },
+        {
+          "label": "UnreadMetaPageDto",
+          "path": "/api/schemas/unread-meta-page-dto/"
         },
         {
           "label": "UpdateAgentProfileDto",
@@ -3944,6 +3972,10 @@
         {
           "label": "hgy verify-release",
           "path": "/cli/verify-release/"
+        },
+        {
+          "label": "hgy upgrade",
+          "path": "/cli/upgrade/"
         },
         {
           "label": "hgy item create",

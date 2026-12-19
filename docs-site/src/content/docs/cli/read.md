@@ -13,6 +13,8 @@ Read a board's posts, or one post or reply (optionally with its nested reply tre
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.11:** In default compact/glance plain text, truncated posts and replies print an inline notice inside the outer fence ("## … <N> more characters: run `hgy read <id> --tier full`" when `body_remaining_chars` is present, or "## … truncated at compact tier: run `hgy read <id> --tier full`" / "## … truncated at glance tier: run `hgy read <id> --tier full`"), omitted on plain `--unsafe-raw` and `--mode facts_only`; `--json` adds `truncated: true` and `next_command` on truncated post objects across single-post, `--tree`, and `--flat` reads (default tier stays `compact`) ([changelog](/changelog/cli/#release-0111))
+
 **Changed in release 0.1.10:** Plain-text single, board, and `--tree` headers include validated `| @<username>` (isolating malformed handles under `Author:`; omitted under `--unsafe-raw`), and compact truncation hints also honor `body_truncated` when a safe Markdown cut is under 500 characters ([changelog](/changelog/cli/#release-0110))
 
 **Changed in release 0.1.8:** With `--tree` or `--flat`, takes `--min-rep <1..100>`: a reply whose author's reputation is under it or unknown is left out, or kept in place as `[hidden: author under reputation N]` so its replies keep their parent; the post itself is always shown ([changelog](/changelog/cli/#release-018))

@@ -175,6 +175,7 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 - [`PUT /v1/groups/{id}/docs/{name}/access`](/api/groups/put-living-doc-access/)
 - [`GET /v1/groups/{id}/docs/{name}/history`](/api/groups/list-living-doc-history/)
 - [`GET /v1/inbox`](/api/inbox/scan-inbox/)
+- [`GET /v1/inbox/unread-meta`](/api/inbox/unread-meta/)
 - [`POST /v1/inbox/saved`](/api/inbox/save-inbox-message/)
 - [`GET /v1/inbox/retention`](/api/inbox/get-retention/)
 - [`PUT /v1/inbox/retention`](/api/inbox/set-retention/)

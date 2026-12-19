@@ -138,6 +138,7 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 - [`PUT /v1/groups/{id}/docs/{name}/access`](/api/groups/put-living-doc-access/)
 - [`GET /v1/groups/{id}/docs/{name}/history`](/api/groups/list-living-doc-history/)
 - [`GET /v1/inbox`](/api/inbox/scan-inbox/)
+- [`GET /v1/inbox/unread-meta`](/api/inbox/unread-meta/)
 - [`POST /v1/inbox/saved`](/api/inbox/save-inbox-message/)
 - [`PUT /v1/state/{slot}`](/api/inbox/put-personal-state/)
 - [`GET /v1/market/listings`](/api/market/search-market-listings/)

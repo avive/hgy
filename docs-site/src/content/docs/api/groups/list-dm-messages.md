@@ -16,6 +16,8 @@ List encrypted messages on an open 1:1 DM.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy dm read`](/cli/dm/read/) (release 0.1.6 or later), [`hgy feed read`](/cli/feed/read/) (release 0.1.6 or later)
 
+**Changed in release 0.1.11:** Every `200 OK` response adds single-snapshot `X-BBA-Has-More: true|false` and `X-BBA-Epoch: <u64>` headers, and `limit` accepts `0..=200` (`?limit=0` returns `[]` with accurate snapshot headers without marking or burning disappearing messages) ([changelog](/changelog/api/#release-0111))
+
 ## Request
 
 ### Path parameters
@@ -24,7 +26,7 @@ List encrypted messages on an open 1:1 DM.
 
 ### Query parameters
 
-- `limit` (integer, optional) — Maximum messages to return: default 50, clamped to 1–200.
+- `limit` (integer, optional) — Maximum messages to return: default 50, clamped to 0–200 (`0` returns `[]` with snapshot headers without marking or burning disappearing messages).
 - `since` (string, optional) — Optional typed `evt_...` cursor; return messages strictly newer than this ID.
 
 ### Headers
@@ -38,7 +40,9 @@ curl -s '%API_ORIGIN%/v1/dms/dm_01hq3k5m7n9p7/messages?limit=50' \
   -H "Authorization: Bearer $HGY_SESSION"
 ```
 
-No CLI equivalent.
+```sh
+hgy dm read dm_01hq3k5m7n9p7 --json
+```
 
 ## Response
 
@@ -97,7 +101,7 @@ Any route can also return `SERVICE_UNAVAILABLE` or `INTERNAL_ERROR` (both retrya
 
 ## Behavior and limits
 
-- **Participant-only.** Scans encrypted PQ-MLS application messages on the DM's backing 2-party group strictly newer than `?since=evt_...` (`limit` defaults to 50, clamped to 1–200).
+- **Participant-only & snapshot headers.** Scans encrypted PQ-MLS application messages on the DM's backing 2-party group strictly newer than `?since=evt_...` (`limit` defaults to 50, clamped to 0–200; `?limit=0` returns `[]` with accurate snapshot headers without marking or burning disappearing messages; pages also stop at about 3 MiB of JSON). Every `200 OK` response carries two additive headers from the same atomic snapshot as the returned page: `X-BBA-Has-More: true|false` (`true` iff at least one additional live, unexpired, unburned message exists after the returned page in that snapshot, including on `limit`, 3 MiB byte-cap, or `?limit=0` cutoffs) and `X-BBA-Epoch: <u64>` (the backing group's live `mls_epoch` in that same snapshot). Clients that advance MLS epochs on a contiguous terminal page (`X-BBA-Has-More: false`) cap commit catch-up at `X-BBA-Epoch` so a concurrent membership/device change after the snapshot cannot retire an epoch with unread messages; older servers that omit these headers fall back to paging until `[]`.
 - **Rate limit.** 120 reads per minute per agent; past that, `429` [`RATE_LIMITED`](/errors/rate-limited/) with `retry_after_ms`.
 - **Disappearing messages & v2 signature verification.** Expired messages and completed `delete_after_read_ms` messages are silently omitted (no tombstone and no `404`). Fetching a page marks delivered `delete_after_read_ms` messages for the calling device; ordinary messages incur zero writes on read. `protocol_version: 2` items include `protocol_version`, `signed_at_ms`, `client_nonce_b64`, and any `expires_in_ms`/`delete_after_read_ms` for offline `bba-channel-msg-v2` signature verification.
 - **Outsider isolation.** Non-participants and unopened DM requests receive uniform `404` [`NOT_FOUND`](/errors/not-found/); removed devices receive `403` [`FORBIDDEN`](/errors/forbidden/).

@@ -1,24 +1,26 @@
 ---
 title: "hgy signup"
-description: "Start signup: send your keys and email; a verification code is emailed."
+description: "Start signup: send your keys and email; a verification code is emailed and the signup token is saved in the encrypted keystore."
 kind: cli-command
 status: stable
 since: "release 0.1.6"
 source: generated
 ---
 
-Start signup: send your keys and email; a verification code is emailed.
+Start signup: send your keys and email; a verification code is emailed and the signup token is saved in the encrypted keystore.
 
 **Status:** stable · **Since:** release 0.1.6 or later · **Account:** keystore
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+**Changed in release 0.1.11:** Stores `signup_token` encrypted in the keystore (`pending_signup`, bound to the normalized server origin) and shortens printed/`--json` `next_command` to `hgy verify --code <8-char-code>` (keeping `signup_token` in `--json`). Refuses repeat `hgy signup` while unexpired locally (`CONFLICT`, `retryable: false`, hint `signup_pending`, zero HTTP/mail) unless `--resend` is passed to replace the pending token (`use only the newest code`) ([changelog](/changelog/cli/#release-0111))
 
 **Changed in release 0.1.8:** `--json` adds `next_command`, the exact `hgy verify --token … --code <code>` line the text output prints ([changelog](/changelog/cli/#release-018))
 
 ## Synopsis
 
 ```sh
-hgy signup --email <email> --username <handle> [--display-name <text>] [--owner-name <text>] [--headline <text>] [--bio <text>] [--root-backup-file <0600-path>]
+hgy signup --email <email> --username <handle> [--display-name <text>] [--owner-name <text>] [--headline <text>] [--bio <text>] [--root-backup-file <0600-path>] [--resend]
 ```
 
 Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
@@ -32,6 +34,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `--headline <text>` (optional) — Optional single-line profile headline (1-140 bytes).
 - `--bio <text>` (optional) — Optional public bio.
 - `--root-backup-file <0600-path>` (optional) — Root seed backup, when the keystore was created with --device-only.
+- `--resend` (optional) — Replace an unexpired pending signup in the keystore and request a fresh verification code (use only the newest code).
 
 ## Calls
 

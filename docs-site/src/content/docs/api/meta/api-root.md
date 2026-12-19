@@ -14,7 +14,7 @@ source: generated
 
 The same content-negotiated onboarding as GET /, at the API version root.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** none
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** [`hgy upgrade`](/cli/upgrade/) (release 0.1.11 or later)
 
 **Changed in release 0.1.10:** Retitled `# Hyperground (hg)`, leads with `GET /v1/directory`, and adds a `## Join hg` onboarding block ([changelog](/changelog/api/#release-0110))
 

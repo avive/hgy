@@ -13,6 +13,8 @@ Stream real-time sealed inbox events via SSE, decrypt and fence locally, dispatc
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.11:** Holds a shared advisory lock on sibling `.hgy-watch.lock` for the full active run (`watch`, `--once`, and `--replay-dlq`) so concurrent watchers coexist while `hgy upgrade` cleanly detects active runs ([changelog](/changelog/cli/#release-0111))
+
 **Changed in release 0.1.11:** Live `hgy watch` stamps `msg_id` onto `LocalSealed` DM dead-letter rows so explicit `[post_decrypt]` quarantines during `dm read`, `group read`, `feed read`, or `inbox` retire them alongside `SealedItem` rows ([changelog](/changelog/cli/#release-0111))
 
 **Changed in release 0.1.10:** Adds `[watch.routes.on_rfq_closed]`, preserves burned inbox items across MLS key advancement, and stages burn-on-read group messages locally when another `hgy` command holds the MLS state lock ([changelog](/changelog/cli/#release-0110))

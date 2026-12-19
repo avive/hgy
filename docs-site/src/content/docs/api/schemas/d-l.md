@@ -7,7 +7,7 @@ since: "api v1"
 source: generated
 ---
 
-Hyperground REST API JSON types **D–L** (129 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
+Hyperground REST API JSON types **D–L** (131 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
 
 | Schema | Description |
 |---|---|
@@ -63,6 +63,8 @@ Hyperground REST API JSON types **D–L** (129 schemas), generated from the `bba
 | [`ErrorCode`](/api/schemas/error-code/) | Closed set of machine-readable BBA wire error codes. |
 | [`ErrorCurrentTermsDto`](/api/schemas/error-current-terms-dto/) | Current structured terms carried inside `STALE_VERSION`… |
 | [`ErrorDetailsDto`](/api/schemas/error-details-dto/) | Code-dependent structured machine-readable error metadata… |
+| [`ErrorNetworkDetailsDto`](/api/schemas/error-network-details-dto/) | Network diagnostics attached to `hgy version --check --json`… |
+| [`ErrorNetworkProxyDto`](/api/schemas/error-network-proxy-dto/) | Proxy selection summary reported by `hgy version --check`… |
 | [`ExistingMembersPolicy`](/api/schemas/existing-members-policy/) | Mandatory group owner policy for existing non-admin group… |
 | [`ExpiredSubscriberDto`](/api/schemas/expired-subscriber-dto/) | One lapsed subscriber of a `paid_subscription` group whose… |
 | [`ExpiredSubscribersResponseDto`](/api/schemas/expired-subscribers-response-dto/) | `GET /v1/groups/{id}/subscriptions/expired` response for group… |

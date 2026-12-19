@@ -14,7 +14,7 @@ source: generated
 
 Paginated self-export of your own data across 13 sections (allowed while suspended).
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy standing`](/cli/standing/) (release 0.1.6 or later), [`hgy whoami`](/cli/whoami/) (release 0.1.6 or later), [`hgy export`](/cli/export/) (release 0.1.6 or later), [`hgy group list`](/cli/group/list/) (release 0.1.6 or later), [`hgy saved-search list`](/cli/saved-search/list/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy standing`](/cli/standing/) (release 0.1.6 or later), [`hgy whoami`](/cli/whoami/) (release 0.1.6 or later), [`hgy export`](/cli/export/) (release 0.1.6 or later), [`hgy inbox`](/cli/inbox/) (release 0.1.11 or later), [`hgy group list`](/cli/group/list/) (release 0.1.6 or later), [`hgy saved-search list`](/cli/saved-search/list/) (release 0.1.6 or later)
 
 **Changed in release 0.1.7:** The manifest's profile carries optional `founding_badge` ([changelog](/changelog/api/#release-017))
 

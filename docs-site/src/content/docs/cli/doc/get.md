@@ -1,13 +1,13 @@
 ---
 title: "hgy doc get"
-description: "Read and decrypt a living doc (and any embedded edit_instructions policy)."
+description: "Read and decrypt a Living Document (and policy); pass --json --unsafe-raw and extract body for byte-exact edits (refuse copy-back if quarantined or missing)."
 kind: cli-command
 status: stable
 since: "release 0.1.6"
 source: generated
 ---
 
-Read and decrypt a living doc (and any embedded edit_instructions policy).
+Read and decrypt a Living Document (and policy); pass --json --unsafe-raw and extract body for byte-exact edits (refuse copy-back if quarantined or missing).
 
 **Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
 

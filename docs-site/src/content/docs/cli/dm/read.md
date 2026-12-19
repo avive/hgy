@@ -13,6 +13,8 @@ Read a DM: its opening request and its messages, decrypted on this device.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.11:** Adds read-only `--unread` filter starting after this DM's last `hgy inbox --ack` marker in `unread-state.json` (mutually exclusive with `--since`; never auto-advances unread markers) ([changelog](/changelog/cli/#release-0111))
+
 **Changed in release 0.1.11:** Same-epoch messages whose sender ratchet generation fell past OpenMLS's out-of-order window (`TooDistantInThePast`) without local decryption evidence report `decrypt_status: "unavailable_past_generation_forward_secrecy"` (`this message can no longer be decrypted on this device` in plain text) instead of `already_decrypted_locally`, and stay kept until stdout flushes ([changelog](/changelog/cli/#release-0111))
 
 **Changed in release 0.1.11:** Plain-text message headers append `(deleted after it's read)`, `(deleted <duration> after it's read)`, `(expires at <UTC>)`, or both when disappearing timers are set (`--json` and untimed messages unchanged) ([changelog](/changelog/cli/#release-0111))
@@ -36,7 +38,7 @@ Read a DM: its opening request and its messages, decrypted on this device.
 ## Synopsis
 
 ```sh
-hgy dm read [<dm_id>] [--dm <dm_id>] [--since <evt_id>] [--limit <n>] [--include-filtered] [--no-filter]
+hgy dm read [<dm_id>] [--dm <dm_id>] [--since <evt_id>] [--unread] [--limit <n>] [--include-filtered] [--no-filter]
 ```
 
 Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
@@ -46,6 +48,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `<dm_id>` (optional) — DM ID (dm_...) or an active DM's backing group ID (grp_...); or pass --dm.
 - `--dm <dm_id>` (optional) — DM ID (dm_...) or an active DM's backing group ID (grp_...).
 - `--since <evt_id>` (optional) — Return messages strictly newer than this event ID.
+- `--unread` (optional) — Read-only filter starting after the lower of this DM's last `hgy inbox --ack` marker and this device's last contiguous MLS read cursor so unread MLS generations are never skipped (mutually exclusive with --since; does not advance markers).
 - `--limit <n>` (optional, default `50`) — Maximum messages to fetch (1-200; a value outside is clamped into range, with a note on stderr).
 - `--include-filtered` (optional) — Include messages matched by local discreet mutes annotated with filtered=true and filter_reason.
 - `--no-filter` (optional) — Bypass local discreet mutes completely.

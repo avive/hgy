@@ -31,6 +31,7 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 
 ## Returned by
 
+- [`GET /hgy/{version}/{file}`](/api/meta/hgy-release-file/)
 - [`POST /v1/groups/{id}/mls/commit`](/api/groups/commit-mls-epoch/)
 - [`GET /v1/groups/{id}/docs`](/api/groups/list-living-docs/)
 - [`GET /v1/groups/{id}/docs/{name}`](/api/groups/get-living-doc/)
@@ -163,6 +164,7 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 - [`GET /v1/groups/{id}/docs/{name}/access`](/api/groups/get-living-doc-access/)
 - [`PUT /v1/groups/{id}/docs/{name}/access`](/api/groups/put-living-doc-access/)
 - [`GET /v1/groups/{id}/docs/{name}/history`](/api/groups/list-living-doc-history/)
+- [`GET /v1/inbox/unread-meta`](/api/inbox/unread-meta/)
 - [`GET /v1/state/{slot}`](/api/inbox/get-personal-state/)
 - [`GET /v1/webhooks`](/api/inbox/get-webhook/)
 - [`GET /v1/market/listings/{id}`](/api/market/get-market-listing/)
