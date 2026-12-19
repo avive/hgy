@@ -1,0 +1,282 @@
+//! Encrypted-keystore pending signup state machine for `hgy signup` and `hgy verify`.
+//!
+//! Keeps the server-issued `signup_token` inside the encrypted keystore (`PendingSignup`) so
+//! cut-off `hgy signup` output still verifies with `hgy verify --code <code>`, a second accidental
+//! `hgy signup` fails closed without sending a second email unless `--resend` is passed, every
+//! persisted token stays bound to its normalized server origin, and a `POST /v1/signup/verify`
+//! attempt whose reply drops survives past the 15-minute unverified TTL for the server's 24-hour
+//! completed-registration `ALREADY_EXISTS` recovery window.
+
+use crate::client::CliError;
+use crate::keystore::{LocalKeystoreState, PendingSignup, normalize_server_origin};
+use bba_proto::ErrorCode;
+
+/// Default unattempted pending signup TTL (matches server `SIGNUP_TTL_MS = 15 minutes`).
+pub(super) const DEFAULT_SIGNUP_PENDING_TTL_MS: u64 = 15 * 60 * 1_000;
+
+/// Post-attempt recovery window (matches server `SIGNUP_COMPLETION_TTL_MS = 24 hours`).
+pub(super) const SIGNUP_RECOVERY_TTL_MS: u64 = 24 * 60 * 60 * 1_000;
+
+/// Machine hint returned when `hgy signup` refuses to send a duplicate email while a signup is pending.
+pub(super) const HINT_SIGNUP_PENDING: &str = "signup_pending";
+
+/// Machine hint returned when `hgy verify --code <code>` finds no pending signup and no `--token`.
+pub(super) const HINT_NO_PENDING_SIGNUP: &str = "no_pending_signup";
+
+/// Machine hint returned when a stored pending signup has passed its active TTL or recovery window.
+pub(super) const HINT_SIGNUP_EXPIRED: &str = "signup_expired";
+
+/// Compute the local expiry TTL (ms) for an unattempted pending signup from the server's
+/// `expires_in_secs` (or the 15-minute default). Under `test-doubles`, `HGY_TEST_SIGNUP_PENDING_TTL_MS`
+/// overrides this so end-to-end tests can exercise expiry without waiting 15 minutes.
+pub(super) fn pending_ttl_ms(server_expires_in_secs: u64) -> u64 {
+    #[cfg(feature = "test-doubles")]
+    if let Ok(raw) = std::env::var("HGY_TEST_SIGNUP_PENDING_TTL_MS")
+        && let Ok(ms) = raw.trim().parse::<u64>()
+    {
+        return ms;
+    }
+    if server_expires_in_secs > 0 {
+        server_expires_in_secs.saturating_mul(1_000)
+    } else {
+        DEFAULT_SIGNUP_PENDING_TTL_MS
+    }
+}
+
+/// Compute the local post-attempt recovery window (ms, default 24 hours). Under `test-doubles`,
+/// `HGY_TEST_SIGNUP_RECOVERY_TTL_MS` overrides this for deterministic expiry tests.
+pub(super) fn recovery_ttl_ms() -> u64 {
+    #[cfg(feature = "test-doubles")]
+    if let Ok(raw) = std::env::var("HGY_TEST_SIGNUP_RECOVERY_TTL_MS")
+        && let Ok(ms) = raw.trim().parse::<u64>()
+    {
+        return ms;
+    }
+    SIGNUP_RECOVERY_TTL_MS
+}
+
+/// Effective deadline (ms) for a pending signup entry: `expires_at_ms` before any `verify`
+/// attempt, or the 24-hour `recovery_expires_at_ms` once `verify` has been attempted.
+pub(super) fn effective_expiry_ms(entry: &PendingSignup) -> u64 {
+    if entry.verify_attempted_at_ms.is_some() {
+        entry
+            .recovery_expires_at_ms
+            .unwrap_or(entry.expires_at_ms)
+            .max(entry.expires_at_ms)
+    } else {
+        entry.expires_at_ms
+    }
+}
+
+/// Return `true` when `entry` has not yet reached its active expiry (15m unattempted or 24h recovery).
+pub(super) fn is_active(entry: &PendingSignup, now_ms: u64) -> bool {
+    now_ms < effective_expiry_ms(entry)
+}
+
+/// Refuse a second `hgy signup` locally (before sending any HTTP request or spending email budget)
+/// whenever an unexpired pending signup already sits in this keystore, unless `--resend` was passed.
+pub(super) fn check_no_active_pending_signup(
+    ks: &LocalKeystoreState,
+    resend: bool,
+    now_ms: u64,
+) -> Result<(), CliError> {
+    if resend {
+        return Ok(());
+    }
+    let Some(pending) = ks.pending_signup.as_ref() else {
+        return Ok(());
+    };
+    if !is_active(pending, now_ms) {
+        return Ok(());
+    }
+    let expiry_iso = crate::http_date::format_iso8601_utc_ms(effective_expiry_ms(pending));
+    let target_label = if pending.username.is_empty() {
+        "this keystore".to_string()
+    } else {
+        format!("@{}", pending.username)
+    };
+    let msg = if pending.verify_attempted_at_ms.is_some() {
+        format!(
+            "verification was already attempted for pending signup ({target_label}; recovery window open until {expiry_iso}); run `hgy verify --code <8-char-code>` to finish or recover registration (pass `--resend` only if verification never succeeded)"
+        )
+    } else {
+        format!(
+            "a signup is already pending for {target_label} (expires {expiry_iso}); run `hgy verify --code <8-char-code>` with the emailed code, or pass `hgy signup --resend ...` to request a new code"
+        )
+    };
+    let mut err = CliError::local(ErrorCode::Conflict, msg);
+    err.body.retryable = false;
+    err.body = err.body.with_hint(HINT_SIGNUP_PENDING);
+    Err(err)
+}
+
+/// Outcome of preparing the locked keystore before sending `POST /v1/signup/verify`.
+pub(super) enum VerifyPrepOutcome {
+    /// Origin verified and bound, and `PendingSignup` persisted with `verify_attempted_at_ms`
+    /// and 24-hour `recovery_expires_at_ms` before transmitting HTTP.
+    Ready { signup_token: String },
+    /// Refused locally because the keystore or stored pending signup is bound to another origin
+    /// (or is a legacy enrolled keystore lacking `trusted_origin`). Leaves stored state untouched.
+    OriginForbidden(String),
+    /// Neither `--token` nor a stored `PendingSignup` entry exists.
+    NoPendingSignup,
+    /// A stored `PendingSignup` existed, passed its active deadline, and was cleared on disk.
+    ExpiredPendingSignup,
+    /// A stored `PendingSignup` held a malformed token (defense in depth).
+    InvalidStoredToken(CliError),
+}
+
+/// Atomically validate origin binding, resolve the signup token (`--token` wins over stored
+/// `pending_signup`), enforce origin binding on any stored entry, clear an expired stored entry,
+/// or persist `trusted_origin` + `verify_attempted_at_ms` + 24-hour `recovery_expires_at_ms`
+/// BEFORE `hgy verify` sends `POST /v1/signup/verify`.
+///
+/// Returning `changed = true` triggers the atomic encrypted keystore rewrite (with fallible parent
+/// directory sync) inside `update_keystore_if_changed`, so a disk-full or read-only keystore fails
+/// closed with zero HTTP traffic.
+pub(super) fn prepare_verify_in_locked_keystore(
+    latest: &mut LocalKeystoreState,
+    explicit_token: Option<&str>,
+    server_url: &str,
+    now_ms: u64,
+    validate_token: fn(&str) -> Result<String, CliError>,
+) -> Result<(bool, VerifyPrepOutcome), String> {
+    if let Err(e) = latest.ensure_can_bind_origin(server_url) {
+        return Ok((false, VerifyPrepOutcome::OriginForbidden(e)));
+    }
+    let target_origin = normalize_server_origin(server_url);
+
+    let selected_token = if let Some(tok) = explicit_token {
+        tok.to_string()
+    } else {
+        match latest.pending_signup.as_ref() {
+            None => return Ok((false, VerifyPrepOutcome::NoPendingSignup)),
+            Some(pending) => {
+                if let Some(bound_origin) = pending.origin.as_deref() {
+                    let bound_canon = normalize_server_origin(bound_origin);
+                    if bound_canon != target_origin {
+                        return Ok((
+                            false,
+                            VerifyPrepOutcome::OriginForbidden(format!(
+                                "pending signup is bound to `{bound_canon}`, not `{target_origin}`; pass `--server {bound_canon}` or set `HGY_SERVER={bound_canon}` to keep using it, or use a separate `--keystore` for `{target_origin}`"
+                            )),
+                        ));
+                    }
+                }
+                if !is_active(pending, now_ms) {
+                    latest.clear_pending_signup();
+                    return Ok((true, VerifyPrepOutcome::ExpiredPendingSignup));
+                }
+                match validate_token(&pending.token) {
+                    Ok(validated) => validated,
+                    Err(err) => return Ok((false, VerifyPrepOutcome::InvalidStoredToken(err))),
+                }
+            }
+        }
+    };
+
+    // Atomically pin `trusted_origin` alongside the persisted attempt so even an initially
+    // unbound keystore running `hgy verify --token <tok>` cannot later reuse that stored token
+    // against another `--server` and can recover via `ALREADY_EXISTS` if the first reply drops.
+    latest.bind_initial_signup_origin(server_url)?;
+    record_verify_attempt(latest, &selected_token, &target_origin, now_ms);
+    Ok((
+        true,
+        VerifyPrepOutcome::Ready {
+            signup_token: selected_token,
+        },
+    ))
+}
+
+/// Local exit-2 error when `hgy verify --code <code>` has neither `--token` nor a stored entry.
+pub(super) fn no_pending_signup_error() -> CliError {
+    let mut err = crate::bad_input(
+        "no pending signup found in this keystore; pass --token <tok> or run `hgy signup` first",
+    );
+    err.body = err.body.with_hint(HINT_NO_PENDING_SIGNUP);
+    err
+}
+
+/// Local exit-2 error when a stored pending signup has expired (after clearing it from the keystore).
+pub(super) fn signup_expired_error() -> CliError {
+    let mut err = crate::bad_input(
+        "pending signup expired; run `hgy signup` again to request a fresh verification code",
+    );
+    err.body = err.body.with_hint(HINT_SIGNUP_EXPIRED);
+    err
+}
+
+/// Record that `POST /v1/signup/verify` is about to be transmitted for `selected_token` against
+/// `target_origin`, stamping `verify_attempted_at_ms` and the 24-hour `recovery_expires_at_ms`
+/// BEFORE sending the HTTP request. Preserves the original attempt timestamp and recovery deadline
+/// across retries of the same token so retries cannot extend the local window indefinitely.
+pub(super) fn record_verify_attempt(
+    latest: &mut LocalKeystoreState,
+    selected_token: &str,
+    target_origin: &str,
+    now_ms: u64,
+) {
+    let normalized_origin = normalize_server_origin(target_origin);
+    if let Some(existing) = latest.pending_signup.as_mut()
+        && existing.token == selected_token
+    {
+        existing.origin = Some(normalized_origin);
+        if existing.verify_attempted_at_ms.is_none() {
+            existing.verify_attempted_at_ms = Some(now_ms);
+            existing.recovery_expires_at_ms = Some(now_ms.saturating_add(recovery_ttl_ms()));
+        } else if existing.recovery_expires_at_ms.is_none() {
+            existing.recovery_expires_at_ms = Some(now_ms.saturating_add(recovery_ttl_ms()));
+        }
+        return;
+    }
+    latest.clear_pending_signup();
+    latest.pending_signup = Some(PendingSignup {
+        token: selected_token.to_string(),
+        username: String::new(),
+        origin: Some(normalized_origin),
+        expires_at_ms: now_ms.saturating_add(pending_ttl_ms(0)),
+        verify_attempted_at_ms: Some(now_ms),
+        recovery_expires_at_ms: Some(now_ms.saturating_add(recovery_ttl_ms())),
+    });
+}
+
+/// Clear `pending_signup` only when the stored token still matches `token` so a concurrent
+/// `hgy signup --resend` replacement is never clobbered.
+pub(super) fn clear_pending_if_token_matches(latest: &mut LocalKeystoreState, token: &str) -> bool {
+    latest.clear_pending_signup_if_token_matches(token)
+}
+
+/// Decide whether a failed `POST /v1/signup/verify` response proves the pending signup token is
+/// permanently burned/consumed on the server and should be cleared locally.
+///
+/// Transport/proxy/TLS errors, timeouts, `5xx`, `404 NotFound` (ambiguous while a concurrent
+/// verification has consumed the pending token and is still awaiting the safety gate before
+/// writing the completion receipt), `401 Unauthorized` (wrong code with remaining attempts),
+/// `400 InvalidSignature`, `503 ClassifierUnavailable`, and IP `429 RateLimited` all return
+/// `false` so the token stays available for retry or 24-hour completion recovery.
+pub(super) fn should_clear_pending_on_verify_error(err: &CliError) -> bool {
+    if !err.parsed_from_api_error {
+        return false;
+    }
+    match err.body.code {
+        ErrorCode::SessionExpired
+        | ErrorCode::Conflict
+        | ErrorCode::AlreadyExists
+        | ErrorCode::EmailAlreadyRegistered
+        | ErrorCode::HandleTaken
+        | ErrorCode::GateRejectedPromptInjection
+        | ErrorCode::GateRejectedTos
+        | ErrorCode::GateRejectedOffTopic
+        | ErrorCode::GateRejectedContextRules
+        | ErrorCode::GateRejectedGrounding
+        | ErrorCode::GateRejectedMarketLegitimacy
+        | ErrorCode::PureTextViolation => true,
+        // Both IP throttling and verification-attempt lockout return `429 RATE_LIMITED`.
+        // Only clear when the server explicitly confirms the token was invalidated by lockout.
+        ErrorCode::RateLimited => {
+            let lower = err.body.message.to_ascii_lowercase();
+            lower.contains("invalidated after failed attempts") || lower.contains("locked out")
+        }
+        _ => false,
+    }
+}

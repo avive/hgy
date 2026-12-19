@@ -434,8 +434,7 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
     .await?;
     assert_eq!(failed_connect.status.code(), Some(1));
     let connect_err = parse_err_body(&failed_connect)?;
-    let expected_transport_hint =
-        "run `hgy signup` again on the same server and use the new token and code";
+    let expected_transport_hint = "a verification code may have been mailed without a saved token; run `hgy signup` again on the same server and use only the newest code";
     assert_eq!(connect_err.code, ErrorCode::ServiceUnavailable);
     assert!(connect_err.retryable);
     assert_eq!(connect_err.hint.as_deref(), Some(expected_transport_hint));
@@ -446,6 +445,10 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
         state_after_connect_fail.effective_trusted_origin(),
         None,
         "connect failure on signup must leave trusted_origin unbound"
+    );
+    assert!(
+        state_after_connect_fail.pending_signup.is_none(),
+        "connect failure on signup must leave pending_signup empty"
     );
 
     // Dropped response after reaching the server leaves trusted_origin unbound and attaches the
@@ -476,6 +479,10 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
         None,
         "dropped signup response must leave trusted_origin unbound"
     );
+    assert!(
+        state_after_drop.pending_signup.is_none(),
+        "dropped signup response must leave pending_signup empty"
+    );
 
     // Server 503 rejection on signup must also leave trusted_origin unbound (and NOT attach the
     // transport-only rerun hint since it is a parsed API error).
@@ -502,6 +509,10 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
         None,
         "server error on signup must leave trusted_origin unbound"
     );
+    assert!(
+        state_after_503.pending_signup.is_none(),
+        "server error on signup must leave pending_signup empty"
+    );
 
     // Immediate next attempt against the local server succeeds with no `trust-origin` command.
     let ok_signup = run_bba(
@@ -527,7 +538,7 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
     let ok_stdout = String::from_utf8_lossy(&ok_signup.stdout);
     assert!(
         ok_stdout.contains(&format!(
-            "hgy --server {mock_url} verify --token tok_signup_ok_1 --code <8-char-code>"
+            "hgy --server {mock_url} verify --code <8-char-code>"
         )),
         "expected printed verify command with non-default --server: {ok_stdout}"
     );
@@ -538,6 +549,13 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
         Some(mock_url.as_str()),
         "successful signup must persist trusted_origin before returning"
     );
+    let pending_after_ok = state_after_ok
+        .pending_signup
+        .as_ref()
+        .ok_or("successful signup must persist pending_signup in encrypted keystore")?;
+    assert_eq!(pending_after_ok.token, "tok_signup_ok_1");
+    assert_eq!(pending_after_ok.username, "signup_defer_a");
+    assert_eq!(pending_after_ok.origin.as_deref(), Some(mock_url.as_str()));
 
     // 1b. `hgy verify` accepts `--signup-token` as an ergonomic alias for `--token`, refuses
     //     conflicting `--token` + `--signup-token` pairs locally before any HTTP call, validates
@@ -625,6 +643,10 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
     assert!(
         state_after_verify.has_cached_session(),
         "successful verify via --signup-token must persist encrypted session_token"
+    );
+    assert!(
+        state_after_verify.pending_signup.is_none(),
+        "successful verify must clear pending_signup"
     );
 
     // 2. Explicit `hgy trust-origin` on an unenrolled keystore still refuses silent rebind on a
@@ -862,8 +884,7 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
     let signup_json: serde_json::Value = serde_json::from_slice(&signup_json_out.stdout)?;
     assert_eq!(signup_json["signup_token"].as_str(), Some(fixed_token));
     assert_eq!(signup_json["expires_in_secs"].as_u64(), Some(900));
-    let expected_next =
-        format!("hgy --server {mock_url} verify --token {fixed_token} --code <8-char-code>");
+    let expected_next = format!("hgy --server {mock_url} verify --code <8-char-code>");
     assert_eq!(
         signup_json["next_command"].as_str(),
         Some(expected_next.as_str()),
@@ -900,7 +921,7 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
     let text_next = signup_text
         .lines()
         .map(str::trim)
-        .find(|l| l.starts_with("hgy ") && l.contains(" verify --token "))
+        .find(|l| l.starts_with("hgy ") && l.contains(" verify --code "))
         .ok_or("missing next command line in plain-text signup output")?;
     assert_eq!(
         text_next, expected_next,
@@ -973,6 +994,10 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
                 None,
                 "hostile signup_token `{hostile_tok}` ({mode_label}) must NOT bind trusted_origin"
             );
+            assert!(
+                loaded_h.pending_signup.is_none(),
+                "hostile signup_token `{hostile_tok}` ({mode_label}) must NOT persist pending_signup"
+            );
         }
     }
 
@@ -1028,9 +1053,8 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
     let signup_rel_json: serde_json::Value = serde_json::from_slice(&signup_rel.stdout)?;
     let abs_ks_str = abs_ks_expected.to_str().ok_or("utf8 abs keystore path")?;
     let quoted_abs_ks = format!("'{}'", abs_ks_str.replace('\'', "'\\''"));
-    let expected_rel_next = format!(
-        "hgy --server {mock_url} --keystore {quoted_abs_ks} verify --token tok_rel_ks_9999 --code <8-char-code>"
-    );
+    let expected_rel_next =
+        format!("hgy --server {mock_url} --keystore {quoted_abs_ks} verify --code <8-char-code>");
     assert_eq!(
         signup_rel_json["next_command"].as_str(),
         Some(expected_rel_next.as_str()),
@@ -1086,7 +1110,7 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
         assert_eq!(signup_sub.status.code(), Some(0));
         let sub_json: serde_json::Value = serde_json::from_slice(&signup_sub.stdout)?;
         let expected_sub = format!(
-            "hgy --server {mock_url} --keystore '{}' verify --token {tok_name} --code <8-char-code>",
+            "hgy --server {mock_url} --keystore '{}' verify --code <8-char-code>",
             abs_expected.to_str().ok_or("utf8 abs path")?
         );
         assert_eq!(
@@ -1149,7 +1173,7 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
     let abs_env_rel = fs::canonicalize(&env_rel_dir)?.join("agent.json");
     let quoted_abs_env_rel = test_posix_quote(abs_env_rel.to_str().ok_or("utf8 abs env_rel path")?);
     let expected_env_rel_next = format!(
-        "hgy --server {mock_url} --keystore {quoted_abs_env_rel} verify --token tok_env_rel_ks_77 --code <8-char-code>"
+        "hgy --server {mock_url} --keystore {quoted_abs_env_rel} verify --code <8-char-code>"
     );
     assert_eq!(
         env_rel_json["next_command"].as_str(),
@@ -1197,9 +1221,7 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
             String::from_utf8_lossy(&signup_v6.stderr)
         );
         let v6_json: serde_json::Value = serde_json::from_slice(&signup_v6.stdout)?;
-        let expected_v6_next = format!(
-            "hgy --server '{ipv6_url}' verify --token tok_ipv6_quote_888 --code <8-char-code>"
-        );
+        let expected_v6_next = format!("hgy --server '{ipv6_url}' verify --code <8-char-code>");
         assert_eq!(
             v6_json["next_command"].as_str(),
             Some(expected_v6_next.as_str()),
@@ -1262,8 +1284,7 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
         String::from_utf8_lossy(&signup_ctrl_json_out.stderr)
     );
     let ctrl_json: serde_json::Value = serde_json::from_slice(&signup_ctrl_json_out.stdout)?;
-    let expected_ctrl_json_next =
-        format!("hgy --server {mock_url} verify --token tok_ctrl_json_1234 --code <8-char-code>");
+    let expected_ctrl_json_next = format!("hgy --server {mock_url} verify --code <8-char-code>");
     assert_eq!(
         ctrl_json["next_command"].as_str(),
         Some(expected_ctrl_json_next.as_str()),
@@ -1345,8 +1366,7 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
         String::from_utf8_lossy(&signup_nl_text.stderr)
     );
     let nl_stdout = String::from_utf8_lossy(&signup_nl_text.stdout);
-    let expected_nl_next =
-        format!("hgy --server {mock_url} verify --token tok_ctrl_text_5678 --code <8-char-code>");
+    let expected_nl_next = format!("hgy --server {mock_url} verify --code <8-char-code>");
     assert!(
         nl_stdout.contains(&expected_nl_next),
         "plain-text stdout must contain next_command without --keystore, got: {nl_stdout}"
@@ -1379,6 +1399,7 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
         &pass_file,
         &[
             "signup",
+            "--resend",
             "--email",
             "ctrl-env@example.com",
             "--username",
@@ -1442,9 +1463,7 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
                 .await?;
             assert_eq!(signup_nu.status.code(), Some(0));
             let nu_json: serde_json::Value = serde_json::from_slice(&signup_nu.stdout)?;
-            let expected_nu_next = format!(
-                "hgy --server {mock_url} verify --token tok_non_utf8_3456 --code <8-char-code>"
-            );
+            let expected_nu_next = format!("hgy --server {mock_url} verify --code <8-char-code>");
             assert_eq!(
                 nu_json["next_command"].as_str(),
                 Some(expected_nu_next.as_str())
@@ -1499,6 +1518,9 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
             "--username",
             "rel_home_agent",
         ];
+        if mode_idx > 0 {
+            argv.push("--resend");
+        }
         argv.extend_from_slice(extra_flags);
         let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
             .current_dir(&dir)
@@ -1516,7 +1538,7 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
             String::from_utf8_lossy(&out.stderr)
         );
         let expected = format!(
-            "hgy --server {mock_url} --keystore {quoted_rel_home_ks} verify --token {tok} --code <8-char-code>"
+            "hgy --server {mock_url} --keystore {quoted_rel_home_ks} verify --code <8-char-code>"
         );
         if mode_idx == 0 {
             let v: serde_json::Value = serde_json::from_slice(&out.stdout)?;
@@ -1530,7 +1552,7 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
             let line = text
                 .lines()
                 .map(str::trim)
-                .find(|l| l.starts_with("hgy ") && l.contains(" verify --token "))
+                .find(|l| l.starts_with("hgy ") && l.contains(" verify --code "))
                 .ok_or("missing verify line in plain-text relative-HOME signup output")?;
             assert_eq!(
                 line, expected,
@@ -1610,7 +1632,7 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
     );
     let g_json: serde_json::Value = serde_json::from_slice(&signup_g.stdout)?;
     let expected_g = format!(
-        "hgy --server {mock_url} --keystore {} --mls-state {} --passphrase-file {} verify --token tok_all_globals_42 --code <8-char-code>",
+        "hgy --server {mock_url} --keystore {} --mls-state {} --passphrase-file {} verify --code <8-char-code>",
         test_posix_quote(abs_ks_g.to_str().ok_or("utf8 abs_ks_g")?),
         test_posix_quote(abs_mls.to_str().ok_or("utf8 abs_mls")?),
         test_posix_quote(abs_pf.to_str().ok_or("utf8 abs_pf")?),
@@ -1644,6 +1666,7 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
             "--passphrase-fd",
             "0",
             "signup",
+            "--resend",
             "--email",
             "pass-fd@example.com",
             "--username",
@@ -1660,7 +1683,7 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
     );
     let fd_json: serde_json::Value = serde_json::from_slice(&signup_fd.stdout)?;
     let expected_fd = format!(
-        "hgy --server {mock_url} --keystore {} --passphrase-fd 0 verify --token tok_pass_fd_99 --code <8-char-code>",
+        "hgy --server {mock_url} --keystore {} --passphrase-fd 0 verify --code <8-char-code>",
         test_posix_quote(abs_ks_g.to_str().ok_or("utf8 abs_ks_g")?),
     );
     assert_eq!(
@@ -1689,6 +1712,7 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
         .arg(rel_pf)
         .args([
             "signup",
+            "--resend",
             "--email",
             "ctrl-mls@example.com",
             "--username",
@@ -1705,7 +1729,7 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
     );
     let ctrl_mls_json: serde_json::Value = serde_json::from_slice(&signup_ctrl_mls.stdout)?;
     let expected_ctrl_mls = format!(
-        "hgy --server {mock_url} --keystore {} --passphrase-file {} verify --token tok_ctrl_mls_555 --code <8-char-code>",
+        "hgy --server {mock_url} --keystore {} --passphrase-file {} verify --code <8-char-code>",
         test_posix_quote(abs_ks_g.to_str().ok_or("utf8 abs_ks_g")?),
         test_posix_quote(abs_pf.to_str().ok_or("utf8 abs_pf")?),
     );

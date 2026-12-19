@@ -3,6 +3,8 @@
 //! Licensed under `MIT OR Apache-2.0`. Zero telemetry, zero home-brew cryptography,
 //! zero dependencies on private server crates.
 
+mod signup_pending;
+
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::screen_outbound_arg;
 #[cfg(feature = "test-doubles")]
@@ -19,11 +21,11 @@ use crate::keychain::{
     validate_keychain_passphrase,
 };
 use crate::keystore::{
-    CreateKeystoreError, LocalKeystoreState, create_keystore_new_and_save_keychain, load_keystore,
-    read_key_hex_file, read_passphrase_fd, read_passphrase_file,
-    replace_keystore_force_and_save_keychain, try_default_keystore_path, update_keystore,
-    verify_existing_keystore_for_force_replace, verify_keystore_and_save_keychain,
-    write_root_backup_file,
+    CreateKeystoreError, LocalKeystoreState, PendingSignup, create_keystore_new_and_save_keychain,
+    load_keystore, normalize_server_origin, read_key_hex_file, read_passphrase_fd,
+    read_passphrase_file, replace_keystore_force_and_save_keychain, try_default_keystore_path,
+    update_keystore, update_keystore_if_changed, verify_existing_keystore_for_force_replace,
+    verify_keystore_and_save_keychain, write_root_backup_file,
 };
 use crate::text_fence::PeerFieldLabel;
 use crate::{
@@ -3698,6 +3700,7 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     let mut headline: Option<String> = None;
     let mut bio: Option<String> = None;
     let mut root_backup_file: Option<PathBuf> = None;
+    let mut resend = false;
 
     while let Some(arg) = parser.next().map_err(parse_arg_err)? {
         if let Some(gf) = detect_global_flag(&arg) {
@@ -3717,12 +3720,13 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                     parser.value().map_err(parse_arg_err)?,
                 ));
             }
+            Long("resend") => resend = true,
             other => return Err(unexpected_arg_err("signup", other)),
         }
     }
     let email = email.ok_or_else(|| {
         bad_input(
-            "usage: hgy signup --email <email> --username <handle> [--display-name <text>] [--owner-name <text>] [--headline <text>] [--bio <text>]",
+            "usage: hgy signup --email <email> --username <handle> [--display-name <text>] [--owner-name <text>] [--headline <text>] [--bio <text>] [--resend]",
         )
     })?;
     let normalized_email = validate_and_canonicalize_signup_email(&email)?;
@@ -3814,13 +3818,15 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     ks.ensure_can_bind_origin(&opts.server_url).map_err(|e| {
         let mut err = CliError::local(ErrorCode::Forbidden, e);
         if !ks.is_enrolled() && ks.effective_trusted_origin().is_some() {
-            let target = crate::keystore::normalize_server_origin(&opts.server_url);
+            let target = normalize_server_origin(&opts.server_url);
             err.body = err.body.with_hint(format!(
                 "if this keystore has never enrolled and you meant to sign up on {target}, run `hgy trust-origin --server {target} --force` first"
             ));
         }
         err
     })?;
+    signup_pending::check_no_active_pending_signup(&ks, resend, hooks_runtime::now_unix_ms())?;
+    let pending_username = normalized_username.clone();
     let root = match root_backup_file {
         Some(ref path) => {
             let seed = read_key_hex_file(path, "offline root backup file").map_err(bad_input)?;
@@ -3871,18 +3877,22 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         .post_json("/v1/signup/request", &req, None)
         .await
         .map_err(|mut err| {
-        if !err.parsed_from_api_error && err.network_error().is_none() && err.body.hint.is_none() {
-            err.body = err.body.with_hint(
-                "run `hgy signup` again on the same server and use the new token and code",
-            );
-        }
-        err
-    })?;
-    // Strictly validate the server-returned `signup_token` BEFORE binding `trusted_origin` or
-    // embedding it in `next_command` / plain-text output so a hostile server cannot inject shell
+            if !err.parsed_from_api_error && err.network_error().is_none() && err.body.hint.is_none()
+            {
+                err.body = err.body.with_hint(
+                    "a verification code may have been mailed without a saved token; run `hgy signup` again on the same server and use only the newest code",
+                );
+            }
+            err
+        })?;
+    // Strictly validate the server-returned `signup_token` BEFORE binding `trusted_origin`,
+    // storing `pending_signup`, or printing output so a hostile server cannot inject shell
     // metacharacters or poison `trusted_origin` on a malformed signup response.
     let validated_token = validate_server_signup_token(&resp.signup_token)?;
     let signup_origin = opts.server_url.clone();
+    let canonical_signup_origin = normalize_server_origin(&signup_origin);
+    let pending_expires_at_ms = hooks_runtime::now_unix_ms()
+        .saturating_add(signup_pending::pending_ttl_ms(resp.expires_in_secs));
     // Derive enrollment state from the latest locked keystore (not the pre-request snapshot) so
     // a concurrent enrollment on another origin while `/v1/signup/request` was in flight never
     // receives a `--force` rebind hint.
@@ -3890,13 +3900,22 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     let _ = update_keystore(&opts.keystore_path, pass, |latest| {
         latest_is_enrolled = latest.is_enrolled();
         latest.bind_initial_signup_origin(&signup_origin)?;
+        latest.clear_pending_signup();
+        latest.pending_signup = Some(PendingSignup {
+            token: validated_token.to_string(),
+            username: pending_username.clone(),
+            origin: Some(canonical_signup_origin.clone()),
+            expires_at_ms: pending_expires_at_ms,
+            verify_attempted_at_ms: None,
+            recovery_expires_at_ms: None,
+        });
         Ok(())
     })
     .map_err(|e| {
         if e.contains("already bound") || e.contains("legacy enrolled keystore") {
             let mut err = CliError::local(ErrorCode::Forbidden, e);
             if !latest_is_enrolled && err.body.message.contains("already bound") {
-                let target = crate::keystore::normalize_server_origin(&opts.server_url);
+                let target = normalize_server_origin(&opts.server_url);
                 err.body = err.body.with_hint(format!(
                     "if this keystore has never enrolled and you meant to sign up on {target}, run `hgy trust-origin --server {target} --force` first"
                 ));
@@ -3910,13 +3929,14 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     // (`--keystore`, `--mls-state`, `--passphrase-file`, `--passphrase-fd`), with relative paths
     // made absolute and shell-unsafe characters or IPv6 brackets quoted, into `next_command` so
     // running it verbatim reaches the bound origin and exact identity (identical across `--json`
-    // and plain-text output). When an explicit path is non-UTF-8 or contains ASCII control
-    // characters, omit it from `next_command` (never embed lossy replacement chars or raw control
-    // bytes) and print one explicit stderr warning so the caller re-passes it rather than falling
-    // back to the default keystore or default paths.
+    // and plain-text output). The signup token lives encrypted in the keystore so `next_command`
+    // stays short (`verify --code <8-char-code>`) and survives cut-off tool output. When an
+    // explicit path is non-UTF-8 or contains ASCII control characters, omit it from `next_command`
+    // (never embed lossy replacement chars or raw control bytes) and print one explicit stderr
+    // warning so the caller re-passes it rather than falling back to the default keystore or
+    // default paths.
     let (global_flags, omitted_path_flags) = format_signup_next_command_globals(opts);
-    let next_command =
-        format!("hgy {global_flags}verify --token {validated_token} --code <8-char-code>");
+    let next_command = format!("hgy {global_flags}verify --code <8-char-code>");
     if opts.json_output {
         println!(
             "{}",
@@ -3926,6 +3946,10 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 "next_command": next_command,
             }))
             .unwrap_or_default()
+        );
+    } else if resend {
+        println!(
+            "New verification code dispatched (one-time signup email only; use only the newest code). Complete with:\n  {next_command}"
         );
     } else {
         println!(
@@ -3966,29 +3990,47 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             other => return Err(unexpected_arg_err("verify", other)),
         }
     }
-    let raw_token = match (token, signup_token_alias) {
+    let explicit_token = match (token, signup_token_alias) {
         (Some(t), Some(a)) if t != a => {
             return Err(bad_input(
                 "pass either --token or --signup-token, not both with different values",
             ));
         }
-        (Some(t), _) | (None, Some(t)) => t,
-        (None, None) => {
-            return Err(bad_input(
-                "usage: hgy verify --token <tok> --code <8-char-code> (alias: --signup-token)",
-            ));
-        }
+        (Some(t), _) | (None, Some(t)) => Some(validate_signup_token(&t)?),
+        (None, None) => None,
     };
-    let signup_token = validate_signup_token(&raw_token)?;
     let verification_code = validate_verification_code(&code.ok_or_else(|| {
-        bad_input("usage: hgy verify --token <tok> --code <8-char-code> (alias: --signup-token)")
+        bad_input("usage: hgy verify --code <8-char-code> [--token <tok>] (alias: --signup-token)")
     })?)?;
     let client = BbaHttpClient::from_opts(opts);
     client.validate_transport_policy()?;
     let pass = require_passphrase(opts)?;
-    let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    ks.ensure_can_bind_origin(&opts.server_url)
-        .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
+    let verify_server_url = opts.server_url.clone();
+    let prep_now_ms = hooks_runtime::now_unix_ms();
+    let (ks, prep) = update_keystore_if_changed(&opts.keystore_path, pass, |latest| {
+        signup_pending::prepare_verify_in_locked_keystore(
+            latest,
+            explicit_token.as_deref(),
+            &verify_server_url,
+            prep_now_ms,
+            validate_signup_token,
+        )
+    })
+    .map_err(keystore_err)?;
+    let signup_token = match prep {
+        signup_pending::VerifyPrepOutcome::Ready { signup_token } => signup_token,
+        signup_pending::VerifyPrepOutcome::OriginForbidden(msg) => {
+            return Err(CliError::local(ErrorCode::Forbidden, msg));
+        }
+        signup_pending::VerifyPrepOutcome::NoPendingSignup => {
+            return Err(signup_pending::no_pending_signup_error());
+        }
+        signup_pending::VerifyPrepOutcome::ExpiredPendingSignup => {
+            return Err(signup_pending::signup_expired_error());
+        }
+        signup_pending::VerifyPrepOutcome::InvalidStoredToken(err) => return Err(err),
+    };
+    let submitted_token = signup_token.clone();
 
     let dev_signer = ks.device_signer().map_err(keystore_err)?;
     let verify_bytes = canonical_signup_verify_bytes(
@@ -4000,6 +4042,16 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     let dev_sig = dev_signer
         .sign_bytes(&verify_bytes)
         .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+
+    let clear_pending_if_terminal = |err: &CliError| {
+        if signup_pending::should_clear_pending_on_verify_error(err) {
+            let _ = update_keystore_if_changed(&opts.keystore_path, pass, |latest| {
+                let cleared =
+                    signup_pending::clear_pending_if_token_matches(latest, &submitted_token);
+                Ok((cleared, ()))
+            });
+        }
+    };
 
     let resp: SignupVerifyResponseDto = match client
         .post_json::<_, SignupVerifyResponseDto>(
@@ -4023,21 +4075,26 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             // trusted for this exact server origin BEFORE signing any ordinary auth challenge
             // (which carries no server-origin field), persist the recovered IDs locally right
             // away so a transient network failure cannot lose them again, and then mint a live
-            // session via a fresh ML-DSA-87 possession challenge.
-            ks.ensure_trusted_origin(&opts.server_url)
-                .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
+            // session via a fresh ML-DSA-87 possession challenge. A non-recoverable `ALREADY_EXISTS`
+            // lacking a valid completion hint clears any matching `pending_signup` entry.
             let Some((recovered_agent_id, recovered_device_id)) = err
                 .body
                 .hint
                 .as_deref()
                 .and_then(parse_completed_signup_hint)
             else {
+                clear_pending_if_terminal(&err);
                 return Err(err);
             };
-            let agent_raw =
-                parse_typed_id(IdKind::Agent, &recovered_agent_id).map_err(|_| err.clone())?;
-            let device_raw =
-                parse_typed_id(IdKind::Device, &recovered_device_id).map_err(|_| err.clone())?;
+            let (Ok(agent_raw), Ok(device_raw)) = (
+                parse_typed_id(IdKind::Agent, &recovered_agent_id),
+                parse_typed_id(IdKind::Device, &recovered_device_id),
+            ) else {
+                clear_pending_if_terminal(&err);
+                return Err(err);
+            };
+            ks.ensure_trusted_origin(&opts.server_url)
+                .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
             let persist_agent = recovered_agent_id.clone();
             let persist_device = recovered_device_id.clone();
             if let Err(save_err) = update_keystore(&opts.keystore_path, pass, |latest| {
@@ -4111,7 +4168,10 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 welcome: None,
             }
         }
-        Err(err) => return Err(err),
+        Err(err) => {
+            clear_pending_if_terminal(&err);
+            return Err(err);
+        }
     };
 
     let agent_id_save = resp.agent_id.clone();
@@ -4141,6 +4201,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         if let Some((ref cmy_id, ref welcome_msg)) = signup_welcome_save {
             latest.record_signup_welcome_seen(cmy_id, welcome_msg);
         }
+        let _ = signup_pending::clear_pending_if_token_matches(latest, &submitted_token);
         Ok(())
     }) {
         Ok((ks_saved, ())) => ks_saved,

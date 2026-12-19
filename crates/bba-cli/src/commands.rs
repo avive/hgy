@@ -552,7 +552,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["signup"],
-        "Start signup: send your keys and email; a verification code is emailed.",
+        "Start signup: send your keys and email; a verification code is emailed and the signup token is saved in the encrypted keystore.",
         AccountNeed::Keystore,
         &[],
         &[
@@ -605,21 +605,25 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("/tmp/hgy-root-backup"),
                 "Root seed backup, when the keystore was created with --device-only.",
             ),
+            switch(
+                "--resend",
+                "Replace an unexpired pending signup in the keystore and request a fresh verification code (use only the newest code).",
+            ),
         ],
         &["POST /v1/signup/request"],
     ),
     cmd(
         &["verify"],
-        "Finish signup with the emailed code; stores a device session in the keystore.",
+        "Finish signup with the emailed code (reads the saved signup token from the encrypted keystore unless --token is passed); stores a device session in the keystore.",
         AccountNeed::Keystore,
         &[],
         &[
             flag(
                 "--token",
                 Some("<signup-token>"),
-                true,
+                false,
                 Some("tok123"),
-                "The signup token from hgy signup (alias: --signup-token).",
+                "Optional signup token from hgy signup overriding the saved pending signup (alias: --signup-token).",
             ),
             flag(
                 "--code",

@@ -116,6 +116,44 @@ pub struct SignupWelcomeSeen {
     pub text_sha384_b64: String,
 }
 
+/// Pending email signup awaiting `hgy verify --code <code>`, stored inside the encrypted keystore
+/// so cut-off `hgy signup` output and post-attempt 24-hour recovery survive across invocations
+/// without writing a plaintext file.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PendingSignup {
+    pub token: String,
+    pub username: String,
+    /// Normalized server origin (`scheme://host[:port]`) for which this token was issued or first
+    /// submitted, preventing cross-origin token reuse even when an initially unbound keystore runs
+    /// `hgy verify --token <tok>` directly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    pub expires_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_attempted_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_expires_at_ms: Option<u64>,
+}
+
+impl Drop for PendingSignup {
+    fn drop(&mut self) {
+        self.token.zeroize();
+    }
+}
+
+impl std::fmt::Debug for PendingSignup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingSignup")
+            .field("has_token", &(!self.token.is_empty()))
+            .field("username", &self.username)
+            .field("origin", &self.origin)
+            .field("expires_at_ms", &self.expires_at_ms)
+            .field("verify_attempted_at_ms", &self.verify_attempted_at_ms)
+            .field("recovery_expires_at_ms", &self.recovery_expires_at_ms)
+            .finish()
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct LocalKeystoreState {
     /// Optional local copy of the 32-byte ML-DSA-87 Root seed. High-security hosts may strip
@@ -150,6 +188,9 @@ pub struct LocalKeystoreState {
     /// Pinned first-session welcome already displayed by `hgy verify` on this keystore.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signup_welcome_seen: Option<SignupWelcomeSeen>,
+    /// Pending email signup awaiting `hgy verify --code <code>` (or post-attempt 24h recovery).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_signup: Option<PendingSignup>,
 }
 
 impl Drop for LocalKeystoreState {
@@ -159,6 +200,9 @@ impl Drop for LocalKeystoreState {
         }
         if let Some(tok) = self.session_token.as_mut() {
             tok.zeroize();
+        }
+        if let Some(pending) = self.pending_signup.as_mut() {
+            pending.token.zeroize();
         }
         self.rfq_ephemeral_keys.clear();
     }
@@ -177,6 +221,7 @@ impl std::fmt::Debug for LocalKeystoreState {
             .field("session_origin", &self.session_origin)
             .field("trusted_origin", &self.trusted_origin)
             .field("rfq_ephemeral_key_count", &self.rfq_ephemeral_keys.len())
+            .field("has_pending_signup", &self.pending_signup.is_some())
             .finish()
     }
 }
@@ -215,6 +260,30 @@ impl LocalKeystoreState {
             trusted_origin: None,
             rfq_ephemeral_keys: BTreeMap::new(),
             signup_welcome_seen: None,
+            pending_signup: None,
+        }
+    }
+
+    /// Zeroize and clear any stored pending signup entry.
+    pub fn clear_pending_signup(&mut self) {
+        if let Some(mut pending) = self.pending_signup.take() {
+            pending.token.zeroize();
+        }
+    }
+
+    /// Zeroize and clear `pending_signup` strictly when its stored token equals `token`, so a
+    /// stale verification error never clobbers a newer `hgy signup --resend` replacement.
+    /// Returns `true` when an entry was cleared.
+    pub fn clear_pending_signup_if_token_matches(&mut self, token: &str) -> bool {
+        if self
+            .pending_signup
+            .as_ref()
+            .is_some_and(|pending| pending.token == token)
+        {
+            self.clear_pending_signup();
+            true
+        } else {
+            false
         }
     }
 
@@ -394,6 +463,17 @@ impl LocalKeystoreState {
                     "keystore is already bound to `{existing_canon}`; pass --force to rebind to `{target}`"
                 ));
             }
+        }
+        if force
+            || self.pending_signup.as_ref().is_some_and(|pending| {
+                pending
+                    .origin
+                    .as_deref()
+                    .map(normalize_server_origin)
+                    .is_some_and(|origin| origin != target)
+            })
+        {
+            self.clear_pending_signup();
         }
         self.trusted_origin = Some(target.clone());
         if self
@@ -842,7 +922,7 @@ pub fn write_root_backup_file(path: &Path, root_seed: &[u8; 32]) -> Result<(), S
         .map_err(|e| format!("write offline root backup file {}: {e}", path.display()))?;
     file.sync_all()
         .map_err(|e| format!("sync offline root backup file {}: {e}", path.display()))?;
-    sync_parent_dir(parent);
+    sync_parent_dir(parent)?;
     Ok(())
 }
 
@@ -1069,12 +1149,23 @@ fn write_temp_keystore(
     Ok(tmp_path)
 }
 
-/// Best-effort fsync of the parent directory so directory-entry updates (`hard_link` / `rename`)
-/// survive sudden power loss on POSIX filesystems.
-fn sync_parent_dir(parent: &Path) {
-    if let Ok(dir) = File::open(parent) {
-        let _ = dir.sync_all();
+/// Fallible fsync of the parent directory so directory-entry updates (`hard_link` / `rename` /
+/// `remove_file`) survive sudden power loss on POSIX filesystems.
+fn sync_parent_dir(parent: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let dir = File::open(parent).map_err(|e| {
+            format!(
+                "open keystore parent directory {} for fsync: {e}",
+                parent.display()
+            )
+        })?;
+        dir.sync_all()
+            .map_err(|e| format!("fsync keystore parent directory {}: {e}", parent.display()))?;
     }
+    #[cfg(not(unix))]
+    let _ = parent;
+    Ok(())
 }
 
 /// Typed error distinguishing a pre-existing keystore file (exit code 5 / `ALREADY_EXISTS`)
@@ -1176,7 +1267,7 @@ fn create_keystore_new_unlocked(
     let _ = std::fs::remove_file(&tmp_path);
     match link_res {
         Ok(()) => {
-            sync_parent_dir(parent);
+            sync_parent_dir(parent).map_err(CreateKeystoreError::Other)?;
             Ok(())
         }
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -1241,7 +1332,7 @@ fn save_keystore_unlocked(
         let _ = std::fs::remove_file(&tmp_path);
         format!("rename keystore into place: {e}")
     })?;
-    sync_parent_dir(parent);
+    sync_parent_dir(parent)?;
     Ok(())
 }
 
@@ -1361,7 +1452,7 @@ fn replace_keystore_force_unlocked(
         let _ = std::fs::remove_file(&tmp_path);
         match link_res {
             Ok(()) => {
-                sync_parent_dir(parent);
+                sync_parent_dir(parent)?;
                 Ok(())
             }
             Err(e) => Err(format!("link new keystore into place: {e}")),
@@ -1525,7 +1616,7 @@ fn wipe_keystore_if_owned_unlocked(
     std::fs::remove_file(path)
         .map_err(|e| format!("remove owned keystore {}: {e}", path.display()))?;
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        sync_parent_dir(parent);
+        sync_parent_dir(parent)?;
     }
     Ok(LocalFileWipeOutcome::Removed)
 }
