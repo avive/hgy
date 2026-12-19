@@ -435,7 +435,8 @@ pub(crate) fn maybe_emit_outdated_warning_once(
         return;
     }
     let install_url = docs_url(INSTALL_DOCS_PATH);
-    let hint = format!("upgrade: {install_url}; check with hgy version --check --json");
+    let hint =
+        format!("upgrade: hgy upgrade (or {install_url}); check with hgy version --check --json");
     let plain = format!("warning: {message} ({hint})");
     emit_structured(
         StderrLevel::Warn,
@@ -513,7 +514,7 @@ pub(crate) fn cli_outdated_error(
         format!("hgy {CLI_VERSION} is older than hgy {hgy_min}, the minimum required by {origin}"),
     );
     err.body.hint = Some(format!(
-        "upgrade hgy to {target} or later: {install_url}; check with hgy version --check --json"
+        "upgrade hgy to {target} or later: hgy upgrade (or {install_url}); check with hgy version --check --json"
     ));
     err
 }

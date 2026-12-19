@@ -33,7 +33,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::process::Command;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinSet;
 use tokio_rustls::TlsAcceptor;
 
@@ -65,6 +65,35 @@ pub struct StaticHttpResponse {
     pub request_id: Option<Option<String>>,
 }
 
+/// Custom HTTP response for [`HttpsTestServerConfig::custom_routes`] supporting extra headers
+/// (e.g. `Location` for `302` redirect refusal tests) and configurable body delays/stalls.
+#[derive(Debug, Clone)]
+pub struct ExtraHttpResponse {
+    pub status_line: String,
+    pub content_type: String,
+    pub extra_headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    pub request_id: Option<Option<String>>,
+    /// Declared `Content-Length` header override (`None` uses `body.len()`).
+    pub declared_content_length: Option<u64>,
+    /// Delay before streaming body after headers (keeps connection open deterministically).
+    pub stall_after_headers_ms: Option<u64>,
+}
+
+impl Default for ExtraHttpResponse {
+    fn default() -> Self {
+        Self {
+            status_line: "200 OK".to_string(),
+            content_type: "application/octet-stream".to_string(),
+            extra_headers: Vec::new(),
+            body: Vec::new(),
+            request_id: None,
+            declared_content_length: None,
+            stall_after_headers_ms: None,
+        }
+    }
+}
+
 /// Configuration for [`HttpsTestServer::start`].
 #[derive(Debug, Clone)]
 pub struct HttpsTestServerConfig {
@@ -76,8 +105,17 @@ pub struct HttpsTestServerConfig {
     pub sse_body: Vec<u8>,
     /// Optional error response override for `GET /v1/events/stream`.
     pub sse_error: Option<StaticHttpResponse>,
+    /// Optional delay after SSE headers before sending `sse_body` and closing (keeps SSE active
+    /// deterministically for concurrency/lock tests).
+    pub sse_delay_before_close_ms: Option<u64>,
     /// Optional response override for `GET /v1/posts`.
     pub posts_response: Option<StaticHttpResponse>,
+    /// Optional `Hgy-Latest-Version` header and `/v1` `hgy_latest` body override.
+    pub hgy_latest_override: Option<String>,
+    /// Optional `Hgy-Min-Version` header override.
+    pub hgy_min_compatible_override: Option<String>,
+    /// Exact `(method, path)` routes served before default 404 fallback (shared by release server doubles).
+    pub custom_routes: Vec<(String, String, ExtraHttpResponse)>,
     /// When `true`, accept PQ TLS 1.3 and read the HTTP request, then stall without replying so
     /// tests can contrast origin-response timeouts against proxy CONNECT timeouts.
     pub stall_origin_response: bool,
@@ -90,7 +128,11 @@ impl Default for HttpsTestServerConfig {
             expected_bearer: None,
             sse_body: Vec::new(),
             sse_error: None,
+            sse_delay_before_close_ms: None,
             posts_response: None,
+            hgy_latest_override: None,
+            hgy_min_compatible_override: None,
+            custom_routes: Vec::new(),
             stall_origin_response: false,
         }
     }
@@ -101,6 +143,7 @@ pub struct HttpsTestServer {
     addr: SocketAddr,
     ca_pem_path: PathBuf,
     request_count: Arc<AtomicUsize>,
+    sse_connect_notify: Arc<Notify>,
     requests_rx: mpsc::UnboundedReceiver<RecordedHttpRequest>,
     tasks: JoinSet<()>,
 }
@@ -127,6 +170,8 @@ impl HttpsTestServer {
         let addr = listener.local_addr()?;
         let request_count = Arc::new(AtomicUsize::new(0));
         let count_for_task = Arc::clone(&request_count);
+        let sse_connect_notify = Arc::new(Notify::new());
+        let sse_notify_for_task = Arc::clone(&sse_connect_notify);
         let (req_tx, requests_rx) = mpsc::unbounded_channel();
         let cfg = Arc::new(config);
 
@@ -136,13 +181,14 @@ impl HttpsTestServer {
             while let Ok((tcp, _)) = listener.accept().await {
                 let acceptor = acceptor.clone();
                 let count = Arc::clone(&count_for_task);
+                let sse_notify = Arc::clone(&sse_notify_for_task);
                 let tx = req_tx.clone();
                 let cfg = Arc::clone(&cfg);
                 conn_tasks.spawn(async move {
                     let Ok(mut tls) = acceptor.accept(tcp).await else {
                         return;
                     };
-                    handle_tls_http1_connection(&mut tls, &count, &tx, &cfg).await;
+                    handle_tls_http1_connection(&mut tls, &count, &sse_notify, &tx, &cfg).await;
                 });
             }
             conn_tasks.abort_all();
@@ -153,9 +199,14 @@ impl HttpsTestServer {
             addr,
             ca_pem_path,
             request_count,
+            sse_connect_notify,
             requests_rx,
             tasks,
         })
+    }
+
+    pub async fn wait_for_sse_connect(&self) {
+        self.sse_connect_notify.notified().await;
     }
 
     pub fn addr(&self) -> SocketAddr {
@@ -279,6 +330,7 @@ async fn read_one_http1_request(
 async fn handle_tls_http1_connection(
     stream: &mut tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
     count: &AtomicUsize,
+    sse_notify: &Notify,
     tx: &mpsc::UnboundedSender<RecordedHttpRequest>,
     cfg: &HttpsTestServerConfig,
 ) {
@@ -295,15 +347,74 @@ async fn handle_tls_http1_connection(
 
     let path = req.target.split('?').next().unwrap_or(req.target.as_str());
     let default_rid = cfg.request_id.as_deref();
+    let latest_ver = cfg.hgy_latest_override.as_deref().unwrap_or(HGY_LATEST);
+    let min_ver = cfg
+        .hgy_min_compatible_override
+        .as_deref()
+        .unwrap_or(HGY_MIN_COMPATIBLE);
 
     if req.method == "GET" && path == "/v1" {
-        let body = format!("{{\"api_version\":\"v1\",\"server_version\":\"{HGY_LATEST}\"}}");
-        write_http1_response(
+        let body = format!(
+            "{{\"api_version\":\"v1\",\"server_version\":\"{HGY_LATEST}\",\"hgy_latest\":\"{latest_ver}\",\"hgy_min_compatible\":\"{min_ver}\"}}"
+        );
+        write_http1_response_with_versions(
             stream,
             "200 OK",
             "application/json",
             body.as_bytes(),
             default_rid,
+            latest_ver,
+            min_ver,
+            &[],
+            None,
+        )
+        .await;
+        return;
+    }
+
+    if let Some((_, _, extra)) = cfg
+        .custom_routes
+        .iter()
+        .find(|(m, p, _)| req.method == *m && path == *p)
+    {
+        let rid = match &extra.request_id {
+            Some(override_rid) => override_rid.as_deref(),
+            None => default_rid,
+        };
+        if let Some(delay_ms) = extra.stall_after_headers_ms {
+            let mut head = format!(
+                "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {latest_ver}\r\nHgy-Min-Version: {min_ver}\r\nConnection: close\r\n",
+                extra.status_line,
+                extra.content_type,
+                extra
+                    .declared_content_length
+                    .unwrap_or(extra.body.len() as u64)
+            );
+            for (k, v) in &extra.extra_headers {
+                head.push_str(&format!("{k}: {v}\r\n"));
+            }
+            if let Some(rid_val) = rid {
+                head.push_str(&format!("X-Request-Id: {rid_val}\r\n"));
+            }
+            head.push_str("\r\n");
+            let _ = stream.write_all(head.as_bytes()).await;
+            let _ = stream.flush().await;
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            let _ = stream.write_all(&extra.body).await;
+            let _ = stream.flush().await;
+            let _ = stream.shutdown().await;
+            return;
+        }
+        write_http1_response_with_versions(
+            stream,
+            &extra.status_line,
+            &extra.content_type,
+            &extra.body,
+            rid,
+            latest_ver,
+            min_ver,
+            &extra.extra_headers,
+            extra.declared_content_length,
         )
         .await;
         return;
@@ -315,22 +426,38 @@ async fn handle_tls_http1_connection(
             expires_in_secs: 900,
         };
         let body = serde_json::to_vec(&dto).unwrap_or_default();
-        write_http1_response(stream, "200 OK", "application/json", &body, default_rid).await;
+        write_http1_response_with_versions(
+            stream,
+            "200 OK",
+            "application/json",
+            &body,
+            default_rid,
+            latest_ver,
+            min_ver,
+            &[],
+            None,
+        )
+        .await;
         return;
     }
 
     if req.method == "GET" && path == "/v1/events/stream" {
+        sse_notify.notify_waiters();
         if let Some(ref err_resp) = cfg.sse_error {
             let rid = match &err_resp.request_id {
                 Some(override_rid) => override_rid.as_deref(),
                 None => default_rid,
             };
-            write_http1_response(
+            write_http1_response_with_versions(
                 stream,
                 &err_resp.status_line,
                 &err_resp.content_type,
                 &err_resp.body,
                 rid,
+                latest_ver,
+                min_ver,
+                &[],
+                None,
             )
             .await;
             return;
@@ -340,25 +467,33 @@ async fn handle_tls_http1_connection(
             if req.header("authorization") != Some(expected_hdr.as_str()) {
                 let err = ApiErrorBody::new(ErrorCode::Unauthorized, "invalid bearer token");
                 let body = serde_json::to_vec(&err).unwrap_or_default();
-                write_http1_response(
+                write_http1_response_with_versions(
                     stream,
                     "401 Unauthorized",
                     "application/json",
                     &body,
                     default_rid,
+                    latest_ver,
+                    min_ver,
+                    &[],
+                    None,
                 )
                 .await;
                 return;
             }
         }
         let mut head = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n"
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {latest_ver}\r\nHgy-Min-Version: {min_ver}\r\nConnection: close\r\n"
         );
         if let Some(rid) = default_rid {
             head.push_str(&format!("X-Request-Id: {rid}\r\n"));
         }
         head.push_str("\r\n");
         let _ = stream.write_all(head.as_bytes()).await;
+        if let Some(delay_ms) = cfg.sse_delay_before_close_ms {
+            let _ = stream.flush().await;
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+        }
         let _ = stream.write_all(&cfg.sse_body).await;
         let _ = stream.flush().await;
         let _ = stream.shutdown().await;
@@ -371,44 +506,74 @@ async fn handle_tls_http1_connection(
                 Some(override_rid) => override_rid.as_deref(),
                 None => default_rid,
             };
-            write_http1_response(
+            write_http1_response_with_versions(
                 stream,
                 &custom.status_line,
                 &custom.content_type,
                 &custom.body,
                 rid,
+                latest_ver,
+                min_ver,
+                &[],
+                None,
             )
             .await;
             return;
         }
         let body = br#"{"items":[],"next_cursor":null,"has_more":false}"#;
-        write_http1_response(stream, "200 OK", "application/json", body, default_rid).await;
+        write_http1_response_with_versions(
+            stream,
+            "200 OK",
+            "application/json",
+            body,
+            default_rid,
+            latest_ver,
+            min_ver,
+            &[],
+            None,
+        )
+        .await;
         return;
     }
 
     let err = ApiErrorBody::new(ErrorCode::NotFound, "mock route not found");
     let body = serde_json::to_vec(&err).unwrap_or_default();
-    write_http1_response(
+    write_http1_response_with_versions(
         stream,
         "404 Not Found",
         "application/json",
         &body,
         default_rid,
+        latest_ver,
+        min_ver,
+        &[],
+        None,
     )
     .await;
 }
 
-async fn write_http1_response(
+#[allow(
+    clippy::too_many_arguments,
+    reason = "test response helper mirrors explicit HTTP response parts"
+)]
+async fn write_http1_response_with_versions(
     stream: &mut tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
     status_line: &str,
     content_type: &str,
     body: &[u8],
     request_id: Option<&str>,
+    latest_ver: &str,
+    min_ver: &str,
+    extra_headers: &[(String, String)],
+    declared_content_length: Option<u64>,
 ) {
+    let cl = declared_content_length.unwrap_or(body.len() as u64);
     let mut head = format!(
-        "HTTP/1.1 {status_line}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n",
-        body.len()
+        "HTTP/1.1 {status_line}\r\nContent-Type: {content_type}\r\nContent-Length: {cl}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {latest_ver}\r\nHgy-Min-Version: {min_ver}\r\nConnection: close\r\n"
     );
+    for (k, v) in extra_headers {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
     if let Some(rid) = request_id {
         head.push_str(&format!("X-Request-Id: {rid}\r\n"));
     }

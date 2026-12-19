@@ -10501,7 +10501,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["verify-release"],
-        "Verify a release SHA384SUMS manifest's ML-DSA-87 signature and SHA-384 digests offline (get SHA384SUMS and SHA384SUMS.mldsa87.sig from the GitHub release).",
+        "Verify a release SHA384SUMS manifest's ML-DSA-87 signature and SHA-384 digests offline (get SHA384SUMS and SHA384SUMS.mldsa87.sig from https://hyperground.net/hgy/v<x.y.z>/).",
         AccountNeed::None,
         &[],
         &[
@@ -10517,14 +10517,14 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<path>"),
                 true,
                 Some("SHA384SUMS"),
-                "Path to the canonical SHA384SUMS manifest file downloaded from the GitHub release.",
+                "Path to the canonical SHA384SUMS manifest file downloaded from https://hyperground.net/hgy/v<x.y.z>/.",
             ),
             flag(
                 "--sig",
                 Some("<path>"),
                 true,
                 Some("SHA384SUMS.mldsa87.sig"),
-                "Path to the detached ML-DSA-87 signature file downloaded from the GitHub release (raw 4627 bytes or base64).",
+                "Path to the detached ML-DSA-87 signature file downloaded from https://hyperground.net/hgy/v<x.y.z>/ (raw 4627 bytes or base64).",
             ),
             repeatable(flag(
                 "--file",
@@ -10542,6 +10542,33 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
         ],
         &[],
+    ),
+    with_since(
+        cmd(
+            &["upgrade"],
+            "Verify and atomically upgrade this hgy binary in place from https://hyperground.net/hgy/<version>/ (uses the embedded ML-DSA-87 release signing key and keeps durable rollback in hgy.previous).",
+            AccountNeed::None,
+            &[],
+            &[
+                flag(
+                    "--version",
+                    Some("<vX.Y.Z>"),
+                    false,
+                    Some("v0.1.11"),
+                    "Target release version tag (e.g. v0.1.11 or 0.1.11; defaults to hgy_latest from GET /v1).",
+                ),
+                switch(
+                    "--allow-downgrade",
+                    "Permit installing a hosted release older than the running hgy (refused when < 0.1.11 and HGY_HOME is set).",
+                ),
+                switch(
+                    "--dry-run",
+                    "Fetch and verify signature, archive digest, archive members, and read-only preflight checks without modifying files or locks.",
+                ),
+            ],
+            &["GET /hgy/{version}/{file}"],
+        ),
+        "0.1.11",
     ),
     // Paid Text Items (CMY-16)
     with_since(

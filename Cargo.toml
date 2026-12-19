@@ -117,6 +117,11 @@ pulldown-cmark = { version = "=0.13.6", default-features = false }
 url = "=2.5.9"
 lexopt = "=0.3.2"
 libc = "=0.2.191"
+# Pure-Rust gzip decompression (`miniz_oxide` backend; zero C zlib) and tar archive reader
+# used strictly in-process by `hgy upgrade` to validate and extract the 3-member release tarball
+# without spawning external `tar` or touching xattrs (Rule 18).
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend", "runtime_detection"] }
+tar = { version = "=0.4.46", default-features = false }
 
 # Fast incremental workspace builds with optimized 3P crypto/schema deps
 # (Argon2id, libcrux, OpenMLS, HPKE, jsonschema) and line-table backtraces.

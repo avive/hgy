@@ -494,7 +494,7 @@ pub(crate) async fn cmd_version(
                 VersionSkewStatus::Outdated | VersionSkewStatus::Unsupported
             ) {
                 println!(
-                    "upgrade: {}",
+                    "upgrade: hgy upgrade (or {})",
                     docs_url("/start/quickstart/#install-the-cli")
                 );
             }

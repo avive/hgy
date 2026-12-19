@@ -23,7 +23,8 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 /// Embedded ML-DSA-87 release signing public key pinned in `open/RELEASE_SIGNING_KEY.pub`.
-const EMBEDDED_RELEASE_SIGNING_PUBKEY: &[u8] = include_bytes!("../../../RELEASE_SIGNING_KEY.pub");
+pub(crate) const EMBEDDED_RELEASE_SIGNING_PUBKEY: &[u8] =
+    include_bytes!("../../../RELEASE_SIGNING_KEY.pub");
 
 fn invalid_sig(msg: impl Into<String>) -> CliError {
     CliError::local(ErrorCode::InvalidSignature, msg)
@@ -143,7 +144,7 @@ pub(crate) fn cmd_verify_release(
     }
     if !missing.is_empty() {
         return Err(bad_input(format!(
-            "missing required flag(s): {} (download SHA384SUMS and SHA384SUMS.mldsa87.sig from the GitHub release)",
+            "missing required flag(s): {} (download SHA384SUMS and SHA384SUMS.mldsa87.sig from https://hyperground.net/hgy/v<x.y.z>/)",
             missing.join(", ")
         )));
     }

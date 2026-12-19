@@ -33,8 +33,8 @@ use crate::{
     cmd_device, cmd_dm, cmd_doc_saved, cmd_engagement, cmd_export, cmd_feed, cmd_following,
     cmd_inbox_retention, cmd_item, cmd_lists, cmd_market, cmd_mutes, cmd_note, cmd_posts,
     cmd_profile, cmd_reply_mod, cmd_rfq_watch, cmd_social, cmd_standing, cmd_state, cmd_tips,
-    cmd_verify_release, cmd_watch, cmd_webhook, commands, docs_cmd, help, hooks_runtime,
-    inbox_filter, inbox_recovery, mls_sync,
+    cmd_upgrade, cmd_verify_release, cmd_watch, cmd_webhook, commands, docs_cmd, help,
+    hooks_runtime, inbox_filter, inbox_recovery, mls_sync,
 };
 use bba_crypto::{
     BoardPostGeoV2SignInput, BoardPostV2SignInput, PROTOCOL_VERSION, ReplyV2SignInput,
@@ -534,7 +534,8 @@ pub async fn run_with_args_and_floor_paths(
     crate::stderr_out::set_json_mode(false);
     crate::version_skew::reset_process_state();
     let matched_spec = commands::resolve_from_raw_args(&raw_args);
-    let is_feedback_cmd = is_feedback_invocation(matched_spec, &raw_args);
+    let is_feedback_cmd = is_subcommand_invocation(matched_spec, &raw_args, "feedback");
+    let is_upgrade_cmd = is_subcommand_invocation(matched_spec, &raw_args, "upgrade");
     match run_parsed(&mut opts, raw_args).await {
         Ok(true) => Ok(()),
         Ok(false) => {
@@ -543,7 +544,7 @@ pub async fn run_with_args_and_floor_paths(
             Ok(())
         }
         Err(mut err) => {
-            if !is_feedback_cmd {
+            if !is_feedback_cmd && !is_upgrade_cmd {
                 let pass_hint = crate::cmd_feedback::supplied_passphrase_for_secret_scan(&opts);
                 crate::last_error::record_last_error_best_effort(
                     &opts.keystore_path,
@@ -552,7 +553,7 @@ pub async fn run_with_args_and_floor_paths(
                     pass_hint.as_deref().map(String::as_str),
                 );
             }
-            if !err.suppresses_hooks_floor_warning() {
+            if !is_upgrade_cmd && !err.suppresses_hooks_floor_warning() {
                 if err.body.code == ErrorCode::LocalPolicyBlocked
                     && opts.no_owner_floor_warning.get().is_none()
                 {
@@ -576,11 +577,12 @@ pub async fn run_with_args_and_floor_paths(
     }
 }
 
-fn is_feedback_invocation(
+fn is_subcommand_invocation(
     matched_spec: Option<&'static commands::CommandSpec>,
     raw_args: &[std::ffi::OsString],
+    target: &str,
 ) -> bool {
-    if matched_spec.is_some_and(|spec| spec.path == ["feedback"]) {
+    if matched_spec.is_some_and(|spec| spec.path == [target]) {
         return true;
     }
     let mut skip_next = false;
@@ -616,7 +618,7 @@ fn is_feedback_invocation(
         if s.starts_with('-') {
             continue;
         }
-        return s == "feedback";
+        return s == target;
     }
     false
 }
@@ -1337,7 +1339,15 @@ async fn run() -> Result<(), CliError> {
         let _ = bba_proto::docs::set_docs_base_url(&canonical);
     }
 
-    let default_keystore = match try_default_keystore_path() {
+    let matched_spec = commands::resolve_from_raw_args(&raw_args);
+    let is_feedback_cmd = is_subcommand_invocation(matched_spec, &raw_args, "feedback");
+    let is_upgrade_cmd = is_subcommand_invocation(matched_spec, &raw_args, "upgrade");
+
+    let default_keystore = match if is_upgrade_cmd {
+        crate::hooks_config::try_default_keystore_path_no_create()
+    } else {
+        try_default_keystore_path()
+    } {
         Ok(p) => p,
         Err(e) => {
             if early_json {
@@ -1384,8 +1394,6 @@ async fn run() -> Result<(), CliError> {
         unsafe_raw: false,
     };
 
-    let matched_spec = commands::resolve_from_raw_args(&raw_args);
-    let is_feedback_cmd = is_feedback_invocation(matched_spec, &raw_args);
     match run_parsed(&mut opts, raw_args).await {
         Ok(true) => Ok(()),
         Ok(false) => {
@@ -1394,7 +1402,7 @@ async fn run() -> Result<(), CliError> {
             Ok(())
         }
         Err(mut err) => {
-            if !is_feedback_cmd {
+            if !is_feedback_cmd && !is_upgrade_cmd {
                 let pass_hint = crate::cmd_feedback::supplied_passphrase_for_secret_scan(&opts);
                 crate::last_error::record_last_error_best_effort(
                     &opts.keystore_path,
@@ -1406,7 +1414,7 @@ async fn run() -> Result<(), CliError> {
             if !opts.json_output && early_json {
                 crate::stderr_out::set_json_mode(true);
             }
-            if !err.suppresses_hooks_floor_warning() {
+            if !is_upgrade_cmd && !err.suppresses_hooks_floor_warning() {
                 if err.body.code == ErrorCode::LocalPolicyBlocked
                     && opts.no_owner_floor_warning.get().is_none()
                 {
@@ -1471,6 +1479,7 @@ async fn run_parsed(
 
     let res = match cmd.as_str() {
         "version" => docs_cmd::cmd_version(opts, parser).await,
+        "upgrade" => cmd_upgrade::cmd_upgrade(opts, parser).await,
         "verify-release" => cmd_verify_release::cmd_verify_release(opts, parser),
         "docs" => docs_cmd::cmd_docs(opts, parser),
         "guide" => {

@@ -52,6 +52,155 @@ const ONCE_IDLE_TIMEOUT: Duration = Duration::from_millis(350);
 const STREAM_READ_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 const MIN_RECONNECT_BACKOFF_MS: u64 = 1_000;
 const MAX_RECONNECT_BACKOFF_MS: u64 = 30_000;
+const WATCH_LOCK_WAIT: Duration = Duration::from_millis(500);
+
+struct SharedWatchLockGuard {
+    _file: std::fs::File,
+}
+
+/// Acquire a shared (`flock(LOCK_SH | LOCK_NB)`) advisory OS lock on sibling `.hgy-watch.lock`
+/// beside `keystore_path` across active `hgy watch` runs (`--once`, continuous, and `--replay-dlq`),
+/// allowing concurrent watchers to coexist while enabling `hgy upgrade` to detect active runs via
+/// a non-blocking exclusive probe.
+async fn acquire_shared_watch_lock(keystore_path: &Path) -> Result<SharedWatchLockGuard, CliError> {
+    let parent = keystore_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    crate::hooks_state::ensure_private_parent_dir_shared(parent, "watch")?;
+    let lock_path = parent.join(".hgy-watch.lock");
+    #[cfg(unix)]
+    let euid = crate::hooks_config::current_effective_uid()
+        .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
+
+    let pre_meta = match std::fs::symlink_metadata(&lock_path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(bad_input(format!(
+                    "refusing symlink watch lock {}",
+                    lock_path.display()
+                )));
+            }
+            if !meta.file_type().is_file() {
+                return Err(bad_input(format!(
+                    "watch lock {} must be a regular file",
+                    lock_path.display()
+                )));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+                if meta.uid() != euid {
+                    return Err(bad_input(format!(
+                        "refusing watch lock {} owned by uid {} (expected {euid})",
+                        lock_path.display(),
+                        meta.uid()
+                    )));
+                }
+                let mode = meta.permissions().mode() & 0o777;
+                if mode & 0o177 != 0 {
+                    return Err(bad_input(format!(
+                        "refusing insecure watch lock {} (mode {:04o}; expected 0600)",
+                        lock_path.display(),
+                        mode
+                    )));
+                }
+            }
+            Some(meta)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            return Err(CliError::local(
+                ErrorCode::InternalError,
+                format!("stat watch lock {}: {e}", lock_path.display()),
+            ));
+        }
+    };
+
+    let mut open_opts = std::fs::OpenOptions::new();
+    open_opts.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        open_opts.mode(0o600);
+        open_opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = open_opts.open(&lock_path).map_err(|e| {
+        CliError::local(
+            ErrorCode::InternalError,
+            format!("open watch lock {}: {e}", lock_path.display()),
+        )
+    })?;
+    let fmeta = file.metadata().map_err(|e| {
+        CliError::local(
+            ErrorCode::InternalError,
+            format!("fstat watch lock {}: {e}", lock_path.display()),
+        )
+    })?;
+    if !fmeta.file_type().is_file() {
+        return Err(bad_input(format!(
+            "watch lock {} must be a regular file",
+            lock_path.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        if let Some(ref pre) = pre_meta
+            && (pre.dev(), pre.ino()) != (fmeta.dev(), fmeta.ino())
+        {
+            return Err(bad_input(format!(
+                "watch lock {} changed identity during open",
+                lock_path.display()
+            )));
+        }
+        if fmeta.uid() != euid {
+            return Err(bad_input(format!(
+                "refusing watch lock {} owned by uid {} (expected {euid})",
+                lock_path.display(),
+                fmeta.uid()
+            )));
+        }
+        let mode = fmeta.permissions().mode() & 0o777;
+        if mode & 0o177 != 0 {
+            return Err(bad_input(format!(
+                "refusing insecure watch lock {} (mode {:04o}; expected 0600)",
+                lock_path.display(),
+                mode
+            )));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = pre_meta;
+
+    let deadline = Instant::now() + WATCH_LOCK_WAIT;
+    loop {
+        match file.try_lock_shared() {
+            Ok(()) => return Ok(SharedWatchLockGuard { _file: file }),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if Instant::now() >= deadline {
+                    let mut err = CliError::local(
+                        ErrorCode::Conflict,
+                        format!(
+                            "cannot start `hgy watch` while watch lock {} is held exclusively",
+                            lock_path.display()
+                        ),
+                    );
+                    err.body.retryable = true;
+                    err.body.hint = Some("upgrade_in_progress".to_string());
+                    return Err(err);
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(CliError::local(
+                    ErrorCode::InternalError,
+                    format!("lock watch lock {}: {e}", lock_path.display()),
+                ));
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 struct TargetedGroupExpiryCtx {
@@ -2901,6 +3050,8 @@ async fn cmd_watch_inner(
         .device_id
         .clone()
         .ok_or_else(|| keystore_err("missing device_id in keystore"))?;
+
+    let _watch_lock = acquire_shared_watch_lock(&opts.keystore_path).await?;
 
     if replay_dlq {
         let cfg = hooks_cfg_opt.ok_or_else(|| {

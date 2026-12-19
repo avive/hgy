@@ -59,6 +59,18 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("watch"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Holds a shared advisory lock on sibling `.hgy-watch.lock` for the full active run (`watch`, `--once`, and `--replay-dlq`) so concurrent watchers coexist while `hgy upgrade` cleanly detects active runs.",
+    },
+    Change {
+        item: Item::Command("verify-release"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Points `--sums`, `--sig`, and help text at `https://hyperground.net/hgy/v<x.y.z>/` instead of GitHub Releases.",
+    },
+    Change {
         item: Item::Route("inbox.watch_sse"),
         version: "0.1.11",
         release: "0.1.11",

@@ -1564,6 +1564,218 @@ impl BbaHttpClient {
         }
     }
 
+    /// Accountless `GET /v1` (`Accept: application/json`) used exclusively by `hgy upgrade` to
+    /// discover `hgy_latest`. Bypasses `server-versions.json` cache writes and `CLI_OUTDATED`
+    /// while still enforcing transport policy, outbound DLP, `[pre_send]` hooks (without
+    /// creating missing `HGY_HOME`), `3xx` redirect refusal, and the 15-second overall deadline.
+    pub async fn get_release_version_latest(&self) -> Result<String, CliError> {
+        let canonical_origin = self.validate_transport_policy()?;
+        bba_safety::scan_outbound_dlp("/v1")?;
+        bba_safety::scan_outbound_dlp("application/json")?;
+        crate::hooks_runtime::enforce_accountless_http_pre_send_read_only(
+            &canonical_origin,
+            Method::GET.as_str(),
+            "/v1",
+            self.unauthed_guard.hooks_config.as_deref(),
+            #[cfg(feature = "test-doubles")]
+            &self.unauthed_guard.floor_paths,
+        )
+        .await?;
+        let url = format!("{canonical_origin}/v1");
+        let started = Instant::now();
+        let resp = self
+            .send_request_with_connect_retry(&Method::GET, &url, self.timeout, || {
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(&url)
+                    .header("user-agent", HGY_USER_AGENT)
+                    .header("accept", "application/json")
+                    .body(Full::new(Bytes::new()))
+                    .map_err(|e| {
+                        CliError::local(ErrorCode::InvalidInput, format!("build HTTP request: {e}"))
+                    })
+            })
+            .await?;
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let request_id = extract_request_id(&headers);
+        if status.is_redirection() {
+            let mut err = CliError::local(
+                ErrorCode::InvalidInput,
+                format!(
+                    "refusing HTTP redirect ({}) from `{url}` during release metadata lookup",
+                    status.as_u16()
+                ),
+            );
+            err.set_request_id(request_id);
+            return Err(err);
+        }
+        let remaining = self.timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            let mut err = CliError::local(
+                ErrorCode::ServiceUnavailable,
+                format!(
+                    "HTTP request timed out after {}s",
+                    self.timeout.as_secs()
+                ),
+            );
+            err.set_request_id(request_id);
+            return Err(err);
+        }
+        let bytes =
+            read_bounded_body_with_cap(resp.into_body(), remaining, remaining, MAX_RESPONSE_BYTES)
+                .await
+                .map_err(|mut err| {
+                    err.set_request_id(request_id.clone());
+                    err
+                })?;
+        if !status.is_success() {
+            return Err(Self::http_error_from_probe(status, &headers, &bytes));
+        }
+        let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| {
+            let mut err = server_shape_error("version metadata");
+            err.set_request_id(request_id.clone());
+            err
+        })?;
+        let latest = value
+            .get("hgy_latest")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                let mut err = server_shape_error("version metadata");
+                err.set_request_id(request_id);
+                err
+            })?;
+        Ok(latest.to_string())
+    }
+
+    /// Accountless bounded GET used exclusively by `hgy upgrade` for release manifests, detached
+    /// signatures, and `.tar.gz` archives.
+    ///
+    /// Retains strict transport policy, PQ TLS 1.3, proxy support, `HGY_TLS_CA_FILE`, outbound
+    /// DLP, accountless `[pre_send]` hooks (without creating missing `HGY_HOME`), `User-Agent`,
+    /// and strict `3xx` redirect refusal, while remaining exempt from `CLI_OUTDATED` and
+    /// `server-versions.json` cache writes and enforcing per-artifact byte caps, overall
+    /// deadlines, and low-speed stall detection. Any `2xx` response exceeding `max_bytes` fails
+    /// closed with `INVALID_SIGNATURE` (exit `3`).
+    pub async fn get_release_bytes_bounded(
+        &self,
+        path_and_query: &str,
+        accept: &str,
+        overall_timeout: Duration,
+        low_speed_stall_timeout: Option<Duration>,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, CliError> {
+        let canonical_origin = self.validate_transport_policy()?;
+        bba_safety::scan_outbound_dlp(path_and_query)?;
+        let decoded_path = percent_decode_for_dlp(path_and_query);
+        if decoded_path != path_and_query {
+            bba_safety::scan_outbound_dlp(&decoded_path)?;
+        }
+        bba_safety::scan_outbound_dlp(accept)?;
+        crate::hooks_runtime::enforce_accountless_http_pre_send_read_only(
+            &canonical_origin,
+            Method::GET.as_str(),
+            path_and_query,
+            self.unauthed_guard.hooks_config.as_deref(),
+            #[cfg(feature = "test-doubles")]
+            &self.unauthed_guard.floor_paths,
+        )
+        .await?;
+
+        let url = format!("{canonical_origin}{path_and_query}");
+        let started = Instant::now();
+        let header_timeout = overall_timeout.min(self.timeout);
+        let resp = self
+            .send_request_with_connect_retry(&Method::GET, &url, header_timeout, || {
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(&url)
+                    .header("user-agent", HGY_USER_AGENT)
+                    .header("accept", accept)
+                    .body(Full::new(Bytes::new()))
+                    .map_err(|e| {
+                        CliError::local(ErrorCode::InvalidInput, format!("build HTTP request: {e}"))
+                    })
+            })
+            .await?;
+
+        let status = resp.status();
+        let resp_headers = resp.headers().clone();
+        let request_id = extract_request_id(&resp_headers);
+        if status.is_redirection() {
+            let mut err = CliError::local(
+                ErrorCode::InvalidInput,
+                format!(
+                    "refusing HTTP redirect ({}) from `{url}` during release download",
+                    status.as_u16()
+                ),
+            );
+            err.set_request_id(request_id);
+            return Err(err);
+        }
+
+        let remaining = overall_timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            let mut err = CliError::local(
+                ErrorCode::ServiceUnavailable,
+                format!(
+                    "release download `{url}` timed out after {}s",
+                    overall_timeout.as_secs()
+                ),
+            );
+            err.set_request_id(request_id);
+            return Err(err);
+        }
+
+        if !status.is_success() {
+            let err_timeout = remaining.min(self.timeout);
+            let err_bytes = read_bounded_body_with_cap(
+                resp.into_body(),
+                err_timeout,
+                err_timeout,
+                MAX_RESPONSE_BYTES,
+            )
+            .await
+            .unwrap_or_default();
+            return Err(Self::http_error_from_probe(
+                status,
+                &resp_headers,
+                &err_bytes,
+            ));
+        }
+
+        if let Some(cl_val) = resp_headers
+            .get(http::header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            && cl_val > max_bytes as u64
+        {
+            let mut err = CliError::local(
+                ErrorCode::InvalidSignature,
+                format!(
+                    "release artifact `{url}` declared Content-Length {cl_val} bytes exceeding maximum safe limit ({max_bytes} bytes)"
+                ),
+            );
+            err.set_request_id(request_id);
+            return Err(err);
+        }
+
+        read_release_body_bounded(
+            resp.into_body(),
+            remaining,
+            low_speed_stall_timeout,
+            max_bytes,
+            &url,
+        )
+        .await
+        .map_err(|mut err| {
+            err.set_request_id(request_id);
+            err
+        })
+    }
+
     /// Accountless HTTP GET requesting a specific `Accept` media type (for example
     /// `text/markdown` on `/c/{slug}.md` and `/p/{id}.md`), enforcing transport policy, outbound
     /// DLP, accountless `[pre_send]` hooks, CLI version compatibility, redirect refusal, and
@@ -3115,6 +3327,91 @@ fn format_non_api_http_error(
         status.as_u16(),
         bytes.len()
     )
+}
+
+async fn read_release_body_bounded(
+    mut body: hyper::body::Incoming,
+    total_timeout: Duration,
+    low_speed_stall_timeout: Option<Duration>,
+    max_bytes: usize,
+    url: &str,
+) -> Result<Vec<u8>, CliError> {
+    const LOW_SPEED_MIN_BYTES: usize = 1024;
+    let mut out = Vec::new();
+    let overall_deadline = tokio::time::Instant::now() + total_timeout;
+    let mut window_start = tokio::time::Instant::now();
+    let mut window_bytes: usize = 0;
+
+    loop {
+        let now = tokio::time::Instant::now();
+        if now >= overall_deadline {
+            return Err(CliError::local(
+                ErrorCode::ServiceUnavailable,
+                format!("timed out reading release download `{url}`"),
+            ));
+        }
+        let next_deadline = match low_speed_stall_timeout {
+            Some(stall) => (window_start + stall).min(overall_deadline),
+            None => overall_deadline,
+        };
+        let frame_res = match tokio::time::timeout_at(next_deadline, body.frame()).await {
+            Ok(Some(res)) => res,
+            Ok(None) => break,
+            Err(_) => {
+                let expired_now = tokio::time::Instant::now();
+                if expired_now >= overall_deadline {
+                    return Err(CliError::local(
+                        ErrorCode::ServiceUnavailable,
+                        format!("timed out reading release download `{url}`"),
+                    ));
+                }
+                let secs = low_speed_stall_timeout.map_or(10, |d| d.as_secs());
+                return Err(CliError::local(
+                    ErrorCode::ServiceUnavailable,
+                    format!("release download `{url}` stalled below 1 KiB / {secs}s"),
+                ));
+            }
+        };
+        let frame = frame_res.map_err(|e| {
+            CliError::local(
+                ErrorCode::ServiceUnavailable,
+                format!("read release response frame from `{url}`: {e}"),
+            )
+        })?;
+        if let Some(chunk) = frame.data_ref() {
+            if out.len().saturating_add(chunk.len()) > max_bytes {
+                return Err(CliError::local(
+                    ErrorCode::InvalidSignature,
+                    format!(
+                        "release artifact `{url}` exceeded maximum safe limit ({max_bytes} bytes)"
+                    ),
+                ));
+            }
+            out.extend_from_slice(chunk);
+            if let Some(stall) = low_speed_stall_timeout
+                && !chunk.is_empty()
+            {
+                let chunk_now = tokio::time::Instant::now();
+                window_bytes = window_bytes.saturating_add(chunk.len());
+                if chunk_now.duration_since(window_start) >= stall
+                    && window_bytes < LOW_SPEED_MIN_BYTES
+                {
+                    return Err(CliError::local(
+                        ErrorCode::ServiceUnavailable,
+                        format!(
+                            "release download `{url}` stalled below 1 KiB / {}s",
+                            stall.as_secs()
+                        ),
+                    ));
+                }
+                if window_bytes >= LOW_SPEED_MIN_BYTES {
+                    window_bytes = 0;
+                    window_start = chunk_now;
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 async fn read_bounded_body_with_cap(

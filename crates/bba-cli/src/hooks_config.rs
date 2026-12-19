@@ -1247,6 +1247,24 @@ pub(crate) fn configured_hgy_home_candidate() -> Result<Option<PathBuf>, CliErro
     )
 }
 
+/// Resolve the default `keystore.json` path without creating any missing `HGY_HOME` directory
+/// (used by read-only preflight / `hgy upgrade` so accountless probes or `--dry-run` leave
+/// `$HGY_HOME` untouched).
+pub(crate) fn try_default_keystore_path_no_create() -> Result<PathBuf, CliError> {
+    if let Some(p) = std::env::var_os("HGY_KEYSTORE")
+        && !p.as_encoded_bytes().iter().all(|b| b.is_ascii_whitespace())
+    {
+        return Ok(crate::expand_user_path(p));
+    }
+    if let Some(hgy_home) = configured_hgy_home_candidate()? {
+        return Ok(hgy_home.join("keystore.json"));
+    }
+    Ok(default_bba_state_path_for_home(
+        env_home_dir().or_else(os_passwd_home_dir).as_deref(),
+        "keystore.json",
+    ))
+}
+
 /// Fallible state-file path resolver honoring validated `HGY_HOME` first, then `$HOME/.hgy` /
 /// `<passwd_home>/.hgy`.
 pub fn try_default_bba_state_path(file_name: &str) -> Result<PathBuf, CliError> {
@@ -1969,9 +1987,28 @@ pub fn load_hooks_config(explicit_cli: Option<&Path>) -> Result<Option<HooksConf
 pub(crate) fn load_hooks_config_detailed(
     explicit_cli: Option<&Path>,
 ) -> Result<LoadedHooks, CliError> {
+    load_hooks_config_detailed_inner(explicit_cli, true)
+}
+
+/// Variant of [`load_hooks_config_detailed`] that never creates a missing `HGY_HOME` directory.
+#[cfg(not(feature = "test-doubles"))]
+pub(crate) fn load_hooks_config_detailed_no_create(
+    explicit_cli: Option<&Path>,
+) -> Result<LoadedHooks, CliError> {
+    load_hooks_config_detailed_inner(explicit_cli, false)
+}
+
+fn load_hooks_config_detailed_inner(
+    explicit_cli: Option<&Path>,
+    create_hgy_home: bool,
+) -> Result<LoadedHooks, CliError> {
     #[cfg(feature = "test-doubles")]
     {
-        load_hooks_config_detailed_with_paths(explicit_cli, &FloorPaths::production())
+        load_hooks_config_detailed_with_paths_inner(
+            explicit_cli,
+            &FloorPaths::production(),
+            create_hgy_home,
+        )
     }
     #[cfg(not(feature = "test-doubles"))]
     {
@@ -1979,12 +2016,13 @@ pub(crate) fn load_hooks_config_detailed(
         let system_floor = Some(Path::new(SYSTEM_FLOOR_HOOKS_PATH));
         #[cfg(not(unix))]
         let system_floor: Option<&Path> = None;
-        load_hooks_layers(
+        load_hooks_layers_inner(
             explicit_cli,
             system_floor,
             true,
             os_passwd_home_dir_strict(),
             env_home_dir(),
+            create_hgy_home,
         )
     }
 }
@@ -2026,6 +2064,23 @@ pub(crate) fn load_hooks_config_detailed_with_paths(
     explicit_cli: Option<&Path>,
     paths: &FloorPaths,
 ) -> Result<LoadedHooks, CliError> {
+    load_hooks_config_detailed_with_paths_inner(explicit_cli, paths, true)
+}
+
+#[cfg(feature = "test-doubles")]
+pub(crate) fn load_hooks_config_detailed_with_paths_no_create(
+    explicit_cli: Option<&Path>,
+    paths: &FloorPaths,
+) -> Result<LoadedHooks, CliError> {
+    load_hooks_config_detailed_with_paths_inner(explicit_cli, paths, false)
+}
+
+#[cfg(feature = "test-doubles")]
+fn load_hooks_config_detailed_with_paths_inner(
+    explicit_cli: Option<&Path>,
+    paths: &FloorPaths,
+    create_hgy_home: bool,
+) -> Result<LoadedHooks, CliError> {
     let passwd_home_res = match &paths.passwd_home {
         Some(res) => res.clone(),
         None => os_passwd_home_dir_strict(),
@@ -2034,23 +2089,29 @@ pub(crate) fn load_hooks_config_detailed_with_paths(
         Some(opt) => opt.clone(),
         None => env_home_dir(),
     };
-    load_hooks_layers(
+    load_hooks_layers_inner(
         explicit_cli,
         paths.system_floor.as_deref(),
         paths.require_system_root_owned,
         passwd_home_res,
         env_home,
+        create_hgy_home,
     )
 }
 
-fn load_hooks_layers(
+fn load_hooks_layers_inner(
     explicit_cli: Option<&Path>,
     system_floor: Option<&Path>,
     require_system_root_owned: bool,
     passwd_home_res: Result<PathBuf, String>,
     env_home: Option<PathBuf>,
+    create_hgy_home: bool,
 ) -> Result<LoadedHooks, CliError> {
-    let hgy_home = resolve_hgy_home_dir()?;
+    let hgy_home = if create_hgy_home {
+        resolve_hgy_home_dir()?
+    } else {
+        configured_hgy_home_candidate()?
+    };
     let passwd_home_opt = passwd_home_res.as_ref().ok().map(PathBuf::as_path);
     let floor_pre_pay_dir = passwd_home_opt.map(|h| h.join(".hgy"));
     let floor_watch_dir = hgy_home.clone().or_else(|| floor_pre_pay_dir.clone());

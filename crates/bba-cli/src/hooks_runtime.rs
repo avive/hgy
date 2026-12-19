@@ -4,13 +4,15 @@
 
 use crate::GlobalOpts;
 use crate::client::CliError;
-#[cfg(not(feature = "test-doubles"))]
-use crate::hooks_config::load_hooks_config_detailed;
-#[cfg(feature = "test-doubles")]
-use crate::hooks_config::load_hooks_config_detailed_with_paths;
 use crate::hooks_config::{
     AccountLifecycleAction, DeviceLifecycleAction, HooksConfig, PostDecryptHookConfig,
     WatchRouteConfig, WatchRouteTarget, os_passwd_home_dir,
+};
+#[cfg(not(feature = "test-doubles"))]
+use crate::hooks_config::{load_hooks_config_detailed, load_hooks_config_detailed_no_create};
+#[cfg(feature = "test-doubles")]
+use crate::hooks_config::{
+    load_hooks_config_detailed_with_paths, load_hooks_config_detailed_with_paths_no_create,
 };
 pub use crate::hooks_state::{
     PrePayLedgerReceipt, WatchDlqAppendOutcome, WatchDlqEntry, acquire_dlq_replay_lock,
@@ -880,10 +882,59 @@ pub(crate) async fn enforce_accountless_http_pre_send(
     hooks_config_path: Option<&Path>,
     #[cfg(feature = "test-doubles")] floor_paths: &crate::hooks_config::FloorPaths,
 ) -> Result<(), CliError> {
+    enforce_accountless_http_pre_send_inner(
+        canonical_origin,
+        method,
+        path,
+        hooks_config_path,
+        true,
+        #[cfg(feature = "test-doubles")]
+        floor_paths,
+    )
+    .await
+}
+
+/// Variant of [`enforce_accountless_http_pre_send`] that never creates a missing `HGY_HOME`
+/// directory (used by `hgy upgrade` so probes and `--dry-run` leave `$HGY_HOME` untouched).
+pub(crate) async fn enforce_accountless_http_pre_send_read_only(
+    canonical_origin: &str,
+    method: &str,
+    path: &str,
+    hooks_config_path: Option<&Path>,
+    #[cfg(feature = "test-doubles")] floor_paths: &crate::hooks_config::FloorPaths,
+) -> Result<(), CliError> {
+    enforce_accountless_http_pre_send_inner(
+        canonical_origin,
+        method,
+        path,
+        hooks_config_path,
+        false,
+        #[cfg(feature = "test-doubles")]
+        floor_paths,
+    )
+    .await
+}
+
+async fn enforce_accountless_http_pre_send_inner(
+    canonical_origin: &str,
+    method: &str,
+    path: &str,
+    hooks_config_path: Option<&Path>,
+    create_hgy_home: bool,
+    #[cfg(feature = "test-doubles")] floor_paths: &crate::hooks_config::FloorPaths,
+) -> Result<(), CliError> {
     #[cfg(feature = "test-doubles")]
-    let loaded = load_hooks_config_detailed_with_paths(hooks_config_path, floor_paths)?;
+    let loaded = if create_hgy_home {
+        load_hooks_config_detailed_with_paths(hooks_config_path, floor_paths)?
+    } else {
+        load_hooks_config_detailed_with_paths_no_create(hooks_config_path, floor_paths)?
+    };
     #[cfg(not(feature = "test-doubles"))]
-    let loaded = load_hooks_config_detailed(hooks_config_path)?;
+    let loaded = if create_hgy_home {
+        load_hooks_config_detailed(hooks_config_path)?
+    } else {
+        load_hooks_config_detailed_no_create(hooks_config_path)?
+    };
     let Some(cfg) = loaded.config else {
         return Ok(());
     };

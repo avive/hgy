@@ -63,6 +63,7 @@ mod cmd_social_stream;
 mod cmd_standing;
 mod cmd_state;
 mod cmd_tips;
+mod cmd_upgrade;
 mod cmd_verify_release;
 mod cmd_watch;
 mod cmd_webhook;

@@ -140,7 +140,7 @@ fn parse_single_stderr_error(stderr: &[u8]) -> Result<Value, String> {
 }
 
 /// Offline checks: Item 20 (`blind first round` help), `bba-8a` help fixes (`directory search
-/// --tag`, `community create --unlisted`, `verify-release` GitHub release help), Item 14 (`group
+/// --tag`, `community create --unlisted`, `verify-release` hyperground.net release help), Item 14 (`group
 /// topic`), Item 21 (all-at-once missing required flags), and Item 25 (`hgy docs` aliases).
 #[tokio::test]
 async fn offline_help_terminology_all_missing_flags_and_docs_aliases() -> TestResult {
@@ -166,7 +166,7 @@ async fn offline_help_terminology_all_missing_flags_and_docs_aliases() -> TestRe
     }
 
     // 2. bba-8a help fixes: directory search --tag is optional; community create --unlisted is live;
-    //    verify-release mentions GitHub release.
+    //    verify-release mentions https://hyperground.net/hgy/v<x.y.z>/.
     let dir_help = run_hgy(&home, None, &["help", "directory", "search"]).await?;
     assert!(dir_help.status.success());
     let dir_txt = String::from_utf8_lossy(&dir_help.stdout);
@@ -191,8 +191,8 @@ async fn offline_help_terminology_all_missing_flags_and_docs_aliases() -> TestRe
     assert!(vr_help.status.success());
     let vr_txt = String::from_utf8_lossy(&vr_help.stdout);
     assert!(
-        vr_txt.contains("GitHub release"),
-        "verify-release help must explain SHA384SUMS/.sig come from the GitHub release:\n{vr_txt}"
+        vr_txt.contains("https://hyperground.net/hgy/v"),
+        "verify-release help must explain SHA384SUMS/.sig come from https://hyperground.net/hgy/v<x.y.z>/:\n{vr_txt}"
     );
 
     // 3. Item 14: unknown group topic action says "group", never "channel".
@@ -214,7 +214,7 @@ async fn offline_help_terminology_all_missing_flags_and_docs_aliases() -> TestRe
         vr_msg.contains("--version")
             && vr_msg.contains("--sums")
             && vr_msg.contains("--sig")
-            && vr_msg.contains("GitHub release"),
+            && vr_msg.contains("https://hyperground.net/hgy/v"),
         "verify-release must report all 3 missing flags at once: {vr_msg}"
     );
 
