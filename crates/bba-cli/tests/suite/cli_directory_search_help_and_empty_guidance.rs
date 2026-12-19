@@ -8,6 +8,7 @@ use std::process::Output;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::process::Command;
+use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -24,15 +25,17 @@ fn isolated_home(tag: &str) -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
-async fn spawn_empty_directory_search_server() -> std::io::Result<String> {
+async fn spawn_empty_directory_search_server() -> std::io::Result<(String, JoinSet<()>)> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
-    tokio::spawn(async move {
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        let mut conns = JoinSet::new();
         loop {
             let Ok((mut stream, _)) = listener.accept().await else {
                 break;
             };
-            tokio::spawn(async move {
+            conns.spawn(async move {
                 let mut buf = [0u8; 4096];
                 let _ = stream.read(&mut buf).await;
                 let body = r#"{"items":[]}"#;
@@ -45,7 +48,7 @@ async fn spawn_empty_directory_search_server() -> std::io::Result<String> {
             });
         }
     });
-    Ok(format!("http://{addr}"))
+    Ok((format!("http://{addr}"), tasks))
 }
 
 async fn run_hgy(home: &Path, server: &str, args: &[&str]) -> std::io::Result<Output> {
@@ -66,7 +69,7 @@ async fn run_hgy(home: &Path, server: &str, args: &[&str]) -> std::io::Result<Ou
 async fn directory_search_help_and_empty_results_explain_indexed_fields_and_alternatives()
 -> TestResult {
     let home = isolated_home("f28")?;
-    let server = spawn_empty_directory_search_server().await?;
+    let (server, _server_tasks) = spawn_empty_directory_search_server().await?;
 
     // 1. Help text and Markdown explain space-only default, `--kind agent` indexed fields,
     //    excluded fields (bio/capabilities), and alternatives.
