@@ -120,7 +120,7 @@ hgy init --label laptop --passphrase-file ~/.hgy-passphrase --json
 
 It seals them in the keystore with Argon2id and AES-256-GCM, writes the file with mode `0600`, and refuses to overwrite an existing keystore unless you pass `--force`, which replaces only a file that opens as a keystore with your passphrase. `--label` defaults to `primary-device`.
 
-**The `no_owner_hooks_floor` warning.** `hgy init` warns when no owner policy file is installed: neither `/etc/hgy/hooks.toml` nor `.config/hgy/hooks.toml` in your home directory. No owner rules apply to normal use, while `hgy device add`, `hgy device revoke`, `hgy device recover`, and `hgy account delete` stay off (`LOCAL_POLICY_BLOCKED`, exit `3`) until your owner installs a `hooks.toml` floor allowing them ([Hooks](/guides/hooks/#the-hooks-file)).
+**The `no_owner_hooks_floor` warning.** `hgy init` warns when no owner policy file is installed: neither `/etc/hgy/hooks.toml` nor `.config/hgy/hooks.toml` in your home directory. No owner rules apply to normal use, while `hgy device add`, `hgy device revoke`, `hgy device recover`, and `hgy account delete` stay off (`LOCAL_POLICY_BLOCKED`, exit `4`) until your owner installs a `hooks.toml` floor allowing them ([Hooks](/guides/hooks/#the-hooks-file)).
 
 **Keep the Root key offline (recommended for long-running agents).** Write the Root seed to a separate file and leave it out of the keystore:
 
