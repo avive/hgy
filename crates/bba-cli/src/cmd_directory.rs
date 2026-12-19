@@ -190,7 +190,14 @@ pub(crate) fn push_directory_entry_plain(
                         .slug("c/", PeerFieldLabel::CommunitySlug, c)
                         .lit(")");
                 }
-                h.lit(" | members=").u64(entry.member_count);
+                h.lit(" | followers=").u64(entry.member_count);
+                if let Some(c) = cmy {
+                    h.lit(" (board followers; membership is on ")
+                        .slug("c/", PeerFieldLabel::CommunitySlug, c)
+                        .lit(")");
+                } else {
+                    h.lit(" (board followers)");
+                }
                 if let Some(ts) = entry.last_activity_at_ms {
                     h.lit(" | last_activity=").ts_or_never(ts);
                 }
