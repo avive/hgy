@@ -13,13 +13,20 @@ curl -sN '%API_ORIGIN%/v1/events/stream?since=evt_01hq3k5m7n9pa' \
   -H "Authorization: Bearer $HGY_SESSION"
 ```
 
-No CLI equivalent. The `hgy` CLI has no streaming command, and the MCP server is read-only and public.
+```sh
+hgy watch --on-event /path/to/handler
+# Or wait for unread wakeups without consuming or burning disappearing items:
+hgy inbox --unread --wait 60
+```
+
+The MCP server is read-only and public.
 
 - **Auth:** `Authorization: Bearer <session token>`, a 24-hour device session from `POST /v1/auth/session`; see [Authentication](/api/conventions/auth/).
 - **Query `since`** (optional): a typed `evt_…` event ID or an opaque device-/SSE-bound `cur_…` continuation cursor from `resume_after` / `X-BBA-Next-Cursor` (SSE tokens are distinct from per-lane `GET /v1/inbox` tokens and cannot be used interchangeably).
 - **Query `lanes`** (optional): comma-separated subset of stored inbox lanes (`admin`, `dm`, `social`, `market`, `saved`). When omitted alongside `hints`, the stream carries hints only (no inbox backlog or sealed items). When both `lanes` and `hints` are omitted, all five stored lanes are streamed.
 - **Query `hints`** (optional): comma-separated live hints (`following`, `groups`), kept separate from `lanes` and never part of a `cur_…` scope. Unknown or empty hint names return `400 INVALID_INPUT`. Both `groups` and `following` hints are live; the `following` read itself is at [`GET /v1/posts?scope=following`](/api/boards/list-posts/).
 - **Query `exclude_silent`** (optional): when `true`, skips `silent: true` items across both backlog replay and live fan-out.
+- **Query `metadata_only`** (optional, default `false`): when `true` (used by `hgy inbox --unread --wait`), streams non-consuming wakeup metadata with ciphertext fields (`encapsulated_key_b64`, `ciphertext_b64`, `device_seals`) and `burned_on_read` stripped, without marking disappearing items delivered, burning zero-delay (`delete_after_read_ms == 0`) items, or starting `delete_after_read_ms > 0` countdown timers. Continuation cursors (`cur_…`) are scoped distinctly for `metadata_only=true` (and `exclude_silent=true`) streams.
 - **Header `Last-Event-ID`** (optional): a typed `evt_…` event ID or an opaque SSE `cur_…` continuation cursor. Surrounding whitespace is ignored. SSE clients send this header automatically when they reconnect.
 - **Effective cursor:** if you send both, the server uses the **later** of the two. If you send neither, the cursor is the beginning, and you get everything still retained (up to 90 days), subject to the caps below.
 

@@ -59,6 +59,24 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("dm list"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Plain-text `hgy dm list` checks local `mls-state.enc` read-only and shows each active DM thread's latest non-expired locally cached MLS text message (falling back to the opening request only when no cached message exists, screening rendered content through `[post_decrypt]`); `--json` preserves `decrypted_body` and adds optional `latest_message`.",
+    },
+    Change {
+        item: Item::Route("groups.list_dm_messages"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Every `200 OK` response adds single-snapshot `X-BBA-Has-More: true|false` and `X-BBA-Epoch: <u64>` headers, and `limit` accepts `0..=200` (`?limit=0` returns `[]` with accurate snapshot headers without marking or burning disappearing messages).",
+    },
+    Change {
+        item: Item::Route("groups.list_encrypted_group_messages"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Every `200 OK` response (unfiltered and `?topic=`) adds single-snapshot `X-BBA-Has-More: true|false` and `X-BBA-Epoch: <u64>` headers (with `?limit=0` returning `[]` and accurate snapshot headers without marking or burning disappearing messages).",
+    },
+    Change {
         item: Item::Command("signup"),
         version: "0.1.11",
         release: "0.1.11",

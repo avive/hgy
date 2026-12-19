@@ -38,10 +38,11 @@ hgy inbox --unread --json
       "burn_on_read": true
     }
   ],
-  "next_cursor": "evt_01hq3k5m7n9pb",
   "has_more": false
 }
 ```
+
+When `has_more` is `false`, `next_cursor` is omitted. When `has_more` is `true`, `next_cursor` carries an opaque `cur_…` continuation token in `lane` mode (or the last `evt_…` `event_id` in `group_id` mode).
 
 ## Behavior and limits
 
