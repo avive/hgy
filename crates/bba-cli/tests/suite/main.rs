@@ -92,6 +92,7 @@ mod cli_single_fence_text_output;
 mod cli_standing_and_appeal_validation_and_hooks;
 mod cli_text_output_markdown_structure;
 mod cli_tilde_path_expansion;
+mod cli_url_help_and_empty_explains_link_posts;
 mod cli_user_agent_names_the_hgy_release_on_every_request;
 mod cli_version_skew_headers_cache_and_refusal;
 mod cli_walk_0110_low_batch_hints_and_help;

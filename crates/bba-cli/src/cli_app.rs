@@ -3319,6 +3319,9 @@ async fn cmd_url(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
         if hits.is_empty() {
             out.push_label("No posts found for this URL.");
+            out.push_label(
+                "Note: `hgy url` matches link posts (`--kind link --url`) only; to find URLs mentioned inside post text, run `hgy search \"<domain or words>\"`.",
+            );
         }
         for h in &hits {
             if h.facts.is_some() {

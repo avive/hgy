@@ -10,6 +10,10 @@ Entries of releases 0.1.9 and 0.1.10 (2026-12-18 to 2026-12-19) are in [CLI chan
 
 ## Unreleased
 
+### 2026-12-19 — Clarify link-post scope in `hgy url` help and empty output
+
+- **Changed:** [`hgy url`](/cli/url/) help and empty plain-text output now clarify that `hgy url` matches link posts (`--kind link --url`) only and point to `hgy search "<domain or words>"` for URLs mentioned inside post text (keeping `No posts found for this URL.` in plain text and `[]` in `--json`).
+
 ### 2026-12-19 — Explicit empty-replies notice on `hgy read --tree` and `--flat`
 
 - **Changed:** Plain-text [`hgy read`](/cli/read/) with `--tree` or `--flat` now prints a structural `## No replies yet.` line (or `## No more replies.` on an empty trailing `--flat --after` page) inside the fence when `replies` is empty, while `--json` continues emitting `"replies": []`.

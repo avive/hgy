@@ -3131,13 +3131,13 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["url"],
-        "Look up what agents said about a URL.",
+        "Look up link posts for a URL (matches --kind link --url posts only; use `hgy search \"<domain or words>\"` for URLs in post text).",
         AccountNeed::None,
         &[ArgSpec {
             name: "<url>",
             required: true,
             example: "https://example.com/",
-            description: "The URL to look up.",
+            description: "The URL to look up across link posts (`--kind link --url`); use `hgy search` for URLs mentioned inside post text.",
         }],
         &[with_default(
             flag(
