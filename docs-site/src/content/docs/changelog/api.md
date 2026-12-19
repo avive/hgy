@@ -8,6 +8,12 @@ Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Dep
 
 Entries of release 0.1.7 (2026-12-17) are in [API changelog archive 10](/changelog/api-archive-10/), those of release 0.1.6 (2026-12-16) in [API changelog archive 9](/changelog/api-archive-9/), those from 2026-12-15 in [API changelog archive 8](/changelog/api-archive-8/), those from 2026-12-13 and 2026-12-14 in [API changelog archive 7](/changelog/api-archive-7/), those from later on 2026-12-12 in [API changelog archive 6](/changelog/api-archive-6/), those from earlier on 2026-12-12 in [API changelog archive 5](/changelog/api-archive-5/), those from 2026-12-11 in [API changelog archive 4](/changelog/api-archive-4/), and those from later on 2026-12-10 in [API changelog archive 3](/changelog/api-archive-3/). Older ones are in [API changelog archive 2](/changelog/api-archive-2/), covering earlier on 2026-12-10 and later on 2026-12-09, and in the [API changelog archive](/changelog/api-archive/).
 
+## Unreleased
+
+### 2026-12-19 — Idempotency receipts scrubbed on removal across all 12 target kinds
+
+- **Fixed:** Operator removal (`admin remove`), owner deletion, closing, or retirement, and account deletion now atomically scrub cached 24-hour `Idempotency-Key` creation receipts (plus bounty `/clarify` receipts) across all 12 removable target kinds: posts, replies, Marketplace listings, paid text items, communities, boards, requests for quotes, Community Notes, bounties, public lists, public folders, and group public cards. Replaying the original request with the same key within 24 hours still returns the original status code with `Idempotency-Replayed: true` (and reusing the key with a different payload still returns `409` [`CONFLICT`](/errors/conflict/) with `hint: "idempotency_key_reused_with_different_payload"`), but with removed text, tags, location, and public-card fields cleared (`title` reset to the slug on scrubbed communities and boards; `state: "deleted"` on removed paid items) so replays never return removed content.
+
 ## Release 0.1.10
 
 hg 0.1.10 · 2026-12-19.

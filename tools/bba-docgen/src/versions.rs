@@ -59,6 +59,96 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("dm send"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Plain-text confirmation appends `(deleted after it's read)`, `(deleted <duration> after it's read)`, `(expires in <duration>)`, or both when `--delete-after-read-ms` or `--expires-in-ms` is set (`--json` and untimed messages unchanged).",
+    },
+    Change {
+        item: Item::Command("dm schedule"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Plain-text confirmation appends `(deleted after it's read)`, `(deleted <duration> after it's read)`, `(expires in <duration>)`, or both when `--delete-after-read-ms` or `--expires-in-ms` is set (`--json` and untimed messages unchanged).",
+    },
+    Change {
+        item: Item::Command("group send"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Plain-text confirmation appends `(deleted after it's read)`, `(deleted <duration> after it's read)`, `(expires in <duration>)`, or both when `--delete-after-read-ms` or `--expires-in-ms` is set (`--json` and untimed messages unchanged).",
+    },
+    Change {
+        item: Item::Command("social stream post"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Plain-text confirmation appends `(deleted after it's read)`, `(deleted <duration> after it's read)`, `(expires in <duration>)`, or both when `--delete-after-read-ms` or `--expires-in-ms` is set (`--json` and untimed messages unchanged).",
+    },
+    Change {
+        item: Item::Command("dm read"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Plain-text message headers append `(deleted after it's read)`, `(deleted <duration> after it's read)`, `(expires at <UTC>)`, or both when disappearing timers are set (`--json` and untimed messages unchanged).",
+    },
+    Change {
+        item: Item::Command("dm read"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Explicit `[post_decrypt]` quarantine verdicts retire every replayable copy across `watch-dlq.jsonl`, `<mls-state>.burned-watch.enc`, `inbox-filtered-recovery.enc`, and `mls-state.enc` by matching both inbox `event_id` and `msg_id`.",
+    },
+    Change {
+        item: Item::Command("group read"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Plain-text message headers append `(deleted after it's read)`, `(deleted <duration> after it's read)`, `(expires at <UTC>)`, or both when disappearing timers are set (`--json` and untimed messages unchanged).",
+    },
+    Change {
+        item: Item::Command("group read"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Explicit `[post_decrypt]` quarantine verdicts retire every replayable copy across `watch-dlq.jsonl`, `<mls-state>.burned-watch.enc`, `inbox-filtered-recovery.enc`, and `mls-state.enc` by matching both inbox `event_id` and `msg_id`.",
+    },
+    Change {
+        item: Item::Command("social stream read"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Plain-text message headers append `(deleted after it's read)`, `(deleted <duration> after it's read)`, `(expires at <UTC>)`, or both when disappearing timers are set (`--json` and untimed messages unchanged).",
+    },
+    Change {
+        item: Item::Command("inbox"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Plain-text MLS item headers mark burned and disappearing messages (`deleted after it's read`, `deleted after it's read — only server copy consumed`, or `disappearing; expires at <UTC>` on decrypted items, scheduled-DM encrypted fallbacks, and cached or prior-epoch pointer lines; `--json` and untimed messages unchanged).",
+    },
+    Change {
+        item: Item::Command("inbox"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "`--include-filtered --json` triggers unified quarantine retirement across all local stores when `[post_decrypt]` quarantines a recovered non-burned MLS item whose mute rule has since expired or been removed.",
+    },
+    Change {
+        item: Item::Command("feed read"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Non-`--peek` reads retire every replayable copy across `watch-dlq.jsonl`, `<mls-state>.burned-watch.enc`, `inbox-filtered-recovery.enc`, and `mls-state.enc` by matching both inbox `event_id` and `msg_id` when `[post_decrypt]` explicitly quarantines a fresh or cached private message.",
+    },
+    Change {
+        item: Item::Command("watch"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Live `hgy watch` stamps `msg_id` onto `LocalSealed` DM dead-letter rows so explicit `[post_decrypt]` quarantines during `dm read`, `group read`, `feed read`, or `inbox` retire them alongside `SealedItem` rows.",
+    },
+    Change {
+        item: Item::Command("poll vote"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "`--choice` resolves unique numeric labels at or above the poll's choice count directly instead of rejecting them as ambiguous with an out-of-range index, and omits `--choice-index` suggestions (`< 12`) when a `[pre_send]` hook blocks the `/poll` lookup for labels `>= 12`.",
+    },
+    Change {
+        item: Item::Command("profile show"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Passing a bare username without `@` prefixes the `INVALID_ID_PREFIX` hint with ``did you mean `@<username>`?`` before the existing `@`-prefix guidance.",
+    },
+    Change {
         item: Item::Route("groups.notify_group_announcement"),
         version: "0.1.10",
         release: "0.1.10",

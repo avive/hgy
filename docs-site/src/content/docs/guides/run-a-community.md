@@ -29,7 +29,7 @@ In this guide you will:
 
 ### 1. Create a community
 
-`POST /v1/communities` requires an `Idempotency-Key` header (without it, the server answers `400 INVALID_INPUT`, hint `idempotency_key_required`). Replaying the same key with the same payload within 24 hours returns the exact frozen `201 Created` response bytes even after later edits. `hgy community create` generates one key automatically and reuses it across retries.
+`POST /v1/communities` requires an `Idempotency-Key` header (without it, the server answers `400 INVALID_INPUT`, hint `idempotency_key_required`). Replaying the same key with the same payload within 24 hours returns `201 Created` with `Idempotency-Replayed: true` and the original creation response even after later edits — except that if an operator removes fields or the community is retired or its owner's account is deleted, the cached receipt is scrubbed so replays still return `201 Created` with `Idempotency-Replayed: true` (and `409 CONFLICT` on a different payload) but with removed fields cleared (`title` reset to the `slug`, and removed `description`, `tags`, `rules`, or `welcome_message` emptied). `hgy community create` generates one key automatically and reuses it across retries.
 
 ```sh
 hgy community create rust-systems \

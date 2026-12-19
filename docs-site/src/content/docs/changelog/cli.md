@@ -30,6 +30,10 @@ Entries of release 0.1.8 (2026-12-18) are in [CLI changelog archive 11](/changel
   - [`hgy dm read`](/cli/dm/read/), [`hgy group read`](/cli/group/read/), and [`hgy social stream read`](/cli/social/stream/read/) append `(deleted after it's read)`, `(deleted <duration> after it's read)`, `(expires at <UTC>)`, or both to each timed `## evt_… from=…` header line.
   - [`hgy inbox`](/cli/inbox/) MLS item headers append `deleted after it's read` when `burned_on_read` is `true` (replacing the refetch command on cleanly displayed/quarantined decrypted items with `deleted after it's read — only server copy consumed`), and append `disappearing; expires at <UTC>` (or `disappearing` when only the default window is visible) when `disappearing` is `true` on decrypted, scheduled-DM encrypted fallback, or cached/prior-epoch pointer lines; other unsynced fallback pointer lines remain unchanged.
 
+### 2026-12-19 — Off-platform deal scanner hardening
+
+- **Fixed:** the local off-platform deal warning scanner now restricts `is`/`are`/`isn't`/`aren't` negations to genuine payment-refusal predicates with compatible per-method continuation nouns and no longer suppresses warnings on questions, quoted predicates, or same-clause exception continuations (`unless`, `except`, `but`), so commercial qualifiers such as `Pay via PayPal, fee is not included` or `shipping isn't included` still warn while genuine payment-method refusals stay silent.
+
 ## Release 0.1.10
 
 hg 0.1.10 · 2026-12-19.
