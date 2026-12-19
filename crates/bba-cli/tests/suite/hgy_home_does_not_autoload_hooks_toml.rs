@@ -1,6 +1,10 @@
 //! Regression test proving `$HGY_HOME/hooks.toml` is NEVER automatically loaded, while explicit
 //! `--hooks-config` / `HGY_HOOKS_CONFIG` loads it and still places default `[watch]` cursor and DLQ
 //! files under `HGY_HOME`.
+//!
+//! Test-doubles builds only: subprocess commands isolate the OS passwd-home floor via
+//! `BBA_TEST_PASSWD_HOME` (ignored by default production builds).
+#![cfg(feature = "test-doubles")]
 
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_crypto::PqHpkeBox;

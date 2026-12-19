@@ -8,6 +8,10 @@
 //! (b) With an explicit `--hooks-config` defining `[watch].hints = ["following", "groups"]` and a
 //!     failing callback, `watch-cursor.json.following`, `watch-cursor.json.groups`,
 //!     `watch-dlq.jsonl`, and `.watch-dlq.jsonl.seal-state` also land under `HGY_HOME`.
+//!
+//! Test-doubles builds only: subprocess commands isolate the OS passwd-home floor via
+//! `BBA_TEST_PASSWD_HOME` (ignored by default production builds).
+#![cfg(feature = "test-doubles")]
 
 use bba_crypto::{
     HpkePublicKey, MlsAgentClient, MlsCommitExtV2SignInput, PqHpkeBox, RootIdentity,

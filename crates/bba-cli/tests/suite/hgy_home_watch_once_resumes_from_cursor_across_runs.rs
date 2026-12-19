@@ -6,6 +6,10 @@
 //!    `watch-cursor.json`, `watch-cursor.json.following`, and `watch-cursor.json.groups` under
 //!    `HGY_HOME` each resume across runs so every stored event, followed post, and group message
 //!    is printed strictly once.
+//!
+//! Test-doubles builds only: subprocess commands isolate the OS passwd-home floor via
+//! `BBA_TEST_PASSWD_HOME` (ignored by default production builds).
+#![cfg(feature = "test-doubles")]
 
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{acquire_mls_state_lock, load_or_init_mls_state};

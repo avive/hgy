@@ -5,6 +5,11 @@
 //! - Never silently `chmod`s any pre-existing directory.
 //! - Treats empty and whitespace-only `HGY_HOME` as unset (`$HOME/.hgy` fallback).
 //! - Expands `~/...` against `$HOME` and creates a missing `HGY_HOME` with mode `0700`.
+//!
+//! Test-doubles builds only: subprocess commands isolate the OS passwd-home floor via
+//! `BBA_TEST_PASSWD_HOME` (ignored by default production builds), and the foreign-UID /
+//! `AlreadyExists` directory checks call `test-doubles`-only helpers.
+#![cfg(feature = "test-doubles")]
 
 use serde_json::Value;
 use std::fs;
@@ -459,7 +464,6 @@ async fn explicit_parent_dir_traversal_foreign_default_and_writable_warnings() -
 
         // 5. Foreign-owned default `~/.hgy`, `~/.config/hgy`, and missing nested subdir under it
         //    must be refused without modifying directory permissions.
-        #[cfg(feature = "test-doubles")]
         {
             use std::os::unix::fs::MetadataExt as _;
             let foreign_home = dir.path().join("foreign-home");

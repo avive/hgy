@@ -3,27 +3,39 @@
 //! - `HGY_KEYSTORE` beats `HGY_HOME`
 //! - `--mls-state` beats `HGY_MLS_STATE` beats sibling inside `HGY_HOME`
 
-use bba_cli::keystore::{LocalKeystoreState, default_keystore_path_with_hgy_home, save_keystore};
+use bba_cli::keystore::default_keystore_path_with_hgy_home;
+#[cfg(feature = "test-doubles")]
+use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::resolve_mls_state_path;
+#[cfg(feature = "test-doubles")]
 use bba_proto::versions::{HGY_LATEST, HGY_MIN_COMPATIBLE};
+#[cfg(feature = "test-doubles")]
 use bba_proto::{
     ApiErrorBody, CreateGroupDto, ErrorCode, GroupDto, IdKind, LivingDocEditPolicy, format_typed_id,
 };
 use std::ffi::OsStr;
+#[cfg(feature = "test-doubles")]
 use std::fs;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "test-doubles"))]
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "test-doubles")]
 use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(feature = "test-doubles")]
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+#[cfg(feature = "test-doubles")]
 use tokio::net::TcpListener;
+#[cfg(feature = "test-doubles")]
 use tokio::sync::oneshot;
+#[cfg(feature = "test-doubles")]
 use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+#[cfg(feature = "test-doubles")]
 struct TempDirGuard(PathBuf);
 
+#[cfg(feature = "test-doubles")]
 impl TempDirGuard {
     fn new(label: &str) -> std::io::Result<Self> {
         let nanos = SystemTime::now()
@@ -45,12 +57,14 @@ impl TempDirGuard {
     }
 }
 
+#[cfg(feature = "test-doubles")]
 impl Drop for TempDirGuard {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
 
+#[cfg(feature = "test-doubles")]
 fn write_mode(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -63,6 +77,7 @@ fn write_mode(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "test-doubles")]
 fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -99,6 +114,9 @@ fn explicit_vars_and_flags_beat_hgy_home_in_deterministic_resolvers() -> TestRes
     Ok(())
 }
 
+/// Subprocess E2E precedence test (`test-doubles` builds only because subprocess commands isolate
+/// the OS passwd-home floor via `BBA_TEST_PASSWD_HOME`, which default production builds ignore).
+#[cfg(feature = "test-doubles")]
 #[tokio::test]
 async fn hgy_home_explicit_flags_and_variables_win_e2e() -> TestResult {
     let dir = TempDirGuard::new("precedence")?;
