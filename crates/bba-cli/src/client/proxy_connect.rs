@@ -16,7 +16,7 @@
 //!   variable's value.
 //! - Writes its own `CONNECT <host>:<port> HTTP/1.1` handshake (with `Host` and optional
 //!   `Proxy-Authorization: Basic` when the proxy URL carries credentials), caps the response head
-//!   at 8 KiB within 10 seconds, preserves the exact HTTP status code, and hands the raw TCP
+//!   at 8 KiB within 15 seconds, preserves the exact HTTP status code, and hands the raw TCP
 //!   stream back to `HttpsConnector` so strict PQ-only TLS 1.3 still runs end to end inside the
 //!   tunnel.
 //! - Never formats or logs proxy credentials in any error, `Debug` output, or inspection struct.
@@ -47,7 +47,7 @@ use tower_service::Service;
 
 /// Maximum time allowed to send the HTTP `CONNECT` request and read the proxy's response head
 /// after TCP connection to the proxy succeeds.
-pub(crate) const PROXY_CONNECT_RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const PROXY_CONNECT_RESPONSE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Maximum size of the HTTP `CONNECT` response head (`8 KiB`), matching `hyper-util`'s cap.
 pub(crate) const MAX_PROXY_CONNECT_HEAD_BYTES: usize = 8 * 1024;
@@ -65,6 +65,9 @@ pub enum NetworkErrorKind {
     ProxyRefused { status: u16 },
     /// HTTP proxy could not be reached or failed to return a valid `CONNECT` response head.
     ProxyUnreachable,
+    /// TLS handshake through an HTTP proxy failed with an unknown peer certificate issuer
+    /// (typically a TLS-intercepting egress proxy whose CA is not trusted via `HGY_TLS_CA_FILE`).
+    TlsIntercepted,
 }
 
 impl NetworkErrorKind {
@@ -77,6 +80,7 @@ impl NetworkErrorKind {
             Self::ProxyUrlInvalid => "proxy_url_invalid",
             Self::ProxyRefused { .. } => "proxy_refused",
             Self::ProxyUnreachable => "proxy_unreachable",
+            Self::TlsIntercepted => "tls_intercepted",
         }
     }
 
@@ -708,17 +712,6 @@ pub(crate) enum ProxyConnectError {
 }
 
 impl ProxyConnectError {
-    /// Whether this connector failure may be retried by idempotent `GET` connect retries.
-    pub(crate) const fn is_retryable(&self) -> bool {
-        match self {
-            Self::UnsupportedScheme { .. }
-            | Self::InvalidUrl { .. }
-            | Self::Refused { .. }
-            | Self::InvalidTargetHost => false,
-            Self::Unreachable { .. } | Self::DirectConnect(_) => true,
-        }
-    }
-
     /// Map a proxy-specific connector failure into its structured [`CliError`] with the shared
     /// [`NetworkErrorKind`] classification. Returns `None` for non-proxy direct failures so the
     /// caller keeps its standard transport error wording.
@@ -787,7 +780,15 @@ impl ProxyConnectError {
                 err.set_network_error(kind);
                 Some(err)
             }
-            Self::DirectConnect(_) | Self::InvalidTargetHost => None,
+            Self::InvalidTargetHost => {
+                let mut err = CliError::local(
+                    ErrorCode::InvalidInput,
+                    "HTTP request URI is missing a valid destination host",
+                );
+                err.body.retryable = false;
+                Some(err)
+            }
+            Self::DirectConnect(_) => None,
         }
     }
 }

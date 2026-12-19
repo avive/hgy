@@ -68,6 +68,10 @@ hyper-rustls = { version = "=0.27.10", default-features = false, features = [
     "http2",
 ] }
 webpki-roots = "=1.0.11"
+# Standard X.509 certificate parser (already in open/Cargo.lock via rcgen) used strictly by
+# CLI-only `ServerCertVerifier` to extract and sanitize peer leaf issuer CN/O for H5 diagnostics
+# (zero hand-written DER walking; Rule 18).
+x509-parser = "=0.18.1"
 rcgen = { version = "=0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 
 # Serialization & errors

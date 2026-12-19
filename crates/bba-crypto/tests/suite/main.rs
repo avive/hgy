@@ -22,3 +22,8 @@ mod release_checksum_signing_and_verification;
 mod rfq_close_v2_canonical_signing;
 mod signing_hubs_canonical_bytes;
 mod signing_primitives_canonical_bytes;
+mod tls_ca_file_certificate_count_cap;
+mod tls_ca_file_real_system_bundle_loads_whole;
+mod tls_ca_file_size_cap_at_one_mib;
+mod tls_ca_file_unaddable_certificate_skipped_with_warning;
+mod tls_issuer_recording_verifier_reports_leaf_issuer;

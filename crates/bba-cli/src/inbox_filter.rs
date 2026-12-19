@@ -38,7 +38,7 @@ const MAX_ACTIVE_DM_THREADS: usize = 250;
 const MAX_MUTE_DM_LOOKUP_PAGES: usize = 200;
 const MAX_REP_CACHE_ENTRIES: usize = 1_024;
 const REP_CACHE_TTL: Duration = Duration::from_secs(300);
-const PROFILE_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
+const PROFILE_LOOKUP_TIMEOUT: Duration = Duration::from_secs(15);
 const WATCH_MUTES_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 const WATCH_EXEMPTIONS_REFRESH_INTERVAL: Duration = Duration::from_secs(300);
 /// Maximum distinct matching rule hashes recorded for one suppressed MLS ciphertext fingerprint.

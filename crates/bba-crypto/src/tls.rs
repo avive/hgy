@@ -13,17 +13,35 @@
 //!   `supported_groups` order). `hgy` enforces strict PQ-only and refuses `PreferPqTls13`.
 
 use crate::CryptoError;
+use rustls::client::WebPkiServerVerifier;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
 use rustls::crypto::aws_lc_rs::{self, cipher_suite, kx_group};
-use rustls::{ClientConfig, RootCertStore, ServerConfig};
+use rustls::{
+    CertificateError, ClientConfig, DigitallySignedStruct, Error as RustlsError, OtherError,
+    RootCertStore, ServerConfig, SignatureScheme,
+};
 use rustls_pki_types::pem::PemObject as _;
-use rustls_pki_types::{CertificateDer, PrivateKeyDer};
+use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+use std::error::Error as StdError;
+use std::fmt;
 use std::io::Read as _;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-/// Maximum allowed byte length for an operator-supplied custom TLS root CA PEM bundle.
+/// Maximum allowed byte length for an operator-supplied custom TLS root CA PEM bundle
+/// (server connectors and strict server callers — strictly unchanged at 64 KiB).
 pub const MAX_TLS_CA_PEM_BYTES: u64 = 64 * 1024;
+
+/// Maximum allowed byte length for a CLI-only custom TLS root CA PEM bundle (`HGY_TLS_CA_FILE`),
+/// sized to load full system CA bundles such as Debian's `ca-certificates.crt` whole.
+pub const MAX_CLI_TLS_CA_PEM_BYTES: u64 = 1024 * 1024;
+
+/// Maximum allowed X.509 certificate count in a CLI-only custom TLS root CA PEM bundle.
+pub const MAX_CLI_TLS_CA_CERTS: usize = 1_000;
+
+/// Maximum ASCII-safe byte length for each sanitized leaf-certificate issuer field (`CN`, `O`).
+pub const MAX_TLS_ISSUER_FIELD_BYTES: usize = 128;
 
 /// Post-quantum TLS 1.3 key-exchange enforcement profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -160,16 +178,41 @@ pub fn build_pq_tls_server_config(
 }
 
 /// Safely read a custom PEM CA bundle from disk (regular file, `<= 64 KiB`, zero symlinks).
+/// Used by all server callers; strictly unchanged at `MAX_TLS_CA_PEM_BYTES`.
 pub fn read_tls_ca_pem_file(path: &Path) -> Result<Vec<u8>, CryptoError> {
+    read_tls_ca_pem_file_with_limit(path, MAX_TLS_CA_PEM_BYTES, false)
+}
+
+/// Safely read a CLI-only custom PEM CA bundle from disk (`HGY_TLS_CA_FILE`: regular file,
+/// `<= 1 MiB`, zero symlinks).
+pub fn read_cli_tls_ca_pem_file(path: &Path) -> Result<Vec<u8>, CryptoError> {
+    read_tls_ca_pem_file_with_limit(path, MAX_CLI_TLS_CA_PEM_BYTES, false)
+}
+
+fn read_tls_ca_pem_file_with_limit(
+    path: &Path,
+    max_bytes: u64,
+    follow_symlink_for_inspect: bool,
+) -> Result<Vec<u8>, CryptoError> {
     let link_meta = std::fs::symlink_metadata(path)
         .map_err(|e| CryptoError::Tls(format!("stat TLS CA file {}: {e}", path.display())))?;
-    if link_meta.file_type().is_symlink() {
-        return Err(CryptoError::Tls(format!(
-            "refusing symlink TLS CA file {}",
-            path.display()
-        )));
-    }
-    if !link_meta.file_type().is_file() {
+    let expected_meta = if link_meta.file_type().is_symlink() {
+        if !follow_symlink_for_inspect {
+            return Err(CryptoError::Tls(format!(
+                "refusing symlink TLS CA file {}",
+                path.display()
+            )));
+        }
+        std::fs::metadata(path).map_err(|e| {
+            CryptoError::Tls(format!(
+                "stat TLS CA symlink target {}: {e}",
+                path.display()
+            ))
+        })?
+    } else {
+        link_meta
+    };
+    if !expected_meta.file_type().is_file() {
         return Err(CryptoError::Tls(format!(
             "TLS CA path {} must be a regular file",
             path.display()
@@ -189,28 +232,378 @@ pub fn read_tls_ca_pem_file(path: &Path) -> Result<Vec<u8>, CryptoError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
-        if meta.dev() != link_meta.dev() || meta.ino() != link_meta.ino() {
+        if meta.dev() != expected_meta.dev() || meta.ino() != expected_meta.ino() {
             return Err(CryptoError::Tls(format!(
                 "TLS CA file {} changed during open",
                 path.display()
             )));
         }
     }
-    if meta.len() > MAX_TLS_CA_PEM_BYTES {
+    if meta.len() > max_bytes {
         return Err(CryptoError::Tls(format!(
-            "TLS CA file {} exceeds maximum size ({MAX_TLS_CA_PEM_BYTES} bytes)",
+            "TLS CA file {} exceeds maximum size ({max_bytes} bytes)",
             path.display()
         )));
     }
     let mut buf = Vec::new();
-    file.take(MAX_TLS_CA_PEM_BYTES + 1)
+    file.take(max_bytes + 1)
         .read_to_end(&mut buf)
         .map_err(|e| CryptoError::Tls(format!("read TLS CA file {}: {e}", path.display())))?;
-    if buf.len() as u64 > MAX_TLS_CA_PEM_BYTES {
+    if buf.len() as u64 > max_bytes {
         return Err(CryptoError::Tls(format!(
-            "TLS CA file {} exceeds maximum size ({MAX_TLS_CA_PEM_BYTES} bytes)",
+            "TLS CA file {} exceeds maximum size ({max_bytes} bytes)",
             path.display()
         )));
     }
     Ok(buf)
+}
+
+/// Sanitized, length-capped `CN` and `O` extracted from a peer leaf certificate's X.509 issuer.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TlsLeafIssuer {
+    pub common_name: Option<String>,
+    pub organization: Option<String>,
+}
+
+impl TlsLeafIssuer {
+    /// Human-readable ASCII-safe summary (`CN=..., O=...`, or `<unknown issuer>` if absent).
+    #[must_use]
+    pub fn display_summary(&self) -> String {
+        match (self.common_name.as_deref(), self.organization.as_deref()) {
+            (Some(cn), Some(org)) => format!("CN={cn}, O={org}"),
+            (Some(cn), None) => format!("CN={cn}"),
+            (None, Some(org)) => format!("O={org}"),
+            (None, None) => "<unknown issuer>".to_string(),
+        }
+    }
+}
+
+/// Lock-free per-client slot capturing the verified peer leaf certificate's issuer on TLS success.
+#[derive(Debug, Default)]
+pub struct TlsIssuerSlot {
+    verified: OnceLock<TlsLeafIssuer>,
+}
+
+impl TlsIssuerSlot {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            verified: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn record_verified(&self, issuer: TlsLeafIssuer) {
+        let _ = self.verified.set(issuer);
+    }
+
+    /// Return the verified peer leaf issuer observed on a successful TLS handshake, if any.
+    #[must_use]
+    pub fn verified_issuer(&self) -> Option<&TlsLeafIssuer> {
+        self.verified.get()
+    }
+}
+
+/// Typed `rustls` certificate error carrying the sanitized **unverified** leaf issuer when
+/// WebPKI verification fails with `CertificateError::UnknownIssuer`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TlsUnknownIssuerError {
+    pub issuer: TlsLeafIssuer,
+}
+
+impl fmt::Display for TlsUnknownIssuerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "unknown certificate issuer (unverified peer certificate issuer: {})",
+            self.issuer.display_summary()
+        )
+    }
+}
+
+impl StdError for TlsUnknownIssuerError {}
+
+/// Walk an error's `source()` chain (including `std::io::Error` and `rustls::Error` wrappers) and
+/// return the [`TlsUnknownIssuerError`] emitted by the CLI verifier wrapper, if present.
+pub fn find_tls_unknown_issuer_error<'a>(
+    err: &'a (dyn StdError + 'static),
+) -> Option<&'a TlsUnknownIssuerError> {
+    let mut cur: Option<&(dyn StdError + 'static)> = Some(err);
+    while let Some(e) = cur {
+        if let Some(found) = e.downcast_ref::<TlsUnknownIssuerError>() {
+            return Some(found);
+        }
+        if let Some(RustlsError::InvalidCertificate(CertificateError::Other(other))) =
+            e.downcast_ref::<RustlsError>()
+            && let Some(found) = other.0.downcast_ref::<TlsUnknownIssuerError>()
+        {
+            return Some(found);
+        }
+        if let Some(io_err) = e.downcast_ref::<std::io::Error>()
+            && let Some(inner) = io_err.get_ref()
+            && let Some(found) = find_tls_unknown_issuer_error(inner)
+        {
+            return Some(found);
+        }
+        cur = e.source();
+    }
+    None
+}
+
+/// Result of inspecting a candidate local CA path (`SSL_CERT_FILE` / `CURL_CA_BUNDLE`) for H5
+/// `tls_intercepted` diagnostic guidance without trusting or modifying it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CliCaBundleInspect {
+    /// Regular non-symlink file passing the CLI 1 MiB / 1,000-cert / valid-PEM checks.
+    RegularValid,
+    /// Symlink whose resolved target is a regular file passing the same checks.
+    SymlinkValid,
+    /// Missing, unreadable, non-regular, broken symlink, over cap, or invalid PEM.
+    Unusable(String),
+}
+
+/// Inspect a candidate CA bundle path (`SSL_CERT_FILE` / `CURL_CA_BUNDLE`) against the CLI's
+/// exact 1 MiB / 1,000-certificate / valid-PEM checks without ever trusting it.
+#[must_use]
+pub fn inspect_cli_tls_ca_candidate(path: &Path) -> CliCaBundleInspect {
+    let link_meta = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) => return CliCaBundleInspect::Unusable(format!("cannot stat path: {e}")),
+    };
+    let is_symlink = link_meta.file_type().is_symlink();
+    let pem = match read_tls_ca_pem_file_with_limit(path, MAX_CLI_TLS_CA_PEM_BYTES, is_symlink) {
+        Ok(bytes) => bytes,
+        Err(e) => return CliCaBundleInspect::Unusable(e.to_string()),
+    };
+    let mut roots = RootCertStore::empty();
+    if let Err(e) = append_cli_root_certs(&mut roots, &pem) {
+        return CliCaBundleInspect::Unusable(e.to_string());
+    }
+    if is_symlink {
+        CliCaBundleInspect::SymlinkValid
+    } else {
+        CliCaBundleInspect::RegularValid
+    }
+}
+
+/// Result of building a CLI-only PQ TLS 1.3 `ClientConfig`.
+pub struct CliTlsClientBuild {
+    pub config: ClientConfig,
+    pub issuer_slot: Arc<TlsIssuerSlot>,
+    /// Warnings for individual certificates inside the custom CA bundle that `rustls` skipped.
+    pub skipped_cert_warnings: Vec<String>,
+}
+
+/// Build a CLI-only `rustls::ClientConfig` enforcing strict PQ TLS 1.3 (AES-256-GCM + PQ key
+/// exchange), rooted in Mozilla's `webpki-roots` plus an optional CLI custom CA bundle (`<= 1 MiB`,
+/// `<= 1,000` certificates, skipping individual unaddable certificates with a warning while
+/// refusing bundles with zero addable certificates), and wrapped with the sanitizing leaf-issuer
+/// recording [`ServerCertVerifier`].
+///
+/// Server callers MUST continue using [`build_pq_tls_client_config`] instead.
+pub fn build_cli_pq_tls_client_config(
+    profile: PqTlsProfile,
+    extra_root_pem: Option<&[u8]>,
+) -> Result<CliTlsClientBuild, CryptoError> {
+    let provider = Arc::new(build_pq_crypto_provider(profile));
+    let mut roots = RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+
+    let skipped_cert_warnings = if let Some(pem) = extra_root_pem {
+        append_cli_root_certs(&mut roots, pem)?
+    } else {
+        Vec::new()
+    };
+
+    let webpki =
+        WebPkiServerVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&provider))
+            .build()
+            .map_err(|e| CryptoError::Tls(format!("build WebPKI server verifier: {e}")))?;
+    let issuer_slot = Arc::new(TlsIssuerSlot::new());
+    let verifier = Arc::new(IssuerRecordingVerifier {
+        inner: webpki,
+        issuer_slot: Arc::clone(&issuer_slot),
+    });
+
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| CryptoError::Tls(format!("configure TLS 1.3 versions: {e}")))?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+
+    Ok(CliTlsClientBuild {
+        config,
+        issuer_slot,
+        skipped_cert_warnings,
+    })
+}
+
+fn append_cli_root_certs(
+    roots: &mut RootCertStore,
+    pem: &[u8],
+) -> Result<Vec<String>, CryptoError> {
+    if pem.len() as u64 > MAX_CLI_TLS_CA_PEM_BYTES {
+        return Err(CryptoError::Tls(format!(
+            "TLS CA bundle exceeds maximum size ({MAX_CLI_TLS_CA_PEM_BYTES} bytes)"
+        )));
+    }
+    let mut total = 0usize;
+    let mut added = 0usize;
+    let mut warnings = Vec::new();
+    for item in CertificateDer::pem_slice_iter(pem) {
+        total += 1;
+        if total > MAX_CLI_TLS_CA_CERTS {
+            return Err(CryptoError::Tls(format!(
+                "TLS CA bundle exceeds maximum certificate count ({MAX_CLI_TLS_CA_CERTS} certificates)"
+            )));
+        }
+        let cert = item.map_err(|e| CryptoError::Tls(format!("invalid root CA PEM: {e}")))?;
+        match roots.add(cert) {
+            Ok(()) => added += 1,
+            Err(e) => warnings.push(format!(
+                "skipped unaddable certificate #{total} in custom TLS CA bundle: {e}"
+            )),
+        }
+    }
+    if added == 0 {
+        return Err(CryptoError::Tls(
+            "custom root CA PEM contained zero usable X.509 certificates".into(),
+        ));
+    }
+    Ok(warnings)
+}
+
+fn is_unsafe_issuer_char(ch: char) -> bool {
+    ch.is_control()
+        || !ch.is_ascii()
+        || matches!(
+            ch,
+            '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
+}
+
+/// Sanitize attacker-controlled X.509 issuer text into ASCII-safe output capped at
+/// [`MAX_TLS_ISSUER_FIELD_BYTES`] (128 bytes), escaping control chars, ANSI escapes, CR/LF,
+/// bidi controls, and non-ASCII characters.
+#[must_use]
+pub fn sanitize_tls_issuer_field(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut pieces: Vec<String> = Vec::new();
+    for ch in trimmed.chars() {
+        if !is_unsafe_issuer_char(ch) {
+            pieces.push(ch.to_string());
+        } else if ch == '\r' {
+            pieces.push("\\r".to_string());
+        } else if ch == '\n' {
+            pieces.push("\\n".to_string());
+        } else if ch == '\t' {
+            pieces.push("\\t".to_string());
+        } else if (ch as u32) <= 0xFF {
+            pieces.push(format!("\\x{:02x}", ch as u32));
+        } else {
+            pieces.push(format!("\\u{{{:04x}}}", ch as u32));
+        }
+    }
+    let total_len: usize = pieces.iter().map(String::len).sum();
+    if total_len <= MAX_TLS_ISSUER_FIELD_BYTES {
+        return Some(pieces.concat());
+    }
+    let budget = MAX_TLS_ISSUER_FIELD_BYTES.saturating_sub(3);
+    let mut out = String::with_capacity(MAX_TLS_ISSUER_FIELD_BYTES);
+    for piece in pieces {
+        if out.len() + piece.len() > budget {
+            break;
+        }
+        out.push_str(&piece);
+    }
+    out.push_str("...");
+    Some(out)
+}
+
+fn extract_sanitized_leaf_issuer(end_entity: &CertificateDer<'_>) -> TlsLeafIssuer {
+    let Ok((_, cert)) = x509_parser::parse_x509_certificate(end_entity.as_ref()) else {
+        return TlsLeafIssuer::default();
+    };
+    let issuer = cert.issuer();
+    let common_name = issuer
+        .iter_common_name()
+        .next()
+        .and_then(|attr| attr.as_str().ok())
+        .and_then(sanitize_tls_issuer_field);
+    let organization = issuer
+        .iter_organization()
+        .next()
+        .and_then(|attr| attr.as_str().ok())
+        .and_then(sanitize_tls_issuer_field);
+    TlsLeafIssuer {
+        common_name,
+        organization,
+    }
+}
+
+#[derive(Debug)]
+struct IssuerRecordingVerifier {
+    inner: Arc<WebPkiServerVerifier>,
+    issuer_slot: Arc<TlsIssuerSlot>,
+}
+
+impl ServerCertVerifier for IssuerRecordingVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, RustlsError> {
+        match self.inner.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        ) {
+            Ok(verified) => {
+                self.issuer_slot
+                    .record_verified(extract_sanitized_leaf_issuer(end_entity));
+                Ok(verified)
+            }
+            Err(RustlsError::InvalidCertificate(CertificateError::UnknownIssuer)) => {
+                let issuer = extract_sanitized_leaf_issuer(end_entity);
+                Err(RustlsError::InvalidCertificate(CertificateError::Other(
+                    OtherError(Arc::new(TlsUnknownIssuerError { issuer })),
+                )))
+            }
+            Err(other) => Err(other),
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, RustlsError> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, RustlsError> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
 }

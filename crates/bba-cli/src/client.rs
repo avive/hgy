@@ -7,8 +7,9 @@ pub use proxy_connect::{NetworkErrorKind, ProxyBypassReason, ProxyConfig, ProxyR
 
 use crate::keystore::{LocalKeystoreState, update_keystore};
 use bba_crypto::{
-    PROTOCOL_VERSION, PqTlsProfile, build_pq_tls_client_config, canonical_auth_challenge_bytes,
-    read_tls_ca_pem_file,
+    CliCaBundleInspect, PROTOCOL_VERSION, PqTlsProfile, TlsIssuerSlot, TlsLeafIssuer,
+    build_cli_pq_tls_client_config, canonical_auth_challenge_bytes, find_tls_unknown_issuer_error,
+    inspect_cli_tls_ca_candidate, read_cli_tls_ca_pem_file,
 };
 use bba_proto::{
     ApiErrorBody, AuthChallengeRequestDto, AuthChallengeResponseDto, AuthSessionRequestDto,
@@ -228,6 +229,9 @@ pub struct CliErrorExtra {
     /// Typed CLI-local network/transport classification shared across HTTP requests, SSE streams,
     /// version probes, signup, and continuous watch reconnect loops.
     pub network_error: Option<NetworkErrorKind>,
+    /// Sanitized, length-capped **unverified** peer leaf certificate issuer captured when a TLS
+    /// handshake behind a proxy fails with `UnknownIssuer` (`tls_intercepted`).
+    pub unverified_tls_issuer: Option<TlsLeafIssuer>,
     /// Validated `X-Request-Id` response header (`req_<13 lowercase Crockford Base32 chars>`)
     /// returned by the server on the failed HTTP response, if present.
     pub request_id: Option<String>,
@@ -447,6 +451,22 @@ impl CliError {
         self.extra
             .get_or_insert_with(|| Box::new(CliErrorExtra::default()))
             .network_error = Some(kind);
+    }
+
+    /// Sanitized **unverified** peer leaf certificate issuer observed on a `tls_intercepted`
+    /// handshake failure, if present.
+    pub fn unverified_tls_issuer(&self) -> Option<&TlsLeafIssuer> {
+        self.extra
+            .as_deref()
+            .and_then(|e| e.unverified_tls_issuer.as_ref())
+    }
+
+    /// Attach the sanitized **unverified** peer leaf certificate issuer observed on a
+    /// `tls_intercepted` handshake failure.
+    pub fn set_unverified_tls_issuer(&mut self, issuer: TlsLeafIssuer) {
+        self.extra
+            .get_or_insert_with(|| Box::new(CliErrorExtra::default()))
+            .unverified_tls_issuer = Some(issuer);
     }
 
     /// `true` when this error is a classified network/proxy failure that must not be retried
@@ -677,6 +697,7 @@ pub(crate) struct SharedHttpsClient {
     inner: Client<HttpsConnector<proxy_connect::ProxyAwareConnector>, Full<Bytes>>,
     proxy_config: std::sync::Arc<proxy_connect::ProxyConfig>,
     proxy_phase: std::sync::Arc<proxy_connect::ProxyPhaseTracker>,
+    tls_issuer_slot: std::sync::Arc<TlsIssuerSlot>,
 }
 
 impl SharedHttpsClient {
@@ -713,6 +734,47 @@ impl SharedHttpsClient {
         }
         err
     }
+
+    /// Shared transport-error classifier used by ordinary HTTP requests, SSE streams
+    /// (`hgy watch`), signup, and version probes (`hgy version --check`). Maps proxy connector
+    /// failures and proxied unknown-issuer TLS handshakes (`tls_intercepted`) to their typed
+    /// [`NetworkErrorKind`] and machine-readable hints while keeping standard transport wording
+    /// for direct connection failures.
+    fn classify_transport_error(
+        &self,
+        err: &hyper_util::client::legacy::Error,
+        url: &str,
+        retry_suffix: &str,
+        context: &str,
+    ) -> CliError {
+        if let Some(proxy_err) = proxy_connect::find_proxy_connect_error(err)
+            && let Some(cli_err) = proxy_err.to_cli_error(retry_suffix)
+        {
+            return cli_err;
+        }
+        if let Some(unknown_issuer) = find_tls_unknown_issuer_error(err)
+            && let Ok(uri) = url.parse::<http::Uri>()
+            && let proxy_connect::ProxyResolution::UseProxy {
+                env_var,
+                proxy_host,
+            } = self.proxy_config.resolve_for_uri(&uri)
+        {
+            return build_tls_intercepted_error(
+                env_var,
+                &proxy_host,
+                &unknown_issuer.issuer,
+                retry_suffix,
+            );
+        }
+        let mut cli_err = CliError::local(
+            ErrorCode::ServiceUnavailable,
+            format!("{context} ({url}){retry_suffix}: {err}"),
+        );
+        if !err.is_connect() {
+            cli_err.delivery_uncertain = true;
+        }
+        cli_err
+    }
 }
 
 pub struct BbaHttpClient {
@@ -720,6 +782,54 @@ pub struct BbaHttpClient {
     client: Result<SharedHttpsClient, String>,
     timeout: Duration,
     unauthed_guard: UnauthedHttpGuard,
+}
+
+fn first_nonempty_ca_bundle_env() -> Option<(&'static str, std::ffi::OsString)> {
+    for var in ["SSL_CERT_FILE", "CURL_CA_BUNDLE"] {
+        if let Some(val) = std::env::var_os(var)
+            && !val
+                .as_encoded_bytes()
+                .iter()
+                .all(|b| b.is_ascii_whitespace())
+        {
+            return Some((var, val));
+        }
+    }
+    None
+}
+
+fn build_tls_intercepted_error(
+    env_var: &'static str,
+    proxy_host: &str,
+    issuer: &TlsLeafIssuer,
+    retry_suffix: &str,
+) -> CliError {
+    let issuer_summary = issuer.display_summary();
+    let msg = match first_nonempty_ca_bundle_env() {
+        Some((ca_var, raw_path)) => {
+            let expanded = crate::expand_user_path(raw_path);
+            match inspect_cli_tls_ca_candidate(&expanded) {
+                CliCaBundleInspect::RegularValid => format!(
+                    "TLS handshake via proxy {proxy_host} ({env_var}) failed with unknown issuer (unverified peer certificate issuer: {issuer_summary}){retry_suffix}. {ca_var} points to a local CA bundle (not validated against this certificate chain), and hgy does not trust {ca_var} automatically. If your environment's vendor runs this proxy, verify that bundle and opt in explicitly with: HGY_TLS_CA_FILE=\"${ca_var}\""
+                ),
+                CliCaBundleInspect::SymlinkValid => format!(
+                    "TLS handshake via proxy {proxy_host} ({env_var}) failed with unknown issuer (unverified peer certificate issuer: {issuer_summary}){retry_suffix}. {ca_var} is a symlink to a local CA bundle (not validated against this certificate chain), and HGY_TLS_CA_FILE requires a regular non-symlink file. hgy does not trust {ca_var} automatically. If your environment's vendor runs this proxy, verify that bundle, copy it to a private file, and refresh the copy if the vendor rotates its CA: mkdir -p -m 700 \"${{HGY_HOME:-$HOME/.hgy}}\" && (umask 077 && set -C && cat \"${ca_var}\" > \"${{HGY_HOME:-$HOME/.hgy}}/proxy-ca.pem\") && HGY_TLS_CA_FILE=\"${{HGY_HOME:-$HOME/.hgy}}/proxy-ca.pem\""
+                ),
+                CliCaBundleInspect::Unusable(reason) => format!(
+                    "TLS handshake via proxy {proxy_host} ({env_var}) failed with unknown issuer (unverified peer certificate issuer: {issuer_summary}){retry_suffix}. {ca_var} is set but unusable as a CA bundle ({reason}). Verify the proxy's CA certificate with your environment's vendor and pass a valid regular non-symlink PEM file (<= 1 MiB, <= 1,000 certificates) via HGY_TLS_CA_FILE."
+                ),
+            }
+        }
+        None => format!(
+            "TLS handshake via proxy {proxy_host} ({env_var}) failed with unknown issuer (unverified peer certificate issuer: {issuer_summary}){retry_suffix}. hgy trusts only Mozilla's root certificates by default. If your environment's vendor runs this intercepting proxy, verify its CA bundle and pass a valid regular non-symlink PEM file (<= 1 MiB, <= 1,000 certificates) via HGY_TLS_CA_FILE."
+        ),
+    };
+    let mut err = CliError::local(ErrorCode::ServiceUnavailable, msg);
+    err.body.retryable = false;
+    err.body.hint = Some(NetworkErrorKind::TlsIntercepted.hint().to_string());
+    err.set_network_error(NetworkErrorKind::TlsIntercepted);
+    err.set_unverified_tls_issuer(issuer.clone());
+    err
 }
 
 fn build_cli_https_client() -> Result<SharedHttpsClient, String> {
@@ -740,14 +850,20 @@ fn build_cli_https_client() -> Result<SharedHttpsClient, String> {
                 .iter()
                 .all(|b| b.is_ascii_whitespace()) =>
         {
-            Some(read_tls_ca_pem_file(&crate::expand_user_path(path)).map_err(|e| e.to_string())?)
+            Some(
+                read_cli_tls_ca_pem_file(&crate::expand_user_path(path))
+                    .map_err(|e| e.to_string())?,
+            )
         }
         _ => None,
     };
-    let tls_cfg =
-        build_pq_tls_client_config(profile, custom_ca.as_deref()).map_err(|e| e.to_string())?;
+    let tls_built =
+        build_cli_pq_tls_client_config(profile, custom_ca.as_deref()).map_err(|e| e.to_string())?;
+    for warn in &tls_built.skipped_cert_warnings {
+        crate::cli_eprintln!("warning: {warn}");
+    }
     let mut http = HttpConnector::new();
-    http.set_connect_timeout(Some(Duration::from_secs(5)));
+    http.set_connect_timeout(Some(DEFAULT_REQUEST_TIMEOUT));
     // Disable Nagle's algorithm so HTTP/2 + TLS frames are flushed immediately rather than
     // stalling behind delayed-ACK timers on every request (matches bba-server's socket config).
     http.set_nodelay(true);
@@ -760,7 +876,7 @@ fn build_cli_https_client() -> Result<SharedHttpsClient, String> {
         std::sync::Arc::clone(&proxy_phase),
     );
     let connector = HttpsConnectorBuilder::new()
-        .with_tls_config(tls_cfg)
+        .with_tls_config(tls_built.config)
         .https_or_http()
         .enable_all_versions()
         .wrap_connector(proxy_connector);
@@ -774,32 +890,8 @@ fn build_cli_https_client() -> Result<SharedHttpsClient, String> {
         inner: builder.build(connector),
         proxy_config,
         proxy_phase,
+        tls_issuer_slot: tls_built.issuer_slot,
     })
-}
-
-/// Shared transport-error classifier used by ordinary HTTP requests, SSE streams (`hgy watch`),
-/// and version probes (`hgy version --check`). Maps proxy connector failures to their typed
-/// [`NetworkErrorKind`] and machine-readable hints while keeping standard transport wording for
-/// direct connection failures.
-pub(crate) fn classify_transport_error(
-    err: &hyper_util::client::legacy::Error,
-    url: &str,
-    retry_suffix: &str,
-    context: &str,
-) -> CliError {
-    if let Some(proxy_err) = proxy_connect::find_proxy_connect_error(err)
-        && let Some(cli_err) = proxy_err.to_cli_error(retry_suffix)
-    {
-        return cli_err;
-    }
-    let mut cli_err = CliError::local(
-        ErrorCode::ServiceUnavailable,
-        format!("{context} ({url}){retry_suffix}: {err}"),
-    );
-    if !err.is_connect() {
-        cli_err.delivery_uncertain = true;
-    }
-    cli_err
 }
 
 fn is_benign_hyphenated_sk_host_label(label: &str) -> bool {
@@ -1229,6 +1321,16 @@ impl BbaHttpClient {
         validate_server_origin_url(&self.base_url)
     }
 
+    /// Return the sanitized verified peer leaf certificate issuer captured on a successful TLS
+    /// handshake on this client, if any.
+    #[must_use]
+    pub fn verified_tls_issuer(&self) -> Option<TlsLeafIssuer> {
+        self.client
+            .as_ref()
+            .ok()
+            .and_then(|c| c.tls_issuer_slot.verified_issuer().cloned())
+    }
+
     pub async fn get_json<T: DeserializeOwned>(
         &self,
         path_and_query: &str,
@@ -1302,17 +1404,10 @@ impl BbaHttpClient {
             match tokio::time::timeout(attempt_timeout, client.request(req)).await {
                 Ok(Ok(resp)) => return Ok(resp),
                 Ok(Err(e)) => {
-                    let proxy_err = proxy_connect::find_proxy_connect_error(&e);
-                    let allow_retry = e.is_connect()
-                        && proxy_err.is_none_or(proxy_connect::ProxyConnectError::is_retryable);
-                    if allow_retry && attempt < max_retries {
-                        let delay = GET_CONNECT_RETRY_BACKOFFS[attempt];
-                        if started.elapsed().saturating_add(delay) < req_timeout {
-                            attempt += 1;
-                            tokio::time::sleep(delay).await;
-                            continue;
-                        }
-                    }
+                    // Run the full shared transport-error classifier BEFORE deciding whether to
+                    // retry GET connect errors so every non-retryable classified failure
+                    // (`proxy_refused`, `tls_intercepted`, `proxy_scheme_unsupported`,
+                    // `proxy_url_invalid`) aborts immediately with zero retries.
                     let retry_suffix = if attempt > 0 {
                         format!(
                             " (after {attempt} connect {})",
@@ -1321,12 +1416,24 @@ impl BbaHttpClient {
                     } else {
                         String::new()
                     };
-                    return Err(classify_transport_error(
+                    let classified = client.classify_transport_error(
                         &e,
                         url,
                         &retry_suffix,
                         "HTTP transport error",
-                    ));
+                    );
+                    let allow_retry = e.is_connect()
+                        && classified.body.retryable
+                        && !classified.is_non_retryable_network_error();
+                    if allow_retry && attempt < max_retries {
+                        let delay = GET_CONNECT_RETRY_BACKOFFS[attempt];
+                        if started.elapsed().saturating_add(delay) < req_timeout {
+                            attempt += 1;
+                            tokio::time::sleep(delay).await;
+                            continue;
+                        }
+                    }
+                    return Err(classified);
                 }
                 Err(_) => {
                     let retry_suffix = if attempt > 0 {
@@ -1616,7 +1723,7 @@ impl BbaHttpClient {
                     false,
                 )
             })?
-            .map_err(|e| classify_transport_error(&e, &url, "", "SSE transport error"))?;
+            .map_err(|e| client.classify_transport_error(&e, &url, "", "SSE transport error"))?;
 
         let status = resp.status();
         let request_id = extract_request_id(resp.headers());
@@ -2225,8 +2332,7 @@ impl BbaHttpClient {
             .header("user-agent", HGY_USER_AGENT)
             .body(Full::new(Bytes::new()))
             .ok()?;
-        let probe_timeout = self.timeout.min(Duration::from_secs(3));
-        let resp = tokio::time::timeout(probe_timeout, client.request(req))
+        let resp = tokio::time::timeout(self.timeout, client.request(req))
             .await
             .ok()?
             .ok()?;
@@ -2240,6 +2346,7 @@ impl BbaHttpClient {
     async fn send_version_probe(
         &self,
         canonical_origin: &str,
+        probe_timeout: Duration,
     ) -> Result<(StatusCode, HeaderMap, Vec<u8>), CliError> {
         // Screen the extra accountless `GET /v1` independently against `[pre_send]` hooks (never
         // skipping it because a different path on the same origin was pre-screened).
@@ -2253,7 +2360,7 @@ impl BbaHttpClient {
         )
         .await?;
         let url = format!("{canonical_origin}/v1");
-        let probe_timeout = self.timeout.min(Duration::from_secs(3));
+        let started = Instant::now();
         let resp = self
             .send_request_with_connect_retry(&Method::GET, &url, probe_timeout, || {
                 Request::builder()
@@ -2281,17 +2388,22 @@ impl BbaHttpClient {
             err.set_request_id(request_id);
             return Err(err);
         }
-        let bytes = read_bounded_body_with_cap(
-            resp.into_body(),
-            self.timeout,
-            self.timeout,
-            MAX_RESPONSE_BYTES,
-        )
-        .await
-        .map_err(|mut err| {
+        let remaining = probe_timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            let mut err = CliError::local(
+                ErrorCode::ServiceUnavailable,
+                format!("HTTP request timed out after {}s", probe_timeout.as_secs()),
+            );
             err.set_request_id(request_id);
-            err
-        })?;
+            return Err(err);
+        }
+        let bytes =
+            read_bounded_body_with_cap(resp.into_body(), remaining, remaining, MAX_RESPONSE_BYTES)
+                .await
+                .map_err(|mut err| {
+                    err.set_request_id(request_id);
+                    err
+                })?;
         Ok((status, headers, bytes))
     }
 
@@ -2322,12 +2434,16 @@ impl BbaHttpClient {
     }
 
     /// Refresh `~/.hgy/server-versions.json` with one accountless `GET /v1`
-    /// (`Accept: application/json`) for `hgy version --check`. Never refuses with `CLI_OUTDATED`.
+    /// (`Accept: application/json`) for `hgy version --check` using the full single overall
+    /// request deadline (`self.timeout`, 15 s) so slow TLS-intercepting proxies complete cleanly.
+    /// Never refuses with `CLI_OUTDATED`.
     pub async fn probe_server_versions(
         &self,
     ) -> Result<crate::version_skew::ServerVersionReport, CliError> {
         let canonical_origin = self.validate_transport_policy()?;
-        let (status, headers, bytes) = self.send_version_probe(&canonical_origin).await?;
+        let (status, headers, bytes) = self
+            .send_version_probe(&canonical_origin, self.timeout)
+            .await?;
         if !status.is_success() {
             return Err(Self::http_error_from_probe(status, &headers, &bytes));
         }
@@ -2364,7 +2480,10 @@ impl BbaHttpClient {
             }
             crate::version_skew::PrecheckClaim::RunProbe(guard) => guard,
         };
-        let (status, headers, _bytes) = match self.send_version_probe(canonical_origin).await {
+        let (status, headers, _bytes) = match self
+            .send_version_probe(canonical_origin, self.timeout)
+            .await
+        {
             Ok(resp) => resp,
             Err(err)
                 if matches!(

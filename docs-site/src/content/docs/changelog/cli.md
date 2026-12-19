@@ -10,6 +10,12 @@ Entries of releases 0.1.9 and 0.1.10 (2026-12-18 to 2026-12-19) are in [CLI chan
 
 ## Unreleased
 
+### 2026-12-19 — CLI-only 1 MiB TLS CA bundle loader, `tls_intercepted` proxy diagnostics, and 15 s request/probe timeouts
+
+- **Changed:** `hgy`'s explicit `HGY_TLS_CA_FILE` opt-in now uses a CLI-only CA bundle loader (`MAX_CLI_TLS_CA_PEM_BYTES = 1 MiB`, up to `1,000` certificates, added beside Mozilla's roots) so full system/egress CA bundles load without manual certificate extraction while keeping strict post-quantum TLS 1.3 enforced and skipping individual unaddable certificates with a stderr warning (still refusing symlinks, >1 MiB, >1,000 certificates, or zero usable certificates with `INVALID_INPUT` exit `2`).
+- **Changed:** Every `hgy` remote HTTP request, TCP/proxy `CONNECT` handshake, mute-filter profile lookup, [`hgy version --check`](/cli/version/) probe, and accountless version-skew / clock probe (`GET /v1`, `HEAD /v1`) now gets at least a 15-second timeout (single overall deadline across headers and body for version probes, removing all 3-second probe caps and 5–10-second connect/lookup caps), so slow TLS-intercepting proxies complete cleanly without timeouts or spurious skew warnings.
+- **Added:** `hgy` never trusts `SSL_CERT_FILE` or `CURL_CA_BUNDLE` automatically. When a TLS handshake through an HTTP proxy fails with an unknown issuer, `hgy` now exits `1` immediately with [`SERVICE_UNAVAILABLE`](/errors/service-unavailable/), `retryable: false`, hint `tls_intercepted` (zero GET connect retries, stopping continuous `hgy watch`, and preserving the hint through `hgy signup`), reporting the sanitized **unverified peer certificate issuer** and — when `SSL_CERT_FILE` or `CURL_CA_BUNDLE` points to a validated local bundle — printing the exact opt-in (`HGY_TLS_CA_FILE="$<VAR>"`) or safe exclusive copy command (`${HGY_HOME:-$HOME/.hgy}/proxy-ca.pem`) for symlinks without claiming bundle provenance.
+
 ### 2026-12-19 — Explicit non-empty output on empty reads, member/audit pages, and empty docs
 
 - **Fixed:** Commands whose plain-text output had nothing to render no longer emit blank lines or empty `<bba-untrusted-data>` fences:

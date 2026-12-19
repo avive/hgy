@@ -1,7 +1,7 @@
-//! Regression test for 0111-S1 M4: when a proxy accepts TCP and stalls during `CONNECT`, outer
-//! request timeouts (`hgy version --check`'s 3-second probe deadline) preserve `proxy_unreachable`
-//! classification and name the proxy variable, whereas a timeout after `CONNECT 200` (while
-//! waiting on the origin server) stays a generic origin timeout rather than `proxy_unreachable`.
+//! Regression test for 0111-S1 M4: when a proxy accepts TCP and stalls during `CONNECT`, the
+//! outer 15-second request timeout preserves `proxy_unreachable` classification and names the
+//! proxy variable, whereas a timeout after `CONNECT 200` (while waiting on the origin server)
+//! stays a generic origin timeout rather than `proxy_unreachable`.
 
 use crate::common::connect_proxy_double::{ConnectProxyDouble, ProxyBehavior};
 use crate::common::https_test_server::{
@@ -18,9 +18,9 @@ async fn proxy_connect_timeout_preserves_proxy_unreachable_while_origin_timeout_
 -> TestResult {
     let dir = proxy_temp_dir("m4-connect-timeout")?;
 
-    // 1. Proxy accepts TCP and reads CONNECT, then stalls forever. `hgy version --check` hits its
-    //    3-second outer timeout before the 10-second CONNECT timeout and MUST still classify as
-    //    `proxy_unreachable` naming `HTTPS_PROXY` and the proxy host.
+    // 1. Proxy accepts TCP and reads CONNECT, then stalls forever. `hgy version --check`'s outer
+    //    15-second request deadline fires mid-`CONNECT` and MUST classify as `proxy_unreachable`
+    //    naming `HTTPS_PROXY` and the proxy host.
     let stall_proxy = ConnectProxyDouble::start(ProxyBehavior::StallConnect).await?;
     let stall_url = stall_proxy.http_url();
     let stall_host = stall_proxy.addr().to_string();
@@ -46,8 +46,8 @@ async fn proxy_connect_timeout_preserves_proxy_unreachable_while_origin_timeout_
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(
-        elapsed.as_secs() < 9,
-        "version --check should hit outer 3s timeout well before 10s CONNECT cap (took {elapsed:?})"
+        elapsed.as_secs() < 20,
+        "stalled CONNECT should abort at the 15s timeout (took {elapsed:?})"
     );
     let parsed: Value = serde_json::from_str(String::from_utf8_lossy(&out.stderr).trim())?;
     assert_eq!(parsed["code"].as_str(), Some("SERVICE_UNAVAILABLE"));
