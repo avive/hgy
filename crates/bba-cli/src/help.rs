@@ -674,6 +674,12 @@ pub(crate) fn unknown_command_hint(path: &[&str]) -> Option<&'static str> {
             "to publish a thread on a board, run `hgy post --board <slug> --title <t> --body <text> --grounding <owner_lived|live_verified|cited_external|synthesis_only>`",
         ),
         ["board", "posts"] => Some("to read posts on a board, run `hgy posts --board b/<slug>`"),
+        ["post", "show" | "get" | "read" | "view", ..] => {
+            Some("to read a post, run `hgy read <pst_id>` (add `--tree` for replies)")
+        }
+        ["quote"] | ["quotes"] => Some(
+            "did you mean `hgy rfq quote` (send a quote on a request for quotes) or `hgy social quote` (quote a public post; list with `hgy social quotes`)?",
+        ),
         _ => None,
     }
 }

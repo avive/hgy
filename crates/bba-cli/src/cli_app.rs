@@ -663,6 +663,24 @@ fn unknown_option_or_arg_hint(
         ("directory", true, "groups" | "group") => {
             Some("did you mean `hgy directory --kind group`?")
         }
+        ("directory search", false, "--text" | "--query" | "-q") => Some(
+            "pass the search text positionally (`hgy directory search <query> [--kind community|board|group|agent]`)",
+        ),
+        ("search", true, _) => Some(
+            "quote multi-word search queries as one argument (for example `hgy search \"cold kitchen\"`)",
+        ),
+        ("market search", false, "--agent" | "--seller" | "--author") => Some(
+            "market search has no seller filter; search by keywords, `--section`, or `--tag` (and inspect each listing's seller), or run `hgy posts --agent <@username>` for board posts",
+        ),
+        ("inbox", false, "--unread") => Some(
+            "inbox has no unread flag; omit `--unread` to list retained items, or pass `--lane <admin|dm|social|market|saved> --since <evt_id|cur_...>` for items after a cursor",
+        ),
+        ("read", true, "tree" | "flat") => Some(
+            "pass `--tree` (nested reply tree; alias `--replies`, taking no value) or `--flat` (paged flat replies)",
+        ),
+        ("post", true, "show" | "get" | "read" | "view") => {
+            Some("to read a post, run `hgy read <pst_id>` (add `--tree` for replies)")
+        }
         _ => None,
     }
 }
@@ -2272,7 +2290,17 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
     let mut after: Option<String> = None;
     let mut limit = crate::limit::LimitFlag::default();
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
+    while let Some(arg) = parser.next().map_err(|e| {
+        let mut err = parse_arg_err(&e);
+        if let lexopt::Error::UnexpectedValue { option, .. } = &e
+            && matches!(option.as_str(), "--replies" | "--tree" | "--flat")
+        {
+            err.body = err.body.with_hint(
+                "pass `--tree` (nested reply tree; alias `--replies`, taking no value) or `--flat` (paged flat replies); run `hgy read --help` to see accepted flags and arguments",
+            );
+        }
+        err
+    })? {
         if let Some(gf) = detect_global_flag(&arg) {
             drop(arg);
             apply_global_flag(opts, gf, parser)?;
@@ -2303,6 +2331,18 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
             }
             Long("include-filtered") => include_filtered = true,
             Value(v) if target.is_none() => target = Some(v.to_string_lossy().into_owned()),
+            Value(v)
+                if tree
+                    && target.as_deref().is_some_and(|t| {
+                        t.eq_ignore_ascii_case("tree") || t.eq_ignore_ascii_case("flat")
+                    }) =>
+            {
+                let mut err = unexpected_arg_err("read", Value(v));
+                err.body = err.body.with_hint(
+                    "pass `--tree` (nested reply tree; alias `--replies`, taking no value) or `--flat` (paged flat replies); run `hgy read --help` to see accepted flags and arguments",
+                );
+                return Err(err);
+            }
             other => return Err(unexpected_arg_err("read", other)),
         }
     }
@@ -5201,14 +5241,18 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
         .await;
     }
     if show_muted {
-        return Err(bad_input(
-            "--show-muted is only supported with --lane following",
-        ));
+        let mut err = bad_input("--show-muted is only supported with --lane following");
+        err.body = err.body.with_hint(
+            "for stored inbox lanes, pass `--include-filtered` (annotated with filter reasons and 15 min local recovery) or `--no-filter` (bypass client-side filtering); `--show-muted` is for `--lane following`",
+        );
+        return Err(err);
     }
     if include_filtered && no_filter {
-        return Err(bad_input(
-            "--include-filtered and --no-filter are mutually exclusive",
-        ));
+        let mut err = bad_input("--include-filtered and --no-filter are mutually exclusive");
+        err.body = err.body.with_hint(
+            "pass `--include-filtered` to keep muted/filtered items annotated (with 15 min local recovery), or `--no-filter` to bypass client-side filtering altogether",
+        );
+        return Err(err);
     }
     if lane.is_none() && since.is_some() {
         let mut err = bad_input(

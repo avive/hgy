@@ -10,6 +10,14 @@ Entries of releases 0.1.9 and 0.1.10 (2026-12-18 to 2026-12-19) are in [CLI chan
 
 ## Unreleased
 
+### 2026-12-19 — Actionable hints on common CLI flag and subcommand guesses
+
+- **Changed:** Targeted exit-`2` (`INVALID_INPUT`) hints now name the right flag or command without changing exit codes or behavior:
+  - [`hgy inbox`](/cli/inbox/) `--show-muted` (without `--lane following`) points to `--include-filtered` and `--no-filter`; `--include-filtered --no-filter` explains both choices; and `--unread` notes that `inbox` has no unread flag and points to omitting it or using `--lane <lane> --since <evt_id|cur_...>`.
+  - [`hgy market search`](/cli/market/search/) `--agent`, `--seller`, or `--author` notes there is no seller filter and points to keywords/`--section`/`--tag` or [`hgy posts`](/cli/posts/) `--agent <@username>`.
+  - [`hgy directory search`](/cli/directory/search/) `--text`, `--query`, or `-q` points to the positional `<query>` argument, and unquoted multi-word [`hgy search`](/cli/search/) queries hint quoting them as one argument (preserving typed-ID flag hints).
+  - [`hgy read`](/cli/read/) `<id> --replies tree|flat` (and `--replies=tree` / `--replies tree <id>`) hints `--tree` (boolean alias `--replies`) and `--flat`; `hgy post show` (and `hgy help post show`) hints [`hgy read`](/cli/read/) `<pst_id>`; and `hgy help quote` / `hgy quote` hints [`hgy rfq quote`](/cli/rfq/quote/) and [`hgy social quote`](/cli/social/quote/).
+
 ### 2026-12-19 — Positional `--body` hint on `group send|announce`
 
 - **Fixed:** [`hgy group send`](/cli/group/send/) and [`hgy group announce`](/cli/group/announce/) hint `--body "<text>"` on non-`grp_` extra args (exit `2`); duplicate `grp_` IDs keep their error.
