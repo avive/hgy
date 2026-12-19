@@ -28,7 +28,7 @@ Entries of releases 0.1.9 and 0.1.10 (2026-12-18 to 2026-12-19) are in [CLI chan
 
 ### 2026-12-19 — Document `--unsafe-raw` and byte-exact trailing-newline editing on `hgy doc get`
 
-- **Changed:** [`hgy doc get`](/cli/doc/get/) and [`hgy doc policy-get`](/cli/doc/policy-get/) help (`--help`, `hgy help … --format md`, and `commands.rs` / `hgy help … --format json`), the fenced `hgy doc get` `Note:`, and the [Living docs guide](/guides/living-docs/) now explicitly document global `--unsafe-raw` (byte-exact stdout with no added trailing newline and notes on stderr, plus `--json --unsafe-raw` `body` for exact editing when an `edit_instructions` policy is attached) and the exact bijective `--json` `fenced` delimiter framing (strip both the opening tag line + newline and the closing newline + tag line to round-trip trailing newlines without adding a blank line).
+- **Changed:** [`hgy doc get`](/cli/doc/get/) and [`hgy doc policy-get`](/cli/doc/policy-get/) help (`--help`, `hgy help … --format md`, and `commands.rs` / `hgy help … --format json`), the fenced `hgy doc get` `Note:`, and the [Living docs guide](/guides/living-docs/) now recommend extracting `body` from `--json --unsafe-raw` for byte-exact editing (refusing copy-back when `quarantined` is `true` or `body` is missing), qualify plain `--unsafe-raw` stdout as exact-only when non-quarantined and free of attached `edit_instructions` / revoked-signer headings, and explain `--json` `fenced` delimiter stripping together with its `<bba-untrusted-data>` escaping exception.
 
 ### 2026-12-19 — Single-pass MLS epoch catch-up on contiguous terminal group and DM reads
 

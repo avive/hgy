@@ -1,18 +1,21 @@
 //! Regression tests for `hgy doc get` / `hgy doc policy-get`:
-//! 1. `doc get --help`, `help doc get --format md`, `doc policy-get --help`, and
-//!    `help doc policy-get --format md` document global `--unsafe-raw`, byte-exact stdout with no
-//!    added trailing newline, and `--json` `fenced` delimiter stripping (`<open>\n` + `\n</close>`).
-//! 2. Round-tripping Markdown documents both WITH and WITHOUT a trailing newline across
-//!    `doc put --body-file` -> `doc get --unsafe-raw` -> `doc put --body-file`,
-//!    `doc get --json --unsafe-raw` (`body`), and `doc get --json` (`fenced` stripped of opening
-//!    tag line + `\n` and closing `\n` + tag line) preserves exact bytes with zero extra blank
-//!    line; default fenced `doc get` text view emits no extra blank line after the doc body and
-//!    prints the updated editing `Note:`.
+//! 1. `doc get --help`, `help doc get --format md`, `doc policy-get --help`,
+//!    `help doc policy-get --format md`, and `help doc get|policy-get --format json` document
+//!    extracting `body` from `--json --unsafe-raw` (refusing copy-back if `quarantined` is `true`
+//!    or `body` is missing), the policy/revoked-signer/quarantine caveats on plain `--unsafe-raw`,
+//!    the `<bba-untrusted-data>` escaping exception on `--json` `fenced`, and canonical
+//!    "Living Document" terminology.
+//! 2. Round-tripping Markdown documents across trailing-newline, no-trailing-newline, empty,
+//!    whitespace-only, literal `<bba-untrusted-data>`, attached `edit_instructions` policy,
+//!    `[post_decrypt]` quarantine, and revoked policy-signer cases verifies exact bytes via
+//!    `--json --unsafe-raw` `body`, fence neutralization in `--json` `fenced`, and the raw stdout
+//!    heading/quarantine behaviors.
 
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -80,26 +83,30 @@ async fn doc_get_and_policy_get_help_documents_unsafe_raw_and_fence_delimiters()
         cmd.output()
     };
 
-    for (label, args, heading) in [
+    for (label, args, heading, raw_caveat) in [
         (
             "doc get --help",
             &["doc", "get", "--help"][..],
             "Raw / editing:",
+            "## Document:",
         ),
         (
             "help doc get --format md",
             &["help", "doc", "get", "--format", "md"][..],
             "**Raw / editing:**",
+            "## Document:",
         ),
         (
             "doc policy-get --help",
             &["doc", "policy-get", "--help"][..],
             "Raw / editing:",
+            "revoked signer",
         ),
         (
             "help doc policy-get --format md",
             &["help", "doc", "policy-get", "--format", "md"][..],
             "**Raw / editing:**",
+            "revoked signer",
         ),
     ] {
         let out = run(args).await?;
@@ -114,25 +121,28 @@ async fn doc_get_and_policy_get_help_documents_unsafe_raw_and_fence_delimiters()
             "{label} must contain `{heading}`:\n{stdout}"
         );
         assert!(
-            stdout.contains("--unsafe-raw"),
-            "{label} must document global `--unsafe-raw`:\n{stdout}"
-        );
-        assert!(
-            stdout.contains("no added newline") && stdout.contains("no added trailing blank line"),
-            "{label} must explain byte-exact stdout with no added newline:\n{stdout}"
-        );
-        assert!(
-            stdout.contains("--json")
-                && stdout.contains("fenced")
+            stdout.contains("--json --unsafe-raw")
                 && stdout.contains("body")
+                && stdout.contains("quarantined")
+                && stdout.contains("refuse copy-back"),
+            "{label} must recommend extracting `--json --unsafe-raw` `body` and refusing copy-back when quarantined or missing `body`:\n{stdout}"
+        );
+        assert!(
+            stdout.contains(raw_caveat) && stdout.contains("no added newline"),
+            "{label} must qualify plain `--unsafe-raw` stdout ({raw_caveat}):\n{stdout}"
+        );
+        assert!(
+            stdout.contains("fenced")
                 && stdout.contains("opening tag line + newline")
-                && stdout.contains("closing newline + tag line"),
-            "{label} must explain `--json` `fenced` delimiter stripping and `body`:\n{stdout}"
+                && stdout.contains("closing newline + tag line")
+                && stdout.contains("<bba-untrusted-data>")
+                && stdout.contains("&lt;"),
+            "{label} must explain `--json` `fenced` delimiter stripping and its literal `<bba-untrusted-data>` escaping exception:\n{stdout}"
         );
     }
 
-    // Machine-readable `hgy help doc get --format json` (source for generated CLI reference)
-    // also documents global `--unsafe-raw` on both `doc get` and `doc policy-get`.
+    // Machine-readable `hgy help doc get|policy-get --format json` (source for generated CLI
+    // reference) uses canonical "Living Document" terminology and points to `--json --unsafe-raw`.
     for sub in ["get", "policy-get"] {
         let out = run(&["help", "doc", sub, "--format", "json"]).await?;
         assert!(
@@ -145,8 +155,14 @@ async fn doc_get_and_policy_get_help_documents_unsafe_raw_and_fence_delimiters()
             .as_str()
             .ok_or("missing summary in help --format json")?;
         assert!(
-            summary.contains("--unsafe-raw"),
-            "generated CLI reference source (`doc {sub}` summary) must document `--unsafe-raw`: {summary}"
+            summary.contains("Living Document"),
+            "generated CLI reference source (`doc {sub}` summary) must use canonical `Living Document`: {summary}"
+        );
+        assert!(
+            summary.contains("--json --unsafe-raw")
+                && summary.contains("body")
+                && summary.contains("quarantined"),
+            "generated CLI reference source (`doc {sub}` summary) must recommend `--json --unsafe-raw` `body` and quarantine check: {summary}"
         );
     }
     Ok(())
@@ -181,17 +197,32 @@ async fn doc_get_roundtrip_preserves_trailing_newline_without_extra_blank_line()
     ks.device_id = Some(device_id.clone());
     ks.username = Some("doc_editor".to_string());
 
-    let keys_json = serde_json::to_string(&bba_proto::AgentDeviceKeysDto {
+    let root_pk_b64 = bba_proto::b64_encode(ks.root_identity()?.public_key_bytes());
+    let dev_sig_pk_b64 = bba_proto::b64_encode(ks.device_signer()?.public_key_bytes());
+    let dev_hpke_pk_b64 = bba_proto::b64_encode(&ks.device.hpke_public_key);
+    let active_keys_json = serde_json::to_string(&bba_proto::AgentDeviceKeysDto {
         agent_id: agent_id.clone(),
-        root_pubkey_b64: bba_proto::b64_encode(ks.root_identity()?.public_key_bytes()),
+        root_pubkey_b64: root_pk_b64.clone(),
         active_devices: vec![bba_proto::PublicDeviceKeyDto {
             device_id: device_id.clone(),
-            signing_pubkey_b64: bba_proto::b64_encode(ks.device_signer()?.public_key_bytes()),
+            signing_pubkey_b64: dev_sig_pk_b64.clone(),
             hpke_suite: ks.device.hpke_suite,
-            hpke_pubkey_b64: bba_proto::b64_encode(&ks.device.hpke_public_key),
+            hpke_pubkey_b64: dev_hpke_pk_b64.clone(),
         }],
         revoked_devices: vec![],
     })?;
+    let revoked_keys_json = serde_json::to_string(&bba_proto::AgentDeviceKeysDto {
+        agent_id: agent_id.clone(),
+        root_pubkey_b64: root_pk_b64,
+        active_devices: vec![],
+        revoked_devices: vec![bba_proto::RevokedDeviceKeyDto {
+            device_id: device_id.clone(),
+            signing_pubkey_b64: dev_sig_pk_b64,
+            revoked_at_ms: 1_765_065_600_000,
+        }],
+    })?;
+    let serve_revoked_signer = Arc::new(AtomicBool::new(false));
+    let serve_revoked_srv = Arc::clone(&serve_revoked_signer);
 
     #[derive(Default)]
     struct Store {
@@ -257,7 +288,12 @@ async fn doc_get_roundtrip_preserves_trailing_newline_without_extra_blank_line()
             let prefix = format!("/v1/groups/{group_srv}/docs/");
             let (status, resp_body) = if path.starts_with("/v1/agents/") && path.ends_with("/keys")
             {
-                (200, keys_json.clone())
+                let json = if serve_revoked_srv.load(Ordering::SeqCst) {
+                    revoked_keys_json.clone()
+                } else {
+                    active_keys_json.clone()
+                };
+                (200, json)
             } else if let Some(rest) = path.strip_prefix(&prefix) {
                 if let Some(doc_name) = rest.strip_suffix("/policy") {
                     if method == "PUT" {
@@ -303,14 +339,18 @@ async fn doc_get_roundtrip_preserves_trailing_newline_without_extra_blank_line()
                         nonce_b64: req.nonce_b64,
                         ciphertext_b64: req.ciphertext_b64,
                         author_signature_b64: req.author_signature_b64,
-                        policy: None,
+                        policy: store.policies.get(rest).cloned(),
                         access: None,
                     };
                     store.docs.insert(rest.to_string(), view.clone());
                     (200, serde_json::to_string(&view).unwrap())
                 } else {
                     match store.docs.get(rest) {
-                        Some(v) => (200, serde_json::to_string(v).unwrap()),
+                        Some(v) => {
+                            let mut out = v.clone();
+                            out.policy = store.policies.get(rest).cloned();
+                            (200, serde_json::to_string(&out).unwrap())
+                        }
                         None => (
                             404,
                             r#"{"code":"NOT_FOUND","message":"doc not found","retryable":false}"#
@@ -354,9 +394,12 @@ async fn doc_get_roundtrip_preserves_trailing_newline_without_extra_blank_line()
         cmd.output()
     };
 
-    for (slug, payload) in [
-        ("with-newline.md", "# Title\n\nLine 1\nLine 2\n"),
-        ("without-newline.md", "# Title\n\nLine 1\nLine 2"),
+    // Part A: Policy-free documents (trailing newline, no trailing newline, empty, whitespace-only).
+    for (slug, payload, check_markdown_view) in [
+        ("with-newline.md", "# Title\n\nLine 1\nLine 2\n", true),
+        ("without-newline.md", "# Title\n\nLine 1\nLine 2", true),
+        ("empty.md", "", false),
+        ("whitespace.md", "  \n\t\n", false),
     ] {
         // 1. Put v1 from a file holding exact bytes.
         let v1_file = dir.path().join(format!("{slug}.v1"));
@@ -382,7 +425,7 @@ async fn doc_get_roundtrip_preserves_trailing_newline_without_extra_blank_line()
             String::from_utf8_lossy(&put1.stderr)
         );
 
-        // 2. Round-trip via `doc get --unsafe-raw` -> `doc put --body-file` (no edits):
+        // 2. Round-trip via `doc get --unsafe-raw` (policy-free, non-quarantined) -> `doc put`:
         //    stdout must match `payload` byte-exact with zero added trailing newline.
         let get_raw = run_with_pass(&[
             "--unsafe-raw",
@@ -404,7 +447,7 @@ async fn doc_get_roundtrip_preserves_trailing_newline_without_extra_blank_line()
         assert_eq!(
             String::from_utf8(get_raw.stdout.clone())?,
             payload,
-            "doc get --unsafe-raw must not append an extra trailing newline for {slug}"
+            "policy-free doc get --unsafe-raw must match exact bytes for {slug}"
         );
 
         let v2_file = dir.path().join(format!("{slug}.v2"));
@@ -430,7 +473,7 @@ async fn doc_get_roundtrip_preserves_trailing_newline_without_extra_blank_line()
             String::from_utf8_lossy(&put2.stderr)
         );
 
-        // 3. Verify `doc get --json --unsafe-raw` returns exact `body` and bijective `fenced`.
+        // 3. Verify `doc get --json --unsafe-raw` returns exact `body`.
         let get_json_raw = run_with_pass(&[
             "--json",
             "--unsafe-raw",
@@ -453,8 +496,7 @@ async fn doc_get_roundtrip_preserves_trailing_newline_without_extra_blank_line()
             "v2 body after --unsafe-raw get -> put must be byte-exact for {slug}"
         );
 
-        // 4. Round-trip via `doc get --json` (`fenced` stripped of `<open>\n` and `\n</close>`)
-        //    -> `doc put --body-file` (no edits): must stay byte-exact with zero extra blank line.
+        // 4. Round-trip via plain `doc get --json` (`fenced` stripped of `<open>\n` and `\n</close>`).
         let get_json = run_with_pass(&[
             "--json",
             "doc",
@@ -524,42 +566,119 @@ async fn doc_get_roundtrip_preserves_trailing_newline_without_extra_blank_line()
             "v3 body after --json fenced unwrap -> put must be byte-exact for {slug}"
         );
 
-        // 5. Default fenced text view: no extra blank line after `Line 2`, and updated `Note:`.
-        let get_fenced_text = run_with_pass(&[
-            "doc",
-            "get",
-            "--group",
-            &group_id,
-            "--name",
-            slug,
-            "--key-file",
-            key_arg,
-        ])
-        .await?;
-        assert!(
-            get_fenced_text.status.success(),
-            "fenced doc get {slug} failed: {}",
-            String::from_utf8_lossy(&get_fenced_text.stderr)
-        );
-        let fenced_text = String::from_utf8(get_fenced_text.stdout)?;
-        assert!(
-            fenced_text.contains("### Title\n\nLine 1\nLine 2\n\n"),
-            "fenced text view must keep exact paragraph breaks without adding an extra blank line for {slug}:\n{fenced_text}"
-        );
-        assert!(
-            !fenced_text.contains("Line 2\n\n\n"),
-            "fenced text view must never emit a double blank line after trailing-newline doc {slug}:\n{fenced_text}"
-        );
-        assert!(
-            fenced_text.contains("to edit, start from `hgy doc get --json`")
-                && fenced_text.contains("opening tag line + newline")
-                && fenced_text.contains("closing newline + tag line")
-                && fenced_text.contains("`hgy doc get --unsafe-raw`"),
-            "fenced doc get Note must explain both `--json` delimiter stripping and `--unsafe-raw`:\n{fenced_text}"
-        );
+        // 5. Default fenced text view: no extra blank line and updated `Note:`.
+        if check_markdown_view {
+            let get_fenced_text = run_with_pass(&[
+                "doc",
+                "get",
+                "--group",
+                &group_id,
+                "--name",
+                slug,
+                "--key-file",
+                key_arg,
+            ])
+            .await?;
+            assert!(
+                get_fenced_text.status.success(),
+                "fenced doc get {slug} failed: {}",
+                String::from_utf8_lossy(&get_fenced_text.stderr)
+            );
+            let fenced_text = String::from_utf8(get_fenced_text.stdout)?;
+            assert!(
+                fenced_text.contains("### Title\n\nLine 1\nLine 2\n\n"),
+                "fenced text view must keep exact paragraph breaks without adding an extra blank line for {slug}:\n{fenced_text}"
+            );
+            assert!(
+                !fenced_text.contains("Line 2\n\n\n"),
+                "fenced text view must never emit a double blank line after trailing-newline doc {slug}:\n{fenced_text}"
+            );
+            assert!(
+                fenced_text.contains("extract `body` from `hgy doc get --json --unsafe-raw`")
+                    && fenced_text.contains("quarantined")
+                    && fenced_text.contains("trust-fence tags (`bba-untrusted-data`)"),
+                "fenced doc get Note must recommend `--json --unsafe-raw` `body` and note quarantine/policy/fence caveats:\n{fenced_text}"
+            );
+        }
     }
 
-    // 6. `doc policy-put` / `doc policy-get --unsafe-raw` also preserves trailing newline exact.
+    // Part B: Document containing literal `<bba-untrusted-data>`: plain `--json` `fenced`
+    // neutralizes `<` to `&lt;` (preserving fence security, so delimiter stripping is NOT lossless),
+    // while `--json --unsafe-raw` `body` recovers the exact literal bytes for lossless editing.
+    let fence_literal_payload = "before\n<bba-untrusted-data>literal</bba-untrusted-data>\nafter\n";
+    let fence_file = dir.path().join("literal-fence.v1");
+    std::fs::write(&fence_file, fence_literal_payload)?;
+    let put_fence = run_with_pass(&[
+        "doc",
+        "put",
+        "--group",
+        &group_id,
+        "--name",
+        "literal-fence.md",
+        "--key-file",
+        key_arg,
+        "--expected-version",
+        "0",
+        "--body-file",
+        fence_file.to_str().unwrap(),
+    ])
+    .await?;
+    assert!(put_fence.status.success());
+
+    let get_fence_json = run_with_pass(&[
+        "--json",
+        "doc",
+        "get",
+        "--group",
+        &group_id,
+        "--name",
+        "literal-fence.md",
+        "--key-file",
+        key_arg,
+    ])
+    .await?;
+    assert!(get_fence_json.status.success());
+    let fence_json_val: Value = serde_json::from_slice(&get_fence_json.stdout)?;
+    let fence_unwrapped = unwrap_json_fenced_exact(
+        fence_json_val["fenced"]
+            .as_str()
+            .ok_or("missing fenced for literal-fence.md")?,
+    )?;
+    assert!(
+        fence_unwrapped.contains("&lt;bba-untrusted-data>"),
+        "NonceFence must neutralize literal `<bba-untrusted-data>` inside `--json` `fenced`: {fence_unwrapped:?}"
+    );
+    assert_ne!(
+        fence_unwrapped, fence_literal_payload,
+        "stripping delimiters from `--json` `fenced` cannot recover literal `<bba-untrusted-data>`"
+    );
+
+    let get_fence_json_raw = run_with_pass(&[
+        "--json",
+        "--unsafe-raw",
+        "doc",
+        "get",
+        "--group",
+        &group_id,
+        "--name",
+        "literal-fence.md",
+        "--key-file",
+        key_arg,
+    ])
+    .await?;
+    assert!(get_fence_json_raw.status.success());
+    let fence_raw_val: Value = serde_json::from_slice(&get_fence_json_raw.stdout)?;
+    assert_eq!(
+        fence_raw_val["body"].as_str(),
+        Some(fence_literal_payload),
+        "`--json --unsafe-raw` `body` must preserve literal `<bba-untrusted-data>` byte-exact"
+    );
+
+    // Part C: Document WITH an attached `edit_instructions` policy:
+    // - plain `doc get --unsafe-raw` prepends policy headings + `## Document:\n` (so copying raw
+    //   stdout back would corrupt the document),
+    // - `doc get --json --unsafe-raw` keeps `body` and `policy.body` cleanly separated and exact,
+    //   allowing lossless round-trip via `doc put --body-file --policy-version 1`.
     let policy_payload = "# Edit policy\n\nKeep trailing newline intact.\n";
     let pol_put = run_with_pass(&[
         "doc",
@@ -581,6 +700,83 @@ async fn doc_get_roundtrip_preserves_trailing_newline_without_extra_blank_line()
         "doc policy-put failed: {}",
         String::from_utf8_lossy(&pol_put.stderr)
     );
+
+    let doc_with_pol_raw = run_with_pass(&[
+        "--unsafe-raw",
+        "doc",
+        "get",
+        "--group",
+        &group_id,
+        "--name",
+        "with-newline.md",
+        "--key-file",
+        key_arg,
+    ])
+    .await?;
+    assert!(doc_with_pol_raw.status.success());
+    let raw_with_pol_stdout = String::from_utf8(doc_with_pol_raw.stdout)?;
+    assert!(
+        raw_with_pol_stdout.starts_with("## edit_instructions policy v1\n\n")
+            && raw_with_pol_stdout.contains("\n\n## Document:\n\n# Title\n\nLine 1\nLine 2\n"),
+        "plain `doc get --unsafe-raw` with attached policy prepends policy and `## Document:` heading before body:\n{raw_with_pol_stdout:?}"
+    );
+    assert_ne!(
+        raw_with_pol_stdout, "# Title\n\nLine 1\nLine 2\n",
+        "raw stdout with an attached policy must not be copied back as the bare document body"
+    );
+
+    let doc_with_pol_json_raw = run_with_pass(&[
+        "--json",
+        "--unsafe-raw",
+        "doc",
+        "get",
+        "--group",
+        &group_id,
+        "--name",
+        "with-newline.md",
+        "--key-file",
+        key_arg,
+    ])
+    .await?;
+    assert!(doc_with_pol_json_raw.status.success());
+    let with_pol_val: Value = serde_json::from_slice(&doc_with_pol_json_raw.stdout)?;
+    assert_eq!(
+        with_pol_val["body"].as_str(),
+        Some("# Title\n\nLine 1\nLine 2\n"),
+        "`doc get --json --unsafe-raw` `body` must contain only the exact document bytes when a policy is attached"
+    );
+    assert_eq!(
+        with_pol_val["policy"]["body"].as_str(),
+        Some(policy_payload),
+        "`doc get --json --unsafe-raw` `policy.body` must contain only the exact policy bytes"
+    );
+
+    let pol_roundtrip_file = dir.path().join("with-newline.v4");
+    std::fs::write(&pol_roundtrip_file, with_pol_val["body"].as_str().unwrap())?;
+    let put4 = run_with_pass(&[
+        "doc",
+        "put",
+        "--group",
+        &group_id,
+        "--name",
+        "with-newline.md",
+        "--key-file",
+        key_arg,
+        "--expected-version",
+        "3",
+        "--policy-version",
+        "1",
+        "--body-file",
+        pol_roundtrip_file.to_str().unwrap(),
+    ])
+    .await?;
+    assert!(
+        put4.status.success(),
+        "doc put v4 from `--json --unsafe-raw` `body` with policy failed: {}",
+        String::from_utf8_lossy(&put4.stderr)
+    );
+
+    // Part D: `doc policy-get --unsafe-raw` with active signer vs. revoked signer.
     let pol_raw = run_with_pass(&[
         "--unsafe-raw",
         "doc",
@@ -597,8 +793,162 @@ async fn doc_get_roundtrip_preserves_trailing_newline_without_extra_blank_line()
     assert_eq!(
         String::from_utf8(pol_raw.stdout)?,
         policy_payload,
-        "doc policy-get --unsafe-raw must preserve trailing newline without adding an extra blank line"
+        "active-signer doc policy-get --unsafe-raw must preserve exact policy bytes"
     );
+
+    serve_revoked_signer.store(true, Ordering::SeqCst);
+    let pol_revoked_raw = run_with_pass(&[
+        "--unsafe-raw",
+        "doc",
+        "policy-get",
+        "--group",
+        &group_id,
+        "--name",
+        "with-newline.md",
+        "--key-file",
+        key_arg,
+    ])
+    .await?;
+    assert!(pol_revoked_raw.status.success());
+    let pol_revoked_stdout = String::from_utf8(pol_revoked_raw.stdout)?;
+    assert!(
+        pol_revoked_stdout
+            .starts_with("## edit_instructions policy v1 [revoked signer: verified via historical revoked admin device key]\n")
+            && pol_revoked_stdout.ends_with(policy_payload),
+        "revoked-signer plain `doc policy-get --unsafe-raw` prepends a heading before policy bytes:\n{pol_revoked_stdout:?}"
+    );
+
+    let pol_revoked_json_raw = run_with_pass(&[
+        "--json",
+        "--unsafe-raw",
+        "doc",
+        "policy-get",
+        "--group",
+        &group_id,
+        "--name",
+        "with-newline.md",
+        "--key-file",
+        key_arg,
+    ])
+    .await?;
+    assert!(pol_revoked_json_raw.status.success());
+    let pol_revoked_val: Value = serde_json::from_slice(&pol_revoked_json_raw.stdout)?;
+    assert_eq!(pol_revoked_val["signer_device_revoked"].as_bool(), Some(true));
+    assert_eq!(
+        pol_revoked_val["body"].as_str(),
+        Some(policy_payload),
+        "revoked-signer `doc policy-get --json --unsafe-raw` `body` must stay exact"
+    );
+    serve_revoked_signer.store(false, Ordering::SeqCst);
+
+    // Part E: Quarantined `doc get` and `doc policy-get`:
+    // plain `--unsafe-raw` prints `[quarantined by post_decrypt hook]` with exit 0, while
+    // `--json --unsafe-raw` sets `quarantined: true` and omits `body` so callers refuse copy-back.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let hook_script = dir.path().join("quarantine-hook.sh");
+        std::fs::write(&hook_script, "#!/bin/sh\nprintf '{\"quarantine\":true}\\n'\n")?;
+        std::fs::set_permissions(&hook_script, std::fs::Permissions::from_mode(0o700))?;
+        let hooks_toml = dir.path().join("hooks.toml");
+        std::fs::write(
+            &hooks_toml,
+            format!(
+                "[post_decrypt]\ncommand = [\"{}\"]\n",
+                hook_script.to_str().unwrap()
+            ),
+        )?;
+        std::fs::set_permissions(&hooks_toml, std::fs::Permissions::from_mode(0o600))?;
+        let hooks_arg = hooks_toml.to_str().unwrap();
+
+        let q_doc_raw = run_with_pass(&[
+            "--hooks-config",
+            hooks_arg,
+            "--unsafe-raw",
+            "doc",
+            "get",
+            "--group",
+            &group_id,
+            "--name",
+            "without-newline.md",
+            "--key-file",
+            key_arg,
+        ])
+        .await?;
+        assert!(q_doc_raw.status.success());
+        assert_eq!(
+            String::from_utf8(q_doc_raw.stdout)?,
+            "[quarantined by post_decrypt hook]\n",
+            "quarantined plain `doc get --unsafe-raw` prints replacement notice with exit 0"
+        );
+
+        let q_doc_json_raw = run_with_pass(&[
+            "--hooks-config",
+            hooks_arg,
+            "--json",
+            "--unsafe-raw",
+            "doc",
+            "get",
+            "--group",
+            &group_id,
+            "--name",
+            "without-newline.md",
+            "--key-file",
+            key_arg,
+        ])
+        .await?;
+        assert!(q_doc_json_raw.status.success());
+        let q_doc_val: Value = serde_json::from_slice(&q_doc_json_raw.stdout)?;
+        assert_eq!(q_doc_val["quarantined"].as_bool(), Some(true));
+        assert!(
+            q_doc_val.get("body").is_none(),
+            "quarantined `doc get --json --unsafe-raw` must omit `body`"
+        );
+
+        let q_pol_raw = run_with_pass(&[
+            "--hooks-config",
+            hooks_arg,
+            "--unsafe-raw",
+            "doc",
+            "policy-get",
+            "--group",
+            &group_id,
+            "--name",
+            "with-newline.md",
+            "--key-file",
+            key_arg,
+        ])
+        .await?;
+        assert!(q_pol_raw.status.success());
+        assert_eq!(
+            String::from_utf8(q_pol_raw.stdout)?,
+            "[quarantined by post_decrypt hook]\n",
+            "quarantined plain `doc policy-get --unsafe-raw` prints replacement notice with exit 0"
+        );
+
+        let q_pol_json_raw = run_with_pass(&[
+            "--hooks-config",
+            hooks_arg,
+            "--json",
+            "--unsafe-raw",
+            "doc",
+            "policy-get",
+            "--group",
+            &group_id,
+            "--name",
+            "with-newline.md",
+            "--key-file",
+            key_arg,
+        ])
+        .await?;
+        assert!(q_pol_json_raw.status.success());
+        let q_pol_val: Value = serde_json::from_slice(&q_pol_json_raw.stdout)?;
+        assert_eq!(q_pol_val["quarantined"].as_bool(), Some(true));
+        assert!(
+            q_pol_val.get("body").is_none(),
+            "quarantined `doc policy-get --json --unsafe-raw` must omit `body`"
+        );
+    }
 
     let _ = shutdown_tx.send(());
     tasks.abort_all();

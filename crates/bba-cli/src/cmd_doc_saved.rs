@@ -1234,7 +1234,7 @@ pub(crate) async fn cmd_doc(
                     let _ = std::io::Write::flush(&mut std::io::stdout());
                 }
                 eprintln!(
-                    "Note: `--unsafe-raw` omits trust fences; to edit or inspect empty/whitespace content safely, start from `hgy doc get --json --group {channel} --name {name}` (`fenced` field, or `body` with `--unsafe-raw`)."
+                    "Note: `--unsafe-raw` omits trust fences; for byte-exact editing (including docs with policies, empty/whitespace content, or quarantine checks), extract `body` from `hgy doc get --json --unsafe-raw --group {channel} --name {name}` and refuse copy-back if `quarantined` is true or `body` is missing."
                 );
             } else {
                 let mut out = TextOutputBuilder::new(opts.unsafe_raw);
@@ -1288,7 +1288,7 @@ pub(crate) async fn cmd_doc(
                     out.push_converting_inner_fences(&fenced);
                 }
                 out.push_label(
-                    "Note: to edit, start from `hgy doc get --json` (`fenced` field: strip the opening tag line + newline and the closing newline + tag line, or `body` with `--unsafe-raw`) or `hgy doc get --unsafe-raw` (exact stdout bytes, no added newline); this view shifts headings two levels down and escapes `<` outside code.",
+                    "Note: to edit byte-exact, extract `body` from `hgy doc get --json --unsafe-raw` (never pass `--unsafe-raw` into a model's context; refuse copy-back if `quarantined` is true or `body` is missing); plain `hgy doc get --unsafe-raw` prints only the body when non-quarantined with no policy attached, and `hgy doc get --json` `fenced` escapes literal trust-fence tags (`bba-untrusted-data`). This view shifts headings two levels down and escapes `<` outside code.",
                 );
                 out.print_always_wrapped(&doc_src)?;
             }
@@ -1614,7 +1614,7 @@ pub(crate) async fn cmd_doc(
                     let _ = std::io::Write::flush(&mut std::io::stdout());
                 }
                 eprintln!(
-                    "Note: `--unsafe-raw` omits trust fences; to edit or inspect empty/whitespace content safely, start from `hgy doc policy-get --json --group {channel} --name {name}` (`fenced` field, or `body` with `--unsafe-raw`)."
+                    "Note: `--unsafe-raw` omits trust fences; for byte-exact editing (including revoked-signer policies, empty/whitespace content, or quarantine checks), extract `body` from `hgy doc policy-get --json --unsafe-raw --group {channel} --name {name}` and refuse copy-back if `quarantined` is true or `body` is missing."
                 );
             } else {
                 let mut out = TextOutputBuilder::new(opts.unsafe_raw);
