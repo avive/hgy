@@ -166,7 +166,7 @@ async fn offline_help_terminology_all_missing_flags_and_docs_aliases() -> TestRe
     }
 
     // 2. bba-8a help fixes: directory search --tag is optional; community create --unlisted is live;
-    //    verify-release mentions https://hyperground.net/hgy/v<x.y.z>/.
+    //    verify-release help mentions the server's /hgy/v<x.y.z>/ downloads (origin-neutral).
     let dir_help = run_hgy(&home, None, &["help", "directory", "search"]).await?;
     assert!(dir_help.status.success());
     let dir_txt = String::from_utf8_lossy(&dir_help.stdout);
@@ -191,8 +191,8 @@ async fn offline_help_terminology_all_missing_flags_and_docs_aliases() -> TestRe
     assert!(vr_help.status.success());
     let vr_txt = String::from_utf8_lossy(&vr_help.stdout);
     assert!(
-        vr_txt.contains("https://hyperground.net/hgy/v"),
-        "verify-release help must explain SHA384SUMS/.sig come from https://hyperground.net/hgy/v<x.y.z>/:\n{vr_txt}"
+        vr_txt.contains("/hgy/v<x.y.z>/") && !vr_txt.contains("https://hyperground.net/hgy"),
+        "verify-release help must point to origin-neutral /hgy/v<x.y.z>/ downloads:\n{vr_txt}"
     );
 
     // 3. Item 14: unknown group topic action says "group", never "channel".

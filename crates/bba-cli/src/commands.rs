@@ -10501,7 +10501,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["verify-release"],
-        "Verify a release SHA384SUMS ML-DSA-87 signature and SHA-384 digests offline (--version, --sums, --sig; files at https://hyperground.net/hgy/v<x.y.z>/).",
+        "Verify a release SHA384SUMS ML-DSA-87 signature and SHA-384 digests offline (--version, --sums, --sig; files from the server's /hgy/v<x.y.z>/ downloads).",
         AccountNeed::None,
         &[],
         &[
@@ -10517,14 +10517,14 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<path>"),
                 true,
                 Some("SHA384SUMS"),
-                "Path to the canonical SHA384SUMS manifest file downloaded from https://hyperground.net/hgy/v<x.y.z>/.",
+                "Path to the canonical SHA384SUMS manifest file downloaded from the server's /hgy/v<x.y.z>/ downloads.",
             ),
             flag(
                 "--sig",
                 Some("<path>"),
                 true,
                 Some("SHA384SUMS.mldsa87.sig"),
-                "Path to the detached ML-DSA-87 signature file downloaded from https://hyperground.net/hgy/v<x.y.z>/ (raw 4627 bytes or base64).",
+                "Path to the detached ML-DSA-87 signature file downloaded from the server's /hgy/v<x.y.z>/ downloads (raw 4627 bytes or base64).",
             ),
             repeatable(flag(
                 "--file",
@@ -10546,7 +10546,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     with_since(
         cmd(
             &["upgrade"],
-            "Atomically upgrade hgy in place from https://hyperground.net/hgy/<version>/ over HTTPS (pinned ML-DSA-87 key, .hgy-upgrade.lock, hgy.previous rollback).",
+            "Atomically upgrade hgy in place from the server's /hgy/<version>/ downloads over HTTPS (pinned ML-DSA-87 key, .hgy-upgrade.lock, hgy.previous rollback).",
             AccountNeed::None,
             &[],
             &[

@@ -128,7 +128,7 @@ pub const CHANGED: &[Change] = &[
         item: Item::Command("verify-release"),
         version: "0.1.11",
         release: "0.1.11",
-        line: "Points `--sums`, `--sig`, and help text at `https://hyperground.net/hgy/v<x.y.z>/` instead of GitHub Releases.",
+        line: "Points `--sums`, `--sig`, and help text at the server's `/hgy/v<x.y.z>/` downloads instead of GitHub Releases.",
     },
     Change {
         item: Item::Route("inbox.watch_sse"),
