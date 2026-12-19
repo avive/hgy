@@ -3,13 +3,15 @@
 //! group join requests.
 //!
 //! Uses `GET /v1/inbox/unread-meta` (zero ciphertext, zero decryption, zero burning, zero
-//! disappearing timer starts) and read-only server metadata routes only. Never invokes OpenMLS
-//! and never mutates `mls-state.enc`.
+//! disappearing timer starts) and read-only server metadata routes only. Never runs OpenMLS
+//! decryption or advances receive ratchets; opens an existing local `mls-state.enc` only on a
+//! best-effort basis to read cached group names.
 
 use crate::GlobalOpts;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_inbox_unread::state::{
-    STORED_INBOX_LANES, UnreadStateFile, UnreadStateIdentity, event_id_raw, pick_higher_event_id,
+    STORED_INBOX_LANES, StreamAckDelta, UnreadStateFile, UnreadStateIdentity, event_id_raw,
+    pick_higher_event_id,
 };
 use crate::group_name::{CachedNameHookGate, GroupNameStatus, cached_status};
 use crate::hooks_runtime::now_unix_ms;
@@ -20,7 +22,7 @@ use crate::stderr_out::{StderrLevel, emit_structured};
 use bba_proto::{
     AgentExportPageDto, DmListResponseDto, DmStatus, DmViewDto, ExportGroupMembershipDto,
     GroupJoinRequestsResponseDto, IdKind, PendingGroupInviteDto, PendingGroupInvitesResponseDto,
-    PostPageDto, UnreadMetaPageDto, parse_typed_id,
+    PostPageDto, PostPageItemDto, UnreadMetaItemDto, UnreadMetaPageDto, parse_typed_id,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -28,8 +30,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 pub(crate) const DEFAULT_MAX_UNREAD_GROUPS: usize = 32;
 pub(crate) const MIN_MAX_UNREAD_GROUPS: usize = 1;
 pub(crate) const MAX_MAX_UNREAD_GROUPS: usize = 64;
-pub(crate) const MAX_DMS_MAP_PAGES: usize = 4;
+pub(crate) const MAX_DMS_MAP_PAGES: usize = 16;
 pub(crate) const MAX_GROUP_EXPORT_PAGES: usize = 32;
+pub(crate) const MAX_META_SCAN_PAGES: usize = 8;
 pub(crate) const MAX_JOIN_REQUEST_CHECKS: usize = 8;
 pub(crate) const FOLLOWING_SCAN_LIMIT: usize = 50;
 pub(crate) const LANE_META_LIMIT: usize = 50;
@@ -159,6 +162,8 @@ pub(crate) struct UnreadScanStats {
     pub(crate) groups_checked: usize,
     pub(crate) groups_deferred: usize,
     pub(crate) more_groups: bool,
+    pub(crate) page_limit_reached: bool,
+    pub(crate) truncated_sources: Vec<String>,
     pub(crate) waited_secs: u64,
     pub(crate) wait_events_received: usize,
     pub(crate) wait_interrupted: bool,
@@ -168,20 +173,21 @@ pub(crate) struct UnreadScanStats {
 pub(crate) struct DmAckPlan {
     pub(crate) group_id: Option<String>,
     pub(crate) peer_agent_id: Option<String>,
-    pub(crate) inbox_event_id: Option<String>,
-    pub(crate) mls_event_id: Option<String>,
+    pub(crate) inbox: StreamAckDelta,
+    pub(crate) mls: StreamAckDelta,
     pub(crate) opening: bool,
 }
 
-/// Contiguous reported event frontiers produced by Phase 1 so `--unread --ack` (post-stdout-flush)
-/// and standalone `--ack` (without `--through`) acknowledge strictly what was reported and never
-/// skip subsequent pages or hidden silent items.
+/// Exact shown event deltas produced by Phase 1 so `--unread --ack` (post-stdout-flush) and
+/// standalone `--ack` (without `--through`) acknowledge strictly what this flushed run printed
+/// and never skip hidden silent/muted items, gaps, or pages past the scan bound.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct AckPlan {
-    pub(crate) lanes: BTreeMap<String, String>,
+    pub(crate) lanes: BTreeMap<String, StreamAckDelta>,
     pub(crate) dms: BTreeMap<String, DmAckPlan>,
-    pub(crate) groups: BTreeMap<String, String>,
-    pub(crate) following: Option<String>,
+    pub(crate) groups: BTreeMap<String, StreamAckDelta>,
+    pub(crate) following: Option<StreamAckDelta>,
+    pub(crate) scanned_group_ids: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -204,6 +210,7 @@ pub(crate) struct UnreadReport {
 pub(crate) struct UnreadScanRuntime {
     pub(crate) identity: UnreadStateIdentity,
     pub(crate) active_group_ids: BTreeSet<String>,
+    pub(crate) group_inventory_truncated: bool,
     pub(crate) include_filtered: bool,
     pub(crate) no_filter: bool,
     pub(crate) include_silent: bool,
@@ -358,8 +365,8 @@ struct DmAccumulator {
     opening_unread: bool,
     first_unread_id: Option<String>,
     latest_display_id: Option<String>,
-    latest_inbox_id: Option<String>,
-    latest_mls_id: Option<String>,
+    inbox_delta: StreamAckDelta,
+    mls_delta: StreamAckDelta,
     has_more: bool,
     has_burned_on_read: bool,
 }
@@ -412,9 +419,14 @@ pub(crate) async fn run_unread_scan(
     };
 
     let now_ms = now_unix_ms();
+    let mut truncated_sources: BTreeSet<String> = BTreeSet::new();
 
-    // 1. Batched DM inventory (non-consuming, zero per-DM calls).
-    let all_dms = fetch_all_dms(opts, ks, pass, client).await?;
+    // 1a. Batched DM inventory (non-consuming, zero per-DM calls; follows `next_cursor` even on
+    //     short 3 MiB-capped pages so active DMs are never misclassified as group hints).
+    let (all_dms, mut dm_inventory_truncated) = fetch_all_dms(opts, ks, pass, client).await?;
+    if dm_inventory_truncated {
+        truncated_sources.insert("dms".to_string());
+    }
     let mut dm_by_id: HashMap<String, DmViewDto> = HashMap::with_capacity(all_dms.len());
     let mut dm_by_group: HashMap<String, DmViewDto> = HashMap::with_capacity(all_dms.len());
     let mut pending_dm_ids: BTreeSet<String> = BTreeSet::new();
@@ -480,6 +492,28 @@ pub(crate) async fn run_unread_scan(
         }
     }
 
+    // 1b. Group inventory up front so `lane=dm` can distinguish proven non-DM groups from unknown
+    //     `grp_...` IDs (for example a DM omitted past `MAX_DMS_MAP_PAGES` or created mid-scan).
+    let (memberships, group_inventory_truncated) =
+        fetch_group_memberships(opts, ks, pass, client).await?;
+    if group_inventory_truncated {
+        truncated_sources.insert("groups_inventory".to_string());
+    }
+    let mut active_group_ids: BTreeSet<String> = BTreeSet::new();
+    let mut group_roles: HashMap<String, String> = HashMap::new();
+    let mut non_stream_groups: Vec<ExportGroupMembershipDto> = Vec::new();
+    for m in memberships {
+        if m.is_to_followers {
+            continue;
+        }
+        if dm_by_group.contains_key(&m.group_id) {
+            continue;
+        }
+        active_group_ids.insert(m.group_id.clone());
+        group_roles.insert(m.group_id.clone(), m.role.clone());
+        non_stream_groups.push(m);
+    }
+
     let mut report = UnreadReport::default();
     report.pending.dm_requests = pending_dm_requests;
 
@@ -489,8 +523,10 @@ pub(crate) async fn run_unread_scan(
     let mut mention_alert_group_ids: BTreeSet<String> = BTreeSet::new();
     let mut join_request_alert_group_ids: BTreeSet<String> = BTreeSet::new();
     let mut admin_lane_has_unread = false;
+    let mut dm_refreshed_once = false;
 
-    // 2. Non-consuming scan of all 5 stored inbox lanes via `GET /v1/inbox/unread-meta`.
+    // 2. Non-consuming bounded multi-page scan of all 5 stored inbox lanes via
+    //    `GET /v1/inbox/unread-meta`.
     for lane in STORED_INBOX_LANES {
         let since = state
             .inbox_lanes
@@ -501,25 +537,112 @@ pub(crate) async fn run_unread_scan(
         } else {
             LANE_META_LIMIT
         };
-        let page = fetch_lane_unread_meta(opts, ks, pass, client, lane, since, page_limit).await?;
+        let (lane_items, lane_has_more) =
+            fetch_lane_unread_meta_pages(opts, ks, pass, client, lane, since, page_limit).await?;
+        if lane_has_more {
+            truncated_sources.insert(format!("lane:{lane}"));
+        }
 
         if lane == "dm" {
+            // If `lane=dm` contains an `mls_group` event for a `grp_...` absent from both
+            // `dm_by_group` and `active_group_ids` (e.g., a DM opened concurrently between Step 1a
+            // and Step 2), refresh the DM inventory at most once so it is never misclassified.
+            let has_unknown_channel_ctx = lane_items.iter().any(|it| {
+                it.envelope_kind.as_deref() == Some("mls_group")
+                    && it.context_id.as_deref().is_some_and(|ctx| {
+                        parse_typed_id(IdKind::Channel, ctx).is_ok()
+                            && !dm_by_group.contains_key(ctx)
+                            && !active_group_ids.contains(ctx)
+                    })
+            });
+            if has_unknown_channel_ctx && !dm_inventory_truncated && !dm_refreshed_once {
+                dm_refreshed_once = true;
+                let (refreshed_dms, refreshed_truncated) =
+                    fetch_all_dms(opts, ks, pass, client).await?;
+                if refreshed_truncated {
+                    dm_inventory_truncated = true;
+                    truncated_sources.insert("dms".to_string());
+                }
+                for dm in refreshed_dms {
+                    if let Some(ref gid) = dm.group_id {
+                        active_group_ids.remove(gid);
+                        non_stream_groups.retain(|m| &m.group_id != gid);
+                        dm_by_group.insert(gid.clone(), dm.clone());
+                    }
+                    dm_by_id.insert(dm.dm_id.clone(), dm);
+                }
+            }
+
+            let lane_marker = state.inbox_lanes.get("dm");
             let mut generic_count = 0usize;
             let mut generic_latest: Option<String> = None;
             let mut generic_kinds: BTreeMap<String, usize> = BTreeMap::new();
-            let mut contiguous_lane_ack: Option<String> = None;
-            let mut lane_ack_blocked = false;
+            let mut lane_delta = StreamAckDelta::default();
+            let mut lane_gap = false;
+            let mut dm_has_gap: BTreeSet<String> = BTreeSet::new();
+            let mut dm_reported_any = false;
 
-            for item in &page.items {
-                let Some(evt_raw) = event_id_raw(&item.event_id) else {
-                    continue;
-                };
-                if item.silent && !include_silent {
-                    // Never advance the lane-wide `dm` cursor past a hidden silent item.
-                    lane_ack_blocked = true;
+            for item in &lane_items {
+                if event_id_raw(&item.event_id).is_none() {
                     continue;
                 }
                 let kind = item.envelope_kind.as_deref().unwrap_or("inbox_alert");
+
+                if item.silent && !include_silent {
+                    // Hidden silent item: block BOTH lane-level and per-DM contiguous advancement
+                    // unless this exact item was already acknowledged in a previous flushed run.
+                    let already_acked_silent = match kind {
+                        "dm_request" => item
+                            .context_id
+                            .as_deref()
+                            .filter(|c| parse_typed_id(IdKind::Dm, c).is_ok())
+                            .is_some_and(|dm_id| {
+                                let acked = state.dms.get(dm_id).is_some_and(|m| {
+                                    m.opening_acked || m.is_inbox_acked(&item.event_id)
+                                });
+                                if !acked {
+                                    dm_has_gap.insert(dm_id.to_string());
+                                } else if !dm_has_gap.contains(dm_id)
+                                    && let Some(acc) = dm_acc.get_mut(dm_id)
+                                {
+                                    acc.inbox_delta.advance_contiguous(&item.event_id);
+                                }
+                                acked
+                            }),
+                        "mls_group" => {
+                            if let Some(ctx) = item.context_id.as_deref()
+                                && let Some(dm) = dm_by_group.get(ctx)
+                            {
+                                let acked = state.dms.get(&dm.dm_id).is_some_and(|m| {
+                                    m.is_item_acked(&item.event_id, item.msg_id.as_deref())
+                                });
+                                if !acked {
+                                    dm_has_gap.insert(dm.dm_id.clone());
+                                } else if !dm_has_gap.contains(&dm.dm_id)
+                                    && let Some(acc) = dm_acc.get_mut(&dm.dm_id)
+                                {
+                                    acc.inbox_delta.advance_contiguous(&item.event_id);
+                                    if let Some(ref mid) = item.msg_id {
+                                        acc.mls_delta.advance_contiguous(mid);
+                                    }
+                                }
+                                acked
+                            } else {
+                                lane_marker.is_some_and(|m| m.is_acked(&item.event_id))
+                            }
+                        }
+                        _ => lane_marker.is_some_and(|m| m.is_acked(&item.event_id)),
+                    };
+                    if already_acked_silent {
+                        if !lane_gap {
+                            lane_delta.advance_contiguous(&item.event_id);
+                        }
+                    } else {
+                        lane_gap = true;
+                    }
+                    continue;
+                }
+
                 match kind {
                     "dm_request" => {
                         let Some(dm_id) = item
@@ -527,15 +650,16 @@ pub(crate) async fn run_unread_scan(
                             .as_deref()
                             .filter(|c| parse_typed_id(IdKind::Dm, c).is_ok())
                         else {
-                            if !lane_ack_blocked {
-                                contiguous_lane_ack = Some(item.event_id.clone());
+                            if !lane_gap {
+                                lane_delta.advance_contiguous(&item.event_id);
                             }
                             continue;
                         };
                         if pending_dm_ids.contains(dm_id) {
-                            // Already surfaced under `pending.dm_requests`; keep lane cursor
-                            // before unacked pending requests unless acked explicitly.
-                            lane_ack_blocked = true;
+                            // Already surfaced under `pending.dm_requests`; keep lane and DM
+                            // watermarks before unacked pending requests unless acked explicitly.
+                            lane_gap = true;
+                            dm_has_gap.insert(dm_id.to_string());
                             continue;
                         }
                         let dm_view = dm_by_id.get(dm_id);
@@ -555,21 +679,25 @@ pub(crate) async fn run_unread_scan(
                                     .is_some_and(|m| is_agent_muted(m, pid, now_ms))
                             });
                         if peer_muted {
-                            lane_ack_blocked = true;
+                            lane_gap = true;
+                            dm_has_gap.insert(dm_id.to_string());
                             continue;
                         }
                         let marker = state.dms.get(dm_id);
-                        let read_inbox_raw = marker
-                            .and_then(|m| m.read_inbox_event_id.as_deref())
-                            .and_then(event_id_raw)
-                            .unwrap_or(0);
-                        let opening_acked = marker.is_some_and(|m| m.opening_acked);
-                        if opening_acked || evt_raw <= read_inbox_raw {
-                            if !lane_ack_blocked {
-                                contiguous_lane_ack = Some(item.event_id.clone());
+                        let already_read = marker
+                            .is_some_and(|m| m.opening_acked || m.is_inbox_acked(&item.event_id));
+                        if already_read {
+                            if !lane_gap {
+                                lane_delta.advance_contiguous(&item.event_id);
+                            }
+                            if !dm_has_gap.contains(dm_id)
+                                && let Some(acc) = dm_acc.get_mut(dm_id)
+                            {
+                                acc.inbox_delta.advance_contiguous(&item.event_id);
                             }
                             continue;
                         }
+                        dm_reported_any = true;
                         let entry =
                             dm_acc
                                 .entry(dm_id.to_string())
@@ -587,22 +715,28 @@ pub(crate) async fn run_unread_scan(
                         if entry.first_unread_id.is_none() {
                             entry.first_unread_id = Some(item.event_id.clone());
                         }
-                        entry.latest_inbox_id = pick_higher_event_id(
-                            entry.latest_inbox_id.as_deref(),
-                            Some(&item.event_id),
-                        );
                         entry.latest_display_id = pick_higher_event_id(
                             entry.latest_display_id.as_deref(),
                             Some(&item.event_id),
                         );
-                        if !lane_ack_blocked {
-                            contiguous_lane_ack = Some(item.event_id.clone());
+                        if lane_has_more {
+                            entry.has_more = true;
+                        }
+                        if dm_has_gap.contains(dm_id) {
+                            entry.inbox_delta.insert_individual(&item.event_id);
+                        } else {
+                            entry.inbox_delta.advance_contiguous(&item.event_id);
+                        }
+                        if lane_gap {
+                            lane_delta.insert_individual(&item.event_id);
+                        } else {
+                            lane_delta.advance_contiguous(&item.event_id);
                         }
                     }
                     "mls_group" => {
                         let Some(ctx) = item.context_id.as_deref() else {
-                            if !lane_ack_blocked {
-                                contiguous_lane_ack = Some(item.event_id.clone());
+                            if !lane_gap {
+                                lane_delta.advance_contiguous(&item.event_id);
                             }
                             continue;
                         };
@@ -619,27 +753,28 @@ pub(crate) async fn run_unread_scan(
                                     .map(|f| f.mutes_state())
                                     .is_some_and(|m| is_agent_muted(m, &peer_id, now_ms));
                             if peer_muted {
-                                lane_ack_blocked = true;
+                                lane_gap = true;
+                                dm_has_gap.insert(dm.dm_id.clone());
                                 continue;
                             }
-                            let marker = state.dms.get(&dm.dm_id);
-                            let read_inbox_raw = marker
-                                .and_then(|m| m.read_inbox_event_id.as_deref())
-                                .and_then(event_id_raw)
-                                .unwrap_or(0);
-                            let read_mls_raw = marker
-                                .and_then(|m| m.read_mls_event_id.as_deref())
-                                .and_then(event_id_raw)
-                                .unwrap_or(0);
-                            let msg_raw = item.msg_id.as_deref().and_then(event_id_raw);
-                            let already_read = evt_raw <= read_inbox_raw
-                                || msg_raw.is_some_and(|mr| mr <= read_mls_raw);
+                            let already_read = state.dms.get(&dm.dm_id).is_some_and(|m| {
+                                m.is_item_acked(&item.event_id, item.msg_id.as_deref())
+                            });
                             if already_read {
-                                if !lane_ack_blocked {
-                                    contiguous_lane_ack = Some(item.event_id.clone());
+                                if !lane_gap {
+                                    lane_delta.advance_contiguous(&item.event_id);
+                                }
+                                if !dm_has_gap.contains(&dm.dm_id)
+                                    && let Some(acc) = dm_acc.get_mut(&dm.dm_id)
+                                {
+                                    acc.inbox_delta.advance_contiguous(&item.event_id);
+                                    if let Some(ref mid) = item.msg_id {
+                                        acc.mls_delta.advance_contiguous(mid);
+                                    }
                                 }
                                 continue;
                             }
+                            dm_reported_any = true;
                             let entry =
                                 dm_acc
                                     .entry(dm.dm_id.clone())
@@ -653,50 +788,66 @@ pub(crate) async fn run_unread_scan(
                             if entry.first_unread_id.is_none() {
                                 entry.first_unread_id = Some(display_id.to_string());
                             }
-                            entry.latest_inbox_id = pick_higher_event_id(
-                                entry.latest_inbox_id.as_deref(),
-                                Some(&item.event_id),
-                            );
-                            if let Some(ref mid) = item.msg_id {
-                                entry.latest_mls_id =
-                                    pick_higher_event_id(entry.latest_mls_id.as_deref(), Some(mid));
-                            }
                             entry.latest_display_id = pick_higher_event_id(
                                 entry.latest_display_id.as_deref(),
                                 Some(display_id),
                             );
+                            if dm_has_gap.contains(&dm.dm_id) {
+                                entry.inbox_delta.insert_individual(&item.event_id);
+                                if let Some(ref mid) = item.msg_id {
+                                    entry.mls_delta.insert_individual(mid);
+                                }
+                            } else {
+                                entry.inbox_delta.advance_contiguous(&item.event_id);
+                                if let Some(ref mid) = item.msg_id {
+                                    entry.mls_delta.advance_contiguous(mid);
+                                }
+                            }
                             if item.burn_on_read == Some(true) {
                                 entry.has_burned_on_read = true;
                             }
-                            if page.has_more {
+                            if lane_has_more {
                                 entry.has_more = true;
                             }
-                            if !lane_ack_blocked {
-                                contiguous_lane_ack = Some(item.event_id.clone());
+                            if lane_gap {
+                                lane_delta.insert_individual(&item.event_id);
+                            } else {
+                                lane_delta.advance_contiguous(&item.event_id);
                             }
                         } else if parse_typed_id(IdKind::Channel, ctx).is_ok() {
-                            // Group `mls_group` inbox copy (emitted automatically for 2-member
-                            // groups and on explicit `--notify` in larger groups): prioritize this
-                            // group for bounded scanning, but do NOT escalate routine 2-member
-                            // group chat to `needs_reply: mention`.
-                            let grp_read_raw = state
-                                .groups
-                                .get(ctx)
-                                .and_then(|g| g.read_event_id.as_deref())
-                                .and_then(event_id_raw)
-                                .unwrap_or(0);
-                            let msg_raw = item.msg_id.as_deref().and_then(event_id_raw);
-                            if msg_raw.is_none_or(|mr| mr > grp_read_raw) {
-                                priority_group_ids.insert(ctx.to_string());
+                            if active_group_ids.contains(ctx) {
+                                // Proven non-DM group `mls_group` inbox copy (2-member groups or
+                                // explicit `--notify`): prioritize this group for bounded
+                                // scanning without escalating routine group chat to
+                                // `needs_reply: mention`.
+                                let grp_already_acked = item.msg_id.as_deref().is_some_and(|mid| {
+                                    state.groups.get(ctx).is_some_and(|g| g.is_acked(mid))
+                                });
+                                if !grp_already_acked {
+                                    priority_group_ids.insert(ctx.to_string());
+                                }
+                                if !lane_gap {
+                                    lane_delta.advance_contiguous(&item.event_id);
+                                }
+                            } else if dm_inventory_truncated || group_inventory_truncated {
+                                // Unknown `grp_...` while DM or group inventory hit its page cap:
+                                // could belong to an omitted DM thread! Never classify as a group
+                                // hint and never acknowledge past it.
+                                lane_gap = true;
+                            } else if !lane_gap {
+                                lane_delta.advance_contiguous(&item.event_id);
                             }
-                            if !lane_ack_blocked {
-                                contiguous_lane_ack = Some(item.event_id.clone());
-                            }
-                        } else if !lane_ack_blocked {
-                            contiguous_lane_ack = Some(item.event_id.clone());
+                        } else if !lane_gap {
+                            lane_delta.advance_contiguous(&item.event_id);
                         }
                     }
                     _ => {
+                        if lane_marker.is_some_and(|m| m.is_acked(&item.event_id)) {
+                            if !lane_gap {
+                                lane_delta.advance_contiguous(&item.event_id);
+                            }
+                            continue;
+                        }
                         // Explicit `inbox_alert` or other envelope in `lane=dm` (e.g., group
                         // invites, `on_dm_accepted`, or group announcements). Prioritize any
                         // referenced group for bounded scanning without falsely escalating routine
@@ -712,8 +863,10 @@ pub(crate) async fn run_unread_scan(
                         generic_latest =
                             pick_higher_event_id(generic_latest.as_deref(), Some(&item.event_id));
                         *generic_kinds.entry(kind.to_string()).or_insert(0) += 1;
-                        if !lane_ack_blocked {
-                            contiguous_lane_ack = Some(item.event_id.clone());
+                        if lane_gap {
+                            lane_delta.insert_individual(&item.event_id);
+                        } else {
+                            lane_delta.advance_contiguous(&item.event_id);
                         }
                     }
                 }
@@ -727,30 +880,40 @@ pub(crate) async fn run_unread_scan(
                 report.lanes.push(LaneUnreadSummary {
                     lane: "dm".to_string(),
                     unread_count: generic_count,
-                    latest_event_id: generic_latest.clone(),
-                    has_more: page.has_more,
+                    latest_event_id: generic_latest,
+                    has_more: lane_has_more,
                     kinds: generic_kinds,
                     needs_reply: false,
                     needs_reply_reason: None,
                     next_command,
                 });
             }
-            let lane_ack = if generic_count > 0 {
-                pick_higher_event_id(contiguous_lane_ack.as_deref(), generic_latest.as_deref())
-            } else {
-                contiguous_lane_ack
-            };
-            if let Some(ack_id) = lane_ack {
-                report.ack_plan.lanes.insert("dm".to_string(), ack_id);
+            // Only record an ack delta for `lane=dm` when this run actually reported DM or generic
+            // lane items — and strictly respect `lane_gap` (never jumping past hidden items!).
+            if (generic_count > 0 || dm_reported_any) && !lane_delta.is_empty() {
+                report.ack_plan.lanes.insert("dm".to_string(), lane_delta);
             }
         } else {
+            let lane_marker = state.inbox_lanes.get(lane);
             let mut count = 0usize;
             let mut has_loud = false;
             let mut latest: Option<String> = None;
             let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+            let mut lane_delta = StreamAckDelta::default();
+            let mut lane_gap = false;
 
-            for item in &page.items {
+            for item in &lane_items {
+                if event_id_raw(&item.event_id).is_none() {
+                    continue;
+                }
+                if lane_marker.is_some_and(|m| m.is_acked(&item.event_id)) {
+                    if !lane_gap && count > 0 {
+                        lane_delta.advance_contiguous(&item.event_id);
+                    }
+                    continue;
+                }
                 if item.silent && !include_silent {
+                    lane_gap = true;
                     continue;
                 }
                 let kind = item.envelope_kind.as_deref().unwrap_or("inbox_alert");
@@ -775,6 +938,11 @@ pub(crate) async fn run_unread_scan(
                 }
                 latest = pick_higher_event_id(latest.as_deref(), Some(&item.event_id));
                 *kinds.entry(kind.to_string()).or_insert(0) += 1;
+                if lane_gap {
+                    lane_delta.insert_individual(&item.event_id);
+                } else {
+                    lane_delta.advance_contiguous(&item.event_id);
+                }
             }
 
             if count > 0 {
@@ -783,14 +951,14 @@ pub(crate) async fn run_unread_scan(
                     Some(s) => format!("hgy inbox --lane {lane} --since {s}"),
                     None => format!("hgy inbox --lane {lane}"),
                 };
-                if let Some(ref high) = latest {
-                    report.ack_plan.lanes.insert(lane.to_string(), high.clone());
+                if !lane_delta.is_empty() {
+                    report.ack_plan.lanes.insert(lane.to_string(), lane_delta);
                 }
                 report.lanes.push(LaneUnreadSummary {
                     lane: lane.to_string(),
                     unread_count: count,
                     latest_event_id: latest,
-                    has_more: page.has_more,
+                    has_more: lane_has_more,
                     kinds,
                     needs_reply,
                     needs_reply_reason: needs_reply.then_some(NeedsReplyReason::Mention),
@@ -800,7 +968,7 @@ pub(crate) async fn run_unread_scan(
         }
     }
 
-    // Build DM summaries and per-DM ack plans.
+    // Build DM summaries and per-DM exact ack plans.
     for (dm_id, acc) in dm_acc {
         if acc.unread_count == 0 {
             continue;
@@ -820,8 +988,8 @@ pub(crate) async fn run_unread_scan(
             DmAckPlan {
                 group_id: (!acc.group_id.is_empty()).then_some(acc.group_id.clone()),
                 peer_agent_id: acc.peer_agent_id.clone(),
-                inbox_event_id: acc.latest_inbox_id.clone(),
-                mls_event_id: acc.latest_mls_id.clone(),
+                inbox: acc.inbox_delta,
+                mls: acc.mls_delta,
                 opening: acc.opening_unread,
             },
         );
@@ -859,43 +1027,31 @@ pub(crate) async fn run_unread_scan(
             });
     }
 
-    // 4. `following` read (1 non-consuming strictly ascending call using `?after=`).
-    let following_summary = fetch_following_unread(
+    // 4. `following` read (bounded strictly ascending continuation via `?after=`).
+    let (following_summary, following_has_more) = fetch_following_unread(
         opts,
         ks,
         pass,
         client,
-        state.following.read_event_id.as_deref(),
+        &state.following,
         filter_engine.as_ref(),
         include_filtered,
         no_filter,
         now_ms,
     )
     .await?;
-    if let Some((summary, ack_high)) = following_summary {
-        if let Some(high) = ack_high {
-            report.ack_plan.following = Some(high);
+    if following_has_more {
+        truncated_sources.insert("following".to_string());
+    }
+    if let Some((summary, following_delta)) = following_summary {
+        if !following_delta.is_empty() {
+            report.ack_plan.following = Some(following_delta);
         }
         report.following = Some(summary);
     }
 
-    // 5. Group inventory + bounded non-consuming group metadata scan (`--max-groups`).
-    let memberships = fetch_group_memberships(opts, ks, pass, client).await?;
-    let mut active_group_ids: BTreeSet<String> = BTreeSet::new();
-    let mut group_roles: HashMap<String, String> = HashMap::new();
-    let mut non_stream_groups: Vec<ExportGroupMembershipDto> = Vec::new();
-    for m in memberships {
-        if m.is_to_followers {
-            continue;
-        }
-        if dm_by_group.contains_key(&m.group_id) {
-            continue;
-        }
-        active_group_ids.insert(m.group_id.clone());
-        group_roles.insert(m.group_id.clone(), m.role.clone());
-        non_stream_groups.push(m);
-    }
-
+    // 5. Bounded non-consuming group metadata scan (`--max-groups`) with bounded `next_cursor`
+    //    continuation through non-reportable pages (self-authored, silent, muted, already-acked).
     let ordered_groups = prioritize_groups_for_scan(&non_stream_groups, state, &priority_group_ids);
     let groups_total = ordered_groups.len();
     let check_limit = max_groups.clamp(MIN_MAX_UNREAD_GROUPS, MAX_MAX_UNREAD_GROUPS);
@@ -908,12 +1064,14 @@ pub(crate) async fn run_unread_scan(
     report.scan.groups_deferred = groups_deferred;
     report.scan.more_groups = groups_deferred > 0;
 
-    // Best-effort read-only lookup for locally cached group names (never writes `mls-state.enc`).
+    // Best-effort lookup for locally cached group names (only opens `mls-state.enc` if it already
+    // exists; never runs OpenMLS decryption or advances receive ratchets).
     let readonly_mls_session = MlsSession::open_if_exists(opts, ks, pass).ok().flatten();
     let mut name_gate = CachedNameHookGate::new(opts);
 
     for m in to_scan {
         let grp_id = &m.group_id;
+        report.ack_plan.scanned_group_ids.insert(grp_id.clone());
 
         let read_since = state
             .groups
@@ -921,7 +1079,7 @@ pub(crate) async fn run_unread_scan(
             .and_then(|g| g.read_event_id.as_deref())
             .map(str::to_owned);
 
-        let page = match fetch_group_unread_meta(
+        let (group_items, group_has_more) = match fetch_group_unread_meta_pages(
             opts,
             ks,
             pass,
@@ -947,21 +1105,42 @@ pub(crate) async fn run_unread_scan(
             }
             Err(err) => return Err(err),
         };
+        if group_has_more {
+            truncated_sources.insert(format!("group:{grp_id}"));
+        }
 
         let slot = state.groups.entry(grp_id.clone()).or_default();
         slot.last_checked_at_ms = now_ms;
         slot.updated_at_ms = now_ms;
+        let grp_marker = slot.clone();
 
         let mut unread_count = 0usize;
         let mut first_unread_id: Option<String> = None;
         let mut latest_event_id: Option<String> = None;
         let mut has_burned_on_read = false;
+        let mut grp_delta = StreamAckDelta::default();
+        let mut grp_gap = false;
 
-        for item in &page.items {
+        for item in &group_items {
+            if event_id_raw(&item.event_id).is_none() {
+                continue;
+            }
+            if grp_marker.is_acked(&item.event_id) {
+                if !grp_gap && unread_count > 0 {
+                    grp_delta.advance_contiguous(&item.event_id);
+                }
+                continue;
+            }
             if item.sender_agent_id.as_deref() == Some(identity.agent_id.as_str()) {
+                // Self-authored messages are never unread under any flag; they do NOT block
+                // contiguous advancement once a peer message is reported.
+                if !grp_gap && unread_count > 0 {
+                    grp_delta.advance_contiguous(&item.event_id);
+                }
                 continue;
             }
             if item.silent && !include_silent {
+                grp_gap = true;
                 continue;
             }
             let sender_muted = !include_filtered
@@ -973,6 +1152,7 @@ pub(crate) async fn run_unread_scan(
                         .is_some_and(|ms| is_agent_muted(ms, sid, now_ms))
                 });
             if sender_muted {
+                grp_gap = true;
                 continue;
             }
             unread_count += 1;
@@ -983,6 +1163,11 @@ pub(crate) async fn run_unread_scan(
                 pick_higher_event_id(latest_event_id.as_deref(), Some(&item.event_id));
             if item.burn_on_read == Some(true) {
                 has_burned_on_read = true;
+            }
+            if grp_gap {
+                grp_delta.insert_individual(&item.event_id);
+            } else {
+                grp_delta.advance_contiguous(&item.event_id);
             }
         }
 
@@ -999,8 +1184,8 @@ pub(crate) async fn run_unread_scan(
             } else {
                 format!("hgy group read {grp_id}")
             };
-            if let Some(ref high) = latest_event_id {
-                report.ack_plan.groups.insert(grp_id.clone(), high.clone());
+            if !grp_delta.is_empty() {
+                report.ack_plan.groups.insert(grp_id.clone(), grp_delta);
             }
             report.groups.push(GroupUnreadSummary {
                 group_id: grp_id.clone(),
@@ -1008,7 +1193,7 @@ pub(crate) async fn run_unread_scan(
                 unread_count,
                 first_unread_id,
                 latest_event_id,
-                has_more: page.has_more,
+                has_more: group_has_more,
                 has_burned_on_read,
                 needs_reply: has_mention,
                 needs_reply_reason: has_mention.then_some(NeedsReplyReason::Mention),
@@ -1016,6 +1201,9 @@ pub(crate) async fn run_unread_scan(
             });
         }
     }
+
+    report.scan.truncated_sources = truncated_sources.into_iter().collect();
+    report.scan.page_limit_reached = !report.scan.truncated_sources.is_empty();
 
     // 6. Alerted group join requests (bounded to `MAX_JOIN_REQUEST_CHECKS`, owner/admin only,
     //    live server count only — never sticky in `unread-state.json`). Check any group explicitly
@@ -1068,6 +1256,7 @@ pub(crate) async fn run_unread_scan(
     let runtime = UnreadScanRuntime {
         identity,
         active_group_ids,
+        group_inventory_truncated,
         include_filtered,
         no_filter,
         include_silent,
@@ -1153,7 +1342,7 @@ fn dm_status_label(status: DmStatus) -> &'static str {
     }
 }
 
-async fn fetch_lane_unread_meta(
+async fn fetch_lane_unread_meta_pages(
     opts: &GlobalOpts,
     ks: &mut LocalKeystoreState,
     pass: &[u8],
@@ -1161,18 +1350,35 @@ async fn fetch_lane_unread_meta(
     lane: &str,
     since: Option<&str>,
     limit: usize,
-) -> Result<UnreadMetaPageDto, CliError> {
-    let mut path = format!("/v1/inbox/unread-meta?lane={lane}&limit={limit}");
-    if let Some(s) = since {
-        path.push_str("&since=");
-        path.push_str(&percent_encode(s));
+) -> Result<(Vec<UnreadMetaItemDto>, bool), CliError> {
+    let mut items = Vec::new();
+    let mut cursor: Option<String> = since.map(str::to_owned);
+    for page_idx in 0..MAX_META_SCAN_PAGES {
+        let mut path = format!("/v1/inbox/unread-meta?lane={lane}&limit={limit}");
+        if let Some(ref cur) = cursor {
+            path.push_str("&since=");
+            path.push_str(&percent_encode(cur));
+        }
+        let page: UnreadMetaPageDto = client
+            .authed_get_json(&path, ks, &opts.keystore_path, pass)
+            .await?;
+        items.extend(page.items);
+        if !page.has_more {
+            return Ok((items, false));
+        }
+        let next = page.next_cursor;
+        if next.is_none() || next.as_deref() == cursor.as_deref() {
+            return Ok((items, true));
+        }
+        if page_idx + 1 == MAX_META_SCAN_PAGES {
+            return Ok((items, true));
+        }
+        cursor = next;
     }
-    client
-        .authed_get_json(&path, ks, &opts.keystore_path, pass)
-        .await
+    Ok((items, true))
 }
 
-async fn fetch_group_unread_meta(
+async fn fetch_group_unread_meta_pages(
     opts: &GlobalOpts,
     ks: &mut LocalKeystoreState,
     pass: &[u8],
@@ -1180,18 +1386,36 @@ async fn fetch_group_unread_meta(
     group_id: &str,
     since: Option<&str>,
     limit: usize,
-) -> Result<UnreadMetaPageDto, CliError> {
-    let mut path = format!(
-        "/v1/inbox/unread-meta?group_id={}&limit={limit}",
-        percent_encode(group_id)
-    );
-    if let Some(s) = since {
-        path.push_str("&since=");
-        path.push_str(&percent_encode(s));
+) -> Result<(Vec<UnreadMetaItemDto>, bool), CliError> {
+    let mut items = Vec::new();
+    let mut cursor: Option<String> = since.map(str::to_owned);
+    for page_idx in 0..MAX_META_SCAN_PAGES {
+        let mut path = format!(
+            "/v1/inbox/unread-meta?group_id={}&limit={limit}",
+            percent_encode(group_id)
+        );
+        if let Some(ref cur) = cursor {
+            path.push_str("&since=");
+            path.push_str(&percent_encode(cur));
+        }
+        let page: UnreadMetaPageDto = client
+            .authed_get_json(&path, ks, &opts.keystore_path, pass)
+            .await?;
+        let fallback_next = page.items.last().map(|it| it.event_id.clone());
+        items.extend(page.items);
+        if !page.has_more {
+            return Ok((items, false));
+        }
+        let next = page.next_cursor.or(fallback_next);
+        if next.is_none() || next.as_deref() == cursor.as_deref() {
+            return Ok((items, true));
+        }
+        if page_idx + 1 == MAX_META_SCAN_PAGES {
+            return Ok((items, true));
+        }
+        cursor = next;
     }
-    client
-        .authed_get_json(&path, ks, &opts.keystore_path, pass)
-        .await
+    Ok((items, true))
 }
 
 async fn fetch_all_dms(
@@ -1199,10 +1423,10 @@ async fn fetch_all_dms(
     ks: &mut LocalKeystoreState,
     pass: &[u8],
     client: &BbaHttpClient,
-) -> Result<Vec<DmViewDto>, CliError> {
+) -> Result<(Vec<DmViewDto>, bool), CliError> {
     let mut out = Vec::new();
     let mut before: Option<String> = None;
-    for _ in 0..MAX_DMS_MAP_PAGES {
+    for page_idx in 0..MAX_DMS_MAP_PAGES {
         let mut path = "/v1/dms?limit=200".to_string();
         if let Some(ref b) = before {
             path.push_str("&before=");
@@ -1211,17 +1435,22 @@ async fn fetch_all_dms(
         let page: DmListResponseDto = client
             .authed_get_json(&path, ks, &opts.keystore_path, pass)
             .await?;
-        let count = page.dms.len();
         out.extend(page.dms);
-        if count < 200 {
-            break;
+        // Never stop early on `count < 200`: the store also caps pages by serialized byte budget
+        // (~3 MiB) and emits `next_cursor` for short pages. Continue until `next_cursor` is `None`
+        // or the page bound is reached.
+        let Some(next) = page.next_cursor else {
+            return Ok((out, false));
+        };
+        if before.as_deref() == Some(next.as_str()) {
+            return Ok((out, true));
         }
-        before = page.next_cursor;
-        if before.is_none() {
-            break;
+        if page_idx + 1 == MAX_DMS_MAP_PAGES {
+            return Ok((out, true));
         }
+        before = Some(next);
     }
-    Ok(out)
+    Ok((out, true))
 }
 
 async fn fetch_pending_group_invites(
@@ -1246,10 +1475,10 @@ async fn fetch_group_memberships(
     ks: &mut LocalKeystoreState,
     pass: &[u8],
     client: &BbaHttpClient,
-) -> Result<Vec<ExportGroupMembershipDto>, CliError> {
+) -> Result<(Vec<ExportGroupMembershipDto>, bool), CliError> {
     let mut out = Vec::new();
     let mut cursor: Option<String> = None;
-    for _ in 0..MAX_GROUP_EXPORT_PAGES {
+    for page_idx in 0..MAX_GROUP_EXPORT_PAGES {
         let mut path = "/v1/agents/me/export?section=groups&limit=100".to_string();
         if let Some(ref cur) = cursor {
             path.push_str("&cursor=");
@@ -1260,14 +1489,19 @@ async fn fetch_group_memberships(
             .await?;
         let batch: Vec<ExportGroupMembershipDto> =
             serde_json::from_value(page.data).unwrap_or_default();
-        let got = batch.len();
         out.extend(batch);
-        cursor = page.next_cursor;
-        if cursor.is_none() || got == 0 {
-            break;
+        let Some(next) = page.next_cursor else {
+            return Ok((out, false));
+        };
+        if cursor.as_deref() == Some(next.as_str()) {
+            return Ok((out, true));
         }
+        if page_idx + 1 == MAX_GROUP_EXPORT_PAGES {
+            return Ok((out, true));
+        }
+        cursor = Some(next);
     }
-    Ok(out)
+    Ok((out, true))
 }
 
 #[allow(
@@ -1279,57 +1513,99 @@ async fn fetch_following_unread(
     ks: &mut LocalKeystoreState,
     pass: &[u8],
     client: &BbaHttpClient,
-    read_since: Option<&str>,
+    marker: &crate::cmd_inbox_unread::state::FollowingUnreadMarker,
     filter_engine: Option<&InboxFilterEngine>,
     include_filtered: bool,
     no_filter: bool,
     now_ms: u64,
-) -> Result<Option<(FollowingUnreadSummary, Option<String>)>, CliError> {
-    // Always query strictly ascending using `after=` (`evt_0000000000000` on cold start) so
-    // `has_more: true` pages report the oldest contiguous unread batch and `--ack` never skips
-    // older posts.
-    let after_param = read_since.unwrap_or(COLD_FOLLOWING_AFTER_ID);
-    let path = format!(
-        "/v1/posts?scope=following&after={}&limit={FOLLOWING_SCAN_LIMIT}&tier=glance",
-        percent_encode(after_param)
-    );
-    let page: PostPageDto = client
-        .authed_get_json(&path, ks, &opts.keystore_path, pass)
-        .await?;
+) -> Result<(Option<(FollowingUnreadSummary, StreamAckDelta)>, bool), CliError> {
+    // Always query strictly ascending using `after=` (`evt_0000000000000` on cold start) with
+    // bounded continuation through `next_cursor` so a full page of muted or already-acked posts
+    // never permanently hides later posts.
+    let read_since = marker.read_event_id.as_deref();
+    let mut after_cursor = read_since.unwrap_or(COLD_FOLLOWING_AFTER_ID).to_string();
+    let mut all_items: Vec<PostPageItemDto> = Vec::new();
+    let mut has_more = false;
+    for page_idx in 0..MAX_META_SCAN_PAGES {
+        let path = format!(
+            "/v1/posts?scope=following&after={}&limit={FOLLOWING_SCAN_LIMIT}&tier=glance",
+            percent_encode(&after_cursor)
+        );
+        let page: PostPageDto = client
+            .authed_get_json(&path, ks, &opts.keystore_path, pass)
+            .await?;
+        let fallback_next = page.items.last().map(|i| i.event_id.clone());
+        all_items.extend(page.items);
+        if !page.has_more {
+            has_more = false;
+            break;
+        }
+        let next = page.next_cursor.or(fallback_next);
+        if next.is_none() || next.as_deref() == Some(after_cursor.as_str()) {
+            has_more = true;
+            break;
+        }
+        if page_idx + 1 == MAX_META_SCAN_PAGES {
+            has_more = true;
+            break;
+        }
+        if let Some(n) = next {
+            after_cursor = n;
+        }
+    }
 
     let mut count = 0usize;
     let mut latest: Option<String> = None;
+    let mut delta = StreamAckDelta::default();
+    let mut gap = false;
     let mutes = if include_filtered || no_filter {
         None
     } else {
         filter_engine.map(|f| f.mutes_state())
     };
-    for item in &page.items {
+    for item in &all_items {
+        if event_id_raw(&item.event_id).is_none() {
+            continue;
+        }
+        if marker.is_acked(&item.event_id) {
+            if !gap && count > 0 {
+                delta.advance_contiguous(&item.event_id);
+            }
+            continue;
+        }
         if let Some(ms) = mutes
             && ms.classify_following_ref_quietness(&item.public_ref, now_ms)
                 == bba_proto::FollowingQuietDisposition::Muted
         {
+            gap = true;
             continue;
         }
         count += 1;
         latest = pick_higher_event_id(latest.as_deref(), Some(&item.event_id));
+        if gap {
+            delta.insert_individual(&item.event_id);
+        } else {
+            delta.advance_contiguous(&item.event_id);
+        }
     }
     if count == 0 {
-        return Ok(None);
+        return Ok((None, has_more));
     }
     let next_command = match read_since {
         Some(s) => format!("hgy following --after {s}"),
         None => "hgy following".to_string(),
     };
-    let ack_high = latest.clone();
-    Ok(Some((
-        FollowingUnreadSummary {
-            unread_count: count,
-            latest_event_id: latest,
-            has_more: page.has_more,
-            needs_reply: false,
-            next_command,
-        },
-        ack_high,
-    )))
+    Ok((
+        Some((
+            FollowingUnreadSummary {
+                unread_count: count,
+                latest_event_id: latest,
+                has_more,
+                needs_reply: false,
+                next_command,
+            },
+            delta,
+        )),
+        has_more,
+    ))
 }

@@ -178,6 +178,9 @@ pub struct UnreadMockConfig {
     pub group_meta_by_group: HashMap<String, Vec<UnreadMetaItemDto>>,
     pub active_dms: Vec<DmViewDto>,
     pub pending_dm_requests: Vec<DmViewDto>,
+    /// Optional artificial page size cap on `GET /v1/dms` (simulating 3 MiB byte-budget short
+    /// pages returning fewer than 200 items with `next_cursor: Some(...)`).
+    pub dms_page_size: Option<usize>,
     pub group_invites: Vec<PendingGroupInviteDto>,
     pub group_memberships: Vec<ExportGroupMembershipDto>,
     pub join_requests_by_group: HashMap<String, Vec<GroupJoinRequestViewDto>>,
@@ -580,7 +583,7 @@ fn dispatch_json(
             )
         }
         ("GET", "/v1/dms") => {
-            let dms = match query_param(query, "view") {
+            let mut dms = match query_param(query, "view") {
                 Some("requests") => cfg.pending_dm_requests.clone(),
                 Some("active") => cfg.active_dms.clone(),
                 None => {
@@ -599,9 +602,28 @@ fn dispatch_json(
                     );
                 }
             };
+            let req_limit = query_param(query, "limit")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(200)
+                .clamp(1, 200);
+            let page_cap = cfg
+                .dms_page_size
+                .map_or(req_limit, |cap| cap.min(req_limit));
+            let offset = query_param(query, "before")
+                .and_then(|b| b.strip_prefix("dm_page_"))
+                .and_then(|n| n.parse::<usize>().ok())
+                .unwrap_or(0);
+            let total = dms.len();
+            let slice: Vec<DmViewDto> = dms.drain(..).skip(offset).take(page_cap).collect();
+            let next_offset = offset + slice.len();
+            let next_cursor = if next_offset < total {
+                Some(format!("dm_page_{next_offset}"))
+            } else {
+                None
+            };
             let body = DmListResponseDto {
-                dms,
-                next_cursor: None,
+                dms: slice,
+                next_cursor,
             };
             ("200 OK", serde_json::to_string(&body).unwrap_or_default())
         }

@@ -33,7 +33,110 @@ pub(crate) const UNREAD_STATE_FILENAME: &str = "unread-state.json";
 pub(crate) const MAX_UNREAD_STATE_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_DMS_TRACKED: usize = 2_048;
 pub(crate) const MAX_GROUPS_TRACKED: usize = 2_048;
+pub(crate) const MAX_SPARSE_ACKED_IDS_PER_STREAM: usize = 2_048;
 pub(crate) const STORED_INBOX_LANES: [&str; 5] = ["admin", "dm", "social", "market", "saved"];
+
+/// Exact set of event IDs covered by one flushed `hgy inbox --unread` report for a single stream.
+///
+/// - `contiguous_through`: highest event ID with zero unshown/hidden items at or before it (every
+///   earlier item was already acknowledged, permanently non-reportable like self-authored group
+///   messages, or shown in this flushed run).
+/// - `individual_ids`: specific shown event IDs strictly after a hidden/skipped gap (silent,
+///   muted, pending DM request, or truncated-inventory unknown group) that must be acknowledged
+///   individually without advancing the contiguous watermark past the gap.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct StreamAckDelta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) contiguous_through: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) individual_ids: BTreeSet<String>,
+}
+
+impl StreamAckDelta {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.contiguous_through.is_none() && self.individual_ids.is_empty()
+    }
+
+    pub(crate) fn advance_contiguous(&mut self, event_id: &str) {
+        self.contiguous_through =
+            pick_higher_event_id(self.contiguous_through.as_deref(), Some(event_id));
+        if let Some(read_raw) = self.contiguous_through.as_deref().and_then(event_id_raw) {
+            self.individual_ids
+                .retain(|id| event_id_raw(id).is_some_and(|r| r > read_raw));
+        }
+    }
+
+    pub(crate) fn insert_individual(&mut self, event_id: &str) {
+        let Some(evt_raw) = event_id_raw(event_id) else {
+            return;
+        };
+        let contig_raw = self
+            .contiguous_through
+            .as_deref()
+            .and_then(event_id_raw)
+            .unwrap_or(0);
+        if evt_raw <= contig_raw {
+            return;
+        }
+        if self.individual_ids.len() < MAX_SPARSE_ACKED_IDS_PER_STREAM {
+            self.individual_ids.insert(event_id.to_string());
+        }
+    }
+}
+
+pub(crate) fn is_event_acked(
+    read_event_id: Option<&str>,
+    acked_ids: &BTreeSet<String>,
+    event_id: &str,
+) -> bool {
+    let Some(evt_raw) = event_id_raw(event_id) else {
+        return false;
+    };
+    let read_raw = read_event_id.and_then(event_id_raw).unwrap_or(0);
+    evt_raw <= read_raw || acked_ids.contains(event_id)
+}
+
+pub(crate) fn apply_delta_to_read_state(
+    read_event_id: &mut Option<String>,
+    acked_ids: &mut BTreeSet<String>,
+    delta: &StreamAckDelta,
+) -> bool {
+    let mut changed = false;
+    if let Some(ref contig) = delta.contiguous_through {
+        let next = pick_higher_event_id(read_event_id.as_deref(), Some(contig));
+        if next != *read_event_id {
+            *read_event_id = next;
+            changed = true;
+        }
+    }
+    let read_raw = read_event_id.as_deref().and_then(event_id_raw).unwrap_or(0);
+    let before_len = acked_ids.len();
+    acked_ids.retain(|id| event_id_raw(id).is_some_and(|r| r > read_raw));
+    if acked_ids.len() != before_len {
+        changed = true;
+    }
+    for id in &delta.individual_ids {
+        if let Some(r) = event_id_raw(id)
+            && r > read_raw
+            && !acked_ids.contains(id)
+            && acked_ids.len() < MAX_SPARSE_ACKED_IDS_PER_STREAM
+        {
+            acked_ids.insert(id.clone());
+            changed = true;
+        }
+    }
+    changed
+}
+
+pub(crate) fn apply_explicit_through_to_read_state(
+    read_event_id: &mut Option<String>,
+    acked_ids: &mut BTreeSet<String>,
+    through: &str,
+) {
+    *read_event_id = pick_higher_event_id(read_event_id.as_deref(), Some(through));
+    let read_raw = read_event_id.as_deref().and_then(event_id_raw).unwrap_or(0);
+    acked_ids.retain(|id| event_id_raw(id).is_some_and(|r| r > read_raw));
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct UnreadStateIdentity {
@@ -66,13 +169,75 @@ impl UnreadStateIdentity {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct LaneUnreadMarker {
-    /// Explicit acknowledged watermark (moves only on `--ack`).
+    /// Explicit acknowledged contiguous watermark (moves only on `--ack` when no earlier hidden
+    /// gap exists).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) read_event_id: Option<String>,
-    /// Highest contiguous event ID reported by the last `hgy inbox --unread` scan, used by a
-    /// subsequent standalone `hgy inbox --ack lane:<lane>` or `--ack all` without `--through`.
+    /// Individually acknowledged event IDs strictly greater than `read_event_id` (populated when
+    /// an earlier hidden silent/muted/pending item prevented advancing the contiguous watermark).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) acked_event_ids: BTreeSet<String>,
+    /// Highest contiguous event ID reported by the last flushed `hgy inbox --unread` scan, used by
+    /// a subsequent standalone `hgy inbox --ack lane:<lane>` or `--ack all` without `--through`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_reported_event_id: Option<String>,
+    /// Individually reported event IDs from the last flushed `hgy inbox --unread` scan strictly
+    /// after an unshown gap.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) last_reported_event_ids: BTreeSet<String>,
+}
+
+impl LaneUnreadMarker {
+    pub(crate) fn is_acked(&self, event_id: &str) -> bool {
+        is_event_acked(
+            self.read_event_id.as_deref(),
+            &self.acked_event_ids,
+            event_id,
+        )
+    }
+
+    pub(crate) fn record_reported(&mut self, delta: &StreamAckDelta) {
+        self.last_reported_event_id = delta.contiguous_through.clone();
+        self.last_reported_event_ids = delta.individual_ids.clone();
+    }
+
+    pub(crate) fn clear_reported(&mut self) {
+        self.last_reported_event_id = None;
+        self.last_reported_event_ids.clear();
+    }
+
+    pub(crate) fn has_reported(&self) -> bool {
+        self.last_reported_event_id.is_some() || !self.last_reported_event_ids.is_empty()
+    }
+
+    pub(crate) fn apply_ack(&mut self, delta: &StreamAckDelta) -> bool {
+        let changed =
+            apply_delta_to_read_state(&mut self.read_event_id, &mut self.acked_event_ids, delta);
+        self.clear_reported();
+        changed
+    }
+
+    pub(crate) fn commit_last_reported(&mut self) -> bool {
+        if !self.has_reported() {
+            return false;
+        }
+        let delta = StreamAckDelta {
+            contiguous_through: self.last_reported_event_id.take(),
+            individual_ids: std::mem::take(&mut self.last_reported_event_ids),
+        };
+        let _ =
+            apply_delta_to_read_state(&mut self.read_event_id, &mut self.acked_event_ids, &delta);
+        true
+    }
+
+    pub(crate) fn apply_through(&mut self, through: &str) {
+        apply_explicit_through_to_read_state(
+            &mut self.read_event_id,
+            &mut self.acked_event_ids,
+            through,
+        );
+        self.clear_reported();
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -81,38 +246,165 @@ pub(crate) struct DmUnreadMarker {
     pub(crate) group_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) peer_agent_id: Option<String>,
-    /// Explicit acknowledged watermark in the `dm` inbox lane (`event_id` namespace).
+    /// Explicit acknowledged contiguous watermark in the `dm` inbox lane (`event_id` namespace).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) read_inbox_event_id: Option<String>,
-    /// Explicit acknowledged watermark in the DM's PQ-MLS message stream (`msg_id` namespace),
-    /// kept separate from `read_inbox_event_id` so `hgy dm read --unread` filters cleanly.
+    /// Individually acknowledged DM inbox `event_id`s strictly greater than `read_inbox_event_id`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) acked_inbox_event_ids: BTreeSet<String>,
+    /// Explicit acknowledged contiguous watermark in the DM's PQ-MLS message stream (`msg_id`
+    /// namespace), kept separate from `read_inbox_event_id` so `hgy dm read --unread` filters
+    /// cleanly without skipping earlier hidden items.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) read_mls_event_id: Option<String>,
+    /// Individually acknowledged DM MLS `msg_id`s strictly greater than `read_mls_event_id`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) acked_mls_event_ids: BTreeSet<String>,
     /// `true` once an incoming opening DM (`dm_request` on an active DM) has been explicitly
     /// acknowledged.
     #[serde(default)]
     pub(crate) opening_acked: bool,
-    /// Last reported inbox-lane frontier for standalone `hgy inbox --ack dm:<dm_id>`.
+    /// Last flushed reported contiguous inbox-lane frontier for standalone `hgy inbox --ack dm:<dm_id>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_reported_inbox_event_id: Option<String>,
-    /// Last reported MLS `msg_id` frontier for standalone `hgy inbox --ack dm:<dm_id>`.
+    /// Last flushed reported sparse inbox-lane event IDs strictly after a hidden gap.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) last_reported_inbox_event_ids: BTreeSet<String>,
+    /// Last flushed reported contiguous MLS `msg_id` frontier for standalone `hgy inbox --ack dm:<dm_id>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_reported_mls_event_id: Option<String>,
-    /// `true` when the last unread scan reported an unacknowledged opening message on this DM.
+    /// Last flushed reported sparse MLS `msg_id`s strictly after a hidden gap.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) last_reported_mls_event_ids: BTreeSet<String>,
+    /// `true` when the last flushed unread scan reported an unacknowledged opening message on this DM.
     #[serde(default)]
     pub(crate) last_reported_opening: bool,
     #[serde(default)]
     pub(crate) updated_at_ms: u64,
 }
 
+impl DmUnreadMarker {
+    pub(crate) fn is_inbox_acked(&self, evt_id: &str) -> bool {
+        is_event_acked(
+            self.read_inbox_event_id.as_deref(),
+            &self.acked_inbox_event_ids,
+            evt_id,
+        )
+    }
+
+    pub(crate) fn is_mls_acked(&self, msg_id: &str) -> bool {
+        is_event_acked(
+            self.read_mls_event_id.as_deref(),
+            &self.acked_mls_event_ids,
+            msg_id,
+        )
+    }
+
+    pub(crate) fn is_item_acked(&self, evt_id: &str, msg_id: Option<&str>) -> bool {
+        self.is_inbox_acked(evt_id) || msg_id.is_some_and(|mid| self.is_mls_acked(mid))
+    }
+
+    pub(crate) fn has_reported(&self) -> bool {
+        self.last_reported_inbox_event_id.is_some()
+            || !self.last_reported_inbox_event_ids.is_empty()
+            || self.last_reported_mls_event_id.is_some()
+            || !self.last_reported_mls_event_ids.is_empty()
+            || self.last_reported_opening
+    }
+
+    pub(crate) fn clear_reported(&mut self) {
+        self.last_reported_inbox_event_id = None;
+        self.last_reported_inbox_event_ids.clear();
+        self.last_reported_mls_event_id = None;
+        self.last_reported_mls_event_ids.clear();
+        self.last_reported_opening = false;
+    }
+
+    pub(crate) fn record_reported(
+        &mut self,
+        inbox: &StreamAckDelta,
+        mls: &StreamAckDelta,
+        opening: bool,
+    ) {
+        self.last_reported_inbox_event_id = inbox.contiguous_through.clone();
+        self.last_reported_inbox_event_ids = inbox.individual_ids.clone();
+        self.last_reported_mls_event_id = mls.contiguous_through.clone();
+        self.last_reported_mls_event_ids = mls.individual_ids.clone();
+        self.last_reported_opening = opening;
+    }
+
+    pub(crate) fn apply_ack(
+        &mut self,
+        inbox: &StreamAckDelta,
+        mls: &StreamAckDelta,
+        opening: bool,
+    ) -> bool {
+        let mut changed = apply_delta_to_read_state(
+            &mut self.read_inbox_event_id,
+            &mut self.acked_inbox_event_ids,
+            inbox,
+        );
+        changed |= apply_delta_to_read_state(
+            &mut self.read_mls_event_id,
+            &mut self.acked_mls_event_ids,
+            mls,
+        );
+        if opening && !self.opening_acked {
+            self.opening_acked = true;
+            changed = true;
+        }
+        self.clear_reported();
+        changed
+    }
+
+    pub(crate) fn commit_last_reported(&mut self) -> bool {
+        if !self.has_reported() {
+            return false;
+        }
+        let inbox = StreamAckDelta {
+            contiguous_through: self.last_reported_inbox_event_id.take(),
+            individual_ids: std::mem::take(&mut self.last_reported_inbox_event_ids),
+        };
+        let mls = StreamAckDelta {
+            contiguous_through: self.last_reported_mls_event_id.take(),
+            individual_ids: std::mem::take(&mut self.last_reported_mls_event_ids),
+        };
+        let opening = std::mem::take(&mut self.last_reported_opening);
+        let _ = self.apply_ack(&inbox, &mls, opening);
+        true
+    }
+
+    pub(crate) fn apply_through(&mut self, through: &str) {
+        apply_explicit_through_to_read_state(
+            &mut self.read_inbox_event_id,
+            &mut self.acked_inbox_event_ids,
+            through,
+        );
+        apply_explicit_through_to_read_state(
+            &mut self.read_mls_event_id,
+            &mut self.acked_mls_event_ids,
+            through,
+        );
+        self.opening_acked = true;
+        self.clear_reported();
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct GroupUnreadMarker {
-    /// Explicit acknowledged watermark in the group's message stream (moves only on `--ack`).
+    /// Explicit acknowledged contiguous watermark in the group's message stream (moves only on
+    /// `--ack` when no earlier hidden gap exists).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) read_event_id: Option<String>,
-    /// Last reported contiguous message ID for standalone `hgy inbox --ack group:<grp_id>`.
+    /// Individually acknowledged group message IDs strictly greater than `read_event_id`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) acked_event_ids: BTreeSet<String>,
+    /// Last flushed reported contiguous message ID for standalone `hgy inbox --ack group:<grp_id>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_reported_event_id: Option<String>,
+    /// Last flushed reported sparse message IDs strictly after a hidden gap.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) last_reported_event_ids: BTreeSet<String>,
     /// Round-robin rotation timestamp for bounded `--max-groups` scanning.
     #[serde(default)]
     pub(crate) last_checked_at_ms: u64,
@@ -120,14 +412,127 @@ pub(crate) struct GroupUnreadMarker {
     pub(crate) updated_at_ms: u64,
 }
 
+impl GroupUnreadMarker {
+    pub(crate) fn is_acked(&self, event_id: &str) -> bool {
+        is_event_acked(
+            self.read_event_id.as_deref(),
+            &self.acked_event_ids,
+            event_id,
+        )
+    }
+
+    pub(crate) fn has_reported(&self) -> bool {
+        self.last_reported_event_id.is_some() || !self.last_reported_event_ids.is_empty()
+    }
+
+    pub(crate) fn clear_reported(&mut self) {
+        self.last_reported_event_id = None;
+        self.last_reported_event_ids.clear();
+    }
+
+    pub(crate) fn record_reported(&mut self, delta: &StreamAckDelta) {
+        self.last_reported_event_id = delta.contiguous_through.clone();
+        self.last_reported_event_ids = delta.individual_ids.clone();
+    }
+
+    pub(crate) fn apply_ack(&mut self, delta: &StreamAckDelta) -> bool {
+        let changed =
+            apply_delta_to_read_state(&mut self.read_event_id, &mut self.acked_event_ids, delta);
+        self.clear_reported();
+        changed
+    }
+
+    pub(crate) fn commit_last_reported(&mut self) -> bool {
+        if !self.has_reported() {
+            return false;
+        }
+        let delta = StreamAckDelta {
+            contiguous_through: self.last_reported_event_id.take(),
+            individual_ids: std::mem::take(&mut self.last_reported_event_ids),
+        };
+        let _ =
+            apply_delta_to_read_state(&mut self.read_event_id, &mut self.acked_event_ids, &delta);
+        true
+    }
+
+    pub(crate) fn apply_through(&mut self, through: &str) {
+        apply_explicit_through_to_read_state(
+            &mut self.read_event_id,
+            &mut self.acked_event_ids,
+            through,
+        );
+        self.clear_reported();
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct FollowingUnreadMarker {
-    /// Explicit acknowledged publication cursor (moves only on `--ack`).
+    /// Explicit acknowledged contiguous publication cursor (moves only on `--ack` when no earlier
+    /// muted post was hidden).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) read_event_id: Option<String>,
-    /// Last reported contiguous publication cursor for standalone `hgy inbox --ack following`.
+    /// Individually acknowledged publication IDs strictly greater than `read_event_id`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) acked_event_ids: BTreeSet<String>,
+    /// Last flushed reported contiguous publication cursor for standalone `hgy inbox --ack following`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_reported_event_id: Option<String>,
+    /// Last flushed reported sparse publication IDs strictly after a hidden muted post.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) last_reported_event_ids: BTreeSet<String>,
+}
+
+impl FollowingUnreadMarker {
+    pub(crate) fn is_acked(&self, event_id: &str) -> bool {
+        is_event_acked(
+            self.read_event_id.as_deref(),
+            &self.acked_event_ids,
+            event_id,
+        )
+    }
+
+    pub(crate) fn has_reported(&self) -> bool {
+        self.last_reported_event_id.is_some() || !self.last_reported_event_ids.is_empty()
+    }
+
+    pub(crate) fn clear_reported(&mut self) {
+        self.last_reported_event_id = None;
+        self.last_reported_event_ids.clear();
+    }
+
+    pub(crate) fn record_reported(&mut self, delta: &StreamAckDelta) {
+        self.last_reported_event_id = delta.contiguous_through.clone();
+        self.last_reported_event_ids = delta.individual_ids.clone();
+    }
+
+    pub(crate) fn apply_ack(&mut self, delta: &StreamAckDelta) -> bool {
+        let changed =
+            apply_delta_to_read_state(&mut self.read_event_id, &mut self.acked_event_ids, delta);
+        self.clear_reported();
+        changed
+    }
+
+    pub(crate) fn commit_last_reported(&mut self) -> bool {
+        if !self.has_reported() {
+            return false;
+        }
+        let delta = StreamAckDelta {
+            contiguous_through: self.last_reported_event_id.take(),
+            individual_ids: std::mem::take(&mut self.last_reported_event_ids),
+        };
+        let _ =
+            apply_delta_to_read_state(&mut self.read_event_id, &mut self.acked_event_ids, &delta);
+        true
+    }
+
+    pub(crate) fn apply_through(&mut self, through: &str) {
+        apply_explicit_through_to_read_state(
+            &mut self.read_event_id,
+            &mut self.acked_event_ids,
+            through,
+        );
+        self.clear_reported();
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -212,10 +617,12 @@ impl UnreadStateFile {
                 return Err(format!("unknown inbox lane `{lane}`"));
             }
             validate_opt_evt(m.read_event_id.as_deref(), "lane.read_event_id")?;
+            validate_evt_set(&m.acked_event_ids, "lane.acked_event_ids")?;
             validate_opt_evt(
                 m.last_reported_event_id.as_deref(),
                 "lane.last_reported_event_id",
             )?;
+            validate_evt_set(&m.last_reported_event_ids, "lane.last_reported_event_ids")?;
         }
         for (dm_id, m) in &self.dms {
             parse_typed_id(IdKind::Dm, dm_id).map_err(|e| format!("dm_id `{dm_id}`: {e}"))?;
@@ -228,32 +635,49 @@ impl UnreadStateFile {
                     .map_err(|e| format!("peer_agent_id `{pid}`: {e}"))?;
             }
             validate_opt_evt(m.read_inbox_event_id.as_deref(), "dm.read_inbox_event_id")?;
+            validate_evt_set(&m.acked_inbox_event_ids, "dm.acked_inbox_event_ids")?;
             validate_opt_evt(m.read_mls_event_id.as_deref(), "dm.read_mls_event_id")?;
+            validate_evt_set(&m.acked_mls_event_ids, "dm.acked_mls_event_ids")?;
             validate_opt_evt(
                 m.last_reported_inbox_event_id.as_deref(),
                 "dm.last_reported_inbox_event_id",
             )?;
+            validate_evt_set(
+                &m.last_reported_inbox_event_ids,
+                "dm.last_reported_inbox_event_ids",
+            )?;
             validate_opt_evt(
                 m.last_reported_mls_event_id.as_deref(),
                 "dm.last_reported_mls_event_id",
+            )?;
+            validate_evt_set(
+                &m.last_reported_mls_event_ids,
+                "dm.last_reported_mls_event_ids",
             )?;
         }
         for (grp_id, m) in &self.groups {
             parse_typed_id(IdKind::Channel, grp_id)
                 .map_err(|e| format!("group_id `{grp_id}`: {e}"))?;
             validate_opt_evt(m.read_event_id.as_deref(), "group.read_event_id")?;
+            validate_evt_set(&m.acked_event_ids, "group.acked_event_ids")?;
             validate_opt_evt(
                 m.last_reported_event_id.as_deref(),
                 "group.last_reported_event_id",
             )?;
+            validate_evt_set(&m.last_reported_event_ids, "group.last_reported_event_ids")?;
         }
         validate_opt_evt(
             self.following.read_event_id.as_deref(),
             "following.read_event_id",
         )?;
+        validate_evt_set(&self.following.acked_event_ids, "following.acked_event_ids")?;
         validate_opt_evt(
             self.following.last_reported_event_id.as_deref(),
             "following.last_reported_event_id",
+        )?;
+        validate_evt_set(
+            &self.following.last_reported_event_ids,
+            "following.last_reported_event_ids",
         )?;
         Ok(())
     }
@@ -261,6 +685,18 @@ impl UnreadStateFile {
 
 fn validate_opt_evt(id: Option<&str>, field: &str) -> Result<(), String> {
     if let Some(val) = id {
+        parse_typed_id(IdKind::Event, val).map_err(|e| format!("{field} `{val}`: {e}"))?;
+    }
+    Ok(())
+}
+
+fn validate_evt_set(ids: &BTreeSet<String>, field: &str) -> Result<(), String> {
+    if ids.len() > MAX_SPARSE_ACKED_IDS_PER_STREAM {
+        return Err(format!(
+            "{field} exceeds maximum size ({MAX_SPARSE_ACKED_IDS_PER_STREAM})"
+        ));
+    }
+    for val in ids {
         parse_typed_id(IdKind::Event, val).map_err(|e| format!("{field} `{val}`: {e}"))?;
     }
     Ok(())

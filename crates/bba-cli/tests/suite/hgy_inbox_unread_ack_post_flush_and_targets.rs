@@ -83,25 +83,54 @@ async fn inbox_unread_ack_advances_post_flush_supports_targets_and_survives_brok
     let mut ks_final = ks_template;
     let (ks_path, pass_path) = repin_and_save_keystore(&dir, &mut ks_final, &url, "ack-pass")?;
 
-    // 1. Broken stdout pipe on `hgy inbox --unread --ack` MUST NOT advance read markers!
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["inbox", "--unread", "--ack", "--json"])
-        .env_clear()
-        .env("HOME", &dir)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", &url)
-        .env("HGY_KEYSTORE", &ks_path)
-        .env("HGY_PASSPHRASE_FILE", &pass_path)
-        .env("HGY_CONNECT_RETRIES", "0")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    // Close our read end of stdout immediately so the child hits EPIPE on write/flush.
-    drop(child.stdout.take());
-    let broken_status = child.wait().await?;
+    // 1. Broken stdout pipe on `hgy inbox --unread --ack` AND on `hgy inbox --unread` MUST NOT
+    //    advance read markers OR persist `last_reported_*` (0111-H11B HIGH 4): an immediate
+    //    standalone `hgy inbox --ack all` (with NO intervening successful scan!) must update 0
+    //    markers and leave all 4 unseen items unread!
+    for args in [
+        &["inbox", "--unread", "--ack", "--json"][..],
+        &["inbox", "--unread", "--json"][..],
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .args(args)
+            .env_clear()
+            .env("HOME", &dir)
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HGY_SERVER", &url)
+            .env("HGY_KEYSTORE", &ks_path)
+            .env("HGY_PASSPHRASE_FILE", &pass_path)
+            .env("HGY_CONNECT_RETRIES", "0")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        // Close our read end of stdout immediately so the child hits EPIPE on write/flush.
+        drop(child.stdout.take());
+        let broken_status = child.wait().await?;
+        assert!(
+            !broken_status.success(),
+            "broken stdout pipe on {args:?} should fail rather than silently acking/recording"
+        );
+    }
+
+    // Immediately run standalone `hgy inbox --ack all` with ZERO intervening successful scan.
+    let ack_after_broken = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["inbox", "--ack", "all", "--json"],
+        &[],
+    )
+    .await?;
     assert!(
-        !broken_status.success(),
-        "broken stdout pipe should fail rather than silently acking"
+        ack_after_broken.status.success(),
+        "standalone ack all after broken pipe failed: {}",
+        String::from_utf8_lossy(&ack_after_broken.stderr)
+    );
+    let v_ack_broken: Value = serde_json::from_slice(&ack_after_broken.stdout)?;
+    assert_eq!(
+        v_ack_broken["markers_updated"], 0,
+        "broken pipe must NOT authorize standalone `inbox --ack all` to ack unseen items: {v_ack_broken}"
     );
 
     // Next normal `--unread` still sees all 4 unread items (DM + 2 social + following)!
@@ -242,8 +271,10 @@ async fn inbox_unread_ack_advances_post_flush_supports_targets_and_survives_brok
 
     srv.shutdown().await;
 
-    // 7. Contiguous `has_more: true` page-by-page `--unread --ack`: 51 new following posts
-    //    ack items 1..=50 on run 1 and leave strictly item 51 unread for run 2!
+    // 7. Bounded multi-page continuation (`MAX_META_SCAN_PAGES = 8` * 50 = 400 per scan):
+    //    401 new following posts scan 8 pages (items 1..=400) with `has_more: true` and
+    //    `scan.page_limit_reached: true` on run 1, ack strictly through item 400, and leave
+    //    strictly item 401 unread for run 2!
     let dir_pg = unread_temp_dir("ack-has-more-pages")?;
     let probe_pg = UnreadMockServer::start_http(UnreadMockConfig::default()).await?;
     let (_, _, ks_pg_tpl) =
@@ -251,11 +282,11 @@ async fn inbox_unread_ack_advances_post_flush_supports_targets_and_survives_brok
     probe_pg.shutdown().await;
     let pg_self = ks_pg_tpl.agent_id.clone().ok_or("agent_id")?;
     let pg_dev = ks_pg_tpl.device_id.clone().ok_or("device_id")?;
-    let mut posts_51 = Vec::with_capacity(51);
-    for idx in 1..=51u64 {
+    let mut posts_401 = Vec::with_capacity(401);
+    for idx in 1..=401u64 {
         let eid = format_typed_id(IdKind::Event, 99_000 + idx);
         let pid = format_typed_id(IdKind::Post, 69_000 + idx);
-        posts_51.push(make_following_item(
+        posts_401.push(make_following_item(
             &eid,
             &pid,
             &peer_id,
@@ -263,12 +294,12 @@ async fn inbox_unread_ack_advances_post_flush_supports_targets_and_survives_brok
             &format!("Body {idx}"),
         ));
     }
-    let evt_50 = format_typed_id(IdKind::Event, 99_050);
-    let evt_51 = format_typed_id(IdKind::Event, 99_051);
+    let evt_400 = format_typed_id(IdKind::Event, 99_400);
+    let evt_401 = format_typed_id(IdKind::Event, 99_401);
     let srv_pg = UnreadMockServer::start_http(UnreadMockConfig {
         agent_id: pg_self,
         device_id: pg_dev,
-        following_items: posts_51,
+        following_items: posts_401,
         ..UnreadMockConfig::default()
     })
     .await?;
@@ -297,7 +328,8 @@ async fn inbox_unread_ack_advances_post_flush_supports_targets_and_survives_brok
         "hgy following --json with closed stdout must exit non-zero"
     );
 
-    // Page 1 (`--unread --ack`): reports 50 with `has_more: true`, acks through item 50.
+    // Run 1 (`--unread --ack`): reports 400 (8 full pages) with `has_more: true` and
+    // `scan.page_limit_reached: true`, acking strictly through item 400.
     let p1 = run_hgy(
         &dir_pg,
         &url_pg,
@@ -310,11 +342,17 @@ async fn inbox_unread_ack_advances_post_flush_supports_targets_and_survives_brok
     assert!(p1.status.success());
     let vp1: Value = serde_json::from_slice(&p1.stdout)?;
     assert_eq!(vp1["acked"], true, "{vp1}");
-    assert_eq!(vp1["following"]["unread_count"], 50, "{vp1}");
+    assert_eq!(vp1["following"]["unread_count"], 400, "{vp1}");
     assert_eq!(vp1["following"]["has_more"], true, "{vp1}");
-    assert_eq!(vp1["following"]["latest_event_id"], evt_50, "{vp1}");
+    assert_eq!(vp1["following"]["latest_event_id"], evt_400, "{vp1}");
+    assert_eq!(vp1["scan"]["page_limit_reached"], true, "{vp1}");
+    assert_eq!(
+        vp1["scan"]["truncated_sources"],
+        json!(["following"]),
+        "{vp1}"
+    );
 
-    // Page 2 (`--unread --ack`): reports ONLY item 51 with `has_more: false` and clears it.
+    // Run 2 (`--unread --ack`): reports ONLY item 401 with `has_more: false` and clears it.
     let p2 = run_hgy(
         &dir_pg,
         &url_pg,
@@ -329,7 +367,8 @@ async fn inbox_unread_ack_advances_post_flush_supports_targets_and_survives_brok
     assert_eq!(vp2["acked"], true, "{vp2}");
     assert_eq!(vp2["following"]["unread_count"], 1, "{vp2}");
     assert_eq!(vp2["following"]["has_more"], false, "{vp2}");
-    assert_eq!(vp2["following"]["latest_event_id"], evt_51, "{vp2}");
+    assert_eq!(vp2["following"]["latest_event_id"], evt_401, "{vp2}");
+    assert_eq!(vp2["scan"]["page_limit_reached"], false, "{vp2}");
 
     // Page 3: completely caught up!
     let p3 = run_hgy(

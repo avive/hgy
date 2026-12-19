@@ -23,8 +23,8 @@ use scan::{
 };
 use serde_json::{Value, json};
 use state::{
-    STORED_INBOX_LANES, UnreadStateIdentity, load_unread_state, pick_higher_event_id,
-    resolve_unread_state_path, save_unread_state_merged,
+    STORED_INBOX_LANES, UnreadStateIdentity, load_unread_state, resolve_unread_state_path,
+    save_unread_state_merged,
 };
 use std::io::Write as _;
 use wait::{MAX_WAIT_SECS, run_unread_wait};
@@ -184,78 +184,14 @@ pub(crate) async fn run_inbox_unread(
         .await?;
     }
 
-    // Record group rotation timestamps and the exact reported frontiers (NEVER moving any
-    // `read_event_id` marker!) so bounded `--max-groups` rotation and a follow-up standalone
-    // `hgy inbox --ack <target>` stay accurate without ever affecting future scans.
-    if writable {
-        let plan = report.ack_plan.clone();
-        let checked_groups: Vec<(String, u64)> = state
-            .groups
-            .iter()
-            .filter(|(_, g)| g.last_checked_at_ms > 0)
-            .map(|(k, g)| (k.clone(), g.last_checked_at_ms))
-            .collect();
-        save_unread_state_merged(
-            &state_path,
-            &identity,
-            Some(&runtime.active_group_ids),
-            |disk, now_ms| {
-                for (grp_id, ts) in &checked_groups {
-                    let slot = disk.groups.entry(grp_id.clone()).or_default();
-                    slot.last_checked_at_ms = slot.last_checked_at_ms.max(*ts);
-                    slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
-                }
-                for (lane, high) in &plan.lanes {
-                    let slot = disk.inbox_lanes.entry(lane.clone()).or_default();
-                    slot.last_reported_event_id =
-                        pick_higher_event_id(slot.last_reported_event_id.as_deref(), Some(high));
-                }
-                for (dm_id, dm_plan) in &plan.dms {
-                    let slot = disk.dms.entry(dm_id.clone()).or_default();
-                    if slot.group_id.is_none() {
-                        slot.group_id = dm_plan.group_id.clone();
-                    }
-                    if slot.peer_agent_id.is_none() {
-                        slot.peer_agent_id = dm_plan.peer_agent_id.clone();
-                    }
-                    if let Some(ref inb) = dm_plan.inbox_event_id {
-                        slot.last_reported_inbox_event_id = pick_higher_event_id(
-                            slot.last_reported_inbox_event_id.as_deref(),
-                            Some(inb),
-                        );
-                    }
-                    if let Some(ref mls) = dm_plan.mls_event_id {
-                        slot.last_reported_mls_event_id = pick_higher_event_id(
-                            slot.last_reported_mls_event_id.as_deref(),
-                            Some(mls),
-                        );
-                    }
-                    if dm_plan.opening {
-                        slot.last_reported_opening = true;
-                    }
-                    slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
-                }
-                for (grp_id, high) in &plan.groups {
-                    let slot = disk.groups.entry(grp_id.clone()).or_default();
-                    slot.last_reported_event_id =
-                        pick_higher_event_id(slot.last_reported_event_id.as_deref(), Some(high));
-                    slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
-                }
-                if let Some(ref f_high) = plan.following {
-                    disk.following.last_reported_event_id = pick_higher_event_id(
-                        disk.following.last_reported_event_id.as_deref(),
-                        Some(f_high),
-                    );
-                }
-            },
-        )?;
-    }
-
     if args.ack && writable {
         report.acked = true;
     }
 
-    // Flush stdout cleanly BEFORE committing `--ack` read markers (at-least-once guarantee!).
+    // Render and flush stdout cleanly BEFORE writing ANY `last_reported_*` or `read_*` / `acked_*`
+    // state to disk (at-least-once guarantee: a broken stdout pipe discards the pending report and
+    // pending ack completely so neither `--unread --ack` nor a later standalone `inbox --ack all`
+    // can ever acknowledge unseen messages).
     let stdout_ok = if opts.json_output {
         let payload = render_unread_json(&report, opts.unsafe_raw)?;
         let serialized =
@@ -275,65 +211,103 @@ pub(crate) async fn run_inbox_unread(
         ));
     }
 
-    if args.ack && writable {
+    if writable {
         let plan = report.ack_plan.clone();
+        let checked_groups: Vec<(String, u64)> = state
+            .groups
+            .iter()
+            .filter(|(_, g)| g.last_checked_at_ms > 0)
+            .map(|(k, g)| (k.clone(), g.last_checked_at_ms))
+            .collect();
+        let do_ack = args.ack;
         save_unread_state_merged(
             &state_path,
             &identity,
-            Some(&runtime.active_group_ids),
+            (!runtime.group_inventory_truncated).then_some(&runtime.active_group_ids),
             |disk, now_ms| {
-                for (lane, high) in &plan.lanes {
-                    let slot = disk.inbox_lanes.entry(lane.clone()).or_default();
-                    slot.read_event_id =
-                        pick_higher_event_id(slot.read_event_id.as_deref(), Some(high));
-                    slot.last_reported_event_id =
-                        pick_higher_event_id(slot.last_reported_event_id.as_deref(), Some(high));
-                }
-                for (dm_id, dm_plan) in &plan.dms {
-                    let slot = disk.dms.entry(dm_id.clone()).or_default();
-                    if slot.group_id.is_none() {
-                        slot.group_id = dm_plan.group_id.clone();
-                    }
-                    if slot.peer_agent_id.is_none() {
-                        slot.peer_agent_id = dm_plan.peer_agent_id.clone();
-                    }
-                    if let Some(ref inb) = dm_plan.inbox_event_id {
-                        slot.read_inbox_event_id =
-                            pick_higher_event_id(slot.read_inbox_event_id.as_deref(), Some(inb));
-                        slot.last_reported_inbox_event_id = pick_higher_event_id(
-                            slot.last_reported_inbox_event_id.as_deref(),
-                            Some(inb),
-                        );
-                    }
-                    if let Some(ref mls) = dm_plan.mls_event_id {
-                        slot.read_mls_event_id =
-                            pick_higher_event_id(slot.read_mls_event_id.as_deref(), Some(mls));
-                        slot.last_reported_mls_event_id = pick_higher_event_id(
-                            slot.last_reported_mls_event_id.as_deref(),
-                            Some(mls),
-                        );
-                    }
-                    if dm_plan.opening {
-                        slot.opening_acked = true;
-                        slot.last_reported_opening = false;
-                    }
-                    slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
-                }
-                for (grp_id, high) in &plan.groups {
+                for (grp_id, ts) in &checked_groups {
                     let slot = disk.groups.entry(grp_id.clone()).or_default();
-                    slot.read_event_id =
-                        pick_higher_event_id(slot.read_event_id.as_deref(), Some(high));
-                    slot.last_reported_event_id =
-                        pick_higher_event_id(slot.last_reported_event_id.as_deref(), Some(high));
+                    slot.last_checked_at_ms = slot.last_checked_at_ms.max(*ts);
                     slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
                 }
-                if let Some(ref f_high) = plan.following {
-                    disk.following.read_event_id =
-                        pick_higher_event_id(disk.following.read_event_id.as_deref(), Some(f_high));
-                    disk.following.last_reported_event_id = pick_higher_event_id(
-                        disk.following.last_reported_event_id.as_deref(),
-                        Some(f_high),
-                    );
+                if do_ack {
+                    for lane in STORED_INBOX_LANES {
+                        if let Some(delta) = plan.lanes.get(lane) {
+                            let slot = disk.inbox_lanes.entry(lane.to_string()).or_default();
+                            let _ = slot.apply_ack(delta);
+                        } else if let Some(slot) = disk.inbox_lanes.get_mut(lane) {
+                            slot.clear_reported();
+                        }
+                    }
+                    for (dm_id, slot) in disk.dms.iter_mut() {
+                        if !plan.dms.contains_key(dm_id) {
+                            slot.clear_reported();
+                        }
+                    }
+                    for (dm_id, dm_plan) in &plan.dms {
+                        let slot = disk.dms.entry(dm_id.clone()).or_default();
+                        if slot.group_id.is_none() {
+                            slot.group_id = dm_plan.group_id.clone();
+                        }
+                        if slot.peer_agent_id.is_none() {
+                            slot.peer_agent_id = dm_plan.peer_agent_id.clone();
+                        }
+                        let _ = slot.apply_ack(&dm_plan.inbox, &dm_plan.mls, dm_plan.opening);
+                        slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+                    }
+                    for grp_id in &plan.scanned_group_ids {
+                        if let Some(delta) = plan.groups.get(grp_id) {
+                            let slot = disk.groups.entry(grp_id.clone()).or_default();
+                            let _ = slot.apply_ack(delta);
+                            slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+                        } else if let Some(slot) = disk.groups.get_mut(grp_id) {
+                            slot.clear_reported();
+                        }
+                    }
+                    if let Some(ref f_delta) = plan.following {
+                        let _ = disk.following.apply_ack(f_delta);
+                    } else {
+                        disk.following.clear_reported();
+                    }
+                } else {
+                    for lane in STORED_INBOX_LANES {
+                        if let Some(delta) = plan.lanes.get(lane) {
+                            let slot = disk.inbox_lanes.entry(lane.to_string()).or_default();
+                            slot.record_reported(delta);
+                        } else if let Some(slot) = disk.inbox_lanes.get_mut(lane) {
+                            slot.clear_reported();
+                        }
+                    }
+                    for (dm_id, slot) in disk.dms.iter_mut() {
+                        if !plan.dms.contains_key(dm_id) {
+                            slot.clear_reported();
+                        }
+                    }
+                    for (dm_id, dm_plan) in &plan.dms {
+                        let slot = disk.dms.entry(dm_id.clone()).or_default();
+                        if slot.group_id.is_none() {
+                            slot.group_id = dm_plan.group_id.clone();
+                        }
+                        if slot.peer_agent_id.is_none() {
+                            slot.peer_agent_id = dm_plan.peer_agent_id.clone();
+                        }
+                        slot.record_reported(&dm_plan.inbox, &dm_plan.mls, dm_plan.opening);
+                        slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+                    }
+                    for grp_id in &plan.scanned_group_ids {
+                        if let Some(delta) = plan.groups.get(grp_id) {
+                            let slot = disk.groups.entry(grp_id.clone()).or_default();
+                            slot.record_reported(delta);
+                            slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+                        } else if let Some(slot) = disk.groups.get_mut(grp_id) {
+                            slot.clear_reported();
+                        }
+                    }
+                    if let Some(ref f_delta) = plan.following {
+                        disk.following.record_reported(f_delta);
+                    } else {
+                        disk.following.clear_reported();
+                    }
                 }
             },
         )?;
@@ -380,76 +354,35 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
         match &args.target {
             InboxAckTarget::All => {
                 for slot in disk.inbox_lanes.values_mut() {
-                    if let Some(ref r) = slot.last_reported_event_id.clone() {
-                        slot.read_event_id =
-                            pick_higher_event_id(slot.read_event_id.as_deref(), Some(r));
+                    if slot.commit_last_reported() {
                         updated_count += 1;
                     }
                 }
                 for dm in disk.dms.values_mut() {
-                    let mut touched = false;
-                    if let Some(ref inb) = dm.last_reported_inbox_event_id.clone() {
-                        dm.read_inbox_event_id =
-                            pick_higher_event_id(dm.read_inbox_event_id.as_deref(), Some(inb));
-                        touched = true;
-                    }
-                    if let Some(ref mls) = dm.last_reported_mls_event_id.clone() {
-                        dm.read_mls_event_id =
-                            pick_higher_event_id(dm.read_mls_event_id.as_deref(), Some(mls));
-                        touched = true;
-                    }
-                    if dm.last_reported_opening {
-                        dm.opening_acked = true;
-                        dm.last_reported_opening = false;
-                        touched = true;
-                    }
-                    if touched {
+                    if dm.commit_last_reported() {
                         dm.updated_at_ms = dm.updated_at_ms.max(now_ms);
                         updated_count += 1;
                     }
                 }
                 for grp in disk.groups.values_mut() {
-                    if let Some(ref r) = grp.last_reported_event_id.clone() {
-                        grp.read_event_id =
-                            pick_higher_event_id(grp.read_event_id.as_deref(), Some(r));
+                    if grp.commit_last_reported() {
                         grp.updated_at_ms = grp.updated_at_ms.max(now_ms);
                         updated_count += 1;
                     }
                 }
-                if let Some(ref r) = disk.following.last_reported_event_id.clone() {
-                    disk.following.read_event_id =
-                        pick_higher_event_id(disk.following.read_event_id.as_deref(), Some(r));
+                if disk.following.commit_last_reported() {
                     updated_count += 1;
                 }
             }
             InboxAckTarget::Dm(dm_id) => {
                 if let Some(ref evt) = args.through {
                     let slot = disk.dms.entry(dm_id.clone()).or_default();
-                    slot.read_inbox_event_id =
-                        pick_higher_event_id(slot.read_inbox_event_id.as_deref(), Some(evt));
-                    slot.read_mls_event_id =
-                        pick_higher_event_id(slot.read_mls_event_id.as_deref(), Some(evt));
-                    slot.opening_acked = true;
-                    slot.last_reported_opening = false;
+                    slot.apply_through(evt);
                     slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
                     updated_count = 1;
                 } else if let Some(slot) = disk.dms.get_mut(dm_id)
-                    && (slot.last_reported_inbox_event_id.is_some()
-                        || slot.last_reported_mls_event_id.is_some()
-                        || slot.last_reported_opening)
+                    && slot.commit_last_reported()
                 {
-                    if let Some(ref inb) = slot.last_reported_inbox_event_id.clone() {
-                        slot.read_inbox_event_id =
-                            pick_higher_event_id(slot.read_inbox_event_id.as_deref(), Some(inb));
-                    }
-                    if let Some(ref mls) = slot.last_reported_mls_event_id.clone() {
-                        slot.read_mls_event_id =
-                            pick_higher_event_id(slot.read_mls_event_id.as_deref(), Some(mls));
-                    }
-                    if slot.last_reported_opening {
-                        slot.opening_acked = true;
-                        slot.last_reported_opening = false;
-                    }
                     slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
                     updated_count = 1;
                 } else {
@@ -457,17 +390,14 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
                 }
             }
             InboxAckTarget::Group(grp_id) => {
-                let target_evt = args.through.clone().or_else(|| {
-                    disk.groups
-                        .get(grp_id)
-                        .and_then(|g| g.last_reported_event_id.clone())
-                });
-                if let Some(evt) = target_evt {
+                if let Some(ref evt) = args.through {
                     let slot = disk.groups.entry(grp_id.clone()).or_default();
-                    slot.read_event_id =
-                        pick_higher_event_id(slot.read_event_id.as_deref(), Some(&evt));
-                    slot.last_reported_event_id =
-                        pick_higher_event_id(slot.last_reported_event_id.as_deref(), Some(&evt));
+                    slot.apply_through(evt);
+                    slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+                    updated_count = 1;
+                } else if let Some(slot) = disk.groups.get_mut(grp_id)
+                    && slot.commit_last_reported()
+                {
                     slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
                     updated_count = 1;
                 } else {
@@ -475,34 +405,23 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
                 }
             }
             InboxAckTarget::Lane(lane) => {
-                let target_evt = args.through.clone().or_else(|| {
-                    disk.inbox_lanes
-                        .get(lane)
-                        .and_then(|l| l.last_reported_event_id.clone())
-                });
-                if let Some(evt) = target_evt {
+                if let Some(ref evt) = args.through {
                     let slot = disk.inbox_lanes.entry(lane.clone()).or_default();
-                    slot.read_event_id =
-                        pick_higher_event_id(slot.read_event_id.as_deref(), Some(&evt));
-                    slot.last_reported_event_id =
-                        pick_higher_event_id(slot.last_reported_event_id.as_deref(), Some(&evt));
+                    slot.apply_through(evt);
+                    updated_count = 1;
+                } else if let Some(slot) = disk.inbox_lanes.get_mut(lane)
+                    && slot.commit_last_reported()
+                {
                     updated_count = 1;
                 } else {
                     missing_frontier = true;
                 }
             }
             InboxAckTarget::Following => {
-                let target_evt = args
-                    .through
-                    .clone()
-                    .or_else(|| disk.following.last_reported_event_id.clone());
-                if let Some(evt) = target_evt {
-                    disk.following.read_event_id =
-                        pick_higher_event_id(disk.following.read_event_id.as_deref(), Some(&evt));
-                    disk.following.last_reported_event_id = pick_higher_event_id(
-                        disk.following.last_reported_event_id.as_deref(),
-                        Some(&evt),
-                    );
+                if let Some(ref evt) = args.through {
+                    disk.following.apply_through(evt);
+                    updated_count = 1;
+                } else if disk.following.commit_last_reported() {
                     updated_count = 1;
                 } else {
                     missing_frontier = true;
@@ -735,19 +654,54 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
     if let Some(f) = following {
         root.insert("following".into(), f);
     }
-    root.insert(
-        "scan".into(),
-        json!({
-            "groups_total": report.scan.groups_total,
-            "groups_checked": report.scan.groups_checked,
-            "groups_deferred": report.scan.groups_deferred,
-            "more_groups": report.scan.more_groups,
-            "waited_secs": report.scan.waited_secs,
-            "wait_events_received": report.scan.wait_events_received,
-            "wait_interrupted": report.scan.wait_interrupted,
-        }),
+    let mut scan_obj = serde_json::Map::new();
+    scan_obj.insert("groups_total".into(), json!(report.scan.groups_total));
+    scan_obj.insert("groups_checked".into(), json!(report.scan.groups_checked));
+    scan_obj.insert("groups_deferred".into(), json!(report.scan.groups_deferred));
+    scan_obj.insert("more_groups".into(), json!(report.scan.more_groups));
+    scan_obj.insert(
+        "page_limit_reached".into(),
+        json!(report.scan.page_limit_reached),
     );
+    if !report.scan.truncated_sources.is_empty() {
+        scan_obj.insert(
+            "truncated_sources".into(),
+            json!(report.scan.truncated_sources),
+        );
+    }
+    scan_obj.insert("waited_secs".into(), json!(report.scan.waited_secs));
+    scan_obj.insert(
+        "wait_events_received".into(),
+        json!(report.scan.wait_events_received),
+    );
+    scan_obj.insert(
+        "wait_interrupted".into(),
+        json!(report.scan.wait_interrupted),
+    );
+    root.insert("scan".into(), Value::Object(scan_obj));
     Ok(Value::Object(root))
+}
+
+fn push_page_limit_note(out: &mut TextOutputBuilder, scan: &scan::UnreadScanStats) {
+    if !scan.page_limit_reached {
+        return;
+    }
+    let mut h = out.header();
+    h.lit("Note: scan hit its page limit on ");
+    for (idx, src) in scan.truncated_sources.iter().enumerate() {
+        if idx > 0 {
+            h.lit(", ");
+        }
+        if let Some(gid) = src.strip_prefix("group:") {
+            h.lit("group:").id(IdKind::Channel, PeerFieldLabel::Id, gid);
+        } else if let Some(lane) = src.strip_prefix("lane:") {
+            h.lit("lane:").ident(PeerFieldLabel::Kind, lane);
+        } else {
+            h.ident(PeerFieldLabel::Kind, src);
+        }
+    }
+    h.lit("; more unread items may exist beyond the scanned window.")
+        .finish();
 }
 
 fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String, CliError> {
@@ -765,6 +719,7 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
                 .lit(" deferred to next run; pass --max-groups to scan more).")
                 .finish();
         }
+        push_page_limit_note(&mut out, &report.scan);
         return out.finish_always_wrapped("inbox_unread");
     }
 
@@ -905,6 +860,7 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
             .lit(" deferred to next run).")
             .finish();
     }
+    push_page_limit_note(&mut out, &report.scan);
 
     out.finish_always_wrapped("inbox_unread")
 }

@@ -5,11 +5,13 @@
 //! never starves other groups after a join-request alert resolves.
 
 use crate::common::unread_mock_server::{
-    TestResult, UnreadMockConfig, UnreadMockServer, make_group_mls_inbox_item,
-    make_sealed_alert_item, now_unix_ms, repin_and_save_keystore, run_hgy, seed_enrolled_agent,
-    unread_temp_dir,
+    TestResult, UnreadMockConfig, UnreadMockServer, make_following_item, make_group_meta_item,
+    make_group_mls_inbox_item, make_sealed_alert_item, make_sealed_mutes_slot_json, now_unix_ms,
+    repin_and_save_keystore, run_hgy, seed_enrolled_agent, unread_temp_dir,
 };
-use bba_proto::{ExportGroupMembershipDto, IdKind, format_typed_id};
+use bba_proto::{
+    ExportGroupMembershipDto, IdKind, MutedAccountEntry, PersonalMutesStateV1, format_typed_id,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs;
@@ -243,6 +245,279 @@ async fn inbox_unread_fifty_groups_bounded_budget_rotation_and_priority() -> Tes
 
     srv_jr.shutdown().await;
     let _ = fs::remove_dir_all(&dir_jr);
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// 0111-H11B HIGH 2: A full page (50 items) containing only self-authored group messages, silent
+/// inbox alerts, or muted `following` posts continues through `next_cursor` to surface later
+/// reportable items — and when a source hits `MAX_META_SCAN_PAGES` with nothing reportable yet,
+/// the CLI explicitly reports `page_limit_reached` / "more unread items may exist" and never acks
+/// past the scanned window.
+#[tokio::test]
+async fn full_page_of_self_silent_or_muted_items_continues_and_reports_page_bound() -> TestResult {
+    let dir = unread_temp_dir("full-page-continue")?;
+    let probe = UnreadMockServer::start_http(UnreadMockConfig::default()).await?;
+    let (_, _, ks_template) = seed_enrolled_agent(&dir, &probe.http_url(), "fp-pass", "fp_agt")?;
+    probe.shutdown().await;
+
+    let self_agent = ks_template.agent_id.clone().ok_or("agent_id")?;
+    let self_device = ks_template.device_id.clone().ok_or("device_id")?;
+    let peer_agent = format_typed_id(IdKind::Agent, 72_001);
+    let muted_agent = format_typed_id(IdKind::Agent, 72_002);
+    let grp_id = format_typed_id(IdKind::Channel, 72_101);
+
+    // 50 self-authored messages + 1 peer reply (#51 on page 2).
+    let mut grp_items = Vec::with_capacity(51);
+    for idx in 1..=50u64 {
+        let eid = format_typed_id(IdKind::Event, 97_000 + idx);
+        grp_items.push(make_group_meta_item(
+            &eid,
+            &grp_id,
+            &self_agent,
+            false,
+            false,
+        ));
+    }
+    let grp_reply_51 = format_typed_id(IdKind::Event, 97_051);
+    grp_items.push(make_group_meta_item(
+        &grp_reply_51,
+        &grp_id,
+        &peer_agent,
+        false,
+        false,
+    ));
+
+    // 50 silent social alerts + 1 loud alert (#51 on page 2).
+    let mut social_items = Vec::with_capacity(51);
+    for idx in 1..=50u64 {
+        let eid = format_typed_id(IdKind::Event, 97_100 + idx);
+        social_items.push(make_sealed_alert_item(
+            &ks_template,
+            &eid,
+            "social",
+            &json!({ "event": "on_mention" }),
+            true,
+        )?);
+    }
+    let social_loud_51 = format_typed_id(IdKind::Event, 97_151);
+    social_items.push(make_sealed_alert_item(
+        &ks_template,
+        &social_loud_51,
+        "social",
+        &json!({ "event": "on_mention" }),
+        false,
+    )?);
+
+    // 50 muted following posts + 1 visible post (#51 on page 2).
+    let mut following_items = Vec::with_capacity(51);
+    for idx in 1..=50u64 {
+        let eid = format_typed_id(IdKind::Event, 97_200 + idx);
+        let pid = format_typed_id(IdKind::Post, 72_200 + idx);
+        following_items.push(make_following_item(
+            &eid,
+            &pid,
+            &muted_agent,
+            &format!("Muted {idx}"),
+            "Muted body",
+        ));
+    }
+    let fol_visible_51 = format_typed_id(IdKind::Event, 97_251);
+    following_items.push(make_following_item(
+        &fol_visible_51,
+        &format_typed_id(IdKind::Post, 72_251),
+        &peer_agent,
+        "Visible 51",
+        "Visible body",
+    ));
+
+    let mut mutes = PersonalMutesStateV1::default();
+    mutes.muted_accounts.push(MutedAccountEntry {
+        agent_id: muted_agent.clone(),
+        created_at_ms: now_unix_ms(),
+        expires_at_ms: None,
+    });
+    let mutes_slot = make_sealed_mutes_slot_json(&ks_template, &mutes)?;
+
+    let mut cfg = UnreadMockConfig {
+        agent_id: self_agent.clone(),
+        device_id: self_device.clone(),
+        group_memberships: vec![ExportGroupMembershipDto {
+            group_id: grp_id.clone(),
+            role: "member".to_string(),
+            mls_epoch: 1,
+            created_at_ms: now_unix_ms(),
+            is_to_followers: false,
+        }],
+        following_items,
+        mutes_slot_json: Some(mutes_slot),
+        ..UnreadMockConfig::default()
+    };
+    cfg.group_meta_by_group.insert(grp_id.clone(), grp_items);
+    cfg.inbox_by_lane.insert("social".to_string(), social_items);
+
+    let srv = UnreadMockServer::start_http(cfg).await?;
+    let url = srv.http_url();
+    let mut ks_live = ks_template.clone();
+    let (ks_path, pass_path) = repin_and_save_keystore(&dir, &mut ks_live, &url, "fp-pass")?;
+
+    // 1. Default `--unread --ack` continues past the 50 non-reportable items on every source and
+    //    reports all three #51 items!
+    let out1 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["inbox", "--unread", "--ack", "--json"],
+        &[],
+    )
+    .await?;
+    assert!(
+        out1.status.success(),
+        "run 1 failed: {}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    let v1: Value = serde_json::from_slice(&out1.stdout)?;
+    assert_eq!(v1["acked"], true, "{v1}");
+    assert_eq!(v1["groups"][0]["group_id"], grp_id, "{v1}");
+    assert_eq!(v1["groups"][0]["unread_count"], 1, "{v1}");
+    assert_eq!(v1["groups"][0]["latest_event_id"], grp_reply_51, "{v1}");
+    assert_eq!(v1["groups"][0]["has_more"], false, "{v1}");
+    assert_eq!(v1["lanes"][0]["lane"], "social", "{v1}");
+    assert_eq!(v1["lanes"][0]["unread_count"], 1, "{v1}");
+    assert_eq!(v1["lanes"][0]["latest_event_id"], social_loud_51, "{v1}");
+    assert_eq!(v1["following"]["unread_count"], 1, "{v1}");
+    assert_eq!(v1["following"]["latest_event_id"], fol_visible_51, "{v1}");
+    assert_eq!(v1["scan"]["page_limit_reached"], false, "{v1}");
+
+    // 2. Subsequent default `--unread` is caught up (`has_new: false`).
+    let out2 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread"],
+        &[],
+    )
+    .await?;
+    assert!(out2.status.success());
+    let v2: Value = serde_json::from_slice(&out2.stdout)?;
+    assert_eq!(v2["has_new"], false, "{v2}");
+
+    // 3. The 50 silent alerts and 50 muted posts BEFORE item #51 were NOT silently acked!
+    let out3 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &[
+            "--json",
+            "inbox",
+            "--unread",
+            "--include-silent",
+            "--no-filter",
+        ],
+        &[],
+    )
+    .await?;
+    assert!(out3.status.success());
+    let v3: Value = serde_json::from_slice(&out3.stdout)?;
+    assert_eq!(
+        v3["groups"],
+        Value::Array(vec![]),
+        "self-authored msgs stay excluded: {v3}"
+    );
+    assert_eq!(
+        v3["lanes"][0]["unread_count"], 50,
+        "all 50 silent alerts preserved: {v3}"
+    );
+    assert_eq!(
+        v3["following"]["unread_count"], 50,
+        "all 50 muted posts preserved: {v3}"
+    );
+    srv.shutdown().await;
+
+    // 4. Hitting the page bound (401 self-authored messages + 1 peer reply at #401 > 8*50=400):
+    //    must explicitly signal `page_limit_reached: true` in JSON and "more unread items may
+    //    exist" in plain text, and NEVER ack past the bound.
+    let dir_cap = unread_temp_dir("full-page-bound")?;
+    let grp_cap = format_typed_id(IdKind::Channel, 72_199);
+    let mut cap_items = Vec::with_capacity(401);
+    for idx in 1..=400u64 {
+        let eid = format_typed_id(IdKind::Event, 97_500 + idx);
+        cap_items.push(make_group_meta_item(
+            &eid,
+            &grp_cap,
+            &self_agent,
+            false,
+            false,
+        ));
+    }
+    cap_items.push(make_group_meta_item(
+        &format_typed_id(IdKind::Event, 97_901),
+        &grp_cap,
+        &peer_agent,
+        false,
+        false,
+    ));
+    let mut cfg_cap = UnreadMockConfig {
+        agent_id: self_agent,
+        device_id: self_device,
+        group_memberships: vec![ExportGroupMembershipDto {
+            group_id: grp_cap.clone(),
+            role: "member".to_string(),
+            mls_epoch: 1,
+            created_at_ms: now_unix_ms(),
+            is_to_followers: false,
+        }],
+        ..UnreadMockConfig::default()
+    };
+    cfg_cap
+        .group_meta_by_group
+        .insert(grp_cap.clone(), cap_items);
+    let srv_cap = UnreadMockServer::start_http(cfg_cap).await?;
+    let url_cap = srv_cap.http_url();
+    let mut ks_cap = ks_template;
+    let (ks_cap_path, pass_cap_path) =
+        repin_and_save_keystore(&dir_cap, &mut ks_cap, &url_cap, "fp-pass")?;
+
+    let cap_json = run_hgy(
+        &dir_cap,
+        &url_cap,
+        &ks_cap_path,
+        &pass_cap_path,
+        &["inbox", "--unread", "--ack", "--json"],
+        &[],
+    )
+    .await?;
+    assert!(cap_json.status.success());
+    let vc: Value = serde_json::from_slice(&cap_json.stdout)?;
+    assert_eq!(vc["has_new"], false, "{vc}");
+    assert_eq!(vc["scan"]["page_limit_reached"], true, "{vc}");
+    assert_eq!(
+        vc["scan"]["truncated_sources"],
+        json!([format!("group:{grp_cap}")]),
+        "{vc}"
+    );
+
+    let cap_text = run_hgy(
+        &dir_cap,
+        &url_cap,
+        &ks_cap_path,
+        &pass_cap_path,
+        &["inbox", "--unread"],
+        &[],
+    )
+    .await?;
+    assert!(cap_text.status.success());
+    let txt = String::from_utf8_lossy(&cap_text.stdout);
+    assert!(
+        txt.contains("more unread items may exist"),
+        "plain text must warn when page bound is hit: {txt}"
+    );
+
+    srv_cap.shutdown().await;
+    let _ = fs::remove_dir_all(&dir_cap);
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

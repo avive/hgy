@@ -6,9 +6,10 @@
 
 use crate::common::unread_mock_server::{
     SseScript, TestResult, UnreadMockConfig, UnreadMockServer, format_sse_inbox_frame,
-    make_sealed_alert_item, repin_and_save_keystore, run_hgy, seed_enrolled_agent, unread_temp_dir,
+    make_dm_mls_inbox_item_with_msg, make_dm_view, make_sealed_alert_item, repin_and_save_keystore,
+    run_hgy, seed_enrolled_agent, unread_temp_dir,
 };
-use bba_proto::{IdKind, format_typed_id};
+use bba_proto::{DmStatus, IdKind, format_typed_id};
 use serde_json::{Value, json};
 use std::fs;
 use std::time::Instant;
@@ -300,6 +301,112 @@ async fn inbox_unread_wait_short_circuits_catches_live_sse_ignores_replays_and_c
     );
     srv_stall.shutdown().await;
 
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// 0111-H11B HIGH 1 (`--wait --ack`): waking up on a loud DM B after an earlier hidden silent
+/// DM A in the same conversation acks ONLY B, so a subsequent `--include-silent` STILL surfaces A.
+#[tokio::test]
+async fn wait_with_ack_preserves_earlier_hidden_silent_dm_in_same_conversation() -> TestResult {
+    let dir = unread_temp_dir("wait-ack-silent-gap")?;
+    let probe = UnreadMockServer::start_http(UnreadMockConfig::default()).await?;
+    let (_, _, mut ks) = seed_enrolled_agent(&dir, &probe.http_url(), "wgap-pass", "wgap_agt")?;
+    probe.shutdown().await;
+
+    let self_agent = ks.agent_id.clone().ok_or("agent_id")?;
+    let self_device = ks.device_id.clone().ok_or("device_id")?;
+    let peer_agent = format_typed_id(IdKind::Agent, 66_001);
+    let dm_id = format_typed_id(IdKind::Dm, 66_101);
+    let dm_grp_id = format_typed_id(IdKind::Channel, 66_102);
+
+    let silent_evt = format_typed_id(IdKind::Event, 96_501);
+    let silent_msg = format_typed_id(IdKind::Event, 96_502);
+    let loud_evt = format_typed_id(IdKind::Event, 96_503);
+    let loud_msg = format_typed_id(IdKind::Event, 96_504);
+
+    let silent_dm_item = make_dm_mls_inbox_item_with_msg(
+        &silent_evt,
+        Some(&silent_msg),
+        &dm_grp_id,
+        &peer_agent,
+        false,
+        true,
+    );
+    let loud_dm_item = make_dm_mls_inbox_item_with_msg(
+        &loud_evt,
+        Some(&loud_msg),
+        &dm_grp_id,
+        &peer_agent,
+        false,
+        false,
+    );
+    let sse_frame = format_sse_inbox_frame(&loud_dm_item)?;
+
+    let mut cfg = UnreadMockConfig {
+        agent_id: self_agent.clone(),
+        device_id: self_device,
+        active_dms: vec![make_dm_view(
+            &dm_id,
+            &peer_agent,
+            &self_agent,
+            DmStatus::Active,
+            Some(&dm_grp_id),
+        )],
+        sse_scripts: vec![SseScript::DelayThenSend {
+            delay_ms: 150,
+            payload: sse_frame,
+        }],
+        ..UnreadMockConfig::default()
+    };
+    cfg.inbox_by_lane
+        .insert("dm".to_string(), vec![silent_dm_item]);
+    cfg.post_sse_inbox_by_lane
+        .insert("dm".to_string(), vec![loud_dm_item]);
+
+    let srv = UnreadMockServer::start_http(cfg).await?;
+    let url = srv.http_url();
+    let (ks_path, pass_path) = repin_and_save_keystore(&dir, &mut ks, &url, "wgap-pass")?;
+
+    // 1. `--wait 8 --ack` sees nothing visible in Phase 1, wakes on loud DM B, reports ONLY B,
+    //    and acks ONLY B.
+    let out_wait = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["inbox", "--unread", "--wait", "8", "--ack", "--json"],
+        &[],
+    )
+    .await?;
+    assert!(
+        out_wait.status.success(),
+        "--wait --ack failed: {}",
+        String::from_utf8_lossy(&out_wait.stderr)
+    );
+    let vw: Value = serde_json::from_slice(&out_wait.stdout)?;
+    assert_eq!(vw["acked"], true, "{vw}");
+    assert_eq!(vw["dms"][0]["dm_id"], dm_id, "{vw}");
+    assert_eq!(vw["dms"][0]["unread_count"], 1, "{vw}");
+    assert_eq!(vw["dms"][0]["latest_event_id"], loud_msg, "{vw}");
+
+    // 2. Follow-up `--include-silent` STILL discovers earlier silent DM A (and NOT B).
+    let out_sil = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread", "--include-silent"],
+        &[],
+    )
+    .await?;
+    assert!(out_sil.status.success());
+    let vs: Value = serde_json::from_slice(&out_sil.stdout)?;
+    assert_eq!(vs["dms"][0]["dm_id"], dm_id, "{vs}");
+    assert_eq!(vs["dms"][0]["unread_count"], 1, "{vs}");
+    assert_eq!(vs["dms"][0]["latest_event_id"], silent_msg, "{vs}");
+
+    srv.shutdown().await;
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

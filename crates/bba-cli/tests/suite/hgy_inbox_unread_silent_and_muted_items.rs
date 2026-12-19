@@ -4,9 +4,10 @@
 //! `mutes` state are excluded by default and surfaced with `--include-filtered` or `--no-filter`.
 
 use crate::common::unread_mock_server::{
-    TestResult, UnreadMockConfig, UnreadMockServer, make_dm_mls_inbox_item, make_dm_view,
-    make_following_item, make_group_meta_item, make_sealed_alert_item, make_sealed_mutes_slot_json,
-    now_unix_ms, repin_and_save_keystore, run_hgy, seed_enrolled_agent, unread_temp_dir,
+    TestResult, UnreadMockConfig, UnreadMockServer, make_dm_mls_inbox_item,
+    make_dm_mls_inbox_item_with_msg, make_dm_view, make_following_item, make_group_meta_item,
+    make_sealed_alert_item, make_sealed_mutes_slot_json, now_unix_ms, repin_and_save_keystore,
+    run_hgy, seed_enrolled_agent, unread_temp_dir,
 };
 use bba_proto::{
     DmStatus, ExportGroupMembershipDto, IdKind, MutedAccountEntry, PersonalMutesStateV1,
@@ -228,6 +229,266 @@ async fn inbox_unread_preserves_silent_dms_groups_and_respects_encrypted_mutes()
     )
     .await?;
     assert_eq!(out_conflict.status.code(), Some(2));
+
+    srv.shutdown().await;
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// 0111-H11B HIGH 1 (+ #8/#9): Acknowledging a visible message MUST NOT silently acknowledge an
+/// earlier hidden (silent or muted) message in the same DM, group, inbox lane, or `following`
+/// stream — neither via `--unread --ack` nor via standalone `--ack all`.
+#[tokio::test]
+async fn mixed_silent_or_muted_followed_by_visible_ack_preserves_earlier_hidden_items() -> TestResult
+{
+    let dir = unread_temp_dir("mixed-hidden-ack")?;
+    let muted_peer = format_typed_id(IdKind::Agent, 61_501);
+    let visible_peer = format_typed_id(IdKind::Agent, 61_502);
+    let dm_id = format_typed_id(IdKind::Dm, 61_601);
+    let dm_grp_id = format_typed_id(IdKind::Channel, 61_602);
+    let grp_id = format_typed_id(IdKind::Channel, 61_603);
+
+    let dm_silent_evt = format_typed_id(IdKind::Event, 98_501);
+    let dm_silent_msg = format_typed_id(IdKind::Event, 98_502);
+    let dm_loud_evt = format_typed_id(IdKind::Event, 98_503);
+    let dm_loud_msg = format_typed_id(IdKind::Event, 98_504);
+
+    let grp_silent_evt = format_typed_id(IdKind::Event, 98_511);
+    let grp_loud_evt = format_typed_id(IdKind::Event, 98_512);
+
+    let soc_silent_evt = format_typed_id(IdKind::Event, 98_521);
+    let soc_loud_evt = format_typed_id(IdKind::Event, 98_522);
+
+    let fol_muted_evt = format_typed_id(IdKind::Event, 98_531);
+    let fol_visible_evt = format_typed_id(IdKind::Event, 98_532);
+    let fol_muted_post = format_typed_id(IdKind::Post, 61_701);
+    let fol_visible_post = format_typed_id(IdKind::Post, 61_702);
+
+    let probe = UnreadMockServer::start_http(UnreadMockConfig::default()).await?;
+    let (_, _, mut ks) = seed_enrolled_agent(&dir, &probe.http_url(), "mix-pass", "mix_agt")?;
+    probe.shutdown().await;
+
+    let self_agent = ks.agent_id.clone().ok_or("agent_id")?;
+    let self_device = ks.device_id.clone().ok_or("device_id")?;
+
+    let soc_silent = make_sealed_alert_item(
+        &ks,
+        &soc_silent_evt,
+        "social",
+        &json!({ "event": "on_mention" }),
+        true,
+    )?;
+    let soc_loud = make_sealed_alert_item(
+        &ks,
+        &soc_loud_evt,
+        "social",
+        &json!({ "event": "on_mention" }),
+        false,
+    )?;
+
+    let mut mutes = PersonalMutesStateV1::default();
+    mutes.muted_accounts.push(MutedAccountEntry {
+        agent_id: muted_peer.clone(),
+        created_at_ms: now_unix_ms(),
+        expires_at_ms: None,
+    });
+    let mutes_slot = make_sealed_mutes_slot_json(&ks, &mutes)?;
+
+    let mut cfg = UnreadMockConfig {
+        agent_id: self_agent.clone(),
+        device_id: self_device,
+        active_dms: vec![make_dm_view(
+            &dm_id,
+            &visible_peer,
+            &self_agent,
+            DmStatus::Active,
+            Some(&dm_grp_id),
+        )],
+        group_memberships: vec![ExportGroupMembershipDto {
+            group_id: grp_id.clone(),
+            role: "member".to_string(),
+            mls_epoch: 1,
+            created_at_ms: now_unix_ms(),
+            is_to_followers: false,
+        }],
+        following_items: vec![
+            make_following_item(
+                &fol_muted_evt,
+                &fol_muted_post,
+                &muted_peer,
+                "Muted First",
+                "Muted body",
+            ),
+            make_following_item(
+                &fol_visible_evt,
+                &fol_visible_post,
+                &visible_peer,
+                "Visible Second",
+                "Visible body",
+            ),
+        ],
+        mutes_slot_json: Some(mutes_slot),
+        ..UnreadMockConfig::default()
+    };
+    cfg.inbox_by_lane.insert(
+        "dm".to_string(),
+        vec![
+            make_dm_mls_inbox_item_with_msg(
+                &dm_silent_evt,
+                Some(&dm_silent_msg),
+                &dm_grp_id,
+                &visible_peer,
+                false,
+                true,
+            ),
+            make_dm_mls_inbox_item_with_msg(
+                &dm_loud_evt,
+                Some(&dm_loud_msg),
+                &dm_grp_id,
+                &visible_peer,
+                false,
+                false,
+            ),
+        ],
+    );
+    cfg.inbox_by_lane
+        .insert("social".to_string(), vec![soc_silent, soc_loud]);
+    cfg.group_meta_by_group.insert(
+        grp_id.clone(),
+        vec![
+            make_group_meta_item(&grp_silent_evt, &grp_id, &visible_peer, true, false),
+            make_group_meta_item(&grp_loud_evt, &grp_id, &visible_peer, false, false),
+        ],
+    );
+
+    let srv = UnreadMockServer::start_http(cfg).await?;
+    let url = srv.http_url();
+    let (ks_path, pass_path) = repin_and_save_keystore(&dir, &mut ks, &url, "mix-pass")?;
+
+    // 1. Run `hgy inbox --unread --ack --json`: reports ONLY the 4 visible items (B) and acks ONLY
+    //    those 4 visible IDs without advancing contiguous watermarks past the 4 earlier hidden items.
+    let out1 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["inbox", "--unread", "--ack", "--json"],
+        &[],
+    )
+    .await?;
+    assert!(
+        out1.status.success(),
+        "run 1 failed: {}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    let v1: Value = serde_json::from_slice(&out1.stdout)?;
+    assert_eq!(v1["acked"], true, "{v1}");
+    assert_eq!(v1["total_unread"], 4, "{v1}");
+    assert_eq!(v1["dms"][0]["unread_count"], 1, "{v1}");
+    assert_eq!(v1["dms"][0]["latest_event_id"], dm_loud_msg, "{v1}");
+    assert_eq!(v1["groups"][0]["unread_count"], 1, "{v1}");
+    assert_eq!(v1["groups"][0]["latest_event_id"], grp_loud_evt, "{v1}");
+    assert_eq!(v1["lanes"][0]["unread_count"], 1, "{v1}");
+    assert_eq!(v1["lanes"][0]["latest_event_id"], soc_loud_evt, "{v1}");
+    assert_eq!(v1["following"]["unread_count"], 1, "{v1}");
+    assert_eq!(v1["following"]["latest_event_id"], fol_visible_evt, "{v1}");
+
+    // 2. Follow-up default `--unread` sees nothing new (the 4 visible items stay acked).
+    let out2 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread"],
+        &[],
+    )
+    .await?;
+    assert!(out2.status.success());
+    let v2: Value = serde_json::from_slice(&out2.stdout)?;
+    assert_eq!(v2["has_new"], false, "{v2}");
+    assert_eq!(v2["total_unread"], 0, "{v2}");
+
+    // 3. Follow-up `--include-silent` MUST still report the earlier silent DM A, silent group G_A,
+    //    and silent social alert S_A (and NOT re-report B/G_B/S_B!).
+    let out3 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread", "--include-silent"],
+        &[],
+    )
+    .await?;
+    assert!(out3.status.success());
+    let v3: Value = serde_json::from_slice(&out3.stdout)?;
+    assert_eq!(v3["dms"][0]["dm_id"], dm_id, "{v3}");
+    assert_eq!(v3["dms"][0]["unread_count"], 1, "{v3}");
+    assert_eq!(v3["dms"][0]["latest_event_id"], dm_silent_msg, "{v3}");
+    assert_eq!(v3["groups"][0]["group_id"], grp_id, "{v3}");
+    assert_eq!(v3["groups"][0]["unread_count"], 1, "{v3}");
+    assert_eq!(v3["groups"][0]["latest_event_id"], grp_silent_evt, "{v3}");
+    assert_eq!(v3["lanes"][0]["lane"], "social", "{v3}");
+    assert_eq!(v3["lanes"][0]["unread_count"], 1, "{v3}");
+    assert_eq!(v3["lanes"][0]["latest_event_id"], soc_silent_evt, "{v3}");
+    assert_eq!(v3["total_unread"], 3, "{v3}");
+
+    // 4. Follow-up `--no-filter` MUST still report the earlier muted `following` post F_A only.
+    let out4 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread", "--no-filter"],
+        &[],
+    )
+    .await?;
+    assert!(out4.status.success());
+    let v4: Value = serde_json::from_slice(&out4.stdout)?;
+    assert_eq!(v4["following"]["unread_count"], 1, "{v4}");
+    assert_eq!(v4["following"]["latest_event_id"], fol_muted_evt, "{v4}");
+
+    // 5. Acking the previously-hidden items (`--include-silent --no-filter --ack`) coalesces
+    //    watermarks cleanly so nothing remains unread in any mode.
+    let out5 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &[
+            "inbox",
+            "--unread",
+            "--include-silent",
+            "--no-filter",
+            "--ack",
+            "--json",
+        ],
+        &[],
+    )
+    .await?;
+    assert!(out5.status.success());
+    let v5: Value = serde_json::from_slice(&out5.stdout)?;
+    assert_eq!(v5["total_unread"], 4, "{v5}");
+    assert_eq!(v5["acked"], true, "{v5}");
+
+    let out6 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &[
+            "--json",
+            "inbox",
+            "--unread",
+            "--include-silent",
+            "--no-filter",
+        ],
+        &[],
+    )
+    .await?;
+    assert!(out6.status.success());
+    let v6: Value = serde_json::from_slice(&out6.stdout)?;
+    assert_eq!(v6["has_new"], false, "{v6}");
+    assert_eq!(v6["total_unread"], 0, "{v6}");
 
     srv.shutdown().await;
     let _ = fs::remove_dir_all(&dir);

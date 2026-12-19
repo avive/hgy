@@ -67,64 +67,40 @@ fn is_already_acked_sse_item(
     if item.silent && !include_silent {
         return true;
     }
-    let Some(evt_raw) = event_id_raw(&item.event_id) else {
-        return true;
-    };
-    let lane_read = state
-        .inbox_lanes
-        .get(&item.lane)
-        .and_then(|m| m.read_event_id.as_deref())
-        .and_then(event_id_raw)
-        .unwrap_or(0);
-    if evt_raw <= lane_read {
+    if event_id_raw(&item.event_id).is_none() {
         return true;
     }
-    // Also deduplicate per-DM acks when `lane=dm` replays older inbox events.
+    if state
+        .inbox_lanes
+        .get(&item.lane)
+        .is_some_and(|m| m.is_acked(&item.event_id))
+    {
+        return true;
+    }
+    // Also deduplicate per-DM and per-group acks (both contiguous watermarks and sparse acked IDs)
+    // when `lane=dm` replays older inbox events.
     if item.lane == "dm" {
         if item.envelope_kind.as_deref() == Some("dm_request")
             && let Some(dm_id) = item.context_id.as_deref()
             && let Some(dm_marker) = state.dms.get(dm_id)
+            && (dm_marker.opening_acked || dm_marker.is_inbox_acked(&item.event_id))
         {
-            let dm_inbox_read = dm_marker
-                .read_inbox_event_id
-                .as_deref()
-                .and_then(event_id_raw)
-                .unwrap_or(0);
-            if dm_marker.opening_acked || evt_raw <= dm_inbox_read {
-                return true;
-            }
+            return true;
         }
         if item.envelope_kind.as_deref() == Some("mls_group")
             && let Some(ctx) = item.context_id.as_deref()
         {
             if let Some(grp_marker) = state.groups.get(ctx)
-                && let Some(msg_raw) = item.msg_id.as_deref().and_then(event_id_raw)
+                && let Some(mid) = item.msg_id.as_deref()
+                && grp_marker.is_acked(mid)
             {
-                let grp_read = grp_marker
-                    .read_event_id
-                    .as_deref()
-                    .and_then(event_id_raw)
-                    .unwrap_or(0);
-                if msg_raw <= grp_read {
-                    return true;
-                }
+                return true;
             }
             for dm_marker in state.dms.values() {
-                if dm_marker.group_id.as_deref() == Some(ctx) {
-                    let dm_inbox_read = dm_marker
-                        .read_inbox_event_id
-                        .as_deref()
-                        .and_then(event_id_raw)
-                        .unwrap_or(0);
-                    let dm_mls_read = dm_marker
-                        .read_mls_event_id
-                        .as_deref()
-                        .and_then(event_id_raw)
-                        .unwrap_or(0);
-                    let msg_raw = item.msg_id.as_deref().and_then(event_id_raw);
-                    if evt_raw <= dm_inbox_read || msg_raw.is_some_and(|mr| mr <= dm_mls_read) {
-                        return true;
-                    }
+                if dm_marker.group_id.as_deref() == Some(ctx)
+                    && dm_marker.is_item_acked(&item.event_id, item.msg_id.as_deref())
+                {
+                    return true;
                 }
             }
         }

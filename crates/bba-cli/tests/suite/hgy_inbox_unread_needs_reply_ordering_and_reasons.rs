@@ -224,3 +224,223 @@ async fn inbox_unread_orders_needs_you_dm_then_mention_covers_opening_dm_and_avo
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+/// 0111-H11B HIGH 3: Short `/v1/dms` pages (< 200 entries with `next_cursor`, matching 3 MiB
+/// serialized store cutoffs) continue pagination until `next_cursor` is `None`, so DMs on later
+/// short pages are recognized as DMs and never misclassified as group hints; and if `/v1/dms`
+/// actually hits `MAX_DMS_MAP_PAGES` (16 pages), `page_limit_reached` is reported and an unknown
+/// `grp_...` in `lane=dm` is never acknowledged away.
+#[tokio::test]
+async fn short_dm_inventory_pages_continue_and_truncated_inventory_preserves_omitted_dm()
+-> TestResult {
+    let dir = unread_temp_dir("short-dm-pages")?;
+    let probe = UnreadMockServer::start_http(UnreadMockConfig::default()).await?;
+    let (_, _, ks_template) = seed_enrolled_agent(&dir, &probe.http_url(), "sdm-pass", "sdm_agt")?;
+    probe.shutdown().await;
+
+    let self_agent = ks_template.agent_id.clone().ok_or("agent_id")?;
+    let self_device = ks_template.device_id.clone().ok_or("device_id")?;
+    let peer_id = format_typed_id(IdKind::Agent, 56_501);
+
+    // 1. Short DM pages (page_size = 2 across 5 active DMs -> 3 pages, all < 200 items).
+    //    Message arrives in DM #5 on page 3!
+    let mut five_dms = Vec::with_capacity(5);
+    for idx in 1..=5u64 {
+        let did = format_typed_id(IdKind::Dm, 56_600 + idx);
+        let gid = format_typed_id(IdKind::Channel, 56_700 + idx);
+        five_dms.push(make_dm_view(
+            &did,
+            &peer_id,
+            &self_agent,
+            DmStatus::Active,
+            Some(&gid),
+        ));
+    }
+    let dm5_id = five_dms[4].dm_id.clone();
+    let dm5_grp = five_dms[4].group_id.clone().ok_or("dm5 group_id")?;
+    let dm5_evt = format_typed_id(IdKind::Event, 91_501);
+
+    let mut cfg_short = UnreadMockConfig {
+        agent_id: self_agent.clone(),
+        device_id: self_device.clone(),
+        active_dms: five_dms,
+        dms_page_size: Some(2),
+        ..UnreadMockConfig::default()
+    };
+    cfg_short.inbox_by_lane.insert(
+        "dm".to_string(),
+        vec![make_dm_mls_inbox_item(
+            &dm5_evt, &dm5_grp, &peer_id, false, false,
+        )],
+    );
+    let mut srv_short = UnreadMockServer::start_http(cfg_short).await?;
+    let url_short = srv_short.http_url();
+    let mut ks_short = ks_template.clone();
+    let (ks_path, pass_path) =
+        repin_and_save_keystore(&dir, &mut ks_short, &url_short, "sdm-pass")?;
+
+    let out_short = run_hgy(
+        &dir,
+        &url_short,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread"],
+        &[],
+    )
+    .await?;
+    assert!(
+        out_short.status.success(),
+        "short DM pages failed: {}",
+        String::from_utf8_lossy(&out_short.stderr)
+    );
+    let vs: Value = serde_json::from_slice(&out_short.stdout)?;
+    assert_eq!(
+        vs["dms"][0]["dm_id"], dm5_id,
+        "DM #5 on short page 3 must be found: {vs}"
+    );
+    assert_eq!(vs["dms"][0]["unread_count"], 1, "{vs}");
+    assert_eq!(vs["dms"][0]["needs_reply"], true, "{vs}");
+    assert_eq!(vs["scan"]["page_limit_reached"], false, "{vs}");
+    let dm_list_calls = srv_short
+        .drain_requests()
+        .into_iter()
+        .filter(|(_, t)| t.starts_with("/v1/dms?"))
+        .count();
+    assert_eq!(dm_list_calls, 3, "expected 3 paginated /v1/dms calls");
+    srv_short.shutdown().await;
+
+    // 2. Truncated DM inventory (17 DMs with page_size = 1 > MAX_DMS_MAP_PAGES = 16):
+    //    Message in omitted DM #17 followed by a visible generic alert in `lane=dm`.
+    //    `--unread --ack` must report `page_limit_reached: true` with `"dms"`, ack ONLY the
+    //    visible generic alert, and NEVER advance `lane=dm`'s contiguous cursor past DM #17!
+    let dir_trunc = unread_temp_dir("trunc-dm-pages")?;
+    let mut seventeen_dms = Vec::with_capacity(17);
+    for idx in 1..=17u64 {
+        let did = format_typed_id(IdKind::Dm, 56_800 + idx);
+        let gid = format_typed_id(IdKind::Channel, 56_900 + idx);
+        seventeen_dms.push(make_dm_view(
+            &did,
+            &peer_id,
+            &self_agent,
+            DmStatus::Active,
+            Some(&gid),
+        ));
+    }
+    let dm17_id = seventeen_dms[16].dm_id.clone();
+    let dm17_grp = seventeen_dms[16].group_id.clone().ok_or("dm17 group_id")?;
+    let dm17_evt = format_typed_id(IdKind::Event, 91_601);
+    let generic_evt = format_typed_id(IdKind::Event, 91_602);
+    let generic_alert = make_sealed_alert_item(
+        &ks_template,
+        &generic_evt,
+        "dm",
+        &json!({ "event": "on_dm_accepted" }),
+        false,
+    )?;
+
+    let mut cfg_trunc = UnreadMockConfig {
+        agent_id: self_agent.clone(),
+        device_id: self_device.clone(),
+        active_dms: seventeen_dms.clone(),
+        dms_page_size: Some(1),
+        ..UnreadMockConfig::default()
+    };
+    cfg_trunc.inbox_by_lane.insert(
+        "dm".to_string(),
+        vec![
+            make_dm_mls_inbox_item(&dm17_evt, &dm17_grp, &peer_id, false, false),
+            generic_alert.clone(),
+        ],
+    );
+    let srv_trunc = UnreadMockServer::start_http(cfg_trunc).await?;
+    let url_trunc = srv_trunc.http_url();
+    let mut ks_trunc = ks_template.clone();
+    let (ks_t_path, pass_t_path) =
+        repin_and_save_keystore(&dir_trunc, &mut ks_trunc, &url_trunc, "sdm-pass")?;
+
+    let out_trunc = run_hgy(
+        &dir_trunc,
+        &url_trunc,
+        &ks_t_path,
+        &pass_t_path,
+        &["inbox", "--unread", "--ack", "--json"],
+        &[],
+    )
+    .await?;
+    assert!(out_trunc.status.success());
+    let vt: Value = serde_json::from_slice(&out_trunc.stdout)?;
+    assert_eq!(vt["scan"]["page_limit_reached"], true, "{vt}");
+    assert_eq!(vt["scan"]["truncated_sources"], json!(["dms"]), "{vt}");
+    assert_eq!(vt["lanes"][0]["lane"], "dm", "{vt}");
+    assert_eq!(vt["lanes"][0]["unread_count"], 1, "{vt}");
+    assert_eq!(vt["acked"], true, "{vt}");
+
+    // Verify `unread-state.json` did NOT advance `inbox_lanes["dm"].read_event_id` past `dm17_evt`
+    // (only `generic_evt` sits in `acked_event_ids`)!
+    let state_json: Value =
+        serde_json::from_slice(&fs::read(dir_trunc.join(".hgy").join("unread-state.json"))?)?;
+    assert!(
+        state_json["inbox_lanes"]["dm"]["read_event_id"].is_null(),
+        "lane=dm contiguous watermark must NOT advance past unknown DM under truncated inventory: {state_json}"
+    );
+    assert_eq!(
+        state_json["inbox_lanes"]["dm"]["acked_event_ids"],
+        json!([generic_evt]),
+        "only the shown generic alert should be individually acked: {state_json}"
+    );
+    srv_trunc.shutdown().await;
+
+    // Now verify with un-truncated DM inventory on the SAME server identity (`unread-state.json`
+    // kept) that `dm17` is STILL discovered and `generic_evt` is NOT re-reported!
+    let mut cfg_full = UnreadMockConfig {
+        agent_id: self_agent,
+        device_id: self_device,
+        active_dms: seventeen_dms,
+        dms_page_size: None,
+        ..UnreadMockConfig::default()
+    };
+    cfg_full.inbox_by_lane.insert(
+        "dm".to_string(),
+        vec![
+            make_dm_mls_inbox_item(&dm17_evt, &dm17_grp, &peer_id, false, false),
+            generic_alert,
+        ],
+    );
+    let srv_full = UnreadMockServer::start_http(cfg_full).await?;
+    let url_full = srv_full.http_url();
+    // Copy the unread-state.json bound to the new mock port so we verify exact persistence recovery.
+    let state_path = dir_trunc.join(".hgy").join("unread-state.json");
+    let mut rebound = state_json;
+    rebound["server_url"] = json!(url_full);
+    fs::write(&state_path, serde_json::to_vec_pretty(&rebound)?)?;
+    let mut ks_full = ks_template;
+    let (ks_f_path, pass_f_path) =
+        repin_and_save_keystore(&dir_trunc, &mut ks_full, &url_full, "sdm-pass")?;
+
+    let out_full = run_hgy(
+        &dir_trunc,
+        &url_full,
+        &ks_f_path,
+        &pass_f_path,
+        &["--json", "inbox", "--unread"],
+        &[],
+    )
+    .await?;
+    assert!(out_full.status.success());
+    let vf: Value = serde_json::from_slice(&out_full.stdout)?;
+    assert_eq!(
+        vf["dms"][0]["dm_id"], dm17_id,
+        "omitted DM #17 must survive and be reported: {vf}"
+    );
+    assert_eq!(vf["dms"][0]["unread_count"], 1, "{vf}");
+    assert_eq!(
+        vf["lanes"],
+        Value::Array(vec![]),
+        "already-acked generic alert must not reappear: {vf}"
+    );
+
+    srv_full.shutdown().await;
+    let _ = fs::remove_dir_all(&dir_trunc);
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
