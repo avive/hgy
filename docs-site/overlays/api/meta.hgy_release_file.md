@@ -1,0 +1,13 @@
+## Example
+
+```sh
+curl -q -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 0 '%API_ORIGIN%/hgy/v0.1.11/SHA384SUMS'
+```
+
+No CLI equivalent.
+
+## Behavior and limits
+
+- **Verified release assets.** Serves immutable, ML-DSA-87-verified `hgy` release files from `v<x.y.z>/`: `install.sh`, `SHA384SUMS`, `SHA384SUMS.mldsa87.sig`, `RELEASE_SIGNING_KEY.pub` (`text/plain; charset=utf-8`), `SKILL.md` (`text/markdown; charset=utf-8`), the four target `.tar.gz` archives (`application/gzip`), and — from release `0.1.11` onward when present — `HGY-PROVENANCE.json` (`application/json`, at most 64 KiB, covered by `SHA384SUMS`).
+- **Headers and methods.** `GET` and `HEAD` only (`405 METHOD_NOT_ALLOWED` with `Allow: GET, HEAD` for other methods). Returns `Cache-Control: public, max-age=31536000, immutable`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer`.
+- **Concurrency and errors.** Server-wide `GET` archive downloads are capped at 16 concurrent transfers (additional `GET` archive requests return `503 SERVICE_UNAVAILABLE` with `Retry-After: 5`; `HEAD` and non-archive text/markdown/JSON files acquire no permit). Unknown release versions or filenames return `404 NOT_FOUND`; unconfigured or invalid `--downloads-dir` at boot returns `503 SERVICE_UNAVAILABLE` while `/v1/*` stays up.

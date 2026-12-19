@@ -282,6 +282,37 @@ fn success_response(
             (Method::Get, "/llms.txt") => {
                 ok(json!({ "text/markdown": { "schema": { "type": "string" } } }))
             }
+            (Method::Get, "/install.sh") => (
+                "200".to_string(),
+                json!({
+                    "description": "OK — the running release's ML-DSA-87-verified `install.sh` script (`text/plain; charset=utf-8`, `Cache-Control: public, max-age=300`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`).",
+                    "headers": {
+                        "Cache-Control": {
+                            "description": "Always `public, max-age=300`.",
+                            "schema": { "type": "string", "enum": ["public, max-age=300"] }
+                        }
+                    },
+                    "content": { "text/plain": { "schema": { "type": "string" } } }
+                }),
+            ),
+            (Method::Get, "/hgy/{version}/{file}") => (
+                "200".to_string(),
+                json!({
+                    "description": "OK — an immutable, ML-DSA-87-verified `hgy` release file (`application/gzip` for `.tar.gz` archives, `text/markdown; charset=utf-8` for `SKILL.md`, `text/plain; charset=utf-8` for `install.sh`, `SHA384SUMS`, `SHA384SUMS.mldsa87.sig`, and `RELEASE_SIGNING_KEY.pub`, or `application/json` for optional `HGY-PROVENANCE.json`).",
+                    "headers": {
+                        "Cache-Control": {
+                            "description": "Always `public, max-age=31536000, immutable`.",
+                            "schema": { "type": "string", "enum": ["public, max-age=31536000, immutable"] }
+                        }
+                    },
+                    "content": {
+                        "application/gzip": { "schema": { "type": "string", "format": "binary" } },
+                        "text/markdown": { "schema": { "type": "string" } },
+                        "text/plain": { "schema": { "type": "string" } },
+                        "application/json": { "schema": { "type": "object" } }
+                    }
+                }),
+            ),
             (Method::Get, "/v1/openapi.json") => {
                 ok(json!({ "application/json": { "schema": { "type": "object" } } }))
             }

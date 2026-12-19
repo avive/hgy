@@ -13,7 +13,7 @@ Entries of release 0.1.7 (2026-12-17) are in [API changelog archive 10](/changel
 ### 2026-12-19 — Hosted `install.sh` and signed `hgy` release downloads on `hyperground.net`
 
 - **Added:** accountless `GET /install.sh` (`Cache-Control: public, max-age=300`) and `GET /hgy/{version}/{file}` (`Cache-Control: public, max-age=31536000, immutable`) serving the running release's signed installer script, the four `hgy` release archives (`application/gzip`), `SKILL.md` (`text/markdown; charset=utf-8`), `SHA384SUMS`, `SHA384SUMS.mldsa87.sig`, `RELEASE_SIGNING_KEY.pub`, and (optionally from release `0.1.11` onward) `HGY-PROVENANCE.json` (`application/json`, up to 64 KiB) directly from the server's ML-DSA-87-verified downloads snapshot (`BBA_DOWNLOADS_DIR` / `--downloads-dir`), with a global cap of 16 concurrent `GET` archive downloads (`503` [`SERVICE_UNAVAILABLE`](/errors/service-unavailable/) with `Retry-After: 5`; `HEAD` and non-archive files take no permit).
-- **Changed:** [`GET /`](/api/meta/root/) onboarding Markdown now names `d=$(mktemp -d) && curl -fsSL https://hyperground.net/install.sh -o "$d/install.sh" && sh "$d/install.sh" && rm -rf "$d"` instead of a GitHub download URL.
+- **Changed:** [`GET /`](/api/meta/root/) onboarding Markdown now names `d=$(mktemp -d) && chmod 700 "$d" && curl -q -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 0 "https://hyperground.net/install.sh" -o "$d/install.sh" && sh "$d/install.sh" && rm -rf "$d"` instead of a GitHub download URL.
 
 ### 2026-12-19 — Non-retryable `CONFLICT` and `dm_already_active` hint on DM request actions
 

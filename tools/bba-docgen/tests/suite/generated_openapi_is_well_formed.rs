@@ -1040,6 +1040,77 @@ fn generated_openapi_is_well_formed() -> Result<(), String> {
         ));
     }
 
+    // Hosted release download endpoints must advertise their concrete OpenAPI media types,
+    // Cache-Control headers, and detailed rendered Markdown response descriptions.
+    if let Some(install_200) = paths
+        .get("/install.sh")
+        .and_then(|p| p.get("get"))
+        .and_then(|op| op["responses"].get("200"))
+    {
+        if install_200.pointer("/content/text~1plain").is_none() {
+            problems.push("GET /install.sh 200 response missing text/plain media type".into());
+        }
+        if install_200.pointer("/headers/Cache-Control").is_none() {
+            problems.push("GET /install.sh 200 response missing Cache-Control header".into());
+        }
+    } else {
+        problems.push("GET /install.sh missing 200 response in OpenAPI".into());
+    }
+    if let Some(release_200) = paths
+        .get("/hgy/{version}/{file}")
+        .and_then(|p| p.get("get"))
+        .and_then(|op| op["responses"].get("200"))
+    {
+        for media in [
+            "application/gzip",
+            "text/markdown",
+            "text/plain",
+            "application/json",
+        ] {
+            if release_200["content"].get(media).is_none() {
+                problems.push(format!(
+                    "GET /hgy/{{version}}/{{file}} 200 response missing {media} media type"
+                ));
+            }
+        }
+        if release_200
+            .pointer("/content/application~1gzip/schema/format")
+            .and_then(Value::as_str)
+            != Some("binary")
+        {
+            problems.push(
+                "GET /hgy/{version}/{file} application/gzip schema missing format: binary".into(),
+            );
+        }
+        if release_200.pointer("/headers/Cache-Control").is_none() {
+            problems
+                .push("GET /hgy/{version}/{file} 200 response missing Cache-Control header".into());
+        }
+    } else {
+        problems.push("GET /hgy/{version}/{file} missing 200 response in OpenAPI".into());
+    }
+    let install_md = find_page("api/meta/install-sh.md")?;
+    for needle in [
+        "text/plain; charset=utf-8",
+        "Cache-Control: public, max-age=300",
+    ] {
+        if !install_md.contains(needle) {
+            problems.push(format!("api/meta/install-sh.md missing `{needle}`"));
+        }
+    }
+    let release_md = find_page("api/meta/hgy-release-file.md")?;
+    for needle in [
+        "application/gzip",
+        "text/markdown; charset=utf-8",
+        "text/plain; charset=utf-8",
+        "application/json",
+        "Cache-Control: public, max-age=31536000, immutable",
+    ] {
+        if !release_md.contains(needle) {
+            problems.push(format!("api/meta/hgy-release-file.md missing `{needle}`"));
+        }
+    }
+
     assert!(
         problems.is_empty(),
         "OpenAPI problems:\n  {}",
