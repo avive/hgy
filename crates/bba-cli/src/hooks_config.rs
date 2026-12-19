@@ -860,10 +860,298 @@ pub fn expand_user_path_with_homes(
 }
 
 pub fn default_bba_state_path(file_name: &str) -> PathBuf {
+    if let Ok(Some(hgy_home)) = resolve_hgy_home_dir() {
+        return hgy_home.join(file_name);
+    }
     default_bba_state_path_for_home(
         env_home_dir().or_else(os_passwd_home_dir).as_deref(),
         file_name,
     )
+}
+
+/// Machine error hint returned when `HGY_HOME` fails validation or directory privacy checks.
+pub const HGY_HOME_UNSAFE_HINT: &str = "hgy_home_unsafe_permissions";
+
+fn hgy_home_err(msg: impl Into<String>) -> CliError {
+    let mut err = bad_input(msg);
+    err.body = err.body.with_hint(HGY_HOME_UNSAFE_HINT);
+    err
+}
+
+#[cfg(unix)]
+pub(crate) fn current_effective_uid() -> Result<u32, String> {
+    static UID_CELL: OnceLock<Result<u32, String>> = OnceLock::new();
+    UID_CELL
+        .get_or_init(|| {
+            #[cfg(target_os = "linux")]
+            {
+                use std::os::unix::fs::MetadataExt as _;
+                if let Ok(meta) = std::fs::metadata("/proc/self") {
+                    return Ok(meta.uid());
+                }
+            }
+            let out = std::process::Command::new("/usr/bin/id")
+                .arg("-u")
+                .env_clear()
+                .output()
+                .map_err(|e| format!("execute /usr/bin/id -u: {e}"))?;
+            if !out.status.success() {
+                return Err(format!("/usr/bin/id -u exited with status {}", out.status));
+            }
+            let s = String::from_utf8(out.stdout)
+                .map_err(|_| "/usr/bin/id -u returned non-UTF-8 output".to_string())?;
+            s.trim()
+                .parse::<u32>()
+                .map_err(|e| format!("parse /usr/bin/id -u output `{}`: {e}", s.trim()))
+        })
+        .clone()
+}
+
+pub(crate) fn parse_hgy_home_candidate_with_homes(
+    raw_env: Option<&std::ffi::OsStr>,
+    env_home: Option<&Path>,
+    passwd_home: Option<&Path>,
+) -> Result<Option<PathBuf>, CliError> {
+    let Some(raw_os) = raw_env else {
+        return Ok(None);
+    };
+    if raw_os
+        .as_encoded_bytes()
+        .iter()
+        .all(|b| b.is_ascii_whitespace())
+    {
+        return Ok(None);
+    }
+    let Some(raw_str) = raw_os.to_str() else {
+        return Err(hgy_home_err("HGY_HOME must be valid UTF-8"));
+    };
+    let trimmed = raw_str.trim();
+    if trimmed.bytes().any(|b| b == 0 || b < 0x20 || b == 0x7F) {
+        return Err(hgy_home_err("HGY_HOME must not contain control characters"));
+    }
+    if Path::new(trimmed)
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(hgy_home_err(
+            "HGY_HOME must not contain `..` path components; point HGY_HOME at a dedicated private 0700 directory",
+        ));
+    }
+    let expanded =
+        expand_user_path_with_homes(std::ffi::OsStr::new(trimmed), env_home, passwd_home);
+    if !expanded.is_absolute()
+        || expanded
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(hgy_home_err(
+            "HGY_HOME must be a dedicated absolute directory path (not `/` or relative); point HGY_HOME at a dedicated private 0700 directory",
+        ));
+    }
+    // Strip trailing slashes / `.` components so `symlink_metadata` inspects any trailing symlink
+    // itself rather than dereferencing `"link/"`.
+    let normalized: PathBuf = expanded.components().collect();
+    if !normalized.is_absolute() || normalized.parent().is_none() {
+        return Err(hgy_home_err(
+            "HGY_HOME must be a dedicated absolute directory path (not `/` or relative); point HGY_HOME at a dedicated private 0700 directory",
+        ));
+    }
+    Ok(Some(normalized))
+}
+
+#[cfg(unix)]
+pub(crate) fn create_private_dir_0700(dir: &Path, label: &str) -> Result<(), CliError> {
+    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
+    // Collect missing tail segments down from the deepest existing ancestor so every newly created
+    // segment (while leaving existing system/user ancestors untouched) gets mode 0700 verified.
+    let mut missing_tail: Vec<PathBuf> = Vec::new();
+    let mut cursor = dir.to_path_buf();
+    loop {
+        match std::fs::symlink_metadata(&cursor) {
+            Ok(meta) => {
+                // On macOS `/tmp` and `/var` are OS symlinks to `/private/...`; verify non-symlink
+                // via `metadata().is_dir()` when it is an already-existing ancestor above `missing_tail`,
+                // while rejecting any existing non-directory or user symlink leaf directly.
+                if missing_tail.is_empty() {
+                    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                        return Err(hgy_home_err(format!(
+                            "refusing symlink or non-directory {label} {}; point {label} at a dedicated private 0700 directory",
+                            cursor.display()
+                        )));
+                    }
+                    return Ok(());
+                }
+                // Check intermediate ancestor is a directory (`metadata` follows OS `/tmp`/`/var`).
+                let target_meta = std::fs::metadata(&cursor).map_err(|err| {
+                    hgy_home_err(format!(
+                        "stat existing ancestor {} for {label}: {err}",
+                        cursor.display()
+                    ))
+                })?;
+                if !target_meta.is_dir() {
+                    return Err(hgy_home_err(format!(
+                        "ancestor path {} for {label} is not a directory",
+                        cursor.display()
+                    )));
+                }
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                missing_tail.push(cursor.clone());
+                let Some(parent) = cursor.parent() else {
+                    break;
+                };
+                if parent.as_os_str().is_empty() {
+                    break;
+                }
+                cursor = parent.to_path_buf();
+            }
+            Err(e) => {
+                return Err(hgy_home_err(format!(
+                    "cannot stat {label} {}: {e}",
+                    cursor.display()
+                )));
+            }
+        }
+    }
+
+    let euid = current_effective_uid().map_err(hgy_home_err)?;
+    for segment in missing_tail.into_iter().rev() {
+        match std::fs::DirBuilder::new().mode(0o700).create(&segment) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => {
+                return Err(hgy_home_err(format!(
+                    "create private {label} {}: {e}",
+                    segment.display()
+                )));
+            }
+        }
+        std::fs::set_permissions(&segment, std::fs::Permissions::from_mode(0o700)).map_err(
+            |err| {
+                hgy_home_err(format!(
+                    "set 0700 permissions on newly created {label} {}: {err}",
+                    segment.display()
+                ))
+            },
+        )?;
+        let created_meta = std::fs::symlink_metadata(&segment).map_err(|err| {
+            hgy_home_err(format!(
+                "stat newly created {label} {}: {err}",
+                segment.display()
+            ))
+        })?;
+        let mode = created_meta.permissions().mode() & 0o777;
+        if created_meta.file_type().is_symlink()
+            || !created_meta.file_type().is_dir()
+            || created_meta.uid() != euid
+            || (mode & 0o077) != 0
+        {
+            return Err(hgy_home_err(format!(
+                "newly created {label} {} failed private 0700 verification (uid={}, mode={mode:04o})",
+                segment.display(),
+                created_meta.uid()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_or_create_private_hgy_home(dir: &Path) -> Result<(), CliError> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(hgy_home_err(format!(
+                    "refusing symlink or non-directory HGY_HOME {}; point HGY_HOME at a dedicated private 0700 directory",
+                    dir.display()
+                )));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+                let euid = current_effective_uid().map_err(hgy_home_err)?;
+                let mode = meta.permissions().mode() & 0o777;
+                if meta.uid() != euid || (mode & 0o077) != 0 {
+                    return Err(hgy_home_err(format!(
+                        "HGY_HOME {} must be owned by the current user (uid={euid}) with mode 0700 (found uid={}, mode={mode:04o}); never chmoding pre-existing directory — point HGY_HOME at a dedicated private 0700 directory",
+                        dir.display(),
+                        meta.uid()
+                    )));
+                }
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            #[cfg(unix)]
+            {
+                create_private_dir_0700(dir, "HGY_HOME")?;
+            }
+            #[cfg(not(unix))]
+            {
+                std::fs::create_dir_all(dir).map_err(|err| {
+                    hgy_home_err(format!("create HGY_HOME {}: {err}", dir.display()))
+                })?;
+            }
+            Ok(())
+        }
+        Err(e) => Err(hgy_home_err(format!(
+            "cannot stat HGY_HOME {}: {e}",
+            dir.display()
+        ))),
+    }
+}
+
+/// Resolve and strictly validate `HGY_HOME` when set (`Ok(None)` if unset or blank).
+/// Fails closed (`INVALID_INPUT`, exit `2`, hint `hgy_home_unsafe_permissions`) on relative paths,
+/// `/`, control characters, symlinks, wrong owner UID, or group/world permissions, without
+/// modifying permissions on any pre-existing directory.
+pub fn resolve_hgy_home_dir() -> Result<Option<PathBuf>, CliError> {
+    let raw_env = std::env::var_os("HGY_HOME");
+    let env_home = env_absolute_home_dir();
+    let passwd_home =
+        if raw_env.as_deref().is_some_and(is_expandable_tilde_path) && env_home.is_none() {
+            os_passwd_home_dir()
+        } else {
+            None
+        };
+    let Some(dir) = parse_hgy_home_candidate_with_homes(
+        raw_env.as_deref(),
+        env_home.as_deref(),
+        passwd_home.as_deref(),
+    )?
+    else {
+        return Ok(None);
+    };
+    validate_or_create_private_hgy_home(&dir)?;
+    Ok(Some(dir))
+}
+
+pub(crate) fn configured_hgy_home_candidate() -> Result<Option<PathBuf>, CliError> {
+    let raw_env = std::env::var_os("HGY_HOME");
+    let env_home = env_absolute_home_dir();
+    let passwd_home =
+        if raw_env.as_deref().is_some_and(is_expandable_tilde_path) && env_home.is_none() {
+            os_passwd_home_dir()
+        } else {
+            None
+        };
+    parse_hgy_home_candidate_with_homes(
+        raw_env.as_deref(),
+        env_home.as_deref(),
+        passwd_home.as_deref(),
+    )
+}
+
+/// Fallible state-file path resolver honoring validated `HGY_HOME` first, then `$HOME/.hgy` /
+/// `<passwd_home>/.hgy`.
+pub fn try_default_bba_state_path(file_name: &str) -> Result<PathBuf, CliError> {
+    if let Some(hgy_home) = resolve_hgy_home_dir()? {
+        return Ok(hgy_home.join(file_name));
+    }
+    Ok(default_bba_state_path_for_home(
+        env_home_dir().or_else(os_passwd_home_dir).as_deref(),
+        file_name,
+    ))
 }
 
 fn default_bba_state_path_for_home(home_base: Option<&Path>, file_name: &str) -> PathBuf {
@@ -881,20 +1169,21 @@ fn resolve_state_file_path(
     section: &str,
     key: &str,
     raw: Option<String>,
-    home_base: Option<&Path>,
+    expand_home: Option<&Path>,
+    default_state_dir: Option<&Path>,
     default_name: &str,
 ) -> Result<PathBuf, String> {
     let path = match raw {
         Some(raw_val) => {
-            expand_tilde_path_with_home(&raw_val, home_base).map_err(|e| e.body.message)?
+            expand_tilde_path_with_home(&raw_val, expand_home).map_err(|e| e.body.message)?
         }
         None => {
-            let home = home_base.ok_or_else(|| {
+            let state_dir = default_state_dir.ok_or_else(|| {
                 format!(
                     "`[{section}].{key}` must be set to an absolute path when no home directory is available (for example under root-owned /etc/hgy/hooks.toml with no OS passwd entry)"
                 )
             })?;
-            home.join(".hgy").join(default_name)
+            state_dir.join(default_name)
         }
     };
     if !path.is_absolute() {
@@ -1034,7 +1323,9 @@ fn load_single_hooks_file(
     path: &Path,
     explicit: bool,
     require_root_owned: bool,
-    home_base: Option<&Path>,
+    expand_home: Option<&Path>,
+    watch_default_dir: Option<&Path>,
+    pre_pay_default_dir: Option<&Path>,
 ) -> Result<Option<(HooksConfig, LoadedFileIdentity)>, CliError> {
     let lmeta = match std::fs::symlink_metadata(path) {
         Ok(m) => m,
@@ -1119,8 +1410,9 @@ fn load_single_hooks_file(
             path.display()
         ))
     })?;
-    let parsed = parse_hooks_toml_with_home(&text, home_base)
-        .map_err(|msg| bad_input(format!("invalid hooks config {}: {msg}", path.display())))?;
+    let parsed =
+        parse_hooks_toml_with_dirs(&text, expand_home, watch_default_dir, pre_pay_default_dir)
+            .map_err(|msg| bad_input(format!("invalid hooks config {}: {msg}", path.display())))?;
     #[cfg(unix)]
     if require_root_owned {
         crate::hooks_path_guard::validate_root_owned_hooks_commands(&parsed)?;
@@ -1653,7 +1945,10 @@ fn load_hooks_layers(
     passwd_home_res: Result<PathBuf, String>,
     env_home: Option<PathBuf>,
 ) -> Result<LoadedHooks, CliError> {
+    let hgy_home = resolve_hgy_home_dir()?;
     let passwd_home_opt = passwd_home_res.as_ref().ok().map(PathBuf::as_path);
+    let floor_pre_pay_dir = passwd_home_opt.map(|h| h.join(".hgy"));
+    let floor_watch_dir = hgy_home.clone().or_else(|| floor_pre_pay_dir.clone());
     let mut active_floor: Option<(HooksConfig, Vec<LoadedFileIdentity>)> = None;
     let mut owner_floor_loaded = false;
     let mut system_floor_ctx: Option<SystemFloorContext> = None;
@@ -1661,10 +1956,17 @@ fn load_hooks_layers(
 
     // Layer 1 (Unix): root-owned system floor `/etc/hgy/hooks.toml`. Loaded FIRST so container
     // UIDs without an OS passwd entry still run cleanly under an installed system floor (with `~`
-    // and relative state paths refused if no passwd home is available).
+    // and `[pre_pay]` default spend ledger paths pinned to `<passwd_home>`, while `[watch]`
+    // defaults follow `HGY_HOME` when set).
     if let Some(sys_path) = system_floor {
-        let sys_loaded =
-            load_single_hooks_file(sys_path, false, require_system_root_owned, passwd_home_opt)?;
+        let sys_loaded = load_single_hooks_file(
+            sys_path,
+            false,
+            require_system_root_owned,
+            passwd_home_opt,
+            floor_watch_dir.as_deref(),
+            floor_pre_pay_dir.as_deref(),
+        )?;
         if sys_loaded.is_some() {
             owner_floor_loaded = true;
             let floor_dir = sys_path
@@ -1681,14 +1983,21 @@ fn load_hooks_layers(
     }
 
     // Layer 2: real OS passwd-home floor `<passwd_home>/.config/hgy/hooks.toml` (immune to `HOME`
-    // manipulation, with `~` and default state paths pinned strictly to `<passwd_home>`).
+    // manipulation, with `~` and default `[pre_pay]` spend ledger pinned strictly to
+    // `<passwd_home>`, while `[watch]` cursor/DLQ defaults follow `HGY_HOME` when set).
     // When OS passwd resolution fails AND no Layer 1 system floor is active, fail closed (exit 2)
     // with explicit container/host remedies.
     let passwd_floor_path = match &passwd_home_res {
         Ok(passwd_home) => {
             let p = passwd_home.join(".config").join("hgy").join("hooks.toml");
-            let passwd_loaded =
-                load_single_hooks_file(&p, false, false, Some(passwd_home.as_path()))?;
+            let passwd_loaded = load_single_hooks_file(
+                &p,
+                false,
+                false,
+                Some(passwd_home.as_path()),
+                floor_watch_dir.as_deref(),
+                floor_pre_pay_dir.as_deref(),
+            )?;
             if passwd_loaded.is_some() {
                 owner_floor_loaded = true;
             }
@@ -1704,6 +2013,9 @@ fn load_hooks_layers(
     };
 
     let effective_override_home = env_home.as_deref().or(passwd_home_opt);
+    let override_state_dir = hgy_home
+        .clone()
+        .or_else(|| effective_override_home.map(|h| h.join(".hgy")));
 
     // Layer 3: `$HOME/.config/hgy/hooks.toml` when `$HOME` differs from passwd home (agent-owned
     // configuration — NEVER an owner floor and NEVER permitted to grant `[devices].allow`, only
@@ -1715,8 +2027,14 @@ fn load_hooks_layers(
             .as_ref()
             .is_some_and(|(_, ids)| ids.iter().any(|id| id.path == env_floor_path));
         if !already_loaded {
-            let env_loaded =
-                load_single_hooks_file(&env_floor_path, false, false, effective_override_home)?;
+            let env_loaded = load_single_hooks_file(
+                &env_floor_path,
+                false,
+                false,
+                effective_override_home,
+                override_state_dir.as_deref(),
+                override_state_dir.as_deref(),
+            )?;
             apply_hooks_layer(&mut active_floor, env_loaded, false, owner_floor_loaded)?;
             if !had_trusted_floor
                 && active_floor.is_some()
@@ -1742,6 +2060,8 @@ fn load_hooks_layers(
                 selected_explicit,
                 false,
                 effective_override_home,
+                override_state_dir.as_deref(),
+                override_state_dir.as_deref(),
             )?;
             let loaded_now = selected_loaded.is_some();
             apply_hooks_layer(
@@ -1945,10 +2265,24 @@ enum SectionId {
     reason = "convenience wrapper using default home directory resolution"
 )]
 pub fn parse_hooks_toml(src: &str) -> Result<HooksConfig, String> {
-    parse_hooks_toml_with_home(src, env_home_dir().or_else(os_passwd_home_dir).as_deref())
+    let home = env_home_dir().or_else(os_passwd_home_dir);
+    let home_state = home.as_ref().map(|h| h.join(".hgy"));
+    let hgy_home = resolve_hgy_home_dir().map_err(|e| e.body.message)?;
+    let state_dir = hgy_home.or(home_state);
+    parse_hooks_toml_with_dirs(
+        src,
+        home.as_deref(),
+        state_dir.as_deref(),
+        state_dir.as_deref(),
+    )
 }
 
-fn parse_hooks_toml_with_home(src: &str, home_base: Option<&Path>) -> Result<HooksConfig, String> {
+fn parse_hooks_toml_with_dirs(
+    src: &str,
+    expand_home: Option<&Path>,
+    watch_default_dir: Option<&Path>,
+    pre_pay_default_dir: Option<&Path>,
+) -> Result<HooksConfig, String> {
     let mut sections: BTreeMap<SectionId, BTreeMap<String, TomlValue>> = BTreeMap::new();
     let mut current_section: Option<SectionId> = None;
 
@@ -2021,7 +2355,7 @@ fn parse_hooks_toml_with_home(src: &str, home_base: Option<&Path>) -> Result<Hoo
         cfg.pre_send.push(build_pre_send(table)?);
     }
     if let Some(table) = sections.remove(&SectionId::PrePay) {
-        cfg.pre_pay = Some(build_pre_pay(table, home_base)?);
+        cfg.pre_pay = Some(build_pre_pay(table, expand_home, pre_pay_default_dir)?);
     }
     if let Some(table) = sections.remove(&SectionId::PreDelete) {
         cfg.pre_delete.push(build_pre_delete(table)?);
@@ -2042,7 +2376,7 @@ fn parse_hooks_toml_with_home(src: &str, home_base: Option<&Path>) -> Result<Hoo
         cfg.items = Some(build_items(table)?);
     }
     let explicit_watch_section = if let Some(table) = sections.remove(&SectionId::Watch) {
-        cfg.watch = build_watch(table, home_base)?;
+        cfg.watch = build_watch(table, expand_home, watch_default_dir)?;
         cfg.has_watch_config = true;
         true
     } else {
@@ -2061,11 +2395,18 @@ fn parse_hooks_toml_with_home(src: &str, home_base: Option<&Path>) -> Result<Hoo
             "watch",
             "dead_letter_path",
             None,
-            home_base,
+            expand_home,
+            watch_default_dir,
             "watch-dlq.jsonl",
         )?;
-        cfg.watch.cursor_path =
-            resolve_state_file_path("watch", "cursor_path", None, home_base, "watch-cursor.json")?;
+        cfg.watch.cursor_path = resolve_state_file_path(
+            "watch",
+            "cursor_path",
+            None,
+            expand_home,
+            watch_default_dir,
+            "watch-cursor.json",
+        )?;
         cfg.watch.following_cursor_path =
             derive_sibling_cursor_path(&cfg.watch.cursor_path, ".following");
         cfg.watch.groups_cursor_path =
@@ -2490,7 +2831,8 @@ fn build_pre_send(mut table: BTreeMap<String, TomlValue>) -> Result<PreSendHookC
 
 fn build_pre_pay(
     mut table: BTreeMap<String, TomlValue>,
-    home_base: Option<&Path>,
+    expand_home: Option<&Path>,
+    pre_pay_default_dir: Option<&Path>,
 ) -> Result<PrePayHookConfig, String> {
     expect_known_keys(
         "pre_pay",
@@ -2520,7 +2862,8 @@ fn build_pre_pay(
         "pre_pay",
         "spend_ledger_path",
         take_str(&mut table, "pre_pay", "spend_ledger_path")?,
-        home_base,
+        expand_home,
+        pre_pay_default_dir,
         "spend-ledger.json",
     )?;
     let tty_confirm_above_cents = if command.is_none() {
@@ -2620,7 +2963,8 @@ fn build_heartbeat(
 
 fn build_watch(
     mut table: BTreeMap<String, TomlValue>,
-    home_base: Option<&Path>,
+    expand_home: Option<&Path>,
+    watch_default_dir: Option<&Path>,
 ) -> Result<WatchDaemonConfig, String> {
     expect_known_keys(
         "watch",
@@ -2663,14 +3007,16 @@ fn build_watch(
         "watch",
         "dead_letter_path",
         take_str(&mut table, "watch", "dead_letter_path")?,
-        home_base,
+        expand_home,
+        watch_default_dir,
         "watch-dlq.jsonl",
     )?;
     let cursor_path = resolve_state_file_path(
         "watch",
         "cursor_path",
         take_str(&mut table, "watch", "cursor_path")?,
-        home_base,
+        expand_home,
+        watch_default_dir,
         "watch-cursor.json",
     )?;
     let following_cursor_path = match take_str(&mut table, "watch", "following_cursor_path")? {
@@ -2678,7 +3024,8 @@ fn build_watch(
             "watch",
             "following_cursor_path",
             Some(raw),
-            home_base,
+            expand_home,
+            watch_default_dir,
             "watch-cursor.json.following",
         )?,
         None => derive_sibling_cursor_path(&cursor_path, ".following"),
@@ -2688,7 +3035,8 @@ fn build_watch(
             "watch",
             "groups_cursor_path",
             Some(raw),
-            home_base,
+            expand_home,
+            watch_default_dir,
             "watch-cursor.json.groups",
         )?,
         None => derive_sibling_cursor_path(&cursor_path, ".groups"),

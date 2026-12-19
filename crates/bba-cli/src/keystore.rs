@@ -855,6 +855,21 @@ pub fn default_keystore_path() -> PathBuf {
     crate::hooks_config::default_bba_state_path("keystore.json")
 }
 
+/// Fallible default keystore resolver that strictly validates `HGY_HOME` when set (`INVALID_INPUT`,
+/// exit `2`, hint `hgy_home_unsafe_permissions`), while preserving `HGY_KEYSTORE` precedence.
+pub fn try_default_keystore_path() -> Result<PathBuf, crate::client::CliError> {
+    let hgy_home = crate::hooks_config::resolve_hgy_home_dir()?;
+    if let Some(p) = std::env::var_os("HGY_KEYSTORE")
+        && !p.as_encoded_bytes().iter().all(|b| b.is_ascii_whitespace())
+    {
+        return Ok(crate::expand_user_path(p));
+    }
+    if let Some(hh) = hgy_home {
+        return Ok(hh.join("keystore.json"));
+    }
+    Ok(crate::hooks_config::default_bba_state_path("keystore.json"))
+}
+
 /// Deterministic core of [`default_keystore_path`] accepting explicit environment and passwd-home
 /// inputs so tests can verify `HOME`-unset fallback without mutating process environment variables.
 pub fn default_keystore_path_with_homes(
@@ -884,21 +899,37 @@ pub fn default_keystore_path_with_homes(
     PathBuf::from(".hgy").join("keystore.json")
 }
 
-fn ensure_private_parent_dir(parent: &Path) -> Result<(), String> {
-    #[cfg(unix)]
+/// Deterministic core of [`try_default_keystore_path`] accepting explicit `HGY_KEYSTORE`,
+/// `HGY_HOME`, `$HOME`, and passwd-home inputs.
+pub fn default_keystore_path_with_hgy_home(
+    env_keystore: Option<&std::ffi::OsStr>,
+    env_hgy_home: Option<&std::ffi::OsStr>,
+    env_home: Option<&Path>,
+    passwd_home: Option<&Path>,
+) -> Result<PathBuf, crate::client::CliError> {
+    let hgy_home = crate::hooks_config::parse_hgy_home_candidate_with_homes(
+        env_hgy_home,
+        env_home,
+        passwd_home,
+    )?;
+    if let Some(p) = env_keystore
+        && !p.as_encoded_bytes().iter().all(|b| b.is_ascii_whitespace())
     {
-        use std::os::unix::fs::DirBuilderExt as _;
-        if !parent.exists() {
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(parent)
-                .map_err(|e| format!("create keystore dir: {e}"))?;
-        }
+        return Ok(crate::expand_user_path_with_homes(p, env_home, passwd_home));
     }
-    #[cfg(not(unix))]
-    std::fs::create_dir_all(parent).map_err(|e| format!("create keystore dir: {e}"))?;
-    Ok(())
+    if let Some(hh) = hgy_home {
+        return Ok(hh.join("keystore.json"));
+    }
+    Ok(default_keystore_path_with_homes(
+        None,
+        env_home,
+        passwd_home,
+    ))
+}
+
+fn ensure_private_parent_dir(parent: &Path) -> Result<(), String> {
+    crate::hooks_state::ensure_private_parent_dir_shared(parent, "keystore")
+        .map_err(|e| e.body.message)
 }
 
 /// Acquire an exclusive advisory OS lock on sibling `.bba-keystore.lock` to serialize

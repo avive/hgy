@@ -19,9 +19,9 @@ use crate::keychain::{
     validate_keychain_passphrase,
 };
 use crate::keystore::{
-    CreateKeystoreError, LocalKeystoreState, create_keystore_new_and_save_keychain,
-    default_keystore_path, load_keystore, read_key_hex_file, read_passphrase_fd,
-    read_passphrase_file, replace_keystore_force_and_save_keychain, update_keystore,
+    CreateKeystoreError, LocalKeystoreState, create_keystore_new_and_save_keychain, load_keystore,
+    read_key_hex_file, read_passphrase_fd, read_passphrase_file,
+    replace_keystore_force_and_save_keychain, try_default_keystore_path, update_keystore,
     verify_existing_keystore_for_force_replace, verify_keystore_and_save_keychain,
     write_root_backup_file,
 };
@@ -502,6 +502,7 @@ pub async fn run_with_args_and_floor_paths(
     passphrase: Option<&str>,
     floor_paths: FloorPaths,
 ) -> Result<(), CliError> {
+    let _ = crate::hooks_config::resolve_hgy_home_dir()?;
     let mut opts = GlobalOpts {
         server_url: server_url.to_string(),
         explicit_server_arg: false,
@@ -1260,6 +1261,16 @@ async fn run() -> Result<(), CliError> {
         let _ = bba_proto::docs::set_docs_base_url(&canonical);
     }
 
+    let default_keystore = match try_default_keystore_path() {
+        Ok(p) => p,
+        Err(e) => {
+            if early_json {
+                crate::stderr_out::set_json_mode(true);
+            }
+            return Err(e);
+        }
+    };
+
     let env_passphrase_file_path = std::env::var_os("HGY_PASSPHRASE_FILE")
         .filter(|s| !s.as_encoded_bytes().iter().all(|b| b.is_ascii_whitespace()))
         .map(crate::expand_user_path);
@@ -1273,7 +1284,7 @@ async fn run() -> Result<(), CliError> {
         server_url: std::env::var("HGY_SERVER")
             .unwrap_or_else(|_| crate::commands::DEFAULT_SERVER_URL.to_string()),
         explicit_server_arg: false,
-        keystore_path: default_keystore_path(),
+        keystore_path: default_keystore,
         explicit_keystore_arg: None,
         mls_state_path: None,
         cli_passphrase_file: None,

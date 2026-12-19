@@ -279,12 +279,17 @@ pub(crate) fn extract_version_headers(headers: &HeaderMap) -> ExtractedVersionHe
 }
 
 fn cache_path() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
-    Some(
-        PathBuf::from(home)
-            .join(".hgy")
-            .join("server-versions.json"),
-    )
+    match crate::hooks_config::resolve_hgy_home_dir() {
+        Ok(Some(hgy_home)) => Some(hgy_home.join("server-versions.json")),
+        Ok(None) => std::env::var_os("HOME")
+            .filter(|h| !h.is_empty())
+            .map(|home| {
+                PathBuf::from(home)
+                    .join(".hgy")
+                    .join("server-versions.json")
+            }),
+        Err(_) => None,
+    }
 }
 
 fn read_cache_from(path: &Path) -> ServerVersionsCacheFile {

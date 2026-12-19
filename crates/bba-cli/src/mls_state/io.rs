@@ -57,30 +57,8 @@ pub(crate) fn apply_safe_secret_open_flags(opts: &mut OpenOptions) {
 }
 
 pub(crate) fn ensure_private_parent_dir(parent: &Path) -> Result<(), MlsStateError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt as _;
-        if !parent.exists() {
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(parent)
-                .map_err(|e| {
-                    MlsStateError::new(
-                        ErrorCode::InternalError,
-                        format!("create mls-state dir {}: {e}", parent.display()),
-                    )
-                })?;
-        }
-    }
-    #[cfg(not(unix))]
-    std::fs::create_dir_all(parent).map_err(|e| {
-        MlsStateError::new(
-            ErrorCode::InternalError,
-            format!("create mls-state dir {}: {e}", parent.display()),
-        )
-    })?;
-    Ok(())
+    crate::hooks_state::ensure_private_parent_dir_shared(parent, "mls-state")
+        .map_err(|e| MlsStateError::new(e.body.code, e.body.message))
 }
 
 pub(crate) fn sync_parent_dir(parent: &Path) -> Result<(), MlsStateError> {
@@ -1049,7 +1027,19 @@ pub fn rotate_mls_state_for_device_recovery(
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            let _ = std::fs::set_permissions(&backup_path, std::fs::Permissions::from_mode(0o600));
+            if let Err(e) =
+                std::fs::set_permissions(&backup_path, std::fs::Permissions::from_mode(0o600))
+            {
+                let _ = std::fs::remove_file(&backup_path);
+                let _ = std::fs::remove_file(&staged_new_path);
+                return Err(MlsStateError::new(
+                    ErrorCode::InternalError,
+                    format!(
+                        "set 0600 permissions on backup mls-state {}: {e}",
+                        backup_path.display()
+                    ),
+                ));
+            }
         }
     }
     if let Err(e) = std::fs::rename(&staged_new_path, path) {

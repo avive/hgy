@@ -26,7 +26,7 @@ ENV_FILE="${NEXTEST_ENV:-}"
 
 for var in HGY_PASSPHRASE HGY_PASSPHRASE_FILE HGY_KEYSTORE HGY_MLS_STATE HGY_SERVER \
     HGY_USE_KEYCHAIN HGY_HOOKS_CONFIG HGY_DOC_KEY_FILE HGY_DOC_KEY_HEX HGY_TLS_CA_FILE \
-    HGY_TLS_PROFILE; do
+    HGY_TLS_PROFILE HGY_HOME; do
     eval "value=\${$var:-}"
     if [ -n "$value" ]; then
         echo "test-home: $var is set in your environment; tests must not use a real account. Unset it, then rerun (unset $var)." >&2

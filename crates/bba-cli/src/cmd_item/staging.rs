@@ -260,12 +260,7 @@ pub(crate) fn write_atomic_0600(path: &Path, bytes: &[u8]) -> Result<(), CliErro
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent).map_err(|e| {
-        CliError::local(
-            ErrorCode::InternalError,
-            format!("create directory {}: {e}", parent.display()),
-        )
-    })?;
+    crate::hooks_state::ensure_private_parent_dir_shared(parent, "item-staging")?;
     let rand = random_bytes::<8>()
         .map_err(|e| CliError::local(ErrorCode::InternalError, format!("rng error: {e}")))?;
     let rand_hex: String = rand.iter().map(|b| format!("{b:02x}")).collect();

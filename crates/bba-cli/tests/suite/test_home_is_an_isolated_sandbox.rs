@@ -86,6 +86,7 @@ fn test_process_and_in_process_paths_use_the_sandbox_home() {
         "HGY_DOC_KEY_HEX",
         "HGY_TLS_CA_FILE",
         "HGY_TLS_PROFILE",
+        "HGY_HOME",
     ] {
         assert!(
             std::env::var_os(var).is_none_or(|v| v.is_empty()),

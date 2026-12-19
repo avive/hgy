@@ -19,7 +19,7 @@ use crate::client::{BbaHttpClient, CliError};
 use crate::cmd_account::{load_root_identity_for_account, normalize_confirm_username, now_unix_ms};
 use crate::cmd_item::staging::{wipe_items_deliver_cursor_if_owned, wipe_items_staging_if_owned};
 use crate::hooks_config::{
-    AccountLifecycleAction, WatchDaemonConfig, default_bba_state_path, os_passwd_home_dir,
+    AccountLifecycleAction, WatchDaemonConfig, os_passwd_home_dir, try_default_bba_state_path,
 };
 use crate::hooks_runtime::{
     enforce_account_lifecycle_floor, enforce_pre_delete_hook, load_hooks_config_for_read_opts,
@@ -408,10 +408,13 @@ pub(crate) async fn cmd_account_delete_wipe_local(
         .as_ref()
         .map(|c| c.watch.dead_letter_path.clone())
         .unwrap_or_else(|| default_watch.dead_letter_path.clone());
-    let spend_ledger_path = hooks_cfg
+    let spend_ledger_path = match hooks_cfg
         .as_ref()
         .and_then(|c| c.pre_pay.as_ref().map(|p| p.spend_ledger_path.clone()))
-        .unwrap_or_else(|| default_bba_state_path("spend-ledger.json"));
+    {
+        Some(p) => p,
+        None => try_default_bba_state_path("spend-ledger.json")?,
+    };
 
     let mut removed_paths: Vec<String> = Vec::new();
     let mut skipped_foreign: Vec<String> = Vec::new();

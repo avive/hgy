@@ -285,6 +285,11 @@ pub const ENVIRONMENT: &[EnvSpec] = &[
         description: "Docs base URL (optional path such as /docs) for hgy docs, --help footers, hgy guide, hgy version --json, and CLI-local error doc_url values. Unset or empty means https://hyperground.net/docs. Query, fragment, userinfo, and non-loopback http:// are refused.",
     },
     EnvSpec {
+        name: "HGY_HOME",
+        secret: false,
+        description: "Dedicated private (mode 0700) state directory for keystore.json, MLS state, inbox recovery, watch cursors and DLQ, unread state, non-floor spend ledger, error sidecar, and server-versions.json. Empty means unset; unsafe pre-existing directories fail closed without chmod.",
+    },
+    EnvSpec {
         name: "HGY_KEYSTORE",
         secret: false,
         description: "Keystore path (same as --keystore).",
@@ -312,7 +317,37 @@ pub const ENVIRONMENT: &[EnvSpec] = &[
     EnvSpec {
         name: "HGY_TLS_CA_FILE",
         secret: false,
-        description: "Extra CA bundle for private deployments.",
+        description: "Extra CA bundle, for private deployments or a proxy that re-signs TLS.",
+    },
+    EnvSpec {
+        name: "HTTPS_PROXY",
+        secret: true,
+        description: "HTTP CONNECT proxy URL for non-loopback HTTPS requests (wins over https_proxy and ALL_PROXY; credentials are sent in cleartext Basic auth only on the first hop to the proxy).",
+    },
+    EnvSpec {
+        name: "https_proxy",
+        secret: true,
+        description: "Lowercase alias of HTTPS_PROXY (ignored when HTTPS_PROXY is set, even empty).",
+    },
+    EnvSpec {
+        name: "ALL_PROXY",
+        secret: true,
+        description: "Fallback HTTP CONNECT proxy URL when no HTTPS proxy variable is set (wins over all_proxy; credentials are sent in cleartext Basic auth only on the first hop to the proxy).",
+    },
+    EnvSpec {
+        name: "all_proxy",
+        secret: true,
+        description: "Lowercase alias of ALL_PROXY (ignored when ALL_PROXY is set, even empty).",
+    },
+    EnvSpec {
+        name: "NO_PROXY",
+        secret: false,
+        description: "Comma-separated hostnames, domain suffixes, or CIDRs that bypass HTTPS/ALL proxies (loopback destinations always connect directly; wins over no_proxy).",
+    },
+    EnvSpec {
+        name: "no_proxy",
+        secret: false,
+        description: "Lowercase alias of NO_PROXY (ignored when NO_PROXY is set, even empty).",
     },
     EnvSpec {
         name: "HGY_DOC_KEY_FILE",

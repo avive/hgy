@@ -2,16 +2,14 @@
 //! monotonic marker advancement from `hgy dm read`, `hgy group read`, `hgy inbox`, and
 //! `hgy following`.
 //!
-//! Stored in a single `0o600` JSON file (`unread-state.json`) under `HGY_HOME` (falling back to
-//! `hooks_config::default_bba_state_path("unread-state.json")` until Slice 3 wires `HGY_HOME`
-//! globally), guarded by `.unread-state.json.lock`, bound to `(server_url, agent_id, device_id)`,
-//! and updated atomically via temp-file + `sync_all` + `rename` + fallible parent-dir sync.
+//! Stored in a single `0o600` JSON file (`unread-state.json`) under `HGY_HOME` (or `$HOME/.hgy` /
+//! `<passwd_home>/.hgy` when `HGY_HOME` is unset, via `hooks_config::try_default_bba_state_path`),
+//! guarded by `.unread-state.json.lock`, bound to `(server_url, agent_id, device_id)`, and
+//! updated atomically via temp-file + `sync_all` + `rename` + fallible parent-dir sync.
 
 use crate::GlobalOpts;
 use crate::client::CliError;
-use crate::hooks_config::{
-    WatchDaemonConfig, default_bba_state_path, expand_user_path_with_homes, os_passwd_home_dir,
-};
+use crate::hooks_config::{WatchDaemonConfig, os_passwd_home_dir, try_default_bba_state_path};
 use crate::hooks_runtime::now_unix_ms;
 use crate::hooks_state::{
     normalize_origin_key, read_private_regular_file, with_private_file_lock,
@@ -24,7 +22,6 @@ use crate::watch_stream::{load_following_cursor, load_groups_cursor};
 use bba_proto::{ErrorCode, IdKind, parse_typed_id};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -540,111 +537,10 @@ pub(crate) fn pick_higher_event_id(a: Option<&str>, b: Option<&str>) -> Option<S
     }
 }
 
-/// Resolve `<state_dir>/unread-state.json`, honoring `HGY_HOME` (validated as a private,
-/// non-symlink absolute directory matching Doc 17 H2) and falling back to
-/// `default_bba_state_path("unread-state.json")` until Slice 3 wires `HGY_HOME` globally.
+/// Resolve `<state_dir>/unread-state.json` via shared `try_default_bba_state_path` (strictly
+/// validating `HGY_HOME` when set).
 pub(crate) fn resolve_unread_state_path() -> Result<PathBuf, CliError> {
-    if let Some(raw_env) = std::env::var_os("HGY_HOME") {
-        let raw_bytes = raw_env.as_encoded_bytes();
-        if !raw_bytes.iter().all(|b| b.is_ascii_whitespace()) {
-            let Some(raw_str) = raw_env.to_str() else {
-                return Err(unsafe_state_err(
-                    "HGY_HOME must be valid UTF-8",
-                    "hgy_home_unsafe_permissions",
-                ));
-            };
-            let trimmed = raw_str.trim();
-            if trimmed.chars().any(|c| c.is_control() || c == '\0') {
-                return Err(unsafe_state_err(
-                    "HGY_HOME must not contain control characters",
-                    "hgy_home_unsafe_permissions",
-                ));
-            }
-            let env_home = std::env::var_os("HOME").map(PathBuf::from);
-            let pw_home = os_passwd_home_dir();
-            let expanded = expand_user_path_with_homes(
-                OsStr::new(trimmed),
-                env_home.as_deref(),
-                pw_home.as_deref(),
-            );
-            if !expanded.is_absolute() || expanded.parent().is_none() {
-                return Err(unsafe_state_err(
-                    "HGY_HOME must be a dedicated absolute directory path (not `/` or relative)",
-                    "hgy_home_unsafe_permissions",
-                ));
-            }
-            validate_or_create_private_hgy_home(&expanded)?;
-            return Ok(expanded.join(UNREAD_STATE_FILENAME));
-        }
-    }
-    Ok(default_bba_state_path(UNREAD_STATE_FILENAME))
-}
-
-fn validate_or_create_private_hgy_home(dir: &Path) -> Result<(), CliError> {
-    match fs::symlink_metadata(dir) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                return Err(unsafe_state_err(
-                    format!(
-                        "refusing symlink or non-directory HGY_HOME {}",
-                        dir.display()
-                    ),
-                    "hgy_home_unsafe_permissions",
-                ));
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-                let mode = meta.permissions().mode() & 0o777;
-                let expected_uid = os_passwd_home_dir()
-                    .and_then(|p| fs::metadata(p).ok())
-                    .map(|m| m.uid());
-                let uid_mismatch = expected_uid.is_some_and(|euid| meta.uid() != euid);
-                if uid_mismatch || (mode & 0o077) != 0 {
-                    return Err(unsafe_state_err(
-                        format!(
-                            "HGY_HOME {} must be owned by the current user with mode 0700 (found uid={}, mode={:04o}); point HGY_HOME at a dedicated private 0700 directory",
-                            dir.display(),
-                            meta.uid(),
-                            mode
-                        ),
-                        "hgy_home_unsafe_permissions",
-                    ));
-                }
-            }
-            Ok(())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt as _;
-                fs::DirBuilder::new()
-                    .recursive(true)
-                    .mode(0o700)
-                    .create(dir)
-                    .map_err(|err| {
-                        CliError::local(
-                            ErrorCode::InternalError,
-                            format!("create private HGY_HOME {}: {err}", dir.display()),
-                        )
-                    })?;
-            }
-            #[cfg(not(unix))]
-            {
-                fs::create_dir_all(dir).map_err(|err| {
-                    CliError::local(
-                        ErrorCode::InternalError,
-                        format!("create HGY_HOME {}: {err}", dir.display()),
-                    )
-                })?;
-            }
-            Ok(())
-        }
-        Err(e) => Err(unsafe_state_err(
-            format!("stat HGY_HOME {}: {e}", dir.display()),
-            "hgy_home_unsafe_permissions",
-        )),
-    }
+    try_default_bba_state_path(UNREAD_STATE_FILENAME)
 }
 
 fn unsafe_state_err(msg: impl Into<String>, hint: &'static str) -> CliError {

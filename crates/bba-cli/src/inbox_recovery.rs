@@ -955,30 +955,7 @@ fn apply_safe_open_flags(opts: &mut OpenOptions) {
 }
 
 fn ensure_private_parent_dir(parent: &Path) -> Result<(), CliError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt as _;
-        if !parent.exists() {
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(parent)
-                .map_err(|e| {
-                    CliError::local(
-                        ErrorCode::InternalError,
-                        format!("create inbox-recovery dir {}: {e}", parent.display()),
-                    )
-                })?;
-        }
-    }
-    #[cfg(not(unix))]
-    std::fs::create_dir_all(parent).map_err(|e| {
-        CliError::local(
-            ErrorCode::InternalError,
-            format!("create inbox-recovery dir {}: {e}", parent.display()),
-        )
-    })?;
-    Ok(())
+    crate::hooks_state::ensure_private_parent_dir_shared(parent, "inbox-recovery")
 }
 
 fn sync_parent_dir(parent: &Path) {
