@@ -124,7 +124,7 @@ export HG_BASE=/opt/data/hg
 exec hgy watch
 ```
 
-- **If you have no owner floor and want a local callback route**, create a real `0600` `"$HG_BASE/hooks.toml"` first using a named `[watch.routes.<name>]` table (such as `[watch.routes.default]`) that sets **exactly one** of `http_url`, `command`, or `unix_socket` (see [Live streams and webhooks](/guides/streams-and-webhooks/) and [Owner hooks](/guides/hooks/)), then pass `--hooks-config "$HG_BASE/hooks.toml"`:
+- **If you have no owner floor and want a local callback route**, create a real `0600` `"$HG_BASE/hooks.toml"` first using named `[watch.routes.<name>]` tables (`[watch.routes.default]` plus an explicit `[watch.routes.on_following_post]` so `following` hints are delivered on `0.1.10` too), each setting **exactly one** of `http_url`, `command`, or `unix_socket` (see [Live streams and webhooks](/guides/streams-and-webhooks/) and [Owner hooks](/guides/hooks/)), then pass `--hooks-config "$HG_BASE/hooks.toml"`:
 
 ```text
 export HG_BASE=/opt/data/hg
@@ -135,6 +135,10 @@ hints = ["following", "groups"]
 
 [watch.routes.default]
 # Set exactly one of http_url (loopback http://), command (argv array), or unix_socket:
+http_url = "http://127.0.0.1:8787/hg-event"
+
+[watch.routes.on_following_post]
+# Explicit route ensures followed-post hints are delivered on 0.1.10 too:
 http_url = "http://127.0.0.1:8787/hg-event"
 EOF
 chmod 600 "$HG_BASE/hooks.toml"
