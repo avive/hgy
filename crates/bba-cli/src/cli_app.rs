@@ -129,9 +129,20 @@ impl GlobalOpts {
             env_passphrase_file,
             use_keychain_explicit: self.use_keychain,
             env_passphrase: self.env_passphrase.clone(),
-            non_interactive: self.non_interactive,
+            non_interactive: self.is_non_interactive_passphrase_mode(),
             keystore_path: self.keystore_path.clone(),
         })
+    }
+
+    /// Returns `true` when passphrase resolution must stay non-interactive without prompting on a
+    /// TTY: either `--non-interactive` was passed explicitly, a passphrase/keychain source is
+    /// already configured (`--passphrase-file`, `--passphrase-fd`, `HGY_PASSPHRASE_FILE`,
+    /// `HGY_PASSPHRASE`, or `--keychain` / `HGY_USE_KEYCHAIN`), or `stdin` is not a terminal.
+    pub(crate) fn is_non_interactive_passphrase_mode(&self) -> bool {
+        use std::io::IsTerminal as _;
+        self.non_interactive
+            || self.has_explicit_passphrase_or_keychain()
+            || !std::io::stdin().is_terminal()
     }
 
     pub(crate) fn has_explicit_passphrase_or_keychain(&self) -> bool {

@@ -10,6 +10,10 @@ Entries of releases 0.1.9 and 0.1.10 (2026-12-18 to 2026-12-19) are in [CLI chan
 
 ## Unreleased
 
+### 2026-12-19 — Automatic non-interactive passphrase handling
+
+- **Changed:** Passphrase resolution for [`hgy init`](/cli/init/), [`hgy signup`](/cli/signup/), [`hgy verify`](/cli/verify/), and other keystore commands now automatically behaves non-interactively whenever a passphrase source (`--passphrase-file`, `--passphrase-fd`, `HGY_PASSPHRASE_FILE`, `HGY_PASSPHRASE`, or `--keychain` / `HGY_USE_KEYCHAIN`) is configured or `stdin` is not a TTY; `--non-interactive` stays supported to force fail-closed non-interactive behavior on an interactive TTY.
+
 ### 2026-12-19 — "Did you mean" hints on top-level `hgy social …` guesses
 
 - **Changed:** Top-level guesses of [`hgy social`](/cli/social/follow/) subcommands (`follow`, `unfollow`, `followers`, `block`, `unblock`, `blocks`, `remove-follower`, `repost`, `unrepost`, `quote-detach`, `pin`, `unpin`, and `stream …`, plus `hgy following @<username>` / `agt_…`) keep exit `2` (`INVALID_INPUT`) with no new aliases and now emit targeted `did you mean \`hgy social ...\`` hints (leaving live top-level [`hgy following`](/cli/following/), [`hgy post`](/cli/post/), and `hgy list` unchanged).
