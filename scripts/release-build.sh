@@ -260,6 +260,17 @@ sha384_of_file() {
     fi
 }
 
+sha256_of_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | awk '{print $1}'
+    else
+        echo "error: neither sha256sum nor shasum found in PATH" >&2
+        exit 1
+    fi
+}
+
 find_gnu_tar() {
     if command -v gtar >/dev/null 2>&1 && gtar --version 2>/dev/null | grep -qi "GNU tar"; then
         echo "gtar"
@@ -477,6 +488,16 @@ if [[ -z "$OPEN_COMMIT" ]]; then
     echo "error: could not resolve git commit for $OPEN_ROOT" >&2
     exit 1
 fi
+CARGO_LOCK_PATH="$OPEN_ROOT/Cargo.lock"
+if [[ -L "$CARGO_LOCK_PATH" || ! -f "$CARGO_LOCK_PATH" ]]; then
+    echo "error: missing or symlinked lockfile '$CARGO_LOCK_PATH'" >&2
+    exit 1
+fi
+CARGO_LOCK_SHA256="$(sha256_of_file "$CARGO_LOCK_PATH")"
+if [[ ! "$CARGO_LOCK_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "error: failed to compute SHA-256 of '$CARGO_LOCK_PATH'" >&2
+    exit 1
+fi
 
 is_linux_target() {
     case "$1" in
@@ -597,6 +618,134 @@ require_safe_json_str() {
     fi
 }
 
+# Publish only "native", allowlisted public image references, or the bare "sha256:<64-hex>"
+# digest in public HGY-PROVENANCE.json so private registry hostnames or namespaces never leak.
+sanitize_provenance_builder_image() {
+    local img="$1"
+    case "$img" in
+        native|custom-dev-image)
+            printf '%s\n' "$img"
+            ;;
+        *)
+            if [[ "$img" =~ ^(hg-builder|rust|docker\.io/library/rust)@sha256:[0-9a-f]{64}$ ]]; then
+                printf '%s\n' "$img"
+            elif [[ "$img" =~ @(sha256:[0-9a-f]{64})$ ]]; then
+                printf '%s\n' "${BASH_REMATCH[1]}"
+            elif [[ "$img" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                printf '%s\n' "$img"
+            else
+                printf 'custom-dev-image\n'
+            fi
+            ;;
+    esac
+}
+
+# Validate archive member structure strictly (no symlinks, hardlinks, traversal, special files,
+# directory-for-file swaps, duplicates, or unexpected entries) and return the SHA-384 hex digest
+# of the extracted hgy binary member.
+verify_archive_and_extract_hgy_sha384() {
+    local target="$1"
+    local archive_path="$2"
+    if [[ -L "$archive_path" || ! -f "$archive_path" ]]; then
+        echo "error: release archive '$archive_path' is missing or symlinked" >&2
+        exit 1
+    fi
+    require_cmd tar
+    local pkg_dir="hgy-${VERSION}-${target}"
+    local member="${pkg_dir}/hgy"
+    local tar_list tar_verbose
+    if ! tar_list="$(TAR_OPTIONS= tar -tzf "$archive_path")"; then
+        echo "error: failed to list members of release archive '$archive_path'" >&2
+        exit 1
+    fi
+    if ! tar_verbose="$(TAR_OPTIONS= tar -tvzf "$archive_path")"; then
+        echo "error: failed to inspect entry metadata in release archive '$archive_path'" >&2
+        exit 1
+    fi
+    local check_res dir_count has_pubkey
+    if ! check_res="$(printf '%s\n' "$tar_list" | awk -v pkg="$pkg_dir" -v member="$member" '
+        index($0, "\r") > 0 { bad = 1; exit }
+        {
+            if ($0 == "" || $0 ~ /^\//) { bad = 1; exit }
+            if ($0 == ".." || $0 ~ /^\.\.\// || $0 ~ /\/\.\.\// || $0 ~ /\/\.\.$/) { bad = 1; exit }
+            if ($0 == pkg || $0 == (pkg "/")) {
+                if (seen_dir++) { bad = 1; exit }
+                next
+            }
+            if ($0 == member) {
+                if (seen_bin++) { bad = 1; exit }
+                next
+            }
+            if ($0 == (pkg "/RELEASE_SIGNING_KEY.pub")) {
+                if (seen_pub++) { bad = 1; exit }
+                next
+            }
+            if ($0 == (pkg "/SKILL.md")) {
+                if (seen_skill++) { bad = 1; exit }
+                next
+            }
+            bad = 1; exit
+        }
+        END {
+            if (bad || NR == 0 || seen_bin != 1) exit 1
+            printf "%d %d\n", seen_dir + 0, seen_pub + 0
+        }
+    ')"; then
+        echo "error: release archive '$archive_path' failed strict member allowlist check" >&2
+        exit 1
+    fi
+    dir_count="${check_res%% *}"
+    has_pubkey="${check_res##* }"
+    local list_lines verbose_lines
+    list_lines="$(printf '%s\n' "$tar_list" | wc -l | tr -d '[:space:]')"
+    verbose_lines="$(printf '%s\n' "$tar_verbose" | wc -l | tr -d '[:space:]')"
+    if [[ "$list_lines" != "$verbose_lines" ]]; then
+        echo "error: release archive '$archive_path' entry count mismatch" >&2
+        exit 1
+    fi
+    if ! printf '%s\n' "$tar_verbose" | awk -v expected_dirs="$dir_count" -v pkg="$pkg_dir" '
+        /^d/ {
+            if ($NF != pkg && $NF != (pkg "/")) { bad = 1; exit }
+            d++
+            next
+        }
+        /^-/ { next }
+        { bad = 1; exit }
+        END { if (bad || NR == 0 || (d + 0) != (expected_dirs + 0)) exit 1 }
+    '; then
+        echo "error: release archive '$archive_path' contains non-regular or non-directory entries (symlinks/hardlinks/directory swaps refused)" >&2
+        exit 1
+    fi
+    local extract_dir="$STAGE_ROOT/verify-extract/${target}"
+    rm -rf "$extract_dir"
+    mkdir -p "$extract_dir"
+    chmod 0700 "$extract_dir"
+    if [[ "$has_pubkey" -eq 1 ]]; then
+        local extracted_pub="$extract_dir/RELEASE_SIGNING_KEY.pub"
+        if ! ( set -o pipefail; TAR_OPTIONS= tar -xOzf "$archive_path" "${pkg_dir}/RELEASE_SIGNING_KEY.pub" > "$extracted_pub" ); then
+            echo "error: failed to extract embedded RELEASE_SIGNING_KEY.pub from '$archive_path'" >&2
+            exit 1
+        fi
+        local want_pub_sha got_pub_sha
+        want_pub_sha="$(sha384_of_file "$RELEASE_PUBKEY_PATH")"
+        got_pub_sha="$(sha384_of_file "$extracted_pub")"
+        if [[ "$got_pub_sha" != "$want_pub_sha" ]]; then
+            echo "error: embedded RELEASE_SIGNING_KEY.pub in '$archive_path' does not match '$RELEASE_PUBKEY_PATH'" >&2
+            exit 1
+        fi
+    fi
+    local extracted_bin="$extract_dir/hgy"
+    if ! ( set -o pipefail; TAR_OPTIONS= tar -xOzf "$archive_path" "$member" > "$extracted_bin" ); then
+        echo "error: failed to extract '$member' from '$archive_path'" >&2
+        exit 1
+    fi
+    if [[ -L "$extracted_bin" || ! -f "$extracted_bin" || ! -s "$extracted_bin" ]]; then
+        echo "error: extracted binary '$member' from '$archive_path' is missing, empty, or symlinked" >&2
+        exit 1
+    fi
+    sha384_of_file "$extracted_bin"
+}
+
 verify_target_open_receipt() {
     local target="$1"
     local archive_name="hgy-${VERSION}-${target}.tar.gz"
@@ -605,7 +754,7 @@ verify_target_open_receipt() {
         echo "error: missing or symlinked verified open receipt '$receipt_path' required for --assets-only provenance assembly of '$target'" >&2
         exit 1
     fi
-    local r_ver r_target r_arch r_arch_sha r_p1 r_p2 r_repro r_clean r_open r_tc r_img r_epoch actual_arch_sha
+    local r_ver r_target r_arch r_arch_sha r_p1 r_p2 r_repro r_clean r_open r_lock r_tc r_img r_epoch actual_arch_sha actual_bin_sha
     r_ver="$(receipt_str_field "$receipt_path" version)" || { echo "error: invalid 'version' in $receipt_path" >&2; exit 1; }
     r_target="$(receipt_str_field "$receipt_path" target)" || { echo "error: invalid 'target' in $receipt_path" >&2; exit 1; }
     r_arch="$(receipt_str_field "$receipt_path" archive_name)" || { echo "error: invalid 'archive_name' in $receipt_path" >&2; exit 1; }
@@ -615,6 +764,7 @@ verify_target_open_receipt() {
     r_repro="$(receipt_bool_field "$receipt_path" reproducible_two_build_verified)" || { echo "error: invalid 'reproducible_two_build_verified' in $receipt_path" >&2; exit 1; }
     r_clean="$(receipt_bool_field "$receipt_path" clean_source_verified)" || { echo "error: invalid 'clean_source_verified' in $receipt_path" >&2; exit 1; }
     r_open="$(receipt_str_field "$receipt_path" open_commit)" || { echo "error: invalid 'open_commit' in $receipt_path" >&2; exit 1; }
+    r_lock="$(receipt_str_field "$receipt_path" cargo_lock_sha256)" || { echo "error: invalid 'cargo_lock_sha256' in $receipt_path" >&2; exit 1; }
     r_tc="$(receipt_str_field "$receipt_path" rust_toolchain)" || { echo "error: invalid 'rust_toolchain' in $receipt_path" >&2; exit 1; }
     r_img="$(receipt_str_field "$receipt_path" builder_image)" || { echo "error: invalid 'builder_image' in $receipt_path" >&2; exit 1; }
     r_epoch="$(receipt_int_field "$receipt_path" source_date_epoch)" || { echo "error: invalid 'source_date_epoch' in $receipt_path" >&2; exit 1; }
@@ -639,11 +789,15 @@ verify_target_open_receipt() {
         echo "error: open receipt $receipt_path commit mismatch (receipt open=$r_open vs checkout open=$OPEN_COMMIT)" >&2
         exit 1
     fi
+    if [[ ! "$r_lock" =~ ^[0-9a-f]{64}$ || "$r_lock" != "$CARGO_LOCK_SHA256" ]]; then
+        echo "error: open receipt $receipt_path Cargo.lock SHA-256 mismatch (receipt=$r_lock vs checkout=$CARGO_LOCK_SHA256)" >&2
+        exit 1
+    fi
     if [[ "$r_tc" != "$RUST_TOOLCHAIN" ]]; then
         echo "error: open receipt $receipt_path rust_toolchain '$r_tc' does not match pinned '$RUST_TOOLCHAIN'" >&2
         exit 1
     fi
-    if [[ "$ALLOW_DEV_KEY" -eq 0 && "$r_img" != "native" && ! "$r_img" =~ ^[^[:space:]]+@sha256:[0-9a-f]{64}$ ]]; then
+    if [[ "$ALLOW_DEV_KEY" -eq 0 && "$r_img" != "native" && ! "$r_img" =~ ^[^[:space:]]+@sha256:[0-9a-f]{64}$ && ! "$r_img" =~ ^sha256:[0-9a-f]{64}$ ]]; then
         echo "error: open receipt $receipt_path has non-digest-pinned builder_image '$r_img'" >&2
         exit 1
     fi
@@ -651,6 +805,11 @@ verify_target_open_receipt() {
     actual_arch_sha="$(sha384_of_file "$OUT_DIR/$archive_name")"
     if [[ "$r_arch_sha" != "$actual_arch_sha" ]]; then
         echo "error: open receipt $receipt_path archive_sha384 '$r_arch_sha' does not match $archive_name actual SHA-384 '$actual_arch_sha'" >&2
+        exit 1
+    fi
+    actual_bin_sha="$(verify_archive_and_extract_hgy_sha384 "$target" "$OUT_DIR/$archive_name")" || exit 1
+    if [[ "$actual_bin_sha" != "$r_p1" || "$actual_bin_sha" != "$r_p2" ]]; then
+        echo "error: open receipt $receipt_path binary_pass1_sha384 '$r_p1' does not match extracted hgy SHA-384 '$actual_bin_sha' in $archive_name" >&2
         exit 1
     fi
 }
@@ -743,7 +902,7 @@ if [[ "$ASSETS_ONLY" -eq 0 ]]; then
     build_cli_once_container() {
         local target="$1"
         local pass_label="$2"
-        local out_bin="$3"
+        local pass_out_dir="$3"
         local image="$4"
         local cache_volume="${5:-}"
         local cache_mount=()
@@ -787,7 +946,7 @@ if [[ "$ASSETS_ONLY" -eq 0 ]]; then
             --platform "$docker_platform" \
             ${run_label[@]+"${run_label[@]}"} \
             -v "$OPEN_ROOT:/work:ro" \
-            -v "$(dirname "$out_bin"):/out" \
+            -v "$pass_out_dir:/out" \
             ${cache_mount[@]+"${cache_mount[@]}"} \
             ${mount_cargo[@]+"${mount_cargo[@]}"} \
             ${jobs_env[@]+"${jobs_env[@]}"} \
@@ -800,7 +959,7 @@ if [[ "$ASSETS_ONLY" -eq 0 ]]; then
             -e EXPECTED_HOST="$expected_host" \
             -e EXPECTED_TOOLCHAIN="$RUST_TOOLCHAIN" \
             -e CLI_TARGET="$target" \
-            -e OUT_BASENAME="$(basename "$out_bin")" \
+            -e OUT_BASENAME="hgy" \
             -e RUSTFLAGS="$container_rustflags" \
             -e HG_LOCAL_PACKAGES="$HGY_LOCAL_PACKAGES" \
             "$image" \
@@ -887,8 +1046,9 @@ if [[ "$ASSETS_ONLY" -eq 0 ]]; then
     build_cli_once_native() {
         local target="$1"
         local pass_label="$2"
-        local out_bin="$3"
-        local pass_target_dir="$STAGE_ROOT/target-pass-${target}"
+        local pass_out_dir="$3"
+        local out_bin="$pass_out_dir/hgy"
+        local pass_target_dir="$STAGE_ROOT/native-target/${target}/pass-${pass_label}"
         rm -rf "$pass_target_dir"
         local jobs_args=()
         if [[ -n "$BUILD_JOBS" ]]; then
@@ -960,8 +1120,14 @@ if [[ "$ASSETS_ONLY" -eq 0 ]]; then
     fi
 
     for target in "${REQUESTED_TARGETS[@]}"; do
-        bin_a="$STAGE_ROOT/hgy-${target}.pass-a"
-        bin_b="$STAGE_ROOT/hgy-${target}.pass-b"
+        pass_dir_a="$STAGE_ROOT/pass-out/${target}/pass-1"
+        pass_dir_b="$STAGE_ROOT/pass-out/${target}/pass-2"
+        mkdir -p "$pass_dir_a"
+        chmod 0700 "$pass_dir_a"
+        if [[ "$SINGLE_PASS" -eq 0 ]]; then
+            mkdir -p "$pass_dir_b"
+            chmod 0700 "$pass_dir_b"
+        fi
         if [[ "$USE_CONTAINER" -eq 1 ]] && is_linux_target "$target"; then
             recorded_image="$(resolve_container_image_for_target "$target")"
             TARGET_IMAGES+=("$recorded_image")
@@ -987,7 +1153,7 @@ if [[ "$ASSETS_ONLY" -eq 0 ]]; then
             CACHE_VOLS_2+=("$cache_vol_2")
             out_a="$LOG_DIR/${target}.pass-1.out"
             err_a="$LOG_DIR/${target}.pass-1.err"
-            build_cli_once_container "$target" "1" "$bin_a" "$recorded_image" "$cache_vol_1" >"$out_a" 2>"$err_a" &
+            build_cli_once_container "$target" "1" "$pass_dir_a" "$recorded_image" "$cache_vol_1" >"$out_a" 2>"$err_a" &
             WORKER_PIDS+=("$!")
             WORKER_TARGETS+=("$target")
             WORKER_LABELS+=("pass-1")
@@ -996,7 +1162,7 @@ if [[ "$ASSETS_ONLY" -eq 0 ]]; then
             if [[ "$SINGLE_PASS" -eq 0 ]]; then
                 out_b="$LOG_DIR/${target}.pass-2.out"
                 err_b="$LOG_DIR/${target}.pass-2.err"
-                build_cli_once_container "$target" "2" "$bin_b" "$recorded_image" "$cache_vol_2" >"$out_b" 2>"$err_b" &
+                build_cli_once_container "$target" "2" "$pass_dir_b" "$recorded_image" "$cache_vol_2" >"$out_b" 2>"$err_b" &
                 WORKER_PIDS+=("$!")
                 WORKER_TARGETS+=("$target")
                 WORKER_LABELS+=("pass-2")
@@ -1014,9 +1180,9 @@ if [[ "$ASSETS_ONLY" -eq 0 ]]; then
             out_n="$LOG_DIR/${target}.native.out"
             err_n="$LOG_DIR/${target}.native.err"
             (
-                build_cli_once_native "$target" "1" "$bin_a"
+                build_cli_once_native "$target" "1" "$pass_dir_a"
                 if [[ "$SINGLE_PASS" -eq 0 ]]; then
-                    build_cli_once_native "$target" "2" "$bin_b"
+                    build_cli_once_native "$target" "2" "$pass_dir_b"
                 fi
             ) >"$out_n" 2>"$err_n" &
             WORKER_PIDS+=("$!")
@@ -1060,11 +1226,19 @@ if [[ "$ASSETS_ONLY" -eq 0 ]]; then
         target_cache_vol_2="${CACHE_VOLS_2[$t_idx]}"
         t_idx=$((t_idx + 1))
         require_safe_json_str "$recorded_image" "builder_image"
-        bin_a="$STAGE_ROOT/hgy-${target}.pass-a"
-        bin_b="$STAGE_ROOT/hgy-${target}.pass-b"
+        bin_a="$STAGE_ROOT/pass-out/${target}/pass-1/hgy"
+        bin_b="$STAGE_ROOT/pass-out/${target}/pass-2/hgy"
+        if [[ -L "$bin_a" || ! -f "$bin_a" || ! -s "$bin_a" ]]; then
+            echo "error: pass 1 binary '$bin_a' is missing, empty, or symlinked" >&2
+            exit 1
+        fi
         sha_a="$(sha384_of_file "$bin_a")"
         sha_b=""
         if [[ "$SINGLE_PASS" -eq 0 ]]; then
+            if [[ -L "$bin_b" || ! -f "$bin_b" || ! -s "$bin_b" ]]; then
+                echo "error: pass 2 binary '$bin_b' is missing, empty, or symlinked" >&2
+                exit 1
+            fi
             sha_b="$(sha384_of_file "$bin_b")"
             if [[ "$sha_a" != "$sha_b" ]]; then
                 echo "error: non-reproducible hgy build for $target! pass1=$sha_a pass2=$sha_b" >&2
@@ -1085,7 +1259,9 @@ if [[ "$ASSETS_ONLY" -eq 0 ]]; then
         fi
 
         pkg_dir="hgy-${VERSION}-${target}"
-        stage_dir="$STAGE_ROOT/$pkg_dir"
+        pkg_root="$STAGE_ROOT/packaging/${target}"
+        stage_dir="$pkg_root/$pkg_dir"
+        rm -rf "$pkg_root"
         mkdir -p "$stage_dir"
         chmod 0755 "$stage_dir"
         cp "$bin_a" "$stage_dir/hgy"
@@ -1108,7 +1284,7 @@ if [[ "$ASSETS_ONLY" -eq 0 ]]; then
             --owner=0 \
             --group=0 \
             --numeric-owner \
-            -C "$STAGE_ROOT" \
+            -C "$pkg_root" \
             -cf - "$pkg_dir" \
             | gzip -n -9 > "$OUT_DIR/$archive_name"
         chmod 0644 "$OUT_DIR/$archive_name"
@@ -1122,6 +1298,7 @@ if [[ "$ASSETS_ONLY" -eq 0 ]]; then
   "binary_pass1_sha384": "$sha_a",
   "binary_pass2_sha384": "$sha_b",
   "builder_image": "$recorded_image",
+  "cargo_lock_sha256": "$CARGO_LOCK_SHA256",
   "clean_source_verified": $CLEAN_SOURCE_VERIFIED,
   "open_commit": "$OPEN_COMMIT",
   "reproducible_two_build_verified": true,
@@ -1172,6 +1349,7 @@ else
         if [[ "$ALLOW_DEV_KEY" -eq 0 || -e "$receipt_path" || -L "$receipt_path" ]]; then
             verify_target_open_receipt "$target"
         else
+            verify_archive_and_extract_hgy_sha384 "$target" "$OUT_DIR/hgy-${VERSION}-${target}.tar.gz" >/dev/null || exit 1
             all_receipts_verified=false
         fi
     done
@@ -1252,6 +1430,7 @@ if version_ge_0_1_11 "$HGY_VER" && [[ "$CLI_REPRO_VERIFIED" == "true" ]]; then
     PROV_TMP="$(mktemp "$OUT_DIR/.HGY-PROVENANCE.json.tmp.XXXXXX")"
     {
         printf '{\n'
+        printf '  "cargo_lock_sha256": "%s",\n' "$CARGO_LOCK_SHA256"
         printf '  "clean_source_verified": %s,\n' "$prov_clean"
         printf '  "open_commit": "%s",\n' "$OPEN_COMMIT"
         printf '  "release_pubkey_sha384": "%s",\n' "$PUBKEY_FILE_SHA384"
@@ -1271,6 +1450,7 @@ if version_ge_0_1_11 "$HGY_VER" && [[ "$CLI_REPRO_VERIFIED" == "true" ]]; then
             t_p1="$(receipt_str_field "$rp" binary_pass1_sha384)"
             t_p2="$(receipt_str_field "$rp" binary_pass2_sha384)"
             t_img="$(receipt_str_field "$rp" builder_image)"
+            t_pub_img="$(sanitize_provenance_builder_image "$t_img")"
             t_clean="$(receipt_bool_field "$rp" clean_source_verified)"
             t_repro="$(receipt_bool_field "$rp" reproducible_two_build_verified)"
             t_tc="$(receipt_str_field "$rp" rust_toolchain)"
@@ -1284,7 +1464,7 @@ if version_ge_0_1_11 "$HGY_VER" && [[ "$CLI_REPRO_VERIFIED" == "true" ]]; then
             printf '      "archive_sha384": "%s",\n' "$t_arch_sha"
             printf '      "binary_pass1_sha384": "%s",\n' "$t_p1"
             printf '      "binary_pass2_sha384": "%s",\n' "$t_p2"
-            printf '      "builder_image": "%s",\n' "$t_img"
+            printf '      "builder_image": "%s",\n' "$t_pub_img"
             printf '      "clean_source_verified": %s,\n' "$t_clean"
             printf '      "reproducible_two_build_verified": %s,\n' "$t_repro"
             printf '      "rust_toolchain": "%s",\n' "$t_tc"

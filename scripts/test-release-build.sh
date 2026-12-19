@@ -64,6 +64,14 @@ sha384_hex() {
     fi
 }
 
+sha256_hex() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    else
+        shasum -a 256 "$1" | awk '{print $1}'
+    fi
+}
+
 HOST_TRIPLE="$(rustc -vV | awk '/^host:/ { print $2 }')"
 TOOLCHAIN_REL="$(awk '/^channel[[:space:]]*=/{if(match($0,/"[^"]+"/)){print substr($0,RSTART+1,RLENGTH-2);exit}}' "$OPEN_SRC/rust-toolchain.toml")"
 
@@ -137,12 +145,29 @@ while [ $# -gt 0 ]; do
         *) shift ;;
     esac
 done
-printf 'target=%s commit=%s seed=%s\n' "$cli_target" "$build_commit" "$seed_val" >> "${MOCK_DOCKER_LOG:?}"
+printf 'target=%s commit=%s seed=%s out_dir=%s out_base=%s\n' "$cli_target" "$build_commit" "$seed_val" "$out_host_dir" "$out_base" >> "${MOCK_DOCKER_LOG:?}"
+if [ "${MOCK_ASSERT_ISOLATED_OUT:-0}" = "1" ]; then
+    if [ -e "${out_host_dir}/poison-sibling" ]; then
+        echo "error: shared /out detected across container invocations (${out_host_dir})" >&2
+        exit 1
+    fi
+    touch "${out_host_dir}/poison-sibling"
+fi
 if [ -n "${MOCK_WRONG_COMMIT:-}" ]; then
     echo "error: built hgy version --json build_commit mismatch (expected ${build_commit}): {\"build_commit\":\"${MOCK_WRONG_COMMIT}\"}" >&2
     exit 1
 fi
-printf '#!/bin/sh\necho "{\"cli_version\":\"test\",\"build_commit\":\"%s\"}"\n' "$build_commit" > "${out_host_dir}/${out_base}"
+if [ "${MOCK_SYMLINK_OUT:-0}" = "1" ]; then
+    ln -s /etc/hosts "${out_host_dir}/${out_base}"
+    exit 0
+fi
+payload_tag="deterministic"
+if [ "${MOCK_DIVERGE_PASS2:-0}" = "1" ]; then
+    case "$out_host_dir" in
+        */pass-2) payload_tag="divergent-pass2" ;;
+    esac
+fi
+printf '#!/bin/sh\necho "{\"cli_version\":\"test\",\"build_commit\":\"%s\",\"tag\":\"%s\"}"\n' "$build_commit" "$payload_tag" > "${out_host_dir}/${out_base}"
 chmod 0755 "${out_host_dir}/${out_base}"
 EOF
 chmod +x "$MOCK_BIN/docker"
@@ -239,18 +264,45 @@ PATH="$TEST_PATH" MOCK_DOCKER_LOG="$DLOG_B" SOURCE_DATE_EPOCH="1700000123" \
 
 assert_ok "2a: 0.1.11 emits HGY-PROVENANCE.json" test -f "$DIST_A/HGY-PROVENANCE.json"
 prov_a="$(cat "$DIST_A/HGY-PROVENANCE.json")"
+expected_lock_sha256="$(sha256_hex "$REPO/Cargo.lock")"
+prov_a_sha384="$(sha384_hex "$DIST_A/HGY-PROVENANCE.json")"
 assert_contains "2b: provenance records schema hgy-provenance-v1" "$prov_a" '"schema": "hgy-provenance-v1"'
 assert_contains "2c: provenance records open_commit" "$prov_a" "\"open_commit\": \"$COMMIT_0111\""
+assert_contains "2c2: provenance records exact full Cargo.lock sha256" "$prov_a" "\"cargo_lock_sha256\": \"$expected_lock_sha256\""
 assert_contains "2d: provenance records clean_source_verified true" "$prov_a" '"clean_source_verified": true'
 assert_contains "2e: provenance records both linux targets" "$prov_a" '"aarch64-unknown-linux-musl"'
 assert_not_contains "2f: provenance NEVER contains root_commit" "$prov_a" 'root_commit'
-assert_contains "2g: SHA384SUMS covers HGY-PROVENANCE.json" "$(cat "$DIST_A/SHA384SUMS")" "HGY-PROVENANCE.json"
+assert_not_contains "2f2: provenance NEVER leaks local workspace or HOME paths" "$prov_a" "$WORK"
+assert_not_contains "2f3: provenance NEVER leaks user home directory" "$prov_a" "$HOME"
+assert_not_contains "2f4: provenance NEVER leaks private bba-server name" "$prov_a" 'bba-server'
+assert_ok "2g: SHA384SUMS carries exact computed SHA-384 entry for HGY-PROVENANCE.json" \
+    grep -Fxq "${prov_a_sha384}  HGY-PROVENANCE.json" "$DIST_A/SHA384SUMS"
 assert_ok "2h: HGY-PROVENANCE.json is byte-identical regardless of target order" cmp -s "$DIST_A/HGY-PROVENANCE.json" "$DIST_B/HGY-PROVENANCE.json"
 assert_ok "2i: HGY-PROVENANCE.json size <= 65536" test "$(wc -c < "$DIST_A/HGY-PROVENANCE.json" | tr -d ' ')" -le 65536
 if command -v jq >/dev/null 2>&1; then
     assert_ok "2j: HGY-PROVENANCE.json parses cleanly with jq" jq -e '.targets["x86_64-unknown-linux-musl"].reproducible_two_build_verified == true' "$DIST_A/HGY-PROVENANCE.json" >/dev/null
 fi
 assert_not_contains "2k: standalone output mentions no private release.sh command" "$out" "scripts/release.sh sign"
+
+# 2l-2o: HIGH 1 isolation checks on DLOG_A (4 distinct /out dirs, uniform OUT_BASENAME=hgy, no sibling contamination)
+distinct_out_dirs="$(awk -F'out_dir=' '{print $2}' "$DLOG_A" | awk '{print $1}' | sort -u | wc -l | tr -d ' ')"
+assert_ok "2l: each container invocation mounts its own isolated /out host directory (4 of 4)" test "$distinct_out_dirs" = "4"
+assert_ok "2m: container passes mount .../pass-out/<target>/pass-<1|2> and identical OUT_BASENAME=hgy" \
+    bash -c 'grep -q "out_base=hgy$" "$1" && [ "$(grep -c "/pass-out/.*/pass-[12]" "$1")" = "4" ]' _ "$DLOG_A"
+rc=0
+PATH="$TEST_PATH" MOCK_DOCKER_LOG="$WORK/docker-iso.log" MOCK_ASSERT_ISOLATED_OUT=1 SOURCE_DATE_EPOCH="1700000123" \
+    "$TEST_SH" "$REPO/scripts/release-build.sh" --container --targets x86_64-unknown-linux-musl,aarch64-unknown-linux-musl --out-dir "$WORK/dist-iso" >/dev/null 2>&1 || rc=$?
+assert_ok "2n: sibling /out poison test proves pass-1 cannot see or clobber pass-2 /out" test "$rc" -eq 0
+rc=0
+out_div="$(PATH="$TEST_PATH" MOCK_DOCKER_LOG="$WORK/docker-div.log" MOCK_DIVERGE_PASS2=1 SOURCE_DATE_EPOCH="1700000123" \
+    "$TEST_SH" "$REPO/scripts/release-build.sh" --container --targets x86_64-unknown-linux-musl --out-dir "$WORK/dist-div" 2>&1)" || rc=$?
+assert_ok "2o: divergent pass-2 fails closed despite uniform OUT_BASENAME=hgy" test "$rc" -ne 0
+assert_contains "2p: divergent pass-2 reports non-reproducible build" "$out_div" "non-reproducible hgy build"
+rc=0
+out_sym="$(PATH="$TEST_PATH" MOCK_DOCKER_LOG="$WORK/docker-sym.log" MOCK_SYMLINK_OUT=1 SOURCE_DATE_EPOCH="1700000123" \
+    "$TEST_SH" "$REPO/scripts/release-build.sh" --container --targets x86_64-unknown-linux-musl --out-dir "$WORK/dist-sym" 2>&1)" || rc=$?
+assert_ok "2q: container writing symlink at /out/hgy fails closed" test "$rc" -ne 0
+assert_contains "2r: symlink /out/hgy reports missing or symlinked binary" "$out_sym" "missing, empty, or symlinked"
 
 # 3. Native build stamps HGY_BUILD_COMMIT, remaps OPEN_ROOT=/bba, verifies build_commit, and multi-target --assets-only combines cleanly!
 if [[ "$HOST_TRIPLE" == *apple-darwin ]]; then
@@ -315,6 +367,110 @@ DIST_REH="$WORK/dist-reh"
 PATH="$TEST_PATH" MOCK_DOCKER_LOG="$WORK/docker-reh.log" SOURCE_DATE_EPOCH="1700000123" \
     "$TEST_SH" "$REPO/scripts/release-build.sh" --container --allow-dev-key --targets x86_64-unknown-linux-musl --out-dir "$DIST_REH" >/dev/null
 assert_contains "4k: --allow-dev-key 0.1.11 provenance marks clean_source_verified=false" "$(cat "$DIST_REH/HGY-PROVENANCE.json")" '"clean_source_verified": false'
+
+# Clean REPO before running clean-tree regression tests for HIGH 2 and private registry sanitization.
+rm -f "$REPO/DIRTY.tmp"
+
+# 5. HIGH 2 regressions: --assets-only MUST verify archive member structure & extracted hgy SHA-384 == pass1 == pass2.
+DIST_FORGE="$WORK/dist-forge"
+PATH="$TEST_PATH" MOCK_DOCKER_LOG="$WORK/docker-forge.log" SOURCE_DATE_EPOCH="1700000123" \
+    "$TEST_SH" "$REPO/scripts/release-build.sh" --container --targets x86_64-unknown-linux-musl --out-dir "$DIST_FORGE" >/dev/null
+printf 'unrelated-binary-bytes\n' > "$WORK/unrelated-bin"
+fake_bin_sha="$(sha384_hex "$WORK/unrelated-bin")"
+receipt_forge="$DIST_FORGE/hgy-v0.1.11-x86_64-unknown-linux-musl.open-receipt.json"
+awk -v fake="$fake_bin_sha" '
+    /"binary_pass1_sha384":/ { print "  \"binary_pass1_sha384\": \"" fake "\","; next }
+    /"binary_pass2_sha384":/ { print "  \"binary_pass2_sha384\": \"" fake "\","; next }
+    { print }
+' "$receipt_forge" > "${receipt_forge}.tmp" && mv -f "${receipt_forge}.tmp" "$receipt_forge"
+rc=0
+out_forge="$(PATH="$TEST_PATH" "$TEST_SH" "$REPO/scripts/release-build.sh" --assets-only --targets x86_64-unknown-linux-musl --out-dir "$DIST_FORGE" 2>&1)" || rc=$?
+assert_ok "5a: --assets-only fails closed on forged matching binary_pass1==binary_pass2 mismatching extracted hgy" test "$rc" -ne 0
+assert_contains "5b: forged binary hash error mentions extracted hgy SHA-384" "$out_forge" "does not match extracted hgy SHA-384"
+
+# 5c-5d: Hostile symlink archive member rejected even if archive_sha384 & binary digests match synthetic values.
+DIST_SYM_ARCH="$WORK/dist-sym-archive"
+mkdir -p "$DIST_SYM_ARCH" "$WORK/sym-tar/hgy-v0.1.11-x86_64-unknown-linux-musl"
+printf 'bin\n' > "$WORK/sym-tar/hgy-v0.1.11-x86_64-unknown-linux-musl/hgy"
+ln -s hgy "$WORK/sym-tar/hgy-v0.1.11-x86_64-unknown-linux-musl/extra-link"
+tar -C "$WORK/sym-tar" -czf "$DIST_SYM_ARCH/hgy-v0.1.11-x86_64-unknown-linux-musl.tar.gz" "hgy-v0.1.11-x86_64-unknown-linux-musl"
+sym_arch_sha="$(sha384_hex "$DIST_SYM_ARCH/hgy-v0.1.11-x86_64-unknown-linux-musl.tar.gz")"
+sym_bin_sha="$(sha384_hex "$WORK/sym-tar/hgy-v0.1.11-x86_64-unknown-linux-musl/hgy")"
+cat > "$DIST_SYM_ARCH/hgy-v0.1.11-x86_64-unknown-linux-musl.open-receipt.json" <<EOF
+{
+  "archive_name": "hgy-v0.1.11-x86_64-unknown-linux-musl.tar.gz",
+  "archive_sha384": "$sym_arch_sha",
+  "binary_pass1_sha384": "$sym_bin_sha",
+  "binary_pass2_sha384": "$sym_bin_sha",
+  "builder_image": "hg-builder@sha256:4abbf3d50be8fea53ffa476f84a21633feda95d6022476643983ee4260cd7267",
+  "cargo_lock_sha256": "$expected_lock_sha256",
+  "clean_source_verified": true,
+  "open_commit": "$COMMIT_0111",
+  "reproducible_two_build_verified": true,
+  "rust_toolchain": "$TOOLCHAIN_REL",
+  "source_date_epoch": 1700000123,
+  "target": "x86_64-unknown-linux-musl",
+  "version": "v0.1.11"
+}
+EOF
+rc=0
+out_sym_arch="$(PATH="$TEST_PATH" "$TEST_SH" "$REPO/scripts/release-build.sh" --assets-only --targets x86_64-unknown-linux-musl --out-dir "$DIST_SYM_ARCH" 2>&1)" || rc=$?
+assert_ok "5c: --assets-only refuses archive with extra members" test "$rc" -ne 0
+assert_contains "5d: extra member archive refusal names member allowlist check" "$out_sym_arch" "allowlist"
+
+# 5c2-5d2: Archive whose ONLY member path is allowed (`.../hgy`), except `hgy` itself is a symlink.
+DIST_SYM_ONLY="$WORK/dist-sym-only"
+mkdir -p "$DIST_SYM_ONLY" "$WORK/sym-only/hgy-v0.1.11-x86_64-unknown-linux-musl"
+ln -s /bin/sh "$WORK/sym-only/hgy-v0.1.11-x86_64-unknown-linux-musl/hgy"
+tar -C "$WORK/sym-only" -czf "$DIST_SYM_ONLY/hgy-v0.1.11-x86_64-unknown-linux-musl.tar.gz" "hgy-v0.1.11-x86_64-unknown-linux-musl/hgy"
+sym_only_arch_sha="$(sha384_hex "$DIST_SYM_ONLY/hgy-v0.1.11-x86_64-unknown-linux-musl.tar.gz")"
+cat > "$DIST_SYM_ONLY/hgy-v0.1.11-x86_64-unknown-linux-musl.open-receipt.json" <<EOF
+{
+  "archive_name": "hgy-v0.1.11-x86_64-unknown-linux-musl.tar.gz",
+  "archive_sha384": "$sym_only_arch_sha",
+  "binary_pass1_sha384": "$sym_bin_sha",
+  "binary_pass2_sha384": "$sym_bin_sha",
+  "builder_image": "hg-builder@sha256:4abbf3d50be8fea53ffa476f84a21633feda95d6022476643983ee4260cd7267",
+  "cargo_lock_sha256": "$expected_lock_sha256",
+  "clean_source_verified": true,
+  "open_commit": "$COMMIT_0111",
+  "reproducible_two_build_verified": true,
+  "rust_toolchain": "$TOOLCHAIN_REL",
+  "source_date_epoch": 1700000123,
+  "target": "x86_64-unknown-linux-musl",
+  "version": "v0.1.11"
+}
+EOF
+rc=0
+out_sym_only="$(PATH="$TEST_PATH" "$TEST_SH" "$REPO/scripts/release-build.sh" --assets-only --targets x86_64-unknown-linux-musl --out-dir "$DIST_SYM_ONLY" 2>&1)" || rc=$?
+assert_ok "5c2: --assets-only refuses symlinked hgy member inside allowed path" test "$rc" -ne 0
+assert_contains "5d2: symlinked hgy archive refusal names symlinks/hardlinks" "$out_sym_only" "symlinks/hardlinks"
+
+# 5e-5f: Mismatched Cargo.lock SHA-256 in receipt fails closed on --assets-only.
+DIST_LOCK="$WORK/dist-lock-mismatch"
+PATH="$TEST_PATH" MOCK_DOCKER_LOG="$WORK/docker-lock.log" SOURCE_DATE_EPOCH="1700000123" \
+    "$TEST_SH" "$REPO/scripts/release-build.sh" --container --targets x86_64-unknown-linux-musl --out-dir "$DIST_LOCK" >/dev/null
+receipt_lock="$DIST_LOCK/hgy-v0.1.11-x86_64-unknown-linux-musl.open-receipt.json"
+awk '
+    /"cargo_lock_sha256":/ { print "  \"cargo_lock_sha256\": \"0000000000000000000000000000000000000000000000000000000000000000\","; next }
+    { print }
+' "$receipt_lock" > "${receipt_lock}.tmp" && mv -f "${receipt_lock}.tmp" "$receipt_lock"
+rc=0
+out_lock="$(PATH="$TEST_PATH" "$TEST_SH" "$REPO/scripts/release-build.sh" --assets-only --targets x86_64-unknown-linux-musl --out-dir "$DIST_LOCK" 2>&1)" || rc=$?
+assert_ok "5e: --assets-only refuses Cargo.lock SHA-256 mismatch" test "$rc" -ne 0
+assert_contains "5f: lockfile mismatch error mentions Cargo.lock SHA-256" "$out_lock" "Cargo.lock SHA-256 mismatch"
+
+# 6. Private registry hostname/namespace redaction in HGY-PROVENANCE.json.
+DIST_PRIV_IMG="$WORK/dist-priv-img"
+priv_digest="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+PATH="$TEST_PATH" MOCK_DOCKER_LOG="$WORK/docker-priv.log" SOURCE_DATE_EPOCH="1700000123" \
+    "$TEST_SH" "$REPO/scripts/release-build.sh" --container --targets x86_64-unknown-linux-musl \
+    --builder-image-amd64 "registry.private-corp.internal/secret-team/hg-builder@sha256:${priv_digest}" \
+    --out-dir "$DIST_PRIV_IMG" >/dev/null
+prov_priv="$(cat "$DIST_PRIV_IMG/HGY-PROVENANCE.json")"
+assert_contains "6a: provenance publishes bare digest for custom registry override" "$prov_priv" "\"builder_image\": \"sha256:${priv_digest}\""
+assert_not_contains "6b: provenance NEVER leaks private registry hostname" "$prov_priv" "private-corp.internal"
+assert_not_contains "6c: provenance NEVER leaks private registry namespace" "$prov_priv" "secret-team"
 
 echo "passed: $pass failed: $fail"
 [ "$fail" -eq 0 ]
