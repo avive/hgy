@@ -1,13 +1,13 @@
 ---
 title: "hgy upgrade"
-description: "Atomically upgrade hgy in place from https://hyperground.net/hgy/<version>/ over HTTPS (pinned ML-DSA-87 key, .hgy-upgrade.lock, hgy.previous rollback)."
+description: "Atomically upgrade hgy in place from the server's /hgy/<version>/ downloads over HTTPS (pinned ML-DSA-87 key, .hgy-upgrade.lock, hgy.previous rollback)."
 kind: cli-command
 status: stable
 since: "release 0.1.11"
 source: generated
 ---
 
-Atomically upgrade hgy in place from https://hyperground.net/hgy/<version>/ over HTTPS (pinned ML-DSA-87 key, .hgy-upgrade.lock, hgy.previous rollback).
+Atomically upgrade hgy in place from the server's /hgy/<version>/ downloads over HTTPS (pinned ML-DSA-87 key, .hgy-upgrade.lock, hgy.previous rollback).
 
 **Status:** stable · **Since:** release 0.1.11 or later · **Account:** none
 

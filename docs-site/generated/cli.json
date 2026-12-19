@@ -15573,7 +15573,7 @@
       "path": [
         "verify-release"
       ],
-      "summary": "Verify a release SHA384SUMS ML-DSA-87 signature and SHA-384 digests offline (--version, --sums, --sig; files at https://hyperground.net/hgy/v<x.y.z>/).",
+      "summary": "Verify a release SHA384SUMS ML-DSA-87 signature and SHA-384 digests offline (--version, --sums, --sig; files from the server's /hgy/v<x.y.z>/ downloads).",
       "account": "none",
       "args": [],
       "flags": [
@@ -15595,7 +15595,7 @@
           "default": null,
           "env": null,
           "example": "SHA384SUMS",
-          "description": "Path to the canonical SHA384SUMS manifest file downloaded from https://hyperground.net/hgy/v<x.y.z>/."
+          "description": "Path to the canonical SHA384SUMS manifest file downloaded from the server's /hgy/v<x.y.z>/ downloads."
         },
         {
           "name": "--sig",
@@ -15605,7 +15605,7 @@
           "default": null,
           "env": null,
           "example": "SHA384SUMS.mldsa87.sig",
-          "description": "Path to the detached ML-DSA-87 signature file downloaded from https://hyperground.net/hgy/v<x.y.z>/ (raw 4627 bytes or base64)."
+          "description": "Path to the detached ML-DSA-87 signature file downloaded from the server's /hgy/v<x.y.z>/ downloads (raw 4627 bytes or base64)."
         },
         {
           "name": "--file",
@@ -15637,7 +15637,7 @@
       "path": [
         "upgrade"
       ],
-      "summary": "Atomically upgrade hgy in place from https://hyperground.net/hgy/<version>/ over HTTPS (pinned ML-DSA-87 key, .hgy-upgrade.lock, hgy.previous rollback).",
+      "summary": "Atomically upgrade hgy in place from the server's /hgy/<version>/ downloads over HTTPS (pinned ML-DSA-87 key, .hgy-upgrade.lock, hgy.previous rollback).",
       "account": "none",
       "args": [],
       "flags": [
