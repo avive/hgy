@@ -50,12 +50,12 @@ fn dm_inbox_and_group_inbox_emit_did_you_mean_hints_with_exit_two() -> TestResul
     let cases: &[(&[&str], &[&str], &[&str])] = &[
         (
             &["dm", "inbox"],
-            &["help", "dm", "inbox"],
+            &["dm", "inbox", "--help"],
             &["did you mean", "hgy inbox --lane dm", "hgy dm list"],
         ),
         (
             &["group", "inbox"],
-            &["help", "group", "inbox"],
+            &["group", "inbox", "--help"],
             &["did you mean", "hgy group read <grp_id>", "hgy inbox"],
         ),
     ];

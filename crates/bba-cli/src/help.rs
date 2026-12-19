@@ -599,13 +599,7 @@ pub(crate) fn cmd_help(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
         Vec::new()
     } else {
         select_commands(&path)
-            .or_else(|| {
-                if unknown_command_hint(&path).is_some() {
-                    None
-                } else {
-                    select_multiple_commands(&path)
-                }
-            })
+            .or_else(|| select_multiple_commands(&path))
             .ok_or_else(|| {
                 unknown_command_error(
                     &path,
