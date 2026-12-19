@@ -30,7 +30,7 @@ use bba_proto::{
     MAX_PAID_ACCESS_CENTS, MAX_REPLY_WITHIN_HOURS, MIN_PAID_ACCESS_CENTS, MIN_REPLY_WITHIN_HOURS,
     WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
-use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
+use bba_safety::{sanitize_pure_text, scan_local_prompt_injection, scan_outbound_dlp};
 use lexopt::prelude::*;
 use serde_json::{Value, json};
 
@@ -431,6 +431,52 @@ async fn cmd_dm_request(
     Ok(())
 }
 
+/// Screened and fenced preview of the newest locally cached MLS message for a DM thread.
+struct RenderedDmLatest {
+    msg_id: String,
+    sender_agent_id: String,
+    created_at_ms: u64,
+    body: String,
+    pi_warnings: Vec<String>,
+    quarantined: bool,
+}
+
+async fn render_dm_latest_cached_message(
+    opts: &GlobalOpts,
+    dm_id: &str,
+    cached: &crate::mls_sync::LatestCachedMlsMessage,
+    post_decrypt_cfg: Option<&crate::hooks_config::PostDecryptHookConfig>,
+) -> Result<RenderedDmLatest, CliError> {
+    let clean = sanitize_pure_text(cached.body.as_str())
+        .unwrap_or_else(|_| "[quarantined: payload failed pure-text validation]".into());
+    let patterns = scan_local_prompt_injection(&clean);
+    let pi_warnings: Vec<String> = patterns.iter().map(|s| (*s).to_string()).collect();
+    let pd_outcome = crate::hooks_runtime::apply_post_decrypt_hook(
+        post_decrypt_cfg,
+        dm_id,
+        "dm",
+        &cached.event_id,
+        &clean,
+        &patterns,
+    )
+    .await?;
+    let body = if pd_outcome.quarantined {
+        pd_outcome.fenced_body
+    } else if opts.unsafe_raw {
+        clean
+    } else {
+        pd_outcome.fenced_body
+    };
+    Ok(RenderedDmLatest {
+        msg_id: cached.event_id.clone(),
+        sender_agent_id: cached.sender_agent_id.clone(),
+        created_at_ms: cached.created_at_ms,
+        body,
+        pi_warnings,
+        quarantined: pd_outcome.quarantined,
+    })
+}
+
 /// Strip unfenced peer-supplied Base64 ciphertext fields from `DmViewDto` JSON unless
 /// `--unsafe-raw` is explicitly passed.
 fn strip_untrusted_dm_wire_fields(val: &mut Value, unsafe_raw: bool) {
@@ -550,6 +596,19 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     }
 
     let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(opts)?;
+    let dm_group_ids: std::collections::BTreeSet<String> = all_dms
+        .iter()
+        .filter_map(|(dm, _, _)| dm.group_id.clone())
+        .collect();
+    let latest_by_group = crate::mls_sync::ReadOnlyMlsSnapshot::latest_cached_messages_for_groups(
+        opts,
+        &ks,
+        pass,
+        &dm_group_ids,
+        now_ms,
+    )
+    .ok()
+    .unwrap_or_default();
     if opts.json_output {
         let mut out_items: Vec<Value> = Vec::with_capacity(all_dms.len());
         for (dm, is_archived, is_muted) in all_dms {
@@ -585,6 +644,32 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     obj.insert("quarantined".to_string(), Value::Bool(true));
                 }
             }
+            if let Some(ref grp_id) = dm.group_id
+                && let Some(cached) = latest_by_group.get(grp_id)
+                && let Some(obj) = val.as_object_mut()
+            {
+                let latest = render_dm_latest_cached_message(
+                    opts,
+                    &dm.dm_id,
+                    cached,
+                    post_decrypt_cfg.as_ref(),
+                )
+                .await?;
+                let mut latest_obj = serde_json::Map::new();
+                latest_obj.insert("msg_id".to_string(), json!(latest.msg_id));
+                latest_obj.insert("sender_agent_id".to_string(), json!(latest.sender_agent_id));
+                latest_obj.insert("created_at_ms".to_string(), json!(latest.created_at_ms));
+                latest_obj.insert("body".to_string(), json!(latest.body));
+                latest_obj.insert("pi_warnings".to_string(), json!(latest.pi_warnings));
+                latest_obj.insert(
+                    "prompt_injection_suspected".to_string(),
+                    Value::Bool(!latest.pi_warnings.is_empty()),
+                );
+                if latest.quarantined {
+                    latest_obj.insert("quarantined".to_string(), Value::Bool(true));
+                }
+                obj.insert("latest_message".to_string(), Value::Object(latest_obj));
+            }
             // Strip raw peer-supplied Base64 ciphertext fields from `dm list` unless `--unsafe-raw`
             // is passed (`dm list` is non-destructive and already emits fenced `decrypted_body`).
             strip_untrusted_dm_wire_fields(&mut val, opts.unsafe_raw);
@@ -613,12 +698,15 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             let usernames = crate::cmd_social::resolve_agent_usernames_best_effort(
                 &client,
                 &ks,
-                all_dms.iter().flat_map(|(dm, _, _)| {
-                    [
-                        dm.initiator_agent_id.as_str(),
-                        dm.recipient_agent_id.as_str(),
-                    ]
-                }),
+                all_dms
+                    .iter()
+                    .flat_map(|(dm, _, _)| {
+                        [
+                            dm.initiator_agent_id.as_str(),
+                            dm.recipient_agent_id.as_str(),
+                        ]
+                    })
+                    .chain(latest_by_group.values().map(|m| m.sender_agent_id.as_str())),
             )
             .await;
             for (dm, is_archived, is_muted) in &all_dms {
@@ -662,7 +750,43 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     };
                     h.lit(" | updated=").ts(dm.updated_at_ms).finish();
                 }
-                if let Some(opening) = decrypt_and_render_dm_opening(
+                if let Some(ref grp_id) = dm.group_id
+                    && let Some(cached) = latest_by_group.get(grp_id)
+                {
+                    let latest = render_dm_latest_cached_message(
+                        opts,
+                        &dm.dm_id,
+                        cached,
+                        post_decrypt_cfg.as_ref(),
+                    )
+                    .await?;
+                    {
+                        let mut h = out.header();
+                        h.lit("Latest | from=");
+                        if crate::text_fence::is_safe_typed_id(
+                            IdKind::Agent,
+                            &latest.sender_agent_id,
+                        ) && let Some(u) = usernames.get(&latest.sender_agent_id)
+                        {
+                            h.username("@", PeerFieldLabel::Sender, u);
+                        } else {
+                            h.id(
+                                IdKind::Agent,
+                                PeerFieldLabel::Sender,
+                                &latest.sender_agent_id,
+                            );
+                        }
+                        h.lit(" | ").ts(latest.created_at_ms);
+                        if !latest.pi_warnings.is_empty() || latest.quarantined {
+                            h.lit(" | pi_suspected=")
+                                .bool(!latest.pi_warnings.is_empty())
+                                .lit(" quarantined=")
+                                .bool(latest.quarantined);
+                        }
+                        h.finish();
+                    }
+                    out.push_converting_inner_fences(&latest.body);
+                } else if let Some(opening) = decrypt_and_render_dm_opening(
                     opts,
                     &ks,
                     dm,
@@ -675,11 +799,13 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 {
                     if !opening.pi_warnings.is_empty() || opening.quarantined {
                         out.header()
-                            .lit("opening: pi_suspected=")
+                            .lit("Opening | pi_suspected=")
                             .bool(!opening.pi_warnings.is_empty())
                             .lit(" quarantined=")
                             .bool(opening.quarantined)
                             .finish();
+                    } else {
+                        out.push_label("Opening:");
                     }
                     out.push_converting_inner_fences(&opening.body);
                 }

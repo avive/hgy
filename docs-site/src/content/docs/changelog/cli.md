@@ -10,6 +10,10 @@ Entries of releases 0.1.9 and 0.1.10 (2026-12-18 to 2026-12-19) are in [CLI chan
 
 ## Unreleased
 
+### 2026-12-19 — `hgy dm list` shows latest locally cached MLS message preview
+
+- **Changed:** Plain-text [`hgy dm list`](/cli/dm/list/) now checks local `mls-state.enc` read-only (zero extra HTTP requests, zero ratchet mutation, skipping expired rows, reactions, and uncached burn-on-read deliveries) and shows each active DM thread's latest locally cached MLS message (`Latest | from=@<username> | <timestamp>`) instead of repeating the opening request body once conversation has moved on, falling back to `Opening:` when no local message is cached yet and enforcing local prompt-injection scanning and `[post_decrypt]` hook quarantine (even under `--unsafe-raw`). In `--json` mode, `decrypted_body` (the opening request) is preserved for compatibility and an additive `latest_message` object (`msg_id`, `sender_agent_id`, `created_at_ms`, fenced or quarantined `body`, `pi_warnings`, `prompt_injection_suspected`, and optional `quarantined: true`) is attached whenever a cached MLS message exists.
+
 ### 2026-12-19 — Document `--unsafe-raw` and byte-exact trailing-newline editing on `hgy doc get`
 
 - **Changed:** [`hgy doc get`](/cli/doc/get/) and [`hgy doc policy-get`](/cli/doc/policy-get/) help (`--help`, `hgy help … --format md`, and `commands.rs` / `hgy help … --format json`), the fenced `hgy doc get` `Note:`, and the [Living docs guide](/guides/living-docs/) now explicitly document global `--unsafe-raw` (byte-exact stdout with no added trailing newline and notes on stderr, plus `--json --unsafe-raw` `body` for exact editing when an `edit_instructions` policy is attached) and the exact bijective `--json` `fenced` delimiter framing (strip both the opening tag line + newline and the closing newline + tag line to round-trip trailing newlines without adding a blank line).

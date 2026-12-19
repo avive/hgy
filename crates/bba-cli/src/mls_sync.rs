@@ -470,6 +470,16 @@ pub(crate) struct ReadOnlyMlsSnapshot {
     decrypted_msg_ids: std::collections::BTreeSet<(String, String)>,
 }
 
+/// Newest non-expired cached decrypted text message for a group or DM backing group, read from
+/// `mls-state.enc` without opening `<grp_id>.enc` files, mutating OpenMLS ratchets, or issuing
+/// network calls.
+pub(crate) struct LatestCachedMlsMessage {
+    pub event_id: String,
+    pub sender_agent_id: String,
+    pub created_at_ms: u64,
+    pub body: Zeroizing<String>,
+}
+
 /// Decrypted payloads by `(channel_id, msg_id)`: the sender and the raw payload bytes, scrubbed
 /// on drop.
 type ReadBackPayloads = BTreeMap<(String, String), (Option<String>, Zeroizing<Vec<u8>>)>;
@@ -585,6 +595,63 @@ impl ReadOnlyMlsSnapshot {
             group_names,
             decrypted_msg_ids,
         }))
+    }
+
+    /// Read-only scan of `mls-state.enc`'s `cached_messages` returning the newest non-expired,
+    /// non-placeholder decrypted text message per requested group ID (skipping reactions and
+    /// malformed payloads). Acquires `.bba-mls-state.lock` only long enough to read `mls-state.enc`,
+    /// opens zero `<grp_id>.enc` files, performs zero HTTP calls, and never mutates any ratchet.
+    pub(crate) fn latest_cached_messages_for_groups(
+        opts: &GlobalOpts,
+        ks: &LocalKeystoreState,
+        passphrase: &[u8],
+        group_ids: &std::collections::BTreeSet<String>,
+        now_ms: u64,
+    ) -> Result<BTreeMap<String, LatestCachedMlsMessage>, CliError> {
+        if group_ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let Some(session) = MlsSession::open_if_exists(opts, ks, passphrase)? else {
+            return Ok(BTreeMap::new());
+        };
+        let mut latest: BTreeMap<String, (u64, u64, LatestCachedMlsMessage)> = BTreeMap::new();
+        for cached in session.state.cached_messages.values() {
+            if !group_ids.contains(&cached.channel_id)
+                || cached.is_scheduled_placeholder
+                || cached.expires_at_ms.is_some_and(|exp| exp <= now_ms)
+            {
+                continue;
+            }
+            let body = match bba_proto::decode_mls_application_payload(&cached.raw_payload_bytes) {
+                Ok(bba_proto::DecodedMlsAppPayload::V2(bba_proto::MlsAppPayloadV2::Message {
+                    body,
+                    ..
+                })) => body,
+                _ => continue,
+            };
+            let event_raw = parse_typed_id(IdKind::Event, &cached.event_id).unwrap_or(0);
+            let order = (cached.created_at_ms, event_raw);
+            let replace = latest
+                .get(&cached.channel_id)
+                .is_none_or(|(prev_ts, prev_raw, _)| order > (*prev_ts, *prev_raw));
+            if replace {
+                latest.insert(
+                    cached.channel_id.clone(),
+                    (
+                        order.0,
+                        order.1,
+                        LatestCachedMlsMessage {
+                            event_id: cached.event_id.clone(),
+                            sender_agent_id: cached.sender_agent_id.clone(),
+                            created_at_ms: cached.created_at_ms,
+                            body: Zeroizing::new(body),
+                        },
+                    ),
+                );
+            }
+        }
+        drop(session);
+        Ok(latest.into_iter().map(|(k, (_, _, v))| (k, v)).collect())
     }
 
     /// Returns `true` strictly when local `mls-state.enc` holds decryption evidence for this exact
