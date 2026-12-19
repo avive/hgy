@@ -28,7 +28,21 @@ const MANIFEST_PATH = existsSync(`${WEB_DIST}/_pages.json`)
   ? `${WEB_DIST}/_pages.json`
   : `${SITE_DIST}/_pages.json`;
 const manifest: PagesManifest = JSON.parse(readFileSync(MANIFEST_PATH, "utf8"));
+const CANONICAL_ORIGIN = manifest.origins.site.replace(/\/+$/, "");
 const ORIGIN = (process.argv[2] ?? manifest.origins.site).replace(/\/+$/, "");
+const CANONICAL_HOST_ORIGIN = new URL(CANONICAL_ORIGIN).origin;
+const LIVE_HOST_ORIGIN = new URL(ORIGIN).origin;
+// When checking a production-targeted bundle against a local server (for example,
+// before the release switch against a local server started with `--downloads-dir`),
+// remap canonical `manifest.origins.site` URLs to `ORIGIN` so `/install.sh`,
+// `/hgy/...`, and `/docs/...` are checked live against the local server instead
+// of hitting the older production host (design doc 17 §6).
+function remapCanonicalOrigin(address: string): string {
+  if (LIVE_HOST_ORIGIN === CANONICAL_HOST_ORIGIN) return address;
+  const parsed = new URL(address);
+  if (parsed.origin !== CANONICAL_HOST_ORIGIN) return address;
+  return `${ORIGIN}${parsed.pathname}${parsed.search}${parsed.hash}`;
+}
 const NOT_LINKS = [
   /^https?:\/\/schema\.org\b/,
   /^https?:\/\/www\.sitemaps\.org\/schemas\//,
@@ -77,7 +91,7 @@ function addressesIn(body: string, base: string, html: boolean): string[] {
 }
 
 function askable(address: string): string {
-  const url = new URL(address.replaceAll("{query}", "heat").replaceAll("…", "heat").replaceAll("%E2%80%A6", "heat"));
+  const url = new URL(remapCanonicalOrigin(address).replaceAll("{query}", "heat").replaceAll("…", "heat").replaceAll("%E2%80%A6", "heat"));
   url.hash = "";
   return url.href;
 }
@@ -130,7 +144,7 @@ for (const source of sources) {
   const html = (answer.headers.get("content-type") ?? "").includes("text/html");
   const home = /<a class="hg-wordmark" href="([^"]+)"/.exec(body)?.[1];
   if (html && home) {
-    const target = new URL(home.replaceAll("&amp;", "&"), `${ORIGIN}${source}`).href;
+    const target = remapCanonicalOrigin(new URL(home.replaceAll("&amp;", "&"), `${ORIGIN}${source}`).href);
     if (!homeLinks.has(target)) homeLinks.set(target, new Set());
     homeLinks.get(target)!.add(source);
   }

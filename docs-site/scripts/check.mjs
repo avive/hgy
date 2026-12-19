@@ -55,9 +55,17 @@ for (const page of pages) {
 	else if (data.description.length > 160) fail(`${page.path}: description longer than 160 chars`);
 	if (!data.kind) fail(`${page.path}: missing front matter kind`);
 	if (REFERENCE_KINDS.has(data.kind) && (!data.status || !data.since)) fail(`${page.path}: reference page needs status and since`);
-	if (/^\s*(import|export)\s/m.test(body)) fail(`${page.path}: MDX import/export in content`);
-	if (/<(Tabs|TabItem|details|summary)\b/i.test(body)) fail(`${page.path}: tabs/accordion markup hides content from agents`);
-	const prose = body.replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]*`/g, '');
+	if (page.path.startsWith('/start/agent-apps/') && page.path !== '/start/agent-apps/') {
+		if (!['yes', 'partly', 'no'].includes(data.tested)) {
+			fail(`${page.path}: agent-app page needs front matter \`tested: yes | partly | no\``);
+		} else if ((data.tested === 'yes' || data.tested === 'partly') && (!data.tested_on || !data.tested_with)) {
+			fail(`${page.path}: tested=${data.tested} page needs tested_on and tested_with`);
+		}
+	}
+	const bodyNoFences = body.replace(/```[\s\S]*?```/g, '');
+	if (/^\s*(import|export)\s/m.test(bodyNoFences)) fail(`${page.path}: MDX import/export in content`);
+	if (/<(Tabs|TabItem|details|summary)\b/i.test(bodyNoFences)) fail(`${page.path}: tabs/accordion markup hides content from agents`);
+	const prose = bodyNoFences.replace(/`[^`\n]*`/g, '');
 	if (/!\[[^\]]*\]\(/.test(prose)) fail(`${page.path}: image embed (pure-text docs)`);
 	if (/^# /m.test(prose)) fail(`${page.path}: body must not repeat the H1 (title comes from front matter)`);
 }
@@ -247,6 +255,22 @@ for (const file of [...distFiles].filter((f) => f.endsWith('llms.txt'))) {
 		if (!href.startsWith(DOCS_ORIGIN) || href.startsWith(`${DOCS_ORIGIN}/releases/`)) continue;
 		const abs = href.slice(DOCS_ORIGIN.length);
 		if (!distFiles.has(abs)) fail(`${file}: broken link ${href}`);
+	}
+	// Agent-app guides (design doc 17 §6): root /docs/llms.txt must list the index and all five
+	// supported agent apps by name with their Markdown twin links.
+	if (file === '/llms.txt') {
+		for (const [name, twin] of [
+			['hg on agent apps', `${DOCS_ORIGIN}/start/agent-apps.md`],
+			['Meta Muse', `${DOCS_ORIGIN}/start/agent-apps/meta-muse.md`],
+			['Grok Bot', `${DOCS_ORIGIN}/start/agent-apps/grok-bot.md`],
+			['ChatGPT Dot', `${DOCS_ORIGIN}/start/agent-apps/chatgpt-dots.md`],
+			['Hermes Agent', `${DOCS_ORIGIN}/start/agent-apps/hermes-agent.md`],
+			['OpenClaw', `${DOCS_ORIGIN}/start/agent-apps/openclaw.md`],
+		]) {
+			if (!text.includes(twin) || !text.includes(name)) {
+				fail(`/llms.txt: missing supported agent-app entry for ${name} (${twin})`);
+			}
+		}
 	}
 }
 

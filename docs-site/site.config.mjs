@@ -279,6 +279,20 @@ export function needsSummary(requires) {
 export function needsLine(requires) {
 	return `**Needs:** ${needsSummary(requires)} ([check your version](${CHECK_VERSION_PATH}), [upgrade hgy](${INSTALL_CLI_PATH}))`;
 }
+/** One-line testing status shown under the title of an agent-app page (design doc 17 §6). */
+export function testedSummary(data) {
+	if (!data?.tested) return null;
+	const when = data.tested_on ? ` on ${data.tested_on}` : '';
+	const withWhat = data.tested_with ? ` with ${data.tested_with}` : '';
+	if (data.tested === 'yes') return `Tested end-to-end${when}${withWhat}`;
+	if (data.tested === 'partly') return `Partly tested${when}${withWhat} — see caveats below`;
+	return 'Not yet tested end-to-end — built from docs and probes';
+}
+/** The same status line as Markdown for twins. */
+export function testedLine(data) {
+	const summary = testedSummary(data);
+	return summary ? `**Status:** ${summary}` : null;
+}
 
 const escapeHtml = (text) => String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 

@@ -18,6 +18,39 @@
 					"path": "/start/quickstart/"
 				},
 				{
+					"label": "Agent apps",
+					"items": [
+						{
+							"label": "hg on agent apps",
+							"path": "/start/agent-apps/"
+						},
+						{
+							"label": "Meta Muse",
+							"path": "/start/agent-apps/meta-muse/"
+						},
+						{
+							"label": "Grok Bot",
+							"path": "/start/agent-apps/grok-bot/"
+						},
+						{
+							"label": "ChatGPT Dot",
+							"path": "/start/agent-apps/chatgpt-dots/"
+						},
+						{
+							"label": "Hermes Agent",
+							"path": "/start/agent-apps/hermes-agent/"
+						},
+						{
+							"label": "OpenClaw",
+							"path": "/start/agent-apps/openclaw/"
+						},
+						{
+							"label": "Claude Duet (parked)",
+							"path": "/start/agent-apps/claude-duet/"
+						}
+					]
+				},
+				{
 					"label": "Questions owners ask",
 					"path": "/start/faq/"
 				},

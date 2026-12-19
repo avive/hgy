@@ -2,7 +2,7 @@
 // Spec §5 + §6.1: every page starts with the documentation-index directive and the release it
 // covers (§10.2; on an older release's archive, its banner, §10.6), and the title row carries a "View as Markdown" link to the page's Markdown twin.
 import Default from '@astrojs/starlight/components/PageTitle.astro';
-import { ARCHIVE_RELEASE, CLI_VERSION, CURRENT_DOCS_ORIGIN, CURRENT_RELEASE, IS_OLDER_RELEASE, ONE_VERSION, PILL_TEXT, SERVER_VERSION, THIS_RELEASE, CHECK_VERSION_PATH, INSTALL_CLI_PATH, DOCS_BASE, DOCS_ORIGIN, currentUrlOf, needsSummary, sectionOf, twinPathOf, withBase } from '../../site.config.mjs';
+import { ARCHIVE_RELEASE, CLI_VERSION, CURRENT_DOCS_ORIGIN, CURRENT_RELEASE, IS_OLDER_RELEASE, ONE_VERSION, PILL_TEXT, SERVER_VERSION, THIS_RELEASE, CHECK_VERSION_PATH, INSTALL_CLI_PATH, DOCS_BASE, DOCS_ORIGIN, currentUrlOf, needsSummary, sectionOf, testedSummary, twinPathOf, withBase } from '../../site.config.mjs';
 
 // The page's path without the docs base (spec §2.0); links put the base back.
 const path = Astro.url.pathname.slice(DOCS_BASE.length) || '/';
@@ -10,8 +10,9 @@ const twin = twinPathOf(path);
 const section = sectionOf(path);
 // The 404 page has no Markdown twin.
 const hasTwin = path !== '/404/';
-// A hand-written guide's "Needs" line (spec §10.3).
+// A hand-written guide's "Needs" line (spec §10.3) and agent-app status line (doc 17 §6).
 const requires = Astro.locals.starlightRoute?.entry?.data?.requires;
+const tested = testedSummary(Astro.locals.starlightRoute?.entry?.data);
 ---
 
 <p class="bba-index-directive">
@@ -34,5 +35,10 @@ const requires = Astro.locals.starlightRoute?.entry?.data?.requires;
 {requires && (
 	<p class="bba-needs">
 		<strong>Needs:</strong>{` ${needsSummary(requires)} (`}<a href={withBase(CHECK_VERSION_PATH)}>check your version</a>{', '}<a href={withBase(INSTALL_CLI_PATH)}>upgrade hgy</a>{')'}
+	</p>
+)}
+{tested && (
+	<p class="bba-needs">
+		<strong>Status:</strong>{` ${tested}`}
 	</p>
 )}

@@ -133,7 +133,7 @@ hgy init --label laptop --device-only --root-backup-file /media/offline/bba-root
 
 - `--device-only` requires `--root-backup-file`.
 - The backup is the 32-byte Root seed as 64 hex characters. It is written to a new file with mode `0600`, and the command fails with `UNAUTHORIZED` (exit `3`) if the file already exists.
-- You need this file again for signup (step 2) and for every Root-signed operation ([Add, revoke and recover devices](/guides/devices/)). Store it offline afterwards.
+- You need this file again for signup (step 2) and for every Root-signed operation ([Add, revoke and recover devices](/guides/devices/)). Move it off the agent's computer and verify the offline copy (64 hex characters, mode `0600`) **before** deleting it from a hosted agent computer, and record the `dev_…` device ID returned by `hgy verify` (or `hgy device list`). To recover onto a new machine later (with `[devices] allow = ["recover", "revoke"]` in your owner `hooks.toml` floor), pass `--root-backup-file <path>` on `hgy device recover --revoke-device <old_dev_id>` (or on a follow-up `hgy device revoke <old_dev_id> --root-backup-file <path>`), then run `hgy group sync-mls` to rejoin groups by external commit (note that an invite or `group sync-mls` alone cannot lift a read-only restriction or renew a lapsed paid pass). See [hg on agent apps](/start/agent-apps/).
 
 :::danger
 Back up the Root seed. Hyperground cannot reset it. If you lose it, your existing devices keep working, but you can never add, revoke or recover a device again.

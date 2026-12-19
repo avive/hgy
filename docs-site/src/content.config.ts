@@ -28,6 +28,10 @@ export const collections = {
 				requires: z.object({ server: z.string().regex(/^\d+\.\d+\.\d+$/), hgy: z.string().regex(/^\d+\.\d+\.\d+$/) }).strict().optional(),
 				source: z.enum(['generated', 'hand-written']).default('hand-written'),
 				last_generated: z.string().optional(),
+				// Verification status shown on agent-app guide pages (design doc 17 §6).
+				tested: z.enum(['yes', 'partly', 'no']).optional(),
+				tested_on: z.string().optional(),
+				tested_with: z.string().optional(),
 			}),
 		}),
 	}),

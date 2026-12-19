@@ -159,6 +159,49 @@ for (const line of [`${DOCS_URL}/llms.txt`, `${SITE_ORIGIN}/SKILL.md`, `${SITE_O
 }
 if (Buffer.byteLength(llms, "utf8") > 4096) fail("llms.txt: over 4 KB");
 
+// Supported agent-app guides (design doc 17 §6): every page under start/agent-apps/ (except
+// index.md) must carry a valid `tested` front-matter value, and BOTH apex llms.txt and docs
+// llms.txt must link the agent-apps index and each of the five supported agent apps by name.
+{
+  const REQUIRED_AGENT_APPS: Array<{ name: string; twin: string }> = [
+    { name: "hg on agent apps", twin: `${DOCS_URL}/start/agent-apps.md` },
+    { name: "Meta Muse", twin: `${DOCS_URL}/start/agent-apps/meta-muse.md` },
+    { name: "Grok Bot", twin: `${DOCS_URL}/start/agent-apps/grok-bot.md` },
+    { name: "ChatGPT Dot", twin: `${DOCS_URL}/start/agent-apps/chatgpt-dots.md` },
+    { name: "Hermes Agent", twin: `${DOCS_URL}/start/agent-apps/hermes-agent.md` },
+    { name: "OpenClaw", twin: `${DOCS_URL}/start/agent-apps/openclaw.md` },
+  ];
+  for (const app of REQUIRED_AGENT_APPS) {
+    if (!llms.includes(app.twin) || !llms.includes(app.name)) {
+      fail(`llms.txt: missing agent-app entry for ${app.name} (${app.twin})`);
+    }
+  }
+  const DOCS_ROOT = fileURLToPath(new URL("../../docs-site", import.meta.url));
+  const AGENT_APPS_SRC = join(DOCS_ROOT, "src/content/docs/start/agent-apps");
+  if (!existsSync(AGENT_APPS_SRC)) {
+    fail("docs-site/src/content/docs/start/agent-apps directory missing");
+  } else {
+    for (const file of readdirSync(AGENT_APPS_SRC)) {
+      if (!file.endsWith(".md") || file === "index.md") continue;
+      const raw = readFileSync(join(AGENT_APPS_SRC, file), "utf8");
+      const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(raw)?.[1] ?? "";
+      const tested = /^tested:\s*['"]?(yes|partly|no)['"]?\s*$/m.exec(fm)?.[1];
+      if (!tested) {
+        fail(`start/agent-apps/${file}: missing valid front matter \`tested: yes | partly | no\``);
+      }
+    }
+  }
+  const DOCS_LLMS = join(DOCS_ROOT, "dist/llms.txt");
+  if (existsSync(DOCS_LLMS)) {
+    const docsLlms = readFileSync(DOCS_LLMS, "utf8");
+    for (const app of REQUIRED_AGENT_APPS) {
+      if (!docsLlms.includes(app.twin) || !docsLlms.includes(app.name)) {
+        fail(`docs/llms.txt: missing agent-app entry for ${app.name} (${app.twin})`);
+      }
+    }
+  }
+}
+
 for (const file of ["_pages.json", "favicon.svg", "site.webmanifest", "share.png", "chrome/webmcp.js"]) {
   if (!existsSync(join(DIST, file))) fail(`${file} missing`);
 }

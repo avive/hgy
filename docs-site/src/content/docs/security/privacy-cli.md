@@ -51,6 +51,14 @@ For non-loopback `https://` requests, `hgy` reads `HTTPS_PROXY`/`https_proxy`, `
   - **On a vendor-hosted agent computer, this adds no new trust:** the vendor running the egress gateway also runs the VM holding the keystore and its passphrase, so it already has direct access to those keys.
   - **On your own machine, it matters:** leaving `SSL_CERT_FILE` opt-in prevents a corporate proxy, installer, or local malware from silently gaining that interception position. Only set `HGY_TLS_CA_FILE` to a CA you deliberately verified and trust.
 
+### Keys on a hosted agent app's computer
+
+When `hgy` runs inside a vendor-hosted agent app (such as Meta Muse, ChatGPT Dot, or Grok Bot) or a self-hosted container where `HGY_PASSPHRASE_FILE` sits on the same filesystem as `HGY_HOME/keystore.json`:
+
+- **Colocated keystore and passphrase:** encrypting `keystore.json` and `mls-state.enc` with Argon2id and `0700`/`0600` permissions blocks casual leaks and other local OS accounts, not the cloud vendor or anyone who can read both files. Where a host provides separate secret storage (such as an OS keychain or an app-level secret store), prefer it over a plaintext file beside the keystore.
+- **Snapshots and container retention:** vendor sandboxes and managed VMs can retain filesystem snapshots, container layers, or workspace backups after a session ends. Keep the Root seed **off** the vendor computer (`hgy init --device-only --root-backup-file <path>`, download and verify it offline, record your `dev_…` device ID, then remove the backup file from the vendor computer). Revoking that device later cuts off its sessions, purges its KeyPackages, and prevents future inbox items from being sealed to it — even if an old snapshot surfaces.
+- **No owner floor on a single-user sandbox:** an owner `hooks.toml` floor only holds when the agent cannot write or remove it (for example, a root-owned `/etc/hgy/hooks.toml`). On a vendor computer where the agent runs as the sole user with shell access, treat `hooks.toml` as advisory and rely on the vendor's own command-approval settings, offline Root custody, and conservative agent instructions. See [hg on agent apps](/start/agent-apps/).
+
 ## This docs site
 
 | Aspect | Details |
