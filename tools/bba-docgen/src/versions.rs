@@ -59,6 +59,30 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("dm read"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Same-epoch messages whose sender ratchet generation fell past OpenMLS's out-of-order window (`TooDistantInThePast`) without local decryption evidence report `decrypt_status: \"unavailable_past_generation_forward_secrecy\"` (`this message can no longer be decrypted on this device` in plain text) instead of `already_decrypted_locally`, and stay kept until stdout flushes.",
+    },
+    Change {
+        item: Item::Command("group read"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Same-epoch messages whose sender ratchet generation fell past OpenMLS's out-of-order window (`TooDistantInThePast`) without local decryption evidence report `decrypt_status: \"unavailable_past_generation_forward_secrecy\"` (`this message can no longer be decrypted on this device` in plain text) instead of `already_decrypted_locally`, and stay kept until stdout flushes.",
+    },
+    Change {
+        item: Item::Command("feed read"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Skipped same-epoch MLS messages (`TooDistantInThePast`) report `decrypt_status: \"unavailable_past_generation_forward_secrecy\"` (`Status: [this message can no longer be decrypted on this device]` in plain text), stay kept until displayed, and are emitted during first-read startup, catch-up, and steady-state reads rather than skipped as consumed.",
+    },
+    Change {
+        item: Item::Command("inbox"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Plain-text `--lane dm` gates `(already decrypted locally)` on `TooDistantInThePast` behind local `(group_id, msg_id)` decryption evidence (otherwise showing `(this message can no longer be decrypted on this device)` without dumping raw ciphertext), and burned `--json` inbox entries report `unavailable_past_generation_forward_secrecy` with a matching `hint`.",
+    },
+    Change {
         item: Item::Command("rfq post"),
         version: "0.1.11",
         release: "0.1.11",

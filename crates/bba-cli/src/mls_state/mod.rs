@@ -47,7 +47,8 @@ pub(crate) use burned_spool::{
 pub use caches::{
     BURNED_INBOX_FILTERED_SIGNING_DOMAIN, BURNED_INBOX_SIGNING_DOMAIN, BURNED_WATCH_SIGNING_DOMAIN,
     is_burned_inbox_kept_wire, is_burned_inbox_pending_entry, is_burned_inbox_signing_domain,
-    is_burned_watch_pending_entry, is_burned_watch_signing_domain, is_staged_burned_kept_wire,
+    is_burned_watch_pending_entry, is_burned_watch_signing_domain,
+    is_past_gen_unreadable_pending_entry, is_staged_burned_kept_wire,
     is_staged_burned_pending_entry, is_staged_burned_signing_domain,
 };
 pub use group_store::{

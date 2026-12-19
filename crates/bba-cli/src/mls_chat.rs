@@ -1705,6 +1705,9 @@ pub(crate) async fn ingest_mls_channel_page(
     let local_kept_decrypted_pre = session
         .state
         .kept_decrypted_messages_for_channel(channel_id, now_pre, None);
+    let local_kept_past_gen_pre = session
+        .state
+        .kept_past_gen_unreadable_messages_for_channel(channel_id, now_pre, None);
     let unfiltered_wm_pre = session.state.unfiltered_read_watermark(channel_id);
     let local_epoch_pre = session
         .load_channel_group(channel_id)?
@@ -1713,6 +1716,9 @@ pub(crate) async fn ingest_mls_channel_page(
     let has_drainable_local_pending = local_kept_decrypted_pre
         .iter()
         .any(|(dto, _, _, _)| !is_staged_burned_kept_wire(dto))
+        || local_kept_past_gen_pre
+            .iter()
+            .any(|dto| !is_staged_burned_kept_wire(dto))
         || match unfiltered_wm_pre {
             Some(wm) => {
                 let max_ep = wm.max_epoch.max(local_epoch_pre);
@@ -2182,6 +2188,37 @@ pub(crate) async fn ingest_mls_channel_page(
         }
     }
 
+    // Also load kept `unavailable_past_generation_forward_secrecy` notices waiting for display
+    // and stdout flush (e.g. after a broken pipe or unshown read), merging them before the server
+    // retry queue without touching the OpenMLS receive ratchet.
+    let kept_past_gen_rows = session.state.kept_past_gen_unreadable_messages_for_channel(
+        channel_id,
+        now,
+        server_now_at_fetch,
+    );
+    let mut kept_past_gen_by_id: BTreeSet<String> = BTreeSet::new();
+    if !kept_past_gen_rows.is_empty() {
+        let mut merged_kept_past_gen = false;
+        for dto in kept_past_gen_rows {
+            if is_staged_burned_kept_wire(&dto) {
+                continue;
+            }
+            if let Some(ref topic_filter) = args.topic
+                && dto.topic.as_deref() != Some(topic_filter.as_str())
+            {
+                continue;
+            }
+            kept_past_gen_by_id.insert(dto.msg_id.clone());
+            if !wire_msgs.iter().any(|w| w.msg_id == dto.msg_id) {
+                wire_msgs.push(dto);
+                merged_kept_past_gen = true;
+            }
+        }
+        if merged_kept_past_gen {
+            wire_msgs.sort_by_key(|m| parse_typed_id(IdKind::Event, &m.msg_id).unwrap_or(0));
+        }
+    }
+
     // Merge locally retained transiently undecrypted encrypted wire DTOs for this channel so a
     // retry recovers burned (`delete_after_read_ms = 0`) messages after a transient sender-key or
     // `/mls/commits` failure.
@@ -2576,7 +2613,16 @@ pub(crate) async fn ingest_mls_channel_page(
     // `unavailable_past_generation_forward_secrecy` (never `already_decrypted_locally`, so feeds
     // never treat them as consumed).
     let past_generation_unreadable_idx: std::cell::RefCell<BTreeSet<usize>> =
-        std::cell::RefCell::new(BTreeSet::new());
+        std::cell::RefCell::new(
+            wire_msgs
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, msg)| {
+                    (decrypted_by_idx[idx].is_none() && kept_past_gen_by_id.contains(&msg.msg_id))
+                        .then_some(idx)
+                })
+                .collect(),
+        );
 
     let drain_epoch = |mls: &bba_crypto::MlsAgentClient,
                        state: &mut crate::mls_state::LocalMlsStateV2,
@@ -2589,6 +2635,7 @@ pub(crate) async fn ingest_mls_channel_page(
             if out[idx].is_some()
                 || msg.mls_epoch != ep
                 || unresolved_scheduled_dm_indices.contains(&idx)
+                || past_generation_unreadable_idx.borrow().contains(&idx)
             {
                 continue;
             }
@@ -3217,6 +3264,14 @@ pub(crate) async fn ingest_mls_channel_page(
                     }
                 };
                 to_retain_priority.push((rank, only_ratchet_distance, &row.wire));
+            } else if past_generation_unreadable_idx.borrow().contains(&row.idx) {
+                session.state.store_past_gen_unreadable_kept_message(
+                    channel_id,
+                    &row.wire,
+                    now,
+                    server_now_at_fetch,
+                );
+                state_mutated = true;
             } else if session
                 .state
                 .remove_pending_undecrypted_message(channel_id, &row.wire.msg_id)
@@ -3947,6 +4002,12 @@ pub(crate) async fn ingest_mls_channel_page(
                 can_drain_recovered = false;
                 let status = entry.decrypt_error.unwrap_or("malformed");
                 obj.insert("decrypt_status".into(), json!(status));
+                if status == "unavailable_past_generation_forward_secrecy" {
+                    // Keep persisted until this reader emits the status and flushes stdout cleanly
+                    // (Step 4), and in `hgy feed read` drop only once actually emitted or passed.
+                    printed_timer_msg_ids.push(entry.wire.msg_id.clone());
+                    retried_hook_deferred_ids.push(entry.wire.msg_id.clone());
+                }
                 if let Some(ref lookup_err) = entry.key_lookup_error {
                     obj.insert("key_lookup_error".into(), json!(lookup_err));
                 }
@@ -5600,6 +5661,20 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
                 if let Some(obj) = view.as_object_mut() {
                     obj.remove("next_command");
                     obj.insert("decrypt_status".into(), json!(status));
+                    match status {
+                        "unavailable_past_generation_forward_secrecy" => {
+                            obj.insert(
+                                "hint".into(),
+                                json!("this message can no longer be decrypted on this device"),
+                            );
+                        }
+                        "already_decrypted_locally" => {
+                            obj.insert("hint".into(), json!("already decrypted on this device"));
+                        }
+                        _ => {
+                            obj.remove("hint");
+                        }
+                    }
                 }
                 return Ok(BurnedInboxIngestResult {
                     output_deadline,

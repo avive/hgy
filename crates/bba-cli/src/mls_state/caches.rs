@@ -118,6 +118,27 @@ const KEPT_GROUP_MSG_ID_KEY: &str = "group_msg_id";
 const KEPT_DLQ_RETAIN_UNTIL_MS_KEY: &str = "hgy_dlq_retain_until_ms";
 const KEPT_DLQ_SERVER_RETAIN_UNTIL_MS_KEY: &str = "hgy_dlq_server_retain_until_ms";
 
+/// Extra JSON key persisted inside [`PersistedPendingUndecryptedMessage::wire_dto_json`] to mark a
+/// same-epoch message whose sender ratchet generation fell past OpenMLS's out-of-order window
+/// (`TooDistantInThePast`) without ever being decrypted on this device, kept until a reader
+/// displays `unavailable_past_generation_forward_secrecy` and flushes stdout cleanly (Step 4).
+const KEPT_PAST_GEN_UNREADABLE_KEY: &str = "hgy_past_gen_unreadable";
+
+/// Returns `true` when `entry` is a kept `unavailable_past_generation_forward_secrecy` notice
+/// awaiting display and stdout flush (Step 4).
+#[must_use]
+pub fn is_past_gen_unreadable_pending_entry(entry: &PersistedPendingUndecryptedMessage) -> bool {
+    entry.decrypted_plaintext.is_none()
+        && !entry.hook_deferred
+        && serde_json::from_slice::<serde_json::Value>(&entry.wire_dto_json)
+            .ok()
+            .and_then(|v| {
+                v.get(KEPT_PAST_GEN_UNREADABLE_KEY)
+                    .and_then(serde_json::Value::as_bool)
+            })
+            == Some(true)
+}
+
 impl PersistedPendingUndecryptedMessage {
     /// Receipt-time server retention cutoff persisted inside `wire_dto_json`, if any.
     #[must_use]
@@ -279,6 +300,30 @@ fn encode_kept_wire_dto_json(
                 serde_json::json!(dl),
             );
         }
+    }
+    serde_json::to_vec(&val).ok()
+}
+
+fn encode_past_gen_unreadable_wire_dto_json(
+    dto: &EncryptedGroupMessageViewDto,
+    server_retain_until_ms: Option<u64>,
+    dlq_retain_until_ms: Option<u64>,
+    dlq_server_retain_until_ms: Option<u64>,
+    preserve_extra_from: Option<&[u8]>,
+) -> Option<Vec<u8>> {
+    let base = encode_kept_wire_dto_json(
+        dto,
+        server_retain_until_ms,
+        dlq_retain_until_ms,
+        dlq_server_retain_until_ms,
+        preserve_extra_from,
+    )?;
+    let mut val = serde_json::from_slice::<serde_json::Value>(&base).ok()?;
+    if let Some(map) = val.as_object_mut() {
+        map.insert(
+            KEPT_PAST_GEN_UNREADABLE_KEY.to_string(),
+            serde_json::json!(true),
+        );
     }
     serde_json::to_vec(&val).ok()
 }
@@ -3055,6 +3100,143 @@ impl LocalMlsStateV2 {
         self.prune_pending_undecrypted_messages_with_headroom(Some(channel_id), now_ms, 0, 0);
     }
 
+    /// Retain a same-epoch message whose sender ratchet generation fell past OpenMLS's
+    /// out-of-order window (`TooDistantInThePast`) without ever being decrypted on this device,
+    /// so readers (including first-time `hgy feed read` startup, catch-up, and retries after a
+    /// broken output pipe) display `unavailable_past_generation_forward_secrecy` before Step 4
+    /// removes it.
+    pub fn store_past_gen_unreadable_kept_message(
+        &mut self,
+        channel_id: &str,
+        dto: &EncryptedGroupMessageViewDto,
+        now_ms: u64,
+        server_now_ms: Option<u64>,
+    ) {
+        let mut stored_dto = dto.clone();
+        if stored_dto.delete_after_read_ms.is_none() {
+            stored_dto.ciphertext_b64.clear();
+        }
+        let new_server_retain_until_ms =
+            compute_kept_server_retain_until_ms(&stored_dto, server_now_ms, false);
+        let (new_dlq_retain_until_ms, new_dlq_server_retain_until_ms) =
+            compute_kept_dlq_deadlines(&stored_dto, now_ms, server_now_ms);
+        let Some(wire_dto_json) = encode_past_gen_unreadable_wire_dto_json(
+            &stored_dto,
+            new_server_retain_until_ms,
+            new_dlq_retain_until_ms,
+            new_dlq_server_retain_until_ms,
+            None,
+        ) else {
+            return;
+        };
+        let local_dto_exp = (dto.expires_at_ms > 0).then(|| match server_now_ms {
+            Some(srv_now) => crate::inbox_recovery::translate_server_deadline_to_local(
+                dto.expires_at_ms,
+                srv_now,
+                now_ms,
+            ),
+            None => dto.expires_at_ms,
+        });
+        let retain_until_ms = if dto.delete_after_read_ms == Some(0) {
+            now_ms.saturating_add(PENDING_UNDECRYPTED_RETRY_TTL_MS)
+        } else {
+            let mut effective_exp = local_dto_exp
+                .unwrap_or(u64::MAX)
+                .min(now_ms.saturating_add(MAX_HOOK_DEFERRED_RETAIN_MS));
+            if let Some(dar_ms) = dto.delete_after_read_ms {
+                effective_exp = effective_exp.min(now_ms.saturating_add(dar_ms));
+            }
+            if effective_exp <= now_ms {
+                let _ = self.remove_pending_undecrypted_message(channel_id, &dto.msg_id);
+                return;
+            }
+            effective_exp
+        };
+        let _ = self.pending_forward_distance_msg_ids.remove(&dto.msg_id);
+        let list = self
+            .pending_undecrypted_messages
+            .entry(channel_id.to_string())
+            .or_default();
+        if let Some(existing) = list.iter_mut().find(|m| m.msg_id == dto.msg_id) {
+            existing.mls_epoch = dto.mls_epoch;
+            existing.retain_until_ms = if dto.delete_after_read_ms == Some(0) {
+                existing.retain_until_ms.min(retain_until_ms)
+            } else {
+                retain_until_ms
+            };
+            let merged_srv = merge_min_opt(
+                existing.kept_server_retain_until_ms(),
+                new_server_retain_until_ms,
+            );
+            let merged_dlq_local =
+                merge_min_opt(existing.kept_dlq_retain_until_ms(), new_dlq_retain_until_ms);
+            let merged_dlq_srv = merge_min_opt(
+                existing.kept_dlq_server_retain_until_ms(),
+                new_dlq_server_retain_until_ms,
+            );
+            if let Some(updated) = encode_past_gen_unreadable_wire_dto_json(
+                &stored_dto,
+                merged_srv,
+                merged_dlq_local,
+                merged_dlq_srv,
+                Some(&existing.wire_dto_json),
+            ) {
+                existing.wire_dto_json = updated;
+            } else {
+                existing.wire_dto_json = wire_dto_json;
+            }
+            existing.decrypted_plaintext = None;
+            existing.decrypted_sender_device_id = None;
+            existing.hook_deferred = false;
+        } else {
+            list.push(PersistedPendingUndecryptedMessage {
+                msg_id: dto.msg_id.clone(),
+                channel_id: channel_id.to_string(),
+                mls_epoch: dto.mls_epoch,
+                created_at_ms: dto.created_at_ms,
+                retain_until_ms,
+                wire_dto_json,
+                decrypted_plaintext: None,
+                decrypted_sender_device_id: None,
+                hook_deferred: false,
+            });
+        }
+        self.prune_pending_undecrypted_messages_with_headroom(Some(channel_id), now_ms, 0, 0);
+    }
+
+    /// Return all non-expired kept `unavailable_past_generation_forward_secrecy` wire headers for
+    /// `channel_id` awaiting display and Step 4 cleanup.
+    #[must_use]
+    pub fn kept_past_gen_unreadable_messages_for_channel(
+        &self,
+        channel_id: &str,
+        now_ms: u64,
+        server_now_ms: Option<u64>,
+    ) -> Vec<EncryptedGroupMessageViewDto> {
+        let Some(list) = self.pending_undecrypted_messages.get(channel_id) else {
+            return Vec::new();
+        };
+        let server_check_now = server_now_ms.unwrap_or(now_ms);
+        list.iter()
+            .filter(|m| {
+                m.retain_until_ms > now_ms
+                    && !is_kept_entry_expired_on_server(m, server_now_ms)
+                    && is_past_gen_unreadable_pending_entry(m)
+            })
+            .filter_map(|m| {
+                let dto: EncryptedGroupMessageViewDto =
+                    serde_json::from_slice(&m.wire_dto_json).ok()?;
+                if dto.delete_after_read_ms != Some(0)
+                    && dto.expires_at_ms > 0
+                    && dto.expires_at_ms <= server_check_now
+                {
+                    return None;
+                }
+                Some(dto)
+            })
+            .collect()
+    }
+
     /// Return all non-expired kept messages for `channel_id` that already carry decrypted
     /// plaintext (waiting for stdout flush after a broken pipe, or awaiting `[post_decrypt]` hook
     /// retry).
@@ -3138,6 +3320,7 @@ impl LocalMlsStateV2 {
                 if m.decrypted_plaintext.is_none()
                     && !fd_ids.contains(&m.msg_id)
                     && !is_staged_burned_pending_entry(m)
+                    && !is_past_gen_unreadable_pending_entry(m)
                     && !expired_undecrypted
                         .iter()
                         .any(|existing| existing == &m.msg_id)
@@ -3180,6 +3363,7 @@ impl LocalMlsStateV2 {
                 m.retain_until_ms > now_ms
                     && (m.decrypted_plaintext.is_none() || m.hook_deferred)
                     && !is_staged_burned_pending_entry(m)
+                    && !is_past_gen_unreadable_pending_entry(m)
             })
             .min_by_key(|m| {
                 bba_proto::parse_typed_id(bba_proto::IdKind::Event, &m.msg_id).unwrap_or(u64::MAX)
@@ -3223,6 +3407,7 @@ impl LocalMlsStateV2 {
                 m.mls_epoch >= current_epoch
                     || m.decrypted_plaintext.is_some()
                     || is_staged_burned_pending_entry(m)
+                    || is_past_gen_unreadable_pending_entry(m)
             });
             if list.is_empty() {
                 let _ = self.pending_undecrypted_messages.remove(channel_id);
@@ -3258,7 +3443,9 @@ impl LocalMlsStateV2 {
         let server_check_now = server_now_ms.unwrap_or(now_ms);
         list.iter()
             .filter(|m| {
-                m.retain_until_ms > now_ms && !is_kept_entry_expired_on_server(m, server_now_ms)
+                m.retain_until_ms > now_ms
+                    && !is_kept_entry_expired_on_server(m, server_now_ms)
+                    && !is_past_gen_unreadable_pending_entry(m)
             })
             .filter_map(|m| {
                 let dto: EncryptedGroupMessageViewDto =
@@ -3287,7 +3474,7 @@ impl LocalMlsStateV2 {
             return Vec::new();
         };
         list.iter()
-            .filter(|m| m.retain_until_ms > now_ms)
+            .filter(|m| m.retain_until_ms > now_ms && !is_past_gen_unreadable_pending_entry(m))
             .filter_map(|m| serde_json::from_slice(&m.wire_dto_json).ok())
             .collect()
     }

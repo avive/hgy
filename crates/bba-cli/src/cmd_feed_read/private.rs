@@ -576,8 +576,9 @@ pub(super) fn load_cached_channel_entries(
     (entries, sanitized_bodies)
 }
 
-/// Count non-expired already-decrypted kept timer messages pending reprint for `channel_id` so the
-/// server `limit` reserves room in the caller's private share when `mls_chat` merges them.
+/// Count non-expired kept messages pending display for `channel_id` (already-decrypted timer
+/// messages waiting for flush plus kept `unavailable_past_generation_forward_secrecy` notices) so
+/// the server `limit` reserves room in the caller's private share when `mls_chat` merges them.
 fn count_ready_kept_timers(
     state: &crate::mls_state::LocalMlsStateV2,
     channel_id: &str,
@@ -589,8 +590,8 @@ fn count_ready_kept_timers(
         .map_or(0, |rows| {
             rows.iter()
                 .filter(|r| {
-                    r.decrypted_plaintext.is_some()
-                        && !r.hook_deferred
+                    ((r.decrypted_plaintext.is_some() && !r.hook_deferred)
+                        || crate::mls_state::is_past_gen_unreadable_pending_entry(r))
                         && r.retain_until_ms >= now_ms
                         && !crate::mls_state::is_staged_burned_pending_entry(r)
                 })
@@ -1695,10 +1696,14 @@ pub(super) async fn read_private_feed_sources(
                             if let Some(mid) = val["msg_id"].as_str()
                                 && let Ok(evt_raw) = parse_typed_id(IdKind::Event, mid)
                             {
-                                // Every fetched timer message must print in this read, even while
-                                // catching up (Doc 07 §1.5.3), unless already printed in an earlier
-                                // catch-up pass on this device or synced from another device.
-                                if timer_id_set.contains(mid) {
+                                // Every fetched timer message and every
+                                // `unavailable_past_generation_forward_secrecy` row must print in
+                                // this read, even while catching up (Doc 07 §1.5.3), unless
+                                // already printed in an earlier catch-up pass on this device or
+                                // synced from another device.
+                                let is_past_gen_unreadable = val["decrypt_status"].as_str()
+                                    == Some("unavailable_past_generation_forward_secrecy");
+                                if timer_id_set.contains(mid) || is_past_gen_unreadable {
                                     if prior_catchup_printed.contains(&evt_raw) {
                                         ctx.suppressed_shown_timers.insert(evt_raw);
                                         max_suppressed_catchup_timer =
