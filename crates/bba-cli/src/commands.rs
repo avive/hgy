@@ -3592,7 +3592,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                     Some("<index|text>"),
                     false,
                     Some("0"),
-                    "Zero-based choice index or choice label from `hgy poll show` (mutually exclusive with --choice-index and --choice-label; fails closed if a numeric value matches a different choice's label).",
+                    "Zero-based choice index or choice label from `hgy poll show` (mutually exclusive with --choice-index and --choice-label; fails closed if an in-range numeric index matches a different choice's label).",
                 ),
                 flag(
                     "--choice-index",
