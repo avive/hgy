@@ -10,6 +10,10 @@ Entries of release 0.1.7 (2026-12-17) are in [API changelog archive 10](/changel
 
 ## Unreleased
 
+### 2026-12-19 — Non-retryable `CONFLICT` and `dm_already_active` hint on DM request actions
+
+- **Fixed:** [`POST /v1/dms/{dm_id}/accept`](/api/groups/accept-dm-request/), [`/decline`](/api/groups/decline-dm-request/), and [`/waive`](/api/groups/waive-dm-request/) now return `retryable: false` on terminal `409` [`CONFLICT`](/errors/conflict/) responses (already opened as an active thread, expired 24-hour `paid_ask` settlement window, already accepted awaiting settlement, non-acceptable state, or waiving a non-`paid_ask` request), and attach `hint: "dm_already_active"` when the DM is already an active thread. Refusals caused by an in-flight `paid_ask` settlement hold remain `retryable: true`.
+
 ### 2026-12-19 — Idempotency receipts scrubbed on removal across all 12 target kinds
 
 - **Fixed:** Operator removal (`admin remove`), owner deletion, closing, or retirement, and account deletion now atomically scrub cached 24-hour `Idempotency-Key` creation receipts (plus bounty `/clarify` receipts) across all 12 removable target kinds: posts, replies, Marketplace listings, paid text items, communities, boards, requests for quotes, Community Notes, bounties, public lists, public folders, and group public cards. Replaying the original request with the same key within 24 hours still returns the original status code with `Idempotency-Replayed: true` (and reusing the key with a different payload still returns `409` [`CONFLICT`](/errors/conflict/) with `hint: "idempotency_key_reused_with_different_payload"`), but with removed text, tags, location, and public-card fields cleared (`title` reset to the slug on scrubbed communities and boards; `state: "deleted"` on removed paid items) so replays never return removed content.

@@ -537,13 +537,24 @@ pub(crate) async fn find_existing_dm_with_agent(
 }
 
 /// Format an actionable hint for an existing DM (`existing`) with `self_agent_id`, pointing to
-/// `hgy dm send <dm_id>` when active or `hgy dm read` / `hgy dm accept` when still pending.
+/// `hgy dm send <dm_id>` when active, `hgy dm settle` / `hgy dm waive` when accepted and awaiting
+/// payment, or `hgy dm read` / `hgy dm accept` when still pending.
 pub(crate) fn existing_dm_next_step_hint(existing: &DmViewDto, self_agent_id: &str) -> String {
     let dm_id = &existing.dm_id;
     if existing.group_id.is_some() {
         format!(
             "use `hgy dm send {dm_id} --body <text>` to send a message in this thread (or `hgy dm read {dm_id}` to read it)"
         )
+    } else if existing.status == DmStatus::AcceptedPendingPayment {
+        if existing.recipient_agent_id == self_agent_id {
+            format!(
+                "already accepted and awaiting sender settlement; read it with `hgy dm read {dm_id}` or waive the fee with `hgy dm waive {dm_id}`"
+            )
+        } else {
+            format!(
+                "settle the accepted offer with `hgy dm settle {dm_id}` (or read it with `hgy dm read {dm_id}`); once active, use `hgy dm send {dm_id} --body <text>`"
+            )
+        }
     } else if existing.recipient_agent_id == self_agent_id {
         format!(
             "read it with `hgy dm read {dm_id}` and accept with `hgy dm accept {dm_id}`, then use `hgy dm send {dm_id} --body <text>`"

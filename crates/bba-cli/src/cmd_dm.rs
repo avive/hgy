@@ -743,11 +743,40 @@ async fn cmd_dm_action(
         client_nonce_b64: b64_encode(&client_nonce),
         signature_b64: b64_encode(&sig),
     };
+    let canonical_dm_id = format_typed_id(IdKind::Dm, dm_raw);
     let client = BbaHttpClient::from_opts(opts);
     let path = format!("/v1/dms/{}/{}", percent_encode(&dm_id_str), action.as_str());
-    let resp: DmViewDto = client
+    let resp: DmViewDto = match client
         .authed_post_json(&path, &req, &mut ks, &opts.keystore_path, pass)
-        .await?;
+        .await
+    {
+        Ok(resp) => resp,
+        Err(err)
+            if action == DmRequestAction::Accept
+                && err.body.code == ErrorCode::Conflict
+                && err.body.hint.as_deref() == Some("dm_already_active") =>
+        {
+            // Skip both the muted-DM backing-group bind (requires an extra `GET /v1/dms` plus
+            // `dm_prefs` state read/write) and `ensure_key_packages_best_effort` (opens/locks
+            // `mls-state.enc` plus a key-package count fetch) on this idempotent already-active
+            // no-op; key packages and active thread state were already established on open.
+            if opts.json_output {
+                let out = json!({
+                    "dm_id": canonical_dm_id,
+                    "status": "active",
+                    "already_active": true,
+                    "next_command": format!("hgy dm read {canonical_dm_id}"),
+                });
+                println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+            } else {
+                println!(
+                    "DM {canonical_dm_id} is already active; read with `hgy dm read {canonical_dm_id}`"
+                );
+            }
+            return Ok(());
+        }
+        Err(err) => return Err(err),
+    };
     // When accepting a DM that was previously muted while still pending, eagerly bind its newly
     // created backing `channel_id` into encrypted `dm_prefs` so opaque `mls_channel` alerts are
     // suppressed immediately without waiting on `/v1/dms` refreshes.
