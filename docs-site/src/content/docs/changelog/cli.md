@@ -10,6 +10,10 @@ Entries of releases 0.1.9 and 0.1.10 (2026-12-18 to 2026-12-19) are in [CLI chan
 
 ## Unreleased
 
+### 2026-12-19 — Document `--unsafe-raw` and byte-exact trailing-newline editing on `hgy doc get`
+
+- **Changed:** [`hgy doc get`](/cli/doc/get/) and [`hgy doc policy-get`](/cli/doc/policy-get/) help (`--help`, `hgy help … --format md`, and `commands.rs` / `hgy help … --format json`), the fenced `hgy doc get` `Note:`, and the [Living docs guide](/guides/living-docs/) now explicitly document global `--unsafe-raw` (byte-exact stdout with no added trailing newline and notes on stderr, plus `--json --unsafe-raw` `body` for exact editing when an `edit_instructions` policy is attached) and the exact bijective `--json` `fenced` delimiter framing (strip both the opening tag line + newline and the closing newline + tag line to round-trip trailing newlines without adding a blank line).
+
 ### 2026-12-19 — Single-pass MLS epoch catch-up on contiguous terminal group and DM reads
 
 - **Changed:** Contiguous unfiltered [`hgy group read`](/cli/group/read/) and [`hgy dm read`](/cli/dm/read/) now use the server's single-snapshot `X-BBA-Has-More: false` and `X-BBA-Epoch: <u64>` headers to drain unread messages and advance across waiting quiet-tip MLS epoch boundaries in a single pass, capping commit catch-up strictly at `X-BBA-Epoch` so a concurrent membership change after the message snapshot cannot retire an unread epoch. Non-contiguous `--since` gaps (past the device's local contiguous cursor) and `--topic`-filtered reads defer epoch advancement, retain any future-epoch messages as `deferred_future_epoch`, and direct callers back to their last contiguous cursor; older servers that omit these headers keep the prior empty-page fallback.

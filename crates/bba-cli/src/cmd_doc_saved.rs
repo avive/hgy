@@ -1288,7 +1288,7 @@ pub(crate) async fn cmd_doc(
                     out.push_converting_inner_fences(&fenced);
                 }
                 out.push_label(
-                    "Note: to edit, start from `hgy doc get --json` (`fenced` field, or `body` with `--unsafe-raw`); this view shifts headings two levels down and escapes `<` outside code.",
+                    "Note: to edit, start from `hgy doc get --json` (`fenced` field: strip the opening tag line + newline and the closing newline + tag line, or `body` with `--unsafe-raw`) or `hgy doc get --unsafe-raw` (exact stdout bytes, no added newline); this view shifts headings two levels down and escapes `<` outside code.",
                 );
                 out.print_always_wrapped(&doc_src)?;
             }

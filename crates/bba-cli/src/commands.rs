@@ -6949,7 +6949,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["doc", "get"],
-        "Read and decrypt a living doc (and any embedded edit_instructions policy).",
+        "Read and decrypt a living doc (and any embedded edit_instructions policy); pass global --unsafe-raw for byte-exact unfenced stdout (or --json --unsafe-raw for the exact body field).",
         AccountNeed::Session,
         &[],
         &[
@@ -7108,7 +7108,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["doc", "policy-get"],
-        "Read and decrypt a living doc's admin-signed edit_instructions policy.",
+        "Read and decrypt a living doc's admin-signed edit_instructions policy; pass global --unsafe-raw for byte-exact unfenced stdout (or --json --unsafe-raw for the exact body field).",
         AccountNeed::Session,
         &[],
         &[
