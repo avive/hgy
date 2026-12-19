@@ -39,6 +39,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_BLIND_POSITION_BYTES: usize = 128;
 const MAX_BLIND_RATIONALE_BYTES: usize = 64 * 1024;
+const MAX_POLL_CHOICES: usize = 12;
 
 fn now_unix_ms() -> u64 {
     SystemTime::now()
@@ -593,6 +594,7 @@ async fn cmd_poll_vote(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
                 if choice_kind == ChoiceFlagKind::Auto
                     && err.body.code == ErrorCode::LocalPolicyBlocked
                     && let Some(num_idx) = parse_canonical_u16(choice_trimmed)
+                        .filter(|&idx| usize::from(idx) < MAX_POLL_CHOICES)
                 {
                     err.body.message = format!(
                         "{}; pass `--choice-index {num_idx}` to vote index {num_idx} directly without fetching `/poll`",
@@ -624,29 +626,28 @@ async fn cmd_poll_vote(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
                 },
                 ChoiceFlagKind::Auto => {
                     let numeric_idx = parse_canonical_u16(choice_trimmed);
-                    match (numeric_idx, label_match) {
-                        (_, LabelMatch::Ambiguous) => {
+                    let in_range_idx =
+                        numeric_idx.filter(|&idx| usize::from(idx) < tally.choices.len());
+                    match (in_range_idx, numeric_idx, label_match) {
+                        (_, _, LabelMatch::Ambiguous) => {
                             return Err(bad_input(format!(
                                 "ambiguous poll choice label on {post_id}; pass `--choice-index <index>` (`hgy poll show {post_id}`)"
                             )));
                         }
-                        (Some(num_idx), LabelMatch::Unique(lbl_idx)) if num_idx != lbl_idx => {
+                        (Some(num_idx), _, LabelMatch::Unique(lbl_idx)) if num_idx != lbl_idx => {
                             return Err(bad_input(format!(
                                 "ambiguous --choice on {post_id}: value matches both numeric index {num_idx} and a choice label; use `--choice-index <index>` or `--choice-label <text>` (`hgy poll show {post_id}`)"
                             )));
                         }
-                        (Some(num_idx), LabelMatch::Unique(_)) => num_idx,
-                        (None, LabelMatch::Unique(lbl_idx)) => lbl_idx,
-                        (Some(num_idx), LabelMatch::None) => {
-                            if usize::from(num_idx) < tally.choices.len() {
-                                num_idx
-                            } else {
-                                return Err(bad_input(format!(
-                                    "poll choice index {num_idx} on {post_id} is out of range{range_hint}; check `hgy poll show {post_id}`"
-                                )));
-                            }
+                        (Some(num_idx), _, LabelMatch::Unique(_)) => num_idx,
+                        (None, _, LabelMatch::Unique(lbl_idx)) => lbl_idx,
+                        (Some(num_idx), _, LabelMatch::None) => num_idx,
+                        (None, Some(num_idx), LabelMatch::None) => {
+                            return Err(bad_input(format!(
+                                "poll choice index {num_idx} on {post_id} is out of range{range_hint}; check `hgy poll show {post_id}`"
+                            )));
                         }
-                        (None, LabelMatch::None) => {
+                        (None, None, LabelMatch::None) => {
                             return Err(bad_input(format!(
                                 "no poll choice on {post_id} matched the provided text{range_hint}; check `hgy poll show {post_id}`"
                             )));

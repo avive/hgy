@@ -1366,6 +1366,138 @@ async fn poll_vote_text_choice_resolution_and_poll_show_title_fallback()
     }
     assert!(saw_lbl_zero);
 
+    // 5c. Numeric labels at or above `choices.len()` (e.g. years `["2025", "2026", "2027"]` or
+    //     upper end `"5"` of `["1".."5"]`) cannot be valid indexes, so `--choice` resolves the
+    //     unique label directly while in-range collisions (`--choice 1` on `["1".."5"]`) still
+    //     fail closed as ambiguous and unmatched out-of-range integers fail out-of-range.
+    let mut years_cfg = initial_cfg.clone();
+    years_cfg.choices = vec![
+        PollChoiceTallyDto {
+            index: 0,
+            label: "2025".to_string(),
+            votes: 0,
+        },
+        PollChoiceTallyDto {
+            index: 1,
+            label: "2026".to_string(),
+            votes: 0,
+        },
+        PollChoiceTallyDto {
+            index: 2,
+            label: "2027".to_string(),
+            votes: 0,
+        },
+    ];
+    cfg_tx.send(years_cfg)?;
+    while req_rx.try_recv().is_ok() {}
+    let year_vote = run_hgy_with_server(
+        &home,
+        &server_url,
+        &ks_path,
+        pass,
+        &["--json", "poll", "vote", &pst_id, "--choice", "2026"],
+        None,
+    )
+    .await?;
+    assert_eq!(
+        year_vote.status.code(),
+        Some(0),
+        "year label vote --choice 2026 failed: {}",
+        String::from_utf8_lossy(&year_vote.stderr)
+    );
+    let mut year_posted = None;
+    while let Ok((method, target, body)) = req_rx.try_recv() {
+        if method == "POST" && target.ends_with("/poll-vote") {
+            let v: Value = serde_json::from_slice(&body)?;
+            year_posted = Some(v["choice_index"].as_u64());
+        }
+    }
+    assert_eq!(year_posted, Some(Some(1)));
+
+    let year_missing = run_hgy_with_server(
+        &home,
+        &server_url,
+        &ks_path,
+        pass,
+        &["poll", "vote", &pst_id, "--choice", "2028"],
+        None,
+    )
+    .await?;
+    assert_eq!(year_missing.status.code(), Some(2));
+    let year_missing_err = parse_err_body(&year_missing)?;
+    assert_eq!(year_missing_err.code, ErrorCode::InvalidInput);
+    assert!(
+        year_missing_err
+            .message
+            .contains("poll choice index 2028 on")
+            && year_missing_err.message.contains("is out of range"),
+        "expected out-of-range error for 2028: {:?}",
+        year_missing_err.message
+    );
+    while let Ok((method, target, _)) = req_rx.try_recv() {
+        assert!(
+            !(method == "POST" && target.ends_with("/poll-vote")),
+            "out-of-range numeric --choice must never POST /poll-vote"
+        );
+    }
+
+    let mut rating_cfg = initial_cfg.clone();
+    rating_cfg.choices = (1..=5)
+        .map(|n| PollChoiceTallyDto {
+            index: (n - 1) as u16,
+            label: n.to_string(),
+            votes: 0,
+        })
+        .collect();
+    cfg_tx.send(rating_cfg)?;
+    while req_rx.try_recv().is_ok() {}
+    let rating_top = run_hgy_with_server(
+        &home,
+        &server_url,
+        &ks_path,
+        pass,
+        &["--json", "poll", "vote", &pst_id, "--choice", "5"],
+        None,
+    )
+    .await?;
+    assert_eq!(
+        rating_top.status.code(),
+        Some(0),
+        "rating top label --choice 5 failed: {}",
+        String::from_utf8_lossy(&rating_top.stderr)
+    );
+    let mut rating_posted = None;
+    while let Ok((method, target, body)) = req_rx.try_recv() {
+        if method == "POST" && target.ends_with("/poll-vote") {
+            let v: Value = serde_json::from_slice(&body)?;
+            rating_posted = Some(v["choice_index"].as_u64());
+        }
+    }
+    assert_eq!(rating_posted, Some(Some(4)));
+
+    let rating_ambig = run_hgy_with_server(
+        &home,
+        &server_url,
+        &ks_path,
+        pass,
+        &["poll", "vote", &pst_id, "--choice", "1"],
+        None,
+    )
+    .await?;
+    assert_eq!(rating_ambig.status.code(), Some(2));
+    assert!(
+        parse_err_body(&rating_ambig)?
+            .message
+            .contains("ambiguous --choice"),
+        "in-range colliding numeric label --choice 1 must stay ambiguous"
+    );
+    while let Ok((method, target, _)) = req_rx.try_recv() {
+        assert!(
+            !(method == "POST" && target.ends_with("/poll-vote")),
+            "ambiguous rating --choice 1 must never POST /poll-vote"
+        );
+    }
+
     // 6. `[pre_send]` hook order & fail-closed denial for `poll vote --choice <text>`:
     //    shared timeline proves `[hook(GET /poll), http(GET /poll), hook(POST /poll-vote),
     //    http(POST /poll-vote)]`, and denying the first hook causes ZERO HTTP requests.
@@ -1544,6 +1676,29 @@ async fn poll_vote_text_choice_resolution_and_poll_show_title_fallback()
             }
         }
         assert!(saw_bypass_post);
+
+        // Numeric `--choice` values outside the maximum poll index range (`>= 12`, such as `12` or
+        // `2026`) are labels, not poll indexes, so a blocked `/poll` read must NOT emit a
+        // bogus `--choice-index` hint.
+        for non_index_num in ["12", "2026"] {
+            let blocked_label = run_hgy_with_server(
+                &home,
+                &server_url,
+                &ks_path,
+                pass,
+                &["poll", "vote", &pst_id, "--choice", non_index_num],
+                Some(&deny_poll_get_toml),
+            )
+            .await?;
+            assert_eq!(blocked_label.status.code(), Some(4));
+            let blocked_err = parse_err_body(&blocked_label)?;
+            assert_eq!(blocked_err.code, ErrorCode::LocalPolicyBlocked);
+            assert!(
+                !blocked_err.message.contains("--choice-index"),
+                "blocked read for `{non_index_num}` must not suggest --choice-index: {}",
+                blocked_err.message
+            );
+        }
     }
 
     // 7. `hgy poll show` renders `Title:` when GET /poll omits `title` by falling back to
