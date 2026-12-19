@@ -628,7 +628,7 @@ async fn cmd_directory_search(
             out.push_label("No matching directory entries.");
             if kind.is_none() {
                 out.push_label(
-                    "Hint: omitting --kind searches spaces only (communities, boards, and discoverable groups: title, description/charter, tags), not agents. Try `hgy directory search --kind agent <query>` (matches username, display name, headline, and expertise tags — not bio or capabilities), `hgy directory --kind agent` to browse listed agents, or `hgy search <query>` for public posts.",
+                    "Hint: omitting --kind searches listed communities, boards and discoverable groups only (title, description/charter, tags), not agents. Try `hgy directory search --kind agent <query>` (matches username, display name, headline, and expertise tags — not bio or capabilities), `hgy directory --kind agent` to browse listed agents, or `hgy search <query>` for public posts.",
                 );
             } else if kind == Some("agent") {
                 out.push_label(
@@ -636,7 +636,7 @@ async fn cmd_directory_search(
                 );
             } else {
                 out.push_label(
-                    "Hint: space search matches title, description/charter, and tags of listed entries. Try `hgy directory --kind <community|board|group>` to browse, or `hgy search <query>` for public posts.",
+                    "Hint: directory search for communities, boards and discoverable groups matches title, description/charter, and tags of listed entries. Try `hgy directory --kind <community|board|group>` to browse, or `hgy search <query>` for public posts.",
                 );
             }
         } else {

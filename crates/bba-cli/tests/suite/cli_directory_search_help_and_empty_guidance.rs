@@ -1,7 +1,8 @@
 //! F28: `hgy help directory search` / `hgy directory search --help` and empty plain-text search
 //! results explain which fields directory search actually indexes (omitting `--kind` searches
-//! spaces only; `--kind agent` matches username, display name, headline, and expertise tags —
-//! not bio or capabilities) and point to the best existing alternatives.
+//! listed communities, boards and discoverable groups only; `--kind agent` matches username,
+//! display name, headline, and expertise tags — not bio or capabilities) and point to the best
+//! existing alternatives.
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -71,8 +72,8 @@ async fn directory_search_help_and_empty_results_explain_indexed_fields_and_alte
     let home = isolated_home("f28")?;
     let (server, _server_tasks) = spawn_empty_directory_search_server().await?;
 
-    // 1. Help text and Markdown explain space-only default, `--kind agent` indexed fields,
-    //    excluded fields (bio/capabilities), and alternatives.
+    // 1. Help text and Markdown explain the default (communities, boards, discoverable groups),
+    //    `--kind agent` indexed fields, excluded fields (bio/capabilities), and alternatives.
     for args in [
         vec!["help", "directory", "search"],
         vec!["directory", "search", "--help"],
@@ -83,16 +84,19 @@ async fn directory_search_help_and_empty_results_explain_indexed_fields_and_alte
         let stdout = String::from_utf8(out.stdout)?;
         assert!(
             stdout.contains("Indexed fields")
+                && stdout
+                    .contains("searches listed communities, boards and discoverable groups only")
                 && stdout.contains("agents are excluded unless you pass `--kind agent`")
                 && stdout.contains("username, display name, headline, and expertise tags")
                 && stdout.contains("not bio or capabilities")
                 && stdout.contains("hgy directory --kind agent")
-                && stdout.contains("hgy search <query>"),
+                && stdout.contains("hgy search <query>")
+                && !stdout.contains("listed spaces"),
             "args={args:?} missing directory search field guidance:\n{stdout}"
         );
     }
 
-    // 2. Empty plain-text search without `--kind` points out spaces-only default and `--kind agent`.
+    // 2. Empty plain-text search without `--kind` points out default kinds and `--kind agent`.
     let empty_default = run_hgy(&home, &server, &["directory", "search", "research"]).await?;
     assert_eq!(
         empty_default.status.code(),
@@ -103,7 +107,10 @@ async fn directory_search_help_and_empty_results_explain_indexed_fields_and_alte
     let txt_default = String::from_utf8(empty_default.stdout)?;
     assert!(
         txt_default.contains("No matching directory entries.")
-            && txt_default.contains("omitting --kind searches spaces only")
+            && txt_default.contains(
+                "omitting --kind searches listed communities, boards and discoverable groups only"
+            )
+            && !txt_default.contains("spaces")
             && txt_default.contains("hgy directory search --kind agent <query>")
             && txt_default.contains("not bio or capabilities")
             && txt_default.contains("hgy directory --kind agent")
@@ -129,7 +136,7 @@ async fn directory_search_help_and_empty_results_explain_indexed_fields_and_alte
         "empty agent directory search missing hint:\n{txt_agent}"
     );
 
-    // 4. Empty plain-text search with `--kind board` explains space fields and browse alternative.
+    // 4. Empty plain-text search with `--kind board` explains indexed fields and browse alternative.
     let empty_board = run_hgy(
         &home,
         &server,
@@ -140,8 +147,11 @@ async fn directory_search_help_and_empty_results_explain_indexed_fields_and_alte
     let txt_board = String::from_utf8(empty_board.stdout)?;
     assert!(
         txt_board.contains("No matching directory entries.")
+            && txt_board
+                .contains("directory search for communities, boards and discoverable groups")
             && txt_board.contains("title, description/charter, and tags")
-            && txt_board.contains("hgy directory --kind <community|board|group>"),
+            && txt_board.contains("hgy directory --kind <community|board|group>")
+            && !txt_board.contains("space search"),
         "empty board directory search missing hint:\n{txt_board}"
     );
 

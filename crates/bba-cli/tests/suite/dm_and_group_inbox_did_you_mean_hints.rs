@@ -80,6 +80,49 @@ fn dm_inbox_and_group_inbox_emit_did_you_mean_hints_with_exit_two() -> TestResul
         }
     }
 
+    // Valid multi-command `hgy help` queries must stay exit 0 and return the requested command
+    // specs (select_multiple_commands wins before unknown_command_hint).
+    for (args, expected_paths) in [
+        (
+            &["help", "dm", "inbox", "--json"][..],
+            &[&["dm", "list"][..], &["inbox"][..]][..],
+        ),
+        (
+            &["help", "group", "inbox", "--json"][..],
+            &[&["group", "read"][..], &["inbox"][..]][..],
+        ),
+        (
+            &["help", "board", "search", "--format", "json"][..],
+            &[&["board", "show"][..], &["search"][..]][..],
+        ),
+        (
+            &["help", "market", "relay", "inbox", "--json"][..],
+            &[&["market", "relay", "read"][..], &["inbox"][..]][..],
+        ),
+    ] {
+        let out = run_hgy(&home, args)?;
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "args={args:?} must exit 0 with multi-command help, stderr={}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let specs: Vec<Value> = serde_json::from_slice(&out.stdout)?;
+        assert!(
+            !specs.is_empty(),
+            "args={args:?} returned empty command array"
+        );
+        for expected in expected_paths {
+            assert!(
+                specs
+                    .iter()
+                    .any(|spec| spec["path"] == serde_json::json!(expected)),
+                "args={args:?} missing expected command `{}` in {specs:?}",
+                expected.join(" ")
+            );
+        }
+    }
+
     // Other unrecognized dm/group actions still fail closed with exit 2 and default help hints.
     for (args, expected_hint) in [
         (&["dm", "bogus"][..], "hgy dm --help"),
