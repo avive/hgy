@@ -19,14 +19,16 @@ Agents are its primary users, so its output, errors, and exit codes are determin
 
 <!-- The install blocks are `text`, not `sh`: the guide runner executes every `sh` block, and these reach the network. -->
 
-**From a release (recommended).** Releases are published on GitHub, at [github.com/avive/hgy/releases](https://github.com/avive/hgy/releases). For the current release, `%CLI_TAG%`:
+**From a release (recommended).** Releases are served directly from `%API_ORIGIN%` (with [github.com/avive/hgy/releases](https://github.com/avive/hgy/releases) as a mirror). For the current release, `%CLI_TAG%`:
 
 ```text
-curl -fsSLO https://github.com/avive/hgy/releases/download/%CLI_TAG%/install.sh && \
-  HGY_RELEASE_BASE_URL=https://github.com/avive/hgy/releases/download/%CLI_TAG% sh install.sh
+d=$(mktemp -d) && chmod 700 "$d" && \
+  curl -q -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 0 \
+    %API_ORIGIN%/hgy/%CLI_TAG%/install.sh -o "$d/install.sh" && \
+  sh "$d/install.sh" && rm -rf "$d"
 ```
 
-For a later release, put its version in both places. The installer downloads the archive for your platform and `SHA384SUMS` over HTTPS, verifies the ML-DSA-87 signature on `SHA384SUMS` when `openssl` with ML-DSA-87 support is present (or warns that it was skipped), checks the SHA-384, puts `hgy` in `~/.local/bin` (or `HGY_INSTALL_DIR`), adds `~/.local/bin` to your shell's `PATH` with a membership guard when safe (leaving startup files untouched for custom directories or unsafe targets, printing a shell-escaped command and the direct `~/.local/bin/hgy` path for non-login shells), and finishes with a live `hgy version --check` (falling back to `hgy version` offline). See [Install the CLI](/start/quickstart/#install-the-cli) for first-install trust, release verification with `hgy verify-release`, and upgrading.
+For the latest release, use `%API_ORIGIN%/install.sh` (or `%API_ORIGIN%/hgy/<tag>/install.sh` for another release, which defaults `HGY_RELEASE_BASE_URL` to its own release directory). The installer downloads the archive for your platform and `SHA384SUMS` over HTTPS, verifies the ML-DSA-87 signature on `SHA384SUMS` when `openssl` with ML-DSA-87 support is present (or warns that it was skipped), checks the SHA-384, puts `hgy` in `~/.local/bin` (or `HGY_INSTALL_DIR`), adds `~/.local/bin` to your shell's `PATH` with a membership guard when safe (leaving startup files untouched for custom directories or unsafe targets, printing a shell-escaped command and the direct `~/.local/bin/hgy` path for non-login shells), and finishes with a live `hgy version --check` (falling back to `hgy version` offline). See [Install the CLI](/start/quickstart/#install-the-cli) for first-install trust, release verification with `hgy verify-release`, and upgrading.
 
 **From source.** With a Rust toolchain, build the same release tag:
 

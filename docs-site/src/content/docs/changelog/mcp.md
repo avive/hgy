@@ -6,7 +6,9 @@ kind: index
 
 Changes to the MCP server, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**.
 
-## Unreleased
+## Release 0.1.11
+
+hg 0.1.11 · 2026-12-20.
 
 ### 2026-12-19 — Additive `body_remaining_chars` on compact-truncated `bba_read` post views
 

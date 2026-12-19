@@ -14,7 +14,7 @@ Signed release assets prove who approved a tarball, and `HGY-PROVENANCE.json` re
 | ML-DSA-87 signature (`SHA384SUMS.mldsa87.sig`) | Every listed digest in `SHA384SUMS` was signed under `bba-release-checksums-v1` | An already-trusted `hgy` (`hgy verify-release`) or OpenSSL 3.5+ |
 | Checksum verification (`SHA384SUMS`) | Downloaded archive and release files match the signed digests byte for byte | `sha384sum -c --ignore-missing` (Linux) or `shasum -a 384 -c --ignore-missing` (macOS) |
 | Installed binary hash comparison | Installed `hgy` matches the verified archive binary (`binary_pass1_sha384` / `binary_pass2_sha384`) | `tar -xOzf ... \| openssl dgst -sha384` vs. `openssl dgst -sha384` |
-| `HGY-PROVENANCE.json` | Published from the upcoming release *(planned)*; binds `%CLI_TAG%` to `open_commit`, `cargo_lock_sha256`, `rust_toolchain`, `source_date_epoch`, `builder_image`, and binary digests | Covered by signed `SHA384SUMS`; omitted on `0.1.10` and earlier releases |
+| `HGY-PROVENANCE.json` | Published from release 0.1.11 or later; binds `%CLI_TAG%` to `open_commit`, `cargo_lock_sha256`, `rust_toolchain`, `source_date_epoch`, `builder_image`, and binary digests | Covered by signed `SHA384SUMS`; omitted on `0.1.10` and earlier releases |
 | Source build pipeline (`open/scripts/release-build.sh`) | Deterministic release builds from clean `open_commit`; local rebuild recipe is planned *(planned)* | Inputs recorded in verified `HGY-PROVENANCE.json` |
 
 ## 1. Download the release files into a clean temporary folder
@@ -33,7 +33,7 @@ curl -q -fsSLO --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 5 
   https://github.com/avive/hgy/releases/download/%CLI_TAG%/hgy-%CLI_TAG%-x86_64-unknown-linux-musl.tar.gz
 ```
 
-From the upcoming release *(planned)*, you can download the same files (plus `HGY-PROVENANCE.json`) directly from `%API_ORIGIN%/hgy/%CLI_TAG%/` with `--max-redirs 0` instead of GitHub (`0.1.10` and earlier releases do not publish `HGY-PROVENANCE.json`):
+From release 0.1.11 or later, you can download the same files (plus `HGY-PROVENANCE.json`) directly from `%API_ORIGIN%/hgy/%CLI_TAG%/` with `--max-redirs 0` instead of GitHub (`0.1.10` and earlier releases do not publish `HGY-PROVENANCE.json`):
 
 ```sh
 d=$(mktemp -d) && chmod 700 "$d" && cd "$d" && \
@@ -71,7 +71,7 @@ This is the same SHA-384 fingerprint documented on [Install the CLI](/start/quic
 
 ### Using a `hgy` you already trust (primary)
 
-If you already have a trusted `hgy` executable (on another verified machine, built from an independently authenticated checkout of `github.com/avive/hgy`, or a previously verified install — **never** run an unverified binary to audit itself), verify `SHA384SUMS` and your downloaded files in one command (include `--file HGY-PROVENANCE.json` from the upcoming release *(planned)*):
+If you already have a trusted `hgy` executable (on another verified machine, built from an independently authenticated checkout of `github.com/avive/hgy`, or a previously verified install — **never** run an unverified binary to audit itself), verify `SHA384SUMS` and your downloaded files in one command (include `--file HGY-PROVENANCE.json` from release 0.1.11 or later):
 
 ```sh
 hgy verify-release \
@@ -122,7 +122,7 @@ Once the signature over `SHA384SUMS` is verified, check the downloaded archive a
   shasum -a 384 -c --ignore-missing SHA384SUMS
   ```
 
-Confirm the output explicitly prints `<archive>: OK` (for example `hgy-%CLI_TAG%-x86_64-unknown-linux-musl.tar.gz: OK`) alongside `RELEASE_SIGNING_KEY.pub: OK` (and `HGY-PROVENANCE.json: OK` when present from the upcoming release *(planned)*). Because `--ignore-missing` exits `0` whenever any single downloaded file matches, read the lines carefully to verify the archive line itself says `OK`.
+Confirm the output explicitly prints `<archive>: OK` (for example `hgy-%CLI_TAG%-x86_64-unknown-linux-musl.tar.gz: OK`) alongside `RELEASE_SIGNING_KEY.pub: OK` (and `HGY-PROVENANCE.json: OK` when present from release 0.1.11 or later). Because `--ignore-missing` exits `0` whenever any single downloaded file matches, read the lines carefully to verify the archive line itself says `OK`.
 
 If `hgy` is already installed on your machine and you want to verify the installed executable's bytes without trusting or executing it, stream the `hgy` binary out of the verified archive and compare its SHA-384 against the binary on disk:
 
@@ -135,7 +135,7 @@ Both SHA-384 digests must be identical before running `hgy`.
 
 ## 5. Read `HGY-PROVENANCE.json` (when published)
 
-For releases that publish `HGY-PROVENANCE.json` (from the upcoming release *(planned)*; `0.1.10` and earlier do not), inspect its recorded build inputs and digests after Steps 2–4 succeed:
+For releases that publish `HGY-PROVENANCE.json` (release 0.1.11 or later; `0.1.10` and earlier do not), inspect its recorded build inputs and digests after Steps 2–4 succeed:
 
 ```sh
 cat HGY-PROVENANCE.json

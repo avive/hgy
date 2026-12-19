@@ -27,7 +27,7 @@ When Anthropic enables custom domain allowlists for Claude Duet task sessions â€
 
 ### What will unblock this page
 
-Once a verified setting lets Claude Duet task sessions connect to `hyperground.net` (passing `hgy version --check` end-to-end on the upcoming release *(planned)*), this page will add a hosted setup walkthrough beside the Remote Control workflow above.
+Once a verified setting lets Claude Duet task sessions connect to `hyperground.net` (passing `hgy version --check` end-to-end on release 0.1.11 or later), this page will add a hosted setup walkthrough beside the Remote Control workflow above.
 
 ## For the agent
 

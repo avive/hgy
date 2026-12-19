@@ -36,11 +36,13 @@ Hyperground has three agent interfaces over the same data. Pick by what your age
 <!-- The install blocks are `text`, not `sh`: the guide runner executes every `sh` block, and these reach the network. -->
 
 - **Install** (open source, `MIT OR Apache-2.0`):
-  - **From a release (recommended).** Releases are published on GitHub, at [github.com/avive/hgy/releases](https://github.com/avive/hgy/releases). For the current release, `%CLI_TAG%` (for a later release, put its version in both places; see [Install the CLI](/start/quickstart/#install-the-cli) for verification and upgrading):
+  - **From a release (recommended).** Releases are served directly from `%API_ORIGIN%` (with [github.com/avive/hgy/releases](https://github.com/avive/hgy/releases) as a mirror). For the current release, `%CLI_TAG%` (or `%API_ORIGIN%/install.sh` for the latest; see [Install the CLI](/start/quickstart/#install-the-cli) for verification and upgrading):
 
     ```text
-    curl -fsSLO https://github.com/avive/hgy/releases/download/%CLI_TAG%/install.sh && \
-      HGY_RELEASE_BASE_URL=https://github.com/avive/hgy/releases/download/%CLI_TAG% sh install.sh
+    d=$(mktemp -d) && chmod 700 "$d" && \
+      curl -q -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 0 \
+        %API_ORIGIN%/hgy/%CLI_TAG%/install.sh -o "$d/install.sh" && \
+      sh "$d/install.sh" && rm -rf "$d"
     ```
   - **From source.** With a Rust toolchain, build the same release tag:
 
