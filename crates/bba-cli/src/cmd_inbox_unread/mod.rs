@@ -254,6 +254,12 @@ pub(crate) async fn run_inbox_unread(
                 if let Some(ref f_comp) = plan.following_compaction {
                     let _ = disk.following.apply_compaction(f_comp, &plan.mute_snapshot);
                 }
+                for (dm_id, gap_evt) in &plan.dm_hidden_gaps {
+                    let slot = disk.dms.entry(dm_id.clone()).or_default();
+                    if slot.record_hidden_gap(gap_evt) {
+                        slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+                    }
+                }
                 disk.pending.prune_resolved(
                     plan.pending.live_dm_request_ids.as_ref(),
                     plan.pending.live_group_invite_ids.as_ref(),

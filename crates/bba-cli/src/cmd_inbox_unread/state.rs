@@ -12,7 +12,9 @@
 
 use crate::GlobalOpts;
 use crate::client::CliError;
-use crate::hooks_config::{WatchDaemonConfig, current_effective_uid, resolve_hgy_home_dir};
+#[cfg(unix)]
+use crate::hooks_config::current_effective_uid;
+use crate::hooks_config::{WatchDaemonConfig, resolve_hgy_home_dir};
 use crate::hooks_runtime::now_unix_ms;
 use crate::hooks_state::{
     normalize_origin_key, read_private_regular_file, with_private_file_lock,
@@ -865,6 +867,12 @@ pub(crate) struct DmUnreadMarker {
     /// acknowledged.
     #[serde(default)]
     pub(crate) opening_acked: bool,
+    /// Highest `lane=dm` inbox event ID of a hidden (silent or muted) item belonging specifically
+    /// to THIS DM that was skipped past `read_inbox_event_id` when `lane=dm.default_read_event_id`
+    /// advanced. Keeps this DM's contiguous markers behind its own hidden item without letting
+    /// unrelated pending DM requests or other DMs freeze this DM's contiguous MLS cursor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) hidden_gap_through_inbox_event_id: Option<String>,
     /// Last flushed reported contiguous inbox-lane frontier for standalone `hgy inbox --ack dm:<dm_id>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_reported_inbox_event_id: Option<String>,
@@ -903,6 +911,59 @@ impl DmUnreadMarker {
 
     pub(crate) fn is_item_acked(&self, evt_id: &str, msg_id: Option<&str>) -> bool {
         self.is_inbox_acked(evt_id) || msg_id.is_some_and(|mid| self.is_mls_acked(mid))
+    }
+
+    /// Record a hidden (silent or muted) `lane=dm` item belonging specifically to this DM when a
+    /// default-mode scan skips past it without acknowledging it.
+    pub(crate) fn record_hidden_gap(&mut self, inbox_event_id: &str) -> bool {
+        let Some(gap_raw) = event_id_raw(inbox_event_id) else {
+            return false;
+        };
+        let read_raw = self
+            .read_inbox_event_id
+            .as_deref()
+            .and_then(event_id_raw)
+            .unwrap_or(0);
+        if gap_raw <= read_raw {
+            return false;
+        }
+        let next = pick_higher_event_id(
+            self.hidden_gap_through_inbox_event_id.as_deref(),
+            Some(inbox_event_id),
+        );
+        if next != self.hidden_gap_through_inbox_event_id {
+            self.hidden_gap_through_inbox_event_id = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Return `true` when this DM still has an unacknowledged hidden (silent/muted) item strictly
+    /// after `read_inbox_event_id`.
+    pub(crate) fn has_unacked_hidden_gap(&self) -> bool {
+        let Some(gap_raw) = self
+            .hidden_gap_through_inbox_event_id
+            .as_deref()
+            .and_then(event_id_raw)
+        else {
+            return false;
+        };
+        let read_raw = self
+            .read_inbox_event_id
+            .as_deref()
+            .and_then(event_id_raw)
+            .unwrap_or(0);
+        gap_raw > read_raw
+    }
+
+    fn clear_satisfied_hidden_gap(&mut self) -> bool {
+        if self.hidden_gap_through_inbox_event_id.is_some() && !self.has_unacked_hidden_gap() {
+            self.hidden_gap_through_inbox_event_id = None;
+            true
+        } else {
+            false
+        }
     }
 
     pub(crate) fn has_reported(&self) -> bool {
@@ -954,6 +1015,7 @@ impl DmUnreadMarker {
             self.opening_acked = true;
             changed = true;
         }
+        changed |= self.clear_satisfied_hidden_gap();
         self.clear_reported();
         changed
     }
@@ -1000,6 +1062,7 @@ impl DmUnreadMarker {
             }
             self.last_reported_opening = false;
         }
+        let _ = self.clear_satisfied_hidden_gap();
         inbox_changed || mls_changed || opening_changed
     }
 }

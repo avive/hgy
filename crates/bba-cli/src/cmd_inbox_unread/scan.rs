@@ -202,6 +202,10 @@ pub(crate) struct AckPlan {
     pub(crate) lane_compactions: BTreeMap<String, StreamCompaction>,
     pub(crate) group_compactions: BTreeMap<String, StreamCompaction>,
     pub(crate) following_compaction: Option<StreamCompaction>,
+    /// Per-DM highest skipped hidden (silent/muted) `lane=dm` event ID from a default-mode scan,
+    /// persisted on `DmUnreadMarker::hidden_gap_through_inbox_event_id` so only THAT DM falls back
+    /// to sparse acks when `lane=dm.default_read_event_id` moves past it.
+    pub(crate) dm_hidden_gaps: BTreeMap<String, String>,
     pub(crate) mute_snapshot: ActiveMuteSnapshot,
 }
 
@@ -772,7 +776,14 @@ pub(crate) async fn run_unread_scan(
             let mut compact_blocked = lane_fetched_past_read_gap;
             let mut default_compact_blocked = false;
             let mut dm_has_gap: BTreeSet<String> = BTreeSet::new();
+            let mut dm_hidden_gaps: BTreeMap<String, String> = BTreeMap::new();
             let mut skipped_silent_unacked = false;
+            let dm_has_prior_hidden_gap = |dm_id: &str| {
+                lane_fetched_past_read_gap
+                    && state.dms.get(dm_id).is_some_and(
+                        crate::cmd_inbox_unread::state::DmUnreadMarker::has_unacked_hidden_gap,
+                    )
+            };
 
             for item in &lane_items {
                 if event_id_raw(&item.event_id).is_none() {
@@ -795,7 +806,18 @@ pub(crate) async fn run_unread_scan(
                                 });
                                 if !acked {
                                     dm_has_gap.insert(dm_id.to_string());
+                                    if is_default_mode {
+                                        let slot =
+                                            dm_hidden_gaps.entry(dm_id.to_string()).or_default();
+                                        if let Some(next) = pick_higher_event_id(
+                                            (!slot.is_empty()).then_some(slot.as_str()),
+                                            Some(&item.event_id),
+                                        ) {
+                                            *slot = next;
+                                        }
+                                    }
                                 } else if !dm_has_gap.contains(dm_id)
+                                    && !dm_has_prior_hidden_gap(dm_id)
                                     && let Some(acc) = dm_acc.get_mut(dm_id)
                                 {
                                     acc.inbox_delta.advance_contiguous_only(&item.event_id);
@@ -811,7 +833,18 @@ pub(crate) async fn run_unread_scan(
                                 });
                                 if !acked {
                                     dm_has_gap.insert(dm.dm_id.clone());
+                                    if is_default_mode {
+                                        let slot =
+                                            dm_hidden_gaps.entry(dm.dm_id.clone()).or_default();
+                                        if let Some(next) = pick_higher_event_id(
+                                            (!slot.is_empty()).then_some(slot.as_str()),
+                                            Some(&item.event_id),
+                                        ) {
+                                            *slot = next;
+                                        }
+                                    }
                                 } else if !dm_has_gap.contains(&dm.dm_id)
+                                    && !dm_has_prior_hidden_gap(&dm.dm_id)
                                     && let Some(acc) = dm_acc.get_mut(&dm.dm_id)
                                 {
                                     acc.inbox_delta.advance_contiguous_only(&item.event_id);
@@ -994,6 +1027,13 @@ pub(crate) async fn run_unread_scan(
                             generic_lane_gap = true;
                             dm_has_gap.insert(dm_id.to_string());
                             if is_default_mode {
+                                let slot = dm_hidden_gaps.entry(dm_id.to_string()).or_default();
+                                if let Some(next) = pick_higher_event_id(
+                                    (!slot.is_empty()).then_some(slot.as_str()),
+                                    Some(&item.event_id),
+                                ) {
+                                    *slot = next;
+                                }
                                 if !default_compact_blocked {
                                     compaction.default_read_through = pick_higher_event_id(
                                         compaction.default_read_through.as_deref(),
@@ -1036,6 +1076,7 @@ pub(crate) async fn run_unread_scan(
                                 all_lane_delta.advance_default_contiguous_only(&item.event_id);
                             }
                             if !dm_has_gap.contains(dm_id)
+                                && !dm_has_prior_hidden_gap(dm_id)
                                 && let Some(acc) = dm_acc.get_mut(dm_id)
                             {
                                 acc.inbox_delta.advance_contiguous_only(&item.event_id);
@@ -1070,13 +1111,8 @@ pub(crate) async fn run_unread_scan(
                         if lane_has_more {
                             entry.has_more = true;
                         }
-                        let dm_in_gap = dm_has_gap.contains(dm_id)
-                            || (lane_fetched_past_read_gap
-                                && marker
-                                    .and_then(|m| m.read_inbox_event_id.as_deref())
-                                    .and_then(event_id_raw)
-                                    .unwrap_or(0)
-                                    < lane_fetch_raw);
+                        let dm_in_gap =
+                            dm_has_gap.contains(dm_id) || dm_has_prior_hidden_gap(dm_id);
                         if dm_in_gap {
                             entry.inbox_delta.insert_individual(&item.event_id);
                         } else {
@@ -1131,6 +1167,13 @@ pub(crate) async fn run_unread_scan(
                                 generic_lane_gap = true;
                                 dm_has_gap.insert(dm.dm_id.clone());
                                 if is_default_mode {
+                                    let slot = dm_hidden_gaps.entry(dm.dm_id.clone()).or_default();
+                                    if let Some(next) = pick_higher_event_id(
+                                        (!slot.is_empty()).then_some(slot.as_str()),
+                                        Some(&item.event_id),
+                                    ) {
+                                        *slot = next;
+                                    }
                                     if !default_compact_blocked {
                                         compaction.default_read_through = pick_higher_event_id(
                                             compaction.default_read_through.as_deref(),
@@ -1174,6 +1217,7 @@ pub(crate) async fn run_unread_scan(
                                     all_lane_delta.advance_default_contiguous_only(&item.event_id);
                                 }
                                 if !dm_has_gap.contains(&dm.dm_id)
+                                    && !dm_has_prior_hidden_gap(&dm.dm_id)
                                     && let Some(acc) = dm_acc.get_mut(&dm.dm_id)
                                 {
                                     acc.inbox_delta.advance_contiguous_only(&item.event_id);
@@ -1207,14 +1251,7 @@ pub(crate) async fn run_unread_scan(
                                 Some(display_id),
                             );
                             let dm_in_gap = dm_has_gap.contains(&dm.dm_id)
-                                || (lane_fetched_past_read_gap
-                                    && state
-                                        .dms
-                                        .get(&dm.dm_id)
-                                        .and_then(|m| m.read_inbox_event_id.as_deref())
-                                        .and_then(event_id_raw)
-                                        .unwrap_or(0)
-                                        < lane_fetch_raw);
+                                || dm_has_prior_hidden_gap(&dm.dm_id);
                             if dm_in_gap {
                                 entry.inbox_delta.insert_individual(&item.event_id);
                                 if let Some(ref mid) = item.msg_id {
@@ -1421,6 +1458,9 @@ pub(crate) async fn run_unread_scan(
                     .ack_plan
                     .lane_compactions
                     .insert("dm".to_string(), compaction);
+            }
+            if !dm_hidden_gaps.is_empty() {
+                report.ack_plan.dm_hidden_gaps = dm_hidden_gaps;
             }
         } else {
             let lane_marker = state.inbox_lanes.get(lane);
