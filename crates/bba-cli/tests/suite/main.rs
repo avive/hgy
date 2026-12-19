@@ -40,6 +40,7 @@ mod cli_group_directory_missing_id_and_private_card_hints;
 mod cli_group_list_withholds_cached_name_on_broken_hooks;
 mod cli_group_send_notify_non_member_warning;
 mod cli_group_unknown_args_and_help_hint;
+mod cli_guide_topics_refusal_hint;
 mod cli_help_read_inbox_ergonomics;
 mod cli_http_connection_reuse;
 mod cli_http_date_header_parsing;

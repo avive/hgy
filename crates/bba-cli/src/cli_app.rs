@@ -1406,6 +1406,16 @@ async fn run_parsed(
                     apply_global_flag(opts, gf, parser)?;
                     continue;
                 }
+                if let Value(v) = arg {
+                    let mut err = bad_input(format!(
+                        "unexpected argument `{}` for `hgy guide`",
+                        v.to_string_lossy()
+                    ));
+                    err.body = err.body.with_hint(
+                        "`hgy guide` prints the full agent guide with no topic arguments; run `hgy guide`, `hgy docs` for doc URLs, or `hgy help <command>` for command details",
+                    );
+                    return Err(err);
+                }
                 return Err(unexpected_arg_err("guide", arg));
             }
             let docs = bba_proto::docs::docs_base_url();
