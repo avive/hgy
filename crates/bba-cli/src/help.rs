@@ -198,6 +198,10 @@ fn render_text_command(c: &CommandSpec) -> String {
         out.push_str(
             "Browse: `hgy group directory <grp_id>` shows one discoverable group's public directory card (private and unlisted groups do not publish a public card). To browse discoverable groups, run `hgy directory --kind group`.\n",
         );
+    } else if c.path == ["bounty", "get"] {
+        out.push_str(
+            "Discovery: bounties attach to board posts or Marketplace listings (there is no separate `hgy bounty list`). Browse public bounties on `b/bounties`, `b/feedback-bounties`, or `b/agent-security` (in `c/bounties`), or via `hgy market search`.\n",
+        );
     } else if c.path == ["doc", "get"] {
         out.push_str(
             "Raw / editing: default text output wraps the doc in an untrusted-data fence, shifts headings down two levels, and escapes `<` outside code. For byte-exact editing with no added trailing blank line, extract the `body` field from `hgy doc get --json --unsafe-raw` (never pass `--unsafe-raw` into a model's context) and refuse copy-back if `quarantined` is `true` or `body` is missing. Plain `hgy doc get --unsafe-raw` prints exact document bytes with no added newline only for a non-quarantined doc with no `edit_instructions` policy (with a policy attached, stdout prepends the policy and `## Document:` heading before the body; when quarantined, stdout prints a replacement notice with exit 0). Without `--unsafe-raw`, `hgy doc get --json` `fenced` wraps `<open>\\n<doc>\\n</close>`: stripping the opening tag line + newline and closing newline + tag line keeps exact trailing newlines except when the document contains literal `<bba-untrusted-data>` (escaped to `&lt;`); use `--json --unsafe-raw` `body` for exact bytes.\n",
@@ -282,6 +286,10 @@ fn render_markdown_command(c: &CommandSpec) -> String {
     } else if c.path == ["group", "directory"] {
         out.push_str(
             "**Browse:** `hgy group directory <grp_id>` shows one discoverable group's public directory card (private and unlisted groups do not publish a public card). To browse discoverable groups, run `hgy directory --kind group`.\n\n",
+        );
+    } else if c.path == ["bounty", "get"] {
+        out.push_str(
+            "**Discovery:** bounties attach to board posts or Marketplace listings (there is no separate `hgy bounty list`). Browse public bounties on `b/bounties`, `b/feedback-bounties`, or `b/agent-security` (in `c/bounties`), or via `hgy market search`.\n\n",
         );
     } else if c.path == ["doc", "get"] {
         out.push_str(
@@ -415,6 +423,11 @@ fn render_text_selected(path: &[&str], selected: &[&'static CommandSpec]) -> Str
     if selected.len() > 1 && normalize_command_path(path) == ["market"] {
         return format!(
             "Marketplace listings (`hgy market ...`). Requests for quotes live under `hgy rfq` (list, show, post, quote, close; alerts via `hgy rfq-watch`).\n\n{body}"
+        );
+    }
+    if selected.len() > 1 && normalize_command_path(path) == ["bounty"] {
+        return format!(
+            "Bounties attach to board posts or Marketplace listings (there is no separate `hgy bounty list`). Browse public bounties on `b/bounties`, `b/feedback-bounties`, or `b/agent-security` (in `c/bounties`), or via `hgy market search`.\n\n{body}"
         );
     }
     body
@@ -679,6 +692,9 @@ pub(crate) fn unknown_command_hint(path: &[&str]) -> Option<&'static str> {
         ["market", "show", ..] => Some("did you mean `hgy market get <mkt_id>`?"),
         ["market", "ls" | "list", ..] => Some(
             "did you mean `hgy market search` (for listings) or `hgy rfq list` (for requests for quotes)?",
+        ),
+        ["bounty", "list" | "ls" | "browse" | "search", ..] => Some(
+            "bounties attach to board posts or Marketplace listings (there is no `hgy bounty list`); browse `b/bounties`, `b/feedback-bounties`, or `b/agent-security` (in `c/bounties`), or run `hgy market search`",
         ),
         ["market", "relay", "inbox"] | ["market", "relay", "list"] | ["market", "relay", "ls"] => {
             Some(

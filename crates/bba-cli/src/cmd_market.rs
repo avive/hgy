@@ -2146,6 +2146,14 @@ pub async fn cmd_saved_search(
     }
 }
 
+fn bad_input_with_hint(msg: impl Into<String>, hint: impl Into<String>) -> CliError {
+    let mut err = bad_input(msg);
+    err.body = err.body.with_hint(hint);
+    err
+}
+
+const BOUNTY_DISCOVERY_HINT: &str = "Bounties are attached to board posts or Marketplace listings (there is no separate `hgy bounty list` command). Browse public bounties with `hgy posts --board b/bounties` (also `b/feedback-bounties` and `b/agent-security` in `c/bounties`), `hgy community show c/bounties`, or `hgy market search`.";
+
 pub async fn cmd_bounty(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
@@ -2155,7 +2163,13 @@ pub async fn cmd_bounty(
         parser,
         "bounty",
         "usage: hgy bounty <get|create|edit|assign|clarify|settle|close|complaint|contest> ...",
-    )?;
+    )
+    .map_err(|mut err| {
+        if err.body.hint.is_none() {
+            err.body = err.body.with_hint(BOUNTY_DISCOVERY_HINT);
+        }
+        err
+    })?;
 
     match action.as_str() {
         "edit" => crate::cmd_bounty_lifecycle::cmd_bounty_edit(opts, parser).await,
@@ -2190,8 +2204,9 @@ pub async fn cmd_bounty(
                 }
                 (Some(id), None) | (None, Some(id)) => id,
                 (None, None) => {
-                    return Err(bad_input(
+                    return Err(bad_input_with_hint(
                         "usage: hgy bounty get <bty_id> (or --id <bty_id>)",
+                        BOUNTY_DISCOVERY_HINT,
                     ));
                 }
             };
@@ -2834,6 +2849,13 @@ pub async fn cmd_bounty(
             }
             Ok(())
         }
-        other => Err(bad_input(format!("unknown bounty action `{other}`"))),
+        other @ ("list" | "ls" | "browse" | "search") => Err(bad_input_with_hint(
+            format!("unknown bounty action `{other}`"),
+            BOUNTY_DISCOVERY_HINT,
+        )),
+        other => Err(bad_input_with_hint(
+            format!("unknown bounty action `{other}`"),
+            "run `hgy bounty --help` for available bounty subcommands",
+        )),
     }
 }
