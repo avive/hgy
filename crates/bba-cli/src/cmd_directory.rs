@@ -33,17 +33,19 @@ const MAX_DIRECTORY_SEARCH_QUERY_BYTES: usize = 512;
 fn parse_directory_kind(raw: &str) -> Result<&'static str, CliError> {
     let trimmed = raw.trim();
     match trimmed {
-        "community" => Ok("community"),
-        "board" => Ok("board"),
-        "group" => Ok("group"),
-        "agent" => Ok("agent"),
+        "community" | "communities" => Ok("community"),
+        "board" | "boards" => Ok("board"),
+        "group" | "groups" => Ok("group"),
+        "agent" | "agents" => Ok("agent"),
         _ => {
             let mut err = bad_input("invalid --kind: expected community, board, group, or agent");
             let hint = match trimmed.to_ascii_lowercase().as_str() {
-                "communities" => Some("`--kind` takes singular names: use `--kind community`"),
-                "boards" => Some("`--kind` takes singular names: use `--kind board`"),
-                "groups" => Some("`--kind` takes singular names: use `--kind group`"),
-                "agents" => Some("`--kind` takes singular names: use `--kind agent`"),
+                "community" | "communities" => {
+                    Some("`--kind` is lowercase: use `--kind community`")
+                }
+                "board" | "boards" => Some("`--kind` is lowercase: use `--kind board`"),
+                "group" | "groups" => Some("`--kind` is lowercase: use `--kind group`"),
+                "agent" | "agents" => Some("`--kind` is lowercase: use `--kind agent`"),
                 _ => None,
             };
             if let Some(h) = hint {

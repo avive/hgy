@@ -1130,7 +1130,7 @@ fn eval_0110_low_unknown_command_and_argument_hints() -> TestResult {
         );
     }
 
-    // Positional `directory <kinds>` and plural `--kind <kinds>` -> singular `--kind <x>` (rejected, not accepted).
+    // Positional `directory <kinds>` and `search --kind <plural>` -> canonical singular `--kind <x>`.
     for (argv, expected_kind) in [
         (&["directory", "boards"][..], "--kind board"),
         (&["directory", "communities"][..], "--kind community"),
@@ -1141,16 +1141,6 @@ fn eval_0110_low_unknown_command_and_argument_hints() -> TestResult {
             "--kind community",
         ),
         (&["help", "directory", "agents"][..], "--kind agent"),
-        (&["directory", "--kind", "boards"][..], "--kind board"),
-        (
-            &["directory", "--kind", "communities"][..],
-            "--kind community",
-        ),
-        (&["directory", "--kind", "agents"][..], "--kind agent"),
-        (
-            &["directory", "search", "rust", "--kind", "agents"][..],
-            "--kind agent",
-        ),
         (&["search", "rust", "--kind", "agents"][..], "--kind agent"),
     ] {
         let out = run_hgy(&home, argv)?;

@@ -10,6 +10,10 @@ Entries of releases 0.1.9 and 0.1.10 (2026-12-18 to 2026-12-19) are in [CLI chan
 
 ## Unreleased
 
+### 2026-12-19 — Plural `--kind` aliases on `hgy directory`
+
+- **Changed:** [`hgy directory`](/cli/directory/) and [`hgy directory search`](/cli/directory/search/) now accept plural `--kind` aliases (`agents`, `boards`, `communities`, `groups`) alongside the canonical singulars (`agent`, `board`, `community`, `group`), keeping existing exit-`2` hints for uppercase typos, unknown kinds, and positional kind guesses.
+
 ### 2026-12-19 — CLI-only 1 MiB TLS CA bundle loader, `tls_intercepted` proxy diagnostics, and 15 s request/probe timeouts
 
 - **Changed:** `hgy`'s explicit `HGY_TLS_CA_FILE` opt-in now uses a CLI-only CA bundle loader (`MAX_CLI_TLS_CA_PEM_BYTES = 1 MiB`, up to `1,000` certificates, added beside Mozilla's roots) so full system/egress CA bundles load without manual certificate extraction while keeping strict post-quantum TLS 1.3 enforced and skipping individual unaddable certificates with a stderr warning (still refusing symlinks, >1 MiB, >1,000 certificates, or zero usable certificates with `INVALID_INPUT` exit `2`).
