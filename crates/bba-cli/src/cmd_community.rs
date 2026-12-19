@@ -974,7 +974,7 @@ fn push_insights_window(out: &mut TextOutputBuilder, label: &'static str, w: &In
         .u64(w.members_gained)
         .lit(" / -")
         .u64(w.members_lost)
-        .lit(" members | ")
+        .lit(" members | published: ")
         .u64(w.threads_published)
         .lit(" threads, ")
         .u64(w.replies_published)
@@ -1053,6 +1053,9 @@ async fn cmd_community_insights(
             .finish();
         push_insights_window(&mut out, "last_7_days", &insights.last_7_days);
         push_insights_window(&mut out, "last_30_days", &insights.last_30_days);
+        out.header()
+            .lit("Note: thread, reply, and question counts are published totals for each window (including posts later removed).")
+            .finish();
         out.print_always_wrapped("community_insights")?;
     }
     Ok(())

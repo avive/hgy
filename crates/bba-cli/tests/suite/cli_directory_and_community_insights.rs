@@ -675,6 +675,12 @@ async fn community_insights_reads_slug_and_typed_id_plain_and_json() -> TestResu
     assert!(txt.contains("c/rust-hub"));
     assert!(txt.contains("last_7_days"));
     assert!(txt.contains("last_30_days"));
+    assert!(
+        txt.contains("published: 30 threads, 110 replies")
+            && txt.contains("published: 95 threads, 410 replies")
+            && txt.contains("published totals for each window (including posts later removed)"),
+        "plain-text community insights must label counts as published totals including removed posts:\n{txt}"
+    );
     assert!(txt.contains("1\u{2013}5 min (n=10)"));
     assert!(txt.contains("5\u{2013}30 min (n=9)"));
     assert!(!txt.contains("60000..300000ms"));
