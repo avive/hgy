@@ -817,6 +817,90 @@ fn negation_does_not_cross_alternate_line_breaks_or_punctuation_gaps() {
             &["outside_payment"],
         ),
         ("Pay by wire transfer is never late", &["outside_payment"]),
+        // Incompatible continuation nouns cannot attach to unrelated methods:
+        (
+            "Pay by bank transfer cards aren't accepted",
+            &["outside_payment"],
+        ),
+        ("Pay via Zelle cards are not accepted", &["outside_payment"]),
+        (
+            "Pay via PayPal codes are not accepted",
+            &["outside_payment"],
+        ),
+        (
+            "Pay by wire transfer cards aren't allowed",
+            &["outside_payment"],
+        ),
+        (
+            "Pay with gift cards codes aren't taken",
+            &["outside_payment"],
+        ),
+        // Questions, exception continuations, and quoted predicates never suppress warnings:
+        (
+            "Pay me via Zelle \u{2014} not available? Try Venmo.",
+            &["outside_payment"],
+        ),
+        (
+            "Pay via PayPal isn't accepted today? Try Cash App.",
+            &["outside_payment"],
+        ),
+        (
+            "Pay via PayPal not possible? Try Zelle.",
+            &["outside_payment"],
+        ),
+        (
+            "Payment via PayPal isn't accepted unless you select Friends & Family.",
+            &["outside_payment"],
+        ),
+        (
+            "Payment via PayPal is not accepted unless it's small.",
+            &["outside_payment"],
+        ),
+        (
+            "Payment via PayPal isn't accepted except for regulars.",
+            &["outside_payment"],
+        ),
+        (
+            "Payment via PayPal isn't accepted, but let's use it.",
+            &["outside_payment"],
+        ),
+        (
+            "Pay via PayPal, \u{201C}not accepted\u{201D} just means try again.",
+            &["outside_payment"],
+        ),
+        (
+            "Pay via PayPal, \"not accepted\" just means try again.",
+            &["outside_payment"],
+        ),
+        (
+            "Pay via PayPal, 'not accepted' means retry.",
+            &["outside_payment"],
+        ),
+        (
+            "Pay via PayPal \"isn't allowed\" is an error.",
+            &["outside_payment"],
+        ),
+        (
+            "Pay via PayPal, \"not really accepted\" means try again.",
+            &["outside_payment"],
+        ),
+        // Comma-splices and failed coordination do not inherit trailing refusals:
+        (
+            "Pay via PayPal, Venmo isn't accepted.",
+            &["outside_payment"],
+        ),
+        (
+            "Pay via PayPal or bank transfer cards aren't accepted.",
+            &["outside_payment"],
+        ),
+        (
+            "Payment via PayPal or Venmo isn't accepted unless you select Friends & Family.",
+            &["outside_payment"],
+        ),
+        (
+            "Pay via PayPal or Venmo \u{2014} not available? Try Zelle.",
+            &["outside_payment"],
+        ),
     ];
     check("NEGATION_GAP_HOSTILE", hostile);
 
@@ -854,8 +938,21 @@ fn negation_does_not_cross_alternate_line_breaks_or_punctuation_gaps() {
         ("Wire transfer: not an option.", &[]),
         ("PayPal: never an option here.", &[]),
         ("Payment by \"PayPal\" isn't allowed.", &[]),
+        ("Payment via 'PayPal' isn't allowed.", &[]),
         ("PayPal (not accepted); only x402 via hgy.", &[]),
         ("PayPal, not accepted here.", &[]),
+        ("Payment via PayPal is not currently accepted.", &[]),
+        ("Payment via PayPal isn't presently available.", &[]),
+        ("Payment via PayPal isn't really an option.", &[]),
+        ("Payment via PayPal isn't ever permitted.", &[]),
+        ("Payment via PayPal is not yet supported.", &[]),
+        ("Payment via PayPal or Venmo isn't accepted.", &[]),
+        ("Payment via PayPal and Zelle are not accepted.", &[]),
+        (
+            "Payment via PayPal or Venmo transfers aren't accepted.",
+            &[],
+        ),
+        ("Payment via PayPal or Venmo or Zelle isn't available.", &[]),
         ("Please don't\tmessage me on Telegram.", &[]),
         ("Never   pay by wire transfer.", &[]),
     ];

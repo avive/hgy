@@ -23,6 +23,11 @@ pub(super) struct Text<'a> {
     pub(super) s: &'a str,
     /// Clause index per byte (and one past the end).
     clause: Vec<u32>,
+    /// Whether clause `id` ended on a `?`.
+    clause_is_question: Vec<bool>,
+    /// Highest token index in clause `id` matching an exception conjunction (`unless`, `except`,
+    /// `but`).
+    clause_last_exception: Vec<Option<usize>>,
     /// Token byte spans, in order.
     toks: Vec<(usize, usize)>,
 }
@@ -42,6 +47,7 @@ impl<'a> Text<'a> {
     pub(super) fn new(s: &'a str) -> Self {
         let chars: Vec<(usize, char)> = s.char_indices().collect();
         let mut clause = vec![0u32; s.len() + 1];
+        let mut clause_is_question = Vec::new();
         let mut id = 0u32;
         for (idx, &(byte_pos, c)) in chars.iter().enumerate() {
             let next_byte = chars.get(idx + 1).map_or(s.len(), |&(b, _)| b);
@@ -60,6 +66,9 @@ impl<'a> Text<'a> {
                     chars.get(k).is_none_or(|&(_, ch)| ch.is_whitespace())
                 });
             if breaks {
+                if clause_is_question.len() == id as usize {
+                    clause_is_question.push(c == '?');
+                }
                 id = id.saturating_add(1);
             }
         }
@@ -106,7 +115,28 @@ impl<'a> Text<'a> {
             }
             k = m;
         }
-        Self { s, clause, toks }
+
+        let mut clause_last_exception = vec![None; id as usize + 1];
+        for (tok_idx, &(ts, te)) in toks.iter().enumerate() {
+            if let Some(t) = s.get(ts..te)
+                && ["unless", "except", "but"]
+                    .iter()
+                    .any(|w| t.eq_ignore_ascii_case(w))
+            {
+                let c = clause.get(ts).copied().unwrap_or(0) as usize;
+                if let Some(slot) = clause_last_exception.get_mut(c) {
+                    *slot = Some(tok_idx);
+                }
+            }
+        }
+
+        Self {
+            s,
+            clause,
+            clause_is_question,
+            clause_last_exception,
+            toks,
+        }
     }
 
     pub(super) fn len(&self) -> usize {
@@ -138,6 +168,17 @@ impl<'a> Text<'a> {
     pub(super) fn gap_before(&self, i: usize) -> &'a str {
         let from = if i == 0 { 0 } else { self.span(i - 1).1 };
         let to = self.span(i).0;
+        self.s.get(from..to).unwrap_or("")
+    }
+
+    /// The text after token `i` up to token `i + 1` (or the end of the text).
+    fn gap_after(&self, i: usize) -> &'a str {
+        let from = self.span(i).1;
+        let to = if i + 1 < self.len() {
+            self.span(i + 1).0
+        } else {
+            self.s.len()
+        };
         self.s.get(from..to).unwrap_or("")
     }
 
@@ -181,7 +222,7 @@ impl<'a> Text<'a> {
     /// containing only horizontal whitespace and Markdown emphasis markers (`*`, `_`; never `~`
     /// strikethrough), and at least one horizontal whitespace character (so `no*Pay` without a
     /// space cannot bridge).
-    fn neg_gap_ok(&self, i: usize) -> bool {
+    pub(super) fn neg_gap_ok(&self, i: usize) -> bool {
         if i == 0 || self.tok_clause(i - 1) != self.tok_clause(i) {
             return false;
         }
@@ -258,26 +299,32 @@ impl<'a> Text<'a> {
     }
 
     /// NEG2 (payment methods): right after the method token (`end_tok`), or after one directly
-    /// attached method-continuation noun (`payment`/`payments`/`transfer`/`transfers`/`card`/
-    /// `cards`/`code`/`codes` across [`Self::neg_gap_ok`], never across commas, colons, parens, or
-    /// unrelated subjects), in the same clause (with no `.`, closing bracket/paren, or line break
-    /// before the predicate), match a payment-refusal predicate:
+    /// attached compatible continuation noun from `method_nouns` across [`Self::neg_gap_ok`]
+    /// (never across commas, colons, parens, or unrelated subjects), in the same clause (with no
+    /// `.`, closing bracket/paren, or line break before the predicate), match a payment-refusal
+    /// predicate:
     /// - `isn't` / `isnt` / `aren't` / `arent`, OR
     /// - `is` / `are` followed directly by `not` / `never`, OR
     /// - `not` / `never`,
     ///
     /// where the negator (`not`/`never`/`isn't`/`isnt`/`aren't`/`arent`) is followed directly
-    /// across [`Self::neg_gap_ok`] by a refusal word (`accepted`, `allowed`, `permitted`,
+    /// across [`Self::neg_gap_ok`] (optionally after one narrow adverb: `currently`, `presently`,
+    /// `really`, `ever`, `yet`) by a refusal word (`accepted`, `allowed`, `permitted`,
     /// `supported`, `taken`, `used`, `ok`, `okay`, `fine`, `welcome`, `possible`, `available`) or
     /// by `an option`.
+    ///
+    /// Suppression is rejected when the refusal sits in a question (`?`), has an opening/closing
+    /// quote directly on the predicate (`"not accepted"`, `“not accepted”`, `'not accepted'`, while
+    /// keeping quoted method names like `Payment by "PayPal" isn't allowed.` silent), or is
+    /// followed in the same clause by an exception continuation (`unless`, `except`, `but`).
     ///
     /// Restricting both subject attachment and predicate tails keeps genuine method disclaimers
     /// (`Payment via PayPal: not accepted.`, `Payment by "PayPal" isn't allowed.`,
     /// `PayPal payments are not accepted.`, `PayPal (not accepted)`) silent while catching both
     /// non-refusal copula bypasses (`Pay via PayPal, fee is not included`, `Pay me via PayPal: it
-    /// is not an issue at all`) and trailing new-subject clauses (`Pay via PayPal, refund is not
-    /// accepted`).
-    pub(super) fn negated_after(&self, end_tok: usize) -> bool {
+    /// is not an issue at all`), incompatible-noun bypasses (`Pay by bank transfer cards aren't
+    /// accepted`), and trailing new-subject clauses (`Pay via PayPal, refund is not accepted`).
+    pub(super) fn negated_after(&self, end_tok: usize, method_nouns: &[&str]) -> bool {
         const REFUSAL_WORDS: &[&str] = &[
             "accepted",
             "allowed",
@@ -292,23 +339,21 @@ impl<'a> Text<'a> {
             "possible",
             "available",
         ];
-        const METHOD_NOUNS: &[&str] = &[
-            "payment",
-            "payments",
-            "transfer",
-            "transfers",
-            "card",
-            "cards",
-            "code",
-            "codes",
-        ];
         let Some(last) = end_tok.checked_sub(1) else {
             return false;
         };
         let clause = self.tok_clause(last);
+        if self
+            .clause_is_question
+            .get(clause as usize)
+            .copied()
+            .unwrap_or(false)
+        {
+            return false;
+        }
         let max_k = if end_tok < self.len()
             && self.neg_gap_ok(end_tok)
-            && self.tok_is(end_tok, METHOD_NOUNS)
+            && self.tok_is(end_tok, method_nouns)
         {
             end_tok + 1
         } else {
@@ -329,39 +374,82 @@ impl<'a> Text<'a> {
             {
                 break;
             }
-            if self.tok_is(k, &["isn't", "isnt", "aren't", "arent"])
-                && self.refusal_predicate_after(k, REFUSAL_WORDS)
-            {
-                return true;
-            }
-            if self.tok_is(k, &["is", "are"])
+            let pred_last = if self.tok_is(k, &["isn't", "isnt", "aren't", "arent"]) {
+                self.refusal_predicate_after(k, REFUSAL_WORDS)
+            } else if self.tok_is(k, &["is", "are"])
                 && k + 1 < self.len()
                 && self.neg_gap_ok(k + 1)
                 && self.tok_is(k + 1, &["not", "never"])
-                && self.refusal_predicate_after(k + 1, REFUSAL_WORDS)
             {
-                return true;
-            }
-            if self.tok_is(k, &["not", "never"]) && self.refusal_predicate_after(k, REFUSAL_WORDS) {
+                self.refusal_predicate_after(k + 1, REFUSAL_WORDS)
+            } else if self.tok_is(k, &["not", "never"]) {
+                self.refusal_predicate_after(k, REFUSAL_WORDS)
+            } else {
+                None
+            };
+            if let Some(pred_last) = pred_last
+                && !self.is_quoted_predicate(k, pred_last)
+                && !self.clause_has_exception_after(clause, pred_last)
+            {
                 return true;
             }
         }
         false
     }
 
-    /// True when negator `neg_tok` (`not`, `never`, `isn't`, `isnt`, `aren't`, `arent`) is
-    /// followed directly across [`Self::neg_gap_ok`] in the same clause by one of `refusal_words`
-    /// or `an option`.
-    fn refusal_predicate_after(&self, neg_tok: usize, refusal_words: &[&str]) -> bool {
-        let next = neg_tok + 1;
+    /// True when a quote character directly opens `pred_start` or closes `pred_last` (ignoring
+    /// adjacent Markdown `*` / `_` emphasis).
+    fn is_quoted_predicate(&self, pred_start: usize, pred_last: usize) -> bool {
+        const QUOTES: &[char] = &['"', '\u{201C}', '\u{201D}', '\''];
+        let open_quote = self
+            .gap_before(pred_start)
+            .trim_end_matches(['*', '_'])
+            .chars()
+            .next_back()
+            .is_some_and(|c| QUOTES.contains(&c));
+        let close_quote = self
+            .gap_after(pred_last)
+            .trim_start_matches(['*', '_'])
+            .chars()
+            .next()
+            .is_some_and(|c| QUOTES.contains(&c));
+        open_quote || close_quote
+    }
+
+    fn clause_has_exception_after(&self, clause: u32, tok_idx: usize) -> bool {
+        self.clause_last_exception
+            .get(clause as usize)
+            .and_then(|&last| last)
+            .is_some_and(|last| last > tok_idx)
+    }
+
+    /// Returns the predicate's last token index when negator `neg_tok` (`not`, `never`, `isn't`,
+    /// `isnt`, `aren't`, `arent`) is followed across [`Self::neg_gap_ok`] in the same clause
+    /// (optionally across one narrow temporal/degree adverb) by one of `refusal_words` or `an
+    /// option`.
+    fn refusal_predicate_after(&self, neg_tok: usize, refusal_words: &[&str]) -> Option<usize> {
+        const ADVERBS: &[&str] = &["currently", "presently", "really", "ever", "yet"];
+        let mut next = neg_tok + 1;
         if next >= self.len() || !self.neg_gap_ok(next) {
-            return false;
+            return None;
         }
-        self.tok_is(next, refusal_words)
-            || (self.tok_is(next, &["an"])
-                && next + 1 < self.len()
-                && self.neg_gap_ok(next + 1)
-                && self.tok_is(next + 1, &["option"]))
+        if self.tok_is(next, ADVERBS) {
+            next += 1;
+            if next >= self.len() || !self.neg_gap_ok(next) {
+                return None;
+            }
+        }
+        if self.tok_is(next, refusal_words) {
+            return Some(next);
+        }
+        if self.tok_is(next, &["an"])
+            && next + 1 < self.len()
+            && self.neg_gap_ok(next + 1)
+            && self.tok_is(next + 1, &["option"])
+        {
+            return Some(next + 1);
+        }
+        None
     }
 
     /// Same clause as token `i`.

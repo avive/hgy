@@ -346,6 +346,34 @@ fn wallet_spans(s: &str) -> Vec<(usize, usize)> {
     out
 }
 
+/// Continuation nouns that belong to the method ending just before `method_end`, so `gift card
+/// codes`, `PayPal payments`, and `Zelle transfers` attach while unrelated nouns such as `bank
+/// transfer cards` and `Zelle cards` do not.
+fn allowed_continuation_nouns(w: &Text<'_>, method_end: usize) -> &'static [&'static str] {
+    let Some(last_tok) = method_end.checked_sub(1) else {
+        return &[];
+    };
+    if w.tok_is(last_tok, &["card", "giftcard", "paysafecard"]) {
+        &["payment", "payments", "code", "codes"]
+    } else if w.tok_is(
+        last_tok,
+        &[
+            "cards",
+            "giftcards",
+            "code",
+            "codes",
+            "giftcode",
+            "giftcodes",
+            "transfer",
+            "transfers",
+        ],
+    ) {
+        &["payment", "payments"]
+    } else {
+        &["payment", "payments", "transfer", "transfers"]
+    }
+}
+
 pub(super) fn outside_payment(w: &Text<'_>, c: &Text<'_>) -> bool {
     // R4.3 payment links
     if any_link(w.s, PAYMENT_LINKS) {
@@ -380,12 +408,33 @@ pub(super) fn outside_payment(w: &Text<'_>, c: &Text<'_>) -> bool {
             return true;
         }
     }
-    // R4.1 named methods
+    // R4.1 named methods (propagate a trailing refusal backwards across `or`/`and` coordination)
     let methods = method_spans(w);
+    let mut method_negated: Vec<bool> = methods
+        .iter()
+        .map(|&(_, b)| w.negated_after(b, allowed_continuation_nouns(w, b)))
+        .collect();
+    for idx in (0..methods.len().saturating_sub(1)).rev() {
+        let Some(&(_, b)) = methods.get(idx) else {
+            continue;
+        };
+        let Some(&(next_a, _)) = methods.get(idx + 1) else {
+            continue;
+        };
+        if method_negated.get(idx + 1).copied().unwrap_or(false)
+            && b + 1 == next_a
+            && w.neg_gap_ok(b)
+            && w.tok_is(b, &["or", "and"])
+            && w.neg_gap_ok(next_a)
+            && let Some(slot) = method_negated.get_mut(idx)
+        {
+            *slot = true;
+        }
+    }
     let mut prev_method_end = 0;
-    for &(a, b) in &methods {
+    for (idx, &(a, b)) in methods.iter().enumerate() {
         let prev_end = std::mem::replace(&mut prev_method_end, b);
-        if w.governed(a) || w.negated_after(b) {
+        if w.governed(a) || method_negated.get(idx).copied().unwrap_or(false) {
             continue;
         }
         if verb_before(w, a, prev_end) || post_after(w, b) {
