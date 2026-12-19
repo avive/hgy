@@ -1198,9 +1198,11 @@ pub(crate) async fn cmd_doc(
                         // notice instead of a fence in the middle of the output. Keep raw policy
                         // text byte-exact; any empty/whitespace notice goes to stderr.
                         if !pol_quarantined && pol_text.is_empty() {
-                            eprintln!("Note: document policy `{name}` is (empty).");
+                            crate::cli_eprintln!("Note: document policy `{name}` is (empty).");
                         } else if !pol_quarantined && pol_text.trim().is_empty() {
-                            eprintln!("Note: document policy `{name}` contains only whitespace.");
+                            crate::cli_eprintln!(
+                                "Note: document policy `{name}` contains only whitespace."
+                            );
                         }
                         let pol_out = if pol_quarantined {
                             QUARANTINED_BY_POST_DECRYPT
@@ -1226,14 +1228,14 @@ pub(crate) async fn cmd_doc(
                     println!("{QUARANTINED_BY_POST_DECRYPT}");
                 } else {
                     if text.is_empty() {
-                        eprintln!("Note: document `{name}` is (empty).");
+                        crate::cli_eprintln!("Note: document `{name}` is (empty).");
                     } else if text.trim().is_empty() {
-                        eprintln!("Note: document `{name}` contains only whitespace.");
+                        crate::cli_eprintln!("Note: document `{name}` contains only whitespace.");
                     }
                     print!("{text}");
                     let _ = std::io::Write::flush(&mut std::io::stdout());
                 }
-                eprintln!(
+                crate::cli_eprintln!(
                     "Note: `--unsafe-raw` omits trust fences; for byte-exact editing (including docs with policies, empty/whitespace content, or quarantine checks), extract `body` from `hgy doc get --json --unsafe-raw --group {channel} --name {name}` and refuse copy-back if `quarantined` is true or `body` is missing."
                 );
             } else {
@@ -1606,14 +1608,16 @@ pub(crate) async fn cmd_doc(
                     println!("{QUARANTINED_BY_POST_DECRYPT}");
                 } else {
                     if text.is_empty() {
-                        eprintln!("Note: document policy `{name}` is (empty).");
+                        crate::cli_eprintln!("Note: document policy `{name}` is (empty).");
                     } else if text.trim().is_empty() {
-                        eprintln!("Note: document policy `{name}` contains only whitespace.");
+                        crate::cli_eprintln!(
+                            "Note: document policy `{name}` contains only whitespace."
+                        );
                     }
                     print!("{text}");
                     let _ = std::io::Write::flush(&mut std::io::stdout());
                 }
-                eprintln!(
+                crate::cli_eprintln!(
                     "Note: `--unsafe-raw` omits trust fences; for byte-exact editing (including revoked-signer policies, empty/whitespace content, or quarantine checks), extract `body` from `hgy doc policy-get --json --unsafe-raw --group {channel} --name {name}` and refuse copy-back if `quarantined` is true or `body` is missing."
                 );
             } else {
