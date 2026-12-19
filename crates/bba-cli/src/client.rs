@@ -698,6 +698,8 @@ pub(crate) struct SharedHttpsClient {
     proxy_config: std::sync::Arc<proxy_connect::ProxyConfig>,
     proxy_phase: std::sync::Arc<proxy_connect::ProxyPhaseTracker>,
     tls_issuer_slot: std::sync::Arc<TlsIssuerSlot>,
+    tls_profile: PqTlsProfile,
+    tls_ca_file: Option<String>,
 }
 
 impl SharedHttpsClient {
@@ -832,6 +834,28 @@ fn build_tls_intercepted_error(
     err
 }
 
+fn pq_tls_profile_wire_name(profile: PqTlsProfile) -> &'static str {
+    match profile {
+        PqTlsProfile::StrictHybridPq => "strict-hybrid-pq",
+        PqTlsProfile::StrictPureMlKem1024 => "strict-pure-mlkem1024",
+        PqTlsProfile::PreferPqTls13 => "prefer-pq",
+    }
+}
+
+fn read_configured_tls_ca_file() -> Option<PathBuf> {
+    match std::env::var_os("HGY_TLS_CA_FILE") {
+        Some(path)
+            if !path
+                .as_encoded_bytes()
+                .iter()
+                .all(|b| b.is_ascii_whitespace()) =>
+        {
+            Some(crate::expand_user_path(path))
+        }
+        _ => None,
+    }
+}
+
 fn build_cli_https_client() -> Result<SharedHttpsClient, String> {
     let profile = match std::env::var("HGY_TLS_PROFILE") {
         Ok(raw) => PqTlsProfile::parse_str(&raw).map_err(|e| e.to_string())?,
@@ -843,19 +867,10 @@ fn build_cli_https_client() -> Result<SharedHttpsClient, String> {
                 .into(),
         );
     }
-    let custom_ca = match std::env::var_os("HGY_TLS_CA_FILE") {
-        Some(path)
-            if !path
-                .as_encoded_bytes()
-                .iter()
-                .all(|b| b.is_ascii_whitespace()) =>
-        {
-            Some(
-                read_cli_tls_ca_pem_file(&crate::expand_user_path(path))
-                    .map_err(|e| e.to_string())?,
-            )
-        }
-        _ => None,
+    let tls_ca_file = read_configured_tls_ca_file();
+    let custom_ca = match tls_ca_file.as_deref() {
+        Some(path) => Some(read_cli_tls_ca_pem_file(path).map_err(|e| e.to_string())?),
+        None => None,
     };
     let tls_built =
         build_cli_pq_tls_client_config(profile, custom_ca.as_deref()).map_err(|e| e.to_string())?;
@@ -891,6 +906,8 @@ fn build_cli_https_client() -> Result<SharedHttpsClient, String> {
         proxy_config,
         proxy_phase,
         tls_issuer_slot: tls_built.issuer_slot,
+        tls_profile: profile,
+        tls_ca_file: tls_ca_file.map(|p| p.display().to_string()),
     })
 }
 
@@ -1329,6 +1346,94 @@ impl BbaHttpClient {
             .as_ref()
             .ok()
             .and_then(|c| c.tls_issuer_slot.verified_issuer().cloned())
+    }
+
+    /// Assemble the credential-free network diagnostics snapshot (`proxy`, `tls_profile`,
+    /// `tls_ca`, optional `tls_ca_file`, and `issuer`) for this client and origin.
+    #[must_use]
+    pub fn inspect_network_details(
+        &self,
+        issuer: Option<&TlsLeafIssuer>,
+    ) -> bba_proto::ErrorNetworkDetailsDto {
+        let canonical = canonicalize_origin_best_effort(&self.base_url);
+        let proxy_config = self
+            .client
+            .as_ref()
+            .ok()
+            .map(|c| std::sync::Arc::clone(&c.proxy_config))
+            .unwrap_or_else(|| std::sync::Arc::new(proxy_connect::ProxyConfig::from_env()));
+        let proxy = match canonical.parse::<http::Uri>() {
+            Ok(uri) => match proxy_config.resolve_for_uri(&uri) {
+                proxy_connect::ProxyResolution::UseProxy {
+                    env_var,
+                    proxy_host,
+                } => bba_proto::ErrorNetworkProxyDto {
+                    used: true,
+                    variable: Some(env_var.to_string()),
+                    host: Some(proxy_host),
+                    reason: None,
+                },
+                proxy_connect::ProxyResolution::Direct { reason } => {
+                    bba_proto::ErrorNetworkProxyDto {
+                        used: false,
+                        variable: None,
+                        host: None,
+                        reason: Some(reason.as_str().to_string()),
+                    }
+                }
+                proxy_connect::ProxyResolution::UnsupportedScheme { env_var } => {
+                    bba_proto::ErrorNetworkProxyDto {
+                        used: false,
+                        variable: Some(env_var.to_string()),
+                        host: None,
+                        reason: Some("unsupported_scheme".to_string()),
+                    }
+                }
+                proxy_connect::ProxyResolution::InvalidUrl { env_var } => {
+                    bba_proto::ErrorNetworkProxyDto {
+                        used: false,
+                        variable: Some(env_var.to_string()),
+                        host: None,
+                        reason: Some("invalid_url".to_string()),
+                    }
+                }
+            },
+            Err(_) => bba_proto::ErrorNetworkProxyDto {
+                used: false,
+                variable: None,
+                host: None,
+                reason: Some("unset".to_string()),
+            },
+        };
+        let (tls_profile, tls_ca_file) = match self.client.as_ref() {
+            Ok(c) => (
+                pq_tls_profile_wire_name(c.tls_profile).to_string(),
+                c.tls_ca_file.clone(),
+            ),
+            Err(_) => {
+                let profile = match std::env::var("HGY_TLS_PROFILE") {
+                    Ok(raw) => PqTlsProfile::parse_str(&raw)
+                        .map(pq_tls_profile_wire_name)
+                        .unwrap_or("invalid")
+                        .to_string(),
+                    Err(_) => pq_tls_profile_wire_name(PqTlsProfile::StrictHybridPq).to_string(),
+                };
+                let ca_file = read_configured_tls_ca_file().map(|p| p.display().to_string());
+                (profile, ca_file)
+            }
+        };
+        let tls_ca = if tls_ca_file.is_some() {
+            "mozilla+file".to_string()
+        } else {
+            "mozilla".to_string()
+        };
+        bba_proto::ErrorNetworkDetailsDto {
+            proxy,
+            tls_profile,
+            tls_ca,
+            tls_ca_file,
+            issuer: issuer.map(TlsLeafIssuer::display_summary),
+        }
     }
 
     pub async fn get_json<T: DeserializeOwned>(
@@ -2451,6 +2556,47 @@ impl BbaHttpClient {
             &canonical_origin,
             &headers,
         ))
+    }
+
+    /// Run [`Self::probe_server_versions`] and assemble the `hgy version --check` network
+    /// diagnostics object on both success and failure (attaching `details.network` on failure,
+    /// with `issuer: null` whenever no leaf certificate arrived and the sanitized unverified leaf
+    /// issuer on `tls_intercepted`).
+    pub async fn probe_server_versions_with_network(
+        &self,
+    ) -> Result<
+        (
+            crate::version_skew::ServerVersionReport,
+            bba_proto::ErrorNetworkDetailsDto,
+        ),
+        CliError,
+    > {
+        match self.probe_server_versions().await {
+            Ok(report) => {
+                let issuer = self.verified_tls_issuer();
+                let network = self.inspect_network_details(issuer.as_ref());
+                Ok((report, network))
+            }
+            Err(mut err) => {
+                let issuer = if let Some(unverified) = err.unverified_tls_issuer() {
+                    Some(unverified.clone())
+                } else if err
+                    .network_error()
+                    .is_some_and(|k| !matches!(k, NetworkErrorKind::TlsIntercepted))
+                {
+                    None
+                } else {
+                    self.verified_tls_issuer()
+                };
+                let network = self.inspect_network_details(issuer.as_ref());
+                let details = err
+                    .body
+                    .details
+                    .get_or_insert_with(|| Box::new(bba_proto::ErrorDetailsDto::default()));
+                details.network = Some(network);
+                Err(err)
+            }
+        }
     }
 
     /// Verify this `hgy` binary is compatible with the configured server origin before starting

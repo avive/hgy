@@ -332,6 +332,36 @@ pub struct ErrorChallengeDetailsDto {
     pub reply_within_hours: Option<u32>,
 }
 
+/// Proxy selection summary reported by `hgy version --check` (never carries proxy credentials).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct ErrorNetworkProxyDto {
+    pub used: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variable: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Network diagnostics attached to `hgy version --check --json` output and to
+/// [`ErrorDetailsDto::network`] when `hgy version --check` fails (an `hgy` CLI object, never
+/// emitted by the server). Never carries proxy credentials.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct ErrorNetworkDetailsDto {
+    pub proxy: ErrorNetworkProxyDto,
+    pub tls_profile: String,
+    pub tls_ca: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_ca_file: Option<String>,
+    /// Verified leaf certificate issuer (`CN=...` / `O=...`) on TLS success, sanitized
+    /// unverified leaf issuer on `tls_intercepted`, or `null` when no leaf certificate arrived.
+    #[serde(default)]
+    pub issuer: Option<String>,
+}
+
 /// Code-dependent structured machine-readable error metadata attached to [`ApiErrorBody`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
@@ -375,6 +405,10 @@ pub struct ErrorDetailsDto {
     /// server's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub msg_id: Option<String>,
+    /// Network diagnostics attached when `hgy version --check` fails (an `hgy` error, never the
+    /// server's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<ErrorNetworkDetailsDto>,
 }
 
 impl ErrorDetailsDto {

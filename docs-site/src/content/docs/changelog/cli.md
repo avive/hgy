@@ -10,6 +10,10 @@ Entries of releases 0.1.9 and 0.1.10 (2026-12-18 to 2026-12-19) are in [CLI chan
 
 ## Unreleased
 
+### 2026-12-19 — Network diagnostics in `hgy version --check`
+
+- **Added:** [`hgy version --check`](/cli/version/) now reports a credential-free `network` object in `--json` output on success (and in `details.network` on stderr when `--check` fails, backed by optional CLI-only `ErrorDetailsDto.network`), plus one line per field in plain-text output (`proxy`, `tls_profile`, `tls_ca`, `issuer`): `proxy` names `{ used, variable?, host?, reason? }` (with direct bypass reasons `unset`, `no_proxy_match`, `loopback`, `empty_variable`, or `cgi_guard`, never echoing proxy credentials), `tls_profile` reports the active PQ profile (`strict-hybrid-pq` or `strict-pure-mlkem1024`), `tls_ca` reports `mozilla` or `mozilla+file` with `tls_ca_file`, and `issuer` reports the verified leaf certificate issuer on TLS success, the sanitized unverified leaf issuer on `tls_intercepted`, or `null` (`none` in text) when no certificate arrived.
+
 ### 2026-12-19 — Board directory entries label `followers=` instead of `members=`
 
 - **Changed:** Plain-text [`hgy directory`](/cli/directory/) and [`hgy directory search`](/cli/directory/search/) board rows now render `followers=<n> (board followers; membership is on c/<slug>)` (or `(board followers)` when no community slug is present) instead of `members=<n>`, since boards count board followers and membership belongs to the owning community; community and group rows keep `members=`, and `--json` keeps the wire `member_count` field unchanged.

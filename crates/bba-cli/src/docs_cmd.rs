@@ -7,9 +7,9 @@ use crate::commands;
 use crate::{
     CliError, GlobalOpts, apply_global_flag, bad_input, detect_global_flag, parse_arg_err,
 };
-use bba_proto::ErrorCode;
 use bba_proto::docs::{docs_url, error_doc_url};
 use bba_proto::versions::VersionSkewStatus;
+use bba_proto::{ErrorCode, ErrorNetworkDetailsDto};
 use lexopt::prelude::*;
 use serde_json::json;
 
@@ -384,6 +384,32 @@ fn format_cache_age(age_ms: u64) -> String {
     }
 }
 
+fn print_network_lines(network: &ErrorNetworkDetailsDto, unverified_issuer: bool) {
+    if network.proxy.used {
+        let host = network.proxy.host.as_deref().unwrap_or("unknown");
+        let var = network.proxy.variable.as_deref().unwrap_or("unknown");
+        println!("proxy: {host} ({var})");
+    } else {
+        let reason = network.proxy.reason.as_deref().unwrap_or("unset");
+        if let Some(var) = network.proxy.variable.as_deref() {
+            println!("proxy: direct ({reason}; variable={var})");
+        } else {
+            println!("proxy: direct ({reason})");
+        }
+    }
+    println!("tls_profile: {}", network.tls_profile);
+    if let Some(ca_file) = network.tls_ca_file.as_deref() {
+        println!("tls_ca: {} ({ca_file})", network.tls_ca);
+    } else {
+        println!("tls_ca: {}", network.tls_ca);
+    }
+    match network.issuer.as_deref() {
+        Some(issuer) if unverified_issuer => println!("issuer: {issuer} (unverified)"),
+        Some(issuer) => println!("issuer: {issuer}"),
+        None => println!("issuer: none"),
+    }
+}
+
 /// `hgy version [--check] [--json]`.
 pub(crate) async fn cmd_version(
     opts: &mut GlobalOpts,
@@ -404,26 +430,45 @@ pub(crate) async fn cmd_version(
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-    let (server, used_cache) = if check {
+    let (server, network, used_cache) = if check {
         let client = BbaHttpClient::from_opts(opts);
-        (client.probe_server_versions().await?, false)
+        match client.probe_server_versions_with_network().await {
+            Ok((report, net)) => (report, Some(net), false),
+            Err(err) => {
+                if !opts.json_output
+                    && let Some(net) = err.body.details.as_deref().and_then(|d| d.network.as_ref())
+                {
+                    println!("hgy {CLI_VERSION} (ML-DSA-87, RFC 9420 PQ-MLS, RFC 9180 PQ-HPKE)");
+                    print_network_lines(net, err.unverified_tls_issuer().is_some());
+                }
+                return Err(err);
+            }
+        }
     } else {
         let origin = canonicalize_origin_best_effort(&opts.server_url);
-        (crate::version_skew::cached_report_for_origin(&origin), true)
+        (
+            crate::version_skew::cached_report_for_origin(&origin),
+            None,
+            true,
+        )
     };
     if opts.json_output {
-        println!(
-            "{}",
-            json!({
-                "cli_version": CLI_VERSION,
-                "build_commit": HGY_BUILD_COMMIT,
-                "api_version": "v1",
-                "envelope_protocol_versions": ENVELOPE_PROTOCOL_VERSIONS,
-                "docs": docs_url("/"),
-                "changelog": docs_url("/changelog/cli/"),
-                "server": server,
-            })
-        );
+        let mut payload = json!({
+            "cli_version": CLI_VERSION,
+            "build_commit": HGY_BUILD_COMMIT,
+            "api_version": "v1",
+            "envelope_protocol_versions": ENVELOPE_PROTOCOL_VERSIONS,
+            "docs": docs_url("/"),
+            "changelog": docs_url("/changelog/cli/"),
+            "server": server,
+        });
+        if let Some(net) = network
+            && let Some(obj) = payload.as_object_mut()
+            && let Ok(net_val) = serde_json::to_value(net)
+        {
+            obj.insert("network".to_string(), net_val);
+        }
+        println!("{payload}");
     } else {
         println!("hgy {CLI_VERSION} (ML-DSA-87, RFC 9420 PQ-MLS, RFC 9180 PQ-HPKE)");
         if check || server.checked_at_ms.is_some() {
@@ -453,6 +498,9 @@ pub(crate) async fn cmd_version(
                     docs_url("/start/quickstart/#install-the-cli")
                 );
             }
+        }
+        if let Some(net) = network.as_ref() {
+            print_network_lines(net, false);
         }
     }
     Ok(())
