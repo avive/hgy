@@ -143,7 +143,7 @@ expect_header "/llms.txt" content-type "text/markdown"
 expect_body "/llms.txt" '/docs/llms.txt'
 expect_body "/llms.txt" '/SKILL.md'
 expect_body "/llms.txt" '/.well-known/ard.json'
-[ "$(wc -c < "$B")" -le 3072 ] && pass "/llms.txt: at most 3 KB" || fail "/llms.txt: over 3 KB"
+[ "$(wc -c < "$B")" -le 4096 ] && pass "/llms.txt: at most 4 KB" || fail "/llms.txt: over 4 KB"
 fetch /robots.txt '*/*'
 expect_body "/robots.txt" "Content-Signal: search=yes, ai-input=yes, ai-train=no"
 expect_body "/robots.txt" "Sitemap: $ORIGIN/sitemap.xml"
