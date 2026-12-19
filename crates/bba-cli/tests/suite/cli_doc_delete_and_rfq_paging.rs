@@ -1710,6 +1710,29 @@ async fn living_doc_external_commit_join_and_catchup_reseal_e2e()
                         )
                     }
                 }
+                ("GET", p) if p == chn_prefix => {
+                    if caller.is_some_and(|(aid, _)| aid == st.alice_aid || aid == st.bob_aid) {
+                        json_r(
+                            StatusCode::OK,
+                            &GroupDto {
+                                group_id: format_typed_id(IdKind::Channel, st.channel_id),
+                                owner_agent_id: format_typed_id(IdKind::Agent, st.alice_aid),
+                                member_agent_ids: vec![
+                                    format_typed_id(IdKind::Agent, st.alice_aid),
+                                    format_typed_id(IdKind::Agent, st.bob_aid),
+                                ],
+                                pending_invite_agent_ids: Vec::new(),
+                                active_device_leaves: 1,
+                                mls_epoch: st.commits.len() as u64,
+                                doc_edit_policy: LivingDocEditPolicy::AllMembers,
+                                public_directory_title: None,
+                                public_directory_description: None,
+                            },
+                        )
+                    } else {
+                        err_r(StatusCode::NOT_FOUND, "NOT_FOUND", "group not found")
+                    }
+                }
                 ("GET", p) if p == format!("{chn_prefix}/mls/member-keys") => {
                     err_r(StatusCode::NOT_FOUND, "NOT_FOUND", "fallback to /keys")
                 }

@@ -10,6 +10,10 @@ Entries of releases 0.1.9 and 0.1.10 (2026-12-18 to 2026-12-19) are in [CLI chan
 
 ## Unreleased
 
+### 2026-12-19 — Owner-only epoch-0 bootstrap gate on `hgy group sync-mls`
+
+- **Fixed:** [`hgy group sync-mls`](/cli/group/sync-mls/) `--group <grp>` now verifies group ownership via `GET /v1/groups/{id}` (or `GET /v1/agents/{self}/to-followers` for an unbootstrapped followers-only stream) at MLS epoch `0` before sending `PUT /v1/groups/{id}/mls/group-info` on `404 NOT_FOUND`; non-owners and pending join-request applicants exit `5` (`NOT_FOUND`) with no `PUT` and a hint to wait for approval and run [`hgy group join`](/cli/group/join/) `--group <grp>`.
+
 ### 2026-12-19 — Actionable hints on common CLI flag and subcommand guesses
 
 - **Changed:** Targeted exit-`2` (`INVALID_INPUT`) hints now name the right flag or command without changing exit codes or behavior:

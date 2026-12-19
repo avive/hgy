@@ -102,6 +102,8 @@ mod group_announcement_verdicts_alerts_and_titles;
 mod group_duplicate_id_error_preserved;
 mod group_name_body_padding_and_reader_rules;
 mod group_send_positional_body_hint;
+mod group_sync_mls_non_owner_404_no_bootstrap_put;
+mod group_sync_mls_owner_bootstrap_on_404;
 mod help_footer_docs_command_and_stderr_errors_carry_docs_urls;
 mod help_json_matches_committed_docs_cli_table;
 mod hooks_no_floor_warning_reads_vs_writes;

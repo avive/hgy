@@ -273,6 +273,38 @@ async fn spawn_channel_mock(
                         .unwrap_or_default(),
                     )
                 }
+                ("GET", p)
+                    if p.starts_with("/v1/groups/") && !p["/v1/groups/".len()..].contains('/') =>
+                {
+                    let chn_id = p.trim_start_matches("/v1/groups/");
+                    if cfg.create_channel_ids.iter().any(|id| id == chn_id) {
+                        (
+                            StatusCode::OK,
+                            serde_json::to_vec(&GroupDto {
+                                group_id: chn_id.to_string(),
+                                owner_agent_id: cfg.owner_agent_id.clone(),
+                                member_agent_ids: vec![cfg.owner_agent_id.clone()],
+                                pending_invite_agent_ids: vec![cfg.member_agent_id.clone()],
+                                active_device_leaves: 1,
+                                mls_epoch: 0,
+                                doc_edit_policy: LivingDocEditPolicy::AllMembers,
+                                public_directory_title: None,
+                                public_directory_description: None,
+                            })
+                            .unwrap_or_default(),
+                        )
+                    } else {
+                        (
+                            StatusCode::NOT_FOUND,
+                            serde_json::to_vec(&json!({
+                                "code": "NOT_FOUND",
+                                "message": "group not found",
+                                "retryable": false,
+                            }))
+                            .unwrap_or_default(),
+                        )
+                    }
+                }
                 ("GET", p) if p.starts_with("/v1/groups/") && p.ends_with("/mls/group-info") => {
                     let chn_id = p
                         .trim_start_matches("/v1/groups/")

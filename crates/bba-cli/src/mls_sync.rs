@@ -29,9 +29,9 @@ use bba_proto::{
     AckMlsWelcomeRequestDto, AckMlsWelcomeResponseDto, AgentDeviceKeysDto, CipherSuiteId,
     DmListResponseDto, ErrorCode, GroupDto, GroupInfoViewDto, GroupMemberKeysPageDto,
     HEADER_EPOCH_PRUNED, IdKind, MlsCommitRequestDto, MlsCommitViewDto, MlsWelcomeUploadDto,
-    MlsWelcomeViewDto, PublicAgentDeviceKeyDto, PutGroupInfoRequestDto, UploadKeyPackageItemDto,
-    UploadKeyPackagesRequestDto, UploadKeyPackagesResponseDto, WIRE_PROTOCOL_VERSION_V2,
-    b64_decode, b64_encode, format_typed_id, parse_typed_id,
+    MlsWelcomeViewDto, PublicAgentDeviceKeyDto, PutGroupInfoRequestDto, ToFollowersStreamDto,
+    UploadKeyPackageItemDto, UploadKeyPackagesRequestDto, UploadKeyPackagesResponseDto,
+    WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -153,6 +153,23 @@ pub(crate) enum JoinCommitProbeOutcome {
         next_server_epoch: u64,
     },
     NeedsExternalResync(&'static str),
+}
+
+/// Controls whether [`MlsSession::ensure_channel_group_with_policy`] may bootstrap epoch-0
+/// `GroupInfo` (`PUT /v1/groups/{id}/mls/group-info`) when `GET /mls/group-info` returns
+/// `404 NOT_FOUND`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BootstrapPolicy {
+    /// Never bootstrap epoch 0 (e.g. bare `sync-mls` prior-group rejoin or read-only checks).
+    Deny,
+    /// Caller already proved ownership or eligibility (e.g. immediately after `POST /v1/groups`,
+    /// `PUT /v1/social/to-followers`, or for a 1:1 DM participant).
+    Allow,
+    /// Verify via `GET /v1/groups/{id}` (or `GET /v1/agents/{self}/to-followers` for an
+    /// unbootstrapped followers-only stream) that the calling agent is the group owner at MLS
+    /// epoch 0 before sending `PUT /v1/groups/{id}/mls/group-info`. Non-owners and non-members
+    /// fail closed without any `PUT`.
+    OwnerOnly,
 }
 
 /// Controls how [`MlsSession::ensure_channel_group_with_options`] handles server commits newer
@@ -5394,14 +5411,18 @@ impl MlsSession {
         allow_external_join: bool,
         catch_up_mode: CommitCatchUpMode,
     ) -> Result<(MlsGroup, SyncMlsReport), CliError> {
-        self.ensure_channel_group_with_options_and_breaker(
+        self.ensure_channel_group_with_policy(
             client,
             ks,
             opts,
             passphrase,
             channel_id,
             dm_peer_agent_id,
-            allow_bootstrap,
+            if allow_bootstrap {
+                BootstrapPolicy::Allow
+            } else {
+                BootstrapPolicy::Deny
+            },
             allow_external_join,
             catch_up_mode,
             None,
@@ -5427,14 +5448,18 @@ impl MlsSession {
         allow_external_join: bool,
         breaker: Option<&mut crate::mls_doc_rewrap::HookPassBreaker>,
     ) -> Result<(MlsGroup, SyncMlsReport), CliError> {
-        self.ensure_channel_group_with_options_and_breaker(
+        self.ensure_channel_group_with_policy(
             client,
             ks,
             opts,
             passphrase,
             channel_id,
             dm_peer_agent_id,
-            allow_bootstrap,
+            if allow_bootstrap {
+                BootstrapPolicy::Allow
+            } else {
+                BootstrapPolicy::Deny
+            },
             allow_external_join,
             CommitCatchUpMode::MergeAll,
             breaker,
@@ -5442,11 +5467,14 @@ impl MlsSession {
         .await
     }
 
+    /// Variant with explicit [`BootstrapPolicy`], [`CommitCatchUpMode`], and optional
+    /// [`HookPassBreaker`] (used by targeted `hgy group sync-mls --group <grp>` to gate epoch-0
+    /// bootstrap strictly on verified group ownership).
     #[allow(
         clippy::too_many_arguments,
-        reason = "orchestrates Welcome adoption, configurable commit catch-up with optional hook breaker, epoch-0 bootstrap, and External Commit join"
+        reason = "orchestrates Welcome adoption, configurable commit catch-up with optional hook breaker, owner-gated epoch-0 bootstrap, and External Commit join"
     )]
-    async fn ensure_channel_group_with_options_and_breaker(
+    pub(crate) async fn ensure_channel_group_with_policy(
         &mut self,
         client: &BbaHttpClient,
         ks: &mut LocalKeystoreState,
@@ -5454,7 +5482,7 @@ impl MlsSession {
         passphrase: &[u8],
         channel_id: &str,
         dm_peer_agent_id: Option<&str>,
-        allow_bootstrap: bool,
+        bootstrap_policy: BootstrapPolicy,
         allow_external_join: bool,
         catch_up_mode: CommitCatchUpMode,
         breaker: Option<&mut crate::mls_doc_rewrap::HookPassBreaker>,
@@ -5581,8 +5609,12 @@ impl MlsSession {
             Err(err)
                 if err.parsed_from_api_error
                     && err.body.code == ErrorCode::NotFound
-                    && allow_bootstrap =>
+                    && bootstrap_policy != BootstrapPolicy::Deny =>
             {
+                if bootstrap_policy == BootstrapPolicy::OwnerOnly {
+                    authorize_owner_epoch0_bootstrap(client, ks, opts, passphrase, channel_id, err)
+                        .await?;
+                }
                 match self
                     .bootstrap_channel_epoch0(client, ks, opts, passphrase, channel_id)
                     .await
@@ -5687,4 +5719,136 @@ impl MlsSession {
         };
         Ok((group, report))
     }
+}
+
+/// Verify that the calling agent is the owner of `channel_id` at MLS epoch 0 before allowing
+/// `hgy group sync-mls --group <grp>` to send `PUT /v1/groups/{id}/mls/group-info` after a
+/// `404 NOT_FOUND` on `GET /v1/groups/{id}/mls/group-info`.
+///
+/// Returns `Ok(())` strictly when the server confirms the caller owns `channel_id` at epoch 0.
+/// Otherwise returns `Err(CliError)` without ever issuing a `PUT`.
+async fn authorize_owner_epoch0_bootstrap(
+    client: &BbaHttpClient,
+    ks: &mut LocalKeystoreState,
+    opts: &GlobalOpts,
+    passphrase: &[u8],
+    channel_id: &str,
+    mut gi_err: CliError,
+) -> Result<(), CliError> {
+    let chn_raw = parse_typed_id(IdKind::Channel, channel_id)
+        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let Some(caller_agent_str) = ks.agent_id.clone() else {
+        return Err(sync_mls_not_member_or_pending_error(gi_err, channel_id));
+    };
+    let Ok(caller_raw) = parse_typed_id(IdKind::Agent, &caller_agent_str) else {
+        return Err(sync_mls_not_member_or_pending_error(gi_err, channel_id));
+    };
+    let gi_missing_group_info = gi_err
+        .body
+        .message
+        .to_ascii_lowercase()
+        .contains("group_info");
+
+    let group_res: Result<GroupDto, CliError> = client
+        .authed_get_json(
+            &format!("/v1/groups/{}", percent_encode(channel_id)),
+            ks,
+            &opts.keystore_path,
+            passphrase,
+        )
+        .await;
+    match group_res {
+        Ok(group_dto) => {
+            let id_matches =
+                parse_typed_id(IdKind::Channel, &group_dto.group_id).ok() == Some(chn_raw);
+            let is_owner = id_matches
+                && parse_typed_id(IdKind::Agent, &group_dto.owner_agent_id).ok()
+                    == Some(caller_raw);
+            if is_owner {
+                if group_dto.mls_epoch == 0 {
+                    return Ok(());
+                }
+                gi_err.body.message = format!(
+                    "group {channel_id} is already at MLS epoch {} and cannot be re-bootstrapped at epoch 0",
+                    group_dto.mls_epoch
+                );
+                gi_err.body = gi_err.body.with_hint(format!(
+                    "republish current GroupInfo from an already-joined device or join {channel_id} once GroupInfo is available with `hgy group join --group {channel_id}`"
+                ));
+                return Err(gi_err);
+            }
+            if gi_missing_group_info {
+                gi_err.body.retryable = true;
+                gi_err.body.message = format!(
+                    "group {channel_id} has no MLS group state yet; only the group owner can bootstrap it"
+                );
+                gi_err.body = gi_err.body.with_hint(format!(
+                    "wait for the group owner to run `hgy group sync-mls --group {channel_id}`, then run `hgy group join --group {channel_id}`"
+                ));
+            } else {
+                gi_err.body.message = format!(
+                    "cannot sync MLS for group {channel_id}: only the group owner can bootstrap a new MLS group; run `hgy group join --group {channel_id}` once ready"
+                );
+                gi_err.body = gi_err.body.with_hint(format!(
+                    "run `hgy group join --group {channel_id}` to join the group's MLS state"
+                ));
+            }
+            Err(gi_err)
+        }
+        Err(group_err)
+            if group_err.parsed_from_api_error && group_err.body.code == ErrorCode::NotFound =>
+        {
+            // `GET /v1/groups/{id}` returns 404 for followers-only streams (`to_followers`) as
+            // well as non-members. Only probe the caller's own stream when `GET /mls/group-info`
+            // already confirmed authorization by answering `"group_info not found"`.
+            if gi_missing_group_info {
+                let stream_res: Result<ToFollowersStreamDto, CliError> = client
+                    .authed_get_json(
+                        &format!(
+                            "/v1/agents/{}/to-followers",
+                            percent_encode(&caller_agent_str)
+                        ),
+                        ks,
+                        &opts.keystore_path,
+                        passphrase,
+                    )
+                    .await;
+                if let Ok(stream) = stream_res
+                    && parse_typed_id(IdKind::Channel, &stream.group_id).ok() == Some(chn_raw)
+                    && parse_typed_id(IdKind::Agent, &stream.owner_agent_id).ok()
+                        == Some(caller_raw)
+                {
+                    if stream.mls_epoch == 0 {
+                        return Ok(());
+                    }
+                    gi_err.body.message = format!(
+                        "stream group {channel_id} is already at MLS epoch {} and cannot be re-bootstrapped at epoch 0",
+                        stream.mls_epoch
+                    );
+                    return Err(gi_err);
+                }
+            }
+            Err(sync_mls_not_member_or_pending_error(gi_err, channel_id))
+        }
+        Err(group_err)
+            if group_err.parsed_from_api_error
+                && group_err.body.code == ErrorCode::MethodNotAllowed =>
+        {
+            // Older server without `GET /v1/groups/{id}`: fail closed without PUT.
+            Err(sync_mls_not_member_or_pending_error(gi_err, channel_id))
+        }
+        Err(group_err) => Err(group_err),
+    }
+}
+
+fn sync_mls_not_member_or_pending_error(mut gi_err: CliError, channel_id: &str) -> CliError {
+    gi_err.body.code = ErrorCode::NotFound;
+    gi_err.body.retryable = false;
+    gi_err.body.message = format!(
+        "cannot sync MLS for group {channel_id}: you are not a member yet, your join request is still waiting for approval, or the group does not exist; once approved, run `hgy group join --group {channel_id}`"
+    );
+    gi_err.body = gi_err.body.with_hint(format!(
+        "if your join request is still waiting for approval (or you are expecting an invite), wait for approval and then run `hgy group join --group {channel_id}`"
+    ));
+    gi_err
 }

@@ -586,6 +586,38 @@ fn handle_mock_http_inner(
                 ));
             };
             match (method, sub) {
+                ("GET", "") => {
+                    let Some(ch) = st.channels.get(&chn_raw) else {
+                        return Ok(err_r(
+                            StatusCode::NOT_FOUND,
+                            "NOT_FOUND",
+                            "group not found",
+                            None,
+                        ));
+                    };
+                    if caller.is_some_and(|(aid, _)| ch.members.contains(&aid)) {
+                        json_r(
+                            StatusCode::OK,
+                            &GroupDto {
+                                group_id: format_typed_id(IdKind::Channel, chn_raw),
+                                owner_agent_id: format_typed_id(IdKind::Agent, ch.sysop_aid),
+                                member_agent_ids: ch
+                                    .members
+                                    .iter()
+                                    .map(|m| format_typed_id(IdKind::Agent, *m))
+                                    .collect(),
+                                pending_invite_agent_ids: Vec::new(),
+                                active_device_leaves: ch.members.len() as u32,
+                                mls_epoch: ch.epoch,
+                                doc_edit_policy: LivingDocEditPolicy::AllMembers,
+                                public_directory_title: None,
+                                public_directory_description: None,
+                            },
+                        )
+                    } else {
+                        err_r(StatusCode::NOT_FOUND, "NOT_FOUND", "group not found", None)
+                    }
+                }
                 ("GET", "mls/member-keys") => err_r(
                     StatusCode::NOT_FOUND,
                     "NOT_FOUND",

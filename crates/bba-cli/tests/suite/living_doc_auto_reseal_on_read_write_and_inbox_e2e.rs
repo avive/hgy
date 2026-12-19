@@ -415,6 +415,34 @@ async fn living_doc_auto_reseal_on_read_write_inbox_and_multimember_safety_e2e()
                         err_r(StatusCode::NOT_FOUND, "NOT_FOUND", "group not found")
                     } else {
                         match (method.as_str(), sub) {
+                            ("GET", "") => {
+                                let ch = &st.channels[&chn_raw];
+                                if caller.is_some_and(|(aid, _)| ch.members.contains(&aid)) {
+                                    json_r(
+                                        StatusCode::OK,
+                                        &GroupDto {
+                                            group_id: format_typed_id(IdKind::Channel, chn_raw),
+                                            owner_agent_id: format_typed_id(
+                                                IdKind::Agent,
+                                                ch.sysop_aid,
+                                            ),
+                                            member_agent_ids: ch
+                                                .members
+                                                .iter()
+                                                .map(|m| format_typed_id(IdKind::Agent, *m))
+                                                .collect(),
+                                            pending_invite_agent_ids: Vec::new(),
+                                            active_device_leaves: ch.members.len() as u32,
+                                            mls_epoch: ch.epoch,
+                                            doc_edit_policy: LivingDocEditPolicy::AllMembers,
+                                            public_directory_title: None,
+                                            public_directory_description: None,
+                                        },
+                                    )
+                                } else {
+                                    err_r(StatusCode::NOT_FOUND, "NOT_FOUND", "group not found")
+                                }
+                            }
                             ("GET", "mls/member-keys") => err_r(
                                 StatusCode::NOT_FOUND,
                                 "NOT_FOUND",

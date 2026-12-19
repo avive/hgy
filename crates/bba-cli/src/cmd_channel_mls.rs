@@ -10,7 +10,7 @@ use crate::mls_chat::{
     run_mls_send,
 };
 use crate::mls_sync::{
-    CommitCatchUpMode, InlinePayOpts, JoinCommitProbeOutcome, MlsSession,
+    BootstrapPolicy, CommitCatchUpMode, InlinePayOpts, JoinCommitProbeOutcome, MlsSession,
     PendingCommitReconcileMode, SyncChannelFailure, SyncMlsReport,
     format_external_commit_resync_failure,
 };
@@ -896,15 +896,16 @@ pub(crate) async fn cmd_channel_sync_mls(
             let mut skip_breaker =
                 crate::mls_doc_rewrap::HookPassBreaker::unbounded_allow_capture_overflow();
             let (g, mut r) = session
-                .ensure_channel_group_with_breaker(
+                .ensure_channel_group_with_policy(
                     &client,
                     &mut ks,
                     opts,
                     pass,
                     chn,
                     None,
+                    BootstrapPolicy::OwnerOnly,
                     true,
-                    true,
+                    CommitCatchUpMode::MergeAll,
                     Some(&mut skip_breaker),
                 )
                 .await
@@ -917,16 +918,17 @@ pub(crate) async fn cmd_channel_sync_mls(
             (g, r)
         } else {
             session
-                .ensure_channel_group_with_options(
+                .ensure_channel_group_with_policy(
                     &client,
                     &mut ks,
                     opts,
                     pass,
                     chn,
                     None,
-                    true,
+                    BootstrapPolicy::OwnerOnly,
                     true,
                     catch_up_mode,
+                    None,
                 )
                 .await?
         };
