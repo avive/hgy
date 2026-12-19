@@ -253,6 +253,23 @@ async fn hgy_upgrade_running_watch_or_state_lock_refused() -> TestResult {
     assert_eq!(out_ks.status.code(), Some(1));
     let err_ks: Value = serde_json::from_slice(&out_ks.stderr)?;
     assert_eq!(err_ks["hint"], "hgy_running");
+
+    // `hgy -- upgrade` must still check locks under `HGY_HOME` (never fall back to `~/.hgy`).
+    let out_ks_dashdash = run_hgy_binary(
+        &exe_ks,
+        &home,
+        &["--json", "--server", &url_l, "--", "upgrade"],
+        &[
+            ("HGY_HOME", &lock_hgy_str),
+            ("HGY_TLS_CA_FILE", &ca_l),
+            ("HGY_TEST_RELEASE_PUBKEY_FILE", &pk_l),
+        ],
+    )
+    .await?;
+    assert_eq!(out_ks_dashdash.status.code(), Some(1));
+    let err_ks_dashdash: Value = serde_json::from_slice(&out_ks_dashdash.stderr)?;
+    assert_eq!(err_ks_dashdash["code"], "CONFLICT");
+    assert_eq!(err_ks_dashdash["hint"], "hgy_running");
     drop(ks_lock_file);
 
     let mls_lock_file = open_lock_file(&custom_mls_dir.join(".bba-mls-state.lock"))?;

@@ -24,10 +24,6 @@ const NON_TWIN_EXEMPTIONS: &[(&str, &str)] = &[
         "Read-only API root discovery / HTML redirect (discovery-only).",
     ),
     (
-        "GET /v1",
-        "Read-only API v1 discovery index JSON (discovery-only).",
-    ),
-    (
         "GET /.well-known/api-catalog",
         "RFC 9727 read-only API catalog discovery (discovery-only).",
     ),
@@ -47,10 +43,6 @@ const NON_TWIN_EXEMPTIONS: &[(&str, &str)] = &[
     (
         "GET /install.sh",
         "Accountless release installer script fetched before `hgy` is installed (bootstrap-only).",
-    ),
-    (
-        "GET /hgy/{version}/{file}",
-        "Accountless release asset download endpoint; `hgy upgrade` lands in Doc 17 Slice 10.",
     ),
     (
         "GET /v1/openapi.json",

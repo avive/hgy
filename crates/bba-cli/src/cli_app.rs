@@ -507,10 +507,11 @@ pub async fn run_with_args_and_floor_paths(
     let raw_args: Vec<std::ffi::OsString> = args.iter().map(std::ffi::OsString::from).collect();
     crate::stderr_out::set_json_mode(false);
     crate::version_skew::reset_process_state();
-    let matched_spec = commands::resolve_from_raw_args(&raw_args);
-    let is_feedback_cmd = is_subcommand_invocation(matched_spec, &raw_args, "feedback");
-    let is_upgrade_cmd = is_subcommand_invocation(matched_spec, &raw_args, "upgrade");
-    let is_stateless_cmd = is_stateless_no_hgy_home_invocation(matched_spec, &raw_args);
+    let classification = classify_top_level_invocation(&raw_args);
+    let matched_spec = classification.matched_spec;
+    let is_feedback_cmd = classification.is_feedback_cmd;
+    let is_upgrade_cmd = classification.is_upgrade_cmd;
+    let is_stateless_cmd = classification.is_stateless_cmd;
     if is_upgrade_cmd {
         let _ = crate::hooks_config::resolve_hgy_home_dir_no_create()?;
     } else if !is_stateless_cmd {
@@ -582,103 +583,121 @@ pub async fn run_with_args_and_floor_paths(
     }
 }
 
-fn is_subcommand_invocation(
+struct TopLevelInvocation {
     matched_spec: Option<&'static commands::CommandSpec>,
-    raw_args: &[std::ffi::OsString],
-    target: &str,
-) -> bool {
-    if matched_spec.is_some_and(|spec| spec.path == [target]) {
-        return true;
-    }
-    let mut skip_next = false;
-    for arg in raw_args {
-        if skip_next {
-            skip_next = false;
-            continue;
-        }
-        let Some(s) = arg.to_str() else {
-            continue;
-        };
-        if s == "--" {
-            break;
-        }
-        if let Some(rest) = s.strip_prefix("--") {
-            let name = rest.split('=').next().unwrap_or("");
-            if !s.contains('=')
-                && matches!(
-                    name,
-                    "server"
-                        | "keystore"
-                        | "mls-state"
-                        | "passphrase-file"
-                        | "passphrase-fd"
-                        | "passphrase"
-                        | "hooks-config"
-                )
-            {
-                skip_next = true;
-            }
-            continue;
-        }
-        if s.starts_with('-') {
-            continue;
-        }
-        return s == target;
-    }
-    false
+    is_feedback_cmd: bool,
+    is_upgrade_cmd: bool,
+    is_stateless_cmd: bool,
 }
 
-/// Returns `true` when the invocation targets a stateless/offline command (`version`,
-/// `verify-release`, `help`, `docs`, `guide`, top-level help/version/empty, or `<cmd> --help`)
-/// that must not resolve, validate, or create `HGY_HOME` or write state files.
-fn is_stateless_no_hgy_home_invocation(
-    matched_spec: Option<&'static commands::CommandSpec>,
-    raw_args: &[std::ffi::OsString],
-) -> bool {
-    if is_subcommand_invocation(matched_spec, raw_args, "version")
-        || is_subcommand_invocation(matched_spec, raw_args, "verify-release")
-        || is_subcommand_invocation(matched_spec, raw_args, "help")
-        || is_subcommand_invocation(matched_spec, raw_args, "docs")
-        || is_subcommand_invocation(matched_spec, raw_args, "guide")
-    {
-        return true;
+const fn global_flag_value_name(flag: GlobalFlag) -> Option<&'static str> {
+    match flag {
+        GlobalFlag::Server => Some("--server"),
+        GlobalFlag::Keystore => Some("--keystore"),
+        GlobalFlag::MlsState => Some("--mls-state"),
+        GlobalFlag::PassphraseFile => Some("--passphrase-file"),
+        GlobalFlag::PassphraseFd => Some("--passphrase-fd"),
+        GlobalFlag::HooksConfig => Some("--hooks-config"),
+        GlobalFlag::Keychain
+        | GlobalFlag::NonInteractive
+        | GlobalFlag::PassphraseDisallowed
+        | GlobalFlag::Json
+        | GlobalFlag::UnsafeRaw => None,
     }
-    let mut expect_global_val = false;
-    let mut saw_positional = false;
-    for arg in raw_args {
-        let Some(s) = arg.to_str() else {
-            continue;
+}
+
+/// Classify top-level invocation semantics using the same `lexopt` parser as `run_parsed` so
+/// end-of-options (`--`) or unclassifiable invocations (such as `hgy -- init`, `hgy -- upgrade`,
+/// `hgy --`, or malformed flags) are never misclassified as stateless (`HGY_HOME`-exempt).
+fn classify_top_level_invocation(raw_args: &[std::ffi::OsString]) -> TopLevelInvocation {
+    let matched_by_prefix = commands::resolve_from_raw_args(raw_args);
+    if help::matches_command_help(raw_args) {
+        return TopLevelInvocation {
+            matched_spec: matched_by_prefix,
+            is_feedback_cmd: false,
+            is_upgrade_cmd: false,
+            is_stateless_cmd: true,
         };
-        if s == "--" {
-            break;
-        }
-        if expect_global_val {
-            expect_global_val = false;
-            continue;
-        }
-        if s == "-h" || s == "--help" {
-            return true;
-        }
-        if !saw_positional && (s == "-V" || s == "--version") {
-            return true;
-        }
-        if let Some(rest) = s.strip_prefix("--") {
-            let name = rest.split('=').next().unwrap_or("");
-            if !s.contains('=')
-                && commands::GLOBAL_FLAGS
-                    .iter()
-                    .any(|f| f.name == format!("--{name}") && f.value.is_some())
-            {
-                expect_global_val = true;
-            }
-            continue;
-        }
-        if s.starts_with('-') {
-            continue;
-        }
-        saw_positional = true;
     }
-    !saw_positional
+
+    let mut parser = lexopt::Parser::from_args(raw_args.iter().cloned());
+    let mut subcmd: Option<String> = None;
+    let mut is_top_help = false;
+    let mut saw_end_of_options = false;
+    let mut parse_error = false;
+
+    loop {
+        if parser
+            .try_raw_args()
+            .and_then(|iter| iter.peek().map(|arg| arg == "--"))
+            .unwrap_or(false)
+        {
+            saw_end_of_options = true;
+        }
+        match parser.next() {
+            Ok(Some(arg)) => {
+                if let Some(gf) = detect_global_flag(&arg) {
+                    drop(arg);
+                    if matches!(gf, GlobalFlag::PassphraseDisallowed) {
+                        parse_error = true;
+                        break;
+                    }
+                    if let Some(flag_name) = global_flag_value_name(gf)
+                        && next_guarded_option_os_value(&mut parser, flag_name).is_err()
+                    {
+                        parse_error = true;
+                        break;
+                    }
+                    continue;
+                }
+                match arg {
+                    Short('h') | Long("help") => {
+                        is_top_help = true;
+                        break;
+                    }
+                    Short('V') | Long("version") => {
+                        subcmd = Some("version".to_string());
+                        break;
+                    }
+                    Value(cmd) => {
+                        subcmd = Some(cmd.to_string_lossy().into_owned());
+                        break;
+                    }
+                    _ => {
+                        parse_error = true;
+                        break;
+                    }
+                }
+            }
+            Ok(None) => break,
+            Err(_) => {
+                parse_error = true;
+                break;
+            }
+        }
+    }
+
+    let matched_spec =
+        matched_by_prefix.or_else(|| subcmd.as_deref().and_then(|cmd| commands::find(&[cmd])));
+    let is_feedback_cmd = subcmd.as_deref() == Some("feedback");
+    let is_upgrade_cmd = subcmd.as_deref() == Some("upgrade");
+    let is_stateless_cmd = !parse_error
+        && !saw_end_of_options
+        && (is_top_help
+            || match subcmd.as_deref() {
+                None => true,
+                Some(cmd) => matches!(
+                    cmd,
+                    "version" | "verify-release" | "help" | "docs" | "guide"
+                ),
+            });
+
+    TopLevelInvocation {
+        matched_spec,
+        is_feedback_cmd,
+        is_upgrade_cmd,
+        is_stateless_cmd,
+    }
 }
 
 fn ensure_no_floor_warning_for_init(
@@ -1397,10 +1416,11 @@ async fn run() -> Result<(), CliError> {
         let _ = bba_proto::docs::set_docs_base_url(&canonical);
     }
 
-    let matched_spec = commands::resolve_from_raw_args(&raw_args);
-    let is_feedback_cmd = is_subcommand_invocation(matched_spec, &raw_args, "feedback");
-    let is_upgrade_cmd = is_subcommand_invocation(matched_spec, &raw_args, "upgrade");
-    let is_stateless_cmd = is_stateless_no_hgy_home_invocation(matched_spec, &raw_args);
+    let classification = classify_top_level_invocation(&raw_args);
+    let matched_spec = classification.matched_spec;
+    let is_feedback_cmd = classification.is_feedback_cmd;
+    let is_upgrade_cmd = classification.is_upgrade_cmd;
+    let is_stateless_cmd = classification.is_stateless_cmd;
 
     let default_keystore = if is_stateless_cmd {
         crate::keystore::default_keystore_path_ignoring_hgy_home()

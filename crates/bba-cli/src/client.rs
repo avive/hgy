@@ -2740,9 +2740,10 @@ impl BbaHttpClient {
         canonical_origin: &str,
         probe_timeout: Duration,
     ) -> Result<(StatusCode, HeaderMap, Vec<u8>), CliError> {
-        // Screen the extra accountless `GET /v1` independently against `[pre_send]` hooks (never
-        // skipping it because a different path on the same origin was pre-screened).
-        crate::hooks_runtime::enforce_accountless_http_pre_send(
+        // Screen the extra accountless `GET /v1` independently against `[pre_send]` hooks without
+        // creating missing `HGY_HOME` (never skipping it because a different path on the same origin
+        // was pre-screened).
+        crate::hooks_runtime::enforce_accountless_http_pre_send_read_only(
             canonical_origin,
             Method::GET.as_str(),
             "/v1",

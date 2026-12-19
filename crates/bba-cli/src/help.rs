@@ -525,40 +525,48 @@ pub(crate) fn print_overview() {
 /// Routes `hgy <command path> ... --help|-h` to per-command text help before subcommand
 /// argument validation. Returns `true` when help was printed (exit 0).
 pub(crate) fn try_print_command_help(raw_args: &[std::ffi::OsString]) -> bool {
+    let Some(out) = resolve_command_help_output(raw_args) else {
+        return false;
+    };
+    println!("{}", out.trim_end());
+    true
+}
+
+/// Returns `true` when `try_print_command_help` will handle this invocation without subcommand
+/// dispatch or stateful `HGY_HOME` setup.
+pub(crate) fn matches_command_help(raw_args: &[std::ffi::OsString]) -> bool {
+    resolve_command_help_output(raw_args).is_some()
+}
+
+fn resolve_command_help_output(raw_args: &[std::ffi::OsString]) -> Option<String> {
     let (mut i, mut path, mut path_closed) = (0usize, Vec::<&str>::new(), false);
     while i < raw_args.len() {
         let Some(tok) = raw_args[i].to_str() else {
             if path.is_empty() || commands::find(&path).is_none() {
-                return false;
+                return None;
             }
             path_closed = true;
             i += 1;
             continue;
         };
         if tok == "--" {
-            return false;
+            return None;
         }
         if tok == "-h" || tok == "--help" {
             if path.is_empty() {
-                return false;
+                return None;
             }
-            let Some(selected) = select_commands(&path) else {
-                return false;
-            };
-            let out = render_text_selected(&path, &selected);
-            println!("{}", out.trim_end());
-            return true;
+            let selected = select_commands(&path)?;
+            return Some(render_text_selected(&path, &selected));
         }
         if tok.starts_with("--") {
             let (name, has_eq) = tok.split_once('=').map_or((tok, false), |(n, _)| (n, true));
             if commands::REFUSED_FLAGS.contains(&name) {
-                return false;
+                return None;
             }
             let global = commands::GLOBAL_FLAGS.iter().find(|f| f.name == name);
             if path.is_empty() {
-                let Some(spec) = global else {
-                    return false;
-                };
+                let spec = global?;
                 i += 1 + usize::from(spec.value.is_some() && !has_eq);
             } else {
                 if global.is_none() {
@@ -574,7 +582,7 @@ pub(crate) fn try_print_command_help(raw_args: &[std::ffi::OsString]) -> bool {
         }
         if tok.starts_with('-') && tok.len() > 1 {
             if path.is_empty() {
-                return false;
+                return None;
             }
             path_closed = true;
             i += 1;
@@ -610,12 +618,12 @@ pub(crate) fn try_print_command_help(raw_args: &[std::ffi::OsString]) -> bool {
             }
         }
         if path.is_empty() || commands::find(&path).is_none() {
-            return false;
+            return None;
         }
         path_closed = true;
         i += 1;
     }
-    false
+    None
 }
 
 /// `hgy help [<command> [<subcommand>]] [--format text|md|json] [--all]`.

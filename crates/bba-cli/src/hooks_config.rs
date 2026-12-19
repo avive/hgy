@@ -1310,13 +1310,14 @@ pub(crate) fn resolve_hgy_home_dir_no_create() -> Result<Option<PathBuf>, CliErr
 /// (used by read-only preflight / `hgy upgrade` so accountless probes or `--dry-run` leave
 /// `$HGY_HOME` untouched).
 pub(crate) fn try_default_keystore_path_no_create() -> Result<PathBuf, CliError> {
+    let hgy_home = resolve_hgy_home_dir_no_create()?;
     if let Some(p) = std::env::var_os("HGY_KEYSTORE")
         && !p.as_encoded_bytes().iter().all(|b| b.is_ascii_whitespace())
     {
         return Ok(crate::expand_user_path(p));
     }
-    if let Some(hgy_home) = configured_hgy_home_candidate()? {
-        return Ok(hgy_home.join("keystore.json"));
+    if let Some(hh) = hgy_home {
+        return Ok(hh.join("keystore.json"));
     }
     Ok(default_bba_state_path_for_home(
         env_home_dir().or_else(os_passwd_home_dir).as_deref(),

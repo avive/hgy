@@ -594,5 +594,68 @@ async fn explicit_parent_dir_traversal_foreign_default_and_writable_warnings() -
         "stateless commands must not create HOME/.hgy"
     );
 
+    // 7. Regression tests (`--` end-of-options bypass): `hgy -- init`, `hgy -- upgrade`, and
+    //    bare `hgy --` MUST NOT be classified as stateless; they must validate `HGY_HOME` and
+    //    use `$HGY_HOME` instead of falling back to `~/.hgy`.
+    for args in [
+        vec!["--json", "--", "init"],
+        vec!["--json", "--", "upgrade", "--dry-run"],
+        vec!["--json", "--"],
+    ] {
+        for bad_hgy_home in [loose_str.as_str(), "rel-stateless-hgy-home"] {
+            let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+                .env_clear()
+                .env("HOME", &stateless_home)
+                .env("BBA_TEST_PASSWD_HOME", &passwd_home)
+                .env("HGY_HOME", bad_hgy_home)
+                .env("PATH", "/usr/bin:/bin")
+                .args(&args)
+                .output()
+                .await?;
+            assert_eq!(
+                out.status.code(),
+                Some(2),
+                "{args:?} with unsafe HGY_HOME={bad_hgy_home:?} must refuse with exit 2"
+            );
+            let err: Value = serde_json::from_slice(&out.stderr)?;
+            assert_eq!(
+                err["hint"].as_str(),
+                Some("hgy_home_unsafe_permissions"),
+                "{args:?} with unsafe HGY_HOME={bad_hgy_home:?} must report hgy_home_unsafe_permissions: {err}"
+            );
+        }
+    }
+    assert!(
+        !stateless_home.join(".hgy").exists(),
+        "`hgy -- init` / `hgy -- upgrade` with unsafe HGY_HOME must not fall back to HOME/.hgy"
+    );
+
+    let dashdash_init_hgy_home = dir.path().join("dashdash-init-hgy-home");
+    let dashdash_pass = dir.path().join("dashdash-passphrase");
+    write_mode(&dashdash_pass, b"dashdash-test-passphrase-123\n", 0o600)?;
+    let init_ok = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("HOME", &stateless_home)
+        .env("BBA_TEST_PASSWD_HOME", &passwd_home)
+        .env("HGY_HOME", &dashdash_init_hgy_home)
+        .env("HGY_PASSPHRASE_FILE", &dashdash_pass)
+        .env("PATH", "/usr/bin:/bin")
+        .args(["--json", "--", "init"])
+        .output()
+        .await?;
+    assert!(
+        init_ok.status.success(),
+        "`hgy -- init` with valid HGY_HOME must succeed: {}",
+        String::from_utf8_lossy(&init_ok.stderr)
+    );
+    assert!(
+        dashdash_init_hgy_home.join("keystore.json").is_file(),
+        "`hgy -- init` must create keystore.json inside HGY_HOME"
+    );
+    assert!(
+        !stateless_home.join(".hgy").exists(),
+        "`hgy -- init` with HGY_HOME must not create HOME/.hgy"
+    );
+
     Ok(())
 }

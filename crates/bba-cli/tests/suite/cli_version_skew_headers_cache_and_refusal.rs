@@ -983,6 +983,61 @@ async fn loopback_origins_never_evict_real_origins_from_version_cache()
     assert_eq!(lo_after_count, 16);
     assert!(after_origins.contains_key("https://hyperground.net"));
 
+    // 7. `hgy version --check` uses non-creating HGY_HOME resolution: absent HGY_HOME stays
+    //    absent and insecure 0755 HGY_HOME does not fail or fall back to `~/.hgy`.
+    let (vcheck_url, _vtx, _vcnt, mut vcheck_tasks) =
+        spawn_mock_version_server(MockVersionHeaders::complete("0.1.10", cli_ver, cli_ver)).await?;
+    let absent_vcheck_hgy_home = dir.join("absent-version-check-hgy-home");
+    let vcheck_absent_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("HOME", &home)
+        .env("HGY_HOME", &absent_vcheck_hgy_home)
+        .env("PATH", "/usr/bin:/bin")
+        .args(["--server", &vcheck_url, "version", "--check", "--json"])
+        .output()
+        .await?;
+    assert!(
+        vcheck_absent_out.status.success(),
+        "version --check with absent HGY_HOME must succeed: {}",
+        String::from_utf8_lossy(&vcheck_absent_out.stderr)
+    );
+    assert!(
+        !absent_vcheck_hgy_home.exists(),
+        "version --check must not create absent HGY_HOME"
+    );
+
+    let loose_vcheck_hgy_home = dir.join("loose-version-check-hgy-home");
+    fs::create_dir_all(&loose_vcheck_hgy_home)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&loose_vcheck_hgy_home, fs::Permissions::from_mode(0o755))?;
+    }
+    let vcheck_loose_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("HOME", &home)
+        .env("HGY_HOME", &loose_vcheck_hgy_home)
+        .env("PATH", "/usr/bin:/bin")
+        .args(["--server", &vcheck_url, "version", "--check", "--json"])
+        .output()
+        .await?;
+    assert_eq!(
+        vcheck_loose_out.status.code(),
+        Some(2),
+        "version --check must validate pre-existing loose HGY_HOME without creating/modifying it: {}",
+        String::from_utf8_lossy(&vcheck_loose_out.stderr)
+    );
+    let vcheck_loose_err: Value = serde_json::from_slice(&vcheck_loose_out.stderr)?;
+    assert_eq!(
+        vcheck_loose_err["hint"].as_str(),
+        Some("hgy_home_unsafe_permissions")
+    );
+    assert!(
+        !loose_vcheck_hgy_home.join("server-versions.json").exists(),
+        "version --check must not write into loose HGY_HOME"
+    );
+    vcheck_tasks.abort_all();
+
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
