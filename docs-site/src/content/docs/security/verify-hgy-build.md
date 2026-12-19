@@ -11,7 +11,7 @@ Signed release assets prove who signed a tarball, and reproducible builds prove 
 | Layer | What it proves | Trust anchor / input |
 |---|---|---|
 | Signed `SHA384SUMS` (independent verifier) | Every listed release file (`HGY-PROVENANCE.json`, `.tar.gz`, `install.sh`, `SKILL.md`, `RELEASE_SIGNING_KEY.pub`) was approved by the holder of the offline ML-DSA-87 release seed | Pinned `RELEASE_SIGNING_KEY.pub` (SHA-384 `e8ea13733db663ab920e954ef5063037b06c0e1e6c17e094ae8024171f79f40fc6fc715e51e6483ae7a98467b165c8f4`), verified via OpenSSL 3.5+ or a trusted separate verifier |
-| `HGY-PROVENANCE.json` | Binds `%CLI_TAG%` to exact 40-char `open_commit`, full `cargo_lock_sha256`, `rust_toolchain`, `source_date_epoch`, `clean_source_verified`, digest-pinned `builder_image`, and matching two-pass binary and archive SHA-384 digests | Verified against signed `SHA384SUMS` before reading or trusting any field |
+| `HGY-PROVENANCE.json` | Published from the upcoming release *(planned)*; binds `%CLI_TAG%` to exact 40-char `open_commit`, full `cargo_lock_sha256`, `rust_toolchain`, `source_date_epoch`, `clean_source_verified`, digest-pinned `builder_image`, and matching two-pass binary and archive SHA-384 digests | Verified against signed `SHA384SUMS` before reading or trusting any field |
 | Installed vs. extracted binary comparison | The `hgy` executable installed on disk is byte-for-byte identical to the verified release archive's `hgy` member and recorded `binary_pass1_sha384` / `binary_pass2_sha384` | Direct disk hashing (`shasum -a 384` / `sha384sum` / `cmp`) without running the unverified binary |
 | Reproducible rebuild (`scripts/release-build.sh`) | The exact `open_commit` in `github.com/avive/hgy` compiles to the same `hgy` binary bytes and `.tar.gz` bytes | Clean source checkout pinned by `open_commit` + `Cargo.lock` + pinned `rust:1.99.1` builder image |
 
@@ -69,9 +69,20 @@ First check the downloaded public key against the pinned fingerprint, convert it
 ) || { printf 'FAIL: Step 1 signature check aborted\n' >&2; exit 1; }
 ```
 
-If your local `openssl` lacks ML-DSA-87 (`openssl list -signature-algorithms | grep -i mldsa`), run `hgy verify-release` on a **separate trusted host** (or run `cargo run --locked -p hgy -- verify-release` after inspecting a clean source checkout in step 3 — never run the unverified binary already sitting in `PATH`).
+If your local `openssl` lacks ML-DSA-87 (`openssl list -signature-algorithms | grep -i mldsa`), verify with an **independently trusted verifier** — OpenSSL 3.5+ on another host, a previously installed and verified `hgy` binary, or `cargo run --locked -p hgy -- verify-release` built from a source checkout whose commit and `RELEASE_SIGNING_KEY.pub` you authenticated independently (never run the unverified binary already sitting in `PATH`, and never choose a verifier commit from an unverified `HGY-PROVENANCE.json`). For releases with `HGY-PROVENANCE.json` (from the upcoming release *(planned)*), pass explicit `--file` flags for every downloaded asset (for earlier releases, `0.1.10` and earlier, omit `--file HGY-PROVENANCE.json`):
 
-Once the ML-DSA-87 signature verifies, require every expected release file — **including** `HGY-PROVENANCE.json` (published for releases `0.1.11` and later) — to appear as a unique entry in the signed `SHA384SUMS` manifest and verify its actual SHA-384 digest directly:
+```sh
+TARGET="x86_64-unknown-linux-musl"   # match your platform
+hgy verify-release \
+  --version "%CLI_TAG%" \
+  --sums SHA384SUMS \
+  --sig SHA384SUMS.mldsa87.sig \
+  --file RELEASE_SIGNING_KEY.pub \
+  --file HGY-PROVENANCE.json \
+  --file "hgy-%CLI_TAG%-${TARGET}.tar.gz"
+```
+
+Once the ML-DSA-87 signature verifies, require every downloaded release file to appear as a unique entry in the signed `SHA384SUMS` manifest and verify its actual SHA-384 digest directly. For releases with `HGY-PROVENANCE.json` (from the upcoming release *(planned)*), require `RELEASE_SIGNING_KEY.pub`, `HGY-PROVENANCE.json`, and your target archive:
 
 ```sh
 TARGET="x86_64-unknown-linux-musl"   # match your platform
@@ -97,6 +108,8 @@ TARGET="x86_64-unknown-linux-musl"   # match your platform
   printf 'OK: signed SHA384SUMS covers RELEASE_SIGNING_KEY.pub, HGY-PROVENANCE.json, and %s\n' "$ARCHIVE"
 ) || { printf 'FAIL: signed manifest verification failed\n' >&2; exit 1; }
 ```
+
+Earlier releases (`0.1.10` and earlier) do not publish `HGY-PROVENANCE.json` and verify with the signature and checksum steps only: run the same loop above with `for req in RELEASE_SIGNING_KEY.pub "$ARCHIVE"; do` (omitting `HGY-PROVENANCE.json`), or run the independently trusted `hgy verify-release` command above without `--file HGY-PROVENANCE.json`. Then extract `hgy-%CLI_TAG%-${TARGET}/hgy` from `"$ARCHIVE"` and compare it directly against `$(command -v hgy)` with `cmp -s`, skipping the `HGY-PROVENANCE.json` checks in the rest of this guide.
 
 Once verified, inspect `HGY-PROVENANCE.json` (`schema: "hgy-provenance-v1"`):
 
@@ -169,26 +182,49 @@ You can rebuild the release binaries and tarballs directly from the public [`git
    git ls-remote --tags origin "refs/tags/%CLI_TAG%" "refs/tags/%CLI_TAG%^{}"
    ```
 
-2. For Linux musl binaries (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`), inspect `scripts/builder/Dockerfile` (which adds `cmake`, `musl-tools`, and the matching musl target onto the digest-pinned upstream `rust:1.99.1-trixie` base image) and build the local builder image(s):
+2. For Linux musl binaries (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`), inspect `scripts/builder/Dockerfile` (which adds `cmake`, `musl-tools`, and the matching musl target onto the digest-pinned upstream `rust:1.99.1-trixie` base image) and build the local builder image(s) (skip this step when `TARGET` is a macOS triple; pass `--arch amd64` or `--arch arm64` to build only one architecture):
 
    ```sh
    scripts/build-builder-images.sh --arch all \
      || { printf 'FAIL: builder image build failed\n' >&2; exit 1; }
    ```
 
-   Pass your rebuilt image digest to `--builder-image-amd64` / `--builder-image-arm64`. `scripts/build-builder-images.sh` saves the installed Debian package versions in its local builder manifest alongside the digest; `HGY-PROVENANCE.json` records `rust_toolchain`, `cargo_lock_sha256`, and `builder_image`. Inside the builder container, compilation uses `--remap-path-prefix=/work=/bba`, `HGY_BUILD_COMMIT`, `CONST_RANDOM_SEED`, `--locked`, and `SOURCE_DATE_EPOCH`.
+   `scripts/build-builder-images.sh` writes each image's `.digest_ref` and installed Debian package versions to `${HG_BUILDER_ARCHIVE_DIR:-$HOME/.local/state/hg-builder-images}/hg-builder-<toolchain>-<arch>.manifest.json`; `HGY-PROVENANCE.json` records `rust_toolchain`, `cargo_lock_sha256`, and `builder_image`. Inside the builder container, compilation uses `--remap-path-prefix=/work=/bba`, `HGY_BUILD_COMMIT`, `CONST_RANDOM_SEED`, `--locked`, and `SOURCE_DATE_EPOCH`.
 
-3. Run the release build on that clean commit (GNU `tar` is required, e.g. `brew install gnu-tar` on macOS). Read `source_date_epoch` from your authenticated `HGY-PROVENANCE.json` and pass it via `env`:
+3. Run the release build on that clean commit for `"$TARGET"` (GNU `tar` is required, e.g. `brew install gnu-tar` on macOS). Read the target-specific `source_date_epoch` (and `rust_toolchain`) from your authenticated `HGY-PROVENANCE.json` — the top-level `source_date_epoch` is omitted when assembled targets have different epochs — and for Linux musl targets read `.digest_ref` from the local builder manifest into a quoted variable (macOS targets build natively without `--container`):
 
    ```sh
-   REPRO_EPOCH="$(jq -er '.source_date_epoch' "$PROV_FILE")" \
-     && test -n "$REPRO_EPOCH" \
-     && env SOURCE_DATE_EPOCH="$REPRO_EPOCH" scripts/release-build.sh --container --skip-checks \
-       --targets x86_64-unknown-linux-musl,aarch64-unknown-linux-musl \
-       --builder-image-amd64 <amd64-digest-ref> \
-       --builder-image-arm64 <arm64-digest-ref> \
-       --out-dir /tmp/repro-%CLI_TAG% \
-     || { printf 'FAIL: reproducible rebuild failed\n' >&2; exit 1; }
+   (
+     set -eu
+     test -n "${TARGET:-}" || { printf 'FAIL: TARGET is empty\n' >&2; exit 1; }
+     test -f "${PROV_FILE:-}" || { printf 'FAIL: PROV_FILE is unset or missing\n' >&2; exit 1; }
+     REPRO_EPOCH="$(jq -er --arg t "$TARGET" '.targets[$t].source_date_epoch' "$PROV_FILE")" \
+       || { printf 'FAIL: missing targets[%s].source_date_epoch in %s\n' "$TARGET" "$PROV_FILE" >&2; exit 1; }
+     RUST_TOOLCHAIN="$(jq -er --arg t "$TARGET" '.targets[$t].rust_toolchain' "$PROV_FILE")" \
+       || { printf 'FAIL: missing targets[%s].rust_toolchain in %s\n' "$TARGET" "$PROV_FILE" >&2; exit 1; }
+     BUILDER_DIR="${HG_BUILDER_ARCHIVE_DIR:-$HOME/.local/state/hg-builder-images}"
+     set -- --version "%CLI_TAG%" --skip-checks --targets "$TARGET" --out-dir "/tmp/repro-%CLI_TAG%"
+     case "$TARGET" in
+       x86_64-unknown-linux-musl)
+         IMG="$(jq -er '.digest_ref' "$BUILDER_DIR/hg-builder-${RUST_TOOLCHAIN}-amd64.manifest.json")" \
+           || { printf 'FAIL: missing amd64 builder manifest in %s\n' "$BUILDER_DIR" >&2; exit 1; }
+         set -- "$@" --container --builder-image-amd64 "$IMG"
+         ;;
+       aarch64-unknown-linux-musl)
+         IMG="$(jq -er '.digest_ref' "$BUILDER_DIR/hg-builder-${RUST_TOOLCHAIN}-arm64.manifest.json")" \
+           || { printf 'FAIL: missing arm64 builder manifest in %s\n' "$BUILDER_DIR" >&2; exit 1; }
+         set -- "$@" --container --builder-image-arm64 "$IMG"
+         ;;
+       aarch64-apple-darwin|x86_64-apple-darwin)
+         ;;
+       *)
+         printf 'FAIL: unsupported TARGET %s\n' "$TARGET" >&2
+         exit 1
+         ;;
+     esac
+     env SOURCE_DATE_EPOCH="$REPRO_EPOCH" scripts/release-build.sh "$@" \
+       || { printf 'FAIL: reproducible rebuild failed for %s\n' "$TARGET" >&2; exit 1; }
+   ) || { printf 'FAIL: reproducible rebuild failed\n' >&2; exit 1; }
    ```
 
 4. Fail closed unless **both** the freshly rebuilt `hgy` executable bytes and the rebuilt `.tar.gz` archive match your installed binary and authenticated `HGY-PROVENANCE.json`:
