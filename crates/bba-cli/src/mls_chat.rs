@@ -2007,6 +2007,7 @@ pub(crate) async fn ingest_mls_channel_page(
     }
 
     let mut server_page_has_more: Option<bool> = None;
+    let mut server_page_snapshot_epoch: Option<u64> = None;
     let mut wire_msgs: Vec<EncryptedGroupMessageViewDto> = if drain_local_pending_only {
         Vec::new()
     } else {
@@ -2033,6 +2034,10 @@ pub(crate) async fn ingest_mls_channel_page(
                 "false" => Some(false),
                 _ => None,
             });
+        server_page_snapshot_epoch = resp_headers
+            .get("x-bba-epoch")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok());
         if let Some(anchor) = resp_clock {
             let warn_prefix = if target.is_dm() {
                 "hgy dm read: "
@@ -2055,14 +2060,18 @@ pub(crate) async fn ingest_mls_channel_page(
     // NEVER trick an unfiltered paginated read (e.g. `--limit 1` returning only epoch E) into
     // advancing past epoch E while unread epoch E messages remain on subsequent server pages.
     let server_page_empty = !drain_local_pending_only && wire_msgs.is_empty();
-    // When the server explicitly reports `X-BBA-Has-More: false` on an unfiltered page, no unseen
-    // messages remain past this page in the same snapshot, so `hgy` can safely merge retained
-    // pending rows and advance across waiting MLS epoch boundaries in a single pass. Older servers
-    // that omit `X-BBA-Has-More` keep the prior empty-page fallback.
+    // Only a CONTIGUOUS unfiltered read (`page_is_contiguous == true`) proves no unread messages
+    // were skipped before `--since`. When the server explicitly reports `X-BBA-Has-More: false`
+    // alongside `X-BBA-Epoch: <E>` from the same atomic snapshot, `hgy` may merge retained pending
+    // rows and advance strictly up to `<E>` (never unboundedly past `<E>`, so a concurrent
+    // membership change after the `/messages` snapshot cannot retire `<E>` while unread `<E>`
+    // messages remain unfetched). Older servers that omit `X-BBA-Has-More` keep the prior
+    // contiguous empty-page fallback.
     let server_page_at_stream_end = !topic_filtered_pre
         && !drain_local_pending_only
+        && page_is_contiguous
         && match server_page_has_more {
-            Some(false) => true,
+            Some(false) => server_page_snapshot_epoch.is_some() || server_page_empty,
             Some(true) => false,
             None => server_page_empty,
         };
@@ -2127,12 +2136,13 @@ pub(crate) async fn ingest_mls_channel_page(
 
     if !topic_filtered_pre
         && !drain_local_pending_only
+        && page_is_contiguous
         && !server_page_empty
         && let Some(last_raw) = server_page_last_raw
         && session.state.record_unfiltered_read_watermark(
             channel_id,
             server_page_max_epoch.unwrap_or(0),
-            if page_is_contiguous { last_raw } else { 0 },
+            last_raw,
         )
     {
         state_mutated = true;
@@ -2298,6 +2308,7 @@ pub(crate) async fn ingest_mls_channel_page(
                 // below the active/page epoch (which use MLS-Exporter static keys, never advancing
                 // the OpenMLS sender ratchet, and can arrive with a later `deliver_at_ms` event ID).
                 let retiring_earlier_epoch = !topic_filtered_pre
+                    && page_is_contiguous
                     && server_page_max_epoch.is_some_and(|max_ep| pending_dto.mls_epoch < max_ep);
                 let same_or_older_scheduled = !topic_filtered_pre
                     && is_scheduled_dm
@@ -3028,10 +3039,21 @@ pub(crate) async fn ingest_mls_channel_page(
     } else {
         None
     };
-    let base_sync_epoch_cap: Option<Option<u64>> = if topic_filtered {
+    let base_sync_epoch_cap: Option<Option<u64>> = if topic_filtered || !page_is_contiguous {
+        // Never retire an epoch on a `--topic` read or across a non-contiguous `--since` gap:
+        // unread messages at `local_epoch_before_sync` may exist before `--since` or outside the
+        // topic and would become permanently undecryptable under `max_past_epochs(0)`.
         None
     } else if server_page_at_stream_end {
-        Some(None)
+        match server_page_snapshot_epoch {
+            // Cap catch-up strictly at the `/messages` snapshot epoch `X-BBA-Epoch` (never
+            // unbounded `Some(None)`), so a concurrent membership change after the `/messages`
+            // snapshot cannot retire `snap_ep` before any concurrent `snap_ep` messages are read.
+            Some(snap_ep) => Some(Some(snap_ep.max(server_page_max_epoch.unwrap_or(0)))),
+            // Legacy compatibility: older servers that omit `X-BBA-Epoch` only reach here on a
+            // contiguous empty page (`server_page_empty == true`).
+            None => Some(None),
+        }
     } else if server_page_max_epoch.is_some_and(|max_ep| max_ep > local_epoch_before_sync) {
         Some(server_page_max_epoch)
     } else if retained_future_max_epoch.is_some() {
@@ -3146,12 +3168,11 @@ pub(crate) async fn ingest_mls_channel_page(
         );
     }
 
-    // When an unfiltered non-empty page (or local drain-only pass) did NOT advance unboundedly to
-    // tip (either stayed at `<= local_epoch_before_sync` or capped at `max_wire_epoch` below tip),
-    // probe `/mls/commits` read-only (limit=1) to tell the caller if newer commits are waiting and
-    // provide the exact `--since <next_since>` cursor to page until no `next_since` is returned
-    // (important after a member removal or External Commit when nobody has posted at E+1 yet, or
-    // when a page crosses from epoch 1 to 2 while epoch 3+ commits are still waiting).
+    // When an unfiltered read did NOT advance unboundedly to tip (including any non-contiguous
+    // `--since` gap, a non-terminal page, or a terminal page capped at `X-BBA-Epoch`), check if
+    // newer commits exist past `group_epoch_after` and give the exact contiguous catch-up command
+    // (directing gap reads back to the last contiguous cursor, and contiguous reads to
+    // `--since <next_since>`).
     let mut pagination_epoch_advance_deferred = false;
     let (read_cmd, target_arg) = match target {
         MlsChatTarget::Dm { dm_id, .. } => ("hgy dm read", dm_id),
@@ -3159,9 +3180,41 @@ pub(crate) async fn ingest_mls_channel_page(
     };
     if !drain_kept_only
         && !deferred_by_scheduled_dm
+        && !topic_filtered
+        && !page_is_contiguous
+        && sync_error.is_none()
+    {
+        let newer_commits_exist = server_page_snapshot_epoch
+            .is_some_and(|ep| ep > group_epoch_after)
+            || server_page_max_epoch.is_some_and(|ep| ep > group_epoch_after)
+            || (server_page_snapshot_epoch.is_none()
+                && matches!(
+                    session
+                        .probe_channel_commits_for_join(&client, &mut ks, opts, pass, channel_id)
+                        .await,
+                    Ok(
+                        crate::mls_sync::JoinCommitProbeOutcome::DeferredForUnread { .. }
+                            | crate::mls_sync::JoinCommitProbeOutcome::NeedsExternalResync(_)
+                    )
+                ));
+        if newer_commits_exist {
+            pagination_epoch_advance_deferred = true;
+            if let Some(wm) = unfiltered_wm_pre.filter(|wm| wm.max_event_id > 0) {
+                let resume_cursor = format_typed_id(IdKind::Event, wm.max_event_id);
+                crate::cli_eprintln!(
+                    "hgy mls: newer MLS commits exist past local epoch {group_epoch_after} on {channel_id}; deferred epoch advance because `--since` skipped past your last contiguous cursor {resume_cursor} — run `{read_cmd} {target_arg} --since {resume_cursor}` to catch up contiguously without losing unread messages (or `hgy group sync-mls {channel_id} --skip-unread`)"
+                );
+            } else {
+                crate::cli_eprintln!(
+                    "hgy mls: newer MLS commits exist past local epoch {group_epoch_after} on {channel_id}; deferred epoch advance because `--since` skipped past unread messages before any contiguous local cursor — run `{read_cmd} {target_arg}` (without `--since`) to catch up contiguously without losing unread messages (or `hgy group sync-mls {channel_id} --skip-unread`)"
+                );
+            }
+        }
+    } else if !drain_kept_only
+        && !deferred_by_scheduled_dm
         && !matches!(base_sync_epoch_cap, Some(None))
         && !topic_filtered
-        && !server_page_empty
+        && (!server_page_empty || server_page_snapshot_epoch.is_some())
         && sync_error.is_none()
     {
         match session
@@ -3176,6 +3229,15 @@ pub(crate) async fn ingest_mls_channel_page(
                 if let Some(ref last_id) = effective_next_since {
                     crate::cli_eprintln!(
                         "hgy mls: newer MLS commits exist past local epoch {group_epoch_after} on {channel_id}; deferred epoch advance until all pages at epoch {group_epoch_after} are read — run `{read_cmd} {target_arg} --since {last_id}` until no `next_since` is returned (or `hgy group sync-mls {channel_id} --skip-unread`)"
+                    );
+                } else if let Some(wm) = unfiltered_wm_pre.filter(|wm| wm.max_event_id > 0) {
+                    let resume_cursor = format_typed_id(IdKind::Event, wm.max_event_id);
+                    crate::cli_eprintln!(
+                        "hgy mls: newer MLS commits exist past local epoch {group_epoch_after} on {channel_id}; deferred epoch advance until concurrent messages at epoch {group_epoch_after} are read — run `{read_cmd} {target_arg} --since {resume_cursor}` (or `hgy group sync-mls {channel_id} --skip-unread`)"
+                    );
+                } else {
+                    crate::cli_eprintln!(
+                        "hgy mls: newer MLS commits exist past local epoch {group_epoch_after} on {channel_id}; deferred epoch advance until concurrent messages at epoch {group_epoch_after} are read — run `{read_cmd} {target_arg}` (or `hgy group sync-mls {channel_id} --skip-unread`)"
                     );
                 }
             }
@@ -3392,6 +3454,8 @@ pub(crate) async fn ingest_mls_channel_page(
             } else if topic_filtered && wire.mls_epoch > group_epoch_after {
                 topic_epoch_advance_deferred = true;
                 "deferred_topic_filtered_epoch_advance"
+            } else if !page_is_contiguous && wire.mls_epoch > group_epoch_after {
+                "deferred_future_epoch"
             } else if allow_ratchet_distance_retention
                 && wire.mls_epoch == group_epoch_after
                 && ratchet_distance_deferred.contains(&idx)
