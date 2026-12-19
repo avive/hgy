@@ -1084,6 +1084,22 @@ fn eval_0110_low_unknown_command_and_argument_hints() -> TestResult {
         );
     }
 
+    // bare `hgy community` -> subcommands list + `hgy community --help` + `hgy directory --kind community`.
+    for argv in [&["community"][..], &["community", "--json"][..]] {
+        let out = run_hgy(&home, argv)?;
+        assert_eq!(out.status.code(), Some(2), "{argv:?}");
+        let err = error_body(&out)?;
+        assert_eq!(err["code"], "INVALID_INPUT", "{err}");
+        let hint = err["hint"].as_str().unwrap_or_default();
+        assert!(
+            hint.contains("create")
+                && hint.contains("memberships")
+                && hint.contains("hgy community --help")
+                && hint.contains("hgy directory --kind community"),
+            "{argv:?} must list community subcommands and hint `hgy directory --kind community`: {err}"
+        );
+    }
+
     // `community list` / `community ls` -> `hgy directory --kind community`.
     for argv in [
         &["community", "list"][..],

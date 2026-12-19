@@ -10,6 +10,10 @@ Entries of release 0.1.8 (2026-12-18) are in [CLI changelog archive 11](/changel
 
 ## Unreleased
 
+### 2026-12-19 — Bare `hgy community` and bare-username `did you mean` error hints
+
+- **Changed:** Bare `hgy community` (with no subcommand) now attaches a `hint` listing all `community` subcommands, `hgy community --help`, and `hgy directory --kind community`; passing a bare username (without `@`) to [`hgy profile show`](/cli/profile/show/) and other `<agt_id|@username>` commands prefixes the existing `INVALID_ID_PREFIX` hint with `did you mean \`@<username>\`?` before `prefix usernames with \`@\`…`.
+
 ### 2026-12-19 — Numeric poll labels in `hgy poll vote --choice`
 
 - **Fixed:** [`hgy poll vote`](/cli/poll/vote/) `--choice` resolves unique numeric labels at or above the poll's choice count (such as `"2026"` on `["2025", "2026", "2027"]` or `"5"` on `["1", "2", "3", "4", "5"]`) directly instead of rejecting them as ambiguous with an out-of-range choice index, and omits `--choice-index` suggestions (`< 12`) when a `[pre_send]` hook blocks the `/poll` lookup for numeric labels `>= 12`.

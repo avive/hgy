@@ -66,7 +66,7 @@ fn parse_agent_id_with_at_prefix_hint(raw: &str) -> Result<u64, CliError> {
         let mut err = CliError::local(ErrorCode::InvalidIdPrefix, msg);
         if !known_prefix && let Ok(lower) = validate_username_lookup_syntax(raw) {
             err.body = err.body.with_hint(format!(
-                "prefix usernames with `@` (e.g. `@{lower}`), or pass an `agt_...` ID"
+                "did you mean `@{lower}`? prefix usernames with `@` (e.g. `@{lower}`), or pass an `agt_...` ID"
             ));
         }
         err

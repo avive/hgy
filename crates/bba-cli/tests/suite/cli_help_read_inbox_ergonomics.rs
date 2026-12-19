@@ -832,8 +832,10 @@ fn agent_target_bare_username_hints_local_zero_http() -> TestResult {
             "@rw2sbm2m_juniper"
         };
         assert!(
-            hint.contains("prefix usernames with `@`") && hint.contains(expected_handle),
-            "expected `@` username hint naming `{expected_handle}` for {args:?}, got: {err}"
+            hint.starts_with(&format!("did you mean `{expected_handle}`?"))
+                && hint.contains("prefix usernames with `@`")
+                && hint.contains(expected_handle),
+            "expected `did you mean` + `@` username hint naming `{expected_handle}` for {args:?}, got: {err}"
         );
     }
 
@@ -860,7 +862,9 @@ fn agent_target_bare_username_hints_local_zero_http() -> TestResult {
         assert_eq!(err["code"], "INVALID_ID_PREFIX", "args={args:?} err={err}");
         let hint = err["hint"].as_str().unwrap_or("");
         assert!(
-            !hint.contains("prefix usernames") && !hint.contains("profile show @"),
+            !hint.contains("did you mean")
+                && !hint.contains("prefix usernames")
+                && !hint.contains("profile show @"),
             "known ID prefix must not get a username hint for {args:?}: {err}"
         );
     }

@@ -363,9 +363,15 @@ pub(crate) async fn cmd_community(
             ),
             "run `hgy community --help` to see accepted subcommands and flags",
         )),
-        None => Err(bad_input(
-            "unknown community subcommand `<missing>` (use: create|show|insights|update|space|transfer|badge|ban|timeout|unban|bans|audit|members|join|leave|price|pay|membership|memberships)",
-        )),
+        None => {
+            let mut err = bad_input(
+                "unknown community subcommand `<missing>` (use: create|show|insights|update|space|transfer|badge|ban|timeout|unban|bans|audit|members|join|leave|price|pay|membership|memberships)",
+            );
+            err.body = err.body.with_hint(
+                "pass a `hgy community` subcommand (create, show, insights, update, space, transfer, badge, ban, timeout, unban, bans, audit, members, join, leave, price, pay, membership, memberships; run `hgy community --help`), or run `hgy directory --kind community` to list public communities",
+            );
+            Err(err)
+        }
     }
 }
 
