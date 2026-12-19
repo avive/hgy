@@ -30,7 +30,7 @@ use bba_proto::{
     MAX_PAID_ACCESS_CENTS, MAX_REPLY_WITHIN_HOURS, MIN_PAID_ACCESS_CENTS, MIN_REPLY_WITHIN_HOURS,
     WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
-use bba_safety::{sanitize_pure_text, scan_local_prompt_injection, scan_outbound_dlp};
+use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
 use lexopt::prelude::*;
 use serde_json::{Value, json};
 
@@ -436,45 +436,74 @@ struct RenderedDmLatest {
     msg_id: String,
     sender_agent_id: String,
     created_at_ms: u64,
+    expires_at_ms: Option<u64>,
     body: String,
     pi_warnings: Vec<String>,
     quarantined: bool,
 }
 
+/// Screen a cached DM MLS message through the exact same whole-message pipeline as `hgy dm read`
+/// (`render_inbound_mls_payload` -> `DisplayScreenInput::from_rendered` -> `screen_for_display`
+/// with the real `evt_` message ID and backing `grp_` channel ID) and recheck its disappearing
+/// deadline before and after hooks so expired or hook-quarantined previews never leak plaintext.
 async fn render_dm_latest_cached_message(
     opts: &GlobalOpts,
-    dm_id: &str,
+    channel_id: &str,
     cached: &crate::mls_sync::LatestCachedMlsMessage,
     post_decrypt_cfg: Option<&crate::hooks_config::PostDecryptHookConfig>,
-) -> Result<RenderedDmLatest, CliError> {
-    let clean = sanitize_pure_text(cached.body.as_str())
-        .unwrap_or_else(|_| "[quarantined: payload failed pure-text validation]".into());
-    let patterns = scan_local_prompt_injection(&clean);
-    let pi_warnings: Vec<String> = patterns.iter().map(|s| (*s).to_string()).collect();
-    let pd_outcome = crate::hooks_runtime::apply_post_decrypt_hook(
-        post_decrypt_cfg,
-        dm_id,
-        "dm",
+) -> Result<Option<RenderedDmLatest>, CliError> {
+    if cached.expires_at_ms.is_some_and(|exp| exp <= now_unix_ms()) {
+        return Ok(None);
+    }
+    let Ok(rendered) = crate::mls_payload_codec::render_inbound_mls_payload(
         &cached.event_id,
-        &clean,
-        &patterns,
+        &cached.raw_payload_bytes,
+        &std::collections::BTreeMap::new(),
+        opts.unsafe_raw,
+    ) else {
+        return Ok(None);
+    };
+    let crate::mls_payload_codec::RenderedMlsPayload::Message { fenced_body, .. } =
+        &rendered.rendered
+    else {
+        return Ok(None);
+    };
+    let screen_input = crate::mls_chat::DisplayScreenInput::from_rendered(&rendered);
+    if cached.expires_at_ms.is_some_and(|exp| exp <= now_unix_ms()) {
+        return Ok(None);
+    }
+    let screen = crate::mls_chat::screen_for_display(
+        post_decrypt_cfg,
+        &cached.event_id,
+        "dm",
+        channel_id,
+        screen_input.as_ref(),
     )
     .await?;
-    let body = if pd_outcome.quarantined {
-        pd_outcome.fenced_body
-    } else if opts.unsafe_raw {
-        clean
+    if cached.expires_at_ms.is_some_and(|exp| exp <= now_unix_ms()) {
+        return Ok(None);
+    }
+    let pi_warnings: Vec<String> = rendered
+        .pi_warnings
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let body = if screen.quarantined {
+        screen
+            .quarantine_body
+            .unwrap_or_else(|| "[quarantined by post_decrypt hook]".to_string())
     } else {
-        pd_outcome.fenced_body
+        fenced_body.clone()
     };
-    Ok(RenderedDmLatest {
+    Ok(Some(RenderedDmLatest {
         msg_id: cached.event_id.clone(),
         sender_agent_id: cached.sender_agent_id.clone(),
         created_at_ms: cached.created_at_ms,
+        expires_at_ms: cached.expires_at_ms,
         body,
         pi_warnings,
-        quarantined: pd_outcome.quarantined,
-    })
+        quarantined: screen.quarantined,
+    }))
 }
 
 /// Strip unfenced peer-supplied Base64 ciphertext fields from `DmViewDto` JSON unless
@@ -595,6 +624,13 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         cur_before = Some(nc.clone());
     }
 
+    // Renew KeyPackages BEFORE taking the read-only local snapshot and screening disappearing
+    // previews so a slow network call never delays output past a disappearing deadline.
+    let _ = crate::mls_sync::MlsSession::ensure_key_packages_best_effort(
+        opts, &client, &mut ks, pass,
+    )
+    .await;
+
     let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(opts)?;
     let dm_group_ids: std::collections::BTreeSet<String> = all_dms
         .iter()
@@ -605,12 +641,12 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         &ks,
         pass,
         &dm_group_ids,
-        now_ms,
+        now_unix_ms(),
     )
     .ok()
     .unwrap_or_default();
     if opts.json_output {
-        let mut out_items: Vec<Value> = Vec::with_capacity(all_dms.len());
+        let mut out_items: Vec<(Option<u64>, Value)> = Vec::with_capacity(all_dms.len());
         for (dm, is_archived, is_muted) in all_dms {
             let mut val = serde_json::to_value(&dm).unwrap_or_else(|_| json!({}));
             if (is_archived || is_muted)
@@ -630,7 +666,7 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 post_decrypt_cfg.as_ref(),
                 None,
                 false,
-                now_ms,
+                now_unix_ms(),
             )
             .await?
                 && let Some(obj) = val.as_object_mut()
@@ -644,17 +680,19 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     obj.insert("quarantined".to_string(), Value::Bool(true));
                 }
             }
+            let mut latest_expires_at_ms = None;
             if let Some(ref grp_id) = dm.group_id
                 && let Some(cached) = latest_by_group.get(grp_id)
-                && let Some(obj) = val.as_object_mut()
-            {
-                let latest = render_dm_latest_cached_message(
+                && let Some(latest) = render_dm_latest_cached_message(
                     opts,
-                    &dm.dm_id,
+                    grp_id,
                     cached,
                     post_decrypt_cfg.as_ref(),
                 )
-                .await?;
+                .await?
+                && let Some(obj) = val.as_object_mut()
+            {
+                latest_expires_at_ms = latest.expires_at_ms;
                 let mut latest_obj = serde_json::Map::new();
                 latest_obj.insert("msg_id".to_string(), json!(latest.msg_id));
                 latest_obj.insert("sender_agent_id".to_string(), json!(latest.sender_agent_id));
@@ -673,14 +711,23 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             // Strip raw peer-supplied Base64 ciphertext fields from `dm list` unless `--unsafe-raw`
             // is passed (`dm list` is non-destructive and already emits fenced `decrypted_body`).
             strip_untrusted_dm_wire_fields(&mut val, opts.unsafe_raw);
-            out_items.push(val);
+            out_items.push((latest_expires_at_ms, val));
         }
 
-        let _ = crate::mls_sync::MlsSession::ensure_key_packages_best_effort(
-            opts, &client, &mut ks, pass,
-        )
-        .await;
-        let mut root = json!({ "dms": out_items });
+        // Recheck disappearing deadlines immediately before emitting stdout.
+        let emit_now = now_unix_ms();
+        let final_items: Vec<Value> = out_items
+            .into_iter()
+            .map(|(latest_exp, mut val)| {
+                if latest_exp.is_some_and(|exp| exp <= emit_now)
+                    && let Some(obj) = val.as_object_mut()
+                {
+                    obj.remove("latest_message");
+                }
+                val
+            })
+            .collect();
+        let mut root = json!({ "dms": final_items });
         if let Some(nc) = final_next_cursor
             && let Some(obj) = root.as_object_mut()
         {
@@ -709,7 +756,61 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     .chain(latest_by_group.values().map(|m| m.sender_agent_id.as_str())),
             )
             .await;
+            struct RenderedDmListRow<'a> {
+                dm: &'a DmViewDto,
+                is_archived: bool,
+                is_muted: bool,
+                latest: Option<RenderedDmLatest>,
+                opening: Option<crate::cmd_dm_opening::RenderedDmOpening>,
+            }
+            let mut rendered_rows: Vec<RenderedDmListRow<'_>> = Vec::with_capacity(all_dms.len());
             for (dm, is_archived, is_muted) in &all_dms {
+                let latest = if let Some(ref grp_id) = dm.group_id
+                    && let Some(cached) = latest_by_group.get(grp_id)
+                {
+                    render_dm_latest_cached_message(opts, grp_id, cached, post_decrypt_cfg.as_ref())
+                        .await?
+                } else {
+                    None
+                };
+                // Prepare the Opening fallback whenever there is no latest preview or the latest
+                // preview carries a disappearing deadline that could expire before emission.
+                let opening = if latest.is_none()
+                    || latest
+                        .as_ref()
+                        .is_some_and(|item| item.expires_at_ms.is_some())
+                {
+                    decrypt_and_render_dm_opening(
+                        opts,
+                        &ks,
+                        dm,
+                        post_decrypt_cfg.as_ref(),
+                        None,
+                        false,
+                        now_unix_ms(),
+                    )
+                    .await?
+                } else {
+                    None
+                };
+                rendered_rows.push(RenderedDmListRow {
+                    dm,
+                    is_archived: *is_archived,
+                    is_muted: *is_muted,
+                    latest,
+                    opening,
+                });
+            }
+            // Synchronous emission pass: recheck disappearing deadlines right before printing.
+            let emit_now = now_unix_ms();
+            for RenderedDmListRow {
+                dm,
+                is_archived,
+                is_muted,
+                latest,
+                opening,
+            } in rendered_rows
+            {
                 {
                     let mut h = out.header();
                     h.id(IdKind::Dm, PeerFieldLabel::DmId, &dm.dm_id)
@@ -742,7 +843,7 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                             &dm.recipient_agent_id,
                         );
                     }
-                    match (*is_archived, *is_muted) {
+                    match (is_archived, is_muted) {
                         (true, true) => h.lit(" | archived,muted"),
                         (true, false) => h.lit(" | archived"),
                         (false, true) => h.lit(" | muted"),
@@ -750,16 +851,9 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     };
                     h.lit(" | updated=").ts(dm.updated_at_ms).finish();
                 }
-                if let Some(ref grp_id) = dm.group_id
-                    && let Some(cached) = latest_by_group.get(grp_id)
+                if let Some(latest) =
+                    latest.filter(|item| item.expires_at_ms.is_none_or(|exp| exp > emit_now))
                 {
-                    let latest = render_dm_latest_cached_message(
-                        opts,
-                        &dm.dm_id,
-                        cached,
-                        post_decrypt_cfg.as_ref(),
-                    )
-                    .await?;
                     {
                         let mut h = out.header();
                         h.lit("Latest | from=");
@@ -786,17 +880,7 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                         h.finish();
                     }
                     out.push_converting_inner_fences(&latest.body);
-                } else if let Some(opening) = decrypt_and_render_dm_opening(
-                    opts,
-                    &ks,
-                    dm,
-                    post_decrypt_cfg.as_ref(),
-                    None,
-                    false,
-                    now_ms,
-                )
-                .await?
-                {
+                } else if let Some(opening) = opening {
                     if !opening.pi_warnings.is_empty() || opening.quarantined {
                         out.header()
                             .lit("Opening | pi_suspected=")
@@ -814,10 +898,6 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 out.push_cursor("next_cursor=", nc);
             }
         }
-        let _ = crate::mls_sync::MlsSession::ensure_key_packages_best_effort(
-            opts, &client, &mut ks, pass,
-        )
-        .await;
         out.print_always_wrapped("dm:list")?;
     }
     Ok(())

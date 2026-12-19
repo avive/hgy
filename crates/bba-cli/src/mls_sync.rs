@@ -472,12 +472,15 @@ pub(crate) struct ReadOnlyMlsSnapshot {
 
 /// Newest non-expired cached decrypted text message for a group or DM backing group, read from
 /// `mls-state.enc` without opening `<grp_id>.enc` files, mutating OpenMLS ratchets, or issuing
-/// network calls.
+/// network calls. Carries the full raw MLS payload bytes so callers screen every readable field
+/// (body, reply excerpt, quoted text) through the same `[post_decrypt]` pipeline as `dm read`,
+/// plus `expires_at_ms` so disappearing deadlines are rechecked before emission.
 pub(crate) struct LatestCachedMlsMessage {
     pub event_id: String,
     pub sender_agent_id: String,
     pub created_at_ms: u64,
-    pub body: Zeroizing<String>,
+    pub expires_at_ms: Option<u64>,
+    pub raw_payload_bytes: Zeroizing<Vec<u8>>,
 }
 
 /// Decrypted payloads by `(channel_id, msg_id)`: the sender and the raw payload bytes, scrubbed
@@ -599,8 +602,10 @@ impl ReadOnlyMlsSnapshot {
 
     /// Read-only scan of `mls-state.enc`'s `cached_messages` returning the newest non-expired,
     /// non-placeholder decrypted text message per requested group ID (skipping reactions and
-    /// malformed payloads). Acquires `.bba-mls-state.lock` only long enough to read `mls-state.enc`,
-    /// opens zero `<grp_id>.enc` files, performs zero HTTP calls, and never mutates any ratchet.
+    /// malformed payloads), selected by numeric event ID (committed group message order) rather
+    /// than clock-skew-sensitive timestamps. Acquires `.bba-mls-state.lock` only long enough to
+    /// read `mls-state.enc`, opens zero `<grp_id>.enc` files, performs zero HTTP calls, and never
+    /// mutates any ratchet.
     pub(crate) fn latest_cached_messages_for_groups(
         opts: &GlobalOpts,
         ks: &LocalKeystoreState,
@@ -622,18 +627,22 @@ impl ReadOnlyMlsSnapshot {
             {
                 continue;
             }
-            let body = match bba_proto::decode_mls_application_payload(&cached.raw_payload_bytes) {
-                Ok(bba_proto::DecodedMlsAppPayload::V2(bba_proto::MlsAppPayloadV2::Message {
-                    body,
-                    ..
-                })) => body,
-                _ => continue,
-            };
+            if !matches!(
+                bba_proto::decode_mls_application_payload(&cached.raw_payload_bytes),
+                Ok(bba_proto::DecodedMlsAppPayload::V2(
+                    bba_proto::MlsAppPayloadV2::Message { .. }
+                ))
+            ) {
+                continue;
+            }
+            // Select by numeric event ID (the committed message order within a group) rather than
+            // `created_at_ms`, because outgoing cached messages record the local clock while
+            // incoming cached messages record server time.
             let event_raw = parse_typed_id(IdKind::Event, &cached.event_id).unwrap_or(0);
-            let order = (cached.created_at_ms, event_raw);
+            let order = (event_raw, cached.created_at_ms);
             let replace = latest
                 .get(&cached.channel_id)
-                .is_none_or(|(prev_ts, prev_raw, _)| order > (*prev_ts, *prev_raw));
+                .is_none_or(|(prev_raw, prev_ts, _)| order > (*prev_raw, *prev_ts));
             if replace {
                 latest.insert(
                     cached.channel_id.clone(),
@@ -644,7 +653,8 @@ impl ReadOnlyMlsSnapshot {
                             event_id: cached.event_id.clone(),
                             sender_agent_id: cached.sender_agent_id.clone(),
                             created_at_ms: cached.created_at_ms,
-                            body: Zeroizing::new(body),
+                            expires_at_ms: cached.expires_at_ms,
+                            raw_payload_bytes: Zeroizing::new(cached.raw_payload_bytes.clone()),
                         },
                     ),
                 );
