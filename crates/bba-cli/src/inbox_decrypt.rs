@@ -1561,7 +1561,11 @@ impl InboxDecryptContext {
             String::new()
         };
         let fingerprint_hex = mls_item_ciphertext_fingerprint_hex(item);
-        match try_decrypt_mls_channel_read_only(item, mls_snapshot, mls_groups) {
+        let is_scheduled_dm = match try_decrypt_mls_channel_read_only(
+            item,
+            mls_snapshot,
+            mls_groups,
+        ) {
             ReadOnlyMlsDecryptOutcome::PriorEpoch(msg_epoch) => {
                 return Ok(MlsPlainTextRender {
                     text: format!(
@@ -1813,15 +1817,24 @@ impl InboxDecryptContext {
                     }
                 }
             }
-            ReadOnlyMlsDecryptOutcome::ScheduledDmExporter => {}
-            ReadOnlyMlsDecryptOutcome::Unavailable => {}
-        }
+            ReadOnlyMlsDecryptOutcome::ScheduledDmExporter => true,
+            ReadOnlyMlsDecryptOutcome::Unavailable => b64_decode(&item.ciphertext_b64)
+                .is_ok_and(|ct| ct.starts_with(SCHEDULED_DM_EXPORTER_MAGIC_V2)),
+        };
 
         // Unsynced MLS envelopes are not safely decrypted or stored in local `mls-state.enc` yet;
         // always keep the full `NonceFence`-framed `SealedInboxItemDto` JSON below the pointer
         // line so an expiring or burn-on-read message can never lose its last recoverable copy.
+        // Scheduled DMs (`BBASDM02`) also hit this fallback even on a synced device (`hgy dm read`
+        // decrypts them with the MLS exporter), so surface their `disappearing` timer clause here
+        // while keeping non-scheduled unsynced fallback pointer lines unchanged.
         // When `burned_on_read == Some(true)`, mirror the JSON preservation warning and omit any
         // `hgy dm read` / `hgy group read` refetch command since the single server copy is gone.
+        let scheduled_timer_clause = if is_scheduled_dm {
+            pointer_timer_clause.as_str()
+        } else {
+            ""
+        };
         let text = if item.burned_on_read == Some(true) {
             format!(
                 "[{tag}] {target_prefix}event={event_id} ts={ts} (encrypted; burned on read — only server copy consumed; preserve this JSON envelope to decrypt on the device holding the MLS group){name_nl}\n{}",
@@ -1829,7 +1842,7 @@ impl InboxDecryptContext {
             )
         } else {
             format!(
-                "[{tag}] {target_prefix}event={event_id} ts={ts} (encrypted; read with `{read_cmd}`){name_nl}\n{}",
+                "[{tag}] {target_prefix}event={event_id} ts={ts} (encrypted{scheduled_timer_clause}; read with `{read_cmd}`){name_nl}\n{}",
                 dec.fenced_body
             )
         };

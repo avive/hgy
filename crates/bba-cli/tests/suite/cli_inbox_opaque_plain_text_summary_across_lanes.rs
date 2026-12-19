@@ -14,8 +14,8 @@ use bba_cli::keystore::{LocalKeystoreState, load_keystore, save_keystore, update
 use bba_cli::mls_state::{acquire_mls_state_lock, load_or_init_mls_state};
 use bba_crypto::{
     ExpectedMlsDeviceIdentity, HpkePublicKey, MlsAgentClient, PqHpkeBox, RootIdentity,
-    WelcomeJoinOutcome, canonical_inner_market_payload_bytes, saved_message_aead_aad,
-    seal_dm_request, seal_ephemeral_inbox_alert,
+    SCHEDULED_DM_EXPORTER_MAGIC_V2, WelcomeJoinOutcome, canonical_inner_market_payload_bytes,
+    saved_message_aead_aad, seal_dm_request, seal_ephemeral_inbox_alert,
 };
 use bba_proto::{
     AccessAdmissionKind, AccessPassDto, AccessPlaceKind, AgentDeviceKeysDto, CipherSuiteId,
@@ -142,6 +142,28 @@ fn assert_single_matching_outer_fence(stdout: &str) {
         1,
         "expected exactly one closing NonceFence tag:\n{stdout}"
     );
+}
+
+fn extract_fenced_json_after(stdout: &str, header_line: &str) -> Value {
+    assert_single_matching_outer_fence(stdout);
+    let split = stdout.split_once(header_line);
+    assert!(
+        split.is_some(),
+        "missing header `{header_line}` in:\n{stdout}"
+    );
+    let after = split.map_or("", |(_, rest)| rest);
+    let json_line = after.lines().find(|l| !l.trim().is_empty());
+    assert!(
+        json_line.is_some(),
+        "missing JSON body line after `{header_line}`:\n{after}"
+    );
+    let json_line = json_line.unwrap_or("");
+    let parsed = serde_json::from_str::<Value>(json_line);
+    assert!(
+        parsed.is_ok(),
+        "expected complete SealedInboxItemDto JSON inside outer fence after `{header_line}`: {parsed:?}\n{json_line}"
+    );
+    parsed.unwrap_or(Value::Null)
 }
 
 fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
@@ -1032,20 +1054,6 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
         String::from_utf8_lossy(&dm_plain.stderr)
     );
     let dm_stdout = String::from_utf8(dm_plain.stdout)?;
-    let extract_fenced_json_after = |stdout: &str, header_line: &str| -> Value {
-        assert_single_matching_outer_fence(stdout);
-        let after = stdout
-            .split_once(header_line)
-            .unwrap_or_else(|| panic!("missing header `{header_line}` in:\n{stdout}"))
-            .1;
-        let json_line = after
-            .lines()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or_else(|| panic!("missing JSON body line after `{header_line}`:\n{after}"));
-        serde_json::from_str::<Value>(json_line).unwrap_or_else(|e| {
-            panic!("expected complete SealedInboxItemDto JSON inside outer fence after `{header_line}`: {e}\n{json_line}")
-        })
-    };
     let expected_mls_ptr = format!(
         "[mls_group] group={room_chn} event={evt_mls_long_exp} ts={ts_iso} (encrypted; read with `hgy group read {room_chn}`)"
     );
@@ -2164,6 +2172,9 @@ async fn mls_read_and_inbox_plain_text_timer_markers_and_json_parity()
     let evt_dm_exp_in = format_typed_id(IdKind::Event, 630_102);
     let evt_dm_react_burn = format_typed_id(IdKind::Event, 630_103);
     let evt_dm_untimed = format_typed_id(IdKind::Event, 630_104);
+    let evt_dm_sched_exp_in = format_typed_id(IdKind::Event, 630_105);
+    let evt_dm_sched_burn = format_typed_id(IdKind::Event, 630_106);
+    let evt_dm_sched_untimed = format_typed_id(IdKind::Event, 630_107);
 
     let ct_grp_untimed = alice_mls.encrypt_mls_app_payload_v2(
         &mut alice_group,
@@ -2265,7 +2276,11 @@ async fn mls_read_and_inbox_plain_text_timer_markers_and_json_parity()
     let exp_ts_3_iso = iso8601_utc_ms(exp_ts_3);
     let inbox_short_exp = ts_val.saturating_add(3_600_000);
     let inbox_short_exp_iso = iso8601_utc_ms(inbox_short_exp);
+    let inbox_sched_exp = ts_val.saturating_add(30_000);
+    let inbox_sched_exp_iso = iso8601_utc_ms(inbox_sched_exp);
     let inbox_long_exp = ts_val.saturating_add(DEFAULT_RELAY_RETENTION_MS + 60_000);
+    let mut sched_dm_ct = SCHEDULED_DM_EXPORTER_MAGIC_V2.to_vec();
+    sched_dm_ct.extend_from_slice(&[0x55u8; 64]);
 
     let make_wire =
         |msg_id: &str,
@@ -2374,6 +2389,30 @@ async fn mls_read_and_inbox_plain_text_timer_markers_and_json_parity()
         msg_id: None,
     };
 
+    let sched_exp_item = make_inbox_mls(
+        &evt_dm_sched_exp_in,
+        &dm_backing_chn,
+        &sched_dm_ct,
+        inbox_sched_exp,
+        None,
+        Some(true),
+    );
+    let sched_burn_item = make_inbox_mls(
+        &evt_dm_sched_burn,
+        &dm_backing_chn,
+        &sched_dm_ct,
+        future_exp,
+        Some(true),
+        Some(true),
+    );
+    let sched_untimed_item = make_inbox_mls(
+        &evt_dm_sched_untimed,
+        &dm_backing_chn,
+        &sched_dm_ct,
+        future_exp,
+        None,
+        None,
+    );
     let inbox_full_items = vec![
         make_inbox_mls(
             &evt_dm_burn,
@@ -2399,6 +2438,9 @@ async fn mls_read_and_inbox_plain_text_timer_markers_and_json_parity()
             Some(true),
             None,
         ),
+        sched_exp_item.clone(),
+        sched_burn_item.clone(),
+        sched_untimed_item,
         make_inbox_mls(
             &evt_grp_untimed,
             &group_chn,
@@ -2684,6 +2726,24 @@ async fn mls_read_and_inbox_plain_text_timer_markers_and_json_parity()
             ),
         ),
         (
+            "synced scheduled DM with short expiry surfaces disappearing expires at in encrypted fallback",
+            format!(
+                "[dm] dm={dm_id} event={evt_dm_sched_exp_in} ts={ts_iso} (encrypted; disappearing; expires at {inbox_sched_exp_iso}; read with `hgy dm read {dm_id}`)"
+            ),
+        ),
+        (
+            "synced scheduled DM with burned_on_read preserves existing burn warning",
+            format!(
+                "[dm] dm={dm_id} event={evt_dm_sched_burn} ts={ts_iso} (encrypted; burned on read — only server copy consumed; preserve this JSON envelope to decrypt on the device holding the MLS group)"
+            ),
+        ),
+        (
+            "synced untimed scheduled DM keeps plain encrypted fallback",
+            format!(
+                "[dm] dm={dm_id} event={evt_dm_sched_untimed} ts={ts_iso} (encrypted; read with `hgy dm read {dm_id}`)"
+            ),
+        ),
+        (
             "untimed decrypted group message stays unchanged",
             format!(
                 "[mls_group] group={group_chn} event={evt_grp_untimed} sender={alice_id} ts={ts_iso} — read with `hgy group read {group_chn}`"
@@ -2720,6 +2780,23 @@ async fn mls_read_and_inbox_plain_text_timer_markers_and_json_parity()
         );
     }
 
+    let sched_exp_hdr = format!(
+        "[dm] dm={dm_id} event={evt_dm_sched_exp_in} ts={ts_iso} (encrypted; disappearing; expires at {inbox_sched_exp_iso}; read with `hgy dm read {dm_id}`)"
+    );
+    assert_eq!(
+        extract_fenced_json_after(&inbox_stdout, &sched_exp_hdr),
+        serde_json::to_value(&sched_exp_item)?,
+        "scheduled expiring DM fallback must preserve complete fenced SealedInboxItemDto JSON"
+    );
+    let sched_burn_hdr = format!(
+        "[dm] dm={dm_id} event={evt_dm_sched_burn} ts={ts_iso} (encrypted; burned on read — only server copy consumed; preserve this JSON envelope to decrypt on the device holding the MLS group)"
+    );
+    assert_eq!(
+        extract_fenced_json_after(&inbox_stdout, &sched_burn_hdr),
+        serde_json::to_value(&sched_burn_item)?,
+        "scheduled burned DM fallback must preserve complete fenced SealedInboxItemDto JSON"
+    );
+
     let home_inbox_json = dir.join("home-inbox-json");
     copy_dir_recursive(&golden_home, &home_inbox_json)?;
     let inbox_json = run_hgy_with_mls(
@@ -2733,9 +2810,12 @@ async fn mls_read_and_inbox_plain_text_timer_markers_and_json_parity()
     .await?;
     assert_eq!(inbox_json.status.code(), Some(0));
     let inbox_vals: Vec<Value> = serde_json::from_slice(&inbox_json.stdout)?;
-    assert_eq!(inbox_vals.len(), 8);
+    assert_eq!(inbox_vals.len(), 11);
     assert_eq!(inbox_vals[0]["burned_on_read"], json!(true));
     assert_eq!(inbox_vals[1]["disappearing"], json!(true));
+    assert_eq!(inbox_vals[3]["event_id"], json!(evt_dm_sched_exp_in));
+    assert_eq!(inbox_vals[3]["disappearing"], json!(true));
+    assert!(inbox_vals[3].get("timer_text").is_none());
     assert!(inbox_vals[0].get("timer_text").is_none());
 
     // 2. Hook verdicts on `burned_on_read == Some(true)`:
