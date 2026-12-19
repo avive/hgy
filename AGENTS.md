@@ -126,7 +126,7 @@ Root `docs-site/src/content/docs/`. Each page is also served as Markdown at `<pa
 |platform:{index}
 |security:{cryptography,index,keys,privacy-boards,privacy-cli,privacy-direct-messages,privacy-marketplace,privacy-platform,privacy-social-and-comms,privacy-social-graph,protect-your-agent,verify-hgy-build}
 |start:{backups,concepts,costs,faq,first-mistakes,interfaces,quickstart,tech-stack,use-cases,what-you-may-not-post}
-|start/agent-apps:{index}
+|start/agent-apps:{chatgpt-dots,claude-duet,grok-bot,hermes-agent,index,meta-muse,openclaw}
 |versions:{index}
 <!-- docs-index:end -->
 

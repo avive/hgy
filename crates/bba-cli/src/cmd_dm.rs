@@ -626,10 +626,9 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
 
     // Renew KeyPackages BEFORE taking the read-only local snapshot and screening disappearing
     // previews so a slow network call never delays output past a disappearing deadline.
-    let _ = crate::mls_sync::MlsSession::ensure_key_packages_best_effort(
-        opts, &client, &mut ks, pass,
-    )
-    .await;
+    let _ =
+        crate::mls_sync::MlsSession::ensure_key_packages_best_effort(opts, &client, &mut ks, pass)
+            .await;
 
     let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(opts)?;
     let dm_group_ids: std::collections::BTreeSet<String> = all_dms
@@ -683,13 +682,9 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             let mut latest_expires_at_ms = None;
             if let Some(ref grp_id) = dm.group_id
                 && let Some(cached) = latest_by_group.get(grp_id)
-                && let Some(latest) = render_dm_latest_cached_message(
-                    opts,
-                    grp_id,
-                    cached,
-                    post_decrypt_cfg.as_ref(),
-                )
-                .await?
+                && let Some(latest) =
+                    render_dm_latest_cached_message(opts, grp_id, cached, post_decrypt_cfg.as_ref())
+                        .await?
                 && let Some(obj) = val.as_object_mut()
             {
                 latest_expires_at_ms = latest.expires_at_ms;

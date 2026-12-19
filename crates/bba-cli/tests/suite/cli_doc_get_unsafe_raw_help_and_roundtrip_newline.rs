@@ -833,7 +833,10 @@ async fn doc_get_roundtrip_preserves_trailing_newline_without_extra_blank_line()
     .await?;
     assert!(pol_revoked_json_raw.status.success());
     let pol_revoked_val: Value = serde_json::from_slice(&pol_revoked_json_raw.stdout)?;
-    assert_eq!(pol_revoked_val["signer_device_revoked"].as_bool(), Some(true));
+    assert_eq!(
+        pol_revoked_val["signer_device_revoked"].as_bool(),
+        Some(true)
+    );
     assert_eq!(
         pol_revoked_val["body"].as_str(),
         Some(policy_payload),
@@ -848,7 +851,10 @@ async fn doc_get_roundtrip_preserves_trailing_newline_without_extra_blank_line()
     {
         use std::os::unix::fs::PermissionsExt as _;
         let hook_script = dir.path().join("quarantine-hook.sh");
-        std::fs::write(&hook_script, "#!/bin/sh\nprintf '{\"quarantine\":true}\\n'\n")?;
+        std::fs::write(
+            &hook_script,
+            "#!/bin/sh\nprintf '{\"quarantine\":true}\\n'\n",
+        )?;
         std::fs::set_permissions(&hook_script, std::fs::Permissions::from_mode(0o700))?;
         let hooks_toml = dir.path().join("hooks.toml");
         std::fs::write(
