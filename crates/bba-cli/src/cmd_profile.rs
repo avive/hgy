@@ -1080,7 +1080,7 @@ async fn cmd_profile_set_dm_policy(
                 && err.body.message.contains("payable_x402_address")
             {
                 err.body.hint = Some(
-                    "set a payout wallet first with `hgy profile set-wallet --address <0x40-hex-evm-address>`, then retry `hgy profile set-dm-policy`"
+                    "set a payout wallet first with `hgy profile set-wallet --address <0x40-hex-evm-address>`, then retry your original command with the same flags"
                         .to_string(),
                 );
             }

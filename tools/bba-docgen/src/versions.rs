@@ -68,7 +68,7 @@ pub const CHANGED: &[Change] = &[
         item: Item::Command("profile set-dm-policy"),
         version: "0.1.11",
         release: "0.1.11",
-        line: "Enabling `paid_ask` without a payout wallet attaches a `hint` pointing to `hgy profile set-wallet --address <0x40-hex-evm-address>`.",
+        line: "Enabling `paid_ask` without a payout wallet attaches a `hint` pointing to `hgy profile set-wallet --address <0x40-hex-evm-address>` and retrying the original command with the same flags.",
     },
     Change {
         item: Item::Command("doc put"),
@@ -86,7 +86,7 @@ pub const CHANGED: &[Change] = &[
         item: Item::Command("social stream show"),
         version: "0.1.11",
         release: "0.1.11",
-        line: "When no stream exists, plain text prints only the friendly stdout notice and exits `0` with empty stderr (`--json` stays exit `5` `NOT_FOUND`).",
+        line: "When unavailable (`404 NOT_FOUND`), plain text prints a single stdout notice (neutral copy for explicit targets) with empty stderr while keeping exit `5` (`--json` stays exit `5` `NOT_FOUND` on stderr).",
     },
     Change {
         item: Item::Command("dm send"),

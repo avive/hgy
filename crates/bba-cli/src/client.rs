@@ -195,6 +195,10 @@ pub struct CliErrorExtra {
     /// example `enforce_device_lifecycle_floor` refusing `hgy device add`), so `cli_app` must not
     /// append a second duplicate `hooks_floor_warning` paragraph.
     pub suppress_hooks_floor_warning: bool,
+    /// `true` when plain-text output on `stdout` already explained this failure (for example a
+    /// missing `hgy social stream show` `404 NOT_FOUND`), so `run_from_env` preserves the error's
+    /// exit code without emitting a duplicate JSON error line on `stderr`.
+    pub suppress_stderr_json: bool,
     /// Machine-readable settlement receipt preserved when `POST /v1/groups/{id}/access/pay`
     /// succeeded before a subsequent MLS join/sync step failed.
     pub settled_access_pass: Option<SettledAccessPassContext>,
@@ -327,6 +331,21 @@ impl CliError {
         self.extra
             .as_deref()
             .is_some_and(|e| e.suppress_hooks_floor_warning)
+    }
+
+    /// Omit the duplicate `stderr` JSON error line when plain-text `stdout` already explained the
+    /// error, while preserving the exact non-zero exit code.
+    pub fn without_stderr_json(mut self) -> Self {
+        self.extra
+            .get_or_insert_with(|| Box::new(CliErrorExtra::default()))
+            .suppress_stderr_json = true;
+        self
+    }
+
+    pub fn suppresses_stderr_json(&self) -> bool {
+        self.extra
+            .as_deref()
+            .is_some_and(|e| e.suppress_stderr_json)
     }
 
     pub fn settled_access_pass(&self) -> Option<&SettledAccessPassContext> {

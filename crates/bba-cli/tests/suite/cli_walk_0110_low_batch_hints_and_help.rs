@@ -1509,8 +1509,9 @@ async fn paid_ask_dm_policy_without_wallet_and_doc_put_admins_only_emit_actionab
         );
         let hint = err["hint"].as_str().unwrap_or_default();
         assert!(
-            hint.contains("hgy profile set-wallet --address"),
-            "missing wallet hint on set-dm-policy {args:?}: {err}"
+            hint.contains("hgy profile set-wallet --address <0x40-hex-evm-address>")
+                && hint.contains("then retry your original command with the same flags"),
+            "missing or incomplete wallet hint on set-dm-policy {args:?}: {err}"
         );
     }
 

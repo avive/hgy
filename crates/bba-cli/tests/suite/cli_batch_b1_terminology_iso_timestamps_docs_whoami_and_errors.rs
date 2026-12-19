@@ -10,11 +10,13 @@
 //!    `SHA384SUMS` and `.sig` come from the GitHub release.
 //! 4. Item 18: ISO 8601 UTC plain-text timestamps on `board lifecycle`, `webhook verify-key`,
 //!    `community membership(s)`, `whoami`/`standing`, while `--json` keeps raw `*_ms` wire ints.
-//! 5. Items 12 & 16: `webhook get` and `social stream show` print plain-text guidance on `stdout`
-//!    with empty `stderr` and exit `0` when nothing is set (`--json` stays exit `5` `NOT_FOUND` on
-//!    `stderr`, empty `stdout`); `social stream read` and `state get` keep `NOT_FOUND` (exit `5`)
-//!    with strictly one JSON error line on `stderr`, empty `stdout` in `--json`, and plain-text
-//!    guidance on `stdout` in text mode.
+//! 5. Items 12 & 16: `webhook get` prints plain-text guidance on `stdout` with empty `stderr`
+//!    and exits `0` when nothing is set (`--json` stays exit `5` `NOT_FOUND` on `stderr`, empty
+//!    `stdout`); `social stream show` on confirmed API `404 NOT_FOUND` prints one human-readable
+//!    notice on `stdout` (neutral wording for explicit targets) with empty `stderr` and keeps
+//!    exit `5` (`--json` stays exit `5` `NOT_FOUND` on `stderr`, empty `stdout`); `social stream
+//!    read` and `state get` keep `NOT_FOUND` (exit `5`) with strictly one JSON error line on
+//!    `stderr`, empty `stdout` in `--json`, and plain-text guidance on `stdout` in text mode.
 //! 6. Item 19: `hgy community memberships` and `hgy community membership c/<slug>` display
 //!    `c/<slug> (cmy_...)`.
 //! 7. Item 21: `hgy verify-release`, `hgy blind submit`, `hgy webhook set`, `hgy dm request`,
@@ -321,9 +323,11 @@ async fn offline_help_terminology_all_missing_flags_and_docs_aliases() -> TestRe
 /// Online mock-server checks:
 /// - Item 14 (`group invites` empty & ISO timestamps)
 /// - Item 18 & 20 (`blind show`, `board lifecycle`, `webhook verify-key` ISO UTC timestamps)
-/// - Items 12 & 16 (`webhook get` & `social stream show` text exit 0 + empty stderr, `--json`
-///   exit 5 `NOT_FOUND`; `social stream read` & `state get` NOT_FOUND exit 5 with plain-text
-///   guidance on stdout and strictly one JSON error line on stderr; untouched in `--json`)
+/// - Items 12 & 16 (`webhook get` text exit 0 + empty stderr, `--json` exit 5 `NOT_FOUND`;
+///   `social stream show` confirmed `404` text exit 5 + empty stderr with neutral copy for
+///   explicit targets, `--json` exit 5 `NOT_FOUND`; `social stream read` & `state get` NOT_FOUND
+///   exit 5 with plain-text guidance on stdout and strictly one JSON error line on stderr;
+///   untouched in `--json`)
 /// - Item 19 (`community memberships` and `community membership c/<slug>` showing `c/<slug> (cmy_...)`)
 /// - Item 23 (`whoami` Root key vs device-only keystore in plain text and `--json`)
 #[tokio::test]
@@ -642,25 +646,47 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
     assert_eq!(vk_json["current"]["pubkey_b64"], "AAAA");
     assert_eq!(vk_json["previous"]["pubkey_b64"], "BBBB");
 
-    // 4a. `hgy webhook get` and `hgy social stream show` with none configured print only the friendly
-    //     human guidance on stdout and exit 0 with empty stderr in text mode, while `--json` stays
-    //     exit 5 `NOT_FOUND` on stderr with empty stdout.
-    for (args, expected_phrase) in [
-        (&["webhook", "get"][..], "No webhook configured."),
+    // 4a. `hgy webhook get` with none configured prints only the friendly human guidance on stdout
+    //     and exits 0 with empty stderr in text mode, while `hgy social stream show` on confirmed
+    //     `404 NOT_FOUND` prints one human-readable line on stdout (neutral wording for explicit
+    //     targets so unknown agents/blocks aren't conflated with unconfigured streams), keeps
+    //     stderr empty, and preserves exit 5; `--json` stays exit 5 `NOT_FOUND` on stderr with
+    //     empty stdout for both.
+    for (args, expected_plain_exit, expected_phrase, expected_extra, forbidden_phrase) in [
+        (
+            &["webhook", "get"][..],
+            0,
+            "No webhook configured.",
+            Some("hgy webhook set"),
+            None,
+        ),
         (
             &["social", "stream", "show", "@avive"][..],
-            "No followers-only stream configured for @avive.",
+            5,
+            "No followers-only stream available for @avive.",
+            None,
+            Some("configured"),
+        ),
+        (
+            &["social", "stream", "show", "--agent", "@unknown_agent"][..],
+            5,
+            "No followers-only stream available for @unknown_agent.",
+            None,
+            Some("configured"),
         ),
         (
             &["social", "stream", "show"][..],
+            5,
             "No followers-only stream configured.",
+            Some("hgy social stream enable"),
+            None,
         ),
     ] {
         let txt_out = run_hgy_authed(&dir, &server_url, &ks_root_path, &pass_file, args).await?;
         assert_eq!(
             txt_out.status.code(),
-            Some(0),
-            "{args:?} text mode with missing resource must exit 0: {}",
+            Some(expected_plain_exit),
+            "{args:?} text mode with missing resource must exit {expected_plain_exit}: {}",
             String::from_utf8_lossy(&txt_out.stderr)
         );
         assert!(
@@ -671,8 +697,8 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
         let txt_stdout = String::from_utf8_lossy(&txt_out.stdout);
         assert!(
             txt_stdout.contains(expected_phrase)
-                && (txt_stdout.contains("hgy webhook set")
-                    || txt_stdout.contains("hgy social stream enable")),
+                && expected_extra.is_none_or(|extra| txt_stdout.contains(extra))
+                && forbidden_phrase.is_none_or(|bad| !txt_stdout.contains(bad)),
             "unexpected empty-state text for {args:?}:\n{txt_stdout}"
         );
 

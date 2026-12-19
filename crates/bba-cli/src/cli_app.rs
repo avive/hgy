@@ -292,6 +292,9 @@ pub async fn run_from_env() -> ExitCode {
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
+            if err.suppresses_stderr_json() {
+                return ExitCode::from(err.exit_code());
+            }
             let json_stderr = crate::stderr_out::is_json_mode();
             let wallet_next_command = matches!(
                 err.body.hint.as_deref(),

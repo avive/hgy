@@ -282,6 +282,21 @@ fn print_missing_stream_plain_notice(target: Option<&str>) {
     }
 }
 
+fn print_missing_stream_show_notice(target: Option<&str>) {
+    match target {
+        Some(raw) if !raw.trim().is_empty() => {
+            // `GET /v1/agents/{id}/to-followers` returns the same `404 NOT_FOUND` for no stream,
+            // unknown agents, and bilateral blocks, so keep explicit-target copy neutral.
+            println!("No followers-only stream available for {}.", raw.trim());
+        }
+        _ => {
+            println!(
+                "No followers-only stream configured. Enable one with `hgy social stream enable`."
+            );
+        }
+    }
+}
+
 async fn cmd_stream_show(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
@@ -303,8 +318,8 @@ async fn cmd_stream_show(
         Ok(view) => view,
         Err(err) if err.is_confirmed_api_not_found() => {
             if !opts.json_output {
-                print_missing_stream_plain_notice(target.as_deref());
-                return Ok(());
+                print_missing_stream_show_notice(target.as_deref());
+                return Err(err.without_stderr_json().without_hooks_floor_warning());
             }
             return Err(err);
         }
