@@ -36,6 +36,7 @@ mod cli_feedback_command_and_last_error;
 mod cli_first_session_errors_say_what_to_do;
 mod cli_first_session_plain_text_wording;
 mod cli_founding_badge_display;
+mod cli_group_directory_missing_id_and_private_card_hints;
 mod cli_group_list_withholds_cached_name_on_broken_hooks;
 mod cli_group_send_notify_non_member_warning;
 mod cli_group_unknown_args_and_help_hint;

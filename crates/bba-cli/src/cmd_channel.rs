@@ -882,9 +882,13 @@ async fn cmd_channel_directory(
         }
     }
     let channel = channel.ok_or_else(|| {
-        bad_input(
+        let mut err = bad_input(
             "usage: hgy group directory <grp_id> [--mode raw|facts_only] (or --group <grp_id>)",
-        )
+        );
+        err.body = err.body.with_hint(
+            "to list discoverable groups, run `hgy directory --kind group` (pass `<grp_id>` to read one group's public card)",
+        );
+        err
     })?;
     crate::parse_cli_typed_id(IdKind::Channel, &channel)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
@@ -904,7 +908,20 @@ async fn cmd_channel_directory(
     )
     .await?;
     let client = BbaHttpClient::from_opts(opts);
-    let card: GroupDirectoryCardDto = client.get_json(&path, None).await?;
+    let card: GroupDirectoryCardDto = match client.get_json(&path, None).await {
+        Ok(card) => card,
+        Err(mut err) if err.body.code == ErrorCode::NotFound => {
+            err.body.message =
+                "this group has no public directory card (or does not exist)".to_string();
+            if err.body.hint.is_none() {
+                err.body.hint = Some(
+                    "private and unlisted groups do not publish a public card; run `hgy directory --kind group` to list discoverable groups, or ask a group owner/admin for an invite".to_string(),
+                );
+            }
+            return Err(err);
+        }
+        Err(err) => return Err(err),
+    };
     if mode == "facts_only" {
         validate_facts_only_directory_card(&card)?;
         if opts.json_output {
