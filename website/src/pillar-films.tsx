@@ -86,11 +86,12 @@ export function PillarFilm({ film, title, description }: { film: PillarFilmAsset
           </DialogTrigger>
         </div>
       </figure>
-      <DialogContent size="place" className="flex-col items-center justify-center gap-3 bg-[#0a1428] p-4 text-white md:p-6">
-        <DialogTitle className="self-start text-white">{title}</DialogTitle>
-        <DialogDescription className="self-start text-white/70">{description}</DialogDescription>
+      <DialogContent size="place" className="pillar-film-dialog flex-col items-center justify-center gap-2 bg-[#0a1428] p-3 text-white md:p-4">
+        {/* The film fills the dialog: one short title line, and the description for screen readers only. */}
+        <DialogTitle className="self-start truncate pr-10 text-white">{title}</DialogTitle>
+        <DialogDescription className="sr-only">{description}</DialogDescription>
         <video
-          className="block max-h-full w-full flex-1 object-contain"
+          className="block min-h-0 w-full flex-1 object-contain"
           width={film.width}
           height={film.height}
           poster={film.poster}

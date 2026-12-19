@@ -23,3 +23,15 @@
     outline-offset: 2px;
   }
 }
+
+/* The dialog's close cross sits on the film's dark ground in both themes.
+   Unlayered on purpose: it must outrank the dialog's own utility classes. */
+.pillar-film-dialog [data-slot="dialog-close"] {
+  color: #fff3dc;
+  background: #071632d9;
+  border-radius: 999px;
+}
+.pillar-film-dialog [data-slot="dialog-close"]:hover {
+  color: #ffffff;
+  background: #1f3853;
+}
