@@ -13,6 +13,8 @@ Encrypt and write a living doc version.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.11:** A non-admin member blocked by a group's `admins_only` doc policy receives a `hint` naming `hgy doc writers ... --writer`, `hgy group update ... --doc-edit-policy all_members`, and `hgy group create --all-members-edit` ([changelog](/changelog/cli/#release-0111))
+
 **Changed in release 0.1.10:** Adds `--body-file <path>` (alias `--file <path>`) to read up to 64 KiB of UTF-8 Markdown from a regular non-symlink file through the same checks and `[pre_send]` hook as `--body` ([changelog](/changelog/cli/#release-0110))
 
 **Changed in release 0.1.10:** Refuses names under `.hg/`, hg's reserved docs such as a group's private name (`INVALID_INPUT`, hint `reserved_doc_name`); use `hgy group rename` ([changelog](/changelog/cli/#release-0110))

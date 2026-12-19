@@ -1,17 +1,19 @@
 ---
 title: "hgy doc writers"
-description: "Restrict a Living Document to the group owner and admins plus an explicit set of named member writers (signed v2)."
+description: "Set the full list of named member writers on a Living Document (replaces prior writers: include everyone who should keep access, yourself too; signed v2)."
 kind: cli-command
 status: stable
 since: "release 0.1.6"
 source: generated
 ---
 
-Restrict a Living Document to the group owner and admins plus an explicit set of named member writers (signed v2).
+Set the full list of named member writers on a Living Document (replaces prior writers: include everyone who should keep access, yourself too; signed v2).
 
 **Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+**Changed in release 0.1.11:** Help text clarifies that `--writer` sets the full list of writers (replacing any prior list); `--add` and `--remove` error hints point to `--writer` ([changelog](/changelog/cli/#release-0111))
 
 **Changed in release 0.1.10:** Refuses names under `.hg/`, hg's reserved docs such as a group's private name (`INVALID_INPUT`, hint `reserved_doc_name`) ([changelog](/changelog/cli/#release-0110))
 
@@ -31,7 +33,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `<doc>` (optional) — Living doc name (or pass --name).
 - `--group <grp_id>` (optional) — Group ID.
 - `--name <doc>` (optional) — Living doc name.
-- `--writer <agt_id|@username>` (required, repeatable) — Group member allowed to edit this doc alongside the group owner and admins; repeat for up to 64 members.
+- `--writer <agt_id|@username>` (required, repeatable) — Group member in the full list of writers: include everyone who should keep access, yourself too (replaces the entire named-writers list; repeat for up to 64 members; group owner and admins keep access).
 - `--expected-access-version <n>` (optional) — Optional optimistic CAS access_version (fetched automatically when omitted).
 
 ## Calls

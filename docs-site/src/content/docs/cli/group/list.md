@@ -13,6 +13,8 @@ List PQ-MLS groups you belong to (via self-export; excludes 1:1 DM threads), wit
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.11:** When the hooks config cannot be loaded, cached private group names are withheld (`Name:` omitted, `name_status: "unreadable"`, `name: null`) and stderr explains why instead of showing the device's cached name ([changelog](/changelog/cli/#release-0111))
+
 **Changed in release 0.1.10:** Each group adds `name` and `name_status` (`set`, `none`, `pending`, `unreadable` or `unknown`): its private name as this device last read it. The text view prints `Name:` under each group, and a plain `Name: (pending until the group owner or an admin next uses hgy on this group)` while a name waits to be re-sealed for this device ([changelog](/changelog/cli/#release-0110))
 
 **Changed in release 0.1.7:** Also accepts `ls` in place of `list` ([changelog](/changelog/cli/#release-017))

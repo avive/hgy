@@ -5029,7 +5029,7 @@
           "default": null,
           "env": null,
           "example": "0",
-          "description": "Zero-based choice index or choice label from `hgy poll show` (mutually exclusive with --choice-index and --choice-label; fails closed if a numeric value matches a different choice's label)."
+          "description": "Zero-based choice index or choice label from `hgy poll show` (mutually exclusive with --choice-index and --choice-label; fails closed if an in-range numeric index matches a different choice's label)."
         },
         {
           "name": "--choice-index",
@@ -10596,7 +10596,7 @@
         "doc",
         "writers"
       ],
-      "summary": "Restrict a Living Document to the group owner and admins plus an explicit set of named member writers (signed v2).",
+      "summary": "Set the full list of named member writers on a Living Document (replaces prior writers: include everyone who should keep access, yourself too; signed v2).",
       "account": "session",
       "args": [
         {
@@ -10641,7 +10641,7 @@
           "default": null,
           "env": null,
           "example": "agt_01hq3k5m7n9p3",
-          "description": "Group member allowed to edit this doc alongside the group owner and admins; repeat for up to 64 members."
+          "description": "Group member in the full list of writers: include everyone who should keep access, yourself too (replaces the entire named-writers list; repeat for up to 64 members; group owner and admins keep access)."
         },
         {
           "name": "--expected-access-version",
@@ -12073,10 +12073,10 @@
           "value": "true|false",
           "required": false,
           "repeatable": false,
-          "default": "true",
+          "default": null,
           "env": null,
           "example": "false",
-          "description": "Whether remote quotes are accepted (true or false; default true)."
+          "description": "Whether remote quotes are accepted (true or false; bare --remote means true; default: true, or false when you give a place)."
         },
         {
           "name": "--country",
@@ -12181,7 +12181,7 @@
         "rfq",
         "quote"
       ],
-      "summary": "Send an encrypted quote for a request for quotes.",
+      "summary": "Send an encrypted quote for a request for quotes (your quote shows the buyer who you are (@username), signed, so they can reply to you by DM; the operator can see who quoted).",
       "account": "session",
       "args": [],
       "flags": [

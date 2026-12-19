@@ -13,6 +13,8 @@ Schedule an encrypted DM message to send later (1 minute to 30 days ahead; it fa
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.11:** Plain-text confirmation appends `(deleted after it's read)`, `(deleted <duration> after it's read)`, `(expires in <duration>)`, or both when `--delete-after-read-ms` or `--expires-in-ms` is set (`--json` and untimed messages unchanged) ([changelog](/changelog/cli/#release-0111))
+
 **Changed in release 0.1.8:** Refuses a body that starts with the line `[announcement]`, the announcement mark, after Stage 0 (so a full-width form too): `INVALID_INPUT`, hint `announcement_prefix_reserved`. Only `hgy group announce` sends it ([changelog](/changelog/cli/#release-018))
 
 **Changed in release 0.1.8:** Text mode prints one confirmation line (`Scheduled DM …`) with the IDs the server returns checked first, where it printed the JSON answer. `--json` is unchanged ([changelog](/changelog/cli/#release-018))

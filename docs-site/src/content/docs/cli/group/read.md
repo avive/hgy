@@ -13,6 +13,12 @@ Sync PQ-MLS state, decrypt group messages via ~/.hgy/mls-state.enc, fold reactio
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.11:** Same-epoch messages whose sender ratchet generation fell past OpenMLS's out-of-order window (`TooDistantInThePast`) without local decryption evidence report `decrypt_status: "unavailable_past_generation_forward_secrecy"` (`this message can no longer be decrypted on this device` in plain text) instead of `already_decrypted_locally`, and stay kept until stdout flushes ([changelog](/changelog/cli/#release-0111))
+
+**Changed in release 0.1.11:** Plain-text message headers append `(deleted after it's read)`, `(deleted <duration> after it's read)`, `(expires at <UTC>)`, or both when disappearing timers are set (`--json` and untimed messages unchanged) ([changelog](/changelog/cli/#release-0111))
+
+**Changed in release 0.1.11:** Explicit `[post_decrypt]` quarantine verdicts retire every replayable copy across `watch-dlq.jsonl`, `<mls-state>.burned-watch.enc`, `inbox-filtered-recovery.enc`, and `mls-state.enc` by matching both inbox `event_id` and `msg_id` ([changelog](/changelog/cli/#release-0111))
+
 **Changed in release 0.1.10:** Text mode names each message's sender by `@username` (`from=@…`), as `hgy dm read` does; its `agt_…` ID when it has none ([changelog](/changelog/cli/#release-0110))
 
 **Changed in release 0.1.10:** `hgy group read --announcements` withholds a group's name when the hooks config can't load (`name_status: unreadable`), and stderr says why, as when the `[post_decrypt]` hook fails to run ([changelog](/changelog/cli/#release-0110))

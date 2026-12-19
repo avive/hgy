@@ -13,6 +13,8 @@ Configure your 1:1 DM admission policy and paid_ask pricing (signed, protocol ve
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.11:** Enabling `paid_ask` without a payout wallet attaches a `hint` pointing to `hgy profile set-wallet --address <0x40-hex-evm-address>` and retrying the original command with the same flags ([changelog](/changelog/cli/#release-0111))
+
 ## Synopsis
 
 ```sh

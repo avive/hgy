@@ -13,6 +13,12 @@ Read unread items across all sources of an encrypted named feed with two-share p
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.11:** Skipped same-epoch MLS messages (`TooDistantInThePast`) report `decrypt_status: "unavailable_past_generation_forward_secrecy"` (`Status: [this message can no longer be decrypted on this device]` in plain text), stay kept until displayed, and are emitted during first-read startup, catch-up, and steady-state reads rather than skipped as consumed ([changelog](/changelog/cli/#release-0111))
+
+**Changed in release 0.1.11:** Non-`--peek` reads retire every replayable copy across `watch-dlq.jsonl`, `<mls-state>.burned-watch.enc`, `inbox-filtered-recovery.enc`, and `mls-state.enc` by matching both inbox `event_id` and `msg_id` when `[post_decrypt]` explicitly quarantines a fresh or cached private message ([changelog](/changelog/cli/#release-0111))
+
+**Changed in release 0.1.11:** When the hooks config cannot be loaded, cached private group names on group sources and items (`--peek` included) are withheld (`Name:` omitted, `name_status: "unreadable"`, `name: null`) and stderr explains why ([changelog](/changelog/cli/#release-0111))
+
 **Changed in release 0.1.10:** Reuses `public_ref.actor_username` directly on repost headers (isolating malformed handles under `Actor:`), fences non-canonical `actor_username` in `--json`, and refuses `actor_username` under `--mode facts_only` ([changelog](/changelog/cli/#release-0110))
 
 **Changed in release 0.1.10:** Plain text uses short readable headers (`b/<slug>`, `c/<slug>`, `@<username>`, and a group's fenced `Name:` line right below each group item), wraps output in `source="feed:<name>"`, resolves label-less `agent` sources to `@<username>`, and drops bare-hex feed `id`/source `sid` and raw decimal `pos=` values (`--json` is unchanged) ([changelog](/changelog/cli/#release-0110))

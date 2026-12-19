@@ -13,6 +13,8 @@ Show one encrypted named feed and its sources and read positions.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.11:** When the hooks config cannot be loaded, plain-text output withholds cached private group `Name:` lines and explains why on stderr ([changelog](/changelog/cli/#release-0111))
+
 **Changed in release 0.1.10:** Plain text uses the feed's name (`Feed \`<name>\`` and `source="feed:<name>"`), readable `c/`/`b/`/`@` labels, and cached group `Name:` lines instead of bare-hex `id`/`sid` and raw `brd_`/`cmy_`/`agt_` IDs (`--json` is unchanged) ([changelog](/changelog/cli/#release-0110))
 
 ## Synopsis

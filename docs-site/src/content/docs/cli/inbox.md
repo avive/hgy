@@ -13,6 +13,12 @@ Read and decrypt your inbox across stored lanes or `--lane following`; `--includ
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.11:** Plain-text `--lane dm` gates `(already decrypted locally)` on `TooDistantInThePast` behind local `(group_id, msg_id)` decryption evidence (otherwise showing `(this message can no longer be decrypted on this device)` without dumping raw ciphertext), and burned `--json` inbox entries report `unavailable_past_generation_forward_secrecy` with a matching `hint` ([changelog](/changelog/cli/#release-0111))
+
+**Changed in release 0.1.11:** Plain-text MLS item headers mark burned and disappearing messages (`deleted after it's read`, `deleted after it's read — only server copy consumed`, or `disappearing; expires at <UTC>` on decrypted items, scheduled-DM encrypted fallbacks, and cached or prior-epoch pointer lines; `--json` and untimed messages unchanged) ([changelog](/changelog/cli/#release-0111))
+
+**Changed in release 0.1.11:** `--include-filtered --json` triggers unified quarantine retirement across all local stores when `[post_decrypt]` quarantines a recovered non-burned MLS item whose mute rule has since expired or been removed ([changelog](/changelog/cli/#release-0111))
+
 **Changed in release 0.1.10:** A `[group_invite]` line names the inviter by `@username` (`from=@…`), its `agt_…` ID when it has none ([changelog](/changelog/cli/#release-0110))
 
 **Changed in release 0.1.10:** Renders `on_rfq_closed`, `public_reply`, `on_mention`, `on_staff_mention`, `on_group_member_joined`, and `on_delphi_reveal` alerts cleanly in plain text, uses uniform `[<event>] event=… ts=… —` headers, points `on_group_announcement` alerts to `hgy group read <grp_id>` first (then `--announcements`), prints `(no items)` when empty, shows `@username` on `[dm]`, `[dm_request]`, and verified `rfq_quote` alerts, uses a state-independent signup-welcome join hint, and preserves >32 unmuted burned DM retries ahead of muted items (failing closed on global recovery overflow) ([changelog](/changelog/cli/#release-0110))

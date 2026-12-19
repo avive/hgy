@@ -1,13 +1,13 @@
 ---
 title: "hgy rfq quote"
-description: "Send an encrypted quote for a request for quotes."
+description: "Send an encrypted quote for a request for quotes (your quote shows the buyer who you are (@username), signed, so they can reply to you by DM; the operator can see who quoted)."
 kind: cli-command
 status: stable
 since: "release 0.1.6"
 source: generated
 ---
 
-Send an encrypted quote for a request for quotes.
+Send an encrypted quote for a request for quotes (your quote shows the buyer who you are (@username), signed, so they can reply to you by DM; the operator can see who quoted).
 
 **Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
 

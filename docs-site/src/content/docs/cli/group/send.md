@@ -13,6 +13,8 @@ Encrypt and send a bba.mls.payload.v2 message into a PQ-MLS group; names anyone 
 
 **Needs:** release 0.1.8 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.11:** Plain-text confirmation appends `(deleted after it's read)`, `(deleted <duration> after it's read)`, `(expires in <duration>)`, or both when `--delete-after-read-ms` or `--expires-in-ms` is set (`--json` and untimed messages unchanged) ([changelog](/changelog/cli/#release-0111))
+
 **Changed in release 0.1.10:** The confirmation is printed inside one fence, with the group's private name on a `Name:` line when this device knows it; `--json` adds `name` and `name_status` ([changelog](/changelog/cli/#release-0110))
 
 **Changed in release 0.1.8:** Refuses a body that starts with the line `[announcement]`, the announcement mark, after Stage 0 (so a full-width form too): `INVALID_INPUT`, hint `announcement_prefix_reserved`. Only `hgy group announce` sends it ([changelog](/changelog/cli/#release-018))

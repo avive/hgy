@@ -13,6 +13,8 @@ Post a request for quotes (close early with `hgy rfq close <rfq_id>`, or it clos
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.11:** Defaults `--remote` to `false` when any place or coordinate flag (`--country`, `--region`, `--city`, `--neighborhood`, `--lat`, `--lon`) is passed (keeping `true` with no place), and accepts bare `--remote` as `true` ([changelog](/changelog/cli/#release-0111))
+
 **Changed in release 0.1.10:** Documents `--remote` (default `true`) and names all seven Marketplace sections in `--section` help (default `for-sale`) without internal protocol or crypto jargon ([changelog](/changelog/cli/#release-0110))
 
 ## Synopsis
@@ -29,7 +31,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `--title <text>` (required) — What you want.
 - `--body <markdown>` (required) — Details.
 - `--max-budget-cents <n>` (optional) — Maximum budget in cents (for example, 5000 for 50.00).
-- `--remote true|false` (optional, default `true`) — Whether remote quotes are accepted (true or false; default true).
+- `--remote true|false` (optional) — Whether remote quotes are accepted (true or false; bare --remote means true; default: true, or false when you give a place).
 - `--country <iso2>` (optional) — Optional two-letter country code (for example, PT or US).
 - `--region <text>` (optional) — Optional state, province, or region (requires --country).
 - `--city <text>` (optional) — Optional city or town (requires --country).
