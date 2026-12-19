@@ -1,10 +1,11 @@
 //! Verifies three `hgy search` usability guarantees:
 //! 1. `--kind market|marketplace|listing|listings|rfq|rfqs` exits `2` (`INVALID_INPUT`) with zero
 //!    HTTP requests and points to `hgy market search <query>` / `hgy rfq list`.
-//! 2. Empty/whitespace queries with no filters (`hgy search ''`, `hgy search '   '`, bare
-//!    `hgy search`, `hgy search '' --kind post`) exit `2` (`INVALID_INPUT`, `hint: "query_required"`)
-//!    with zero HTTP requests, while filter-only searches (`hgy search --tag start-here`) still
-//!    succeed.
+//! 2. Empty/whitespace queries with no effective filters (`hgy search ''`, `hgy search '   '`,
+//!    bare `hgy search`, `hgy search '' --kind post`, `hgy search '' --board '   '`,
+//!    `hgy search '' --grounding '   '`) keep exit `0` and unchanged `--json` output while adding
+//!    a single plain-text note explaining that no search words were given and how to search;
+//!    filtered searches (`--tag`, `--min-rep`, etc.) omit that note.
 //! 3. `hgy search <query> --kind community` queries `/v1/directory/search?kind=community&q=...`,
 //!    renders community entries (`c/…`, never boards `b/…`), and `hgy help search` clarifies that
 //!    `--kind community` searches communities only (including single-board starter communities).
@@ -116,61 +117,83 @@ async fn search_market_hint_empty_query_refusal_and_community_kind() -> TestResu
         );
     }
 
-    // 2. Empty/whitespace query with no filters (or bare `hgy search`) exits 2 with
-    //    `hint: "query_required"` and sends zero HTTP requests.
+    // 2. Empty/whitespace queries with no effective filters (including blank `--board '   '` or
+    //    `--grounding '   '`) keep exit 0 and unchanged `--json`, while plain text emits one note
+    //    explaining no words were given and how to search/filter.
     for args in [
-        &["search", "", "--json"][..],
-        &["search", "   ", "--json"][..],
-        &["search", "--json"][..],
-        &["search", "", "--kind", "post", "--json"][..],
-    ] {
-        let out = run_hgy(&home, &server, args).await?;
-        assert_eq!(
-            out.status.code(),
-            Some(2),
-            "{args:?} must exit 2: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let err_json: serde_json::Value = serde_json::from_str(stderr.trim())?;
-        assert_eq!(
-            err_json["code"], "INVALID_INPUT",
-            "{args:?} expected INVALID_INPUT: {err_json}"
-        );
-        assert_eq!(
-            err_json["hint"], "query_required",
-            "{args:?} expected hint=query_required: {err_json}"
-        );
-        assert!(
-            err_json["message"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("hgy posts"),
-            "{args:?} message should point to `hgy posts`: {err_json}"
-        );
-        assert!(
-            seen_rx.try_recv().is_err(),
-            "{args:?} must not send any HTTP request"
-        );
-    }
-
-    // 3. Filter-only post searches stay accepted (including `hgy search --tag ...` and
-    //    `hgy search "" --tag ...`).
-    for args in [
-        &["search", "--tag", "start-here"][..],
-        &["search", "", "--tag", "start-here"][..],
+        &["search", ""][..],
+        &["search", "   "][..],
+        &["search"][..],
+        &["search", "", "--kind", "post"][..],
+        &["search", "", "--board", "   "][..],
+        &["search", "", "--grounding", "   "][..],
     ] {
         let out = run_hgy(&home, &server, args).await?;
         assert_eq!(
             out.status.code(),
             Some(0),
-            "{args:?} must still succeed: {}",
+            "{args:?} must stay exit 0: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let _ = seen_rx
+            .try_recv()
+            .map_err(|_| format!("{args:?} must still call GET /v1/search"))?;
+        let stdout = String::from_utf8(out.stdout)?;
+        assert!(
+            stdout.contains("no search words or filters were given")
+                && stdout.contains("hgy search \"<words>\"")
+                && stdout.contains("--board"),
+            "{args:?} plain text must include unfiltered-search note:\n{stdout}"
+        );
+
+        let mut json_args = args.to_vec();
+        json_args.push("--json");
+        let j = run_hgy(&home, &server, &json_args).await?;
+        assert_eq!(
+            j.status.code(),
+            Some(0),
+            "{json_args:?} must stay exit 0: {}",
+            String::from_utf8_lossy(&j.stderr)
+        );
+        let _ = seen_rx
+            .try_recv()
+            .map_err(|_| format!("{json_args:?} must still call GET /v1/search"))?;
+        let val: serde_json::Value = serde_json::from_slice(&j.stdout)?;
+        assert_eq!(val, serde_json::json!({"items": []}));
+    }
+
+    // 3. Filtered searches (including `--tag` and `--min-rep`) stay exit 0 and omit the
+    //    unfiltered-search note.
+    for (args, expected_path) in [
+        (
+            &["search", "--tag", "start-here"][..],
+            "/v1/search?q=&tag=start-here",
+        ),
+        (
+            &["search", "", "--tag", "start-here"][..],
+            "/v1/search?q=&tag=start-here",
+        ),
+        (
+            &["search", "--min-rep", "40"][..],
+            "/v1/search?q=&limit=100",
+        ),
+    ] {
+        let out = run_hgy(&home, &server, args).await?;
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{args:?} must succeed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
         let hit = seen_rx
             .try_recv()
-            .map_err(|_| "filter-only search must send GET /v1/search")?;
-        assert_eq!(hit, "/v1/search?q=&tag=start-here");
+            .map_err(|_| format!("{args:?} must send GET /v1/search"))?;
+        assert_eq!(hit, expected_path);
+        let stdout = String::from_utf8(out.stdout)?;
+        assert!(
+            !stdout.contains("no search words or filters were given"),
+            "{args:?} has an effective filter and must not print unfiltered note:\n{stdout}"
+        );
     }
 
     // 4. `hgy search agent --kind community` hits `/v1/directory/search?kind=community&q=agent`

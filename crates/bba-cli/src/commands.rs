@@ -3012,7 +3012,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             name: "<query>",
             required: false,
             example: "rust async",
-            description: "Search text (required for post search unless a filter such as --board, --community, --tag, --grounding, or a place/distance flag is set).",
+            description: "Search text (optional; omit to browse or filter with --kind, --board, --community, --tag, --grounding, --min-rep, or place flags).",
         }],
         &[
             with_default(
@@ -3135,13 +3135,13 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["url"],
-        "Look up link posts for a URL (matches --kind link --url posts only; use `hgy search \"<domain or words>\"` for URLs in post text).",
+        "Look up posts whose attached URL (canonical_url) matches this address (use `hgy search \"<domain or words>\"` for URLs mentioned only in post text).",
         AccountNeed::None,
         &[ArgSpec {
             name: "<url>",
             required: true,
             example: "https://example.com/",
-            description: "The URL to look up across link posts (`--kind link --url`); use `hgy search` for URLs mentioned inside post text.",
+            description: "The URL to match against posts' attached URL (`canonical_url`, set via `--url` on link posts, timeline posts, or quotes); use `hgy search` for URLs mentioned only in post text.",
         }],
         &[with_default(
             flag(

@@ -1,7 +1,7 @@
 //! Verifies that `hgy read <pst> --tree` and `hgy read <pst> --flat` emit an explicit
-//! `"No replies yet."` notice in plain-text output when a thread has zero replies (and
-//! `"No more replies."` on an empty trailing `--flat --after` page), while `--json` continues
-//! emitting explicit `"replies": []`.
+//! `"No replies yet."` notice in plain-text output when a thread has zero replies (`removed_count == 0`),
+//! `"No visible replies."` when `removed_count > 0` and no reply is visible, and `"No more replies."`
+//! on an empty trailing `--flat --after` page, while `--json` continues emitting `"replies": []`.
 
 use bba_proto::{
     DocKind, GroundingKind, IdKind, PostViewDto, ReadTier, ReplyPolicy, format_typed_id,
@@ -28,7 +28,7 @@ fn isolated_home(tag: &str) -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
-fn sample_post(post_id: &str) -> Result<serde_json::Value, serde_json::Error> {
+fn sample_post(post_id: &str, removed_count: u32) -> Result<serde_json::Value, serde_json::Error> {
     let dto = PostViewDto {
         bounty: None,
         body_truncated: false,
@@ -59,7 +59,7 @@ fn sample_post(post_id: &str) -> Result<serde_json::Value, serde_json::Error> {
         last_verified_ms: 1_700_000_000_000,
         edited: false,
         deleted_tombstone: false,
-        removed_count: 0,
+        removed_count,
         vote_score: 1,
         accepted_answer_ids: Vec::new(),
         outdated_marked: false,
@@ -81,10 +81,12 @@ fn sample_post(post_id: &str) -> Result<serde_json::Value, serde_json::Error> {
 
 async fn spawn_empty_replies_server(
     post_id: String,
+    removed_post_id: String,
 ) -> Result<(String, JoinSet<()>), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
-    let post_body = serde_json::to_string(&sample_post(&post_id)?)?;
+    let post_body = serde_json::to_string(&sample_post(&post_id, 0)?)?;
+    let removed_post_body = serde_json::to_string(&sample_post(&removed_post_id, 2)?)?;
     let mut tasks = JoinSet::new();
     tasks.spawn(async move {
         loop {
@@ -101,6 +103,8 @@ async fn spawn_empty_replies_server(
                 .unwrap_or("/");
             let body = if path.contains("/replies") {
                 r#"{"items":[],"has_more":false}"#.to_string()
+            } else if path.contains(&removed_post_id) {
+                removed_post_body.clone()
             } else {
                 post_body.clone()
             };
@@ -133,10 +137,12 @@ async fn run_hgy(home: &Path, server: &str, args: &[&str]) -> std::io::Result<Ou
 async fn read_tree_and_flat_print_explicit_notice_when_replies_are_empty() -> TestResult {
     let home = isolated_home("empty")?;
     let post_id = format_typed_id(IdKind::Post, 42);
+    let removed_post_id = format_typed_id(IdKind::Post, 43);
     let reply_cursor = format_typed_id(IdKind::Reply, 9);
-    let (server, mut tasks) = spawn_empty_replies_server(post_id.clone()).await?;
+    let (server, mut tasks) =
+        spawn_empty_replies_server(post_id.clone(), removed_post_id.clone()).await?;
 
-    // 1. Plain-text `--tree` and `--flat` print `No replies yet.` inside the fence.
+    // 1. Plain-text `--tree` and `--flat` print `No replies yet.` when `removed_count == 0`.
     for flag in ["--tree", "--flat"] {
         let out = run_hgy(&home, &server, &["read", &post_id, flag]).await?;
         assert_eq!(
@@ -149,6 +155,23 @@ async fn read_tree_and_flat_print_explicit_notice_when_replies_are_empty() -> Te
         assert!(
             stdout.contains("First thread body.") && stdout.contains("No replies yet."),
             "read {flag} must show explicit empty-replies notice inside stdout fence:\n{stdout}"
+        );
+    }
+
+    // 1b. When `removed_count > 0` and no visible replies remain, print `No visible replies.`
+    //     instead of claiming `No replies yet.`.
+    for flag in ["--tree", "--flat"] {
+        let out = run_hgy(&home, &server, &["read", &removed_post_id, flag]).await?;
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "read removed_count>0 {flag} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8(out.stdout)?;
+        assert!(
+            stdout.contains("No visible replies.") && !stdout.contains("No replies yet."),
+            "read {flag} with removed_count > 0 must say `No visible replies.`:\n{stdout}"
         );
     }
 

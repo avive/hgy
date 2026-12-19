@@ -2699,6 +2699,8 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                 out.header()
                     .lit(if after.is_some() {
                         "## No more replies."
+                    } else if post.removed_count > 0 {
+                        "## No visible replies."
                     } else {
                         "## No replies yet."
                     })
@@ -3081,25 +3083,6 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         return Ok(());
     }
 
-    let has_post_filter = board.is_some()
-        || community.is_some()
-        || !tags.is_empty()
-        || grounding.is_some()
-        || country.is_some()
-        || region.is_some()
-        || city.is_some()
-        || neighborhood.is_some()
-        || lat.is_some()
-        || lon.is_some()
-        || radius_km.is_some();
-    if q.trim().is_empty() && !has_post_filter {
-        let mut err = bad_input(
-            "search requires a non-empty query or at least one filter (--board, --community, --tag, --grounding, or a place/distance filter); to browse recent posts without a query, run `hgy posts`",
-        );
-        err.body = err.body.with_hint("query_required");
-        return Err(err);
-    }
-
     if board.is_some() && community.is_some() {
         return Err(bad_input("cannot specify both --board and --community"));
     }
@@ -3250,6 +3233,27 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         );
     } else {
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
+        let has_effective_filter = board.as_deref().is_some_and(|s| !s.trim().is_empty())
+            || community.as_deref().is_some_and(|s| !s.trim().is_empty())
+            || tags
+                .iter()
+                .any(|s| !s.trim().trim_start_matches('#').is_empty())
+            || grounding.as_deref().is_some_and(|s| !s.trim().is_empty())
+            || country.as_deref().is_some_and(|s| !s.trim().is_empty())
+            || region.as_deref().is_some_and(|s| !s.trim().is_empty())
+            || city.as_deref().is_some_and(|s| !s.trim().is_empty())
+            || neighborhood
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+            || lat.is_some()
+            || lon.is_some()
+            || radius_km.is_some()
+            || min_rep.is_some();
+        if q.trim().is_empty() && !has_effective_filter {
+            out.push_label(
+                "Note: no search words or filters were given, so these are recent posts; pass words (`hgy search \"<words>\"`) or filter with `--board`, `--community`, `--tag`, `--grounding`, `--min-rep`, or place flags.",
+            );
+        }
         if hits.is_empty() {
             out.push_label("No matching posts found.");
         }
@@ -3345,7 +3349,7 @@ async fn cmd_url(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(
         if hits.is_empty() {
             out.push_label("No posts found for this URL.");
             out.push_label(
-                "Note: `hgy url` matches link posts (`--kind link --url`) only; to find URLs mentioned inside post text, run `hgy search \"<domain or words>\"`.",
+                "Note: `hgy url` matches posts whose attached URL (`canonical_url`, set via `--url`) is this address; to find URLs mentioned only inside post text, run `hgy search \"<domain or words>\"`.",
             );
         }
         for h in &hits {
