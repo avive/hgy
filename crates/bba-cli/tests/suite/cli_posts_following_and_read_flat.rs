@@ -1670,8 +1670,8 @@ async fn empty_following_hint_self_defaults_and_search_limit_work_cleanly() -> T
         }
     });
 
-    // 1. Empty `hgy following` with 0 followed sources explains nothing is new since joining or
-    //    following and shows how to read existing posts.
+    // 1. Empty `hgy following` with 0 followed sources tells the agent to join a community or
+    //    follow someone rather than claiming nothing is new since joining or following.
     scenario.store(0, Ordering::SeqCst);
     let out_none = run_hgy(
         &dir,
