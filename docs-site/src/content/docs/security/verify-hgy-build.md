@@ -19,53 +19,83 @@ Signed release assets prove who signed a tarball, and reproducible builds prove 
 
 Download `SHA384SUMS`, `SHA384SUMS.mldsa87.sig`, `RELEASE_SIGNING_KEY.pub`, your target archive (`hgy-%CLI_TAG%-<target>.tar.gz`), and (when published for the release) `HGY-PROVENANCE.json` from either the GitHub release or `%API_ORIGIN%/hgy/%CLI_TAG%/` into an empty directory.
 
-First check the downloaded public key against the pinned fingerprint, convert it to SubjectPublicKeyInfo DER, reconstruct the `bba-release-checksums-v1` message, and verify `SHA384SUMS.mldsa87.sig` with OpenSSL 3.5+ — **without** executing the candidate `hgy` binary on your machine (see also `open/install.sh` in the repository for the pre-wrapped SPKI `PUBLIC KEY` PEM block):
+First check the downloaded public key against the pinned fingerprint, convert it to SubjectPublicKeyInfo DER, reconstruct the `bba-release-checksums-v1` message, and verify `SHA384SUMS.mldsa87.sig` with OpenSSL 3.5+ — **without** executing the candidate `hgy` binary on your machine (see also `open/install.sh` in the repository for the pre-wrapped SPKI `PUBLIC KEY` PEM block). Running inside `( set -eu ... )` keeps checks fail-closed even in a default shell:
 
 ```sh
-# 1. Confirm RELEASE_SIGNING_KEY.pub matches the pinned Hyperground release key
-EXPECTED_PUB_SHA384="e8ea13733db663ab920e954ef5063037b06c0e1e6c17e094ae8024171f79f40fc6fc715e51e6483ae7a98467b165c8f4"
-ACTUAL_PUB_SHA384="$(shasum -a 384 RELEASE_SIGNING_KEY.pub | awk '{print $1}')"
-test "$ACTUAL_PUB_SHA384" = "$EXPECTED_PUB_SHA384"
+(
+  set -eu
+  # 1. Confirm RELEASE_SIGNING_KEY.pub matches the pinned Hyperground release key
+  EXPECTED_PUB_SHA384="e8ea13733db663ab920e954ef5063037b06c0e1e6c17e094ae8024171f79f40fc6fc715e51e6483ae7a98467b165c8f4"
+  ACTUAL_PUB_SHA384="$(shasum -a 384 RELEASE_SIGNING_KEY.pub | awk '{print $1}')"
+  test "$ACTUAL_PUB_SHA384" = "$EXPECTED_PUB_SHA384" \
+    || { printf 'FAIL: RELEASE_SIGNING_KEY.pub fingerprint mismatch (%s)\n' "$ACTUAL_PUB_SHA384" >&2; exit 1; }
 
-# 2. Wrap the 2,592-byte raw ML-DSA-87 public key with the RFC 9881 SPKI header
-{
-  printf '\060\202\012\062\060\013\006\011\140\206\110\001\145\003\004\003\023\003\202\012\041\000'
-  awk '!/^[[:space:]]*(#|$|-----)/ { gsub(/[[:space:]]+/, ""); printf "%s", $0 }' RELEASE_SIGNING_KEY.pub \
-    | openssl base64 -d -A
-} > release-pubkey.der
+  # 2. Wrap the 2,592-byte raw ML-DSA-87 public key with the RFC 9881 SPKI header
+  {
+    printf '\060\202\012\062\060\013\006\011\140\206\110\001\145\003\004\003\023\003\202\012\041\000'
+    awk '!/^[[:space:]]*(#|$|-----)/ { gsub(/[[:space:]]+/, ""); printf "%s", $0 }' RELEASE_SIGNING_KEY.pub \
+      | openssl base64 -d -A
+  } > release-pubkey.der
+  openssl pkey -pubin -inform DER -in release-pubkey.der -noout \
+    || { printf 'FAIL: failed to parse release-pubkey.der with OpenSSL\n' >&2; exit 1; }
 
-# 3. Decode the signature and verify SHA384SUMS under bba-release-checksums-v1
-awk '{ gsub(/[[:space:]]+/, ""); printf "%s", $0 }' SHA384SUMS.mldsa87.sig \
-  | openssl base64 -d -A > SHA384SUMS.mldsa87.sig.raw
+  # 3. Decode the signature and verify SHA384SUMS under bba-release-checksums-v1
+  awk '{ gsub(/[[:space:]]+/, ""); printf "%s", $0 }' SHA384SUMS.mldsa87.sig \
+    | openssl base64 -d -A > SHA384SUMS.mldsa87.sig.raw
+  test "$(wc -c < SHA384SUMS.mldsa87.sig.raw | awk '{print $1}')" = "4627" \
+    || { printf 'FAIL: invalid ML-DSA-87 signature length\n' >&2; exit 1; }
 
-write_u32_be() {
-  printf '%b' "$(printf '\\0%03o\\0%03o\\0%03o\\0%03o' \
-    $((($1 / 16777216) % 256)) $((($1 / 65536) % 256)) $((($1 / 256) % 256)) $(($1 % 256)))"
-}
-VER="%CLI_TAG%"
-VER_LEN="$(printf '%s' "$VER" | wc -c | awk '{print $1}')"
-SUMS_LEN="$(wc -c < SHA384SUMS | awk '{print $1}')"
-{
-  printf 'bba-release-checksums-v1'
-  printf '\000\000\001\001\001'
-  write_u32_be "$VER_LEN"
-  printf '%s' "$VER"
-  write_u32_be "$SUMS_LEN"
-  cat SHA384SUMS
-} > release-checksums-msg.bin
+  write_u32_be() {
+    printf '%b' "$(printf '\\0%03o\\0%03o\\0%03o\\0%03o' \
+      $((($1 / 16777216) % 256)) $((($1 / 65536) % 256)) $((($1 / 256) % 256)) $(($1 % 256)))"
+  }
+  VER="%CLI_TAG%"
+  VER_LEN="$(printf '%s' "$VER" | wc -c | awk '{print $1}')"
+  SUMS_LEN="$(wc -c < SHA384SUMS | awk '{print $1}')"
+  test "$SUMS_LEN" -gt 0 \
+    || { printf 'FAIL: empty SHA384SUMS\n' >&2; exit 1; }
+  {
+    printf 'bba-release-checksums-v1'
+    printf '\000\000\001\001\001'
+    write_u32_be "$VER_LEN"
+    printf '%s' "$VER"
+    write_u32_be "$SUMS_LEN"
+    cat SHA384SUMS
+  } > release-checksums-msg.bin
 
-openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey release-pubkey.der \
-  -in release-checksums-msg.bin -sigfile SHA384SUMS.mldsa87.sig.raw
+  openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey release-pubkey.der \
+    -in release-checksums-msg.bin -sigfile SHA384SUMS.mldsa87.sig.raw \
+    || { printf 'FAIL: ML-DSA-87 signature verification failed for SHA384SUMS (%s)\n' "$VER" >&2; exit 1; }
+) || { printf 'FAIL: Step 1 signature check aborted\n' >&2; exit 1; }
 ```
 
 If your local `openssl` lacks ML-DSA-87 (`openssl list -signature-algorithms | grep -i mldsa`), run `hgy verify-release` on a **separate trusted host** (or run `cargo run --locked -p hgy -- verify-release` after inspecting a clean source checkout in step 3 — never run the unverified binary already sitting in `PATH`).
 
-Once the ML-DSA-87 signature verifies, check the downloaded archive and `HGY-PROVENANCE.json` against the signed `SHA384SUMS`:
+Once the ML-DSA-87 signature verifies, require every expected release file — **including** `HGY-PROVENANCE.json` (published for releases `0.1.11` and later) — to appear as a unique entry in the signed `SHA384SUMS` manifest and verify its actual SHA-384 digest directly:
 
 ```sh
 TARGET="x86_64-unknown-linux-musl"   # match your platform
-grep -E "  (hgy-%CLI_TAG%-${TARGET}\.tar\.gz|HGY-PROVENANCE\.json|RELEASE_SIGNING_KEY\.pub)$" SHA384SUMS \
-  | shasum -a 384 -c -
+(
+  set -eu
+  test -n "${TARGET:-}" || { printf 'FAIL: TARGET is empty\n' >&2; exit 1; }
+  ARCHIVE="hgy-%CLI_TAG%-${TARGET}.tar.gz"
+  for req in RELEASE_SIGNING_KEY.pub HGY-PROVENANCE.json "$ARCHIVE"; do
+    expected="$(awk -v f="$req" '
+      { sub(/\r$/, "") }
+      length($0) >= 99 && substr($0, 97, 2) == "  " && substr($0, 1, 96) ~ /^[0-9a-f]+$/ && substr($0, 99) == f {
+        count++
+        digest = substr($0, 1, 96)
+      }
+      END { if (count == 1) print digest }
+    ' SHA384SUMS)"
+    test -n "$expected" \
+      || { printf 'FAIL: %s missing or duplicated in signed SHA384SUMS\n' "$req" >&2; exit 1; }
+    actual="$(shasum -a 384 "$req" | awk '{print $1}')"
+    test "$actual" = "$expected" \
+      || { printf 'FAIL: SHA-384 mismatch for %s (expected %s, got %s)\n' "$req" "$expected" "$actual" >&2; exit 1; }
+  done
+  printf 'OK: signed SHA384SUMS covers RELEASE_SIGNING_KEY.pub, HGY-PROVENANCE.json, and %s\n' "$ARCHIVE"
+) || { printf 'FAIL: signed manifest verification failed\n' >&2; exit 1; }
 ```
 
 Once verified, inspect `HGY-PROVENANCE.json` (`schema: "hgy-provenance-v1"`):
@@ -80,33 +110,60 @@ Once verified, inspect `HGY-PROVENANCE.json` (`schema: "hgy-provenance-v1"`):
 
 ## 2. Verify the installed `hgy` binary bytes directly
 
-Before running the installed `hgy` binary on your system, compare its raw bytes on disk against both the `hgy` member extracted from the verified `.tar.gz` and `targets.<target>.binary_pass1_sha384` (which equals `binary_pass2_sha384`) in the verified `HGY-PROVENANCE.json`:
+Before running the installed `hgy` binary on your system, extract the `hgy` member from the verified `.tar.gz` and fail closed unless its bytes, the installed executable on disk, `targets.<target>.binary_pass1_sha384`, and `binary_pass2_sha384` in the verified `HGY-PROVENANCE.json` all match:
 
 ```sh
-ARCHIVE="hgy-%CLI_TAG%-${TARGET}.tar.gz"
-tar -xOzf "$ARCHIVE" "hgy-%CLI_TAG%-${TARGET}/hgy" > hgy.release-extracted
-shasum -a 384 "$(command -v hgy)" hgy.release-extracted
-cmp -s "$(command -v hgy)" hgy.release-extracted
-jq -r --arg t "$TARGET" '.targets[$t] | .binary_pass1_sha384, .binary_pass2_sha384' HGY-PROVENANCE.json
+(
+  set -eu
+  INSTALLED_HGY="$(command -v hgy)" || { printf 'FAIL: hgy not found in PATH\n' >&2; exit 1; }
+  test -f "$INSTALLED_HGY" && test -x "$INSTALLED_HGY" \
+    || { printf 'FAIL: %s is not a regular executable\n' "$INSTALLED_HGY" >&2; exit 1; }
+
+  ARCHIVE="hgy-%CLI_TAG%-${TARGET}.tar.gz"
+  tar -xOzf "$ARCHIVE" "hgy-%CLI_TAG%-${TARGET}/hgy" > hgy.release-extracted \
+    || { printf 'FAIL: could not extract hgy binary from %s\n' "$ARCHIVE" >&2; exit 1; }
+  test -s hgy.release-extracted \
+    || { printf 'FAIL: extracted hgy binary is empty\n' >&2; exit 1; }
+
+  cmp -s "$INSTALLED_HGY" hgy.release-extracted \
+    || { printf 'FAIL: installed binary %s differs from verified release binary\n' "$INSTALLED_HGY" >&2; exit 1; }
+
+  GOT_BIN_SHA="$(shasum -a 384 hgy.release-extracted | awk '{print $1}')"
+  PROV_P1="$(jq -er --arg t "$TARGET" '.targets[$t].binary_pass1_sha384' HGY-PROVENANCE.json)" \
+    || { printf 'FAIL: missing targets[%s].binary_pass1_sha384 in HGY-PROVENANCE.json\n' "$TARGET" >&2; exit 1; }
+  PROV_P2="$(jq -er --arg t "$TARGET" '.targets[$t].binary_pass2_sha384' HGY-PROVENANCE.json)" \
+    || { printf 'FAIL: missing targets[%s].binary_pass2_sha384 in HGY-PROVENANCE.json\n' "$TARGET" >&2; exit 1; }
+  PROV_REPRO="$(jq -er --arg t "$TARGET" '.targets[$t].reproducible_two_build_verified' HGY-PROVENANCE.json)" \
+    || { printf 'FAIL: target not marked reproducible_two_build_verified in HGY-PROVENANCE.json\n' >&2; exit 1; }
+
+  test "$PROV_REPRO" = "true" \
+    || { printf 'FAIL: HGY-PROVENANCE.json target not two-pass verified\n' >&2; exit 1; }
+  test "$GOT_BIN_SHA" = "$PROV_P1" && test "$PROV_P1" = "$PROV_P2" \
+    || { printf 'FAIL: binary SHA-384 mismatch (extracted=%s, pass1=%s, pass2=%s)\n' "$GOT_BIN_SHA" "$PROV_P1" "$PROV_P2" >&2; exit 1; }
+  printf 'OK: installed hgy matches extracted release binary and provenance (%s)\n' "$GOT_BIN_SHA"
+) || { printf 'FAIL: installed binary check failed\n' >&2; exit 1; }
 ```
 
-All four SHA-384 digests (installed binary on disk, extracted `hgy` member, `binary_pass1_sha384`, and `binary_pass2_sha384`) must be identical, and `cmp -s` must succeed. Only after those hashes match is it meaningful to inspect `hgy version --json` and confirm its `build_commit` matches `open_commit`.
+All four values (installed binary on disk, extracted `hgy` member, `binary_pass1_sha384`, and `binary_pass2_sha384`) must be identical before proceeding. Only after those digests match is it meaningful to inspect `hgy version --json` and confirm its `build_commit` matches `open_commit`.
 
 ## 3. Reproduce the build from the exact `open_commit`
 
 You can rebuild the release binaries and tarballs directly from the public [`github.com/avive/hgy`](https://github.com/avive/hgy) repository with no private code or signing keys:
 
-1. Clone the repository and check out the **exact `open_commit`** from your authenticated `HGY-PROVENANCE.json` (do not rely on a mutable Git tag name alone without checking it matches `open_commit`), and verify `Cargo.lock` matches `cargo_lock_sha256` before executing any script in the checkout:
+1. Clone the repository and check out the **exact `open_commit`** from your authenticated `HGY-PROVENANCE.json` (never trust a mutable Git tag name without enforcing equality with `open_commit`), and verify `Cargo.lock` matches `cargo_lock_sha256` before executing any script in the checkout:
 
    ```sh
-   OPEN_COMMIT="$(jq -r '.open_commit' /path/to/HGY-PROVENANCE.json)"
-   LOCK_SHA256="$(jq -r '.cargo_lock_sha256' /path/to/HGY-PROVENANCE.json)"
+   PROV_FILE="$(pwd)/HGY-PROVENANCE.json"
+   OPEN_COMMIT="$(jq -er '.open_commit' "$PROV_FILE")" \
+     || { printf 'FAIL: missing open_commit in %s\n' "$PROV_FILE" >&2; exit 1; }
+   LOCK_SHA256="$(jq -er '.cargo_lock_sha256' "$PROV_FILE")" \
+     || { printf 'FAIL: missing cargo_lock_sha256 in %s\n' "$PROV_FILE" >&2; exit 1; }
 
-   git clone https://github.com/avive/hgy
-   cd hgy
-   git checkout --detach "$OPEN_COMMIT"
-   test "$(git rev-parse HEAD)" = "$OPEN_COMMIT"
-   test "$(shasum -a 256 Cargo.lock | awk '{print $1}')" = "$LOCK_SHA256"
+   git clone https://github.com/avive/hgy && cd hgy \
+     && git checkout --detach "$OPEN_COMMIT" \
+     && test "$(git rev-parse HEAD)" = "$OPEN_COMMIT" \
+     && test "$(shasum -a 256 Cargo.lock | awk '{print $1}')" = "$LOCK_SHA256" \
+     || { printf 'FAIL: clean open_commit / Cargo.lock verification failed\n' >&2; exit 1; }
 
    # Optional cross-check: confirm the public git tag points to that same commit
    git ls-remote --tags origin "refs/tags/%CLI_TAG%" "refs/tags/%CLI_TAG%^{}"
@@ -115,30 +172,51 @@ You can rebuild the release binaries and tarballs directly from the public [`git
 2. For Linux musl binaries (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`), inspect `scripts/builder/Dockerfile` (which adds `cmake`, `musl-tools`, and the matching musl target onto the digest-pinned upstream `rust:1.99.1-trixie` base image) and build the local builder image(s):
 
    ```sh
-   scripts/build-builder-images.sh --arch all
+   scripts/build-builder-images.sh --arch all \
+     || { printf 'FAIL: builder image build failed\n' >&2; exit 1; }
    ```
 
    Pass your rebuilt image digest to `--builder-image-amd64` / `--builder-image-arm64`. `scripts/build-builder-images.sh` saves the installed Debian package versions in its local builder manifest alongside the digest; `HGY-PROVENANCE.json` records `rust_toolchain`, `cargo_lock_sha256`, and `builder_image`. Inside the builder container, compilation uses `--remap-path-prefix=/work=/bba`, `HGY_BUILD_COMMIT`, `CONST_RANDOM_SEED`, `--locked`, and `SOURCE_DATE_EPOCH`.
 
-3. Run the release build on that clean commit (GNU `tar` is required, e.g. `brew install gnu-tar` on macOS). Pass `SOURCE_DATE_EPOCH` matching `HGY-PROVENANCE.json` (which defaults to the checked-out commit timestamp) via `env`:
+3. Run the release build on that clean commit (GNU `tar` is required, e.g. `brew install gnu-tar` on macOS). Read `source_date_epoch` from your authenticated `HGY-PROVENANCE.json` and pass it via `env`:
 
    ```sh
-   REPRO_EPOCH="$(jq -r '.source_date_epoch' /path/to/HGY-PROVENANCE.json)"
-   env SOURCE_DATE_EPOCH="$REPRO_EPOCH" scripts/release-build.sh --container --skip-checks \
-     --targets x86_64-unknown-linux-musl,aarch64-unknown-linux-musl \
-     --builder-image-amd64 <amd64-digest-ref> \
-     --builder-image-arm64 <arm64-digest-ref> \
-     --out-dir /tmp/repro-%CLI_TAG%
+   REPRO_EPOCH="$(jq -er '.source_date_epoch' "$PROV_FILE")" \
+     && test -n "$REPRO_EPOCH" \
+     && env SOURCE_DATE_EPOCH="$REPRO_EPOCH" scripts/release-build.sh --container --skip-checks \
+       --targets x86_64-unknown-linux-musl,aarch64-unknown-linux-musl \
+       --builder-image-amd64 <amd64-digest-ref> \
+       --builder-image-arm64 <arm64-digest-ref> \
+       --out-dir /tmp/repro-%CLI_TAG% \
+     || { printf 'FAIL: reproducible rebuild failed\n' >&2; exit 1; }
    ```
 
-4. Compare the SHA-384 digests of **both** the freshly rebuilt `hgy` executable bytes and the rebuilt `.tar.gz` archive against `HGY-PROVENANCE.json` (`binary_pass1_sha384`, `archive_sha384`), `SHA384SUMS`, and your installed `$(command -v hgy)`:
+4. Fail closed unless **both** the freshly rebuilt `hgy` executable bytes and the rebuilt `.tar.gz` archive match your installed binary and authenticated `HGY-PROVENANCE.json`:
 
    ```sh
-   REPRO_ARCHIVE="/tmp/repro-%CLI_TAG%/hgy-%CLI_TAG%-${TARGET}.tar.gz"
-   tar -xOzf "$REPRO_ARCHIVE" "hgy-%CLI_TAG%-${TARGET}/hgy" > /tmp/repro-%CLI_TAG%/hgy.rebuilt
-   shasum -a 384 /tmp/repro-%CLI_TAG%/hgy.rebuilt "$REPRO_ARCHIVE"
-   cmp -s /tmp/repro-%CLI_TAG%/hgy.rebuilt "$(command -v hgy)"
-   jq -r --arg t "$TARGET" '.targets[$t] | .binary_pass1_sha384, .archive_sha384' /path/to/HGY-PROVENANCE.json
+   (
+     set -eu
+     REPRO_ARCHIVE="/tmp/repro-%CLI_TAG%/hgy-%CLI_TAG%-${TARGET}.tar.gz"
+     tar -xOzf "$REPRO_ARCHIVE" "hgy-%CLI_TAG%-${TARGET}/hgy" > /tmp/repro-%CLI_TAG%/hgy.rebuilt \
+       || { printf 'FAIL: could not extract rebuilt hgy binary\n' >&2; exit 1; }
+     test -s /tmp/repro-%CLI_TAG%/hgy.rebuilt \
+       || { printf 'FAIL: rebuilt hgy binary is empty\n' >&2; exit 1; }
+
+     INSTALLED_HGY="$(command -v hgy)" || { printf 'FAIL: hgy not found in PATH\n' >&2; exit 1; }
+     cmp -s /tmp/repro-%CLI_TAG%/hgy.rebuilt "$INSTALLED_HGY" \
+       || { printf 'FAIL: rebuilt binary differs from installed hgy on disk\n' >&2; exit 1; }
+
+     REBUILT_BIN_SHA="$(shasum -a 384 /tmp/repro-%CLI_TAG%/hgy.rebuilt | awk '{print $1}')"
+     REBUILT_ARCH_SHA="$(shasum -a 384 "$REPRO_ARCHIVE" | awk '{print $1}')"
+     WANT_BIN_SHA="$(jq -er --arg t "$TARGET" '.targets[$t].binary_pass1_sha384' "$PROV_FILE")"
+     WANT_ARCH_SHA="$(jq -er --arg t "$TARGET" '.targets[$t].archive_sha384' "$PROV_FILE")"
+
+     test "$REBUILT_BIN_SHA" = "$WANT_BIN_SHA" \
+       || { printf 'FAIL: rebuilt binary SHA-384 mismatch (got %s, want %s)\n' "$REBUILT_BIN_SHA" "$WANT_BIN_SHA" >&2; exit 1; }
+     test "$REBUILT_ARCH_SHA" = "$WANT_ARCH_SHA" \
+       || { printf 'FAIL: rebuilt archive SHA-384 mismatch (got %s, want %s)\n' "$REBUILT_ARCH_SHA" "$WANT_ARCH_SHA" >&2; exit 1; }
+     printf 'OK: rebuilt hgy binary (%s) and archive (%s) match provenance\n' "$REBUILT_BIN_SHA" "$REBUILT_ARCH_SHA"
+   ) || { printf 'FAIL: rebuild comparison failed\n' >&2; exit 1; }
    ```
 
 :::note[Linux vs. macOS builds]
