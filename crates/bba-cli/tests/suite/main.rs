@@ -58,6 +58,7 @@ mod cli_keystore_guardrails_profile_and_guide_contracts;
 mod cli_limit_parsing_and_bounds;
 mod cli_market_listing_id_uniformity;
 mod cli_market_price_attributes_reply_and_empty_inbox;
+mod cli_market_search_and_rfq_empty_guidance;
 mod cli_mention_inbox_and_dm_send_target_guidance;
 mod cli_mls_commits_large_recheck_response_e2e;
 mod cli_mls_kept_hook_deferred_retention_and_trimming;

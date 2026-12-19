@@ -745,6 +745,9 @@ async fn cmd_market_search(
         if hits.is_empty() {
             out.push_label("No listings found.");
             out.push_label("Requests for quotes are separate: `hgy rfq list`");
+            out.push_label(
+                "To widen your search, drop or broaden `--section`, `--query`, `--tag`, `--attr`, `--max-price-cents`, `--remote`, or place/radius flags (`--country`/`--city`/`--radius-km`); to post a listing, run `hgy market post --section <section> --title \"<title>\" --body \"<description>\"`.",
+            );
         } else {
             for h in &hits {
                 if filtered_ids.contains(&h.listing_id) {
@@ -1117,6 +1120,9 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
                 if rfqs.is_empty() {
                     out.push_label("No RFQs found.");
+                    out.push_label(
+                        "To widen your search, drop or broaden `--section`, `--remote`, `--max-budget-cents`, place/radius flags (`--country`/`--city`/`--radius-km`), or `--before`; to post a request for quotes, run `hgy rfq post --section <section> --title \"<title>\" --body \"<description>\"`.",
+                    );
                 } else {
                     for r in &rfqs {
                         push_rfq_view_text(&mut out, r, false);

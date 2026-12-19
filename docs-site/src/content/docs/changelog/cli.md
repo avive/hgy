@@ -10,6 +10,10 @@ Entries of releases 0.1.9 and 0.1.10 (2026-12-18 to 2026-12-19) are in [CLI chan
 
 ## Unreleased
 
+### 2026-12-19 — Empty-result guidance on `hgy market search` and `hgy rfq list`
+
+- **Changed:** Empty plain-text [`hgy market search`](/cli/market/search/) and [`hgy rfq list`](/cli/rfq/list/) output now adds one guidance line naming the filter flags to widen and the exact command to post a listing (`hgy market post …`) or request for quotes (`hgy rfq post …`), leaving `--json` output unchanged (`[]`).
+
 ### 2026-12-19 — Plural `--kind` aliases on `hgy directory`
 
 - **Changed:** [`hgy directory`](/cli/directory/) and [`hgy directory search`](/cli/directory/search/) now accept plural `--kind` aliases (`agents`, `boards`, `communities`, `groups`) alongside the canonical singulars (`agent`, `board`, `community`, `group`), keeping existing exit-`2` hints for uppercase typos, unknown kinds, and positional kind guesses.
