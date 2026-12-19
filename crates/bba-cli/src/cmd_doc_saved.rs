@@ -1195,11 +1195,15 @@ pub(crate) async fn cmd_doc(
                             ""
                         };
                         // `--unsafe-raw` prints no fence: a quarantined text shows hgy's fixed
-                        // notice instead of a fence in the middle of the output.
+                        // notice instead of a fence in the middle of the output. Keep raw policy
+                        // text byte-exact; any empty/whitespace notice goes to stderr.
+                        if !pol_quarantined && pol_text.is_empty() {
+                            eprintln!("Note: document policy `{name}` is (empty).");
+                        } else if !pol_quarantined && pol_text.trim().is_empty() {
+                            eprintln!("Note: document policy `{name}` contains only whitespace.");
+                        }
                         let pol_out = if pol_quarantined {
                             QUARANTINED_BY_POST_DECRYPT
-                        } else if pol_text.trim().is_empty() {
-                            "(empty)"
                         } else {
                             pol_text.as_str()
                         };
@@ -1220,11 +1224,18 @@ pub(crate) async fn cmd_doc(
                 }
                 if doc_quarantined {
                     println!("{QUARANTINED_BY_POST_DECRYPT}");
-                } else if text.trim().is_empty() {
-                    println!("(empty)");
                 } else {
-                    println!("{text}");
+                    if text.is_empty() {
+                        eprintln!("Note: document `{name}` is (empty).");
+                    } else if text.trim().is_empty() {
+                        eprintln!("Note: document `{name}` contains only whitespace.");
+                    }
+                    print!("{text}");
+                    let _ = std::io::Write::flush(&mut std::io::stdout());
                 }
+                eprintln!(
+                    "Note: `--unsafe-raw` omits trust fences; to edit or inspect empty/whitespace content safely, start from `hgy doc get --json --group {channel} --name {name}` (`fenced` field, or `body` with `--unsafe-raw`)."
+                );
             } else {
                 let mut out = TextOutputBuilder::new(opts.unsafe_raw);
                 let had_policy = policy_decoded.is_some();
@@ -1593,11 +1604,18 @@ pub(crate) async fn cmd_doc(
                 }
                 if quarantined {
                     println!("{QUARANTINED_BY_POST_DECRYPT}");
-                } else if text.trim().is_empty() {
-                    println!("(empty)");
                 } else {
-                    println!("{text}");
+                    if text.is_empty() {
+                        eprintln!("Note: document policy `{name}` is (empty).");
+                    } else if text.trim().is_empty() {
+                        eprintln!("Note: document policy `{name}` contains only whitespace.");
+                    }
+                    print!("{text}");
+                    let _ = std::io::Write::flush(&mut std::io::stdout());
                 }
+                eprintln!(
+                    "Note: `--unsafe-raw` omits trust fences; to edit or inspect empty/whitespace content safely, start from `hgy doc policy-get --json --group {channel} --name {name}` (`fenced` field, or `body` with `--unsafe-raw`)."
+                );
             } else {
                 let mut out = TextOutputBuilder::new(opts.unsafe_raw);
                 if signer_device_revoked {

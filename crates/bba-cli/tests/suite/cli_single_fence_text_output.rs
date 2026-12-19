@@ -2972,6 +2972,10 @@ async fn empty_members_audit_doc_get_policy_and_unsafe_raw_post_never_emit_blank
     let doc_norm_s = String::from_utf8_lossy(&doc_norm.stdout);
     let inner = assert_single_outer_pair(&doc_norm_s, "doc get empty");
     assert!(inner.contains(&"(empty)"), "got:\n{doc_norm_s}");
+    assert!(
+        doc_norm_s.contains("\n\n(empty)\n\n"),
+        "expected blank-line-framed `(empty)` in fenced doc get:\n{doc_norm_s}"
+    );
 
     let doc_raw = run_with_pass(&[
         "--unsafe-raw",
@@ -2986,7 +2990,16 @@ async fn empty_members_audit_doc_get_policy_and_unsafe_raw_post_never_emit_blank
     ])
     .await?;
     assert!(doc_raw.status.success());
-    assert_eq!(String::from_utf8_lossy(&doc_raw.stdout), "(empty)\n");
+    assert!(
+        doc_raw.stdout.is_empty(),
+        "empty doc get --unsafe-raw must emit 0 bytes on stdout, got {:?}",
+        String::from_utf8_lossy(&doc_raw.stdout)
+    );
+    let doc_raw_err = String::from_utf8_lossy(&doc_raw.stderr);
+    assert!(
+        doc_raw_err.contains("(empty)") && doc_raw_err.contains("--json"),
+        "empty doc get --unsafe-raw must emit empty notice and --json guidance on stderr: {doc_raw_err}"
+    );
 
     let doc_pol_norm = run_with_pass(&[
         "doc",
@@ -3026,10 +3039,18 @@ async fn empty_members_audit_doc_get_policy_and_unsafe_raw_post_never_emit_blank
     .await?;
     assert!(doc_pol_raw.status.success());
     let doc_pol_raw_s = String::from_utf8_lossy(&doc_pol_raw.stdout);
-    assert_eq!(
-        doc_pol_raw_s.matches("(empty)").count(),
-        2,
-        "expected both empty policy and empty doc body to show `(empty)` in --unsafe-raw:\n{doc_pol_raw_s}"
+    assert!(
+        !doc_pol_raw_s.contains("(empty)"),
+        "doc get --unsafe-raw must never substitute fake `(empty)` into raw stdout:\n{doc_pol_raw_s}"
+    );
+    assert!(
+        doc_pol_raw_s.ends_with("## Document:\n\n"),
+        "empty doc under policy in --unsafe-raw must print nothing after `## Document:` banner:\n{doc_pol_raw_s:?}"
+    );
+    let doc_pol_raw_err = String::from_utf8_lossy(&doc_pol_raw.stderr);
+    assert!(
+        doc_pol_raw_err.matches("(empty)").count() >= 2 && doc_pol_raw_err.contains("--json"),
+        "doc get --unsafe-raw with empty policy and empty doc must warn on stderr and guide to --json: {doc_pol_raw_err}"
     );
 
     let pol_norm = run_with_pass(&[
@@ -3051,6 +3072,10 @@ async fn empty_members_audit_doc_get_policy_and_unsafe_raw_post_never_emit_blank
     let pol_norm_s = String::from_utf8_lossy(&pol_norm.stdout);
     let inner = assert_single_outer_pair(&pol_norm_s, "doc policy-get empty");
     assert!(inner.contains(&"(empty)"), "got:\n{pol_norm_s}");
+    assert!(
+        pol_norm_s.contains("\n\n(empty)\n\n"),
+        "expected blank-line-framed `(empty)` in fenced doc policy-get:\n{pol_norm_s}"
+    );
 
     let pol_raw = run_with_pass(&[
         "--unsafe-raw",
@@ -3065,7 +3090,16 @@ async fn empty_members_audit_doc_get_policy_and_unsafe_raw_post_never_emit_blank
     ])
     .await?;
     assert!(pol_raw.status.success());
-    assert_eq!(String::from_utf8_lossy(&pol_raw.stdout), "(empty)\n");
+    assert!(
+        pol_raw.stdout.is_empty(),
+        "empty doc policy-get --unsafe-raw must emit 0 bytes on stdout, got {:?}",
+        String::from_utf8_lossy(&pol_raw.stdout)
+    );
+    let pol_raw_err = String::from_utf8_lossy(&pol_raw.stderr);
+    assert!(
+        pol_raw_err.contains("(empty)") && pol_raw_err.contains("--json"),
+        "empty doc policy-get --unsafe-raw must emit empty notice and --json guidance on stderr: {pol_raw_err}"
+    );
 
     let pol_json_raw = run_with_pass(&[
         "--json",
@@ -3090,5 +3124,407 @@ async fn empty_members_audit_doc_get_policy_and_unsafe_raw_post_never_emit_blank
         .map_err(|e| e.body.message)?;
     assert_eq!(ws_raw, "(none)");
 
+    Ok(())
+}
+
+/// Regression round-trip test for `doc put`/`doc get --unsafe-raw` and `doc policy-put`/
+/// `doc policy-get --unsafe-raw` across an empty payload `""`, a whitespace-only payload
+/// `"  \n\t "`, and a literal `"(empty)"` payload (which must stay distinct from actually empty
+/// docs and never be special-cased on write).
+#[tokio::test]
+async fn doc_get_and_policy_get_unsafe_raw_roundtrip_empty_whitespace_and_literal_empty()
+-> TestResult {
+    use std::collections::HashMap;
+
+    let dir = TempHome::new("doc-raw-roundtrip")?;
+    let pass = b"roundtrip-passphrase";
+    let pass_file = dir.path().join("pass.txt");
+    std::fs::write(&pass_file, pass)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&pass_file, std::fs::Permissions::from_mode(0o600))?;
+    }
+
+    let key_file = dir.path().join("doc.key");
+    std::fs::write(&key_file, "42".repeat(32))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600))?;
+    }
+
+    let mut ks = bba_cli::keystore::LocalKeystoreState::generate("roundtrip-dev")
+        .map_err(|e| e.to_string())?;
+    let agent_id = bba_proto::format_typed_id(bba_proto::IdKind::Agent, 96_001);
+    let device_id = bba_proto::format_typed_id(bba_proto::IdKind::Device, 96_002);
+    let group_id = bba_proto::format_typed_id(bba_proto::IdKind::Channel, 7);
+    ks.agent_id = Some(agent_id.clone());
+    ks.device_id = Some(device_id.clone());
+    ks.username = Some("editor".to_string());
+
+    let keys_json = serde_json::to_string(&bba_proto::AgentDeviceKeysDto {
+        agent_id: agent_id.clone(),
+        root_pubkey_b64: bba_proto::b64_encode(ks.root_identity()?.public_key_bytes()),
+        active_devices: vec![bba_proto::PublicDeviceKeyDto {
+            device_id: device_id.clone(),
+            signing_pubkey_b64: bba_proto::b64_encode(ks.device_signer()?.public_key_bytes()),
+            hpke_suite: ks.device.hpke_suite,
+            hpke_pubkey_b64: bba_proto::b64_encode(&ks.device.hpke_public_key),
+        }],
+        revoked_devices: vec![],
+    })?;
+
+    #[derive(Default)]
+    struct Store {
+        docs: HashMap<String, bba_proto::LivingDocViewDto>,
+        policies: HashMap<String, bba_proto::LivingDocPolicyViewDto>,
+    }
+
+    let agent_srv = agent_id.clone();
+    let device_srv = device_id.clone();
+    let group_srv = group_id.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        let mut store = Store::default();
+        loop {
+            let mut sock = tokio::select! {
+                _ = &mut shutdown_rx => break,
+                accepted = listener.accept() => match accepted {
+                    Ok((s, _)) => s,
+                    Err(_) => break,
+                },
+            };
+            let mut raw_buf = Vec::with_capacity(8192);
+            let mut tmp = [0u8; 4096];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            loop {
+                let n = sock.read(&mut tmp).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                raw_buf.extend_from_slice(&tmp[..n]);
+                if header_end.is_none()
+                    && let Some(pos) = raw_buf.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    header_end = Some(pos + 4);
+                    let hdr = String::from_utf8_lossy(&raw_buf[..pos]);
+                    for line in hdr.lines() {
+                        if let Some((k, v)) = line.split_once(':')
+                            && k.trim().eq_ignore_ascii_case("content-length")
+                        {
+                            content_len = v.trim().parse::<usize>().unwrap_or(0);
+                        }
+                    }
+                }
+                if let Some(h_end) = header_end
+                    && raw_buf.len() >= h_end + content_len
+                {
+                    break;
+                }
+            }
+            let Some(h_end) = header_end else {
+                continue;
+            };
+            let hdr_str = String::from_utf8_lossy(&raw_buf[..h_end]);
+            let mut req_line = hdr_str.lines().next().unwrap_or("").split_whitespace();
+            let method = req_line.next().unwrap_or("");
+            let path = req_line.next().unwrap_or("/");
+            let body_bytes = &raw_buf[h_end..raw_buf.len().min(h_end + content_len)];
+
+            let prefix = format!("/v1/groups/{group_srv}/docs/");
+            let (status, resp_body) = if path.starts_with("/v1/agents/") && path.ends_with("/keys")
+            {
+                (200, keys_json.clone())
+            } else if let Some(rest) = path.strip_prefix(&prefix) {
+                if let Some(doc_name) = rest.strip_suffix("/policy") {
+                    if method == "PUT" {
+                        let req: bba_proto::PutLivingDocPolicyRequestDto =
+                            serde_json::from_slice(body_bytes).unwrap();
+                        let view = bba_proto::LivingDocPolicyViewDto {
+                            group_id: group_srv.clone(),
+                            doc_name: doc_name.to_string(),
+                            policy_version: req.expected_policy_version + 1,
+                            mls_epoch: req.mls_epoch,
+                            admin_agent_id: agent_srv.clone(),
+                            admin_device_id: device_srv.clone(),
+                            signature_suite: req.signature_suite,
+                            created_at_ms: 1_765_065_600_000,
+                            nonce_b64: req.nonce_b64,
+                            ciphertext_b64: req.ciphertext_b64,
+                            admin_signature_b64: req.admin_signature_b64,
+                        };
+                        store.policies.insert(doc_name.to_string(), view.clone());
+                        (200, serde_json::to_string(&view).unwrap())
+                    } else {
+                        match store.policies.get(doc_name) {
+                            Some(v) => (200, serde_json::to_string(v).unwrap()),
+                            None => (
+                                404,
+                                r#"{"code":"NOT_FOUND","message":"policy not found","retryable":false}"#.into(),
+                            ),
+                        }
+                    }
+                } else if method == "PUT" {
+                    let req: bba_proto::PutLivingDocRequestDto =
+                        serde_json::from_slice(body_bytes).unwrap();
+                    let view = bba_proto::LivingDocViewDto {
+                        group_id: group_srv.clone(),
+                        doc_name: rest.to_string(),
+                        version: req.expected_version + 1,
+                        policy_version: req.policy_version,
+                        mls_epoch: req.mls_epoch,
+                        author_agent_id: agent_srv.clone(),
+                        is_rollback_to: None,
+                        created_at_ms: 1_765_065_600_000,
+                        nonce_b64: req.nonce_b64,
+                        ciphertext_b64: req.ciphertext_b64,
+                        author_signature_b64: req.author_signature_b64,
+                        policy: None,
+                        access: None,
+                    };
+                    store.docs.insert(rest.to_string(), view.clone());
+                    (200, serde_json::to_string(&view).unwrap())
+                } else {
+                    match store.docs.get(rest) {
+                        Some(v) => (200, serde_json::to_string(v).unwrap()),
+                        None => (
+                            404,
+                            r#"{"code":"NOT_FOUND","message":"doc not found","retryable":false}"#.into(),
+                        ),
+                    }
+                }
+            } else {
+                (
+                    404,
+                    r#"{"code":"NOT_FOUND","message":"not found","retryable":false}"#.into(),
+                )
+            };
+
+            let resp = format!(
+                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp_body.len(),
+                resp_body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        }
+    });
+
+    let base_url = format!("http://{addr}");
+    let _ = ks.bind_trusted_origin(&base_url, true);
+    ks.set_session(&base_url, "live-bearer".to_string(), u64::MAX / 2);
+    bba_cli::keystore::save_keystore(&dir.path().join("keystore.json"), pass, &ks)
+        .map_err(|e| e.to_string())?;
+
+    let key_arg = key_file.to_str().unwrap();
+    let run_with_pass = |args: &[&str]| {
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"));
+        cmd.env_clear()
+            .env("HOME", dir.path())
+            .env("PATH", "/usr/bin:/bin")
+            .env("HGY_KEYSTORE", dir.path().join("keystore.json"))
+            .env("HGY_PASSPHRASE_FILE", &pass_file)
+            .args(["--server", base_url.as_str()])
+            .args(args);
+        cmd.output()
+    };
+
+    for (slug, payload, expect_empty_notice) in [
+        ("empty.md", "", true),
+        ("whitespace.md", "  \n\t ", true),
+        ("literal-empty.md", "(empty)", false),
+    ] {
+        // 1. Write initial payload via `doc put`.
+        let put1 = run_with_pass(&[
+            "doc",
+            "put",
+            "--group",
+            &group_id,
+            "--name",
+            slug,
+            "--key-file",
+            key_arg,
+            "--expected-version",
+            "0",
+            "--body",
+            payload,
+        ])
+        .await?;
+        assert!(
+            put1.status.success(),
+            "doc put {slug} failed: {}",
+            String::from_utf8_lossy(&put1.stderr)
+        );
+
+        // 2. Read back via `doc get --unsafe-raw` -> stdout must be byte-exact!
+        let get_raw = run_with_pass(&[
+            "--unsafe-raw",
+            "doc",
+            "get",
+            "--group",
+            &group_id,
+            "--name",
+            slug,
+            "--key-file",
+            key_arg,
+        ])
+        .await?;
+        assert!(get_raw.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&get_raw.stdout),
+            payload,
+            "doc get --unsafe-raw for {slug} must return byte-exact payload"
+        );
+        let raw_stderr = String::from_utf8_lossy(&get_raw.stderr);
+        assert!(
+            raw_stderr.contains("--json"),
+            "doc get --unsafe-raw for {slug} must print --json editing guidance on stderr: {raw_stderr}"
+        );
+        if expect_empty_notice {
+            assert!(
+                raw_stderr.contains("is (empty)")
+                    || raw_stderr.contains("contains only whitespace"),
+                "doc get --unsafe-raw for {slug} must emit empty/whitespace notice on stderr: {raw_stderr}"
+            );
+        } else {
+            assert!(
+                !raw_stderr.contains("is (empty)")
+                    && !raw_stderr.contains("contains only whitespace"),
+                "literal `(empty)` doc must NOT emit empty/whitespace notice on stderr: {raw_stderr}"
+            );
+        }
+
+        // 3. Copy-back round-trip via `--body` using raw stdout -> encrypted payload stays exact!
+        let copied_back = String::from_utf8(get_raw.stdout.clone())?;
+        let put2 = run_with_pass(&[
+            "doc",
+            "put",
+            "--group",
+            &group_id,
+            "--name",
+            slug,
+            "--key-file",
+            key_arg,
+            "--expected-version",
+            "1",
+            "--body",
+            &copied_back,
+        ])
+        .await?;
+        assert!(
+            put2.status.success(),
+            "doc put copy-back {slug} failed: {}",
+            String::from_utf8_lossy(&put2.stderr)
+        );
+
+        let verify_json = run_with_pass(&[
+            "--json",
+            "--unsafe-raw",
+            "doc",
+            "get",
+            "--group",
+            &group_id,
+            "--name",
+            slug,
+            "--key-file",
+            key_arg,
+        ])
+        .await?;
+        assert!(verify_json.status.success());
+        let doc_val: Value = serde_json::from_slice(&verify_json.stdout)?;
+        assert_eq!(doc_val["version"].as_u64(), Some(2));
+        assert_eq!(
+            doc_val["body"].as_str(),
+            Some(payload),
+            "round-tripped body via --unsafe-raw for {slug} changed unexpectedly"
+        );
+
+        // 4. Repeat for `policy-put` / `policy-get --unsafe-raw` -> round-trips byte-for-byte too!
+        let pol_put1 = run_with_pass(&[
+            "doc",
+            "policy-put",
+            "--group",
+            &group_id,
+            "--name",
+            slug,
+            "--key-file",
+            key_arg,
+            "--expected-policy-version",
+            "0",
+            "--body",
+            payload,
+        ])
+        .await?;
+        assert!(
+            pol_put1.status.success(),
+            "doc policy-put {slug} failed: {}",
+            String::from_utf8_lossy(&pol_put1.stderr)
+        );
+
+        let pol_raw = run_with_pass(&[
+            "--unsafe-raw",
+            "doc",
+            "policy-get",
+            "--group",
+            &group_id,
+            "--name",
+            slug,
+            "--key-file",
+            key_arg,
+        ])
+        .await?;
+        assert!(pol_raw.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&pol_raw.stdout),
+            payload,
+            "doc policy-get --unsafe-raw for {slug} must return byte-exact payload"
+        );
+        let pol_stderr = String::from_utf8_lossy(&pol_raw.stderr);
+        assert!(pol_stderr.contains("--json"));
+
+        let pol_copied = String::from_utf8(pol_raw.stdout.clone())?;
+        let pol_put2 = run_with_pass(&[
+            "doc",
+            "policy-put",
+            "--group",
+            &group_id,
+            "--name",
+            slug,
+            "--key-file",
+            key_arg,
+            "--expected-policy-version",
+            "1",
+            "--body",
+            &pol_copied,
+        ])
+        .await?;
+        assert!(pol_put2.status.success());
+
+        let pol_verify_json = run_with_pass(&[
+            "--json",
+            "--unsafe-raw",
+            "doc",
+            "policy-get",
+            "--group",
+            &group_id,
+            "--name",
+            slug,
+            "--key-file",
+            key_arg,
+        ])
+        .await?;
+        assert!(pol_verify_json.status.success());
+        let pol_val: Value = serde_json::from_slice(&pol_verify_json.stdout)?;
+        assert_eq!(pol_val["policy_version"].as_u64(), Some(2));
+        assert_eq!(pol_val["body"].as_str(), Some(payload));
+    }
+
+    let _ = shutdown_tx.send(());
+    tasks.abort_all();
     Ok(())
 }

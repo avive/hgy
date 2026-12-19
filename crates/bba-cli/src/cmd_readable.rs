@@ -197,21 +197,18 @@ pub fn sanitize_readable_content_type(raw: Option<&str>) -> Option<&'static str>
     }
 }
 
-/// Format a readable Markdown body for stdout: strips a verified matching single outer server
-/// fence when present, runs pure-text sanitization up to [`MAX_READABLE_STDOUT_BYTES`] (`512 KiB`),
-/// and wraps the document once inside the CLI's own fresh 128-bit `NonceFence` by default
-/// (Rule 16), or returns raw bytes only when `--unsafe-raw` is set.
+/// Format a readable Markdown body for `--json` or `--unsafe-raw`: preserves raw bytes when
+/// `unsafe_raw` is set; otherwise strips a verified matching single outer server fence, runs
+/// pure-text sanitization up to [`MAX_READABLE_STDOUT_BYTES`] (`512 KiB`), and wraps the sanitized
+/// content once inside the CLI's own fresh 128-bit `NonceFence` (Rule 16) without inserting any
+/// display-only marker.
 pub fn format_readable_stdout(
     source_label: &str,
     body: &str,
     unsafe_raw: bool,
 ) -> Result<String, CliError> {
     if unsafe_raw {
-        return Ok(if body.trim().is_empty() {
-            "(empty)".to_string()
-        } else {
-            body.to_string()
-        });
+        return Ok(body.to_string());
     }
     let unwrapped = strip_verified_outer_fence(body);
     let fence = bba_safety::NonceFence::generate().map_err(|_| {
@@ -225,12 +222,31 @@ pub fn format_readable_stdout(
             Ok(clean) => clean,
             Err(_) => "[quarantined: failed pure-text validation]".to_string(),
         };
-    let rendered = if sanitized.trim().is_empty() {
-        "(empty)".to_string()
-    } else {
-        sanitized
-    };
-    Ok(fence.wrap(source_label, &rendered))
+    Ok(fence.wrap(source_label, &sanitized))
+}
+
+/// Format a readable Markdown body for normal fenced text stdout: strips a verified matching
+/// single outer server fence, runs pure-text sanitization up to [`MAX_READABLE_STDOUT_BYTES`]
+/// (`512 KiB`), and wraps the result in a fresh CLI `NonceFence`. When the sanitized content is
+/// empty or whitespace-only, emits `\n(empty)\n` inside the fence (giving blank framing lines
+/// required by design doc 13 §1 so Markdown readers never treat the fence tag as swallowing HTML).
+pub fn format_readable_text_stdout(source_label: &str, body: &str) -> Result<String, CliError> {
+    let unwrapped = strip_verified_outer_fence(body);
+    let fence = bba_safety::NonceFence::generate().map_err(|_| {
+        CliError::local(
+            ErrorCode::InternalError,
+            "failed to generate cryptographic nonce for untrusted-data framing",
+        )
+    })?;
+    let sanitized =
+        match bba_safety::sanitize_pure_text_capped(unwrapped, MAX_READABLE_STDOUT_BYTES) {
+            Ok(clean) => clean,
+            Err(_) => "[quarantined: failed pure-text validation]".to_string(),
+        };
+    if sanitized.trim().is_empty() {
+        return Ok(fence.wrap(source_label, "\n(empty)\n"));
+    }
+    Ok(fence.wrap(source_label, &sanitized))
 }
 
 /// Map local filesystem I/O errors for `--out` paths to non-retryable `INVALID_INPUT` (exit 2,
@@ -425,23 +441,23 @@ pub(crate) async fn cmd_readable(
     })?;
     let source_label = format!("readable:{label}");
     if opts.json_output {
-        let body = if opts.unsafe_raw {
-            text
-        } else {
-            format_readable_stdout(&source_label, &text, false)?
-        };
+        let framed = format_readable_stdout(&source_label, &text, opts.unsafe_raw)?;
         println!(
             "{}",
             serde_json::to_string_pretty(&json!({
                 "target": label,
                 "url": full_url,
                 "content_type": content_type,
-                "body": body,
+                "body": framed,
             }))
             .unwrap_or_default()
         );
     } else {
-        let framed = format_readable_stdout(&source_label, &text, opts.unsafe_raw)?;
+        let framed = if opts.unsafe_raw {
+            format_readable_stdout(&source_label, &text, true)?
+        } else {
+            format_readable_text_stdout(&source_label, &text)?
+        };
         print!("{framed}");
         if !framed.ends_with('\n') {
             println!();

@@ -7,8 +7,9 @@
 )]
 
 use bba_cli::cmd_readable::{
-    MAX_READABLE_STDOUT_BYTES, ReadableTarget, format_readable_stdout, parse_readable_target,
-    sanitize_readable_content_type, strip_verified_outer_fence, write_atomic_output_file,
+    MAX_READABLE_STDOUT_BYTES, ReadableTarget, format_readable_stdout, format_readable_text_stdout,
+    parse_readable_target, sanitize_readable_content_type, strip_verified_outer_fence,
+    write_atomic_output_file,
 };
 use bba_proto::{ErrorCode, IdKind, format_typed_id};
 use std::fs;
@@ -165,28 +166,51 @@ fn readable_stdout_strips_verified_outer_server_fence_and_neutralizes_malformed_
         "--unsafe-raw must return raw bytes"
     );
 
-    // Empty and whitespace-only readable payloads never emit an empty fence or blank stdout.
-    for (empty_payload, expected_unsafe_raw) in [
-        ("", "(empty)"),
-        ("   \n\t  ", "(empty)"),
+    // Normal text display renders `\n(empty)\n` inside the fence for empty/whitespace payloads;
+    // `format_readable_stdout` (used by `--json` and `--unsafe-raw`) preserves original bytes.
+    for (empty_payload, expected_json_inner) in [
+        ("", ""),
+        ("   \n\t  ", "   \n\t  "),
         (
             "<bba-untrusted-data nonce=\"0123456789abcdef0123456789abcdef\" source=\"b/empty\">\n  \n</bba-untrusted-data nonce=\"0123456789abcdef0123456789abcdef\">",
-            "<bba-untrusted-data nonce=\"0123456789abcdef0123456789abcdef\" source=\"b/empty\">\n  \n</bba-untrusted-data nonce=\"0123456789abcdef0123456789abcdef\">",
+            "  ",
         ),
     ] {
-        let fenced_empty =
-            format_readable_stdout("readable:b/empty", empty_payload, false).unwrap();
-        assert_single_outer_cli_fence_with_neutralized_inner(&fenced_empty, "readable empty");
+        let fenced_text = format_readable_text_stdout("readable:b/empty", empty_payload).unwrap();
+        assert_single_outer_cli_fence_with_neutralized_inner(&fenced_text, "readable empty text");
         assert!(
-            fenced_empty.contains("\n(empty)\n"),
-            "empty readable payload must render explicit (empty) marker: {fenced_empty:?}"
+            fenced_text.contains("\n\n(empty)\n\n"),
+            "empty readable text view must frame (empty) with blank lines: {fenced_text:?}"
         );
+
+        let fenced_json = format_readable_stdout("readable:b/empty", empty_payload, false).unwrap();
+        assert_single_outer_cli_fence_with_neutralized_inner(&fenced_json, "readable empty json");
+        assert_eq!(
+            strip_verified_outer_fence(&fenced_json),
+            expected_json_inner,
+            "readable --json helper must preserve sanitized content without inserting (empty): {fenced_json:?}"
+        );
+
         let raw_empty = format_readable_stdout("readable:b/empty", empty_payload, true).unwrap();
         assert_eq!(
-            raw_empty, expected_unsafe_raw,
-            "--unsafe-raw must emit (empty) on blank payloads and preserve explicit server wrapper bytes"
+            raw_empty, empty_payload,
+            "--unsafe-raw must return exact raw bytes unchanged"
         );
     }
+
+    // Literal `(empty)` stays distinguishable from an actually empty payload in text, JSON, and raw.
+    let literal_text = format_readable_text_stdout("readable:b/lit", "(empty)").unwrap();
+    assert_single_outer_cli_fence_with_neutralized_inner(&literal_text, "literal (empty) text");
+    assert!(
+        literal_text.contains(">\n(empty)\n</bba-untrusted-data nonce=\""),
+        "literal (empty) text must not get blank framing lines: {literal_text:?}"
+    );
+    let literal_json = format_readable_stdout("readable:b/lit", "(empty)", false).unwrap();
+    assert_eq!(strip_verified_outer_fence(&literal_json), "(empty)");
+    assert_eq!(
+        format_readable_stdout("readable:b/lit", "(empty)", true).unwrap(),
+        "(empty)"
+    );
 
     // 3. Atomic `--out` writes exact unchanged server bytes and refuses symlinks and directories.
     let dir = temp_dir("atomic-out");
@@ -631,7 +655,7 @@ async fn readable_out_local_path_error_is_non_retryable_exit_2_json() {
 }
 
 #[tokio::test]
-async fn readable_empty_server_body_never_emits_empty_fence_or_blank_stdout() {
+async fn readable_empty_server_body_renders_text_marker_and_preserves_json_and_raw() {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     let dir = temp_dir("empty-body");
@@ -641,13 +665,29 @@ async fn readable_empty_server_body_never_emits_empty_fence_or_blank_stdout() {
     tasks.spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
             let mut buf = [0u8; 4096];
-            let _ = stream.read(&mut buf).await;
-            let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/markdown; charset=utf-8\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let path = req
+                .lines()
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("/");
+            let body = if path == "/b/literal-empty.md" {
+                "(empty)"
+            } else {
+                ""
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/markdown; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
             let _ = stream.write_all(resp.as_bytes()).await;
         }
     });
 
-    // 1. Default mode: valid single NonceFence containing explicit `(empty)`.
+    // 1. Default text mode: valid single NonceFence containing `\n(empty)\n` (framed with blank lines).
     let fenced_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
         .env_clear()
         .env("HOME", &dir)
@@ -667,11 +707,11 @@ async fn readable_empty_server_body_never_emits_empty_fence_or_blank_stdout() {
         "readable b/empty",
     );
     assert!(
-        fenced_stdout.contains("\n(empty)\n"),
-        "expected `(empty)` inside fenced readable output: {fenced_stdout:?}"
+        fenced_stdout.contains("\n\n(empty)\n\n"),
+        "expected blank-line-framed `(empty)` inside fenced readable output: {fenced_stdout:?}"
     );
 
-    // 2. `--unsafe-raw`: prints explicit `(empty)` line instead of blank stdout.
+    // 2. `--unsafe-raw`: stays byte-exact as before (never injects `(empty)`).
     let raw_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
         .env_clear()
         .env("HOME", &dir)
@@ -686,9 +726,11 @@ async fn readable_empty_server_body_never_emits_empty_fence_or_blank_stdout() {
         String::from_utf8_lossy(&raw_out.stderr)
     );
     let raw_stdout = String::from_utf8_lossy(&raw_out.stdout);
-    assert_eq!(raw_stdout, "(empty)\n");
+    assert_eq!(raw_stdout, "\n");
+    assert!(!raw_stdout.contains("(empty)"));
 
-    // 3. `--json` (default): JSON `body` contains NonceFence wrapping `(empty)`.
+    // 3. `--json` (default): JSON `body` preserves original sanitized content (distinguishable
+    //    from literal `(empty)`).
     let json_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
         .env_clear()
         .env("HOME", &dir)
@@ -707,9 +749,34 @@ async fn readable_empty_server_body_never_emits_empty_fence_or_blank_stdout() {
     let body_fenced = parsed["body"].as_str().expect("string body field");
     assert_single_outer_cli_fence_with_neutralized_inner(body_fenced, "readable --json");
     assert!(
-        body_fenced.contains("\n(empty)\n"),
-        "expected `(empty)` in JSON fenced body: {body_fenced:?}"
+        !body_fenced.contains("(empty)"),
+        "readable --json must not inject `(empty)` into machine-readable `body`: {body_fenced:?}"
     );
+    assert_eq!(strip_verified_outer_fence(body_fenced), "");
+
+    let lit_json_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("HOME", &dir)
+        .env("PATH", "/usr/bin:/bin")
+        .args([
+            "--server",
+            &base_url,
+            "--json",
+            "readable",
+            "b/literal-empty",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(lit_json_out.status.success());
+    let lit_parsed: serde_json::Value =
+        serde_json::from_slice(&lit_json_out.stdout).expect("valid literal JSON output");
+    let lit_body_fenced = lit_parsed["body"].as_str().expect("string body field");
+    assert_single_outer_cli_fence_with_neutralized_inner(
+        lit_body_fenced,
+        "readable literal --json",
+    );
+    assert_eq!(strip_verified_outer_fence(lit_body_fenced), "(empty)");
 
     // 4. `--json --unsafe-raw`: preserves exact empty raw bytes in `body`.
     let json_raw_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
