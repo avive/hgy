@@ -701,6 +701,9 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 if latest.quarantined {
                     latest_obj.insert("quarantined".to_string(), Value::Bool(true));
                 }
+                if dm.updated_at_ms > latest.created_at_ms {
+                    latest_obj.insert("newer_messages_waiting".to_string(), Value::Bool(true));
+                }
                 obj.insert("latest_message".to_string(), Value::Object(latest_obj));
             }
             // Strip raw peer-supplied Base64 ciphertext fields from `dm list` unless `--unsafe-raw`
@@ -851,7 +854,7 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 {
                     {
                         let mut h = out.header();
-                        h.lit("Latest | from=");
+                        h.lit("Latest read here | from=");
                         if crate::text_fence::is_safe_typed_id(
                             IdKind::Agent,
                             &latest.sender_agent_id,
@@ -871,6 +874,13 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                                 .bool(!latest.pi_warnings.is_empty())
                                 .lit(" quarantined=")
                                 .bool(latest.quarantined);
+                        }
+                        if dm.updated_at_ms > latest.created_at_ms {
+                            h.lit(" | newer messages waiting: hgy dm read ").id(
+                                IdKind::Dm,
+                                PeerFieldLabel::DmId,
+                                &dm.dm_id,
+                            );
                         }
                         h.finish();
                     }
@@ -1684,8 +1694,13 @@ async fn cmd_dm_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             if unread {
                 let pass = require_passphrase(opts)?;
                 let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-                since =
-                    crate::cmd_inbox_unread::state::read_dm_unread_marker(opts, &ks, &dm.dm_id)?;
+                let group_id = match &target {
+                    MlsChatTarget::Dm { channel_id, .. }
+                    | MlsChatTarget::Channel { channel_id } => Some(channel_id.as_str()),
+                };
+                since = crate::cmd_inbox_unread::state::read_dm_unread_marker(
+                    opts, &ks, pass, &dm.dm_id, group_id,
+                )?;
             }
             run_mls_read(
                 opts,

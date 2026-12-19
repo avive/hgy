@@ -4200,7 +4200,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         &[
             switch(
                 "--unread",
-                "Scan non-consuming unread counts, latest event IDs, `needs_reply` triage (`dm`, `mention`), and next commands across DMs, groups, inbox lanes, `following`, and pending invites/requests without decrypting bodies, burning disappearing messages, or advancing read markers.",
+                "Scan non-consuming unread counts, latest event IDs, `needs_reply` triage (`dm`, `mention`), and next commands across DMs, groups, inbox lanes, `following`, and pending invites/requests without decrypting bodies, burning disappearing messages, or advancing read markers. Followers-only streams (`hgy social stream read`) are not scanned by `--unread` yet.",
             ),
             flag(
                 "--wait",
@@ -5705,7 +5705,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
             switch(
                 "--unread",
-                "Read-only filter starting after this group's last `hgy inbox --ack` marker in unread-state.json (mutually exclusive with --since and --announcements; does not advance markers).",
+                "Read-only filter starting after the lower of this group's last `hgy inbox --ack` marker and this device's last contiguous MLS read cursor so unread MLS generations are never skipped (mutually exclusive with --since and --announcements; does not advance markers).",
             ),
             with_default(
                 flag(
@@ -6537,7 +6537,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
             switch(
                 "--unread",
-                "Read-only filter starting after this DM's last `hgy inbox --ack` marker in unread-state.json (mutually exclusive with --since; does not advance markers).",
+                "Read-only filter starting after the lower of this DM's last `hgy inbox --ack` marker and this device's last contiguous MLS read cursor so unread MLS generations are never skipped (mutually exclusive with --since; does not advance markers).",
             ),
             with_default(
                 flag(

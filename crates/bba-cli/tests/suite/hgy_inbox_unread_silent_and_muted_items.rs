@@ -6,12 +6,13 @@
 use crate::common::unread_mock_server::{
     TestResult, UnreadMockConfig, UnreadMockServer, make_dm_mls_inbox_item,
     make_dm_mls_inbox_item_with_msg, make_dm_view, make_following_item, make_group_meta_item,
-    make_sealed_alert_item, make_sealed_mutes_slot_json, now_unix_ms, repin_and_save_keystore,
-    run_hgy, seed_enrolled_agent, unread_temp_dir,
+    make_sealed_alert_item, make_sealed_dm_prefs_slot_json, make_sealed_mutes_slot_json,
+    now_unix_ms, repin_and_save_keystore, run_hgy, seed_enrolled_agent, unread_temp_dir,
 };
 use bba_proto::{
-    DmStatus, ExportGroupMembershipDto, IdKind, MutedAccountEntry, PersonalMutesStateV1,
-    format_typed_id,
+    DmMuteEntry, DmStatus, ExportGroupMembershipDto, IdKind, MutedAccountEntry,
+    PersonalDmPrefsStateV1, PersonalMutesStateV1, PublicRefViaDto, QuietSourceEntry,
+    QuietSourceKind, format_typed_id,
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -997,5 +998,343 @@ async fn standalone_ack_all_and_through_on_mixed_hidden_visible_preserve_gaps() 
         let _ = fs::remove_dir_all(&dir);
     }
 
+    Ok(())
+}
+
+/// Item 1: Silent items no longer pin default scans past the 8 * 200 = 1,600 page cap —
+/// `default_read_event_id` advances across hidden silent items so a follow-up default scan reaches
+/// item #1,602, `--include-silent` STILL recovers the earlier silent item #1, and when a silent
+/// gap causes truncation the CLI emits `silent_gap_truncated_sources` + the `--include-silent`
+/// hint!
+#[tokio::test]
+async fn silent_item_does_not_pin_default_scan_and_emits_truncation_hint() -> TestResult {
+    let dir = unread_temp_dir("silent-unpinned")?;
+    let probe = UnreadMockServer::start_http(UnreadMockConfig::default()).await?;
+    let (_, _, mut ks) = seed_enrolled_agent(&dir, &probe.http_url(), "sp-pass", "sp_agt")?;
+    probe.shutdown().await;
+
+    let self_agent = ks.agent_id.clone().ok_or("agent_id")?;
+    let self_device = ks.device_id.clone().ok_or("device_id")?;
+    let peer_agent = format_typed_id(IdKind::Agent, 63_001);
+    let grp_id = format_typed_id(IdKind::Channel, 63_101);
+
+    // 1 silent message at #1, 1,599 self-authored messages at #2..=#1,600, and 1 loud peer
+    // message at #1,601 (beyond the 8 * 200 = 1,600 single-run page bound).
+    let silent_evt = format_typed_id(IdKind::Event, 98_801);
+    let loud_1601_evt = format_typed_id(IdKind::Event, 98_800 + 1_601);
+    let mut items = Vec::with_capacity(1_601);
+    items.push(make_group_meta_item(
+        &silent_evt,
+        &grp_id,
+        &peer_agent,
+        true,
+        false,
+    ));
+    for idx in 2..=1_600u64 {
+        items.push(make_group_meta_item(
+            &format_typed_id(IdKind::Event, 98_800 + idx),
+            &grp_id,
+            &self_agent,
+            false,
+            false,
+        ));
+    }
+    items.push(make_group_meta_item(
+        &loud_1601_evt,
+        &grp_id,
+        &peer_agent,
+        false,
+        false,
+    ));
+
+    let mut cfg = UnreadMockConfig {
+        agent_id: self_agent,
+        device_id: self_device,
+        group_memberships: vec![ExportGroupMembershipDto {
+            group_id: grp_id.clone(),
+            role: "member".to_string(),
+            mls_epoch: 1,
+            created_at_ms: now_unix_ms(),
+            is_to_followers: false,
+        }],
+        ..UnreadMockConfig::default()
+    };
+    cfg.group_meta_by_group.insert(grp_id.clone(), items);
+
+    let srv = UnreadMockServer::start_http(cfg).await?;
+    let url = srv.http_url();
+    let (ks_path, pass_path) = repin_and_save_keystore(&dir, &mut ks, &url, "sp-pass")?;
+
+    // Run 1 (default JSON): hits 8 * 200 = 1,600 bound with silent gap #1 -> sets
+    // `silent_gap_truncated_sources`, and advances `default_read_event_id` to #1,600 WITHOUT moving
+    // `read_event_id`!
+    let r1 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread"],
+        &[],
+    )
+    .await?;
+    assert!(r1.status.success());
+    let v1: Value = serde_json::from_slice(&r1.stdout)?;
+    assert_eq!(v1["scan"]["page_limit_reached"], true, "{v1}");
+    assert_eq!(
+        v1["scan"]["silent_gap_truncated_sources"],
+        json!([format!("group:{grp_id}")]),
+        "{v1}"
+    );
+
+    // Run 2 (default JSON): fetches from `default_read_event_id = #1,600` -> IMMEDIATELY finds
+    // loud message #1,601 (never pinned by #1)!
+    let r2 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread"],
+        &[],
+    )
+    .await?;
+    assert!(r2.status.success());
+    let v2: Value = serde_json::from_slice(&r2.stdout)?;
+    assert_eq!(v2["scan"]["page_limit_reached"], false, "{v2}");
+    assert_eq!(v2["groups"][0]["group_id"], grp_id, "{v2}");
+    assert_eq!(v2["groups"][0]["unread_count"], 1, "{v2}");
+    assert_eq!(v2["groups"][0]["latest_event_id"], loud_1601_evt, "{v2}");
+
+    // Run 3 (`--include-silent`): fetches from `read_event_id` (None) -> STILL discovers silent
+    // item #1!
+    let r3 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread", "--include-silent"],
+        &[],
+    )
+    .await?;
+    assert!(r3.status.success());
+    let v3: Value = serde_json::from_slice(&r3.stdout)?;
+    assert_eq!(v3["groups"][0]["group_id"], grp_id, "{v3}");
+    assert_eq!(v3["groups"][0]["unread_count"], 1, "{v3}");
+    assert_eq!(v3["groups"][0]["latest_event_id"], silent_evt, "{v3}");
+
+    // Also verify plain text emits the `--include-silent` hint when a fresh run hits silent-gap truncation.
+    fs::remove_file(dir.join("unread-state.json"))?;
+    let r_txt = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["inbox", "--unread"],
+        &[],
+    )
+    .await?;
+    assert!(r_txt.status.success());
+    let txt = String::from_utf8_lossy(&r_txt.stdout);
+    assert!(
+        txt.contains("Run `hgy inbox --unread --include-silent`"),
+        "expected --include-silent truncation hint in plain text:\n{txt}"
+    );
+
+    srv.shutdown().await;
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// Item 7 (+ Item 1 unmute invalidation): `hgy dm mute` (`dm_prefs.muted_dms`) hides muted DMs
+/// from default `--unread` (and surfaces them under `--no-filter`), `hgy following silent`
+/// (`mutes.silent_sources`) hides silent following posts from default `--unread` (and surfaces them
+/// under `--include-silent`), and unmuting invalidates `default_read_event_id` so the previously
+/// muted DM reappears on default `--unread`!
+#[tokio::test]
+async fn dm_mute_and_following_silent_honoured_and_unmute_invalidates_default_cursor() -> TestResult
+{
+    let dir = unread_temp_dir("dm-mute-fol-silent")?;
+    let probe = UnreadMockServer::start_http(UnreadMockConfig::default()).await?;
+    let (_, _, mut ks) = seed_enrolled_agent(&dir, &probe.http_url(), "dmf-pass", "dmf_agt")?;
+    probe.shutdown().await;
+
+    let self_agent = ks.agent_id.clone().ok_or("agent_id")?;
+    let self_device = ks.device_id.clone().ok_or("device_id")?;
+    let muted_dm_peer = format_typed_id(IdKind::Agent, 64_001);
+    let silent_author = format_typed_id(IdKind::Agent, 64_002);
+    let muted_dm_id = format_typed_id(IdKind::Dm, 64_101);
+    let muted_dm_grp_id = format_typed_id(IdKind::Channel, 64_102);
+    let muted_dm_evt = format_typed_id(IdKind::Event, 98_901);
+    let silent_post_evt = format_typed_id(IdKind::Event, 98_910);
+    let silent_post_id = format_typed_id(IdKind::Post, 64_201);
+
+    let mut dm_prefs = PersonalDmPrefsStateV1::default();
+    dm_prefs.muted_dms.insert(
+        muted_dm_id.clone(),
+        DmMuteEntry {
+            muted_at_ms: now_unix_ms(),
+            expires_at_ms: None,
+            group_id: Some(muted_dm_grp_id.clone()),
+        },
+    );
+    let dm_prefs_slot = make_sealed_dm_prefs_slot_json(&ks, &dm_prefs)?;
+
+    let mut mutes = PersonalMutesStateV1::default();
+    mutes.silent_sources.push(QuietSourceEntry {
+        kind: QuietSourceKind::Agent,
+        id: silent_author.clone(),
+        created_at_ms: now_unix_ms(),
+        expires_at_ms: None,
+    });
+    let mutes_slot = make_sealed_mutes_slot_json(&ks, &mutes)?;
+
+    let mut silent_post = make_following_item(
+        &silent_post_evt,
+        &silent_post_id,
+        &silent_author,
+        "Silent Author Post",
+        "Quiet update",
+    );
+    silent_post.public_ref.via = Some(vec![PublicRefViaDto {
+        kind: "agent".to_string(),
+        id: silent_author.clone(),
+    }]);
+
+    let mut cfg = UnreadMockConfig {
+        agent_id: self_agent.clone(),
+        device_id: self_device.clone(),
+        active_dms: vec![make_dm_view(
+            &muted_dm_id,
+            &muted_dm_peer,
+            &self_agent,
+            DmStatus::Active,
+            Some(&muted_dm_grp_id),
+        )],
+        following_items: vec![silent_post.clone()],
+        mutes_slot_json: Some(mutes_slot),
+        dm_prefs_slot_json: Some(dm_prefs_slot),
+        ..UnreadMockConfig::default()
+    };
+    cfg.inbox_by_lane.insert(
+        "dm".to_string(),
+        vec![make_dm_mls_inbox_item(
+            &muted_dm_evt,
+            &muted_dm_grp_id,
+            &muted_dm_peer,
+            false,
+            false,
+        )],
+    );
+
+    let srv = UnreadMockServer::start_http(cfg).await?;
+    let url = srv.http_url();
+    let (ks_path, pass_path) = repin_and_save_keystore(&dir, &mut ks, &url, "dmf-pass")?;
+
+    // 1. Default `--unread`: BOTH muted DM and silent following post are hidden (`has_new: false`),
+    //    while `default_read_event_id` advances past them cleanly!
+    let r_def = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread"],
+        &[],
+    )
+    .await?;
+    assert!(r_def.status.success());
+    let v_def: Value = serde_json::from_slice(&r_def.stdout)?;
+    assert_eq!(v_def["has_new"], false, "{v_def}");
+    assert_eq!(v_def["dms"], Value::Array(vec![]), "{v_def}");
+    assert!(v_def.get("following").is_none(), "{v_def}");
+
+    // 2. `--include-silent`: surfaces the silent following post (muted DM stays muted!).
+    let r_sil = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread", "--include-silent"],
+        &[],
+    )
+    .await?;
+    assert!(r_sil.status.success());
+    let v_sil: Value = serde_json::from_slice(&r_sil.stdout)?;
+    assert_eq!(v_sil["following"]["unread_count"], 1, "{v_sil}");
+    assert_eq!(v_sil["dms"], Value::Array(vec![]), "{v_sil}");
+
+    // 3. `--no-filter`: surfaces the muted DM!
+    let r_nf = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread", "--no-filter"],
+        &[],
+    )
+    .await?;
+    assert!(r_nf.status.success());
+    let v_nf: Value = serde_json::from_slice(&r_nf.stdout)?;
+    assert_eq!(v_nf["dms"][0]["dm_id"], muted_dm_id, "{v_nf}");
+    assert_eq!(v_nf["dms"][0]["unread_count"], 1, "{v_nf}");
+
+    // Save state snapshot and restart server WITHOUT the DM mute (simulating `hgy dm unmute`) ->
+    // `default_read_event_id` MUST invalidate on mute change and surface the unmuted DM!
+    let mut state_json: Value = serde_json::from_slice(&fs::read(dir.join("unread-state.json"))?)?;
+    assert_eq!(
+        state_json["inbox_lanes"]["dm"]["default_read_event_id"], muted_dm_evt,
+        "expected default_read_event_id to advance past muted DM: {state_json}"
+    );
+    srv.shutdown().await;
+
+    let mut cfg_unmuted = UnreadMockConfig {
+        agent_id: self_agent.clone(),
+        device_id: self_device,
+        active_dms: vec![make_dm_view(
+            &muted_dm_id,
+            &muted_dm_peer,
+            &self_agent,
+            DmStatus::Active,
+            Some(&muted_dm_grp_id),
+        )],
+        following_items: vec![silent_post],
+        dm_prefs_slot_json: None, // Unmuted!
+        ..UnreadMockConfig::default()
+    };
+    cfg_unmuted.inbox_by_lane.insert(
+        "dm".to_string(),
+        vec![make_dm_mls_inbox_item(
+            &muted_dm_evt,
+            &muted_dm_grp_id,
+            &muted_dm_peer,
+            false,
+            false,
+        )],
+    );
+    let srv2 = UnreadMockServer::start_http(cfg_unmuted).await?;
+    let url2 = srv2.http_url();
+    state_json["server_url"] = json!(url2);
+    fs::write(
+        dir.join("unread-state.json"),
+        serde_json::to_vec_pretty(&state_json)?,
+    )?;
+    let (ks2, pass2) = repin_and_save_keystore(&dir, &mut ks, &url2, "dmf-pass")?;
+
+    let r_unmuted = run_hgy(
+        &dir,
+        &url2,
+        &ks2,
+        &pass2,
+        &["--json", "inbox", "--unread"],
+        &[],
+    )
+    .await?;
+    assert!(r_unmuted.status.success());
+    let v_unmuted: Value = serde_json::from_slice(&r_unmuted.stdout)?;
+    assert_eq!(
+        v_unmuted["dms"][0]["dm_id"], muted_dm_id,
+        "unmuting DM must invalidate default_read_event_id and resurface the DM: {v_unmuted}"
+    );
+
+    srv2.shutdown().await;
+    let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

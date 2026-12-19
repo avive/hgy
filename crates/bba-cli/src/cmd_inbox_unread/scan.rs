@@ -10,8 +10,9 @@
 use crate::GlobalOpts;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_inbox_unread::state::{
-    STORED_INBOX_LANES, StreamAckDelta, UnreadStateFile, UnreadStateIdentity, event_id_raw,
-    pick_higher_event_id,
+    ActiveMuteSnapshot, PendingAckDelta, STORED_INBOX_LANES, StreamAckDelta, StreamCompaction,
+    UnreadStateFile, UnreadStateIdentity, compute_active_mute_snapshot, event_id_raw,
+    lower_of_ack_and_device_cursor, pick_higher_event_id,
 };
 use crate::group_name::{CachedNameHookGate, GroupNameStatus, cached_status};
 use crate::hooks_runtime::now_unix_ms;
@@ -34,10 +35,10 @@ pub(crate) const MAX_DMS_MAP_PAGES: usize = 16;
 pub(crate) const MAX_GROUP_EXPORT_PAGES: usize = 32;
 pub(crate) const MAX_META_SCAN_PAGES: usize = 8;
 pub(crate) const MAX_JOIN_REQUEST_CHECKS: usize = 8;
-pub(crate) const FOLLOWING_SCAN_LIMIT: usize = 50;
-pub(crate) const LANE_META_LIMIT: usize = 50;
+pub(crate) const FOLLOWING_SCAN_LIMIT: usize = 100;
+pub(crate) const LANE_META_LIMIT: usize = 200;
 pub(crate) const DM_LANE_META_LIMIT: usize = 200;
-pub(crate) const GROUP_META_LIMIT: usize = 50;
+pub(crate) const GROUP_META_LIMIT: usize = 200;
 pub(crate) const COLD_FOLLOWING_AFTER_ID: &str = "evt_0000000000000";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -104,7 +105,9 @@ pub(crate) struct PendingDmRequestSummary {
     pub(crate) dm_id: String,
     pub(crate) initiator_agent_id: String,
     pub(crate) status: String,
+    pub(crate) paid_ask_cents: Option<u64>,
     pub(crate) reply_price_cents: Option<u64>,
+    pub(crate) acknowledged: bool,
     pub(crate) needs_reply: bool,
     pub(crate) needs_reply_reason: Option<NeedsReplyReason>,
     pub(crate) next_command: String,
@@ -116,6 +119,7 @@ pub(crate) struct PendingGroupInviteSummary {
     pub(crate) inviter_agent_id: Option<String>,
     pub(crate) invited_at_ms: u64,
     pub(crate) expires_at_ms: u64,
+    pub(crate) acknowledged: bool,
     pub(crate) needs_reply: bool,
     pub(crate) next_command: String,
 }
@@ -124,6 +128,7 @@ pub(crate) struct PendingGroupInviteSummary {
 pub(crate) struct PendingJoinRequestsSummary {
     pub(crate) group_id: String,
     pub(crate) pending_count: usize,
+    pub(crate) acknowledged: bool,
     pub(crate) needs_reply: bool,
     pub(crate) next_command: String,
 }
@@ -164,6 +169,8 @@ pub(crate) struct UnreadScanStats {
     pub(crate) more_groups: bool,
     pub(crate) page_limit_reached: bool,
     pub(crate) truncated_sources: Vec<String>,
+    pub(crate) silent_gap_truncated_sources: Vec<String>,
+    pub(crate) first_run: bool,
     pub(crate) waited_secs: u64,
     pub(crate) wait_events_received: usize,
     pub(crate) wait_interrupted: bool,
@@ -184,10 +191,18 @@ pub(crate) struct DmAckPlan {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct AckPlan {
     pub(crate) lanes: BTreeMap<String, StreamAckDelta>,
+    /// Full `lane=dm` frontier across BOTH generic lane alerts and per-DM items, committed only by
+    /// `--unread --ack` and standalone `--ack all` (never by `--ack lane:dm`).
+    pub(crate) dm_lane_ack_all: Option<StreamAckDelta>,
     pub(crate) dms: BTreeMap<String, DmAckPlan>,
     pub(crate) groups: BTreeMap<String, StreamAckDelta>,
     pub(crate) following: Option<StreamAckDelta>,
     pub(crate) scanned_group_ids: BTreeSet<String>,
+    pub(crate) pending: PendingAckDelta,
+    pub(crate) lane_compactions: BTreeMap<String, StreamCompaction>,
+    pub(crate) group_compactions: BTreeMap<String, StreamCompaction>,
+    pub(crate) following_compaction: Option<StreamCompaction>,
+    pub(crate) mute_snapshot: ActiveMuteSnapshot,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -215,6 +230,14 @@ pub(crate) struct UnreadScanRuntime {
     pub(crate) no_filter: bool,
     pub(crate) include_silent: bool,
     pub(crate) max_groups: usize,
+    /// Highest event ID Phase 1 examined across all stored inbox lanes (capped at the earliest
+    /// truncated lane boundary if any lane hit `page_limit_reached`), used to start `--wait` SSE
+    /// at the live edge rather than replaying history from `None`.
+    pub(crate) initial_sse_cursor: Option<String>,
+    /// DM IDs and backing `grp_...` IDs currently muted via `hgy dm mute` or `hgy mute`, so
+    /// `--wait` ignores live SSE messages for muted DMs without burning a wakeup rescan.
+    pub(crate) muted_dm_ids: BTreeSet<String>,
+    pub(crate) muted_dm_group_ids: BTreeSet<String>,
 }
 
 impl UnreadReport {
@@ -262,7 +285,7 @@ impl UnreadReport {
 
         let mut priority: Vec<NeedsReplyItem> = Vec::new();
         for req in &self.pending.dm_requests {
-            if req.needs_reply {
+            if req.needs_reply && !req.acknowledged {
                 priority.push(NeedsReplyItem {
                     kind: "dm_request".to_string(),
                     id: req.dm_id.clone(),
@@ -341,12 +364,23 @@ impl UnreadReport {
         let grp_total: usize = self.groups.iter().map(|g| g.unread_count).sum();
         let lane_total: usize = self.lanes.iter().map(|l| l.unread_count).sum();
         let following_total = self.following.as_ref().map_or(0, |f| f.unread_count);
-        let pending_total = self.pending.dm_requests.len()
-            + self.pending.group_invites.len()
+        let pending_total = self
+            .pending
+            .dm_requests
+            .iter()
+            .filter(|r| !r.acknowledged)
+            .count()
+            + self
+                .pending
+                .group_invites
+                .iter()
+                .filter(|i| !i.acknowledged)
+                .count()
             + self
                 .pending
                 .group_join_requests
                 .iter()
+                .filter(|j| !j.acknowledged)
                 .map(|j| j.pending_count)
                 .sum::<usize>();
 
@@ -419,7 +453,19 @@ pub(crate) async fn run_unread_scan(
     };
 
     let now_ms = now_unix_ms();
+    let is_default_mode = !include_silent && !include_filtered && !no_filter;
+    let mute_snap = compute_active_mute_snapshot(
+        if include_filtered || no_filter {
+            None
+        } else {
+            filter_engine.as_ref()
+        },
+        now_ms,
+    );
     let mut truncated_sources: BTreeSet<String> = BTreeSet::new();
+    let mut silent_gap_truncated_sources: BTreeSet<String> = BTreeSet::new();
+    let mut muted_dm_ids: BTreeSet<String> = BTreeSet::new();
+    let mut muted_dm_group_ids: BTreeSet<String> = BTreeSet::new();
 
     // 1a. Batched DM inventory (non-consuming, zero per-DM calls; follows `next_cursor` even on
     //     short 3 MiB-capped pages so active DMs are never misclassified as group hints).
@@ -430,7 +476,9 @@ pub(crate) async fn run_unread_scan(
     let mut dm_by_id: HashMap<String, DmViewDto> = HashMap::with_capacity(all_dms.len());
     let mut dm_by_group: HashMap<String, DmViewDto> = HashMap::with_capacity(all_dms.len());
     let mut pending_dm_ids: BTreeSet<String> = BTreeSet::new();
+    let mut live_pending_dm_ids: BTreeSet<String> = BTreeSet::new();
     let mut pending_dm_requests: Vec<PendingDmRequestSummary> = Vec::new();
+    let mut pending_dm_ack_ids: BTreeSet<String> = BTreeSet::new();
     let mut dm_acc: BTreeMap<String, DmAccumulator> = BTreeMap::new();
 
     for dm in &all_dms {
@@ -443,24 +491,37 @@ pub(crate) async fn run_unread_scan(
         } else {
             dm.initiator_agent_id.clone()
         };
-        let peer_muted = !include_filtered
+        let dm_muted = !include_filtered
             && !no_filter
-            && filter_engine
-                .as_ref()
-                .map(|f| f.mutes_state())
-                .is_some_and(|m| is_agent_muted(m, &peer_id, now_ms));
+            && filter_engine.as_ref().is_some_and(|f| {
+                is_agent_muted(f.mutes_state(), &peer_id, now_ms)
+                    || f.is_dm_muted(&dm.dm_id, now_ms)
+            });
+        if dm_muted {
+            muted_dm_ids.insert(dm.dm_id.clone());
+            if let Some(ref gid) = dm.group_id {
+                muted_dm_group_ids.insert(gid.clone());
+            }
+        }
 
         // Actionable pending DM requests (recipient approval or paid_ask payment).
         if is_actionable_pending_dm(dm, &identity.agent_id, now_ms) {
             pending_dm_ids.insert(dm.dm_id.clone());
-            if !peer_muted {
+            live_pending_dm_ids.insert(dm.dm_id.clone());
+            if !dm_muted {
+                let acknowledged = state.pending.is_dm_request_acked(&dm.dm_id);
+                if !acknowledged {
+                    pending_dm_ack_ids.insert(dm.dm_id.clone());
+                }
                 pending_dm_requests.push(PendingDmRequestSummary {
                     dm_id: dm.dm_id.clone(),
                     initiator_agent_id: dm.initiator_agent_id.clone(),
                     status: dm_status_label(dm.status).to_string(),
-                    reply_price_cents: dm.reply_price_cents.or(dm.paid_ask_cents),
-                    needs_reply: true,
-                    needs_reply_reason: Some(NeedsReplyReason::Dm),
+                    paid_ask_cents: dm.paid_ask_cents,
+                    reply_price_cents: dm.reply_price_cents,
+                    acknowledged,
+                    needs_reply: !acknowledged,
+                    needs_reply_reason: (!acknowledged).then_some(NeedsReplyReason::Dm),
                     next_command: "hgy dm list --view requests".to_string(),
                 });
             }
@@ -474,7 +535,7 @@ pub(crate) async fn run_unread_scan(
             && dm.initiator_agent_id != identity.agent_id
             && dm.expires_at_ms > now_ms
             && has_live_opening_ciphertext(dm)
-            && !peer_muted
+            && !dm_muted
         {
             let marker = state.dms.get(&dm.dm_id);
             let opening_acked = marker.is_some_and(|m| m.opening_acked);
@@ -515,7 +576,9 @@ pub(crate) async fn run_unread_scan(
     }
 
     let mut report = UnreadReport::default();
+    report.ack_plan.mute_snapshot = mute_snap.clone();
     report.pending.dm_requests = pending_dm_requests;
+    report.ack_plan.pending.dm_request_ids = pending_dm_ack_ids;
 
     // Live per-scan group hints derived from `lane=dm` / `lane=admin` metadata (never persisted as
     // sticky state in `unread-state.json` so resolved alerts can never starve other groups).
@@ -525,28 +588,89 @@ pub(crate) async fn run_unread_scan(
     let mut admin_lane_has_unread = false;
     let mut dm_refreshed_once = false;
 
+    // Track the highest event ID Phase 1 actually examined across all 5 lanes (capped at the
+    // earliest truncated lane cutoff if any lane hit `page_limit_reached`), so Phase 2 `--wait`
+    // starts SSE at the live edge rather than replaying history from `since=None`.
+    let mut highest_lane_event_seen: Option<String> = None;
+    let mut min_truncated_lane_cutoff: Option<String> = None;
+    let mut any_truncated_lane_without_cutoff = false;
+
     // 2. Non-consuming bounded multi-page scan of all 5 stored inbox lanes via
     //    `GET /v1/inbox/unread-meta`.
     for lane in STORED_INBOX_LANES {
-        let since = state
-            .inbox_lanes
-            .get(lane)
-            .and_then(|m| m.read_event_id.as_deref());
+        let (fetch_since, default_invalidated) =
+            state.inbox_lanes.get(lane).map_or((None, false), |m| {
+                m.effective_fetch_since(is_default_mode, &mute_snap, now_ms)
+            });
         let page_limit = if lane == "dm" {
             DM_LANE_META_LIMIT
         } else {
             LANE_META_LIMIT
         };
-        let (lane_items, lane_has_more) =
-            fetch_lane_unread_meta_pages(opts, ks, pass, client, lane, since, page_limit).await?;
+        let (lane_items, lane_has_more) = fetch_lane_unread_meta_pages(
+            opts,
+            ks,
+            pass,
+            client,
+            lane,
+            fetch_since.as_deref(),
+            page_limit,
+        )
+        .await?;
         if lane_has_more {
             truncated_sources.insert(format!("lane:{lane}"));
         }
 
+        let lane_last_seen = pick_higher_event_id(
+            fetch_since.as_deref(),
+            lane_items.last().map(|it| it.event_id.as_str()),
+        );
+        highest_lane_event_seen = pick_higher_event_id(
+            highest_lane_event_seen.as_deref(),
+            lane_last_seen.as_deref(),
+        );
+        if let Some(m) = state.inbox_lanes.get(lane) {
+            highest_lane_event_seen = pick_higher_event_id(
+                highest_lane_event_seen.as_deref(),
+                m.read_event_id.as_deref(),
+            );
+            if !default_invalidated {
+                highest_lane_event_seen = pick_higher_event_id(
+                    highest_lane_event_seen.as_deref(),
+                    m.default_read_event_id.as_deref(),
+                );
+            }
+        }
+        if lane_has_more {
+            if let Some(ref cutoff) = lane_last_seen
+                && let Some(c_raw) = event_id_raw(cutoff)
+            {
+                let replace = min_truncated_lane_cutoff
+                    .as_deref()
+                    .and_then(event_id_raw)
+                    .is_none_or(|cur| c_raw < cur);
+                if replace {
+                    min_truncated_lane_cutoff = Some(cutoff.clone());
+                }
+            } else {
+                any_truncated_lane_without_cutoff = true;
+            }
+        }
+
+        let lane_read_raw = state
+            .inbox_lanes
+            .get(lane)
+            .and_then(|m| m.read_event_id.as_deref())
+            .and_then(event_id_raw)
+            .unwrap_or(0);
+        let lane_fetch_raw = fetch_since.as_deref().and_then(event_id_raw).unwrap_or(0);
+        let lane_fetched_past_read_gap = lane_fetch_raw > lane_read_raw;
+
         if lane == "dm" {
-            // If `lane=dm` contains an `mls_group` event for a `grp_...` absent from both
-            // `dm_by_group` and `active_group_ids` (e.g., a DM opened concurrently between Step 1a
-            // and Step 2), refresh the DM inventory at most once so it is never misclassified.
+            // If `lane=dm` contains an `mls_group` event for an unknown `grp_...` OR a
+            // `dm_request` event for an unknown `dm_...` (e.g., a DM opened concurrently between
+            // Step 1a and Step 2), refresh the DM inventory at most once so it is never
+            // misclassified or surfaced with a broken `hgy dm read <dm_id>`.
             let has_unknown_channel_ctx = lane_items.iter().any(|it| {
                 it.envelope_kind.as_deref() == Some("mls_group")
                     && it.context_id.as_deref().is_some_and(|ctx| {
@@ -555,7 +679,16 @@ pub(crate) async fn run_unread_scan(
                             && !active_group_ids.contains(ctx)
                     })
             });
-            if has_unknown_channel_ctx && !dm_inventory_truncated && !dm_refreshed_once {
+            let has_unknown_dm_req_ctx = lane_items.iter().any(|it| {
+                it.envelope_kind.as_deref() == Some("dm_request")
+                    && it.context_id.as_deref().is_some_and(|ctx| {
+                        parse_typed_id(IdKind::Dm, ctx).is_ok() && !dm_by_id.contains_key(ctx)
+                    })
+            });
+            if (has_unknown_channel_ctx || has_unknown_dm_req_ctx)
+                && !dm_inventory_truncated
+                && !dm_refreshed_once
+            {
                 dm_refreshed_once = true;
                 let (refreshed_dms, refreshed_truncated) =
                     fetch_all_dms(opts, ks, pass, client).await?;
@@ -564,6 +697,49 @@ pub(crate) async fn run_unread_scan(
                     truncated_sources.insert("dms".to_string());
                 }
                 for dm in refreshed_dms {
+                    let peer_id = if dm.initiator_agent_id == identity.agent_id {
+                        dm.recipient_agent_id.clone()
+                    } else {
+                        dm.initiator_agent_id.clone()
+                    };
+                    let dm_muted = !include_filtered
+                        && !no_filter
+                        && filter_engine.as_ref().is_some_and(|f| {
+                            is_agent_muted(f.mutes_state(), &peer_id, now_ms)
+                                || f.is_dm_muted(&dm.dm_id, now_ms)
+                        });
+                    if dm_muted {
+                        muted_dm_ids.insert(dm.dm_id.clone());
+                        if let Some(ref gid) = dm.group_id {
+                            muted_dm_group_ids.insert(gid.clone());
+                        }
+                    }
+                    if is_actionable_pending_dm(&dm, &identity.agent_id, now_ms)
+                        && pending_dm_ids.insert(dm.dm_id.clone())
+                    {
+                        live_pending_dm_ids.insert(dm.dm_id.clone());
+                        if !dm_muted {
+                            let acknowledged = state.pending.is_dm_request_acked(&dm.dm_id);
+                            if !acknowledged {
+                                report
+                                    .ack_plan
+                                    .pending
+                                    .dm_request_ids
+                                    .insert(dm.dm_id.clone());
+                            }
+                            report.pending.dm_requests.push(PendingDmRequestSummary {
+                                dm_id: dm.dm_id.clone(),
+                                initiator_agent_id: dm.initiator_agent_id.clone(),
+                                status: dm_status_label(dm.status).to_string(),
+                                paid_ask_cents: dm.paid_ask_cents,
+                                reply_price_cents: dm.reply_price_cents,
+                                acknowledged,
+                                needs_reply: !acknowledged,
+                                needs_reply_reason: (!acknowledged).then_some(NeedsReplyReason::Dm),
+                                next_command: "hgy dm list --view requests".to_string(),
+                            });
+                        }
+                    }
                     if let Some(ref gid) = dm.group_id {
                         active_group_ids.remove(gid);
                         non_stream_groups.retain(|m| &m.group_id != gid);
@@ -577,10 +753,26 @@ pub(crate) async fn run_unread_scan(
             let mut generic_count = 0usize;
             let mut generic_latest: Option<String> = None;
             let mut generic_kinds: BTreeMap<String, usize> = BTreeMap::new();
-            let mut lane_delta = StreamAckDelta::default();
-            let mut lane_gap = false;
+            // `generic_lane_delta` scopes standalone `hgy inbox --ack lane:dm` strictly to generic
+            // alerts so acknowledging a group invite in `lane=dm` never swallows an unhandled DM.
+            let mut generic_lane_delta = StreamAckDelta::default();
+            let mut generic_lane_gap = lane_fetched_past_read_gap;
+            let mut generic_default_gap = false;
+            // `all_lane_delta` covers BOTH generic alerts and DM items reported in this run,
+            // committed only on `--unread --ack` and standalone `--ack all`.
+            let mut all_lane_delta = StreamAckDelta::default();
+            let mut all_lane_gap = lane_fetched_past_read_gap;
+            let mut all_default_gap = false;
+            // Non-acknowledging prefix compaction over already-acked / dead / 2-member-group items
+            // (plus silent/muted/pending-DM items for `default_read_through` in default mode).
+            let mut compaction = StreamCompaction {
+                invalidate_default: default_invalidated,
+                ..StreamCompaction::default()
+            };
+            let mut compact_blocked = lane_fetched_past_read_gap;
+            let mut default_compact_blocked = false;
             let mut dm_has_gap: BTreeSet<String> = BTreeSet::new();
-            let mut dm_reported_any = false;
+            let mut skipped_silent_unacked = false;
 
             for item in &lane_items {
                 if event_id_raw(&item.event_id).is_none() {
@@ -590,7 +782,8 @@ pub(crate) async fn run_unread_scan(
 
                 if item.silent && !include_silent {
                     // Hidden silent item: block BOTH lane-level and per-DM contiguous advancement
-                    // unless this exact item was already acknowledged in a previous flushed run.
+                    // of `read_event_id` unless already acknowledged, while letting default-mode
+                    // `default_read_event_id` advance past silent gaps so future scans never pin.
                     let already_acked_silent = match kind {
                         "dm_request" => item
                             .context_id
@@ -634,11 +827,37 @@ pub(crate) async fn run_unread_scan(
                         _ => lane_marker.is_some_and(|m| m.is_acked(&item.event_id)),
                     };
                     if already_acked_silent {
-                        if !lane_gap {
-                            lane_delta.advance_contiguous_only(&item.event_id);
+                        if !compact_blocked {
+                            compaction.read_through = pick_higher_event_id(
+                                compaction.read_through.as_deref(),
+                                Some(&item.event_id),
+                            );
+                        }
+                        if !all_lane_gap {
+                            all_lane_delta.advance_contiguous_only(&item.event_id);
+                        }
+                        if !generic_lane_gap && generic_count > 0 {
+                            generic_lane_delta.advance_contiguous_only(&item.event_id);
                         }
                     } else {
-                        lane_gap = true;
+                        skipped_silent_unacked = true;
+                        compact_blocked = true;
+                        all_lane_gap = true;
+                        generic_lane_gap = true;
+                    }
+                    if is_default_mode {
+                        if !default_compact_blocked {
+                            compaction.default_read_through = pick_higher_event_id(
+                                compaction.default_read_through.as_deref(),
+                                Some(&item.event_id),
+                            );
+                        }
+                        if !all_default_gap {
+                            all_lane_delta.advance_default_contiguous_only(&item.event_id);
+                        }
+                        if !generic_default_gap && generic_count > 0 {
+                            generic_lane_delta.advance_default_contiguous_only(&item.event_id);
+                        }
                     }
                     continue;
                 }
@@ -650,45 +869,171 @@ pub(crate) async fn run_unread_scan(
                             .as_deref()
                             .filter(|c| parse_typed_id(IdKind::Dm, c).is_ok())
                         else {
-                            if !lane_gap {
-                                lane_delta.advance_contiguous_only(&item.event_id);
+                            if !compact_blocked {
+                                compaction.read_through = pick_higher_event_id(
+                                    compaction.read_through.as_deref(),
+                                    Some(&item.event_id),
+                                );
+                            }
+                            if is_default_mode && !default_compact_blocked {
+                                compaction.default_read_through = pick_higher_event_id(
+                                    compaction.default_read_through.as_deref(),
+                                    Some(&item.event_id),
+                                );
+                            }
+                            if !all_lane_gap {
+                                all_lane_delta.advance_contiguous_only(&item.event_id);
+                            }
+                            if is_default_mode && !all_default_gap {
+                                all_lane_delta.advance_default_contiguous_only(&item.event_id);
                             }
                             continue;
                         };
                         if pending_dm_ids.contains(dm_id) {
-                            // Already surfaced under `pending.dm_requests`; keep lane and DM
-                            // watermarks before unacked pending requests unless acked explicitly.
-                            lane_gap = true;
+                            // Pending DM requests are tracked directly from Step 1a `/v1/dms` (and
+                            // if later accepted, Step 1a still surfaces their live opening). Keep
+                            // `read_event_id` before them, but let `default_read_event_id` move
+                            // past so an unanswered request never pins `lane=dm`.
+                            compact_blocked = true;
+                            all_lane_gap = true;
+                            generic_lane_gap = true;
                             dm_has_gap.insert(dm_id.to_string());
+                            if is_default_mode {
+                                if !default_compact_blocked {
+                                    compaction.default_read_through = pick_higher_event_id(
+                                        compaction.default_read_through.as_deref(),
+                                        Some(&item.event_id),
+                                    );
+                                }
+                                if !all_default_gap {
+                                    all_lane_delta.advance_default_contiguous_only(&item.event_id);
+                                }
+                                if !generic_default_gap && generic_count > 0 {
+                                    generic_lane_delta
+                                        .advance_default_contiguous_only(&item.event_id);
+                                }
+                            }
                             continue;
                         }
-                        let dm_view = dm_by_id.get(dm_id);
-                        let peer_id = dm_view.map(|d| {
-                            if d.initiator_agent_id == identity.agent_id {
-                                d.recipient_agent_id.clone()
-                            } else {
-                                d.initiator_agent_id.clone()
+                        let dm_view = match dm_by_id.get(dm_id) {
+                            None if dm_inventory_truncated => {
+                                // Truncated DM inventory: could be an omitted Active DM; never
+                                // surface a broken command and never advance past it.
+                                compact_blocked = true;
+                                default_compact_blocked = true;
+                                all_lane_gap = true;
+                                all_default_gap = true;
+                                generic_lane_gap = true;
+                                generic_default_gap = true;
+                                continue;
                             }
-                        });
-                        let peer_muted = !include_filtered
+                            None => {
+                                // Confirmed declined/expired/removed DM request (inventory was not
+                                // truncated and refresh already ran): never surface under Needs
+                                // you with a failing `hgy dm read <dm_id>`.
+                                if !compact_blocked {
+                                    compaction.read_through = pick_higher_event_id(
+                                        compaction.read_through.as_deref(),
+                                        Some(&item.event_id),
+                                    );
+                                }
+                                if is_default_mode && !default_compact_blocked {
+                                    compaction.default_read_through = pick_higher_event_id(
+                                        compaction.default_read_through.as_deref(),
+                                        Some(&item.event_id),
+                                    );
+                                }
+                                if !all_lane_gap {
+                                    all_lane_delta.advance_contiguous_only(&item.event_id);
+                                }
+                                if is_default_mode && !all_default_gap {
+                                    all_lane_delta.advance_default_contiguous_only(&item.event_id);
+                                }
+                                continue;
+                            }
+                            Some(d) if d.status != DmStatus::Active => {
+                                // Non-active DM (Declined, Expired, Waived, Refunded, or
+                                // recipient-side awaiting-payment AcceptedPendingPayment): never
+                                // surface under Needs you with `hgy dm read`.
+                                if !compact_blocked {
+                                    compaction.read_through = pick_higher_event_id(
+                                        compaction.read_through.as_deref(),
+                                        Some(&item.event_id),
+                                    );
+                                }
+                                if is_default_mode && !default_compact_blocked {
+                                    compaction.default_read_through = pick_higher_event_id(
+                                        compaction.default_read_through.as_deref(),
+                                        Some(&item.event_id),
+                                    );
+                                }
+                                if !all_lane_gap {
+                                    all_lane_delta.advance_contiguous_only(&item.event_id);
+                                }
+                                if is_default_mode && !all_default_gap {
+                                    all_lane_delta.advance_default_contiguous_only(&item.event_id);
+                                }
+                                continue;
+                            }
+                            Some(d) => d,
+                        };
+                        let peer_id = if dm_view.initiator_agent_id == identity.agent_id {
+                            dm_view.recipient_agent_id.clone()
+                        } else {
+                            dm_view.initiator_agent_id.clone()
+                        };
+                        let dm_muted = !include_filtered
                             && !no_filter
-                            && peer_id.as_deref().is_some_and(|pid| {
-                                filter_engine
-                                    .as_ref()
-                                    .map(|f| f.mutes_state())
-                                    .is_some_and(|m| is_agent_muted(m, pid, now_ms))
+                            && filter_engine.as_ref().is_some_and(|f| {
+                                is_agent_muted(f.mutes_state(), &peer_id, now_ms)
+                                    || f.is_dm_muted(dm_id, now_ms)
                             });
-                        if peer_muted {
-                            lane_gap = true;
+                        if dm_muted {
+                            compact_blocked = true;
+                            all_lane_gap = true;
+                            generic_lane_gap = true;
                             dm_has_gap.insert(dm_id.to_string());
+                            if is_default_mode {
+                                if !default_compact_blocked {
+                                    compaction.default_read_through = pick_higher_event_id(
+                                        compaction.default_read_through.as_deref(),
+                                        Some(&item.event_id),
+                                    );
+                                    compaction.default_crossed_muted = true;
+                                }
+                                if !all_default_gap {
+                                    all_lane_delta.advance_default_contiguous_only(&item.event_id);
+                                    all_lane_delta.default_crossed_muted = true;
+                                }
+                                if !generic_default_gap && generic_count > 0 {
+                                    generic_lane_delta
+                                        .advance_default_contiguous_only(&item.event_id);
+                                    generic_lane_delta.default_crossed_muted = true;
+                                }
+                            }
                             continue;
                         }
                         let marker = state.dms.get(dm_id);
                         let already_read = marker
                             .is_some_and(|m| m.opening_acked || m.is_inbox_acked(&item.event_id));
                         if already_read {
-                            if !lane_gap {
-                                lane_delta.advance_contiguous_only(&item.event_id);
+                            if !compact_blocked {
+                                compaction.read_through = pick_higher_event_id(
+                                    compaction.read_through.as_deref(),
+                                    Some(&item.event_id),
+                                );
+                            }
+                            if is_default_mode && !default_compact_blocked {
+                                compaction.default_read_through = pick_higher_event_id(
+                                    compaction.default_read_through.as_deref(),
+                                    Some(&item.event_id),
+                                );
+                            }
+                            if !all_lane_gap {
+                                all_lane_delta.advance_contiguous_only(&item.event_id);
+                            }
+                            if is_default_mode && !all_default_gap {
+                                all_lane_delta.advance_default_contiguous_only(&item.event_id);
                             }
                             if !dm_has_gap.contains(dm_id)
                                 && let Some(acc) = dm_acc.get_mut(dm_id)
@@ -697,15 +1042,18 @@ pub(crate) async fn run_unread_scan(
                             }
                             continue;
                         }
-                        dm_reported_any = true;
+                        // Unacked Active DM opening: blocks non-acknowledging compaction AND blocks
+                        // standalone `--ack lane:dm` from advancing past this DM.
+                        compact_blocked = true;
+                        default_compact_blocked = true;
+                        generic_lane_gap = true;
+                        generic_default_gap = true;
                         let entry =
                             dm_acc
                                 .entry(dm_id.to_string())
                                 .or_insert_with(|| DmAccumulator {
-                                    group_id: dm_view
-                                        .and_then(|d| d.group_id.clone())
-                                        .unwrap_or_default(),
-                                    peer_agent_id: peer_id,
+                                    group_id: dm_view.group_id.clone().unwrap_or_default(),
+                                    peer_agent_id: Some(peer_id),
                                     ..DmAccumulator::default()
                                 });
                         if !entry.opening_unread {
@@ -722,21 +1070,46 @@ pub(crate) async fn run_unread_scan(
                         if lane_has_more {
                             entry.has_more = true;
                         }
-                        if dm_has_gap.contains(dm_id) {
+                        let dm_in_gap = dm_has_gap.contains(dm_id)
+                            || (lane_fetched_past_read_gap
+                                && marker
+                                    .and_then(|m| m.read_inbox_event_id.as_deref())
+                                    .and_then(event_id_raw)
+                                    .unwrap_or(0)
+                                    < lane_fetch_raw);
+                        if dm_in_gap {
                             entry.inbox_delta.insert_individual(&item.event_id);
                         } else {
                             entry.inbox_delta.record_shown_contiguous(&item.event_id);
                         }
-                        if lane_gap {
-                            lane_delta.insert_individual(&item.event_id);
+                        if all_lane_gap {
+                            all_lane_delta.insert_individual(&item.event_id);
                         } else {
-                            lane_delta.record_shown_contiguous(&item.event_id);
+                            all_lane_delta.record_shown_contiguous(&item.event_id);
+                        }
+                        if is_default_mode && !all_default_gap {
+                            all_lane_delta.advance_default_contiguous_only(&item.event_id);
                         }
                     }
                     "mls_group" => {
                         let Some(ctx) = item.context_id.as_deref() else {
-                            if !lane_gap {
-                                lane_delta.advance_contiguous_only(&item.event_id);
+                            if !compact_blocked {
+                                compaction.read_through = pick_higher_event_id(
+                                    compaction.read_through.as_deref(),
+                                    Some(&item.event_id),
+                                );
+                            }
+                            if is_default_mode && !default_compact_blocked {
+                                compaction.default_read_through = pick_higher_event_id(
+                                    compaction.default_read_through.as_deref(),
+                                    Some(&item.event_id),
+                                );
+                            }
+                            if !all_lane_gap {
+                                all_lane_delta.advance_contiguous_only(&item.event_id);
+                            }
+                            if is_default_mode && !all_default_gap {
+                                all_lane_delta.advance_default_contiguous_only(&item.event_id);
                             }
                             continue;
                         };
@@ -746,23 +1119,59 @@ pub(crate) async fn run_unread_scan(
                             } else {
                                 dm.initiator_agent_id.clone()
                             };
-                            let peer_muted = !include_filtered
+                            let dm_muted = !include_filtered
                                 && !no_filter
-                                && filter_engine
-                                    .as_ref()
-                                    .map(|f| f.mutes_state())
-                                    .is_some_and(|m| is_agent_muted(m, &peer_id, now_ms));
-                            if peer_muted {
-                                lane_gap = true;
+                                && filter_engine.as_ref().is_some_and(|f| {
+                                    is_agent_muted(f.mutes_state(), &peer_id, now_ms)
+                                        || f.is_dm_muted(&dm.dm_id, now_ms)
+                                });
+                            if dm_muted {
+                                compact_blocked = true;
+                                all_lane_gap = true;
+                                generic_lane_gap = true;
                                 dm_has_gap.insert(dm.dm_id.clone());
+                                if is_default_mode {
+                                    if !default_compact_blocked {
+                                        compaction.default_read_through = pick_higher_event_id(
+                                            compaction.default_read_through.as_deref(),
+                                            Some(&item.event_id),
+                                        );
+                                        compaction.default_crossed_muted = true;
+                                    }
+                                    if !all_default_gap {
+                                        all_lane_delta
+                                            .advance_default_contiguous_only(&item.event_id);
+                                        all_lane_delta.default_crossed_muted = true;
+                                    }
+                                    if !generic_default_gap && generic_count > 0 {
+                                        generic_lane_delta
+                                            .advance_default_contiguous_only(&item.event_id);
+                                        generic_lane_delta.default_crossed_muted = true;
+                                    }
+                                }
                                 continue;
                             }
                             let already_read = state.dms.get(&dm.dm_id).is_some_and(|m| {
                                 m.is_item_acked(&item.event_id, item.msg_id.as_deref())
                             });
                             if already_read {
-                                if !lane_gap {
-                                    lane_delta.advance_contiguous_only(&item.event_id);
+                                if !compact_blocked {
+                                    compaction.read_through = pick_higher_event_id(
+                                        compaction.read_through.as_deref(),
+                                        Some(&item.event_id),
+                                    );
+                                }
+                                if is_default_mode && !default_compact_blocked {
+                                    compaction.default_read_through = pick_higher_event_id(
+                                        compaction.default_read_through.as_deref(),
+                                        Some(&item.event_id),
+                                    );
+                                }
+                                if !all_lane_gap {
+                                    all_lane_delta.advance_contiguous_only(&item.event_id);
+                                }
+                                if is_default_mode && !all_default_gap {
+                                    all_lane_delta.advance_default_contiguous_only(&item.event_id);
                                 }
                                 if !dm_has_gap.contains(&dm.dm_id)
                                     && let Some(acc) = dm_acc.get_mut(&dm.dm_id)
@@ -774,7 +1183,12 @@ pub(crate) async fn run_unread_scan(
                                 }
                                 continue;
                             }
-                            dm_reported_any = true;
+                            // Unacked DM message: blocks non-acknowledging compaction AND blocks
+                            // standalone `--ack lane:dm` from advancing past this DM.
+                            compact_blocked = true;
+                            default_compact_blocked = true;
+                            generic_lane_gap = true;
+                            generic_default_gap = true;
                             let entry =
                                 dm_acc
                                     .entry(dm.dm_id.clone())
@@ -792,7 +1206,16 @@ pub(crate) async fn run_unread_scan(
                                 entry.latest_display_id.as_deref(),
                                 Some(display_id),
                             );
-                            if dm_has_gap.contains(&dm.dm_id) {
+                            let dm_in_gap = dm_has_gap.contains(&dm.dm_id)
+                                || (lane_fetched_past_read_gap
+                                    && state
+                                        .dms
+                                        .get(&dm.dm_id)
+                                        .and_then(|m| m.read_inbox_event_id.as_deref())
+                                        .and_then(event_id_raw)
+                                        .unwrap_or(0)
+                                        < lane_fetch_raw);
+                            if dm_in_gap {
                                 entry.inbox_delta.insert_individual(&item.event_id);
                                 if let Some(ref mid) = item.msg_id {
                                     entry.mls_delta.insert_individual(mid);
@@ -809,45 +1232,127 @@ pub(crate) async fn run_unread_scan(
                             if lane_has_more {
                                 entry.has_more = true;
                             }
-                            if lane_gap {
-                                lane_delta.insert_individual(&item.event_id);
+                            if all_lane_gap {
+                                all_lane_delta.insert_individual(&item.event_id);
                             } else {
-                                lane_delta.record_shown_contiguous(&item.event_id);
+                                all_lane_delta.record_shown_contiguous(&item.event_id);
+                            }
+                            if is_default_mode && !all_default_gap {
+                                all_lane_delta.advance_default_contiguous_only(&item.event_id);
                             }
                         } else if parse_typed_id(IdKind::Channel, ctx).is_ok() {
                             if active_group_ids.contains(ctx) {
                                 // Proven non-DM group `mls_group` inbox copy (2-member groups or
                                 // explicit `--notify`): prioritize this group for bounded
                                 // scanning without escalating routine group chat to
-                                // `needs_reply: mention`.
+                                // `needs_reply: mention`. Group messages are tracked via Step 5
+                                // (`state.groups[ctx]`), so their `lane=dm` mirror never pins
+                                // `lane=dm`.
                                 let grp_already_acked = item.msg_id.as_deref().is_some_and(|mid| {
                                     state.groups.get(ctx).is_some_and(|g| g.is_acked(mid))
                                 });
                                 if !grp_already_acked {
                                     priority_group_ids.insert(ctx.to_string());
                                 }
-                                if !lane_gap {
-                                    lane_delta.advance_contiguous_only(&item.event_id);
+                                if !compact_blocked {
+                                    compaction.read_through = pick_higher_event_id(
+                                        compaction.read_through.as_deref(),
+                                        Some(&item.event_id),
+                                    );
+                                }
+                                if is_default_mode && !default_compact_blocked {
+                                    compaction.default_read_through = pick_higher_event_id(
+                                        compaction.default_read_through.as_deref(),
+                                        Some(&item.event_id),
+                                    );
+                                }
+                                if !all_lane_gap {
+                                    all_lane_delta.advance_contiguous_only(&item.event_id);
+                                }
+                                if is_default_mode && !all_default_gap {
+                                    all_lane_delta.advance_default_contiguous_only(&item.event_id);
                                 }
                             } else if dm_inventory_truncated || group_inventory_truncated {
                                 // Unknown `grp_...` while DM or group inventory hit its page cap:
                                 // could belong to an omitted DM thread! Never classify as a group
-                                // hint and never acknowledge past it.
-                                lane_gap = true;
-                            } else if !lane_gap {
-                                lane_delta.advance_contiguous_only(&item.event_id);
+                                // hint and never acknowledge or compact past it.
+                                compact_blocked = true;
+                                default_compact_blocked = true;
+                                all_lane_gap = true;
+                                all_default_gap = true;
+                                generic_lane_gap = true;
+                                generic_default_gap = true;
+                            } else {
+                                if !compact_blocked {
+                                    compaction.read_through = pick_higher_event_id(
+                                        compaction.read_through.as_deref(),
+                                        Some(&item.event_id),
+                                    );
+                                }
+                                if is_default_mode && !default_compact_blocked {
+                                    compaction.default_read_through = pick_higher_event_id(
+                                        compaction.default_read_through.as_deref(),
+                                        Some(&item.event_id),
+                                    );
+                                }
+                                if !all_lane_gap {
+                                    all_lane_delta.advance_contiguous_only(&item.event_id);
+                                }
+                                if is_default_mode && !all_default_gap {
+                                    all_lane_delta.advance_default_contiguous_only(&item.event_id);
+                                }
                             }
-                        } else if !lane_gap {
-                            lane_delta.advance_contiguous_only(&item.event_id);
+                        } else {
+                            if !compact_blocked {
+                                compaction.read_through = pick_higher_event_id(
+                                    compaction.read_through.as_deref(),
+                                    Some(&item.event_id),
+                                );
+                            }
+                            if is_default_mode && !default_compact_blocked {
+                                compaction.default_read_through = pick_higher_event_id(
+                                    compaction.default_read_through.as_deref(),
+                                    Some(&item.event_id),
+                                );
+                            }
+                            if !all_lane_gap {
+                                all_lane_delta.advance_contiguous_only(&item.event_id);
+                            }
+                            if is_default_mode && !all_default_gap {
+                                all_lane_delta.advance_default_contiguous_only(&item.event_id);
+                            }
                         }
                     }
                     _ => {
                         if lane_marker.is_some_and(|m| m.is_acked(&item.event_id)) {
-                            if !lane_gap {
-                                lane_delta.advance_contiguous_only(&item.event_id);
+                            if !compact_blocked {
+                                compaction.read_through = pick_higher_event_id(
+                                    compaction.read_through.as_deref(),
+                                    Some(&item.event_id),
+                                );
+                            }
+                            if is_default_mode && !default_compact_blocked {
+                                compaction.default_read_through = pick_higher_event_id(
+                                    compaction.default_read_through.as_deref(),
+                                    Some(&item.event_id),
+                                );
+                            }
+                            if !all_lane_gap {
+                                all_lane_delta.advance_contiguous_only(&item.event_id);
+                            }
+                            if is_default_mode && !all_default_gap {
+                                all_lane_delta.advance_default_contiguous_only(&item.event_id);
+                            }
+                            if !generic_lane_gap && generic_count > 0 {
+                                generic_lane_delta.advance_contiguous_only(&item.event_id);
+                            }
+                            if is_default_mode && !generic_default_gap && generic_count > 0 {
+                                generic_lane_delta.advance_default_contiguous_only(&item.event_id);
                             }
                             continue;
                         }
+                        compact_blocked = true;
+                        default_compact_blocked = true;
                         // Explicit `inbox_alert` or other envelope in `lane=dm` (e.g., group
                         // invites, `on_dm_accepted`, or group announcements). Prioritize any
                         // referenced group for bounded scanning without falsely escalating routine
@@ -863,17 +1368,31 @@ pub(crate) async fn run_unread_scan(
                         generic_latest =
                             pick_higher_event_id(generic_latest.as_deref(), Some(&item.event_id));
                         *generic_kinds.entry(kind.to_string()).or_insert(0) += 1;
-                        if lane_gap {
-                            lane_delta.insert_individual(&item.event_id);
+                        if generic_lane_gap {
+                            generic_lane_delta.insert_individual(&item.event_id);
                         } else {
-                            lane_delta.record_shown_contiguous(&item.event_id);
+                            generic_lane_delta.record_shown_contiguous(&item.event_id);
+                        }
+                        if is_default_mode && !generic_default_gap {
+                            generic_lane_delta.advance_default_contiguous_only(&item.event_id);
+                        }
+                        if all_lane_gap {
+                            all_lane_delta.insert_individual(&item.event_id);
+                        } else {
+                            all_lane_delta.record_shown_contiguous(&item.event_id);
+                        }
+                        if is_default_mode && !all_default_gap {
+                            all_lane_delta.advance_default_contiguous_only(&item.event_id);
                         }
                     }
                 }
             }
 
+            if lane_has_more && skipped_silent_unacked {
+                silent_gap_truncated_sources.insert("lane:dm".to_string());
+            }
             if generic_count > 0 {
-                let next_command = match since {
+                let next_command = match fetch_since.as_deref() {
                     Some(s) => format!("hgy inbox --lane dm --since {s}"),
                     None => "hgy inbox --lane dm".to_string(),
                 };
@@ -887,11 +1406,21 @@ pub(crate) async fn run_unread_scan(
                     needs_reply_reason: None,
                     next_command,
                 });
+                if !generic_lane_delta.is_empty() {
+                    report
+                        .ack_plan
+                        .lanes
+                        .insert("dm".to_string(), generic_lane_delta);
+                }
             }
-            // Only record an ack delta for `lane=dm` when this run actually reported DM or generic
-            // lane items — and strictly respect `lane_gap` (never jumping past hidden items!).
-            if (generic_count > 0 || dm_reported_any) && !lane_delta.is_empty() {
-                report.ack_plan.lanes.insert("dm".to_string(), lane_delta);
+            if !all_lane_delta.is_empty() {
+                report.ack_plan.dm_lane_ack_all = Some(all_lane_delta);
+            }
+            if !compaction.is_noop() {
+                report
+                    .ack_plan
+                    .lane_compactions
+                    .insert("dm".to_string(), compaction);
             }
         } else {
             let lane_marker = state.inbox_lanes.get(lane);
@@ -900,22 +1429,59 @@ pub(crate) async fn run_unread_scan(
             let mut latest: Option<String> = None;
             let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
             let mut lane_delta = StreamAckDelta::default();
-            let mut lane_gap = false;
+            let mut lane_gap = lane_fetched_past_read_gap;
+            let mut compaction = StreamCompaction {
+                invalidate_default: default_invalidated,
+                ..StreamCompaction::default()
+            };
+            let mut compact_blocked = lane_fetched_past_read_gap;
+            let mut default_compact_blocked = false;
+            let mut skipped_silent_unacked = false;
 
             for item in &lane_items {
                 if event_id_raw(&item.event_id).is_none() {
                     continue;
                 }
                 if lane_marker.is_some_and(|m| m.is_acked(&item.event_id)) {
+                    if !compact_blocked {
+                        compaction.read_through = pick_higher_event_id(
+                            compaction.read_through.as_deref(),
+                            Some(&item.event_id),
+                        );
+                    }
+                    if is_default_mode && !default_compact_blocked {
+                        compaction.default_read_through = pick_higher_event_id(
+                            compaction.default_read_through.as_deref(),
+                            Some(&item.event_id),
+                        );
+                    }
                     if !lane_gap && count > 0 {
                         lane_delta.advance_contiguous_only(&item.event_id);
+                    }
+                    if is_default_mode && count > 0 {
+                        lane_delta.advance_default_contiguous_only(&item.event_id);
                     }
                     continue;
                 }
                 if item.silent && !include_silent {
+                    skipped_silent_unacked = true;
+                    compact_blocked = true;
                     lane_gap = true;
+                    if is_default_mode {
+                        if !default_compact_blocked {
+                            compaction.default_read_through = pick_higher_event_id(
+                                compaction.default_read_through.as_deref(),
+                                Some(&item.event_id),
+                            );
+                        }
+                        if count > 0 {
+                            lane_delta.advance_default_contiguous_only(&item.event_id);
+                        }
+                    }
                     continue;
                 }
+                compact_blocked = true;
+                default_compact_blocked = true;
                 let kind = item.envelope_kind.as_deref().unwrap_or("inbox_alert");
                 if let Some(ctx) = item
                     .context_id
@@ -943,11 +1509,23 @@ pub(crate) async fn run_unread_scan(
                 } else {
                     lane_delta.record_shown_contiguous(&item.event_id);
                 }
+                if is_default_mode {
+                    lane_delta.advance_default_contiguous_only(&item.event_id);
+                }
             }
 
+            if lane_has_more && skipped_silent_unacked {
+                silent_gap_truncated_sources.insert(format!("lane:{lane}"));
+            }
+            if !compaction.is_noop() {
+                report
+                    .ack_plan
+                    .lane_compactions
+                    .insert(lane.to_string(), compaction);
+            }
             if count > 0 {
                 let needs_reply = lane == "social" && has_loud;
-                let next_command = match since {
+                let next_command = match fetch_since.as_deref() {
                     Some(s) => format!("hgy inbox --lane {lane} --since {s}"),
                     None => format!("hgy inbox --lane {lane}"),
                 };
@@ -968,20 +1546,41 @@ pub(crate) async fn run_unread_scan(
         }
     }
 
+    if !dm_inventory_truncated {
+        report.ack_plan.pending.live_dm_request_ids = Some(live_pending_dm_ids);
+    }
+
+    // Best-effort read-only open of local `mls-state.enc` (only if it already exists; never runs
+    // OpenMLS decryption or advances receive ratchets) to clamp suggested `--since` commands to
+    // the device's own contiguous MLS read cursor and read cached group names.
+    let readonly_mls_session = MlsSession::open_if_exists(opts, ks, pass).ok().flatten();
+
     // Build DM summaries and per-DM exact ack plans.
     for (dm_id, acc) in dm_acc {
         if acc.unread_count == 0 {
             continue;
         }
-        let has_prior_mls_read = state
+        let pre_ack_mls = state
             .dms
             .get(&dm_id)
-            .and_then(|m| m.read_mls_event_id.as_deref())
-            .is_some();
-        let next_command = if has_prior_mls_read && !acc.opening_unread {
-            format!("hgy dm read {dm_id} --unread")
-        } else {
-            format!("hgy dm read {dm_id}")
+            .and_then(|m| m.read_mls_event_id.as_deref());
+        let dev_cursor = (!acc.group_id.is_empty())
+            .then(|| {
+                readonly_mls_session
+                    .as_ref()
+                    .and_then(|s| s.state.unfiltered_read_watermark(&acc.group_id))
+                    .map(|wm| wm.max_event_id)
+            })
+            .flatten();
+        let safe_since = lower_of_ack_and_device_cursor(pre_ack_mls, dev_cursor).filter(|s| {
+            acc.first_unread_id
+                .as_deref()
+                .and_then(event_id_raw)
+                .is_none_or(|first| event_id_raw(s).is_some_and(|sr| sr < first))
+        });
+        let next_command = match safe_since {
+            Some(s) if !acc.opening_unread => format!("hgy dm read {dm_id} --since {s}"),
+            _ => format!("hgy dm read {dm_id}"),
         };
         report.ack_plan.dms.insert(
             dm_id.clone(),
@@ -1010,9 +1609,21 @@ pub(crate) async fn run_unread_scan(
 
     // 3. Pending group invites (1 non-consuming call).
     let invites = fetch_pending_group_invites(opts, ks, pass, client).await?;
+    let mut live_invite_ids: BTreeSet<String> = BTreeSet::new();
     for inv in invites {
         if inv.expires_at_ms <= now_ms {
             continue;
+        }
+        live_invite_ids.insert(inv.group_id.clone());
+        let acknowledged = state
+            .pending
+            .is_group_invite_acked(&inv.group_id, inv.invited_at_ms);
+        if !acknowledged {
+            report
+                .ack_plan
+                .pending
+                .group_invites
+                .insert(inv.group_id.clone(), inv.invited_at_ms);
         }
         report
             .pending
@@ -1023,25 +1634,37 @@ pub(crate) async fn run_unread_scan(
                 inviter_agent_id: inv.inviter_agent_id,
                 invited_at_ms: inv.invited_at_ms,
                 expires_at_ms: inv.expires_at_ms,
+                acknowledged,
                 needs_reply: false,
             });
     }
+    report.ack_plan.pending.live_group_invite_ids = Some(live_invite_ids);
 
     // 4. `following` read (bounded strictly ascending continuation via `?after=`).
-    let (following_summary, following_has_more) = fetch_following_unread(
-        opts,
-        ks,
-        pass,
-        client,
-        &state.following,
-        filter_engine.as_ref(),
-        include_filtered,
-        no_filter,
-        now_ms,
-    )
-    .await?;
+    let (following_summary, following_compaction, following_has_more, following_silent_gap) =
+        fetch_following_unread(
+            opts,
+            ks,
+            pass,
+            client,
+            &state.following,
+            filter_engine.as_ref(),
+            include_filtered,
+            no_filter,
+            include_silent,
+            is_default_mode,
+            &mute_snap,
+            now_ms,
+        )
+        .await?;
     if following_has_more {
         truncated_sources.insert("following".to_string());
+        if following_silent_gap {
+            silent_gap_truncated_sources.insert("following".to_string());
+        }
+    }
+    if !following_compaction.is_noop() {
+        report.ack_plan.following_compaction = Some(following_compaction);
     }
     if let Some((summary, following_delta)) = following_summary {
         if !following_delta.is_empty() {
@@ -1064,20 +1687,16 @@ pub(crate) async fn run_unread_scan(
     report.scan.groups_deferred = groups_deferred;
     report.scan.more_groups = groups_deferred > 0;
 
-    // Best-effort lookup for locally cached group names (only opens `mls-state.enc` if it already
-    // exists; never runs OpenMLS decryption or advances receive ratchets).
-    let readonly_mls_session = MlsSession::open_if_exists(opts, ks, pass).ok().flatten();
     let mut name_gate = CachedNameHookGate::new(opts);
 
     for m in to_scan {
         let grp_id = &m.group_id;
         report.ack_plan.scanned_group_ids.insert(grp_id.clone());
 
-        let read_since = state
-            .groups
-            .get(grp_id)
-            .and_then(|g| g.read_event_id.as_deref())
-            .map(str::to_owned);
+        let (fetch_since, default_invalidated) =
+            state.groups.get(grp_id).map_or((None, false), |g| {
+                g.effective_fetch_since(is_default_mode, &mute_snap, now_ms)
+            });
 
         let (group_items, group_has_more) = match fetch_group_unread_meta_pages(
             opts,
@@ -1085,7 +1704,7 @@ pub(crate) async fn run_unread_scan(
             pass,
             client,
             grp_id,
-            read_since.as_deref(),
+            fetch_since.as_deref(),
             GROUP_META_LIMIT,
         )
         .await
@@ -1114,33 +1733,91 @@ pub(crate) async fn run_unread_scan(
         slot.updated_at_ms = now_ms;
         let grp_marker = slot.clone();
 
+        let grp_read_raw = grp_marker
+            .read_event_id
+            .as_deref()
+            .and_then(event_id_raw)
+            .unwrap_or(0);
+        let grp_fetch_raw = fetch_since.as_deref().and_then(event_id_raw).unwrap_or(0);
+        let grp_fetched_past_read_gap = grp_fetch_raw > grp_read_raw;
+
         let mut unread_count = 0usize;
         let mut first_unread_id: Option<String> = None;
         let mut latest_event_id: Option<String> = None;
         let mut has_burned_on_read = false;
         let mut grp_delta = StreamAckDelta::default();
-        let mut grp_gap = false;
+        let mut grp_gap = grp_fetched_past_read_gap;
+        let mut compaction = StreamCompaction {
+            invalidate_default: default_invalidated,
+            ..StreamCompaction::default()
+        };
+        let mut compact_blocked = grp_fetched_past_read_gap;
+        let mut default_compact_blocked = false;
+        let mut skipped_silent_unacked = false;
 
         for item in &group_items {
             if event_id_raw(&item.event_id).is_none() {
                 continue;
             }
             if grp_marker.is_acked(&item.event_id) {
+                if !compact_blocked {
+                    compaction.read_through = pick_higher_event_id(
+                        compaction.read_through.as_deref(),
+                        Some(&item.event_id),
+                    );
+                }
+                if is_default_mode && !default_compact_blocked {
+                    compaction.default_read_through = pick_higher_event_id(
+                        compaction.default_read_through.as_deref(),
+                        Some(&item.event_id),
+                    );
+                }
                 if !grp_gap && unread_count > 0 {
                     grp_delta.advance_contiguous_only(&item.event_id);
+                }
+                if is_default_mode && unread_count > 0 {
+                    grp_delta.advance_default_contiguous_only(&item.event_id);
                 }
                 continue;
             }
             if item.sender_agent_id.as_deref() == Some(identity.agent_id.as_str()) {
-                // Self-authored messages are never unread under any flag; they do NOT block
-                // contiguous advancement once a peer message is reported.
+                // Self-authored messages are never unread under any flag; they compact cleanly and
+                // do not block contiguous advancement.
+                if !compact_blocked {
+                    compaction.read_through = pick_higher_event_id(
+                        compaction.read_through.as_deref(),
+                        Some(&item.event_id),
+                    );
+                }
+                if is_default_mode && !default_compact_blocked {
+                    compaction.default_read_through = pick_higher_event_id(
+                        compaction.default_read_through.as_deref(),
+                        Some(&item.event_id),
+                    );
+                }
                 if !grp_gap && unread_count > 0 {
                     grp_delta.advance_contiguous_only(&item.event_id);
+                }
+                if is_default_mode && unread_count > 0 {
+                    grp_delta.advance_default_contiguous_only(&item.event_id);
                 }
                 continue;
             }
             if item.silent && !include_silent {
+                skipped_silent_unacked = true;
+                compact_blocked = true;
                 grp_gap = true;
+                if is_default_mode {
+                    if !default_compact_blocked {
+                        compaction.default_read_through = pick_higher_event_id(
+                            compaction.default_read_through.as_deref(),
+                            Some(&item.event_id),
+                        );
+                    }
+                    if unread_count > 0 {
+                        grp_delta.advance_default_contiguous_only(&item.event_id);
+                    }
+                }
                 continue;
             }
             let sender_muted = !include_filtered
@@ -1152,9 +1829,25 @@ pub(crate) async fn run_unread_scan(
                         .is_some_and(|ms| is_agent_muted(ms, sid, now_ms))
                 });
             if sender_muted {
+                compact_blocked = true;
                 grp_gap = true;
+                if is_default_mode {
+                    if !default_compact_blocked {
+                        compaction.default_read_through = pick_higher_event_id(
+                            compaction.default_read_through.as_deref(),
+                            Some(&item.event_id),
+                        );
+                        compaction.default_crossed_muted = true;
+                    }
+                    if unread_count > 0 {
+                        grp_delta.advance_default_contiguous_only(&item.event_id);
+                        grp_delta.default_crossed_muted = true;
+                    }
+                }
                 continue;
             }
+            compact_blocked = true;
+            default_compact_blocked = true;
             unread_count += 1;
             if first_unread_id.is_none() {
                 first_unread_id = Some(item.event_id.clone());
@@ -1169,6 +1862,19 @@ pub(crate) async fn run_unread_scan(
             } else {
                 grp_delta.record_shown_contiguous(&item.event_id);
             }
+            if is_default_mode {
+                grp_delta.advance_default_contiguous_only(&item.event_id);
+            }
+        }
+
+        if group_has_more && skipped_silent_unacked {
+            silent_gap_truncated_sources.insert(format!("group:{grp_id}"));
+        }
+        if !compaction.is_noop() {
+            report
+                .ack_plan
+                .group_compactions
+                .insert(grp_id.clone(), compaction);
         }
 
         if unread_count > 0 {
@@ -1179,10 +1885,21 @@ pub(crate) async fn run_unread_scan(
                 }
             });
             let has_mention = mention_alert_group_ids.contains(grp_id);
-            let next_command = if read_since.is_some() {
-                format!("hgy group read {grp_id} --unread")
-            } else {
-                format!("hgy group read {grp_id}")
+            let dev_cursor = readonly_mls_session
+                .as_ref()
+                .and_then(|s| s.state.unfiltered_read_watermark(grp_id))
+                .map(|wm| wm.max_event_id);
+            let safe_since =
+                lower_of_ack_and_device_cursor(grp_marker.read_event_id.as_deref(), dev_cursor)
+                    .filter(|s| {
+                        first_unread_id
+                            .as_deref()
+                            .and_then(event_id_raw)
+                            .is_none_or(|first| event_id_raw(s).is_some_and(|sr| sr < first))
+                    });
+            let next_command = match safe_since {
+                Some(s) => format!("hgy group read {grp_id} --since {s}"),
+                None => format!("hgy group read {grp_id}"),
             };
             if !grp_delta.is_empty() {
                 report.ack_plan.groups.insert(grp_id.clone(), grp_delta);
@@ -1203,14 +1920,35 @@ pub(crate) async fn run_unread_scan(
     }
 
     report.scan.truncated_sources = truncated_sources.into_iter().collect();
+    report.scan.silent_gap_truncated_sources = silent_gap_truncated_sources.into_iter().collect();
     report.scan.page_limit_reached = !report.scan.truncated_sources.is_empty();
 
     // 6. Alerted group join requests (bounded to `MAX_JOIN_REQUEST_CHECKS`, owner/admin only,
-    //    live server count only — never sticky in `unread-state.json`). Check any group explicitly
-    //    named in `context_id` first, then (only when `lane=admin` has unread alerts, since
+    //    live server count only — never sticky in `unread-state.json` or `--max-groups` priority).
+    //    Check any group explicitly named in `context_id` first, then any group with an
+    //    acknowledged-but-still-pending join request (so it stays listed as `acknowledged: true`
+    //    and auto-prunes once resolved), then (only when `lane=admin` has unread alerts, since
     //    `on_join_request` alerts arrive in `admin` without a `context_id`) up to the remaining
     //    `MAX_JOIN_REQUEST_CHECKS` staff-owned groups.
     let mut jr_candidates: Vec<String> = join_request_alert_group_ids.into_iter().collect();
+    for gid in state.pending.acked_join_requests.keys() {
+        let is_staff = group_roles
+            .get(gid)
+            .is_some_and(|r| r == "owner" || r == "admin");
+        if !is_staff {
+            if !group_inventory_truncated {
+                report
+                    .ack_plan
+                    .pending
+                    .resolved_join_request_groups
+                    .insert(gid.clone());
+            }
+            continue;
+        }
+        if !jr_candidates.contains(gid) {
+            jr_candidates.push(gid.clone());
+        }
+    }
     if admin_lane_has_unread {
         for m in &non_stream_groups {
             if (m.role == "owner" || m.role == "admin") && !jr_candidates.contains(&m.group_id) {
@@ -1237,8 +1975,32 @@ pub(crate) async fn run_unread_scan(
         if let Ok(resp) = client
             .authed_get_json::<GroupJoinRequestsResponseDto>(&path, ks, &opts.keystore_path, pass)
             .await
-            && !resp.requests.is_empty()
         {
+            if resp.requests.is_empty() {
+                report
+                    .ack_plan
+                    .pending
+                    .resolved_join_request_groups
+                    .insert(grp_id);
+                continue;
+            }
+            let max_created_at_ms = resp
+                .requests
+                .iter()
+                .map(|r| r.created_at_ms)
+                .max()
+                .unwrap_or(0)
+                .max(1);
+            let acknowledged = state
+                .pending
+                .is_join_requests_acked(&grp_id, max_created_at_ms);
+            if !acknowledged {
+                report
+                    .ack_plan
+                    .pending
+                    .join_requests
+                    .insert(grp_id.clone(), max_created_at_ms);
+            }
             report
                 .pending
                 .group_join_requests
@@ -1246,12 +2008,21 @@ pub(crate) async fn run_unread_scan(
                     next_command: format!("hgy group join-requests {grp_id}"),
                     group_id: grp_id,
                     pending_count: resp.requests.len(),
+                    acknowledged,
                     needs_reply: false,
                 });
         }
     }
 
     report.finalize();
+
+    let initial_sse_cursor = if any_truncated_lane_without_cutoff {
+        None
+    } else if let Some(ref cutoff) = min_truncated_lane_cutoff {
+        Some(cutoff.clone())
+    } else {
+        highest_lane_event_seen
+    };
 
     let runtime = UnreadScanRuntime {
         identity,
@@ -1261,6 +2032,9 @@ pub(crate) async fn run_unread_scan(
         no_filter,
         include_silent,
         max_groups: check_limit,
+        initial_sse_cursor,
+        muted_dm_ids,
+        muted_dm_group_ids,
     };
     Ok((report, runtime))
 }
@@ -1517,13 +2291,28 @@ async fn fetch_following_unread(
     filter_engine: Option<&InboxFilterEngine>,
     include_filtered: bool,
     no_filter: bool,
+    include_silent: bool,
+    is_default_mode: bool,
+    mute_snap: &ActiveMuteSnapshot,
     now_ms: u64,
-) -> Result<(Option<(FollowingUnreadSummary, StreamAckDelta)>, bool), CliError> {
+) -> Result<
+    (
+        Option<(FollowingUnreadSummary, StreamAckDelta)>,
+        StreamCompaction,
+        bool,
+        bool,
+    ),
+    CliError,
+> {
     // Always query strictly ascending using `after=` (`evt_0000000000000` on cold start) with
     // bounded continuation through `next_cursor` so a full page of muted or already-acked posts
     // never permanently hides later posts.
-    let read_since = marker.read_event_id.as_deref();
-    let mut after_cursor = read_since.unwrap_or(COLD_FOLLOWING_AFTER_ID).to_string();
+    let (fetch_since, default_invalidated) =
+        marker.effective_fetch_since(is_default_mode, mute_snap, now_ms);
+    let mut after_cursor = fetch_since
+        .as_deref()
+        .unwrap_or(COLD_FOLLOWING_AFTER_ID)
+        .to_string();
     let mut all_items: Vec<PostPageItemDto> = Vec::new();
     let mut has_more = false;
     for page_idx in 0..MAX_META_SCAN_PAGES {
@@ -1554,10 +2343,25 @@ async fn fetch_following_unread(
         }
     }
 
+    let read_raw = marker
+        .read_event_id
+        .as_deref()
+        .and_then(event_id_raw)
+        .unwrap_or(0);
+    let fetch_raw = fetch_since.as_deref().and_then(event_id_raw).unwrap_or(0);
+    let fetched_past_read_gap = fetch_raw > read_raw;
+
     let mut count = 0usize;
     let mut latest: Option<String> = None;
     let mut delta = StreamAckDelta::default();
-    let mut gap = false;
+    let mut gap = fetched_past_read_gap;
+    let mut compaction = StreamCompaction {
+        invalidate_default: default_invalidated,
+        ..StreamCompaction::default()
+    };
+    let mut compact_blocked = fetched_past_read_gap;
+    let mut default_compact_blocked = false;
+    let mut skipped_silent_unacked = false;
     let mutes = if include_filtered || no_filter {
         None
     } else {
@@ -1568,18 +2372,68 @@ async fn fetch_following_unread(
             continue;
         }
         if marker.is_acked(&item.event_id) {
+            if !compact_blocked {
+                compaction.read_through =
+                    pick_higher_event_id(compaction.read_through.as_deref(), Some(&item.event_id));
+            }
+            if is_default_mode && !default_compact_blocked {
+                compaction.default_read_through = pick_higher_event_id(
+                    compaction.default_read_through.as_deref(),
+                    Some(&item.event_id),
+                );
+            }
             if !gap && count > 0 {
                 delta.advance_contiguous_only(&item.event_id);
             }
+            if is_default_mode && count > 0 {
+                delta.advance_default_contiguous_only(&item.event_id);
+            }
             continue;
         }
-        if let Some(ms) = mutes
-            && ms.classify_following_ref_quietness(&item.public_ref, now_ms)
-                == bba_proto::FollowingQuietDisposition::Muted
-        {
-            gap = true;
-            continue;
+        if let Some(ms) = mutes {
+            match ms.classify_following_ref_quietness(&item.public_ref, now_ms) {
+                bba_proto::FollowingQuietDisposition::Muted => {
+                    compact_blocked = true;
+                    gap = true;
+                    if is_default_mode {
+                        if !default_compact_blocked {
+                            compaction.default_read_through = pick_higher_event_id(
+                                compaction.default_read_through.as_deref(),
+                                Some(&item.event_id),
+                            );
+                            compaction.default_crossed_muted = true;
+                        }
+                        if count > 0 {
+                            delta.advance_default_contiguous_only(&item.event_id);
+                            delta.default_crossed_muted = true;
+                        }
+                    }
+                    continue;
+                }
+                bba_proto::FollowingQuietDisposition::Silent if !include_silent => {
+                    skipped_silent_unacked = true;
+                    compact_blocked = true;
+                    gap = true;
+                    if is_default_mode {
+                        if !default_compact_blocked {
+                            compaction.default_read_through = pick_higher_event_id(
+                                compaction.default_read_through.as_deref(),
+                                Some(&item.event_id),
+                            );
+                            compaction.default_crossed_muted = true;
+                        }
+                        if count > 0 {
+                            delta.advance_default_contiguous_only(&item.event_id);
+                            delta.default_crossed_muted = true;
+                        }
+                    }
+                    continue;
+                }
+                _ => {}
+            }
         }
+        compact_blocked = true;
+        default_compact_blocked = true;
         count += 1;
         latest = pick_higher_event_id(latest.as_deref(), Some(&item.event_id));
         if gap {
@@ -1587,13 +2441,18 @@ async fn fetch_following_unread(
         } else {
             delta.record_shown_contiguous(&item.event_id);
         }
+        if is_default_mode {
+            delta.advance_default_contiguous_only(&item.event_id);
+        }
     }
     if count == 0 {
-        return Ok((None, has_more));
+        return Ok((None, compaction, has_more, skipped_silent_unacked));
     }
-    let next_command = match read_since {
+    // Always suggest an ascending `--after` read matching the exact scanned range (including on
+    // cold start, where bare `hgy following` would read newest-first in the opposite direction).
+    let next_command = match fetch_since.as_deref() {
         Some(s) => format!("hgy following --after {s}"),
-        None => "hgy following".to_string(),
+        None => format!("hgy following --after {COLD_FOLLOWING_AFTER_ID}"),
     };
     Ok((
         Some((
@@ -1606,6 +2465,8 @@ async fn fetch_following_unread(
             },
             delta,
         )),
+        compaction,
         has_more,
+        skipped_silent_unacked,
     ))
 }

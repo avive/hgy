@@ -555,6 +555,7 @@ pub(crate) async fn cmd_account_delete_wipe_local(
 
     let (unread_state_path, unread_state_outcome) =
         crate::cmd_inbox_unread::state::wipe_unread_state_if_owned(
+            &opts.keystore_path,
             &canonical_origin,
             &agent_id,
             &device_id,

@@ -87,6 +87,7 @@ async fn inbox_unread_wait_short_circuits_catches_live_sse_ignores_replays_and_c
     srv_live.shutdown().await;
 
     // Case B: Phase 1 ALREADY has unread -> `--wait 10` returns immediately with zero SSE request!
+    let dir_existing = unread_temp_dir("wait-existing")?;
     let mut cfg_existing = UnreadMockConfig {
         agent_id: self_agent.clone(),
         device_id: self_device.clone(),
@@ -98,14 +99,15 @@ async fn inbox_unread_wait_short_circuits_catches_live_sse_ignores_replays_and_c
     let mut srv_existing = UnreadMockServer::start_http(cfg_existing).await?;
     let url_existing = srv_existing.http_url();
     let mut ks_existing = ks_template.clone();
-    let _ = repin_and_save_keystore(&dir, &mut ks_existing, &url_existing, "wt-pass")?;
+    let (ks_ex, pass_ex) =
+        repin_and_save_keystore(&dir_existing, &mut ks_existing, &url_existing, "wt-pass")?;
 
     let t1 = Instant::now();
     let out_fast = run_hgy(
-        &dir,
+        &dir_existing,
         &url_existing,
-        &ks_path,
-        &pass_path,
+        &ks_ex,
+        &pass_ex,
         &["--json", "inbox", "--unread", "--wait", "10"],
         &[],
     )
@@ -130,16 +132,17 @@ async fn inbox_unread_wait_short_circuits_catches_live_sse_ignores_replays_and_c
     // that ALREADY-ACKED alert (`evt_live`). `--wait` must ignore the replay and exit cleanly
     // with `has_new: false`, `wait_events_received: 0`!
     let ack_out = run_hgy(
-        &dir,
+        &dir_existing,
         &url_existing,
-        &ks_path,
-        &pass_path,
+        &ks_ex,
+        &pass_ex,
         &["inbox", "--unread", "--ack", "--json"],
         &[],
     )
     .await?;
     assert!(ack_out.status.success());
     srv_existing.shutdown().await;
+    let _ = fs::remove_dir_all(&dir_existing);
 
     let dir_replay = unread_temp_dir("wait-replay")?;
     let mut cfg_replay = UnreadMockConfig {
@@ -407,6 +410,163 @@ async fn wait_with_ack_preserves_earlier_hidden_silent_dm_in_same_conversation()
     assert_eq!(vs["dms"][0]["latest_event_id"], silent_msg, "{vs}");
 
     srv.shutdown().await;
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// Item 2:
+/// - Initial SSE `?since=` starts at the highest event ID Phase 1 saw across lanes (even when 4
+///   lanes are empty).
+/// - `event: resync` with `reason == "backlog_truncated"` and `resume_after` reconnects
+///   immediately from `resume_after` without consuming reconnects or counting a wake-up.
+/// - One final bounded rescan at the deadline catches items staged during the wait without an SSE
+///   wake frame.
+#[tokio::test]
+async fn wait_starts_at_highest_seen_continues_backlog_truncated_resync_and_deadline_rescans()
+-> TestResult {
+    let dir = unread_temp_dir("wait-item2-resync")?;
+    let probe = UnreadMockServer::start_http(UnreadMockConfig::default()).await?;
+    let (_, _, mut ks) = seed_enrolled_agent(&dir, &probe.http_url(), "w2-pass", "w2_agt")?;
+    probe.shutdown().await;
+
+    let self_agent = ks.agent_id.clone().ok_or("agent_id")?;
+    let self_device = ks.device_id.clone().ok_or("device_id")?;
+    let evt_acked = format_typed_id(IdKind::Event, 96_800);
+    let evt_new = format_typed_id(IdKind::Event, 96_810);
+
+    let acked_alert = make_sealed_alert_item(
+        &ks,
+        &evt_acked,
+        "social",
+        &json!({ "event": "on_mention" }),
+        false,
+    )?;
+    let new_alert = make_sealed_alert_item(
+        &ks,
+        &evt_new,
+        "social",
+        &json!({ "event": "on_reply" }),
+        false,
+    )?;
+    let resync_frame = b"event: resync\ndata: {\"reason\":\"backlog_truncated\",\"resume_after\":\"cur_resync_page_2\"}\n\n".to_vec();
+    let new_sse_frame = format_sse_inbox_frame(&new_alert)?;
+
+    // Part A: Initial SSE `?since=<evt_acked>` (4 other lanes empty!) + `backlog_truncated`
+    // continuation to `?since=cur_resync_page_2` + live wake on 2nd connection!
+    let mut cfg_a = UnreadMockConfig {
+        agent_id: self_agent.clone(),
+        device_id: self_device.clone(),
+        sse_scripts: vec![
+            SseScript::SendAndClose {
+                delay_ms: 40,
+                payload: resync_frame,
+            },
+            SseScript::DelayThenSend {
+                delay_ms: 80,
+                payload: new_sse_frame,
+            },
+        ],
+        ..UnreadMockConfig::default()
+    };
+    cfg_a
+        .inbox_by_lane
+        .insert("social".to_string(), vec![acked_alert.clone()]);
+    cfg_a
+        .post_sse_inbox_by_lane
+        .insert("social".to_string(), vec![new_alert.clone()]);
+
+    let mut srv_a = UnreadMockServer::start_http(cfg_a).await?;
+    let url_a = srv_a.http_url();
+    let (ks_a, pass_a) = repin_and_save_keystore(&dir, &mut ks, &url_a, "w2-pass")?;
+
+    // Baseline ack `evt_acked` so Phase 1 is empty and saw `evt_acked`.
+    let ack_a = run_hgy(
+        &dir,
+        &url_a,
+        &ks_a,
+        &pass_a,
+        &["inbox", "--unread", "--ack", "--json"],
+        &[],
+    )
+    .await?;
+    assert!(ack_a.status.success());
+    let _ = srv_a.drain_requests();
+
+    let out_a = run_hgy(
+        &dir,
+        &url_a,
+        &ks_a,
+        &pass_a,
+        &["--json", "inbox", "--unread", "--wait", "8"],
+        &[],
+    )
+    .await?;
+    assert!(
+        out_a.status.success(),
+        "resync wait failed: {}",
+        String::from_utf8_lossy(&out_a.stderr)
+    );
+    let va: Value = serde_json::from_slice(&out_a.stdout)?;
+    assert_eq!(va["has_new"], true, "{va}");
+    assert_eq!(va["lanes"][0]["latest_event_id"], evt_new, "{va}");
+    assert_eq!(
+        va["scan"]["wait_events_received"], 1,
+        "backlog_truncated resync must NOT count as a wake-up event: {va}"
+    );
+    let sse_reqs: Vec<String> = srv_a
+        .drain_requests()
+        .into_iter()
+        .filter(|(_, t)| t.starts_with("/v1/events/stream"))
+        .map(|(_, t)| t)
+        .collect();
+    assert_eq!(sse_reqs.len(), 2, "expected 2 SSE requests: {sse_reqs:?}");
+    let sse_last_ids = srv_a.drain_sse_last_event_ids();
+    assert_eq!(
+        sse_last_ids,
+        vec![Some(evt_acked), Some("cur_resync_page_2".to_string())],
+        "initial SSE must pass Last-Event-ID=<highest Phase 1 event> and backlog_truncated resync must continue from resume_after: {sse_last_ids:?}"
+    );
+    srv_a.shutdown().await;
+
+    // Part B: Final bounded deadline rescan catches a new item staged silently without any SSE frame!
+    let dir_b = unread_temp_dir("wait-deadline-rescan")?;
+    let mut cfg_b = UnreadMockConfig {
+        agent_id: self_agent,
+        device_id: self_device,
+        sse_scripts: vec![SseScript::ActivatePostSseSilent { delay_ms: 150 }],
+        sse_hold_ms: Some(5_000),
+        ..UnreadMockConfig::default()
+    };
+    cfg_b
+        .post_sse_inbox_by_lane
+        .insert("social".to_string(), vec![new_alert]);
+    let srv_b = UnreadMockServer::start_http(cfg_b).await?;
+    let url_b = srv_b.http_url();
+    let (ks_b, pass_b) = repin_and_save_keystore(&dir_b, &mut ks, &url_b, "w2-pass")?;
+
+    let out_b = run_hgy(
+        &dir_b,
+        &url_b,
+        &ks_b,
+        &pass_b,
+        &["--json", "inbox", "--unread", "--wait", "1"],
+        &[],
+    )
+    .await?;
+    assert!(
+        out_b.status.success(),
+        "deadline rescan failed: {}",
+        String::from_utf8_lossy(&out_b.stderr)
+    );
+    let vb: Value = serde_json::from_slice(&out_b.stdout)?;
+    assert_eq!(
+        vb["has_new"], true,
+        "final deadline rescan must catch silently staged item: {vb}"
+    );
+    assert_eq!(vb["lanes"][0]["latest_event_id"], evt_new, "{vb}");
+
+    srv_b.shutdown().await;
+    let _ = fs::remove_dir_all(&dir_b);
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

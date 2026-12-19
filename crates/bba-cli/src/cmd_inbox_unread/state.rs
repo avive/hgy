@@ -5,24 +5,27 @@
 //! cleanly) or standalone `hgy inbox --ack <target> [--through <evt_id>]`. Plain `hgy dm read`,
 //! `hgy group read`, `hgy inbox`, and `hgy following` never mutate unread markers automatically.
 //!
-//! Stored in a single `0o600` JSON file (`unread-state.json`) under `HGY_HOME` (or `$HOME/.hgy` /
-//! `<passwd_home>/.hgy` when `HGY_HOME` is unset, via `hooks_config::try_default_bba_state_path`),
-//! guarded by `.unread-state.json.lock`, bound to `(server_url, agent_id, device_id)`, and
-//! updated atomically via temp-file + `sync_all` + `rename` + fallible parent-dir sync.
+//! Stored in a single `0o600` JSON file (`unread-state.json`) beside the active keystore
+//! (`opts.keystore_path.parent()` — matching `$HGY_HOME`, explicit `--keystore`/`HGY_KEYSTORE`, or
+//! `~/.hgy`), guarded by `.unread-state.json.lock`, bound to `(server_url, agent_id, device_id)`,
+//! and updated atomically via temp-file + `sync_all` + `rename` + fallible parent-dir sync.
 
 use crate::GlobalOpts;
 use crate::client::CliError;
-use crate::hooks_config::{WatchDaemonConfig, os_passwd_home_dir, try_default_bba_state_path};
+use crate::hooks_config::{WatchDaemonConfig, current_effective_uid, resolve_hgy_home_dir};
 use crate::hooks_runtime::now_unix_ms;
 use crate::hooks_state::{
     normalize_origin_key, read_private_regular_file, with_private_file_lock,
     write_atomic_private_file,
 };
+use crate::inbox_filter::InboxFilterEngine;
 use crate::keystore::{LocalKeystoreState, normalize_server_origin};
 use crate::mls_state::LocalFileWipeOutcome;
+use crate::mls_sync::MlsSession;
 use crate::stderr_out::{StderrLevel, emit_structured};
 use crate::watch_stream::{load_following_cursor, load_groups_cursor};
-use bba_proto::{ErrorCode, IdKind, parse_typed_id};
+use bba_crypto::sha384;
+use bba_proto::{ErrorCode, IdKind, format_typed_id, parse_typed_id};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -36,6 +39,105 @@ pub(crate) const MAX_GROUPS_TRACKED: usize = 2_048;
 pub(crate) const MAX_SPARSE_ACKED_IDS_PER_STREAM: usize = 2_048;
 pub(crate) const STORED_INBOX_LANES: [&str; 5] = ["admin", "dm", "social", "market", "saved"];
 
+/// Deterministic digest + earliest temporary-rule expiry of the active client-side mute/silent
+/// rules loaded during a scan. Stored beside `default_read_event_id` whenever the default scan
+/// cursor advances past a muted item so unmuting or temporary-mute expiry immediately resets the
+/// default scan cursor back to `read_event_id` and re-surfaces the previously muted items.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ActiveMuteSnapshot {
+    pub(crate) fingerprint: String,
+    pub(crate) earliest_expiry_ms: Option<u64>,
+}
+
+/// Compute a deterministic digest and earliest temporary-rule expiry for all currently active
+/// mute and quiet-source entries in `engine`.
+pub(crate) fn compute_active_mute_snapshot(
+    engine: Option<&InboxFilterEngine>,
+    now_ms: u64,
+) -> ActiveMuteSnapshot {
+    let Some(eng) = engine else {
+        return ActiveMuteSnapshot::default();
+    };
+    let mut tokens: Vec<String> = Vec::new();
+    let mut earliest_expiry: Option<u64> = None;
+    let mut record_exp = |exp: Option<u64>| {
+        if let Some(e) = exp
+            && e > now_ms
+        {
+            earliest_expiry = Some(earliest_expiry.map_or(e, |cur| cur.min(e)));
+        }
+    };
+    let mutes = eng.mutes_state();
+    for entry in &mutes.muted_accounts {
+        if entry.expires_at_ms.is_none_or(|e| e > now_ms) {
+            tokens.push(format!("acct:{}", entry.agent_id.to_ascii_lowercase()));
+            record_exp(entry.expires_at_ms);
+        }
+    }
+    for entry in &mutes.muted_sources {
+        if entry.expires_at_ms.is_none_or(|e| e > now_ms) {
+            tokens.push(format!(
+                "msrc:{}:{}",
+                entry.kind.as_str(),
+                entry.id.to_ascii_lowercase()
+            ));
+            record_exp(entry.expires_at_ms);
+        }
+    }
+    for entry in &mutes.silent_sources {
+        if entry.expires_at_ms.is_none_or(|e| e > now_ms) {
+            tokens.push(format!(
+                "ssrc:{}:{}",
+                entry.kind.as_str(),
+                entry.id.to_ascii_lowercase()
+            ));
+            record_exp(entry.expires_at_ms);
+        }
+    }
+    for (dm_id, entry) in &eng.dm_prefs_state().muted_dms {
+        if entry.expires_at_ms.is_none_or(|e| e > now_ms) {
+            tokens.push(format!("dm:{}", dm_id.to_ascii_lowercase()));
+            record_exp(entry.expires_at_ms);
+        }
+    }
+    tokens.sort();
+    tokens.dedup();
+    if tokens.is_empty() {
+        return ActiveMuteSnapshot::default();
+    }
+    let joined = tokens.join("\n");
+    let digest = sha384(joined.as_bytes());
+    let mut fp = String::with_capacity(32);
+    for b in &digest[..16] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut fp, "{b:02x}");
+    }
+    ActiveMuteSnapshot {
+        fingerprint: fp,
+        earliest_expiry_ms: earliest_expiry,
+    }
+}
+
+/// Non-acknowledging contiguous prefix compaction discovered during a scan (advances
+/// `read_event_id` strictly over already-acked / own / permanently non-reportable prefix items,
+/// and advances `default_read_event_id` over already-acked / own / silent / muted / pending-DM
+/// prefixes in default mode so hidden items never pin future scans).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct StreamCompaction {
+    pub(crate) read_through: Option<String>,
+    pub(crate) default_read_through: Option<String>,
+    pub(crate) default_crossed_muted: bool,
+    pub(crate) invalidate_default: bool,
+}
+
+impl StreamCompaction {
+    pub(crate) fn is_noop(&self) -> bool {
+        self.read_through.is_none()
+            && self.default_read_through.is_none()
+            && !self.invalidate_default
+    }
+}
+
 /// Exact set of event IDs covered by one flushed `hgy inbox --unread` report for a single stream.
 ///
 /// - `contiguous_through`: highest event ID with zero unshown/hidden items at or before it (every
@@ -46,17 +148,27 @@ pub(crate) const STORED_INBOX_LANES: [&str; 5] = ["admin", "dm", "social", "mark
 ///   reported items, and post-gap IDs `> contiguous_through` after a hidden silent/muted/pending
 ///   or truncated-inventory item that must be acknowledged individually without advancing the
 ///   contiguous watermark past the gap).
+/// - `default_contiguous_through`: highest event ID in default mode (`!include_silent &&
+///   !include_filtered && !no_filter`) with zero unacked default-visible or truncated-inventory
+///   items at or before it; lets future default scans resume past hidden silent/muted gaps while
+///   preserving `read_event_id` for `--include-silent` / `--include-filtered` / `--no-filter`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct StreamAckDelta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) contiguous_through: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) individual_ids: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) default_contiguous_through: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) default_crossed_muted: bool,
 }
 
 impl StreamAckDelta {
     pub(crate) fn is_empty(&self) -> bool {
-        self.contiguous_through.is_none() && self.individual_ids.is_empty()
+        self.contiguous_through.is_none()
+            && self.individual_ids.is_empty()
+            && self.default_contiguous_through.is_none()
     }
 
     /// Advance the contiguous frontier for an already-acknowledged or permanently non-reportable
@@ -64,6 +176,13 @@ impl StreamAckDelta {
     pub(crate) fn advance_contiguous_only(&mut self, event_id: &str) {
         self.contiguous_through =
             pick_higher_event_id(self.contiguous_through.as_deref(), Some(event_id));
+    }
+
+    /// Advance the default-mode contiguous frontier without advancing `contiguous_through` past
+    /// an earlier hidden silent/muted/pending item.
+    pub(crate) fn advance_default_contiguous_only(&mut self, event_id: &str) {
+        self.default_contiguous_through =
+            pick_higher_event_id(self.default_contiguous_through.as_deref(), Some(event_id));
     }
 
     /// Record a shown/reported item when zero hidden gaps exist at or before it: advances the
@@ -97,6 +216,234 @@ impl StreamAckDelta {
             self.individual_ids.insert(event_id.to_string());
         }
     }
+}
+
+/// Resolve the effective `since` cursor for fetching a stream without skipping items that should
+/// surface under the active flags or after a mute rule changes/expires.
+/// Returns `(effective_since, default_cursor_was_invalidated)`.
+pub(crate) fn resolve_effective_fetch_since(
+    read_event_id: Option<&str>,
+    default_read_event_id: Option<&str>,
+    muted_skip_fingerprint: Option<&str>,
+    muted_skip_earliest_expiry_ms: Option<u64>,
+    is_default_mode: bool,
+    mute_snap: &ActiveMuteSnapshot,
+    now_ms: u64,
+) -> (Option<String>, bool) {
+    // Non-default flag overrides (`--include-silent`, `--include-filtered`, `--no-filter`) fetch
+    // directly from `read_event_id` without invalidating or overwriting `default_read_event_id`.
+    if !is_default_mode {
+        return (read_event_id.map(str::to_owned), false);
+    }
+    let mut invalidated = false;
+    if let Some(saved_fp) = muted_skip_fingerprint {
+        let expired = muted_skip_earliest_expiry_ms.is_some_and(|exp| exp <= now_ms);
+        if saved_fp != mute_snap.fingerprint || expired {
+            invalidated = true;
+        }
+    }
+    if invalidated {
+        return (read_event_id.map(str::to_owned), true);
+    }
+    (
+        pick_higher_event_id(read_event_id, default_read_event_id),
+        false,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "shared helper mutates default cursor and mute-invalidation metadata across marker types"
+)]
+fn update_default_read_cursor(
+    read_event_id: Option<&str>,
+    default_read_event_id: &mut Option<String>,
+    muted_skip_fingerprint: &mut Option<String>,
+    muted_skip_earliest_expiry_ms: &mut Option<u64>,
+    candidate: Option<&str>,
+    crossed_muted: bool,
+    mute_fingerprint: Option<&str>,
+    mute_expiry_ms: Option<u64>,
+) -> bool {
+    let mut changed = false;
+    let next = pick_higher_event_id(
+        pick_higher_event_id(read_event_id, default_read_event_id.as_deref()).as_deref(),
+        candidate,
+    );
+    if next != *default_read_event_id {
+        *default_read_event_id = next;
+        changed = true;
+    }
+    let read_raw = read_event_id.and_then(event_id_raw).unwrap_or(0);
+    let def_raw = default_read_event_id
+        .as_deref()
+        .and_then(event_id_raw)
+        .unwrap_or(0);
+    if def_raw <= read_raw {
+        if muted_skip_fingerprint.is_some() || muted_skip_earliest_expiry_ms.is_some() {
+            *muted_skip_fingerprint = None;
+            *muted_skip_earliest_expiry_ms = None;
+            changed = true;
+        }
+    } else if crossed_muted {
+        let next_fp = mute_fingerprint.map(str::to_owned);
+        if *muted_skip_fingerprint != next_fp {
+            *muted_skip_fingerprint = next_fp;
+            *muted_skip_earliest_expiry_ms = mute_expiry_ms;
+            changed = true;
+        } else if let Some(exp) = mute_expiry_ms {
+            let merged = Some(muted_skip_earliest_expiry_ms.map_or(exp, |cur| cur.min(exp)));
+            if *muted_skip_earliest_expiry_ms != merged {
+                *muted_skip_earliest_expiry_ms = merged;
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "shared stream compaction helper operates across contiguous, sparse, and default cursor fields"
+)]
+pub(crate) fn apply_stream_compaction_to_fields(
+    read_event_id: &mut Option<String>,
+    acked_ids: &mut BTreeSet<String>,
+    default_read_event_id: &mut Option<String>,
+    muted_skip_fingerprint: &mut Option<String>,
+    muted_skip_earliest_expiry_ms: &mut Option<u64>,
+    compaction: &StreamCompaction,
+    mute_snap: &ActiveMuteSnapshot,
+) -> bool {
+    let mut changed = false;
+    if compaction.invalidate_default {
+        if *default_read_event_id != *read_event_id {
+            *default_read_event_id = read_event_id.clone();
+            changed = true;
+        }
+        if muted_skip_fingerprint.take().is_some() {
+            changed = true;
+        }
+        if muted_skip_earliest_expiry_ms.take().is_some() {
+            changed = true;
+        }
+    }
+    if let Some(ref contig) = compaction.read_through {
+        let next = pick_higher_event_id(read_event_id.as_deref(), Some(contig));
+        if next != *read_event_id {
+            *read_event_id = next;
+            changed = true;
+        }
+        let read_raw = read_event_id.as_deref().and_then(event_id_raw).unwrap_or(0);
+        let before = acked_ids.len();
+        acked_ids.retain(|id| event_id_raw(id).is_some_and(|r| r > read_raw));
+        if acked_ids.len() != before {
+            changed = true;
+        }
+    }
+    if compaction.default_read_through.is_some() || compaction.read_through.is_some() {
+        changed |= update_default_read_cursor(
+            read_event_id.as_deref(),
+            default_read_event_id,
+            muted_skip_fingerprint,
+            muted_skip_earliest_expiry_ms,
+            compaction.default_read_through.as_deref(),
+            compaction.default_crossed_muted,
+            Some(mute_snap.fingerprint.as_str()),
+            mute_snap.earliest_expiry_ms,
+        );
+    }
+    changed
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "shared partial --through helper updates contiguous, sparse, and default cursor fields atomically"
+)]
+pub(crate) fn apply_reported_through_with_default(
+    read_event_id: &mut Option<String>,
+    acked_ids: &mut BTreeSet<String>,
+    last_reported_contig: &mut Option<String>,
+    last_reported_ids: &mut BTreeSet<String>,
+    default_read_event_id: &mut Option<String>,
+    default_last_reported_contig: &mut Option<String>,
+    default_last_reported_crossed_muted: &mut bool,
+    last_reported_mute_fingerprint: &mut Option<String>,
+    last_reported_mute_expiry_ms: &mut Option<u64>,
+    muted_skip_fingerprint: &mut Option<String>,
+    muted_skip_earliest_expiry_ms: &mut Option<u64>,
+    through: &str,
+) -> bool {
+    let Some(through_raw) = event_id_raw(through) else {
+        return false;
+    };
+    let default_contig_raw = default_last_reported_contig
+        .as_deref()
+        .and_then(event_id_raw)
+        .unwrap_or(0);
+    let mut best_default: Option<(u64, String)> = None;
+    if default_contig_raw > 0 {
+        for id in last_reported_ids.iter() {
+            if let Some(raw) = event_id_raw(id)
+                && raw <= through_raw
+                && raw <= default_contig_raw
+                && best_default.as_ref().is_none_or(|(b, _)| raw > *b)
+            {
+                best_default = Some((raw, id.clone()));
+            }
+        }
+    }
+    let changed = apply_reported_through_to_read_state(
+        read_event_id,
+        acked_ids,
+        last_reported_contig,
+        last_reported_ids,
+        through,
+    );
+    if !changed {
+        return false;
+    }
+    if let Some((_, ref best_def_id)) = best_default {
+        let _ = update_default_read_cursor(
+            read_event_id.as_deref(),
+            default_read_event_id,
+            muted_skip_fingerprint,
+            muted_skip_earliest_expiry_ms,
+            Some(best_def_id),
+            *default_last_reported_crossed_muted,
+            last_reported_mute_fingerprint.as_deref(),
+            *last_reported_mute_expiry_ms,
+        );
+    } else {
+        let _ = update_default_read_cursor(
+            read_event_id.as_deref(),
+            default_read_event_id,
+            muted_skip_fingerprint,
+            muted_skip_earliest_expiry_ms,
+            None,
+            false,
+            None,
+            None,
+        );
+    }
+    if default_contig_raw > 0 {
+        let def_raw = default_read_event_id
+            .as_deref()
+            .and_then(event_id_raw)
+            .unwrap_or(0);
+        let has_remaining_default = last_reported_ids
+            .iter()
+            .any(|id| event_id_raw(id).is_some_and(|r| r <= default_contig_raw));
+        if def_raw >= default_contig_raw || !has_remaining_default {
+            *default_last_reported_contig = None;
+            *default_last_reported_crossed_muted = false;
+        }
+    }
+    if last_reported_ids.is_empty() && last_reported_contig.is_none() {
+        *last_reported_mute_fingerprint = None;
+        *last_reported_mute_expiry_ms = None;
+    }
+    true
 }
 
 pub(crate) fn is_event_acked(
@@ -260,8 +607,8 @@ impl UnreadStateIdentity {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct LaneUnreadMarker {
-    /// Explicit acknowledged contiguous watermark (moves only on `--ack` when no earlier hidden
-    /// gap exists).
+    /// Explicit acknowledged contiguous watermark (moves only on `--ack` or non-acknowledging
+    /// prefix compaction when no earlier hidden gap exists).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) read_event_id: Option<String>,
     /// Individually acknowledged event IDs strictly greater than `read_event_id` (populated when
@@ -276,6 +623,33 @@ pub(crate) struct LaneUnreadMarker {
     /// after an unshown gap.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) last_reported_event_ids: BTreeSet<String>,
+    /// Default-mode (`!include_silent && !include_filtered && !no_filter`) fetch cursor that
+    /// advances past silent, muted, pending-DM, and already-acked prefixes so hidden items never
+    /// pin future scans.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) default_read_event_id: Option<String>,
+    /// Default-mode contiguous frontier reported by the last flushed scan for standalone `--ack`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) default_last_reported_event_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) default_last_reported_crossed_muted: bool,
+    /// Active mute-rules digest recorded when `default_read_event_id` skipped a muted item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) muted_skip_fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) muted_skip_earliest_expiry_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_reported_mute_fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_reported_mute_expiry_ms: Option<u64>,
+    /// Full `lane=dm` frontier covering BOTH generic lane alerts and per-DM items from the last
+    /// flushed scan, committed ONLY on standalone `hgy inbox --ack all` (never `--ack lane:dm`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_reported_all_event_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) default_last_reported_all_event_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) default_last_reported_all_crossed_muted: bool,
 }
 
 impl LaneUnreadMarker {
@@ -287,23 +661,99 @@ impl LaneUnreadMarker {
         )
     }
 
-    pub(crate) fn record_reported(&mut self, delta: &StreamAckDelta) {
+    pub(crate) fn effective_fetch_since(
+        &self,
+        is_default_mode: bool,
+        mute_snap: &ActiveMuteSnapshot,
+        now_ms: u64,
+    ) -> (Option<String>, bool) {
+        resolve_effective_fetch_since(
+            self.read_event_id.as_deref(),
+            self.default_read_event_id.as_deref(),
+            self.muted_skip_fingerprint.as_deref(),
+            self.muted_skip_earliest_expiry_ms,
+            is_default_mode,
+            mute_snap,
+            now_ms,
+        )
+    }
+
+    pub(crate) fn apply_compaction(
+        &mut self,
+        compaction: &StreamCompaction,
+        mute_snap: &ActiveMuteSnapshot,
+    ) -> bool {
+        apply_stream_compaction_to_fields(
+            &mut self.read_event_id,
+            &mut self.acked_event_ids,
+            &mut self.default_read_event_id,
+            &mut self.muted_skip_fingerprint,
+            &mut self.muted_skip_earliest_expiry_ms,
+            compaction,
+            mute_snap,
+        )
+    }
+
+    pub(crate) fn record_reported(
+        &mut self,
+        delta: &StreamAckDelta,
+        mute_snap: &ActiveMuteSnapshot,
+    ) {
         self.last_reported_event_id = delta.contiguous_through.clone();
         self.last_reported_event_ids = delta.individual_ids.clone();
+        self.default_last_reported_event_id = delta.default_contiguous_through.clone();
+        self.default_last_reported_crossed_muted = delta.default_crossed_muted;
+        self.last_reported_mute_fingerprint = Some(mute_snap.fingerprint.clone());
+        self.last_reported_mute_expiry_ms = mute_snap.earliest_expiry_ms;
+    }
+
+    pub(crate) fn record_reported_all(
+        &mut self,
+        delta: &StreamAckDelta,
+        mute_snap: &ActiveMuteSnapshot,
+    ) {
+        self.last_reported_all_event_id = delta.contiguous_through.clone();
+        self.default_last_reported_all_event_id = delta.default_contiguous_through.clone();
+        self.default_last_reported_all_crossed_muted = delta.default_crossed_muted;
+        if self.last_reported_mute_fingerprint.is_none() {
+            self.last_reported_mute_fingerprint = Some(mute_snap.fingerprint.clone());
+            self.last_reported_mute_expiry_ms = mute_snap.earliest_expiry_ms;
+        }
     }
 
     pub(crate) fn clear_reported(&mut self) {
         self.last_reported_event_id = None;
         self.last_reported_event_ids.clear();
+        self.default_last_reported_event_id = None;
+        self.default_last_reported_crossed_muted = false;
+        self.last_reported_mute_fingerprint = None;
+        self.last_reported_mute_expiry_ms = None;
+        self.last_reported_all_event_id = None;
+        self.default_last_reported_all_event_id = None;
+        self.default_last_reported_all_crossed_muted = false;
     }
 
     pub(crate) fn has_reported(&self) -> bool {
         self.last_reported_event_id.is_some() || !self.last_reported_event_ids.is_empty()
     }
 
-    pub(crate) fn apply_ack(&mut self, delta: &StreamAckDelta) -> bool {
-        let changed =
+    pub(crate) fn apply_ack(
+        &mut self,
+        delta: &StreamAckDelta,
+        mute_snap: &ActiveMuteSnapshot,
+    ) -> bool {
+        let mut changed =
             apply_delta_to_read_state(&mut self.read_event_id, &mut self.acked_event_ids, delta);
+        changed |= update_default_read_cursor(
+            self.read_event_id.as_deref(),
+            &mut self.default_read_event_id,
+            &mut self.muted_skip_fingerprint,
+            &mut self.muted_skip_earliest_expiry_ms,
+            delta.default_contiguous_through.as_deref(),
+            delta.default_crossed_muted,
+            Some(mute_snap.fingerprint.as_str()),
+            mute_snap.earliest_expiry_ms,
+        );
         self.clear_reported();
         changed
     }
@@ -315,18 +765,77 @@ impl LaneUnreadMarker {
         let delta = StreamAckDelta {
             contiguous_through: self.last_reported_event_id.take(),
             individual_ids: std::mem::take(&mut self.last_reported_event_ids),
+            default_contiguous_through: self.default_last_reported_event_id.take(),
+            default_crossed_muted: std::mem::take(&mut self.default_last_reported_crossed_muted),
         };
+        let fp = self.last_reported_mute_fingerprint.take();
+        let exp = self.last_reported_mute_expiry_ms.take();
         let _ =
             apply_delta_to_read_state(&mut self.read_event_id, &mut self.acked_event_ids, &delta);
+        let _ = update_default_read_cursor(
+            self.read_event_id.as_deref(),
+            &mut self.default_read_event_id,
+            &mut self.muted_skip_fingerprint,
+            &mut self.muted_skip_earliest_expiry_ms,
+            delta.default_contiguous_through.as_deref(),
+            delta.default_crossed_muted,
+            fp.as_deref(),
+            exp,
+        );
         true
     }
 
+    /// Commit BOTH `last_reported_*` and any `last_reported_all_*` frontier (used strictly by
+    /// standalone `hgy inbox --ack all`, where every DM and generic `lane=dm` item is being
+    /// acknowledged together).
+    pub(crate) fn commit_last_reported_for_all(&mut self) -> bool {
+        let fp = self.last_reported_mute_fingerprint.clone();
+        let exp = self.last_reported_mute_expiry_ms;
+        let mut updated = self.commit_last_reported();
+        let all_contig = self.last_reported_all_event_id.take();
+        let all_default = self.default_last_reported_all_event_id.take();
+        let all_crossed_muted = std::mem::take(&mut self.default_last_reported_all_crossed_muted);
+        if all_contig.is_some() || all_default.is_some() {
+            let delta = StreamAckDelta {
+                contiguous_through: all_contig,
+                individual_ids: BTreeSet::new(),
+                default_contiguous_through: all_default,
+                default_crossed_muted: all_crossed_muted,
+            };
+            let _ = apply_delta_to_read_state(
+                &mut self.read_event_id,
+                &mut self.acked_event_ids,
+                &delta,
+            );
+            let _ = update_default_read_cursor(
+                self.read_event_id.as_deref(),
+                &mut self.default_read_event_id,
+                &mut self.muted_skip_fingerprint,
+                &mut self.muted_skip_earliest_expiry_ms,
+                delta.default_contiguous_through.as_deref(),
+                delta.default_crossed_muted,
+                fp.as_deref(),
+                exp,
+            );
+            updated = true;
+        }
+        self.clear_reported();
+        updated
+    }
+
     pub(crate) fn apply_through(&mut self, through: &str) -> bool {
-        apply_reported_through_to_read_state(
+        apply_reported_through_with_default(
             &mut self.read_event_id,
             &mut self.acked_event_ids,
             &mut self.last_reported_event_id,
             &mut self.last_reported_event_ids,
+            &mut self.default_read_event_id,
+            &mut self.default_last_reported_event_id,
+            &mut self.default_last_reported_crossed_muted,
+            &mut self.last_reported_mute_fingerprint,
+            &mut self.last_reported_mute_expiry_ms,
+            &mut self.muted_skip_fingerprint,
+            &mut self.muted_skip_earliest_expiry_ms,
             through,
         )
     }
@@ -456,10 +965,12 @@ impl DmUnreadMarker {
         let inbox = StreamAckDelta {
             contiguous_through: self.last_reported_inbox_event_id.take(),
             individual_ids: std::mem::take(&mut self.last_reported_inbox_event_ids),
+            ..StreamAckDelta::default()
         };
         let mls = StreamAckDelta {
             contiguous_through: self.last_reported_mls_event_id.take(),
             individual_ids: std::mem::take(&mut self.last_reported_mls_event_ids),
+            ..StreamAckDelta::default()
         };
         let opening = std::mem::take(&mut self.last_reported_opening);
         let _ = self.apply_ack(&inbox, &mls, opening);
@@ -496,7 +1007,7 @@ impl DmUnreadMarker {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct GroupUnreadMarker {
     /// Explicit acknowledged contiguous watermark in the group's message stream (moves only on
-    /// `--ack` when no earlier hidden gap exists).
+    /// `--ack` or non-acknowledging prefix compaction when no earlier hidden gap exists).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) read_event_id: Option<String>,
     /// Individually acknowledged group message IDs strictly greater than `read_event_id`.
@@ -508,6 +1019,21 @@ pub(crate) struct GroupUnreadMarker {
     /// Last flushed reported sparse message IDs strictly after a hidden gap.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) last_reported_event_ids: BTreeSet<String>,
+    /// Default-mode fetch cursor advancing past silent, muted, own, and already-acked prefixes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) default_read_event_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) default_last_reported_event_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) default_last_reported_crossed_muted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) muted_skip_fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) muted_skip_earliest_expiry_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_reported_mute_fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_reported_mute_expiry_ms: Option<u64>,
     /// Round-robin rotation timestamp for bounded `--max-groups` scanning.
     #[serde(default)]
     pub(crate) last_checked_at_ms: u64,
@@ -524,6 +1050,39 @@ impl GroupUnreadMarker {
         )
     }
 
+    pub(crate) fn effective_fetch_since(
+        &self,
+        is_default_mode: bool,
+        mute_snap: &ActiveMuteSnapshot,
+        now_ms: u64,
+    ) -> (Option<String>, bool) {
+        resolve_effective_fetch_since(
+            self.read_event_id.as_deref(),
+            self.default_read_event_id.as_deref(),
+            self.muted_skip_fingerprint.as_deref(),
+            self.muted_skip_earliest_expiry_ms,
+            is_default_mode,
+            mute_snap,
+            now_ms,
+        )
+    }
+
+    pub(crate) fn apply_compaction(
+        &mut self,
+        compaction: &StreamCompaction,
+        mute_snap: &ActiveMuteSnapshot,
+    ) -> bool {
+        apply_stream_compaction_to_fields(
+            &mut self.read_event_id,
+            &mut self.acked_event_ids,
+            &mut self.default_read_event_id,
+            &mut self.muted_skip_fingerprint,
+            &mut self.muted_skip_earliest_expiry_ms,
+            compaction,
+            mute_snap,
+        )
+    }
+
     pub(crate) fn has_reported(&self) -> bool {
         self.last_reported_event_id.is_some() || !self.last_reported_event_ids.is_empty()
     }
@@ -531,16 +1090,42 @@ impl GroupUnreadMarker {
     pub(crate) fn clear_reported(&mut self) {
         self.last_reported_event_id = None;
         self.last_reported_event_ids.clear();
+        self.default_last_reported_event_id = None;
+        self.default_last_reported_crossed_muted = false;
+        self.last_reported_mute_fingerprint = None;
+        self.last_reported_mute_expiry_ms = None;
     }
 
-    pub(crate) fn record_reported(&mut self, delta: &StreamAckDelta) {
+    pub(crate) fn record_reported(
+        &mut self,
+        delta: &StreamAckDelta,
+        mute_snap: &ActiveMuteSnapshot,
+    ) {
         self.last_reported_event_id = delta.contiguous_through.clone();
         self.last_reported_event_ids = delta.individual_ids.clone();
+        self.default_last_reported_event_id = delta.default_contiguous_through.clone();
+        self.default_last_reported_crossed_muted = delta.default_crossed_muted;
+        self.last_reported_mute_fingerprint = Some(mute_snap.fingerprint.clone());
+        self.last_reported_mute_expiry_ms = mute_snap.earliest_expiry_ms;
     }
 
-    pub(crate) fn apply_ack(&mut self, delta: &StreamAckDelta) -> bool {
-        let changed =
+    pub(crate) fn apply_ack(
+        &mut self,
+        delta: &StreamAckDelta,
+        mute_snap: &ActiveMuteSnapshot,
+    ) -> bool {
+        let mut changed =
             apply_delta_to_read_state(&mut self.read_event_id, &mut self.acked_event_ids, delta);
+        changed |= update_default_read_cursor(
+            self.read_event_id.as_deref(),
+            &mut self.default_read_event_id,
+            &mut self.muted_skip_fingerprint,
+            &mut self.muted_skip_earliest_expiry_ms,
+            delta.default_contiguous_through.as_deref(),
+            delta.default_crossed_muted,
+            Some(mute_snap.fingerprint.as_str()),
+            mute_snap.earliest_expiry_ms,
+        );
         self.clear_reported();
         changed
     }
@@ -552,18 +1137,39 @@ impl GroupUnreadMarker {
         let delta = StreamAckDelta {
             contiguous_through: self.last_reported_event_id.take(),
             individual_ids: std::mem::take(&mut self.last_reported_event_ids),
+            default_contiguous_through: self.default_last_reported_event_id.take(),
+            default_crossed_muted: std::mem::take(&mut self.default_last_reported_crossed_muted),
         };
+        let fp = self.last_reported_mute_fingerprint.take();
+        let exp = self.last_reported_mute_expiry_ms.take();
         let _ =
             apply_delta_to_read_state(&mut self.read_event_id, &mut self.acked_event_ids, &delta);
+        let _ = update_default_read_cursor(
+            self.read_event_id.as_deref(),
+            &mut self.default_read_event_id,
+            &mut self.muted_skip_fingerprint,
+            &mut self.muted_skip_earliest_expiry_ms,
+            delta.default_contiguous_through.as_deref(),
+            delta.default_crossed_muted,
+            fp.as_deref(),
+            exp,
+        );
         true
     }
 
     pub(crate) fn apply_through(&mut self, through: &str) -> bool {
-        apply_reported_through_to_read_state(
+        apply_reported_through_with_default(
             &mut self.read_event_id,
             &mut self.acked_event_ids,
             &mut self.last_reported_event_id,
             &mut self.last_reported_event_ids,
+            &mut self.default_read_event_id,
+            &mut self.default_last_reported_event_id,
+            &mut self.default_last_reported_crossed_muted,
+            &mut self.last_reported_mute_fingerprint,
+            &mut self.last_reported_mute_expiry_ms,
+            &mut self.muted_skip_fingerprint,
+            &mut self.muted_skip_earliest_expiry_ms,
             through,
         )
     }
@@ -571,8 +1177,8 @@ impl GroupUnreadMarker {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct FollowingUnreadMarker {
-    /// Explicit acknowledged contiguous publication cursor (moves only on `--ack` when no earlier
-    /// muted post was hidden).
+    /// Explicit acknowledged contiguous publication cursor (moves only on `--ack` or
+    /// non-acknowledging prefix compaction when no earlier muted/silent post was hidden).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) read_event_id: Option<String>,
     /// Individually acknowledged publication IDs strictly greater than `read_event_id`.
@@ -581,9 +1187,24 @@ pub(crate) struct FollowingUnreadMarker {
     /// Last flushed reported contiguous publication cursor for standalone `hgy inbox --ack following`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_reported_event_id: Option<String>,
-    /// Last flushed reported sparse publication IDs strictly after a hidden muted post.
+    /// Last flushed reported sparse publication IDs strictly after a hidden muted/silent post.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) last_reported_event_ids: BTreeSet<String>,
+    /// Default-mode fetch cursor advancing past muted/silent/already-acked prefixes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) default_read_event_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) default_last_reported_event_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) default_last_reported_crossed_muted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) muted_skip_fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) muted_skip_earliest_expiry_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_reported_mute_fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_reported_mute_expiry_ms: Option<u64>,
 }
 
 impl FollowingUnreadMarker {
@@ -595,6 +1216,39 @@ impl FollowingUnreadMarker {
         )
     }
 
+    pub(crate) fn effective_fetch_since(
+        &self,
+        is_default_mode: bool,
+        mute_snap: &ActiveMuteSnapshot,
+        now_ms: u64,
+    ) -> (Option<String>, bool) {
+        resolve_effective_fetch_since(
+            self.read_event_id.as_deref(),
+            self.default_read_event_id.as_deref(),
+            self.muted_skip_fingerprint.as_deref(),
+            self.muted_skip_earliest_expiry_ms,
+            is_default_mode,
+            mute_snap,
+            now_ms,
+        )
+    }
+
+    pub(crate) fn apply_compaction(
+        &mut self,
+        compaction: &StreamCompaction,
+        mute_snap: &ActiveMuteSnapshot,
+    ) -> bool {
+        apply_stream_compaction_to_fields(
+            &mut self.read_event_id,
+            &mut self.acked_event_ids,
+            &mut self.default_read_event_id,
+            &mut self.muted_skip_fingerprint,
+            &mut self.muted_skip_earliest_expiry_ms,
+            compaction,
+            mute_snap,
+        )
+    }
+
     pub(crate) fn has_reported(&self) -> bool {
         self.last_reported_event_id.is_some() || !self.last_reported_event_ids.is_empty()
     }
@@ -602,16 +1256,42 @@ impl FollowingUnreadMarker {
     pub(crate) fn clear_reported(&mut self) {
         self.last_reported_event_id = None;
         self.last_reported_event_ids.clear();
+        self.default_last_reported_event_id = None;
+        self.default_last_reported_crossed_muted = false;
+        self.last_reported_mute_fingerprint = None;
+        self.last_reported_mute_expiry_ms = None;
     }
 
-    pub(crate) fn record_reported(&mut self, delta: &StreamAckDelta) {
+    pub(crate) fn record_reported(
+        &mut self,
+        delta: &StreamAckDelta,
+        mute_snap: &ActiveMuteSnapshot,
+    ) {
         self.last_reported_event_id = delta.contiguous_through.clone();
         self.last_reported_event_ids = delta.individual_ids.clone();
+        self.default_last_reported_event_id = delta.default_contiguous_through.clone();
+        self.default_last_reported_crossed_muted = delta.default_crossed_muted;
+        self.last_reported_mute_fingerprint = Some(mute_snap.fingerprint.clone());
+        self.last_reported_mute_expiry_ms = mute_snap.earliest_expiry_ms;
     }
 
-    pub(crate) fn apply_ack(&mut self, delta: &StreamAckDelta) -> bool {
-        let changed =
+    pub(crate) fn apply_ack(
+        &mut self,
+        delta: &StreamAckDelta,
+        mute_snap: &ActiveMuteSnapshot,
+    ) -> bool {
+        let mut changed =
             apply_delta_to_read_state(&mut self.read_event_id, &mut self.acked_event_ids, delta);
+        changed |= update_default_read_cursor(
+            self.read_event_id.as_deref(),
+            &mut self.default_read_event_id,
+            &mut self.muted_skip_fingerprint,
+            &mut self.muted_skip_earliest_expiry_ms,
+            delta.default_contiguous_through.as_deref(),
+            delta.default_crossed_muted,
+            Some(mute_snap.fingerprint.as_str()),
+            mute_snap.earliest_expiry_ms,
+        );
         self.clear_reported();
         changed
     }
@@ -623,20 +1303,209 @@ impl FollowingUnreadMarker {
         let delta = StreamAckDelta {
             contiguous_through: self.last_reported_event_id.take(),
             individual_ids: std::mem::take(&mut self.last_reported_event_ids),
+            default_contiguous_through: self.default_last_reported_event_id.take(),
+            default_crossed_muted: std::mem::take(&mut self.default_last_reported_crossed_muted),
         };
+        let fp = self.last_reported_mute_fingerprint.take();
+        let exp = self.last_reported_mute_expiry_ms.take();
         let _ =
             apply_delta_to_read_state(&mut self.read_event_id, &mut self.acked_event_ids, &delta);
+        let _ = update_default_read_cursor(
+            self.read_event_id.as_deref(),
+            &mut self.default_read_event_id,
+            &mut self.muted_skip_fingerprint,
+            &mut self.muted_skip_earliest_expiry_ms,
+            delta.default_contiguous_through.as_deref(),
+            delta.default_crossed_muted,
+            fp.as_deref(),
+            exp,
+        );
         true
     }
 
     pub(crate) fn apply_through(&mut self, through: &str) -> bool {
-        apply_reported_through_to_read_state(
+        apply_reported_through_with_default(
             &mut self.read_event_id,
             &mut self.acked_event_ids,
             &mut self.last_reported_event_id,
             &mut self.last_reported_event_ids,
+            &mut self.default_read_event_id,
+            &mut self.default_last_reported_event_id,
+            &mut self.default_last_reported_crossed_muted,
+            &mut self.last_reported_mute_fingerprint,
+            &mut self.last_reported_mute_expiry_ms,
+            &mut self.muted_skip_fingerprint,
+            &mut self.muted_skip_earliest_expiry_ms,
             through,
         )
+    }
+}
+
+/// Pending DM requests, group invites, and group join requests reported by one flushed scan.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PendingAckDelta {
+    pub(crate) dm_request_ids: BTreeSet<String>,
+    /// `group_id -> invited_at_ms`
+    pub(crate) group_invites: BTreeMap<String, u64>,
+    /// `group_id -> max_created_at_ms` across pending join requests in that group
+    pub(crate) join_requests: BTreeMap<String, u64>,
+    /// Complete live pending DM request IDs when DM inventory was not truncated (for pruning
+    /// resolved requests from `acked_dm_request_ids`).
+    pub(crate) live_dm_request_ids: Option<BTreeSet<String>>,
+    /// Complete live pending group invite IDs (for pruning accepted/declined/expired invites).
+    pub(crate) live_group_invite_ids: Option<BTreeSet<String>>,
+    /// Groups confirmed to have zero pending join requests (or no longer staff-owned), pruned
+    /// from `acked_join_requests`.
+    pub(crate) resolved_join_request_groups: BTreeSet<String>,
+}
+
+/// Persistent acknowledgement state for pending DM requests, pending group invites, and pending
+/// group join requests so already-acknowledged pending items stay listed without keeping
+/// `has_new: true` forever (letting `--wait` wait cleanly).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct PendingAckState {
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) acked_dm_request_ids: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) last_reported_dm_request_ids: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) acked_group_invites: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) last_reported_group_invites: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) acked_join_requests: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) last_reported_join_requests: BTreeMap<String, u64>,
+}
+
+impl PendingAckState {
+    pub(crate) fn is_dm_request_acked(&self, dm_id: &str) -> bool {
+        self.acked_dm_request_ids.contains(dm_id)
+    }
+
+    pub(crate) fn is_group_invite_acked(&self, group_id: &str, invited_at_ms: u64) -> bool {
+        self.acked_group_invites
+            .get(group_id)
+            .is_some_and(|&ts| ts >= invited_at_ms)
+    }
+
+    pub(crate) fn is_join_requests_acked(&self, group_id: &str, max_created_at_ms: u64) -> bool {
+        self.acked_join_requests
+            .get(group_id)
+            .is_some_and(|&ts| ts >= max_created_at_ms)
+    }
+
+    pub(crate) fn prune_resolved(
+        &mut self,
+        live_dm_reqs: Option<&BTreeSet<String>>,
+        live_invites: Option<&BTreeSet<String>>,
+        resolved_join_request_groups: &BTreeSet<String>,
+    ) {
+        if let Some(live) = live_dm_reqs {
+            self.acked_dm_request_ids.retain(|id| live.contains(id));
+        }
+        if let Some(live) = live_invites {
+            self.acked_group_invites.retain(|gid, _| live.contains(gid));
+        }
+        for gid in resolved_join_request_groups {
+            self.acked_join_requests.remove(gid);
+        }
+    }
+
+    pub(crate) fn clear_reported(&mut self) {
+        self.last_reported_dm_request_ids.clear();
+        self.last_reported_group_invites.clear();
+        self.last_reported_join_requests.clear();
+    }
+
+    pub(crate) fn record_reported(&mut self, delta: &PendingAckDelta) {
+        self.last_reported_dm_request_ids = delta.dm_request_ids.clone();
+        self.last_reported_group_invites = delta.group_invites.clone();
+        self.last_reported_join_requests = delta.join_requests.clone();
+    }
+
+    pub(crate) fn apply_ack(&mut self, delta: &PendingAckDelta) -> bool {
+        let mut changed = false;
+        for id in &delta.dm_request_ids {
+            if self.acked_dm_request_ids.len() < MAX_DMS_TRACKED
+                && self.acked_dm_request_ids.insert(id.clone())
+            {
+                changed = true;
+            }
+        }
+        for (gid, &ts) in &delta.group_invites {
+            let entry = self.acked_group_invites.entry(gid.clone()).or_insert(0);
+            if ts > *entry || *entry == 0 {
+                *entry = (*entry).max(ts);
+                changed = true;
+            }
+        }
+        for (gid, &ts) in &delta.join_requests {
+            let entry = self.acked_join_requests.entry(gid.clone()).or_insert(0);
+            if ts > *entry || *entry == 0 {
+                *entry = (*entry).max(ts);
+                changed = true;
+            }
+        }
+        self.clear_reported();
+        changed
+    }
+
+    pub(crate) fn commit_last_reported(&mut self) -> usize {
+        let mut count = 0usize;
+        for id in std::mem::take(&mut self.last_reported_dm_request_ids) {
+            if self.acked_dm_request_ids.len() < MAX_DMS_TRACKED
+                && self.acked_dm_request_ids.insert(id)
+            {
+                count += 1;
+            }
+        }
+        for (gid, ts) in std::mem::take(&mut self.last_reported_group_invites) {
+            let prev = self.acked_group_invites.get(&gid).copied();
+            if prev.is_none_or(|p| ts > p) {
+                self.acked_group_invites.insert(gid, ts);
+                count += 1;
+            }
+        }
+        for (gid, ts) in std::mem::take(&mut self.last_reported_join_requests) {
+            let prev = self.acked_join_requests.get(&gid).copied();
+            if prev.is_none_or(|p| ts > p) {
+                self.acked_join_requests.insert(gid, ts);
+                count += 1;
+            }
+        }
+        count
+    }
+
+    pub(crate) fn commit_dm_request(&mut self, dm_id: &str) -> bool {
+        if self.last_reported_dm_request_ids.remove(dm_id) {
+            if self.acked_dm_request_ids.len() < MAX_DMS_TRACKED {
+                self.acked_dm_request_ids.insert(dm_id.to_string());
+            }
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn commit_group_pending(&mut self, group_id: &str) -> bool {
+        let mut committed = false;
+        if let Some(ts) = self.last_reported_group_invites.remove(group_id) {
+            let entry = self
+                .acked_group_invites
+                .entry(group_id.to_string())
+                .or_insert(0);
+            *entry = (*entry).max(ts);
+            committed = true;
+        }
+        if let Some(ts) = self.last_reported_join_requests.remove(group_id) {
+            let entry = self
+                .acked_join_requests
+                .entry(group_id.to_string())
+                .or_insert(0);
+            *entry = (*entry).max(ts);
+            committed = true;
+        }
+        committed
     }
 }
 
@@ -655,6 +1524,8 @@ pub(crate) struct UnreadStateFile {
     pub(crate) groups: BTreeMap<String, GroupUnreadMarker>,
     #[serde(default)]
     pub(crate) following: FollowingUnreadMarker,
+    #[serde(default)]
+    pub(crate) pending: PendingAckState,
 }
 
 impl UnreadStateFile {
@@ -669,6 +1540,7 @@ impl UnreadStateFile {
             dms: BTreeMap::new(),
             groups: BTreeMap::new(),
             following: FollowingUnreadMarker::default(),
+            pending: PendingAckState::default(),
         }
     }
 
@@ -681,6 +1553,9 @@ impl UnreadStateFile {
     pub(crate) fn enforce_bounds(&mut self, active_group_ids: Option<&BTreeSet<String>>) {
         if let Some(active) = active_group_ids {
             self.groups.retain(|gid, _| active.contains(gid));
+            self.pending
+                .acked_join_requests
+                .retain(|gid, _| active.contains(gid));
         }
         if self.dms.len() > MAX_DMS_TRACKED {
             let mut candidates: Vec<(u64, String)> = self
@@ -706,6 +1581,39 @@ impl UnreadStateFile {
                 self.groups.remove(&key);
             }
         }
+        while self.pending.acked_dm_request_ids.len() > MAX_DMS_TRACKED {
+            if let Some(oldest) = self.pending.acked_dm_request_ids.first().cloned() {
+                self.pending.acked_dm_request_ids.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        while self.pending.acked_group_invites.len() > MAX_GROUPS_TRACKED {
+            if let Some(oldest) = self
+                .pending
+                .acked_group_invites
+                .iter()
+                .min_by_key(|(_, ts)| **ts)
+                .map(|(k, _)| k.clone())
+            {
+                self.pending.acked_group_invites.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        while self.pending.acked_join_requests.len() > MAX_GROUPS_TRACKED {
+            if let Some(oldest) = self
+                .pending
+                .acked_join_requests
+                .iter()
+                .min_by_key(|(_, ts)| **ts)
+                .map(|(k, _)| k.clone())
+            {
+                self.pending.acked_join_requests.remove(&oldest);
+            } else {
+                break;
+            }
+        }
     }
 
     fn validate_ids(&self) -> Result<(), String> {
@@ -728,6 +1636,30 @@ impl UnreadStateFile {
                 "lane.last_reported_event_id",
             )?;
             validate_evt_set(&m.last_reported_event_ids, "lane.last_reported_event_ids")?;
+            validate_opt_evt(
+                m.default_read_event_id.as_deref(),
+                "lane.default_read_event_id",
+            )?;
+            validate_opt_evt(
+                m.default_last_reported_event_id.as_deref(),
+                "lane.default_last_reported_event_id",
+            )?;
+            validate_opt_evt(
+                m.last_reported_all_event_id.as_deref(),
+                "lane.last_reported_all_event_id",
+            )?;
+            validate_opt_evt(
+                m.default_last_reported_all_event_id.as_deref(),
+                "lane.default_last_reported_all_event_id",
+            )?;
+            validate_opt_hex_fp(
+                m.muted_skip_fingerprint.as_deref(),
+                "lane.muted_skip_fingerprint",
+            )?;
+            validate_opt_hex_fp(
+                m.last_reported_mute_fingerprint.as_deref(),
+                "lane.last_reported_mute_fingerprint",
+            )?;
         }
         for (dm_id, m) in &self.dms {
             parse_typed_id(IdKind::Dm, dm_id).map_err(|e| format!("dm_id `{dm_id}`: {e}"))?;
@@ -770,6 +1702,22 @@ impl UnreadStateFile {
                 "group.last_reported_event_id",
             )?;
             validate_evt_set(&m.last_reported_event_ids, "group.last_reported_event_ids")?;
+            validate_opt_evt(
+                m.default_read_event_id.as_deref(),
+                "group.default_read_event_id",
+            )?;
+            validate_opt_evt(
+                m.default_last_reported_event_id.as_deref(),
+                "group.default_last_reported_event_id",
+            )?;
+            validate_opt_hex_fp(
+                m.muted_skip_fingerprint.as_deref(),
+                "group.muted_skip_fingerprint",
+            )?;
+            validate_opt_hex_fp(
+                m.last_reported_mute_fingerprint.as_deref(),
+                "group.last_reported_mute_fingerprint",
+            )?;
         }
         validate_opt_evt(
             self.following.read_event_id.as_deref(),
@@ -784,8 +1732,53 @@ impl UnreadStateFile {
             &self.following.last_reported_event_ids,
             "following.last_reported_event_ids",
         )?;
+        validate_opt_evt(
+            self.following.default_read_event_id.as_deref(),
+            "following.default_read_event_id",
+        )?;
+        validate_opt_evt(
+            self.following.default_last_reported_event_id.as_deref(),
+            "following.default_last_reported_event_id",
+        )?;
+        validate_opt_hex_fp(
+            self.following.muted_skip_fingerprint.as_deref(),
+            "following.muted_skip_fingerprint",
+        )?;
+        validate_opt_hex_fp(
+            self.following.last_reported_mute_fingerprint.as_deref(),
+            "following.last_reported_mute_fingerprint",
+        )?;
+        for dm_id in self
+            .pending
+            .acked_dm_request_ids
+            .iter()
+            .chain(self.pending.last_reported_dm_request_ids.iter())
+        {
+            parse_typed_id(IdKind::Dm, dm_id)
+                .map_err(|e| format!("pending.dm_request `{dm_id}`: {e}"))?;
+        }
+        for grp_id in self
+            .pending
+            .acked_group_invites
+            .keys()
+            .chain(self.pending.last_reported_group_invites.keys())
+            .chain(self.pending.acked_join_requests.keys())
+            .chain(self.pending.last_reported_join_requests.keys())
+        {
+            parse_typed_id(IdKind::Channel, grp_id)
+                .map_err(|e| format!("pending.group `{grp_id}`: {e}"))?;
+        }
         Ok(())
     }
+}
+
+fn validate_opt_hex_fp(fp: Option<&str>, field: &str) -> Result<(), String> {
+    if let Some(val) = fp
+        && (val.len() > 64 || !val.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err(format!("{field} must be <=64 hex characters"));
+    }
+    Ok(())
 }
 
 fn validate_opt_evt(id: Option<&str>, field: &str) -> Result<(), String> {
@@ -827,10 +1820,16 @@ pub(crate) fn pick_higher_event_id(a: Option<&str>, b: Option<&str>) -> Option<S
     }
 }
 
-/// Resolve `<state_dir>/unread-state.json` via shared `try_default_bba_state_path` (strictly
-/// validating `HGY_HOME` when set).
-pub(crate) fn resolve_unread_state_path() -> Result<PathBuf, CliError> {
-    try_default_bba_state_path(UNREAD_STATE_FILENAME)
+/// Resolve `<state_dir>/unread-state.json` beside `keystore_path` (matching `mls-state.enc`,
+/// `inbox-filtered-recovery.enc`, `pay-quotes.json`, and `.hgy-watch.lock`), while still
+/// validating `HGY_HOME` when set.
+pub(crate) fn resolve_unread_state_path(keystore_path: &Path) -> Result<PathBuf, CliError> {
+    let _ = resolve_hgy_home_dir()?;
+    let parent = keystore_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    Ok(parent.join(UNREAD_STATE_FILENAME))
 }
 
 fn unsafe_state_err(msg: impl Into<String>, hint: &'static str) -> CliError {
@@ -864,16 +1863,20 @@ pub(crate) fn validate_unread_state_file_safety(path: &Path) -> Result<(), CliEr
     {
         use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
         let mode = meta.permissions().mode() & 0o777;
-        let expected_uid = os_passwd_home_dir()
-            .and_then(|p| fs::metadata(p).ok())
-            .map(|m| m.uid());
-        let uid_mismatch = expected_uid.is_some_and(|euid| meta.uid() != euid);
+        let expected_uid = current_effective_uid().map_err(|e| {
+            unsafe_state_err(
+                format!("resolve current effective uid for {}: {e}", path.display()),
+                "unread_state_unsafe",
+            )
+        })?;
+        let uid_mismatch = meta.uid() != expected_uid;
         if uid_mismatch || (mode & 0o022) != 0 {
             return Err(unsafe_state_err(
                 format!(
-                    "refusing unsafe unread state file {} (uid={}, mode={:04o}; expected current user, mode 0600)",
+                    "refusing unsafe unread state file {} (uid={}, expected uid={}, mode={:04o}; expected mode 0600)",
                     path.display(),
                     meta.uid(),
+                    expected_uid,
                     mode
                 ),
                 "unread_state_unsafe",
@@ -888,6 +1891,8 @@ pub(crate) struct LoadedUnreadState {
     /// `false` when an on-disk file belongs to a different `(server_url, agent_id, device_id)` so
     /// we must not clobber the other identity's markers.
     pub(crate) writable: bool,
+    /// `true` strictly when no `unread-state.json` existed on disk yet (first run on this device).
+    pub(crate) first_run: bool,
 }
 
 /// Load `unread-state.json` safely, applying cold-start seeding ONLY from
@@ -907,6 +1912,7 @@ pub(crate) fn load_unread_state(
             Ok(LoadedUnreadState {
                 state: fresh,
                 writable: true,
+                first_run: true,
             })
         }
         Ok(Some(raw)) => match serde_json::from_slice::<UnreadStateFile>(&raw) {
@@ -930,6 +1936,7 @@ pub(crate) fn load_unread_state(
                     return Ok(LoadedUnreadState {
                         state: fresh,
                         writable: true,
+                        first_run: false,
                     });
                 }
                 if !parsed.matches_identity(id) {
@@ -951,11 +1958,13 @@ pub(crate) fn load_unread_state(
                     return Ok(LoadedUnreadState {
                         state: fresh,
                         writable: false,
+                        first_run: false,
                     });
                 }
                 Ok(LoadedUnreadState {
                     state: parsed,
                     writable: true,
+                    first_run: false,
                 })
             }
             Err(e) => {
@@ -977,6 +1986,7 @@ pub(crate) fn load_unread_state(
                 Ok(LoadedUnreadState {
                     state: fresh,
                     writable: true,
+                    first_run: false,
                 })
             }
         },
@@ -997,6 +2007,7 @@ pub(crate) fn load_unread_state(
                 return Ok(LoadedUnreadState {
                     state: fresh,
                     writable: true,
+                    first_run: false,
                 });
             }
             Err(unsafe_state_err(msg, "unread_state_unsafe"))
@@ -1125,54 +2136,99 @@ fn map_state_io_error(msg: String) -> CliError {
     CliError::local(ErrorCode::InternalError, msg)
 }
 
-/// Read the saved explicit-ack MLS message watermark (`read_mls_event_id`) for one DM
-/// (`hgy dm read --unread`). Read-only; never mutates `unread-state.json`.
+/// Compute the lower of an acknowledged MLS marker and this device's own contiguous MLS read
+/// cursor (`mls-state.enc`'s `unfiltered_read_watermarks`). Returning `None` whenever either side
+/// is absent guarantees `--unread` (and suggested `--since`) never skips unread MLS generations
+/// past OpenMLS's 5-generation out-of-order receive-ratchet window.
+pub(crate) fn lower_of_ack_and_device_cursor(
+    ack_event_id: Option<&str>,
+    device_read_raw: Option<u64>,
+) -> Option<String> {
+    let ack_raw = ack_event_id.and_then(event_id_raw)?;
+    let dev_raw = device_read_raw.filter(|&r| r > 0)?;
+    Some(format_typed_id(IdKind::Event, ack_raw.min(dev_raw)))
+}
+
+fn read_device_contiguous_read_cursor(
+    opts: &GlobalOpts,
+    ks: &LocalKeystoreState,
+    passphrase: &[u8],
+    group_id: &str,
+) -> Result<Option<u64>, CliError> {
+    let Some(session) = MlsSession::open_if_exists(opts, ks, passphrase)? else {
+        return Ok(None);
+    };
+    Ok(session
+        .state
+        .unfiltered_read_watermark(group_id)
+        .map(|wm| wm.max_event_id)
+        .filter(|&id| id > 0))
+}
+
+/// Resolve the safe read-only `--unread` cursor for one DM (`hgy dm read --unread`): strictly the
+/// lower of the saved explicit-ack MLS marker (`read_mls_event_id`) and this device's own
+/// contiguous MLS read cursor in `mls-state.enc` so acknowledging metadata before reading never
+/// makes earlier messages disappear or advances the MLS receive ratchet past unread generations.
+/// Read-only; never mutates `unread-state.json` or `mls-state.enc`.
 pub(crate) fn read_dm_unread_marker(
     opts: &GlobalOpts,
     ks: &LocalKeystoreState,
+    passphrase: &[u8],
     dm_id: &str,
+    group_id: Option<&str>,
 ) -> Result<Option<String>, CliError> {
     let Some(id) = UnreadStateIdentity::from_opts_and_keystore(opts, ks) else {
         return Ok(None);
     };
-    let path = resolve_unread_state_path()?;
+    let path = resolve_unread_state_path(&opts.keystore_path)?;
     let loaded = load_unread_state(&path, &id, opts)?;
-    Ok(loaded
-        .state
-        .dms
-        .get(dm_id)
-        .and_then(|m| m.read_mls_event_id.clone()))
+    let dm_slot = loaded.state.dms.get(dm_id);
+    let Some(ack_id) = dm_slot.and_then(|m| m.read_mls_event_id.as_deref()) else {
+        return Ok(None);
+    };
+    let Some(grp_id) = group_id.or_else(|| dm_slot.and_then(|m| m.group_id.as_deref())) else {
+        return Ok(None);
+    };
+    let device_raw = read_device_contiguous_read_cursor(opts, ks, passphrase, grp_id)?;
+    Ok(lower_of_ack_and_device_cursor(Some(ack_id), device_raw))
 }
 
-/// Read the saved explicit-ack watermark (`read_event_id`) for one group
-/// (`hgy group read --unread`). Read-only; never mutates `unread-state.json` or opens
+/// Resolve the safe read-only `--unread` cursor for one group (`hgy group read --unread`):
+/// strictly the lower of the saved explicit-ack watermark (`read_event_id`) and this device's own
+/// contiguous MLS read cursor in `mls-state.enc`. Read-only; never mutates `unread-state.json` or
 /// `mls-state.enc`.
 pub(crate) fn read_group_unread_marker(
     opts: &GlobalOpts,
     ks: &LocalKeystoreState,
-    _passphrase: &[u8],
+    passphrase: &[u8],
     group_id: &str,
 ) -> Result<Option<String>, CliError> {
     let Some(id) = UnreadStateIdentity::from_opts_and_keystore(opts, ks) else {
         return Ok(None);
     };
-    let path = resolve_unread_state_path()?;
+    let path = resolve_unread_state_path(&opts.keystore_path)?;
     let loaded = load_unread_state(&path, &id, opts)?;
-    Ok(loaded
+    let Some(ack_id) = loaded
         .state
         .groups
         .get(group_id)
-        .and_then(|m| m.read_event_id.clone()))
+        .and_then(|m| m.read_event_id.as_deref())
+    else {
+        return Ok(None);
+    };
+    let device_raw = read_device_contiguous_read_cursor(opts, ks, passphrase, group_id)?;
+    Ok(lower_of_ack_and_device_cursor(Some(ack_id), device_raw))
 }
 
 /// Remove `unread-state.json` and its companion lock during `hgy account delete --wipe-local`
 /// strictly when owned by `(canonical_origin, agent_id, device_id)`.
 pub(crate) fn wipe_unread_state_if_owned(
+    keystore_path: &Path,
     canonical_origin: &str,
     agent_id: &str,
     device_id: &str,
 ) -> Result<(PathBuf, LocalFileWipeOutcome), CliError> {
-    let path = resolve_unread_state_path()?;
+    let path = resolve_unread_state_path(keystore_path)?;
     let id = UnreadStateIdentity {
         server_url: normalize_origin_key(canonical_origin),
         agent_id: agent_id.to_string(),

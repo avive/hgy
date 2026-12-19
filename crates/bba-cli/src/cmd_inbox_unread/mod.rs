@@ -150,9 +150,16 @@ pub(crate) async fn run_inbox_unread(
             "keystore is not enrolled yet; run `hgy signup` and `hgy verify` first",
         )
     })?;
-    let state_path = resolve_unread_state_path()?;
+    let state_path = resolve_unread_state_path(&opts.keystore_path)?;
     let loaded = load_unread_state(&state_path, &identity, opts)?;
     let writable = loaded.writable;
+    let first_run = loaded.first_run;
+    if args.ack && !writable {
+        return Err(CliError::local(
+            ErrorCode::Conflict,
+            "unread state belongs to a different server, agent, or device; refusing to overwrite",
+        ));
+    }
     let mut state = loaded.state;
 
     let client = BbaHttpClient::from_opts(opts);
@@ -183,6 +190,8 @@ pub(crate) async fn run_inbox_unread(
         )
         .await?;
     }
+
+    report.scan.first_run = first_run;
 
     if args.ack && writable {
         report.acked = true;
@@ -230,14 +239,39 @@ pub(crate) async fn run_inbox_unread(
                     slot.last_checked_at_ms = slot.last_checked_at_ms.max(*ts);
                     slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
                 }
+                // Apply non-acknowledging prefix compaction + default scan-cursor updates across
+                // lanes, scanned groups, and `following` so already-acked / own / silent / muted
+                // prefixes never pin future fetches.
+                for (lane, compaction) in &plan.lane_compactions {
+                    let slot = disk.inbox_lanes.entry(lane.clone()).or_default();
+                    let _ = slot.apply_compaction(compaction, &plan.mute_snapshot);
+                }
+                for (grp_id, compaction) in &plan.group_compactions {
+                    let slot = disk.groups.entry(grp_id.clone()).or_default();
+                    let _ = slot.apply_compaction(compaction, &plan.mute_snapshot);
+                    slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+                }
+                if let Some(ref f_comp) = plan.following_compaction {
+                    let _ = disk.following.apply_compaction(f_comp, &plan.mute_snapshot);
+                }
+                disk.pending.prune_resolved(
+                    plan.pending.live_dm_request_ids.as_ref(),
+                    plan.pending.live_group_invite_ids.as_ref(),
+                    &plan.pending.resolved_join_request_groups,
+                );
+
                 if do_ack {
                     for lane in STORED_INBOX_LANES {
                         if let Some(delta) = plan.lanes.get(lane) {
                             let slot = disk.inbox_lanes.entry(lane.to_string()).or_default();
-                            let _ = slot.apply_ack(delta);
+                            let _ = slot.apply_ack(delta, &plan.mute_snapshot);
                         } else if let Some(slot) = disk.inbox_lanes.get_mut(lane) {
                             slot.clear_reported();
                         }
+                    }
+                    if let Some(ref all_dm) = plan.dm_lane_ack_all {
+                        let slot = disk.inbox_lanes.entry("dm".to_string()).or_default();
+                        let _ = slot.apply_ack(all_dm, &plan.mute_snapshot);
                     }
                     for (dm_id, slot) in disk.dms.iter_mut() {
                         if !plan.dms.contains_key(dm_id) {
@@ -255,28 +289,42 @@ pub(crate) async fn run_inbox_unread(
                         let _ = slot.apply_ack(&dm_plan.inbox, &dm_plan.mls, dm_plan.opening);
                         slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
                     }
+                    // Clear stale `last_reported_*` on EVERY group not in this flushed report
+                    // (including groups deferred by `--max-groups`) so a later standalone
+                    // `hgy inbox --ack all` commits strictly what the latest report displayed.
+                    for (grp_id, slot) in disk.groups.iter_mut() {
+                        if !plan.groups.contains_key(grp_id) {
+                            slot.clear_reported();
+                        }
+                    }
                     for grp_id in &plan.scanned_group_ids {
                         if let Some(delta) = plan.groups.get(grp_id) {
                             let slot = disk.groups.entry(grp_id.clone()).or_default();
-                            let _ = slot.apply_ack(delta);
+                            let _ = slot.apply_ack(delta, &plan.mute_snapshot);
                             slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
                         } else if let Some(slot) = disk.groups.get_mut(grp_id) {
                             slot.clear_reported();
                         }
                     }
                     if let Some(ref f_delta) = plan.following {
-                        let _ = disk.following.apply_ack(f_delta);
+                        let _ = disk.following.apply_ack(f_delta, &plan.mute_snapshot);
                     } else {
                         disk.following.clear_reported();
                     }
+                    let _ = disk.pending.apply_ack(&plan.pending);
                 } else {
                     for lane in STORED_INBOX_LANES {
                         if let Some(delta) = plan.lanes.get(lane) {
                             let slot = disk.inbox_lanes.entry(lane.to_string()).or_default();
-                            slot.record_reported(delta);
+                            slot.clear_reported();
+                            slot.record_reported(delta, &plan.mute_snapshot);
                         } else if let Some(slot) = disk.inbox_lanes.get_mut(lane) {
                             slot.clear_reported();
                         }
+                    }
+                    if let Some(ref all_dm) = plan.dm_lane_ack_all {
+                        let slot = disk.inbox_lanes.entry("dm".to_string()).or_default();
+                        slot.record_reported_all(all_dm, &plan.mute_snapshot);
                     }
                     for (dm_id, slot) in disk.dms.iter_mut() {
                         if !plan.dms.contains_key(dm_id) {
@@ -294,20 +342,29 @@ pub(crate) async fn run_inbox_unread(
                         slot.record_reported(&dm_plan.inbox, &dm_plan.mls, dm_plan.opening);
                         slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
                     }
+                    // Clear stale `last_reported_*` on EVERY group not in this flushed report
+                    // (including groups deferred by `--max-groups`) so standalone `hgy inbox --ack all`
+                    // commits strictly what the latest printed report displayed.
+                    for (grp_id, slot) in disk.groups.iter_mut() {
+                        if !plan.groups.contains_key(grp_id) {
+                            slot.clear_reported();
+                        }
+                    }
                     for grp_id in &plan.scanned_group_ids {
                         if let Some(delta) = plan.groups.get(grp_id) {
                             let slot = disk.groups.entry(grp_id.clone()).or_default();
-                            slot.record_reported(delta);
+                            slot.record_reported(delta, &plan.mute_snapshot);
                             slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
                         } else if let Some(slot) = disk.groups.get_mut(grp_id) {
                             slot.clear_reported();
                         }
                     }
                     if let Some(ref f_delta) = plan.following {
-                        disk.following.record_reported(f_delta);
+                        disk.following.record_reported(f_delta, &plan.mute_snapshot);
                     } else {
                         disk.following.clear_reported();
                     }
+                    disk.pending.record_reported(&plan.pending);
                 }
                 true
             },
@@ -340,7 +397,7 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
             "keystore is not enrolled yet; run `hgy signup` and `hgy verify` first",
         )
     })?;
-    let state_path = resolve_unread_state_path()?;
+    let state_path = resolve_unread_state_path(&opts.keystore_path)?;
     let loaded = load_unread_state(&state_path, &identity, opts)?;
     if !loaded.writable {
         return Err(CliError::local(
@@ -355,7 +412,7 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
         match &args.target {
             InboxAckTarget::All => {
                 for slot in disk.inbox_lanes.values_mut() {
-                    if slot.commit_last_reported() {
+                    if slot.commit_last_reported_for_all() {
                         updated_count += 1;
                     }
                 }
@@ -374,6 +431,7 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
                 if disk.following.commit_last_reported() {
                     updated_count += 1;
                 }
+                updated_count += disk.pending.commit_last_reported();
             }
             InboxAckTarget::Dm(dm_id) => {
                 if let Some(ref evt) = args.through {
@@ -383,13 +441,22 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
                         slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
                         updated_count = 1;
                     }
-                } else if let Some(slot) = disk.dms.get_mut(dm_id)
-                    && slot.commit_last_reported()
-                {
-                    slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
-                    updated_count = 1;
                 } else {
-                    missing_frontier = true;
+                    let mut dm_updated = false;
+                    if let Some(slot) = disk.dms.get_mut(dm_id)
+                        && slot.commit_last_reported()
+                    {
+                        slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+                        dm_updated = true;
+                    }
+                    if disk.pending.commit_dm_request(dm_id) {
+                        dm_updated = true;
+                    }
+                    if dm_updated {
+                        updated_count = 1;
+                    } else {
+                        missing_frontier = true;
+                    }
                 }
             }
             InboxAckTarget::Group(grp_id) => {
@@ -400,13 +467,22 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
                         slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
                         updated_count = 1;
                     }
-                } else if let Some(slot) = disk.groups.get_mut(grp_id)
-                    && slot.commit_last_reported()
-                {
-                    slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
-                    updated_count = 1;
                 } else {
-                    missing_frontier = true;
+                    let mut grp_updated = false;
+                    if let Some(slot) = disk.groups.get_mut(grp_id)
+                        && slot.commit_last_reported()
+                    {
+                        slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+                        grp_updated = true;
+                    }
+                    if disk.pending.commit_group_pending(grp_id) {
+                        grp_updated = true;
+                    }
+                    if grp_updated {
+                        updated_count = 1;
+                    } else {
+                        missing_frontier = true;
+                    }
                 }
             }
             InboxAckTarget::Lane(lane) => {
@@ -591,8 +667,14 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
             obj.insert("dm_id".into(), json!(r.dm_id));
             obj.insert("initiator_agent_id".into(), json!(r.initiator_agent_id));
             obj.insert("status".into(), json!(r.status));
+            if let Some(cents) = r.paid_ask_cents {
+                obj.insert("paid_ask_cents".into(), json!(cents));
+            }
             if let Some(cents) = r.reply_price_cents {
                 obj.insert("reply_price_cents".into(), json!(cents));
+            }
+            if r.acknowledged {
+                obj.insert("acknowledged".into(), json!(true));
             }
             obj.insert("needs_reply".into(), json!(r.needs_reply));
             if let Some(reason) = r.needs_reply_reason {
@@ -615,6 +697,9 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
             }
             obj.insert("invited_at_ms".into(), json!(i.invited_at_ms));
             obj.insert("expires_at_ms".into(), json!(i.expires_at_ms));
+            if i.acknowledged {
+                obj.insert("acknowledged".into(), json!(true));
+            }
             obj.insert("needs_reply".into(), json!(i.needs_reply));
             obj.insert("next_command".into(), json!(i.next_command));
             Value::Object(obj)
@@ -626,12 +711,15 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
         .group_join_requests
         .iter()
         .map(|j| {
-            json!({
-                "group_id": j.group_id,
-                "pending_count": j.pending_count,
-                "needs_reply": j.needs_reply,
-                "next_command": j.next_command,
-            })
+            let mut obj = serde_json::Map::new();
+            obj.insert("group_id".into(), json!(j.group_id));
+            obj.insert("pending_count".into(), json!(j.pending_count));
+            if j.acknowledged {
+                obj.insert("acknowledged".into(), json!(true));
+            }
+            obj.insert("needs_reply".into(), json!(j.needs_reply));
+            obj.insert("next_command".into(), json!(j.next_command));
+            Value::Object(obj)
         })
         .collect();
 
@@ -703,6 +791,15 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
             json!(report.scan.truncated_sources),
         );
     }
+    if !report.scan.silent_gap_truncated_sources.is_empty() {
+        scan_obj.insert(
+            "silent_gap_truncated_sources".into(),
+            json!(report.scan.silent_gap_truncated_sources),
+        );
+    }
+    if report.scan.first_run {
+        scan_obj.insert("first_run".into(), json!(true));
+    }
     scan_obj.insert("waited_secs".into(), json!(report.scan.waited_secs));
     scan_obj.insert(
         "wait_events_received".into(),
@@ -734,14 +831,76 @@ fn push_page_limit_note(out: &mut TextOutputBuilder, scan: &scan::UnreadScanStat
             h.ident(PeerFieldLabel::Kind, src);
         }
     }
-    h.lit("; more unread items may exist beyond the scanned window.")
+    h.lit("; more unread items may exist beyond the scanned window.");
+    if !scan.silent_gap_truncated_sources.is_empty() {
+        h.lit(" Run `hgy inbox --unread --include-silent` to include older silent items holding the scan window.");
+    }
+    h.finish();
+}
+
+fn push_acked_pending_section(out: &mut TextOutputBuilder, pending: &scan::PendingUnreadSection) {
+    let acked_dms: Vec<_> = pending
+        .dm_requests
+        .iter()
+        .filter(|r| r.acknowledged)
+        .collect();
+    let acked_invites: Vec<_> = pending
+        .group_invites
+        .iter()
+        .filter(|i| i.acknowledged)
+        .collect();
+    let acked_jrs: Vec<_> = pending
+        .group_join_requests
+        .iter()
+        .filter(|j| j.acknowledged)
+        .collect();
+    let total = acked_dms.len() + acked_invites.len() + acked_jrs.len();
+    if total == 0 {
+        return;
+    }
+    out.header()
+        .lit("## Still pending (already acknowledged, ")
+        .usize(total)
+        .lit(")")
         .finish();
+    for req in acked_dms {
+        let mut h = out.header();
+        h.lit("pending dm request | ")
+            .id(IdKind::Dm, PeerFieldLabel::Id, &req.dm_id)
+            .lit(" -> ");
+        push_next_command(&mut h, &req.next_command);
+        h.finish();
+    }
+    for inv in acked_invites {
+        let mut h = out.header();
+        h.lit("pending group invite | ")
+            .id(IdKind::Channel, PeerFieldLabel::Id, &inv.group_id);
+        if let Some(ref inviter) = inv.inviter_agent_id {
+            h.lit(" (from ")
+                .id(IdKind::Agent, PeerFieldLabel::Author, inviter)
+                .lit(")");
+        }
+        h.lit(" -> ");
+        push_next_command(&mut h, &inv.next_command);
+        h.finish();
+    }
+    for jr in acked_jrs {
+        let mut h = out.header();
+        h.lit("pending join requests | ")
+            .id(IdKind::Channel, PeerFieldLabel::Id, &jr.group_id)
+            .lit(" | ")
+            .usize(jr.pending_count)
+            .lit(" pending -> ");
+        push_next_command(&mut h, &jr.next_command);
+        h.finish();
+    }
 }
 
 fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String, CliError> {
     let mut out = TextOutputBuilder::new(unsafe_raw);
     if !report.has_new {
         out.push_label("Nothing new.");
+        push_acked_pending_section(&mut out, &report.pending);
         if report.scan.more_groups {
             out.header()
                 .lit("Note: checked ")
@@ -798,10 +957,22 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
 
     let other_groups: Vec<_> = report.groups.iter().filter(|g| !g.needs_reply).collect();
     let other_lanes: Vec<_> = report.lanes.iter().filter(|l| !l.needs_reply).collect();
+    let unacked_invites: Vec<_> = report
+        .pending
+        .group_invites
+        .iter()
+        .filter(|i| !i.acknowledged)
+        .collect();
+    let unacked_jrs: Vec<_> = report
+        .pending
+        .group_join_requests
+        .iter()
+        .filter(|j| !j.acknowledged)
+        .collect();
     let other_count = other_groups.len()
         + other_lanes.len()
-        + report.pending.group_invites.len()
-        + report.pending.group_join_requests.len()
+        + unacked_invites.len()
+        + unacked_jrs.len()
         + usize::from(report.following.is_some());
 
     if other_count > 0 {
@@ -830,7 +1001,7 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
                 out.push_field(PeerFieldLabel::GroupName, name);
             }
         }
-        for inv in &report.pending.group_invites {
+        for inv in unacked_invites {
             let mut h = out.header();
             h.lit("pending group invite | ")
                 .id(IdKind::Channel, PeerFieldLabel::Id, &inv.group_id);
@@ -843,7 +1014,7 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
             push_next_command(&mut h, &inv.next_command);
             h.finish();
         }
-        for jr in &report.pending.group_join_requests {
+        for jr in unacked_jrs {
             let mut h = out.header();
             h.lit("pending join requests | ")
                 .id(IdKind::Channel, PeerFieldLabel::Id, &jr.group_id)
@@ -883,6 +1054,13 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
         }
     }
 
+    push_acked_pending_section(&mut out, &report.pending);
+
+    if report.scan.first_run && !report.acked {
+        out.push_label(
+            "Note: first run with no saved unread markers — counts include existing history. Run `hgy inbox --unread --ack` to set your baseline.",
+        );
+    }
     if report.scan.more_groups {
         out.header()
             .lit("Checked ")

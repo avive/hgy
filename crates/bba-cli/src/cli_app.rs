@@ -1772,7 +1772,7 @@ pub(crate) fn require_passphrase(opts: &GlobalOpts) -> Result<&[u8], CliError> {
             let mut err = CliError::local(
                 code,
                 format!(
-                    "no account on this machine at HGY_HOME ({}), but an existing keystore exists at {}; move your existing state into HGY_HOME (see {move_url}) before running commands, or run `hgy init --force` only to create a separate new identity",
+                    "no account on this machine at HGY_HOME ({}), but an existing keystore exists at {}; move your existing state into HGY_HOME (see {move_url}), or use a different, empty HGY_HOME (or explicit `--keystore <new-path>`) if you intentionally want a separate new identity",
                     opts.keystore_path.display(),
                     legacy_ks.display(),
                 ),
@@ -2001,10 +2001,12 @@ fn cmd_init(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), Cl
         let move_url = bba_proto::docs::docs_url(
             "/guides/session-start/#move-an-existing-agent-into-hgy_home",
         );
+        let pinned_target = format_explicit_path_flag("--keystore", &opts.keystore_path)
+            .unwrap_or_else(|_| "--keystore <new-keystore-path>".to_string());
         let mut err = CliError::local(
             ErrorCode::AlreadyExists,
             format!(
-                "refusing to create a new identity at HGY_HOME ({}) because an existing keystore already exists at {}; move your existing state into HGY_HOME (see {move_url}), or pass --force only to intentionally create a separate new identity",
+                "refusing to create a new identity at HGY_HOME ({}) because an existing keystore already exists at {}; move your existing state into HGY_HOME (see {move_url}), or to intentionally create a separate new identity run `hgy {pinned_target} init` (or pass `--force` only with HGY_HOME explicitly set to this directory)",
                 opts.keystore_path.display(),
                 legacy_ks.display(),
             ),
@@ -4482,6 +4484,14 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                     }
                     _ => err.body.with_hint(expired_hint),
                 };
+            } else if err.parsed_from_api_error && err.body.code == ErrorCode::SessionExpired {
+                let session_expired_hint = "the signup verification session has expired; repeat your original `hgy signup` arguments (adding `--resend` if a newer pending signup exists) to request a fresh verification code";
+                err.body = match err.body.hint.take() {
+                    Some(existing) if !existing.trim().is_empty() => err
+                        .body
+                        .with_hint(format!("{existing}; {session_expired_hint}")),
+                    _ => err.body.with_hint(session_expired_hint),
+                };
             }
             return Err(err);
         }
@@ -5741,7 +5751,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                 "standalone `--ack <target>` only accepts `--through <evt_id>` (plus global flags)",
             );
             err.body = err.body.with_hint(
-                "run `hgy inbox --ack <all|following|dm:<id>|group:<id>|lane:<name>> [--through <evt_id>]`, or pass `--unread --ack` to scan and acknowledge together",
+                "run `hgy inbox --ack all`, `hgy inbox --ack <following|dm:<id>|group:<id>|lane:<name>> [--through <evt_id>]`, or pass `--unread --ack` to scan and acknowledge together",
             );
             return Err(err);
         }

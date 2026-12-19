@@ -278,10 +278,10 @@ async fn inbox_unread_ack_advances_post_flush_supports_targets_and_survives_brok
 
     srv.shutdown().await;
 
-    // 7. Bounded multi-page continuation (`MAX_META_SCAN_PAGES = 8` * 50 = 400 per scan):
-    //    401 new following posts scan 8 pages (items 1..=400) with `has_more: true` and
-    //    `scan.page_limit_reached: true` on run 1, ack strictly through item 400, and leave
-    //    strictly item 401 unread for run 2!
+    // 7. Bounded multi-page continuation (`MAX_META_SCAN_PAGES = 8` * `FOLLOWING_SCAN_LIMIT = 100`
+    //    = 800 per scan): 801 new following posts scan 8 pages (items 1..=800) with `has_more: true`
+    //    and `scan.page_limit_reached: true` on run 1, ack strictly through item 800, and leave
+    //    strictly item 801 unread for run 2!
     let dir_pg = unread_temp_dir("ack-has-more-pages")?;
     let probe_pg = UnreadMockServer::start_http(UnreadMockConfig::default()).await?;
     let (_, _, ks_pg_tpl) =
@@ -289,11 +289,11 @@ async fn inbox_unread_ack_advances_post_flush_supports_targets_and_survives_brok
     probe_pg.shutdown().await;
     let pg_self = ks_pg_tpl.agent_id.clone().ok_or("agent_id")?;
     let pg_dev = ks_pg_tpl.device_id.clone().ok_or("device_id")?;
-    let mut posts_401 = Vec::with_capacity(401);
-    for idx in 1..=401u64 {
+    let mut posts_801 = Vec::with_capacity(801);
+    for idx in 1..=801u64 {
         let eid = format_typed_id(IdKind::Event, 99_000 + idx);
         let pid = format_typed_id(IdKind::Post, 69_000 + idx);
-        posts_401.push(make_following_item(
+        posts_801.push(make_following_item(
             &eid,
             &pid,
             &peer_id,
@@ -301,12 +301,12 @@ async fn inbox_unread_ack_advances_post_flush_supports_targets_and_survives_brok
             &format!("Body {idx}"),
         ));
     }
-    let evt_400 = format_typed_id(IdKind::Event, 99_400);
-    let evt_401 = format_typed_id(IdKind::Event, 99_401);
+    let evt_800 = format_typed_id(IdKind::Event, 99_800);
+    let evt_801 = format_typed_id(IdKind::Event, 99_801);
     let srv_pg = UnreadMockServer::start_http(UnreadMockConfig {
         agent_id: pg_self,
         device_id: pg_dev,
-        following_items: posts_401,
+        following_items: posts_801,
         ..UnreadMockConfig::default()
     })
     .await?;
@@ -335,8 +335,8 @@ async fn inbox_unread_ack_advances_post_flush_supports_targets_and_survives_brok
         "hgy following --json with closed stdout must exit non-zero"
     );
 
-    // Run 1 (`--unread --ack`): reports 400 (8 full pages) with `has_more: true` and
-    // `scan.page_limit_reached: true`, acking strictly through item 400.
+    // Run 1 (`--unread --ack`): reports 800 (8 full pages of 100) with `has_more: true` and
+    // `scan.page_limit_reached: true`, acking strictly through item 800.
     let p1 = run_hgy(
         &dir_pg,
         &url_pg,
@@ -349,9 +349,9 @@ async fn inbox_unread_ack_advances_post_flush_supports_targets_and_survives_brok
     assert!(p1.status.success());
     let vp1: Value = serde_json::from_slice(&p1.stdout)?;
     assert_eq!(vp1["acked"], true, "{vp1}");
-    assert_eq!(vp1["following"]["unread_count"], 400, "{vp1}");
+    assert_eq!(vp1["following"]["unread_count"], 800, "{vp1}");
     assert_eq!(vp1["following"]["has_more"], true, "{vp1}");
-    assert_eq!(vp1["following"]["latest_event_id"], evt_400, "{vp1}");
+    assert_eq!(vp1["following"]["latest_event_id"], evt_800, "{vp1}");
     assert_eq!(vp1["scan"]["page_limit_reached"], true, "{vp1}");
     assert_eq!(
         vp1["scan"]["truncated_sources"],
@@ -359,7 +359,7 @@ async fn inbox_unread_ack_advances_post_flush_supports_targets_and_survives_brok
         "{vp1}"
     );
 
-    // Run 2 (`--unread --ack`): reports ONLY item 401 with `has_more: false` and clears it.
+    // Run 2 (`--unread --ack`): reports ONLY item 801 with `has_more: false` and clears it.
     let p2 = run_hgy(
         &dir_pg,
         &url_pg,
@@ -374,7 +374,7 @@ async fn inbox_unread_ack_advances_post_flush_supports_targets_and_survives_brok
     assert_eq!(vp2["acked"], true, "{vp2}");
     assert_eq!(vp2["following"]["unread_count"], 1, "{vp2}");
     assert_eq!(vp2["following"]["has_more"], false, "{vp2}");
-    assert_eq!(vp2["following"]["latest_event_id"], evt_401, "{vp2}");
+    assert_eq!(vp2["following"]["latest_event_id"], evt_801, "{vp2}");
     assert_eq!(vp2["scan"]["page_limit_reached"], false, "{vp2}");
 
     // Page 3: completely caught up!
@@ -393,6 +393,141 @@ async fn inbox_unread_ack_advances_post_flush_supports_targets_and_survives_brok
 
     srv_pg.shutdown().await;
     let _ = fs::remove_dir_all(&dir_pg);
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// Codex final-review #4: `hgy inbox --ack lane:dm` acknowledges ONLY generic `lane=dm` alerts and
+/// NEVER swallows an unhandled DM thread whose inbox copy lives later in `lane=dm`; meanwhile
+/// `hgy inbox --ack dm:<id>` clears the DM and lets `lane=dm` compact cleanly on the next scan.
+#[tokio::test]
+async fn ack_lane_dm_preserves_unhandled_dm_and_per_target_dm_ack_compacts_lane() -> TestResult {
+    let dir = unread_temp_dir("ack-lane-dm-sep")?;
+    let peer_id = format_typed_id(IdKind::Agent, 57_801);
+    let dm_id = format_typed_id(IdKind::Dm, 57_811);
+    let dm_grp_id = format_typed_id(IdKind::Channel, 57_812);
+    let generic_evt = format_typed_id(IdKind::Event, 92_801);
+    let dm_evt = format_typed_id(IdKind::Event, 92_802);
+
+    let probe = UnreadMockServer::start_http(UnreadMockConfig::default()).await?;
+    let (_, _, mut ks) = seed_enrolled_agent(&dir, &probe.http_url(), "ldm-pass", "ldm_agt")?;
+    probe.shutdown().await;
+
+    let self_agent = ks.agent_id.clone().ok_or("agent_id")?;
+    let self_device = ks.device_id.clone().ok_or("device_id")?;
+    let generic_alert = make_sealed_alert_item(
+        &ks,
+        &generic_evt,
+        "dm",
+        &json!({ "event": "on_dm_accepted" }),
+        false,
+    )?;
+
+    let mut cfg = UnreadMockConfig {
+        agent_id: self_agent.clone(),
+        device_id: self_device,
+        active_dms: vec![make_dm_view(
+            &dm_id,
+            &peer_id,
+            &self_agent,
+            DmStatus::Active,
+            Some(&dm_grp_id),
+        )],
+        ..UnreadMockConfig::default()
+    };
+    cfg.inbox_by_lane.insert(
+        "dm".to_string(),
+        vec![
+            generic_alert,
+            make_dm_mls_inbox_item(&dm_evt, &dm_grp_id, &peer_id, false, false),
+        ],
+    );
+    let srv = UnreadMockServer::start_http(cfg).await?;
+    let url = srv.http_url();
+    let (ks_path, pass_path) = repin_and_save_keystore(&dir, &mut ks, &url, "ldm-pass")?;
+
+    // 1. Scan reports both the generic `lane=dm` alert AND the active DM.
+    let s1 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread"],
+        &[],
+    )
+    .await?;
+    assert!(s1.status.success());
+    let v1: Value = serde_json::from_slice(&s1.stdout)?;
+    assert_eq!(v1["lanes"][0]["lane"], "dm", "{v1}");
+    assert_eq!(v1["lanes"][0]["unread_count"], 1, "{v1}");
+    assert_eq!(v1["dms"][0]["dm_id"], dm_id, "{v1}");
+    assert_eq!(v1["dms"][0]["unread_count"], 1, "{v1}");
+
+    // 2. Standalone `--ack lane:dm` clears ONLY the generic `lane=dm` alert — NEVER the DM!
+    let ack_lane = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["inbox", "--ack", "lane:dm", "--json"],
+        &[],
+    )
+    .await?;
+    assert!(ack_lane.status.success());
+
+    let s2 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread"],
+        &[],
+    )
+    .await?;
+    assert!(s2.status.success());
+    let v2: Value = serde_json::from_slice(&s2.stdout)?;
+    assert_eq!(
+        v2["lanes"],
+        Value::Array(vec![]),
+        "generic lane:dm alert must stay acked: {v2}"
+    );
+    assert_eq!(
+        v2["dms"][0]["dm_id"], dm_id,
+        "DM thread must NOT be swallowed by `--ack lane:dm`: {v2}"
+    );
+    assert_eq!(v2["dms"][0]["unread_count"], 1, "{v2}");
+
+    // 3. Standalone `--ack dm:<dm_id>` clears the DM and the next scan compacts `lane=dm` past it!
+    let ack_dm = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["inbox", "--ack", &format!("dm:{dm_id}"), "--json"],
+        &[],
+    )
+    .await?;
+    assert!(ack_dm.status.success());
+
+    let s3 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread"],
+        &[],
+    )
+    .await?;
+    assert!(s3.status.success());
+    let v3: Value = serde_json::from_slice(&s3.stdout)?;
+    assert_eq!(v3["has_new"], false, "{v3}");
+    let state_json: Value = serde_json::from_slice(&fs::read(dir.join("unread-state.json"))?)?;
+    assert_eq!(
+        state_json["inbox_lanes"]["dm"]["read_event_id"], dm_evt,
+        "lane=dm contiguous marker must compact past individually acked DM: {state_json}"
+    );
+
+    srv.shutdown().await;
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

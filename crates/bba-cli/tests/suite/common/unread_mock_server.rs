@@ -12,6 +12,10 @@
 )]
 
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
+use bba_cli::mls_state::{
+    UnfilteredReadWatermark, acquire_mls_state_lock, load_or_init_mls_state,
+    resolve_mls_state_path, save_mls_state_locked,
+};
 use bba_crypto::{
     HpkePublicKey, PersonalStateDeviceKey, PqHpkeBox, PqTlsProfile, build_pq_tls_server_config,
     seal_multi_device_personal_state,
@@ -20,11 +24,12 @@ use bba_proto::{
     AgentExportPageDto, ApiErrorBody, CipherSuiteId, DeviceInboxSealDto, DmListResponseDto,
     DmStatus, DmViewDto, DocKind, ErrorCode, ExportGroupMembershipDto, ExportSection,
     GroundingKind, GroupJoinRequestViewDto, GroupJoinRequestsResponseDto, IdKind,
-    PendingGroupInviteDto, PendingGroupInvitesResponseDto, PersonalMutesStateV1,
-    PersonalStateViewDto, PostPageDto, PostPageItemDto, PostViewDto, PublicRefDto, ReadTier,
-    ReplyPolicy, ReputationBreakdownDto, ReputationMetrics, SealedInboxItemDto, StandingTier,
-    UnreadMetaItemDto, UnreadMetaPageDto, UploadKeyPackagesResponseDto, WIRE_PROTOCOL_VERSION_V2,
-    b64_encode, format_typed_id, parse_typed_id,
+    PendingGroupInviteDto, PendingGroupInvitesResponseDto, PersonalDmPrefsStateV1,
+    PersonalMutesStateV1, PersonalStateViewDto, PostPageDto, PostPageItemDto, PostViewDto,
+    PublicRefDto, ReadTier, ReplyPolicy, ReputationBreakdownDto, ReputationMetrics,
+    SealedInboxItemDto, StandingTier, UnreadMetaItemDto, UnreadMetaPageDto,
+    UploadKeyPackagesResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id,
+    parse_typed_id,
 };
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, DistinguishedName, DnType,
@@ -163,6 +168,12 @@ pub enum SseScript {
     /// Wait `delay_ms`, send `payload` WITHOUT activating `post_sse_*` data (for replay tests),
     /// then hold open until the client closes or times out.
     ReplayOnly { delay_ms: u64, payload: Vec<u8> },
+    /// Wait `delay_ms`, send `payload` WITHOUT activating `post_sse_*`, then close immediately
+    /// (for `event: resync` `backlog_truncated` + `resume_after` continuation tests).
+    SendAndClose { delay_ms: u64, payload: Vec<u8> },
+    /// Wait `delay_ms`, flip `post_sse_*` active WITHOUT sending any SSE event, then hold open
+    /// (for final deadline rescan tests).
+    ActivatePostSseSilent { delay_ms: u64 },
     /// Immediately close the TCP/TLS stream after headers (simulating a mid-wait proxy idle drop).
     DropImmediately,
     /// Stall before writing HTTP response headers (simulating an initial SSE connect timeout).
@@ -177,6 +188,9 @@ pub struct UnreadMockConfig {
     pub inbox_by_lane: HashMap<String, Vec<SealedInboxItemDto>>,
     pub group_meta_by_group: HashMap<String, Vec<UnreadMetaItemDto>>,
     pub active_dms: Vec<DmViewDto>,
+    /// Extra active DMs returned on subsequent `GET /v1/dms` calls (call index >= 1), simulating a
+    /// DM that became active between the initial `/v1/dms` inventory and `lane=dm` scan.
+    pub dms_refresh_active_dms: Vec<DmViewDto>,
     pub pending_dm_requests: Vec<DmViewDto>,
     /// Optional artificial page size cap on `GET /v1/dms` (simulating 3 MiB byte-budget short
     /// pages returning fewer than 200 items with `next_cursor: Some(...)`).
@@ -186,6 +200,7 @@ pub struct UnreadMockConfig {
     pub join_requests_by_group: HashMap<String, Vec<GroupJoinRequestViewDto>>,
     pub following_items: Vec<PostPageItemDto>,
     pub mutes_slot_json: Option<Value>,
+    pub dm_prefs_slot_json: Option<Value>,
     /// Additional items exposed on `GET /v1/inbox/unread-meta` and `/v1/posts` once an SSE
     /// `DelayThenSend` script delivers its wakeup frame.
     pub post_sse_inbox_by_lane: HashMap<String, Vec<SealedInboxItemDto>>,
@@ -201,6 +216,7 @@ pub struct UnreadMockServer {
     addr: SocketAddr,
     ca_pem_path: Option<PathBuf>,
     requests_rx: mpsc::UnboundedReceiver<(String, String)>,
+    sse_last_event_ids_rx: mpsc::UnboundedReceiver<Option<String>>,
     tasks: JoinSet<()>,
 }
 
@@ -209,7 +225,9 @@ impl UnreadMockServer {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let (req_tx, requests_rx) = mpsc::unbounded_channel();
+        let (sse_id_tx, sse_last_event_ids_rx) = mpsc::unbounded_channel();
         let sse_counter = Arc::new(AtomicUsize::new(0));
+        let dms_counter = Arc::new(AtomicUsize::new(0));
         let sse_delivered = Arc::new(AtomicBool::new(false));
         let cfg = Arc::new(cfg);
 
@@ -218,11 +236,22 @@ impl UnreadMockServer {
             let mut conns = JoinSet::new();
             while let Ok((mut stream, _)) = listener.accept().await {
                 let tx = req_tx.clone();
+                let sse_id_tx = sse_id_tx.clone();
                 let cfg = Arc::clone(&cfg);
                 let sse_counter = Arc::clone(&sse_counter);
+                let dms_counter = Arc::clone(&dms_counter);
                 let sse_delivered = Arc::clone(&sse_delivered);
                 conns.spawn(async move {
-                    handle_http1(&mut stream, &tx, &cfg, &sse_counter, &sse_delivered).await;
+                    handle_http1(
+                        &mut stream,
+                        &tx,
+                        &sse_id_tx,
+                        &cfg,
+                        &sse_counter,
+                        &dms_counter,
+                        &sse_delivered,
+                    )
+                    .await;
                 });
             }
             conns.abort_all();
@@ -233,6 +262,7 @@ impl UnreadMockServer {
             addr,
             ca_pem_path: None,
             requests_rx,
+            sse_last_event_ids_rx,
             tasks,
         })
     }
@@ -253,7 +283,9 @@ impl UnreadMockServer {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let (req_tx, requests_rx) = mpsc::unbounded_channel();
+        let (sse_id_tx, sse_last_event_ids_rx) = mpsc::unbounded_channel();
         let sse_counter = Arc::new(AtomicUsize::new(0));
+        let dms_counter = Arc::new(AtomicUsize::new(0));
         let sse_delivered = Arc::new(AtomicBool::new(false));
         let cfg = Arc::new(cfg);
 
@@ -263,14 +295,25 @@ impl UnreadMockServer {
             while let Ok((tcp, _)) = listener.accept().await {
                 let acceptor = acceptor.clone();
                 let tx = req_tx.clone();
+                let sse_id_tx = sse_id_tx.clone();
                 let cfg = Arc::clone(&cfg);
                 let sse_counter = Arc::clone(&sse_counter);
+                let dms_counter = Arc::clone(&dms_counter);
                 let sse_delivered = Arc::clone(&sse_delivered);
                 conns.spawn(async move {
                     let Ok(mut tls) = acceptor.accept(tcp).await else {
                         return;
                     };
-                    handle_http1(&mut tls, &tx, &cfg, &sse_counter, &sse_delivered).await;
+                    handle_http1(
+                        &mut tls,
+                        &tx,
+                        &sse_id_tx,
+                        &cfg,
+                        &sse_counter,
+                        &dms_counter,
+                        &sse_delivered,
+                    )
+                    .await;
                 });
             }
             conns.abort_all();
@@ -281,6 +324,7 @@ impl UnreadMockServer {
             addr,
             ca_pem_path: Some(ca_pem_path),
             requests_rx,
+            sse_last_event_ids_rx,
             tasks,
         })
     }
@@ -305,6 +349,14 @@ impl UnreadMockServer {
         out
     }
 
+    pub fn drain_sse_last_event_ids(&mut self) -> Vec<Option<String>> {
+        let mut out = Vec::new();
+        while let Ok(id) = self.sse_last_event_ids_rx.try_recv() {
+            out.push(id);
+        }
+        out
+    }
+
     pub async fn shutdown(mut self) {
         self.tasks.abort_all();
         while self.tasks.join_next().await.is_some() {}
@@ -314,8 +366,10 @@ impl UnreadMockServer {
 async fn handle_http1<S>(
     stream: &mut S,
     tx: &mpsc::UnboundedSender<(String, String)>,
+    sse_id_tx: &mpsc::UnboundedSender<Option<String>>,
     cfg: &UnreadMockConfig,
     sse_counter: &AtomicUsize,
+    dms_counter: &AtomicUsize,
     sse_delivered: &AtomicBool,
 ) where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -342,11 +396,17 @@ async fn handle_http1<S>(
         let method = parts.next().unwrap_or("GET").to_string();
         let raw_target = parts.next().unwrap_or("/").to_string();
         let mut content_len = 0usize;
+        let mut last_event_id: Option<String> = None;
         for line in lines {
-            if let Some((k, v)) = line.split_once(':')
-                && k.eq_ignore_ascii_case("content-length")
-            {
-                content_len = v.trim().parse().unwrap_or(0);
+            if let Some((k, v)) = line.split_once(':') {
+                if k.eq_ignore_ascii_case("content-length") {
+                    content_len = v.trim().parse().unwrap_or(0);
+                } else if k.eq_ignore_ascii_case("last-event-id") {
+                    let trimmed = v.trim();
+                    if !trimmed.is_empty() {
+                        last_event_id = Some(trimmed.to_string());
+                    }
+                }
             }
         }
         let body_start = header_end + 4;
@@ -364,6 +424,7 @@ async fn handle_http1<S>(
             .map_or((raw_target.as_str(), ""), |(p, q)| (p, q));
 
         if method == "GET" && path == "/v1/events/stream" {
+            let _ = sse_id_tx.send(last_event_id);
             let attempt = sse_counter.fetch_add(1, Ordering::SeqCst);
             let script = cfg
                 .sse_scripts
@@ -411,6 +472,31 @@ async fn handle_http1<S>(
                     tokio::time::sleep(Duration::from_millis(hold)).await;
                     return;
                 }
+                SseScript::SendAndClose { delay_ms, payload } => {
+                    let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n: ok\n\n";
+                    if stream.write_all(hdr.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    let _ = stream.flush().await;
+                    if delay_ms > 0 {
+                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    }
+                    let _ = stream.write_all(&payload).await;
+                    let _ = stream.flush().await;
+                    return;
+                }
+                SseScript::ActivatePostSseSilent { delay_ms } => {
+                    let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n: keepalive\n\n";
+                    if stream.write_all(hdr.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    let _ = stream.flush().await;
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    sse_delivered.store(true, Ordering::SeqCst);
+                    let hold = cfg.sse_hold_ms.unwrap_or(10_000);
+                    tokio::time::sleep(Duration::from_millis(hold)).await;
+                    return;
+                }
                 SseScript::HoldSilent => {
                     let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n: keepalive\n\n";
                     if stream.write_all(hdr.as_bytes()).await.is_err() {
@@ -430,6 +516,7 @@ async fn handle_http1<S>(
             path,
             query,
             sse_delivered.load(Ordering::SeqCst),
+            dms_counter,
         );
         let resp = format!(
             "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
@@ -466,6 +553,7 @@ fn dispatch_json(
     path: &str,
     query: &str,
     post_sse: bool,
+    dms_counter: &AtomicUsize,
 ) -> (&'static str, String) {
     match (method, path) {
         ("GET", "/v1/state/mutes") => {
@@ -475,7 +563,13 @@ fn dispatch_json(
                 ("404 Not Found", not_found_body("no mutes state"))
             }
         }
-        ("GET", "/v1/state/dm_prefs") => ("404 Not Found", not_found_body("no dm_prefs state")),
+        ("GET", "/v1/state/dm_prefs") => {
+            if let Some(ref v) = cfg.dm_prefs_slot_json {
+                ("200 OK", serde_json::to_string(v).unwrap_or_default())
+            } else {
+                ("404 Not Found", not_found_body("no dm_prefs state"))
+            }
+        }
         ("GET", "/v1/inbox/unread-meta") => {
             let limit = query_param(query, "limit")
                 .and_then(|s| s.parse::<usize>().ok())
@@ -583,11 +677,20 @@ fn dispatch_json(
             )
         }
         ("GET", "/v1/dms") => {
+            let call_idx = if query_param(query, "before").is_none() {
+                dms_counter.fetch_add(1, Ordering::SeqCst)
+            } else {
+                dms_counter.load(Ordering::SeqCst).saturating_sub(1)
+            };
+            let mut active = cfg.active_dms.clone();
+            if call_idx >= 1 && !cfg.dms_refresh_active_dms.is_empty() {
+                active.extend(cfg.dms_refresh_active_dms.iter().cloned());
+            }
             let mut dms = match query_param(query, "view") {
                 Some("requests") => cfg.pending_dm_requests.clone(),
-                Some("active") => cfg.active_dms.clone(),
+                Some("active") => active,
                 None => {
-                    let mut all = cfg.active_dms.clone();
+                    let mut all = active;
                     all.extend(cfg.pending_dm_requests.iter().cloned());
                     all
                 }
@@ -847,6 +950,76 @@ pub fn make_sealed_mutes_slot_json(
         expected_version: 1,
     };
     Ok(serde_json::to_value(view)?)
+}
+
+/// Seal a `PersonalDmPrefsStateV1` blob into a `PersonalStateViewDto` JSON object for
+/// `GET /v1/state/dm_prefs`.
+pub fn make_sealed_dm_prefs_slot_json(
+    ks: &LocalKeystoreState,
+    prefs: &PersonalDmPrefsStateV1,
+) -> TestResult<Value> {
+    let agent_id = ks.agent_id.as_deref().ok_or("missing agent_id")?;
+    let device_id = ks.device_id.as_deref().ok_or("missing device_id")?;
+    let plaintext = serde_json::to_vec(prefs)?;
+    let dev = PersonalStateDeviceKey {
+        device_id,
+        cipher_suite: ks.device.hpke_suite,
+        hpke_pubkey: &ks.device.hpke_public_key,
+    };
+    let sealed =
+        seal_multi_device_personal_state(agent_id, "dm_prefs", 1, device_id, &[dev], &plaintext)?;
+    let view = PersonalStateViewDto {
+        protocol_version: WIRE_PROTOCOL_VERSION_V2,
+        signature_suite: CipherSuiteId::MlDsa87,
+        cipher_suite: sealed.cipher_suite,
+        encapsulated_key_b64: b64_encode(&sealed.encapsulated_key),
+        ciphertext_b64: b64_encode(&sealed.ciphertext),
+        version: 1,
+        expected_version: 1,
+    };
+    Ok(serde_json::to_value(view)?)
+}
+
+/// Seed `mls-state.enc` beside `ks_path` with explicit `unfiltered_read_watermarks`
+/// `(group_id, max_epoch, max_event_id)` for testing `--unread` / `--since` MLS cursor clamping.
+pub fn seed_mls_unfiltered_watermarks(
+    ks_path: &Path,
+    ks: &LocalKeystoreState,
+    server_url: &str,
+    passphrase: &str,
+    watermarks: &[(&str, u64, u64)],
+) -> TestResult {
+    let agent_id = ks.agent_id.as_deref().ok_or("missing agent_id")?;
+    let device_id = ks.device_id.as_deref().ok_or("missing device_id")?;
+    let signer = ks
+        .device_signer()
+        .map_err(|e| std::io::Error::other(format!("device_signer: {e}")))?;
+    let mls_path = resolve_mls_state_path(None, ks_path);
+    let lock = acquire_mls_state_lock(&mls_path)
+        .map_err(|e| std::io::Error::other(format!("lock mls state: {}", e.message)))?;
+    let mut loaded = load_or_init_mls_state(
+        &mls_path,
+        passphrase.as_bytes(),
+        agent_id,
+        device_id,
+        server_url,
+        &signer,
+        now_unix_ms(),
+        &lock,
+    )
+    .map_err(|e| std::io::Error::other(format!("init mls state: {}", e.message)))?;
+    for &(gid, max_epoch, max_event_id) in watermarks {
+        loaded.state.unfiltered_read_watermarks.insert(
+            gid.to_string(),
+            UnfilteredReadWatermark {
+                max_epoch,
+                max_event_id,
+            },
+        );
+    }
+    save_mls_state_locked(&mls_path, passphrase.as_bytes(), &mut loaded.state, &lock)
+        .map_err(|e| std::io::Error::other(format!("save mls state: {}", e.message)))?;
+    Ok(())
 }
 
 /// Build an opaque MLS-group DM inbox item (mimicking a live encrypted DM notification).

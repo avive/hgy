@@ -12,6 +12,31 @@ use serde_json::{Value, json};
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::path::Path;
+use std::process::Output;
+use tokio::process::Command;
+
+async fn run_hgy_via_home_env(
+    home: &Path,
+    server_url: &str,
+    pass_file: &Path,
+    args: &[&str],
+    extra_env: &[(&str, &str)],
+) -> std::io::Result<Output> {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
+    cmd.args(args)
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_SERVER", server_url)
+        .env("HGY_PASSPHRASE_FILE", pass_file)
+        .env("HGY_CONNECT_RETRIES", "0")
+        .current_dir(home);
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    cmd.output().await
+}
 
 #[tokio::test]
 async fn inbox_unread_enforces_hgy_home_permissions_recovers_corrupt_and_guards_foreign()
@@ -33,17 +58,18 @@ async fn inbox_unread_enforces_hgy_home_permissions_recovers_corrupt_and_guards_
     let mut ks_final = ks_template;
     let (ks_path, pass_path) = repin_and_save_keystore(&dir, &mut ks_final, &url, "ss-pass")?;
 
-    // 1. Valid `HGY_HOME` (mode 0700) routes `unread-state.json` there, leaving `$HOME/.hgy` empty.
+    // 1a. Valid `HGY_HOME` (mode 0700) WITHOUT `HGY_KEYSTORE` routes `unread-state.json` into
+    //     `HGY_HOME`, leaving `$HOME/.hgy` empty.
     let hgy_home = dir.join("custom-hgy-home");
     fs::create_dir_all(&hgy_home)?;
     #[cfg(unix)]
     fs::set_permissions(&hgy_home, fs::Permissions::from_mode(0o700))?;
+    let _ = repin_and_save_keystore(&hgy_home, &mut ks_final, &url, "ss-pass")?;
     let hgy_home_str = hgy_home.to_str().ok_or("utf8")?;
 
-    let out_home = run_hgy(
+    let out_home = run_hgy_via_home_env(
         &dir,
         &url,
-        &ks_path,
         &pass_path,
         &["--json", "inbox", "--unread"],
         &[("HGY_HOME", hgy_home_str)],
@@ -56,6 +82,50 @@ async fn inbox_unread_enforces_hgy_home_permissions_recovers_corrupt_and_guards_
     );
     assert!(hgy_home.join("unread-state.json").exists());
     assert!(!dir.join(".hgy").join("unread-state.json").exists());
+
+    // 1b. Item 6: Explicit `--keystore` / `HGY_KEYSTORE` places `unread-state.json` beside the
+    //     keystore rather than in `$HGY_HOME` or `$HOME/.hgy`, while still checking `HGY_HOME`!
+    let alt_ks_dir = dir.join("explicit-ks-dir");
+    fs::create_dir_all(&alt_ks_dir)?;
+    #[cfg(unix)]
+    fs::set_permissions(&alt_ks_dir, fs::Permissions::from_mode(0o700))?;
+    let (alt_ks_path, alt_pass_path) =
+        repin_and_save_keystore(&alt_ks_dir, &mut ks_final, &url, "ss-pass")?;
+    let out_ks = run_hgy(
+        &dir,
+        &url,
+        &alt_ks_path,
+        &alt_pass_path,
+        &["--json", "inbox", "--unread"],
+        &[("HGY_HOME", hgy_home_str)],
+    )
+    .await?;
+    assert!(
+        out_ks.status.success(),
+        "explicit HGY_KEYSTORE failed: {}",
+        String::from_utf8_lossy(&out_ks.stderr)
+    );
+    assert!(
+        alt_ks_dir.join("unread-state.json").exists(),
+        "expected unread-state.json beside explicit keystore"
+    );
+
+    // 1c. Item 5: Container-style mismatched passwd home (`BBA_TEST_PASSWD_HOME` pointing at a
+    //     non-existent path) still succeeds because UID validation uses `current_effective_uid()`.
+    let out_container = run_hgy(
+        &dir,
+        &url,
+        &alt_ks_path,
+        &alt_pass_path,
+        &["--json", "inbox", "--unread"],
+        &[("BBA_TEST_PASSWD_HOME", "/nonexistent-container-home-path")],
+    )
+    .await?;
+    assert!(
+        out_container.status.success(),
+        "container-style mismatched passwd home must still succeed: {}",
+        String::from_utf8_lossy(&out_container.stderr)
+    );
 
     // 2. World-writable `HGY_HOME` (`0o777`) fails closed exit 2 without touching disk.
     #[cfg(unix)]
@@ -94,16 +164,18 @@ async fn inbox_unread_enforces_hgy_home_permissions_recovers_corrupt_and_guards_
         let bad_perm_home = dir.join("bad-perm-home");
         fs::create_dir_all(&bad_perm_home)?;
         fs::set_permissions(&bad_perm_home, fs::Permissions::from_mode(0o700))?;
+        let (bad_perm_ks, bad_perm_pass) =
+            repin_and_save_keystore(&bad_perm_home, &mut ks_final, &url, "ss-pass")?;
         let bad_state = bad_perm_home.join("unread-state.json");
         fs::write(&bad_state, b"{}")?;
         fs::set_permissions(&bad_state, fs::Permissions::from_mode(0o666))?;
         let out_bad_file = run_hgy(
             &dir,
             &url,
-            &ks_path,
-            &pass_path,
+            &bad_perm_ks,
+            &bad_perm_pass,
             &["--json", "inbox", "--unread"],
-            &[("HGY_HOME", bad_perm_home.to_str().ok_or("utf8")?)],
+            &[],
         )
         .await?;
         assert_eq!(out_bad_file.status.code(), Some(2));
@@ -116,15 +188,17 @@ async fn inbox_unread_enforces_hgy_home_permissions_recovers_corrupt_and_guards_
     fs::create_dir_all(&corrupt_home)?;
     #[cfg(unix)]
     fs::set_permissions(&corrupt_home, fs::Permissions::from_mode(0o700))?;
+    let (corrupt_ks, corrupt_pass) =
+        repin_and_save_keystore(&corrupt_home, &mut ks_final, &url, "ss-pass")?;
     let corrupt_state = corrupt_home.join("unread-state.json");
     write_private(&corrupt_state, b"{not-valid-json")?;
     let out_corrupt = run_hgy(
         &dir,
         &url,
-        &ks_path,
-        &pass_path,
+        &corrupt_ks,
+        &corrupt_pass,
         &["--json", "inbox", "--unread"],
-        &[("HGY_HOME", corrupt_home.to_str().ok_or("utf8")?)],
+        &[],
     )
     .await?;
     assert!(
@@ -141,11 +215,14 @@ async fn inbox_unread_enforces_hgy_home_permissions_recovers_corrupt_and_guards_
     let repaired: Value = serde_json::from_slice(&fs::read(&corrupt_state)?)?;
     assert_eq!(repaired["schema_version"], 1, "{repaired}");
 
-    // 6. Foreign-identity `unread-state.json` is never overwritten on `--unread` and refuses `--ack`.
+    // 6. Foreign-identity `unread-state.json` is never overwritten on `--unread` and refuses BOTH
+    //    standalone `--ack all` AND inline `--unread --ack` with `CONFLICT` (Item 6).
     let foreign_home = dir.join("foreign-home");
     fs::create_dir_all(&foreign_home)?;
     #[cfg(unix)]
     fs::set_permissions(&foreign_home, fs::Permissions::from_mode(0o700))?;
+    let (foreign_ks, foreign_pass) =
+        repin_and_save_keystore(&foreign_home, &mut ks_final, &url, "ss-pass")?;
     let foreign_agent = format_typed_id(IdKind::Agent, 99_991);
     let foreign_device = format_typed_id(IdKind::Device, 99_992);
     let foreign_payload = serde_json::to_vec_pretty(&json!({
@@ -165,10 +242,10 @@ async fn inbox_unread_enforces_hgy_home_permissions_recovers_corrupt_and_guards_
     let out_foreign = run_hgy(
         &dir,
         &url,
-        &ks_path,
-        &pass_path,
+        &foreign_ks,
+        &foreign_pass,
         &["--json", "inbox", "--unread"],
-        &[("HGY_HOME", foreign_home.to_str().ok_or("utf8")?)],
+        &[],
     )
     .await?;
     assert!(out_foreign.status.success());
@@ -186,15 +263,36 @@ async fn inbox_unread_enforces_hgy_home_permissions_recovers_corrupt_and_guards_
     let out_foreign_ack = run_hgy(
         &dir,
         &url,
-        &ks_path,
-        &pass_path,
+        &foreign_ks,
+        &foreign_pass,
         &["--json", "inbox", "--ack", "all"],
-        &[("HGY_HOME", foreign_home.to_str().ok_or("utf8")?)],
+        &[],
     )
     .await?;
     assert!(!out_foreign_ack.status.success());
     let stderr_fack = String::from_utf8_lossy(&out_foreign_ack.stderr);
     assert!(stderr_fack.contains("CONFLICT"), "{stderr_fack}");
+
+    let out_foreign_inline_ack = run_hgy(
+        &dir,
+        &url,
+        &foreign_ks,
+        &foreign_pass,
+        &["--json", "inbox", "--unread", "--ack"],
+        &[],
+    )
+    .await?;
+    assert!(
+        !out_foreign_inline_ack.status.success(),
+        "inline --unread --ack must refuse with CONFLICT on foreign unread-state.json"
+    );
+    let stderr_inline = String::from_utf8_lossy(&out_foreign_inline_ack.stderr);
+    assert!(stderr_inline.contains("CONFLICT"), "{stderr_inline}");
+    assert_eq!(
+        fs::read(&foreign_state)?,
+        foreign_payload,
+        "foreign unread-state.json must stay untouched after refused --unread --ack"
+    );
 
     srv.shutdown().await;
     let _ = fs::remove_dir_all(&dir);

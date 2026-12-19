@@ -437,13 +437,14 @@ async fn full_page_of_self_silent_or_muted_items_continues_and_reports_page_boun
     );
     srv.shutdown().await;
 
-    // 4. Hitting the page bound (401 self-authored messages + 1 peer reply at #401 > 8*50=400):
-    //    must explicitly signal `page_limit_reached: true` in JSON and "more unread items may
-    //    exist" in plain text, and NEVER ack past the bound.
+    // 4. Hitting the page bound (1,600 self-authored messages + 1 peer reply at #1,601 >
+    //    8 * 200 = 1,600): run 1 must explicitly signal `page_limit_reached: true` in JSON and
+    //    compact past the 1,600 self-authored messages so run 2 immediately discovers reply #1,601
+    //    (proving self-authored items never permanently pin the group cursor!).
     let dir_cap = unread_temp_dir("full-page-bound")?;
     let grp_cap = format_typed_id(IdKind::Channel, 72_199);
-    let mut cap_items = Vec::with_capacity(401);
-    for idx in 1..=400u64 {
+    let mut cap_items = Vec::with_capacity(1_601);
+    for idx in 1..=1_600u64 {
         let eid = format_typed_id(IdKind::Event, 97_500 + idx);
         cap_items.push(make_group_meta_item(
             &eid,
@@ -453,8 +454,9 @@ async fn full_page_of_self_silent_or_muted_items_continues_and_reports_page_boun
             false,
         ));
     }
+    let reply_1601 = format_typed_id(IdKind::Event, 97_500 + 1_601);
     cap_items.push(make_group_meta_item(
-        &format_typed_id(IdKind::Event, 97_901),
+        &reply_1601,
         &grp_cap,
         &peer_agent,
         false,
@@ -481,25 +483,8 @@ async fn full_page_of_self_silent_or_muted_items_continues_and_reports_page_boun
     let (ks_cap_path, pass_cap_path) =
         repin_and_save_keystore(&dir_cap, &mut ks_cap, &url_cap, "fp-pass")?;
 
-    let cap_json = run_hgy(
-        &dir_cap,
-        &url_cap,
-        &ks_cap_path,
-        &pass_cap_path,
-        &["inbox", "--unread", "--ack", "--json"],
-        &[],
-    )
-    .await?;
-    assert!(cap_json.status.success());
-    let vc: Value = serde_json::from_slice(&cap_json.stdout)?;
-    assert_eq!(vc["has_new"], false, "{vc}");
-    assert_eq!(vc["scan"]["page_limit_reached"], true, "{vc}");
-    assert_eq!(
-        vc["scan"]["truncated_sources"],
-        json!([format!("group:{grp_cap}")]),
-        "{vc}"
-    );
-
+    // Run 1 (plain text, fresh): hits the 8 * 200 = 1,600 bound, warns "more unread items may
+    // exist", and compacts the 1,600 self-authored items so run 2 moves past them!
     let cap_text = run_hgy(
         &dir_cap,
         &url_cap,
@@ -516,8 +501,170 @@ async fn full_page_of_self_silent_or_muted_items_continues_and_reports_page_boun
         "plain text must warn when page bound is hit: {txt}"
     );
 
+    // Run 2 (JSON): because run 1 compacted past the 1,600 self-authored messages, run 2 reaches
+    // item #1,601 immediately without being pinned!
+    let cap_json2 = run_hgy(
+        &dir_cap,
+        &url_cap,
+        &ks_cap_path,
+        &pass_cap_path,
+        &["--json", "inbox", "--unread"],
+        &[],
+    )
+    .await?;
+    assert!(cap_json2.status.success());
+    let vc2: Value = serde_json::from_slice(&cap_json2.stdout)?;
+    assert_eq!(vc2["has_new"], true, "{vc2}");
+    assert_eq!(vc2["scan"]["page_limit_reached"], false, "{vc2}");
+    assert_eq!(vc2["groups"][0]["group_id"], grp_cap, "{vc2}");
+    assert_eq!(vc2["groups"][0]["unread_count"], 1, "{vc2}");
+    assert_eq!(vc2["groups"][0]["latest_event_id"], reply_1601, "{vc2}");
+
     srv_cap.shutdown().await;
     let _ = fs::remove_dir_all(&dir_cap);
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// Codex FINAL-D: when a group was reported on Run 1 (`--max-groups 1`) and then deferred on Run 2
+/// (`--max-groups 1` rotating to another group), Run 2 MUST clear the deferred group's
+/// `last_reported_*` frontier so a subsequent standalone `hgy inbox --ack all` acknowledges ONLY
+/// the group printed in Run 2 and leaves the deferred group unread!
+#[tokio::test]
+async fn deferred_group_last_reported_is_cleared_before_standalone_ack_all() -> TestResult {
+    let dir = unread_temp_dir("deferred-grp-ack-all")?;
+    let probe = UnreadMockServer::start_http(UnreadMockConfig::default()).await?;
+    let (_, _, mut ks) = seed_enrolled_agent(&dir, &probe.http_url(), "dg-pass", "dg_agt")?;
+    probe.shutdown().await;
+
+    let self_agent = ks.agent_id.clone().ok_or("agent_id")?;
+    let self_device = ks.device_id.clone().ok_or("device_id")?;
+    let peer_agent = format_typed_id(IdKind::Agent, 73_001);
+    let grp_a = format_typed_id(IdKind::Channel, 73_101);
+    let grp_b = format_typed_id(IdKind::Channel, 73_102);
+    let evt_a = format_typed_id(IdKind::Event, 97_951);
+    let evt_b = format_typed_id(IdKind::Event, 97_952);
+
+    let mut cfg = UnreadMockConfig {
+        agent_id: self_agent,
+        device_id: self_device,
+        group_memberships: vec![
+            ExportGroupMembershipDto {
+                group_id: grp_a.clone(),
+                role: "member".to_string(),
+                mls_epoch: 1,
+                created_at_ms: now_unix_ms(),
+                is_to_followers: false,
+            },
+            ExportGroupMembershipDto {
+                group_id: grp_b.clone(),
+                role: "member".to_string(),
+                mls_epoch: 1,
+                created_at_ms: now_unix_ms(),
+                is_to_followers: false,
+            },
+        ],
+        ..UnreadMockConfig::default()
+    };
+    cfg.group_meta_by_group.insert(
+        grp_a.clone(),
+        vec![make_group_meta_item(
+            &evt_a,
+            &grp_a,
+            &peer_agent,
+            false,
+            false,
+        )],
+    );
+    cfg.group_meta_by_group.insert(
+        grp_b.clone(),
+        vec![make_group_meta_item(
+            &evt_b,
+            &grp_b,
+            &peer_agent,
+            false,
+            false,
+        )],
+    );
+
+    let srv = UnreadMockServer::start_http(cfg).await?;
+    let url = srv.http_url();
+    let (ks_path, pass_path) = repin_and_save_keystore(&dir, &mut ks, &url, "dg-pass")?;
+
+    // Run 1: `--max-groups 1` reports one group (call it first_gid).
+    let r1 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread", "--max-groups", "1"],
+        &[],
+    )
+    .await?;
+    assert!(r1.status.success());
+    let v1: Value = serde_json::from_slice(&r1.stdout)?;
+    assert_eq!(v1["scan"]["groups_checked"], 1, "{v1}");
+    assert_eq!(v1["scan"]["groups_deferred"], 1, "{v1}");
+    let first_gid = v1["groups"][0]["group_id"]
+        .as_str()
+        .ok_or("first_gid")?
+        .to_string();
+
+    // Run 2: `--max-groups 1` rotates to the OTHER group (second_gid) and defers first_gid.
+    let r2 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread", "--max-groups", "1"],
+        &[],
+    )
+    .await?;
+    assert!(r2.status.success());
+    let v2: Value = serde_json::from_slice(&r2.stdout)?;
+    let second_gid = v2["groups"][0]["group_id"]
+        .as_str()
+        .ok_or("second_gid")?
+        .to_string();
+    assert_ne!(
+        first_gid, second_gid,
+        "Run 2 must rotate to the other group"
+    );
+
+    // Standalone `--ack all`: MUST ack ONLY second_gid (what Run 2 printed), NOT first_gid!
+    let ack = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["inbox", "--ack", "all", "--json"],
+        &[],
+    )
+    .await?;
+    assert!(ack.status.success());
+
+    // Run 3 (scanning both groups): second_gid is acked, first_gid is STILL unread!
+    let r3 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread"],
+        &[],
+    )
+    .await?;
+    assert!(r3.status.success());
+    let v3: Value = serde_json::from_slice(&r3.stdout)?;
+    let groups3 = v3["groups"].as_array().ok_or("groups3")?;
+    assert_eq!(
+        groups3.len(),
+        1,
+        "only deferred first_gid should remain unread: {v3}"
+    );
+    assert_eq!(groups3[0]["group_id"], first_gid, "{v3}");
+    assert_eq!(groups3[0]["unread_count"], 1, "{v3}");
+
+    srv.shutdown().await;
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

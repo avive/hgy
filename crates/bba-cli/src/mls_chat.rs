@@ -802,6 +802,10 @@ pub(crate) async fn execute_mls_payload_send(
                         (None, Some(dar)) => Some(cache_now.saturating_add(dar)),
                         (exp, None) => exp,
                     };
+                    let cached_created_at_ms = resp_json
+                        .get("created_at_ms")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(cache_now);
                     session.state.record_cached_message(
                         CachedMlsMessage {
                             channel_id: channel_id.to_string(),
@@ -809,7 +813,7 @@ pub(crate) async fn execute_mls_payload_send(
                             sender_agent_id: session.self_agent_id.clone(),
                             sender_device_id: Some(session.self_device_id.clone()),
                             mls_epoch: cur_epoch,
-                            created_at_ms: ts,
+                            created_at_ms: cached_created_at_ms,
                             expires_at_ms: cached_exp,
                             raw_payload_bytes: payload_bytes.to_vec(),
                             is_scheduled_placeholder: false,

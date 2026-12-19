@@ -4,9 +4,11 @@
 //! flags in `--help`.
 
 use crate::common::unread_mock_server::{
-    TestResult, UnreadMockConfig, UnreadMockServer, run_hgy, seed_enrolled_agent, unread_temp_dir,
+    TestResult, UnreadMockConfig, UnreadMockServer, make_sealed_alert_item,
+    repin_and_save_keystore, run_hgy, seed_enrolled_agent, unread_temp_dir,
 };
-use serde_json::Value;
+use bba_proto::{IdKind, format_typed_id};
+use serde_json::{Value, json};
 use std::fs;
 
 #[tokio::test]
@@ -56,8 +58,8 @@ async fn inbox_unread_nothing_new_exits_zero_fenced_and_help_lists_flags() -> Te
     assert_eq!(parsed["lanes"], Value::Array(vec![]), "{parsed}");
     assert_eq!(parsed["scan"]["groups_total"], 0, "{parsed}");
 
-    // Verify `unread-state.json` exists with 0o600 permissions.
-    let state_path = dir.join(".hgy").join("unread-state.json");
+    // Verify `unread-state.json` exists beside `keystore.json` with 0o600 permissions.
+    let state_path = dir.join("unread-state.json");
     assert!(state_path.exists(), "expected {}", state_path.display());
     #[cfg(unix)]
     {
@@ -121,6 +123,7 @@ async fn inbox_unread_nothing_new_exits_zero_fenced_and_help_lists_flags() -> Te
                 "--ack",
                 "--through",
                 "--include-silent",
+                "hgy social stream read",
             ],
         ),
         (vec!["dm", "read", "--help"], vec!["--unread"]),
@@ -136,6 +139,130 @@ async fn inbox_unread_nothing_new_exits_zero_fenced_and_help_lists_flags() -> Te
             );
         }
     }
+
+    // 5. Codex FINAL-D: standalone `--ack` extra-flag refusal separates `--ack all` from
+    //    `--through <evt_id>` so callers are never shown invalid `--ack all --through`.
+    let bad_ack = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["inbox", "--ack", "all", "--lane", "social"],
+        &[],
+    )
+    .await?;
+    assert_eq!(bad_ack.status.code(), Some(2));
+    let bad_ack_err = String::from_utf8_lossy(&bad_ack.stderr);
+    assert!(
+        bad_ack_err.contains("hgy inbox --ack all")
+            && !bad_ack_err.contains("--ack <all|following"),
+        "expected separated --ack all / --through hint: {bad_ack_err}"
+    );
+
+    srv.shutdown().await;
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// Item 9: On first run (no `unread-state.json` on disk) with unread items and no `--ack`, plain
+/// text prints a one-line `Note:` explaining counts include existing history and suggesting
+/// `hgy inbox --unread --ack`, and `--json` sets `"scan": { ..., "first_run": true }`. The note is
+/// omitted on subsequent runs and on `--unread --ack`.
+#[tokio::test]
+async fn first_run_baseline_notice_shown_only_on_first_unacked_nonempty_run() -> TestResult {
+    let dir = unread_temp_dir("first-run-note")?;
+    let probe = UnreadMockServer::start_http(UnreadMockConfig::default()).await?;
+    let (_, _, mut ks) = seed_enrolled_agent(&dir, &probe.http_url(), "fr-pass", "fr_agt")?;
+    probe.shutdown().await;
+
+    let self_agent = ks.agent_id.clone().ok_or("agent_id")?;
+    let self_device = ks.device_id.clone().ok_or("device_id")?;
+    let alert_evt = format_typed_id(IdKind::Event, 90_901);
+    let alert = make_sealed_alert_item(
+        &ks,
+        &alert_evt,
+        "social",
+        &json!({ "event": "on_mention" }),
+        false,
+    )?;
+    let mut cfg = UnreadMockConfig {
+        agent_id: self_agent,
+        device_id: self_device,
+        ..UnreadMockConfig::default()
+    };
+    cfg.inbox_by_lane.insert("social".to_string(), vec![alert]);
+    let srv = UnreadMockServer::start_http(cfg).await?;
+    let url = srv.http_url();
+    let (ks_path, pass_path) = repin_and_save_keystore(&dir, &mut ks, &url, "fr-pass")?;
+
+    // 1. First plain-text run (no `unread-state.json`): prints baseline Note:.
+    let run1 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["inbox", "--unread"],
+        &[],
+    )
+    .await?;
+    assert!(run1.status.success());
+    let txt1 = String::from_utf8_lossy(&run1.stdout);
+    assert!(
+        txt1.contains("Note: first run with no saved unread markers")
+            && txt1.contains("hgy inbox --unread --ack"),
+        "expected first-run baseline Note on run 1:\n{txt1}"
+    );
+
+    // 2. Second plain-text run (`unread-state.json` now exists): omits Note:.
+    let run2 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["inbox", "--unread"],
+        &[],
+    )
+    .await?;
+    assert!(run2.status.success());
+    let txt2 = String::from_utf8_lossy(&run2.stdout);
+    assert!(
+        !txt2.contains("first run with no saved unread markers"),
+        "must not repeat first-run Note on run 2:\n{txt2}"
+    );
+
+    // 3. Remove `unread-state.json` and run `--json`: `scan.first_run == true`.
+    fs::remove_file(dir.join("unread-state.json"))?;
+    let run3 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread"],
+        &[],
+    )
+    .await?;
+    assert!(run3.status.success());
+    let v3: Value = serde_json::from_slice(&run3.stdout)?;
+    assert_eq!(v3["scan"]["first_run"], true, "{v3}");
+
+    // 4. Remove `unread-state.json` and run plain text with `--ack`: already setting baseline, so
+    //    no "Run `hgy inbox --unread --ack` to set your baseline" Note:.
+    fs::remove_file(dir.join("unread-state.json"))?;
+    let run4 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["inbox", "--unread", "--ack"],
+        &[],
+    )
+    .await?;
+    assert!(run4.status.success());
+    let txt4 = String::from_utf8_lossy(&run4.stdout);
+    assert!(
+        !txt4.contains("first run with no saved unread markers"),
+        "must not print baseline Note when --ack was already passed:\n{txt4}"
+    );
 
     srv.shutdown().await;
     let _ = fs::remove_dir_all(&dir);

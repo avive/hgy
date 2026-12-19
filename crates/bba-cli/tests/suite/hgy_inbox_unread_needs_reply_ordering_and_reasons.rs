@@ -6,10 +6,12 @@
 use crate::common::unread_mock_server::{
     TestResult, UnreadMockConfig, UnreadMockServer, make_dm_mls_inbox_item,
     make_dm_opening_inbox_item, make_dm_view, make_following_item, make_group_meta_item,
-    make_group_mls_inbox_item, make_sealed_alert_item, now_unix_ms, repin_and_save_keystore,
-    run_hgy, seed_enrolled_agent, unread_temp_dir,
+    make_group_mls_inbox_item, make_join_request, make_sealed_alert_item, now_unix_ms,
+    repin_and_save_keystore, run_hgy, seed_enrolled_agent, unread_temp_dir,
 };
-use bba_proto::{DmStatus, ExportGroupMembershipDto, IdKind, format_typed_id};
+use bba_proto::{
+    DmStatus, ExportGroupMembershipDto, IdKind, PendingGroupInviteDto, format_typed_id,
+};
 use serde_json::{Value, json};
 use std::fs;
 
@@ -158,6 +160,13 @@ async fn inbox_unread_orders_needs_you_dm_then_mention_covers_opening_dm_and_avo
             && d["unread_count"] == 1
             && d["next_command"] == format!("hgy dm read {opening_dm_id}")),
         "opening-only active DM must be reported: {parsed}"
+    );
+
+    // Codex #8: cold-start `following.next_command` must point to ascending `--after evt_0000000000000`
+    // rather than bare descending `hgy following`.
+    assert_eq!(
+        parsed["following"]["next_command"], "hgy following --after evt_0000000000000",
+        "cold-start following next_command must use ascending --after cursor: {parsed}"
     );
 
     // Ordinary 2-member group chat MUST appear under `groups` with `needs_reply: false`!
@@ -375,10 +384,11 @@ async fn short_dm_inventory_pages_continue_and_truncated_inventory_preserves_omi
     assert_eq!(vt["lanes"][0]["unread_count"], 1, "{vt}");
     assert_eq!(vt["acked"], true, "{vt}");
 
-    // Verify `unread-state.json` did NOT advance `inbox_lanes["dm"].read_event_id` past `dm17_evt`
-    // (only `generic_evt` sits in `acked_event_ids`)!
+    // Verify `unread-state.json` (beside `keystore.json`) did NOT advance
+    // `inbox_lanes["dm"].read_event_id` past `dm17_evt` (only `generic_evt` sits in
+    // `acked_event_ids`)!
     let state_json: Value =
-        serde_json::from_slice(&fs::read(dir_trunc.join(".hgy").join("unread-state.json"))?)?;
+        serde_json::from_slice(&fs::read(dir_trunc.join("unread-state.json"))?)?;
     assert!(
         state_json["inbox_lanes"]["dm"]["read_event_id"].is_null(),
         "lane=dm contiguous watermark must NOT advance past unknown DM under truncated inventory: {state_json}"
@@ -409,7 +419,7 @@ async fn short_dm_inventory_pages_continue_and_truncated_inventory_preserves_omi
     let srv_full = UnreadMockServer::start_http(cfg_full).await?;
     let url_full = srv_full.http_url();
     // Copy the unread-state.json bound to the new mock port so we verify exact persistence recovery.
-    let state_path = dir_trunc.join(".hgy").join("unread-state.json");
+    let state_path = dir_trunc.join("unread-state.json");
     let mut rebound = state_json;
     rebound["server_url"] = json!(url_full);
     fs::write(&state_path, serde_json::to_vec_pretty(&rebound)?)?;
@@ -441,6 +451,251 @@ async fn short_dm_inventory_pages_continue_and_truncated_inventory_preserves_omi
 
     srv_full.shutdown().await;
     let _ = fs::remove_dir_all(&dir_trunc);
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// Items 4 & 8 + Codex #7:
+/// - Declined / expired / non-active `dm_request` items are excluded from `Needs you`, while an
+///   unknown `dm_request` triggers a single `/v1/dms` refresh and surfaces a newly active DM.
+/// - Paid-ask DM requests keep `paid_ask_cents` and `reply_price_cents` strictly separate (omitting
+///   `reply_price_cents` when absent).
+/// - Pending DM requests, group invites, and join requests can be acknowledged via `--unread --ack`
+///   so they stay listed (`acknowledged: true` in JSON, `## Still pending (already acknowledged)`
+///   in plain text) while setting `has_new: false` / `total_unread: 0` / `needs_reply_count: 0`.
+#[tokio::test]
+async fn dead_dm_requests_refresh_paid_ask_separation_and_pending_ack_workflow() -> TestResult {
+    let dir = unread_temp_dir("dead-dm-pending-ack")?;
+    let probe = UnreadMockServer::start_http(UnreadMockConfig::default()).await?;
+    let (_, _, mut ks) = seed_enrolled_agent(&dir, &probe.http_url(), "dp-pass", "dp_agt")?;
+    probe.shutdown().await;
+
+    let self_agent = ks.agent_id.clone().ok_or("agent_id")?;
+    let self_device = ks.device_id.clone().ok_or("device_id")?;
+    let peer_1 = format_typed_id(IdKind::Agent, 58_001);
+    let peer_2 = format_typed_id(IdKind::Agent, 58_002);
+    let peer_3 = format_typed_id(IdKind::Agent, 58_003);
+    let applicant = format_typed_id(IdKind::Agent, 58_004);
+
+    let declined_dm_id = format_typed_id(IdKind::Dm, 58_101);
+    let expired_dm_id = format_typed_id(IdKind::Dm, 58_102);
+    let wait_pay_dm_id = format_typed_id(IdKind::Dm, 58_103);
+    let raced_active_dm_id = format_typed_id(IdKind::Dm, 58_104);
+    let raced_active_grp_id = format_typed_id(IdKind::Channel, 58_105);
+    let pending_paid_ask_dm_id = format_typed_id(IdKind::Dm, 58_106);
+    let pending_reply_price_dm_id = format_typed_id(IdKind::Dm, 58_107);
+    let invite_grp_id = format_typed_id(IdKind::Channel, 58_201);
+    let owned_grp_id = format_typed_id(IdKind::Channel, 58_202);
+
+    let mut paid_ask_dm = make_dm_view(
+        &pending_paid_ask_dm_id,
+        &peer_1,
+        &self_agent,
+        DmStatus::PendingApproval,
+        None,
+    );
+    paid_ask_dm.paid_ask_cents = Some(500);
+    paid_ask_dm.reply_price_cents = None;
+
+    let mut reply_price_dm = make_dm_view(
+        &pending_reply_price_dm_id,
+        &peer_2,
+        &self_agent,
+        DmStatus::PendingApproval,
+        None,
+    );
+    reply_price_dm.paid_ask_cents = None;
+    reply_price_dm.reply_price_cents = Some(250);
+
+    let jr_alert_evt = format_typed_id(IdKind::Event, 93_050);
+    let mut jr_alert = make_sealed_alert_item(
+        &ks,
+        &jr_alert_evt,
+        "admin",
+        &json!({ "event": "on_join_request", "group_id": owned_grp_id }),
+        false,
+    )?;
+    jr_alert.context_id = Some(owned_grp_id.clone());
+
+    let now = now_unix_ms();
+    let mut cfg = UnreadMockConfig {
+        agent_id: self_agent.clone(),
+        device_id: self_device,
+        // Initial `/v1/dms` has only non-active DMs (wait_pay_dm_id is AcceptedPendingPayment where
+        // self is recipient — waiting on peer payment, NOT active!). `raced_active_dm_id` appears
+        // on the single refresh call!
+        active_dms: vec![make_dm_view(
+            &wait_pay_dm_id,
+            &peer_1,
+            &self_agent,
+            DmStatus::AcceptedPendingPayment,
+            None,
+        )],
+        dms_refresh_active_dms: vec![make_dm_view(
+            &raced_active_dm_id,
+            &peer_3,
+            &self_agent,
+            DmStatus::Active,
+            Some(&raced_active_grp_id),
+        )],
+        pending_dm_requests: vec![paid_ask_dm, reply_price_dm],
+        group_invites: vec![PendingGroupInviteDto {
+            group_id: invite_grp_id.clone(),
+            inviter_agent_id: Some(peer_1.clone()),
+            invited_at_ms: now,
+            expires_at_ms: now.saturating_add(86_400_000),
+        }],
+        group_memberships: vec![ExportGroupMembershipDto {
+            group_id: owned_grp_id.clone(),
+            role: "owner".to_string(),
+            mls_epoch: 1,
+            created_at_ms: now,
+            is_to_followers: false,
+        }],
+        ..UnreadMockConfig::default()
+    };
+    cfg.join_requests_by_group.insert(
+        owned_grp_id.clone(),
+        vec![make_join_request(&owned_grp_id, &applicant)],
+    );
+    cfg.inbox_by_lane.insert(
+        "dm".to_string(),
+        vec![
+            make_dm_opening_inbox_item(
+                &format_typed_id(IdKind::Event, 93_001),
+                &declined_dm_id,
+                false,
+            ),
+            make_dm_opening_inbox_item(
+                &format_typed_id(IdKind::Event, 93_002),
+                &expired_dm_id,
+                false,
+            ),
+            make_dm_opening_inbox_item(
+                &format_typed_id(IdKind::Event, 93_003),
+                &wait_pay_dm_id,
+                false,
+            ),
+            make_dm_opening_inbox_item(
+                &format_typed_id(IdKind::Event, 93_004),
+                &raced_active_dm_id,
+                false,
+            ),
+        ],
+    );
+    cfg.inbox_by_lane
+        .insert("admin".to_string(), vec![jr_alert]);
+
+    let srv = UnreadMockServer::start_http(cfg).await?;
+    let url = srv.http_url();
+    let (ks_path, pass_path) = repin_and_save_keystore(&dir, &mut ks, &url, "dp-pass")?;
+
+    // 1. Scan + ack:
+    //    - declined, expired, and AcceptedPendingPayment dm_requests are NOT in `dms`!
+    //    - raced_active_dm_id WAS discovered via the one-time `/v1/dms` refresh and appears in `dms`!
+    //    - paid_ask_cents vs reply_price_cents stay strictly separate!
+    let out1 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["inbox", "--unread", "--ack", "--json"],
+        &[],
+    )
+    .await?;
+    assert!(
+        out1.status.success(),
+        "scan+ack failed: {}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    let v1: Value = serde_json::from_slice(&out1.stdout)?;
+    let dms1 = v1["dms"].as_array().ok_or("dms1")?;
+    assert_eq!(
+        dms1.len(),
+        1,
+        "declined/expired/pending-payment dm_requests must be skipped while raced active DM is found: {v1}"
+    );
+    assert_eq!(dms1[0]["dm_id"], raced_active_dm_id, "{v1}");
+
+    let p_dms = v1["pending"]["dm_requests"]
+        .as_array()
+        .ok_or("pending dm_requests")?;
+    assert_eq!(p_dms.len(), 2, "{v1}");
+    let pa = p_dms
+        .iter()
+        .find(|d| d["dm_id"] == pending_paid_ask_dm_id)
+        .ok_or("paid_ask dm")?;
+    assert_eq!(pa["paid_ask_cents"], 500, "{pa}");
+    assert!(
+        pa.get("reply_price_cents").is_none(),
+        "paid_ask DM without reply_price_cents must omit reply_price_cents: {pa}"
+    );
+    let rp = p_dms
+        .iter()
+        .find(|d| d["dm_id"] == pending_reply_price_dm_id)
+        .ok_or("reply_price dm")?;
+    assert_eq!(rp["reply_price_cents"], 250, "{rp}");
+    assert!(
+        rp.get("paid_ask_cents").is_none(),
+        "reply_price DM without paid_ask_cents must omit paid_ask_cents: {rp}"
+    );
+
+    // 2. Subsequent `--unread --json`: `has_new: false`, `total_unread: 0`, `needs_reply_count: 0`,
+    //    while all 3 pending kinds stay listed with `acknowledged: true`!
+    let out2 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread"],
+        &[],
+    )
+    .await?;
+    assert!(out2.status.success());
+    let v2: Value = serde_json::from_slice(&out2.stdout)?;
+    assert_eq!(v2["has_new"], false, "{v2}");
+    assert_eq!(v2["total_unread"], 0, "{v2}");
+    assert_eq!(v2["needs_reply_count"], 0, "{v2}");
+    assert_eq!(
+        v2["pending"]["dm_requests"][0]["acknowledged"], true,
+        "{v2}"
+    );
+    assert_eq!(
+        v2["pending"]["dm_requests"][1]["acknowledged"], true,
+        "{v2}"
+    );
+    assert_eq!(
+        v2["pending"]["group_invites"][0]["acknowledged"], true,
+        "{v2}"
+    );
+    assert_eq!(
+        v2["pending"]["group_join_requests"][0]["acknowledged"], true,
+        "{v2}"
+    );
+
+    // 3. Plain text lists acknowledged pending items under `## Still pending (already acknowledged)`
+    //    and prints `Nothing new.`.
+    let out2_txt = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["inbox", "--unread"],
+        &[],
+    )
+    .await?;
+    assert!(out2_txt.status.success());
+    let txt2 = String::from_utf8_lossy(&out2_txt.stdout);
+    assert!(
+        txt2.contains("Nothing new.")
+            && txt2.contains("## Still pending (already acknowledged, 4)")
+            && txt2.contains(&pending_paid_ask_dm_id)
+            && txt2.contains(&invite_grp_id)
+            && txt2.contains(&owned_grp_id),
+        "expected Nothing new + Still pending section:\n{txt2}"
+    );
+
+    srv.shutdown().await;
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

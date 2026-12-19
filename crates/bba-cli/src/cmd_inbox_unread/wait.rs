@@ -23,7 +23,9 @@ use std::time::{Duration, Instant};
 pub(crate) const MAX_WAIT_SECS: u64 = 300;
 pub(crate) const MAX_WAIT_RECONNECTS: usize = 3;
 pub(crate) const MAX_WAIT_RESCANS: usize = 8;
+pub(crate) const MAX_WAIT_BACKLOG_CONTINUATIONS: usize = 32;
 pub(crate) const WAIT_COALESCE_MS: u64 = 500;
+pub(crate) const FINAL_DEADLINE_RESCAN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Build the non-consuming metadata-only SSE path for `--wait`.
 pub(crate) fn build_wait_sse_path(include_silent: bool) -> String {
@@ -41,30 +43,12 @@ pub(crate) fn build_wait_sse_path(include_silent: bool) -> String {
     path
 }
 
-/// Compute a safe SSE resume cursor that can never skip any lane: only uses a non-empty `since`
-/// when ALL 5 stored lanes have a persisted `read_event_id`, choosing the minimum across lanes.
-fn safe_initial_sse_cursor(state: &UnreadStateFile) -> Option<String> {
-    let mut min_pair: Option<(u64, String)> = None;
-    for lane in STORED_INBOX_LANES {
-        let id = state
-            .inbox_lanes
-            .get(lane)
-            .and_then(|m| m.read_event_id.as_deref())?;
-        let raw = event_id_raw(id)?;
-        match &min_pair {
-            Some((cur_min, _)) if raw >= *cur_min => {}
-            _ => min_pair = Some((raw, id.to_string())),
-        }
-    }
-    min_pair.map(|(_, id)| id)
-}
-
 fn is_already_acked_sse_item(
     state: &UnreadStateFile,
+    runtime: &UnreadScanRuntime,
     item: &SealedInboxItemDto,
-    include_silent: bool,
 ) -> bool {
-    if item.silent && !include_silent {
+    if item.silent && !runtime.include_silent {
         return true;
     }
     if event_id_raw(&item.event_id).is_none() {
@@ -77,19 +61,27 @@ fn is_already_acked_sse_item(
     {
         return true;
     }
-    // Also deduplicate per-DM and per-group acks (both contiguous watermarks and sparse acked IDs)
-    // when `lane=dm` replays older inbox events.
+    // Also deduplicate per-DM / per-group acks and muted DMs when `lane=dm` replays older inbox
+    // events or delivers a live message on a muted DM thread.
     if item.lane == "dm" {
         if item.envelope_kind.as_deref() == Some("dm_request")
             && let Some(dm_id) = item.context_id.as_deref()
-            && let Some(dm_marker) = state.dms.get(dm_id)
-            && (dm_marker.opening_acked || dm_marker.is_inbox_acked(&item.event_id))
         {
-            return true;
+            if runtime.muted_dm_ids.contains(dm_id) {
+                return true;
+            }
+            if let Some(dm_marker) = state.dms.get(dm_id)
+                && (dm_marker.opening_acked || dm_marker.is_inbox_acked(&item.event_id))
+            {
+                return true;
+            }
         }
         if item.envelope_kind.as_deref() == Some("mls_group")
             && let Some(ctx) = item.context_id.as_deref()
         {
+            if runtime.muted_dm_group_ids.contains(ctx) {
+                return true;
+            }
             if let Some(grp_marker) = state.groups.get(ctx)
                 && let Some(mid) = item.msg_id.as_deref()
                 && grp_marker.is_acked(mid)
@@ -136,10 +128,13 @@ pub(crate) async fn run_unread_wait(
     let hard_deadline = start + Duration::from_secs(wait_secs);
     let sse_path = build_wait_sse_path(runtime.include_silent);
 
-    let mut stream_cursor = safe_initial_sse_cursor(state);
+    // Start the metadata-only SSE stream at the highest event ID Phase 1 actually examined across
+    // all stored lanes (never `None` merely because some lanes are empty).
+    let mut stream_cursor = runtime.initial_sse_cursor.clone();
     let mut connected_once = false;
     let mut total_reconnects = 0usize;
     let mut total_rescans = 0usize;
+    let mut backlog_continuations = 0usize;
     let mut wait_events_received = 0usize;
     let mut wait_interrupted = false;
 
@@ -224,8 +219,9 @@ pub(crate) async fn run_unread_wait(
         let mut parser = SseStreamParser::default();
         let mut coalesce_deadline: Option<Instant> = None;
         let mut wakeup_triggered = false;
+        let mut backlog_continue = false;
 
-        loop {
+        'frames: loop {
             let now_frame = Instant::now();
             let frame_deadline = coalesce_deadline
                 .map(|c| c.min(hard_deadline))
@@ -240,7 +236,7 @@ pub(crate) async fn run_unread_wait(
                     break;
                 }
                 Ok(None) => {
-                    if wakeup_triggered {
+                    if wakeup_triggered || backlog_continue {
                         break;
                     }
                     if total_reconnects >= MAX_WAIT_RECONNECTS {
@@ -259,7 +255,7 @@ pub(crate) async fn run_unread_wait(
                     continue 'outer;
                 }
                 Ok(Some(Err(err))) => {
-                    if wakeup_triggered {
+                    if wakeup_triggered || backlog_continue {
                         break;
                     }
                     if total_reconnects >= MAX_WAIT_RECONNECTS {
@@ -299,6 +295,31 @@ pub(crate) async fn run_unread_wait(
                         let event_name = msg.event.as_deref().unwrap_or("message");
                         match event_name {
                             "resync" => {
+                                let parsed =
+                                    serde_json::from_str::<serde_json::Value>(&msg.data).ok();
+                                let reason = parsed
+                                    .as_ref()
+                                    .and_then(|v| v.get("reason"))
+                                    .and_then(|v| v.as_str());
+                                let resume_after = parsed
+                                    .as_ref()
+                                    .and_then(|v| v.get("resume_after"))
+                                    .and_then(|v| v.as_str())
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty());
+                                if reason == Some("backlog_truncated")
+                                    && let Some(resume) = resume_after
+                                    && stream_cursor.as_deref() != Some(resume)
+                                {
+                                    stream_cursor = Some(resume.to_string());
+                                    if !wakeup_triggered
+                                        && backlog_continuations < MAX_WAIT_BACKLOG_CONTINUATIONS
+                                    {
+                                        backlog_continuations += 1;
+                                        backlog_continue = true;
+                                        break 'frames;
+                                    }
+                                }
                                 wakeup_triggered = true;
                                 coalesce_deadline.get_or_insert_with(|| {
                                     (Instant::now() + Duration::from_millis(WAIT_COALESCE_MS))
@@ -316,11 +337,7 @@ pub(crate) async fn run_unread_wait(
                             _ => {
                                 if let Ok(item) =
                                     serde_json::from_str::<SealedInboxItemDto>(&msg.data)
-                                    && !is_already_acked_sse_item(
-                                        state,
-                                        &item,
-                                        runtime.include_silent,
-                                    )
+                                    && !is_already_acked_sse_item(state, runtime, &item)
                                 {
                                     wait_events_received += 1;
                                     wakeup_triggered = true;
@@ -334,6 +351,10 @@ pub(crate) async fn run_unread_wait(
                     }
                 }
             }
+        }
+
+        if backlog_continue && !wakeup_triggered {
+            continue 'outer;
         }
 
         if wakeup_triggered {
@@ -360,6 +381,9 @@ pub(crate) async fn run_unread_wait(
             .await;
             match rescan {
                 Ok(Ok((fresh_report, fresh_runtime))) => {
+                    if let Some(ref cur) = fresh_runtime.initial_sse_cursor {
+                        stream_cursor = pick_higher_event_id(stream_cursor.as_deref(), Some(cur));
+                    }
                     *runtime = fresh_runtime;
                     if fresh_report.has_new {
                         *report = fresh_report;
@@ -392,6 +416,47 @@ pub(crate) async fn run_unread_wait(
         }
 
         break;
+    }
+
+    // One final bounded rescan at the deadline so items that arrived without waking SSE (for
+    // example under `following_degraded`, pending-invite/request updates, or right at the edge
+    // between Phase 1 and SSE registration) are never missed on timeout.
+    if !report.has_new && !wait_interrupted && connected_once {
+        let final_scan = tokio::time::timeout(
+            FINAL_DEADLINE_RESCAN_TIMEOUT,
+            run_unread_scan(
+                opts,
+                ks,
+                pass,
+                client,
+                state,
+                runtime.identity.clone(),
+                runtime.max_groups,
+                runtime.include_filtered,
+                runtime.no_filter,
+                runtime.include_silent,
+            ),
+        )
+        .await;
+        match final_scan {
+            Ok(Ok((fresh_report, fresh_runtime))) => {
+                *runtime = fresh_runtime;
+                if fresh_report.has_new {
+                    *report = fresh_report;
+                }
+            }
+            Ok(Err(err)) => {
+                if is_non_retryable_wait_error(&err) {
+                    return Err(err);
+                }
+                emit_wait_interrupted_warning(&err.body.message);
+                wait_interrupted = true;
+            }
+            Err(_) => {
+                emit_wait_interrupted_warning("timed out running final unread check at deadline");
+                wait_interrupted = true;
+            }
+        }
     }
 
     report.scan.waited_secs = start.elapsed().as_secs().min(wait_secs);

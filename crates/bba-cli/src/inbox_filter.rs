@@ -472,6 +472,12 @@ impl InboxFilterEngine {
         &self.state
     }
 
+    /// Borrow the decrypted personal DM preferences loaded by this engine (for example when
+    /// `hgy inbox --unread` evaluates `hgy dm mute` rules without re-fetching `/v1/state/dm_prefs`).
+    pub(crate) fn dm_prefs_state(&self) -> &PersonalDmPrefsStateV1 {
+        &self.dm_prefs
+    }
+
     /// Fetch and decrypt `GET /v1/state/mutes` and `GET /v1/state/dm_prefs` once at startup
     /// (fails closed exit `2` if this device is not wrapped; `404` -> empty default state).
     pub async fn load(
@@ -629,7 +635,7 @@ impl InboxFilterEngine {
         }
     }
 
-    fn is_dm_muted(&self, dm_id: &str, now_ms: u64) -> bool {
+    pub(crate) fn is_dm_muted(&self, dm_id: &str, now_ms: u64) -> bool {
         self.dm_prefs
             .muted_dms
             .get(dm_id)
