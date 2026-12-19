@@ -45,6 +45,14 @@ const NON_TWIN_EXEMPTIONS: &[(&str, &str)] = &[
     ),
     ("GET /robots.txt", "Crawler policy file (discovery-only)."),
     (
+        "GET /install.sh",
+        "Accountless release installer script fetched before `hgy` is installed (bootstrap-only).",
+    ),
+    (
+        "GET /hgy/{version}/{file}",
+        "Accountless release asset download endpoint; `hgy upgrade` lands in Doc 17 Slice 10.",
+    ),
+    (
         "GET /v1/openapi.json",
         "Read-only OpenAPI 3.1 schema document (discovery-only).",
     ),
