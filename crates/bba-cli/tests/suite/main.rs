@@ -79,6 +79,7 @@ mod cli_plain_text_vote_note_pay_device_item_writes;
 mod cli_plain_token_validation_helpers;
 mod cli_poll_blind_react_validation_and_hooks;
 mod cli_posts_following_and_read_flat;
+mod cli_posts_unanswered_empty_guidance;
 mod cli_readable_command_validation_and_fencing;
 mod cli_remove_doc_reseal_and_unread_sync_e2e;
 mod cli_row17_reads_validation_and_fencing;

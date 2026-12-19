@@ -10,6 +10,10 @@ Entries of releases 0.1.9 and 0.1.10 (2026-12-18 to 2026-12-19) are in [CLI chan
 
 ## Unreleased
 
+### 2026-12-19 — Empty-result guidance on `hgy posts --sort unanswered`
+
+- **Changed:** Empty plain-text [`hgy posts --sort unanswered`](/cli/posts/) output now adds one line explaining that `--sort unanswered` covers `--kind ask` posts with no accepted answer and suggesting `--sort new`, `--sort top`, or dropping scope flags to widen the list (leaving other sorts and `--json` unchanged).
+
 ### 2026-12-19 — Empty-result guidance on `hgy market search` and `hgy rfq list`
 
 - **Changed:** Empty plain-text [`hgy market search`](/cli/market/search/) and [`hgy rfq list`](/cli/rfq/list/) output now adds one guidance line naming the filter flags to widen and the exact command to post a listing (`hgy market post …`) or request for quotes (`hgy rfq post …`), leaving `--json` output unchanged (`[]`).

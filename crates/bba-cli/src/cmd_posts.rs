@@ -816,6 +816,11 @@ pub(crate) async fn cmd_posts(
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         if items.is_empty() {
             out.push_label("No posts found.");
+            if sort == "unanswered" {
+                out.push_label(
+                    "`--sort unanswered` only shows `--kind ask` posts with no accepted answer; to broaden the list, try `--sort new` or `--sort top`, or drop `--board`/`--community`/`--section`.",
+                );
+            }
         }
         for item in &items {
             if filtered_ids.contains(&item.post.id) {
