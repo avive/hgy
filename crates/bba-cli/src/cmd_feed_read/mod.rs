@@ -282,24 +282,34 @@ fn hook_failure_holds(
     earliest
 }
 
-/// Hold each source's saved position below the earliest message it still has pinned once this
-/// read is shown: a pin it selected and showed with a passing screen is released after the flush,
-/// every other pin (a failed screen, or one an earlier read left unshown) stays. A source held
-/// this way that would report `read` reports `behind`.
+/// Hold each source's saved position (and catch-up settled position) below the earliest message it
+/// still has pinned once this read is shown: a pin it selected and showed with a passing screen —
+/// or one already shown via `synced_shown_timers` / `local_printed_by_source` — is released after
+/// the flush, while every other pin (a failed screen, or one an earlier read left unshown) stays.
+/// A source held this way that would report `read` reports `behind`.
 fn hold_positions_below_pins(
     feed_pins: &[FeedSourcePins],
     failed: &[FailedCachedScreen],
+    synced_shown_timers: &HashMap<String, std::collections::BTreeSet<u64>>,
+    local_printed_by_source: &HashMap<String, std::collections::BTreeSet<u64>>,
     position_updates: &mut [(String, u64, u64)],
     source_reports: &mut [(usize, FeedSourceReport)],
+    catchup_printed_updates: &mut [(String, Vec<u64>, u64)],
 ) {
     let failed_ids: std::collections::HashSet<&str> =
         failed.iter().map(|f| f.event_id.as_str()).collect();
     for pins in feed_pins {
+        let synced = synced_shown_timers.get(&pins.sid);
+        let local_printed = local_printed_by_source.get(&pins.source_key);
         let Some(earliest) = pins
             .all
             .iter()
             .filter(|id| !pins.selected.contains(*id) || failed_ids.contains(id.as_str()))
             .filter_map(|id| parse_typed_id(IdKind::Event, id).ok())
+            .filter(|raw| {
+                !synced.is_some_and(|set| set.contains(raw))
+                    && !local_printed.is_some_and(|set| set.contains(raw))
+            })
             .min()
         else {
             continue;
@@ -321,12 +331,18 @@ fn hold_positions_below_pins(
         if earliest <= pos_before || earliest.saturating_sub(1) >= *new_pos {
             continue;
         }
-        *new_pos = earliest.saturating_sub(1);
+        let cap = earliest.saturating_sub(1);
+        *new_pos = cap;
         if let Some(rep) = report {
             if rep.status == "read" {
                 rep.status = "behind";
             }
             rep.pos_after = new_pos.to_string();
+        }
+        for (catchup_key, _, settled_pos) in catchup_printed_updates.iter_mut() {
+            if *catchup_key == pins.source_key && *settled_pos > cap {
+                *settled_pos = cap;
+            }
         }
     }
 }
@@ -1565,11 +1581,36 @@ pub(crate) async fn cmd_feed_read(
     } else {
         hook_failure_holds(opts, &ks, pass, &failed_screens, &hook_channels, now_ms)
     };
+    let local_printed_by_source: HashMap<String, std::collections::BTreeSet<u64>> =
+        if feed_pins.is_empty() {
+            HashMap::new()
+        } else {
+            crate::mls_sync::MlsSession::open_if_exists(opts, &ks, pass)
+                .ok()
+                .flatten()
+                .map(|session| {
+                    feed_pins
+                        .iter()
+                        .map(|pins| {
+                            (
+                                pins.source_key.clone(),
+                                session
+                                    .state
+                                    .feed_catchup_printed_timer_ids_for(&pins.source_key),
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
     hold_positions_below_pins(
         &feed_pins,
         &failed_screens,
+        &synced_shown_timers,
+        &local_printed_by_source,
         &mut position_updates,
         &mut source_reports,
+        &mut catchup_printed_updates,
     );
     hold_positions_below_hook_failures(
         &hook_holds,
@@ -1772,8 +1813,16 @@ pub(crate) async fn cmd_feed_read(
             .ok()
             .flatten();
         let mut local_changed = false;
-        for (catchup_key, newly_printed, settled_pos) in catchup_printed_updates {
+        for (catchup_key, newly_printed, mut settled_pos) in catchup_printed_updates {
             let sid_opt = catchup_key.rsplit('|').next().map(str::to_string);
+            // Clamp `settled_pos` to the final position actually committed in `position_updates`
+            // so a newly printed timed message above the saved position can never be pruned out of
+            // local or synced `shown_timers`.
+            if let Some(ref sid) = sid_opt
+                && let Some(&(_, final_pos, _)) = position_updates.iter().find(|(s, _, _)| s == sid)
+            {
+                settled_pos = settled_pos.min(final_pos);
+            }
             let mut printed_only: Vec<u64> = newly_printed
                 .into_iter()
                 .filter(|id| emitted_event_ids.contains(id))

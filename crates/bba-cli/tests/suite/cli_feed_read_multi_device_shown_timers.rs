@@ -1373,3 +1373,95 @@ async fn concurrent_stale_version_cas_merges_shown_timers_and_mark_read_prunes()
     fx.stop().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn stale_pins_on_synced_or_local_shown_timers_never_stall_hold_positions_below_pins()
+-> TestResult {
+    let fx = TwoDeviceFixture::start(
+        "pins-shown-timers",
+        TwoDeviceSeed {
+            pos: "900",
+            initial_shown_timers: vec![901],
+            messages: Vec::new(),
+            dev_b_pre_cached: vec![
+                (901, "SYNCED-PIN-901".into()),
+                (902, "LOCAL-PIN-902".into()),
+                (903, "NORMAL-AFTER-PINS-903".into()),
+            ],
+            inject_concurrent_slot_on_first_put: None,
+        },
+    )
+    .await?;
+
+    // Seed Device B's local MLS state with leftover pins on 901 (already shown by Device A via
+    // `synced_shown_timers`) and 902 (already shown locally on Device B via `shown_timers`), as
+    // left behind by an earlier aborted/held read before another read printed them.
+    {
+        let doc_before = fx.current_feeds_doc().await?;
+        let grp = doc_before.feeds[0].sources[0].target_ref.clone();
+        let source_key = format!("{grp}|{FEED_ID}|{SOURCE_SID}");
+        let lock = acquire_mls_state_lock(&fx.dev_b_mls_path)?;
+        let mut loaded = load_or_init_mls_state(
+            &fx.dev_b_mls_path,
+            PASS.as_bytes(),
+            &fx.bob_aid,
+            &fx.dev_b_id,
+            &fx.base_url,
+            &fx.dev_b_ks.device_signer()?,
+            now_ms(),
+            &lock,
+        )?;
+        let evt_901 = format_typed_id(IdKind::Event, 901);
+        let evt_902 = format_typed_id(IdKind::Event, 902);
+        let _ = loaded.state.try_pin_cached_for_feed(&source_key, &evt_901);
+        let _ = loaded.state.try_pin_cached_for_feed(&source_key, &evt_902);
+        let _ = loaded
+            .state
+            .update_feed_catchup_printed_timer_ids(&source_key, &[902], 900);
+        bba_cli::mls_state::save_mls_state_locked(
+            &fx.dev_b_mls_path,
+            PASS.as_bytes(),
+            &mut loaded.state,
+            &lock,
+        )?;
+    }
+
+    let (_, res) = fx
+        .run_json(
+            true,
+            None,
+            &["--json", "feed", "read", "multi", "--limit", "50"],
+        )
+        .await?;
+    let bodies = item_bodies(&res);
+    assert_eq!(
+        res["sources"][0]["status"],
+        json!("read"),
+        "already-shown synced/local pins must not hold source behind: {res}"
+    );
+    assert_eq!(
+        res["sources"][0]["pos_after"],
+        json!("903"),
+        "pos_after must advance past both already-shown timer pins: {res}"
+    );
+    assert!(
+        bodies.iter().any(|b| b.contains("NORMAL-AFTER-PINS-903")),
+        "unshown 903 must print: {bodies:?}"
+    );
+    assert!(
+        !bodies
+            .iter()
+            .any(|b| b.contains("SYNCED-PIN-901") || b.contains("LOCAL-PIN-902")),
+        "already-shown 901 and 902 must stay suppressed: {bodies:?}"
+    );
+    let doc_final = fx.current_feeds_doc().await?;
+    assert_eq!(doc_final.feeds[0].sources[0].pos, "903");
+    assert!(
+        doc_final.shown_timers.is_empty(),
+        "shown_timers must prune once pos advances to 903: {:?}",
+        doc_final.shown_timers
+    );
+
+    fx.stop().await;
+    Ok(())
+}
