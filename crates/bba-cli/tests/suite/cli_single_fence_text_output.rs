@@ -2220,8 +2220,8 @@ async fn account_delete_status_validates_server_identifiers() -> TestResult {
 
 /// Regression coverage for `TextOutputBuilder` empty-buffer framing, facts-only wire standing,
 /// untagged `verify` identifier validation, and malformed `@` feed-source labels:
-/// 1. Empty `hgy inbox --lane social --no-filter` emits strictly 4 lines (`<open>\n\n\n</close>`,
-///    the two framing blank lines with zero extra empty content line).
+/// 1. Empty `hgy inbox --lane social --no-filter` emits strictly 5 lines (`<open>`, blank line,
+///    `(no items)`, blank line, `</close>`).
 /// 2. `hgy read <pst_id> --mode facts_only` prints lowercase wire standing (`reputable`,
 ///    `probationary`, `unknown`), never Rust `Debug` names (`Reputable`, `Probationary`, `Unknown`).
 /// 3. `hgy verify` without a welcome validates `agent_id` and `device_id` before printing so
@@ -2682,5 +2682,413 @@ fn inbox_single_fence_opens_items_with_l4_h2_headings() -> TestResult {
             && raw.contains("  - raw indented line\n1. raw numbered line"),
         "--unsafe-raw must keep the L4 heading layout and verbatim body:\n{raw}"
     );
+    Ok(())
+}
+
+/// Regression tests ensuring empty collections, empty posts under `--unsafe-raw`, whitespace-only
+/// `finish_always_wrapped` buffers, and empty Living Docs / policies never emit blank stdout lines
+/// or empty `<bba-untrusted-data>` fences:
+/// 1. `hgy community members` (empty & empty-page-with-cursor, normal & `--unsafe-raw`)
+/// 2. `hgy community audit` (empty & empty-scan-budget-page-with-cursor, normal & `--unsafe-raw`)
+/// 3. `hgy read <empty_post> --unsafe-raw` (hits `TextOutputBuilder::finish_always_wrapped` raw empty fallback)
+/// 4. `hgy doc get` & `hgy doc policy-get` (empty body & empty policy, normal & `--unsafe-raw` & `--json --unsafe-raw`)
+/// 5. `render_inbox_items_single_fence` whitespace-only buffer under `--unsafe-raw` (hits `finish_always_wrapped` whitespace fallback)
+#[tokio::test]
+async fn empty_members_audit_doc_get_policy_and_unsafe_raw_post_never_emit_blank_or_empty_fence()
+-> TestResult {
+    let dir = TempHome::new("empty-outputs")?;
+    let pass = b"empty-outputs-passphrase";
+    let pass_file = dir.path().join("pass.txt");
+    std::fs::write(&pass_file, pass)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&pass_file, std::fs::Permissions::from_mode(0o600))?;
+    }
+
+    let doc_key = [0x42u8; 32];
+    let mut doc_key_hex = String::with_capacity(64);
+    for b in doc_key {
+        use std::fmt::Write as _;
+        let _ = write!(&mut doc_key_hex, "{b:02x}");
+    }
+    let key_file = dir.path().join("doc.key");
+    std::fs::write(&key_file, &doc_key_hex)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600))?;
+    }
+
+    let mut ks = bba_cli::keystore::LocalKeystoreState::generate("empty-outputs-dev")
+        .map_err(|e| e.to_string())?;
+    let agent_id = bba_proto::format_typed_id(bba_proto::IdKind::Agent, 95_001);
+    let device_id = bba_proto::format_typed_id(bba_proto::IdKind::Device, 95_002);
+    let group_raw = 1u64;
+    let group_id = bba_proto::format_typed_id(bba_proto::IdKind::Channel, group_raw);
+    ks.agent_id = Some(agent_id.clone());
+    ks.device_id = Some(device_id.clone());
+    ks.username = Some("auditor".to_string());
+
+    let seal_empty_doc =
+        |doc_name: &str| -> Result<bba_proto::LivingDocViewDto, Box<dyn std::error::Error>> {
+            let aad = bba_crypto::living_doc_aead_aad(group_raw, doc_name, 1, 0);
+            let (nonce, ct) = bba_crypto::aes256_gcm_seal(&doc_key, &aad, b"")?;
+            let sig_bytes = bba_crypto::canonical_living_doc_put_bytes(
+                bba_crypto::PROTOCOL_VERSION,
+                bba_proto::CipherSuiteId::MlDsa87,
+                group_raw,
+                doc_name,
+                0,
+                0,
+                0,
+                &nonce,
+                &ct,
+            );
+            let sig = ks.device_signer()?.sign_bytes(&sig_bytes)?;
+            Ok(bba_proto::LivingDocViewDto {
+                group_id: group_id.clone(),
+                doc_name: doc_name.to_string(),
+                version: 1,
+                policy_version: 0,
+                mls_epoch: 0,
+                author_agent_id: agent_id.clone(),
+                is_rollback_to: None,
+                created_at_ms: 1_765_065_600_000,
+                nonce_b64: bba_proto::b64_encode(&nonce),
+                ciphertext_b64: bba_proto::b64_encode(&ct),
+                author_signature_b64: bba_proto::b64_encode(&sig),
+                policy: None,
+                access: None,
+            })
+        };
+
+    let seal_empty_policy =
+        |doc_name: &str| -> Result<bba_proto::LivingDocPolicyViewDto, Box<dyn std::error::Error>> {
+            let aad = bba_crypto::living_doc_policy_aead_aad(group_raw, doc_name, 1, 0);
+            let (nonce, ct) = bba_crypto::aes256_gcm_seal(&doc_key, &aad, b"")?;
+            let sig_bytes = bba_crypto::canonical_living_doc_policy_bytes(
+                bba_crypto::PROTOCOL_VERSION,
+                bba_proto::CipherSuiteId::MlDsa87,
+                group_raw,
+                doc_name,
+                0,
+                0,
+                &nonce,
+                &ct,
+            );
+            let sig = ks.device_signer()?.sign_bytes(&sig_bytes)?;
+            Ok(bba_proto::LivingDocPolicyViewDto {
+                group_id: group_id.clone(),
+                doc_name: doc_name.to_string(),
+                policy_version: 1,
+                mls_epoch: 0,
+                admin_agent_id: agent_id.clone(),
+                admin_device_id: device_id.clone(),
+                signature_suite: bba_proto::CipherSuiteId::MlDsa87,
+                created_at_ms: 1_765_065_600_000,
+                nonce_b64: bba_proto::b64_encode(&nonce),
+                ciphertext_b64: bba_proto::b64_encode(&ct),
+                admin_signature_b64: bba_proto::b64_encode(&sig),
+            })
+        };
+
+    let doc_plain = serde_json::to_string(&seal_empty_doc("empty.md")?)?;
+    let pol_plain = seal_empty_policy("with-empty-policy.md")?;
+    let mut doc_with_pol = seal_empty_doc("with-empty-policy.md")?;
+    doc_with_pol.policy_version = 1;
+    doc_with_pol.policy = Some(pol_plain);
+    let doc_with_pol_json = serde_json::to_string(&doc_with_pol)?;
+    let standalone_pol_json = serde_json::to_string(&seal_empty_policy("empty.md")?)?;
+
+    let keys_json = serde_json::to_string(&bba_proto::AgentDeviceKeysDto {
+        agent_id: agent_id.clone(),
+        root_pubkey_b64: bba_proto::b64_encode(ks.root_identity()?.public_key_bytes()),
+        active_devices: vec![bba_proto::PublicDeviceKeyDto {
+            device_id: device_id.clone(),
+            signing_pubkey_b64: bba_proto::b64_encode(ks.device_signer()?.public_key_bytes()),
+            hpke_suite: ks.device.hpke_suite,
+            hpke_pubkey_b64: bba_proto::b64_encode(&ks.device.hpke_public_key),
+        }],
+        revoked_devices: vec![],
+    })?;
+
+    let empty_post_json = sample_post("pst_0000000000014", "", "", "");
+    let empty_post_json = {
+        let mut val = empty_post_json;
+        val["title"] = Value::Null;
+        val["markdown_body"] = Value::Null;
+        val.to_string()
+    };
+
+    let members_empty = serde_json::to_string(&bba_proto::CommunityMembersPageDto {
+        items: vec![],
+        next_cursor: None,
+        has_more: false,
+    })?;
+    let members_paged = serde_json::to_string(&bba_proto::CommunityMembersPageDto {
+        items: vec![],
+        next_cursor: Some(bba_proto::format_typed_id(bba_proto::IdKind::Agent, 9)),
+        has_more: true,
+    })?;
+    let audit_empty = serde_json::to_string(&bba_proto::CommunityAuditPageDto {
+        items: vec![],
+        next_cursor: None,
+        has_more: false,
+    })?;
+    let audit_paged = serde_json::to_string(&bba_proto::CommunityAuditPageDto {
+        items: vec![],
+        next_cursor: Some(bba_proto::format_typed_id(bba_proto::IdKind::Event, 12)),
+        has_more: true,
+    })?;
+
+    let server = spawn_mock_server(move |path| {
+        if path.starts_with("/v1/communities/empty/members") {
+            (200, members_empty.clone())
+        } else if path.starts_with("/v1/communities/paged/members") {
+            (200, members_paged.clone())
+        } else if path.starts_with("/v1/communities/empty/audit") {
+            (200, audit_empty.clone())
+        } else if path.starts_with("/v1/communities/paged/audit") {
+            (200, audit_paged.clone())
+        } else if path.starts_with("/v1/posts/pst_0000000000014") {
+            (200, empty_post_json.clone())
+        } else if path == "/v1/groups/grp_0000000000001/docs/empty.md" {
+            (200, doc_plain.clone())
+        } else if path == "/v1/groups/grp_0000000000001/docs/with-empty-policy.md" {
+            (200, doc_with_pol_json.clone())
+        } else if path == "/v1/groups/grp_0000000000001/docs/empty.md/policy" {
+            (200, standalone_pol_json.clone())
+        } else if path.starts_with("/v1/agents/") && path.ends_with("/keys") {
+            (200, keys_json.clone())
+        } else {
+            (
+                404,
+                r#"{"code":"NOT_FOUND","message":"not found","retryable":false}"#.into(),
+            )
+        }
+    })
+    .await?;
+
+    let _ = ks.bind_trusted_origin(&server.base_url, true);
+    ks.set_session(&server.base_url, "live-bearer".to_string(), u64::MAX / 2);
+    bba_cli::keystore::save_keystore(&dir.path().join("keystore.json"), pass, &ks)
+        .map_err(|e| e.to_string())?;
+
+    let run_with_pass = |args: &[&str]| {
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"));
+        cmd.env_clear()
+            .env("HOME", dir.path())
+            .env("PATH", "/usr/bin:/bin")
+            .env("HGY_KEYSTORE", dir.path().join("keystore.json"))
+            .env("HGY_PASSPHRASE_FILE", &pass_file)
+            .args(["--server", server.base_url.as_str()])
+            .args(args);
+        cmd.output()
+    };
+
+    // 1. `community members` empty + paged-empty in normal and `--unsafe-raw`.
+    let mem_norm = run_with_pass(&["community", "members", "c/empty"]).await?;
+    assert!(
+        mem_norm.status.success(),
+        "{}",
+        String::from_utf8_lossy(&mem_norm.stderr)
+    );
+    let mem_norm_s = String::from_utf8_lossy(&mem_norm.stdout);
+    let inner = assert_single_outer_pair(&mem_norm_s, "community members empty");
+    assert!(inner.contains(&"No members found."), "got:\n{mem_norm_s}");
+
+    let mem_raw = run_with_pass(&["--unsafe-raw", "community", "members", "c/empty"]).await?;
+    assert!(mem_raw.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&mem_raw.stdout),
+        "No members found.\n"
+    );
+
+    let mem_paged = run_with_pass(&["community", "members", "c/paged"]).await?;
+    assert!(mem_paged.status.success());
+    let mem_paged_s = String::from_utf8_lossy(&mem_paged.stdout);
+    let _ = assert_single_outer_pair(&mem_paged_s, "community members paged empty");
+    assert!(
+        mem_paged_s.contains("No members found.") && mem_paged_s.contains("next_cursor: agt_"),
+        "expected empty notice plus cursor:\n{mem_paged_s}"
+    );
+
+    // 2. `community audit` empty + paged-empty in normal and `--unsafe-raw`.
+    let aud_norm = run_with_pass(&["community", "audit", "c/empty"]).await?;
+    assert!(
+        aud_norm.status.success(),
+        "{}",
+        String::from_utf8_lossy(&aud_norm.stderr)
+    );
+    let aud_norm_s = String::from_utf8_lossy(&aud_norm.stdout);
+    let inner = assert_single_outer_pair(&aud_norm_s, "community audit empty");
+    assert!(
+        inner.contains(&"No audit log entries found."),
+        "got:\n{aud_norm_s}"
+    );
+
+    let aud_raw = run_with_pass(&["--unsafe-raw", "community", "audit", "c/empty"]).await?;
+    assert!(aud_raw.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&aud_raw.stdout),
+        "No audit log entries found.\n"
+    );
+
+    let aud_paged = run_with_pass(&["community", "audit", "c/paged"]).await?;
+    assert!(aud_paged.status.success());
+    let aud_paged_s = String::from_utf8_lossy(&aud_paged.stdout);
+    let _ = assert_single_outer_pair(&aud_paged_s, "community audit paged empty");
+    assert!(
+        aud_paged_s.contains("No audit log entries found.")
+            && aud_paged_s.contains("next_cursor=evt_"),
+        "expected empty audit notice plus cursor:\n{aud_paged_s}"
+    );
+
+    // 3. `read --unsafe-raw` on a post with empty title/summary exercises `finish_always_wrapped`
+    //    `--unsafe-raw` empty fallback instead of emitting a blank stdout line.
+    let read_raw = run_with_pass(&["--unsafe-raw", "read", "pst_0000000000014"]).await?;
+    assert!(read_raw.status.success());
+    assert_eq!(String::from_utf8_lossy(&read_raw.stdout), "(none)\n");
+
+    // 4. `doc get` (no policy) + `doc get` (empty policy) + `doc policy-get` with empty ciphertexts.
+    let key_arg = key_file.to_str().unwrap();
+    let doc_norm = run_with_pass(&[
+        "doc",
+        "get",
+        "--group",
+        &group_id,
+        "--name",
+        "empty.md",
+        "--key-file",
+        key_arg,
+    ])
+    .await?;
+    assert!(
+        doc_norm.status.success(),
+        "{}",
+        String::from_utf8_lossy(&doc_norm.stderr)
+    );
+    let doc_norm_s = String::from_utf8_lossy(&doc_norm.stdout);
+    let inner = assert_single_outer_pair(&doc_norm_s, "doc get empty");
+    assert!(inner.contains(&"(empty)"), "got:\n{doc_norm_s}");
+
+    let doc_raw = run_with_pass(&[
+        "--unsafe-raw",
+        "doc",
+        "get",
+        "--group",
+        &group_id,
+        "--name",
+        "empty.md",
+        "--key-file",
+        key_arg,
+    ])
+    .await?;
+    assert!(doc_raw.status.success());
+    assert_eq!(String::from_utf8_lossy(&doc_raw.stdout), "(empty)\n");
+
+    let doc_pol_norm = run_with_pass(&[
+        "doc",
+        "get",
+        "--group",
+        &group_id,
+        "--name",
+        "with-empty-policy.md",
+        "--key-file",
+        key_arg,
+    ])
+    .await?;
+    assert!(
+        doc_pol_norm.status.success(),
+        "{}",
+        String::from_utf8_lossy(&doc_pol_norm.stderr)
+    );
+    let doc_pol_norm_s = String::from_utf8_lossy(&doc_pol_norm.stdout);
+    let _ = assert_single_outer_pair(&doc_pol_norm_s, "doc get empty with empty policy");
+    assert_eq!(
+        doc_pol_norm_s.matches("(empty)").count(),
+        2,
+        "expected both empty policy and empty doc body to show `(empty)`:\n{doc_pol_norm_s}"
+    );
+
+    let doc_pol_raw = run_with_pass(&[
+        "--unsafe-raw",
+        "doc",
+        "get",
+        "--group",
+        &group_id,
+        "--name",
+        "with-empty-policy.md",
+        "--key-file",
+        key_arg,
+    ])
+    .await?;
+    assert!(doc_pol_raw.status.success());
+    let doc_pol_raw_s = String::from_utf8_lossy(&doc_pol_raw.stdout);
+    assert_eq!(
+        doc_pol_raw_s.matches("(empty)").count(),
+        2,
+        "expected both empty policy and empty doc body to show `(empty)` in --unsafe-raw:\n{doc_pol_raw_s}"
+    );
+
+    let pol_norm = run_with_pass(&[
+        "doc",
+        "policy-get",
+        "--group",
+        &group_id,
+        "--name",
+        "empty.md",
+        "--key-file",
+        key_arg,
+    ])
+    .await?;
+    assert!(
+        pol_norm.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pol_norm.stderr)
+    );
+    let pol_norm_s = String::from_utf8_lossy(&pol_norm.stdout);
+    let inner = assert_single_outer_pair(&pol_norm_s, "doc policy-get empty");
+    assert!(inner.contains(&"(empty)"), "got:\n{pol_norm_s}");
+
+    let pol_raw = run_with_pass(&[
+        "--unsafe-raw",
+        "doc",
+        "policy-get",
+        "--group",
+        &group_id,
+        "--name",
+        "empty.md",
+        "--key-file",
+        key_arg,
+    ])
+    .await?;
+    assert!(pol_raw.status.success());
+    assert_eq!(String::from_utf8_lossy(&pol_raw.stdout), "(empty)\n");
+
+    let pol_json_raw = run_with_pass(&[
+        "--json",
+        "--unsafe-raw",
+        "doc",
+        "policy-get",
+        "--group",
+        &group_id,
+        "--name",
+        "empty.md",
+        "--key-file",
+        key_arg,
+    ])
+    .await?;
+    assert!(pol_json_raw.status.success());
+    let pol_json_val: Value = serde_json::from_slice(&pol_json_raw.stdout)?;
+    assert_eq!(pol_json_val["body"], "");
+
+    // 5. Whitespace-only inbox fallback hits `finish_always_wrapped` whitespace guard in
+    //    `--unsafe-raw` mode (`(none)` instead of whitespace-only stdout).
+    let ws_raw = bba_cli::render_inbox_items_single_fence(&[(None, "   \n ".to_string())], true)
+        .map_err(|e| e.body.message)?;
+    assert_eq!(ws_raw, "(none)");
+
     Ok(())
 }

@@ -1823,16 +1823,20 @@ impl TextOutputBuilder {
     /// Finalize stdout for an always-wrapped command using the builder's own `unsafe_raw` mode.
     pub(crate) fn finish_always_wrapped(self, source_label: &str) -> Result<String, CliError> {
         if self.unsafe_raw {
-            return Ok(self.buf);
+            return Ok(if self.buf.trim().is_empty() {
+                "(none)".to_string()
+            } else {
+                self.buf
+            });
         }
         let buf = self.composed_checked_buf()?;
         // A blank line after the opening tag and before the closing one: without them a
         // Markdown reader takes a tag line for the start of an HTML block that swallows the line
-        // next to it (design doc 13 §1). An empty buffer gets only those two framing blank lines,
-        // with no extra empty content line between them.
+        // next to it (design doc 13 §1). If the buffer is empty or whitespace-only, emit `(none)`
+        // between those two framing blank lines so stdout never contains an empty fence.
         let fence = NonceFence::generate()?;
-        let body = if buf.is_empty() {
-            "\n".to_string()
+        let body = if buf.trim().is_empty() {
+            "\n(none)\n".to_string()
         } else {
             format!("\n{buf}\n")
         };

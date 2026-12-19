@@ -165,6 +165,29 @@ fn readable_stdout_strips_verified_outer_server_fence_and_neutralizes_malformed_
         "--unsafe-raw must return raw bytes"
     );
 
+    // Empty and whitespace-only readable payloads never emit an empty fence or blank stdout.
+    for (empty_payload, expected_unsafe_raw) in [
+        ("", "(empty)"),
+        ("   \n\t  ", "(empty)"),
+        (
+            "<bba-untrusted-data nonce=\"0123456789abcdef0123456789abcdef\" source=\"b/empty\">\n  \n</bba-untrusted-data nonce=\"0123456789abcdef0123456789abcdef\">",
+            "<bba-untrusted-data nonce=\"0123456789abcdef0123456789abcdef\" source=\"b/empty\">\n  \n</bba-untrusted-data nonce=\"0123456789abcdef0123456789abcdef\">",
+        ),
+    ] {
+        let fenced_empty =
+            format_readable_stdout("readable:b/empty", empty_payload, false).unwrap();
+        assert_single_outer_cli_fence_with_neutralized_inner(&fenced_empty, "readable empty");
+        assert!(
+            fenced_empty.contains("\n(empty)\n"),
+            "empty readable payload must render explicit (empty) marker: {fenced_empty:?}"
+        );
+        let raw_empty = format_readable_stdout("readable:b/empty", empty_payload, true).unwrap();
+        assert_eq!(
+            raw_empty, expected_unsafe_raw,
+            "--unsafe-raw must emit (empty) on blank payloads and preserve explicit server wrapper bytes"
+        );
+    }
+
     // 3. Atomic `--out` writes exact unchanged server bytes and refuses symlinks and directories.
     let dir = temp_dir("atomic-out");
     let nested = dir.join("nested").join("page.md");
@@ -605,4 +628,130 @@ async fn readable_out_local_path_error_is_non_retryable_exit_2_json() {
         serde_json::from_slice(&out.stderr).expect("stderr must be valid JSON");
     assert_eq!(err["code"], "INVALID_INPUT", "stderr={err}");
     assert_eq!(err["retryable"], false, "stderr={err}");
+}
+
+#[tokio::test]
+async fn readable_empty_server_body_never_emits_empty_fence_or_blank_stdout() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let dir = temp_dir("empty-body");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let mut tasks = tokio::task::JoinSet::new();
+    tasks.spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf).await;
+            let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/markdown; charset=utf-8\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    // 1. Default mode: valid single NonceFence containing explicit `(empty)`.
+    let fenced_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("HOME", &dir)
+        .env("PATH", "/usr/bin:/bin")
+        .args(["--server", &base_url, "readable", "b/empty"])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        fenced_out.status.success(),
+        "readable empty failed: {}",
+        String::from_utf8_lossy(&fenced_out.stderr)
+    );
+    let fenced_stdout = String::from_utf8_lossy(&fenced_out.stdout);
+    assert_single_outer_cli_fence_with_neutralized_inner(
+        fenced_stdout.trim_end_matches('\n'),
+        "readable b/empty",
+    );
+    assert!(
+        fenced_stdout.contains("\n(empty)\n"),
+        "expected `(empty)` inside fenced readable output: {fenced_stdout:?}"
+    );
+
+    // 2. `--unsafe-raw`: prints explicit `(empty)` line instead of blank stdout.
+    let raw_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("HOME", &dir)
+        .env("PATH", "/usr/bin:/bin")
+        .args(["--server", &base_url, "--unsafe-raw", "readable", "b/empty"])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        raw_out.status.success(),
+        "readable empty --unsafe-raw failed: {}",
+        String::from_utf8_lossy(&raw_out.stderr)
+    );
+    let raw_stdout = String::from_utf8_lossy(&raw_out.stdout);
+    assert_eq!(raw_stdout, "(empty)\n");
+
+    // 3. `--json` (default): JSON `body` contains NonceFence wrapping `(empty)`.
+    let json_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("HOME", &dir)
+        .env("PATH", "/usr/bin:/bin")
+        .args(["--server", &base_url, "--json", "readable", "b/empty"])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        json_out.status.success(),
+        "readable empty --json failed: {}",
+        String::from_utf8_lossy(&json_out.stderr)
+    );
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&json_out.stdout).expect("valid JSON output");
+    let body_fenced = parsed["body"].as_str().expect("string body field");
+    assert_single_outer_cli_fence_with_neutralized_inner(body_fenced, "readable --json");
+    assert!(
+        body_fenced.contains("\n(empty)\n"),
+        "expected `(empty)` in JSON fenced body: {body_fenced:?}"
+    );
+
+    // 4. `--json --unsafe-raw`: preserves exact empty raw bytes in `body`.
+    let json_raw_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("HOME", &dir)
+        .env("PATH", "/usr/bin:/bin")
+        .args([
+            "--server",
+            &base_url,
+            "--json",
+            "--unsafe-raw",
+            "readable",
+            "b/empty",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(json_raw_out.status.success());
+    let parsed_raw: serde_json::Value =
+        serde_json::from_slice(&json_raw_out.stdout).expect("valid raw JSON output");
+    assert_eq!(parsed_raw["body"], "");
+
+    // 5. `--out <path>`: still writes exact unchanged 0 bytes to disk.
+    let out_file = dir.join("empty.md");
+    let file_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("HOME", &dir)
+        .env("PATH", "/usr/bin:/bin")
+        .args([
+            "--server",
+            &base_url,
+            "readable",
+            "b/empty",
+            "--out",
+            out_file.to_str().unwrap(),
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(file_out.status.success());
+    assert_eq!(fs::read(&out_file).unwrap(), b"");
+
+    tasks.abort_all();
+    let _ = fs::remove_dir_all(&dir);
 }

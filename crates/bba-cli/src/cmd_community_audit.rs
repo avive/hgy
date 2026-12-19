@@ -117,6 +117,9 @@ pub(crate) async fn cmd_community_audit(
         );
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
+        if page.items.is_empty() {
+            out.push_label("No audit log entries found.");
+        }
         for entry in &page.items {
             {
                 let mut h = out.header();

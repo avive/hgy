@@ -1198,6 +1198,8 @@ pub(crate) async fn cmd_doc(
                         // notice instead of a fence in the middle of the output.
                         let pol_out = if pol_quarantined {
                             QUARANTINED_BY_POST_DECRYPT
+                        } else if pol_text.trim().is_empty() {
+                            "(empty)"
                         } else {
                             pol_text.as_str()
                         };
@@ -1218,6 +1220,8 @@ pub(crate) async fn cmd_doc(
                 }
                 if doc_quarantined {
                     println!("{QUARANTINED_BY_POST_DECRYPT}");
+                } else if text.trim().is_empty() {
+                    println!("(empty)");
                 } else {
                     println!("{text}");
                 }
@@ -1228,7 +1232,9 @@ pub(crate) async fn cmd_doc(
                     Some(RenderedPolicy::Verified {
                         policy_version: pv,
                         signer_device_revoked,
+                        text: pol_text,
                         fenced: pol_fenced,
+                        quarantined: pol_quarantined,
                         ..
                     }) => {
                         let rev_note = if signer_device_revoked {
@@ -1241,7 +1247,11 @@ pub(crate) async fn cmd_doc(
                             .u64(pv)
                             .lit(rev_note)
                             .finish();
-                        out.push_converting_inner_fences(&pol_fenced);
+                        if !pol_quarantined && pol_text.trim().is_empty() {
+                            out.push_label("(empty)");
+                        } else {
+                            out.push_converting_inner_fences(&pol_fenced);
+                        }
                     }
                     Some(RenderedPolicy::HistoricalEpochUnreadable {
                         policy_version: pv,
@@ -1261,7 +1271,11 @@ pub(crate) async fn cmd_doc(
                 if had_policy {
                     out.push_label("Document:");
                 }
-                out.push_converting_inner_fences(&fenced);
+                if !doc_quarantined && text.trim().is_empty() {
+                    out.push_label("(empty)");
+                } else {
+                    out.push_converting_inner_fences(&fenced);
+                }
                 out.push_label(
                     "Note: to edit, start from `hgy doc get --json` (`fenced` field, or `body` with `--unsafe-raw`); this view shifts headings two levels down and escapes `<` outside code.",
                 );
@@ -1579,6 +1593,8 @@ pub(crate) async fn cmd_doc(
                 }
                 if quarantined {
                     println!("{QUARANTINED_BY_POST_DECRYPT}");
+                } else if text.trim().is_empty() {
+                    println!("(empty)");
                 } else {
                     println!("{text}");
                 }
@@ -1591,7 +1607,11 @@ pub(crate) async fn cmd_doc(
                         .lit(" [revoked signer: verified via historical revoked admin device key]")
                         .finish();
                 }
-                out.push_converting_inner_fences(&fenced);
+                if !quarantined && text.trim().is_empty() {
+                    out.push_label("(empty)");
+                } else {
+                    out.push_converting_inner_fences(&fenced);
+                }
                 out.print_always_wrapped(&pol_src)?;
             }
             Ok(())

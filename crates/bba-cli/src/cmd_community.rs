@@ -1114,6 +1114,9 @@ async fn cmd_community_members(
         );
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
+        if page.items.is_empty() {
+            out.push_label("No members found.");
+        }
         for m in &page.items {
             let custom_badges = {
                 let mut h = out.header();

@@ -207,7 +207,11 @@ pub fn format_readable_stdout(
     unsafe_raw: bool,
 ) -> Result<String, CliError> {
     if unsafe_raw {
-        return Ok(body.to_string());
+        return Ok(if body.trim().is_empty() {
+            "(empty)".to_string()
+        } else {
+            body.to_string()
+        });
     }
     let unwrapped = strip_verified_outer_fence(body);
     let fence = bba_safety::NonceFence::generate().map_err(|_| {
@@ -221,7 +225,12 @@ pub fn format_readable_stdout(
             Ok(clean) => clean,
             Err(_) => "[quarantined: failed pure-text validation]".to_string(),
         };
-    Ok(fence.wrap(source_label, &sanitized))
+    let rendered = if sanitized.trim().is_empty() {
+        "(empty)".to_string()
+    } else {
+        sanitized
+    };
+    Ok(fence.wrap(source_label, &rendered))
 }
 
 /// Map local filesystem I/O errors for `--out` paths to non-retryable `INVALID_INPUT` (exit 2,
@@ -415,19 +424,24 @@ pub(crate) async fn cmd_readable(
         )
     })?;
     let source_label = format!("readable:{label}");
-    let framed = format_readable_stdout(&source_label, &text, opts.unsafe_raw)?;
     if opts.json_output {
+        let body = if opts.unsafe_raw {
+            text
+        } else {
+            format_readable_stdout(&source_label, &text, false)?
+        };
         println!(
             "{}",
             serde_json::to_string_pretty(&json!({
                 "target": label,
                 "url": full_url,
                 "content_type": content_type,
-                "body": framed,
+                "body": body,
             }))
             .unwrap_or_default()
         );
     } else {
+        let framed = format_readable_stdout(&source_label, &text, opts.unsafe_raw)?;
         print!("{framed}");
         if !framed.ends_with('\n') {
             println!();

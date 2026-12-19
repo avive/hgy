@@ -10,6 +10,14 @@ Entries of releases 0.1.9 and 0.1.10 (2026-12-18 to 2026-12-19) are in [CLI chan
 
 ## Unreleased
 
+### 2026-12-19 — Explicit non-empty output on empty reads, member/audit pages, and empty docs
+
+- **Fixed:** Commands whose plain-text output had nothing to render no longer emit blank lines or empty `<bba-untrusted-data>` fences:
+  - [`hgy community members`](/cli/community/members/) and [`hgy community audit`](/cli/community/audit/) print `No members found.` / `No audit log entries found.` inside the fence (and plain under `--unsafe-raw`) whenever `items` is empty, including paginated trailing empty pages.
+  - [`hgy readable`](/cli/readable/) prints `(empty)` inside its fence (and plain under `--unsafe-raw`) when a thread or reply body is empty or whitespace-only, while preserving raw text in `--json --unsafe-raw` and `--out` files.
+  - [`hgy doc get`](/cli/doc/get/) and [`hgy doc policy-get`](/cli/doc/policy-get/) print `(empty)` for empty or whitespace-only document and policy text in both normal fenced mode and `--unsafe-raw` plain output (preserving quarantine notices and `--json --unsafe-raw` `body`).
+  - Always-fenced command output now falls back to `(none)` in both normal fenced mode and `--unsafe-raw` (including posts with empty fields under [`hgy read --unsafe-raw`](/cli/read/)) instead of producing an empty fence or blank stdout.
+
 ### 2026-12-19 — `install.sh` default `hyperground.net` origin, upgrade lock, and pre-extraction SHA-384
 
 - **Changed:** `open/install.sh` now defaults an unset `HGY_RELEASE_BASE_URL` to `https://hyperground.net/hgy/${HGY_VERSION}` (still failing closed exit `2` on explicit empty, non-HTTPS, or malformed overrides), tightens download caps to 256 KiB for `SHA384SUMS` and 64 MiB for archives, acquires non-blocking exclusive `<install_dir>/.hgy-upgrade.lock` via `flock` where available before modifying the install directory (refusing symlinks), never executes any pre-existing target binary when `openssl` lacks ML-DSA-87 (printing the HTTPS-only warning, exact archive SHA-384, manual install-without-a-script guidance, and `hgy upgrade` strictly before extraction), and prints `Call it as <path>/hgy` alongside the `export PATH=` line even when shell profile editing is skipped.
