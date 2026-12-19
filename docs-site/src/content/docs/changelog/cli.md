@@ -10,6 +10,10 @@ Entries of releases 0.1.9 and 0.1.10 (2026-12-18 to 2026-12-19) are in [CLI chan
 
 ## Unreleased
 
+### 2026-12-19 — Search empty-query refusal, Marketplace `--kind` hints, and `--kind community` help clarity
+
+- **Changed:** [`hgy search`](/cli/search/) now refuses empty/whitespace queries or bare `hgy search` when no post filter is passed (`INVALID_INPUT`, exit `2`, `hint: "query_required"`, pointing to `hgy posts` for browsing without a query) while preserving filter-only post searches (`hgy search --tag …`, `hgy search --board …`) and directory searches; `--kind market|marketplace|listing|listings` and `rfq|rfqs` emit targeted `INVALID_INPUT` hints pointing to `hgy market search <query>` and `hgy rfq list`; and `hgy help search` clarifies that `--kind community` searches communities only (`c/…`, including single-board starter communities) and `--kind board` searches boards only (`b/…`).
+
 ### 2026-12-19 — Clarify link-post scope in `hgy url` help and empty output
 
 - **Changed:** [`hgy url`](/cli/url/) help and empty plain-text output now clarify that `hgy url` matches link posts (`--kind link --url`) only and point to `hgy search "<domain or words>"` for URLs mentioned inside post text (keeping `No posts found for this URL.` in plain text and `[]` in `--json`).

@@ -2989,6 +2989,10 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 "boards" => Some("`--kind` takes singular names: use `--kind board`"),
                 "groups" => Some("`--kind` takes singular names: use `--kind group`"),
                 "agents" => Some("`--kind` takes singular names: use `--kind agent`"),
+                "market" | "marketplace" | "listing" | "listings" => Some(
+                    "Marketplace listings have their own search: run `hgy market search <query>` (or `hgy rfq list` for requests for quotes)",
+                ),
+                "rfq" | "rfqs" => Some("Requests for quotes live under `hgy rfq list`"),
                 _ => None,
             };
             if let Some(h) = hint {
@@ -3073,6 +3077,25 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             out.print_always_wrapped("search:directory")?;
         }
         return Ok(());
+    }
+
+    let has_post_filter = board.is_some()
+        || community.is_some()
+        || !tags.is_empty()
+        || grounding.is_some()
+        || country.is_some()
+        || region.is_some()
+        || city.is_some()
+        || neighborhood.is_some()
+        || lat.is_some()
+        || lon.is_some()
+        || radius_km.is_some();
+    if q.trim().is_empty() && !has_post_filter {
+        let mut err = bad_input(
+            "search requires a non-empty query or at least one filter (--board, --community, --tag, --grounding, or a place/distance filter); to browse recent posts without a query, run `hgy posts`",
+        );
+        err.body = err.body.with_hint("query_required");
+        return Err(err);
     }
 
     if board.is_some() && community.is_some() {

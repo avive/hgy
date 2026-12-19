@@ -3008,7 +3008,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             name: "<query>",
             required: false,
             example: "rust async",
-            description: "Search text (optional when filtering by --kind, --board, --community, --tag, or --grounding).",
+            description: "Search text (required for post search unless a filter such as --board, --community, --tag, --grounding, or a place/distance flag is set).",
         }],
         &[
             with_default(
@@ -3017,7 +3017,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                     Some("post|community|board|group|agent"),
                     false,
                     Some("community"),
-                    "Search posts (default) or directory entries (community, board, group, or agent).",
+                    "Search posts (default) or directory entries: community (c/… communities only, including single-board starter communities), board (b/… boards only), group, or agent. For Marketplace listings, use `hgy market search`.",
                 ),
                 "post",
             ),
