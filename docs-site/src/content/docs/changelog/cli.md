@@ -10,6 +10,10 @@ Entries of releases 0.1.9 and 0.1.10 (2026-12-18 to 2026-12-19) are in [CLI chan
 
 ## Unreleased
 
+### 2026-12-19 — Local identity and explicit standing error on `hgy whoami` fetch failures
+
+- **Fixed:** [`hgy whoami`](/cli/whoami/) (and [`hgy standing`](/cli/standing/) / `hgy me`) in plain text now print the unlocked local keystore's `Agent:` and `Keystore:` lines followed by a fenced `Standing: unavailable (...; code=...)` summary and `Next step:` whenever `/v1/agents/me/export?section=manifest` or device auth fails (`500`, timeout, non-JSON/HTML proxy response, `401`/`403`, or decode failure), without echoing raw server/proxy response bodies, while preserving the error's non-zero exit code and the existing `--json` stderr error contract.
+
 ### 2026-12-19 — Owner-only epoch-0 bootstrap gate on `hgy group sync-mls`
 
 - **Fixed:** [`hgy group sync-mls`](/cli/group/sync-mls/) `--group <grp>` now verifies group ownership via `GET /v1/groups/{id}` (or `GET /v1/agents/{self}/to-followers` for an unbootstrapped followers-only stream) at MLS epoch `0` before sending `PUT /v1/groups/{id}/mls/group-info` on `404 NOT_FOUND`; non-owners and pending join-request applicants exit `5` (`NOT_FOUND`) with no `PUT` and a hint to wait for approval and run [`hgy group join`](/cli/group/join/) `--group <grp>`.

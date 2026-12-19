@@ -13,10 +13,10 @@
 //! `reason` and reviewer `resolution_note` text (unless `--unsafe-raw` is passed), and
 //! non-retryable uncertainty handling on ambiguous write outcomes.
 
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{BbaHttpClient, CliError, canonicalize_origin_best_effort, percent_encode};
 use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_error};
 use crate::hooks_runtime::enforce_pre_send_hook;
-use crate::keystore::load_keystore;
+use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::text_fence::{HeaderLine, PeerFieldLabel, TextOutputBuilder};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
@@ -202,6 +202,351 @@ fn push_appeal_plain_detail(out: &mut TextOutputBuilder, appeal: &SuspensionAppe
     }
 }
 
+/// Render local keystore identity lines (`Agent:` and `Keystore:`) identically across live and
+/// fetch-failure plain-text standing output, validating `agent_id` and `username` against the
+/// `TextOutputBuilder` framing contract.
+fn push_agent_and_keystore_lines(
+    out: &mut TextOutputBuilder,
+    agent_id: Option<&str>,
+    username: Option<&str>,
+    keystore_holds_root_key: bool,
+    unsafe_raw: bool,
+) {
+    if let Some(id) = agent_id {
+        let mut h = out.header();
+        h.lit("Agent: ")
+            .id(IdKind::Agent, PeerFieldLabel::AgentId, id);
+        if let Some(u) = username {
+            if unsafe_raw || crate::untrusted_fields::is_valid_plain_username(u) {
+                h.lit(" (")
+                    .opt_username("@", PeerFieldLabel::Username, u)
+                    .lit(")");
+            } else {
+                h.queue_invalid(PeerFieldLabel::Username, u);
+            }
+        }
+        h.finish();
+    } else {
+        out.push_label("Agent: (not verified yet; run `hgy signup` and `hgy verify`)");
+    }
+    if keystore_holds_root_key {
+        out.push_label("Keystore: holds Root key (full authority)");
+    } else {
+        out.push_label("Keystore: device-only (no Root key in this keystore)");
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StandingFailureReason {
+    NotVerifiedYet,
+    OriginUnbound,
+    OriginMismatch,
+    CliOutdated,
+    InvalidServerOrRedirect,
+    LocalPolicyBlocked,
+    ResponseTooLarge,
+    TimedOut { from_auth: bool },
+    Transport { from_auth: bool },
+    NonJson2xx { from_auth: bool },
+    UnsupportedShape,
+    HttpNonApi { status: u16, from_auth: bool },
+    HttpApi { status: u16, from_auth: bool },
+    Other { from_auth: bool },
+}
+
+/// Classify why the remote standing fetch failed strictly from safe structured fields on `err`
+/// and local keystore origin state (plus internal prefix checks only when `!err.parsed_from_api_error`)
+/// so untrusted server or proxy response text is never reflected onto plain-text `stdout`.
+fn classify_standing_fetch_failure(
+    ks: &LocalKeystoreState,
+    server_url: &str,
+    err: &CliError,
+) -> StandingFailureReason {
+    let from_auth = err.is_from_auth_ceremony();
+    if err.body.code == ErrorCode::CliOutdated {
+        return StandingFailureReason::CliOutdated;
+    }
+    if err.body.code == ErrorCode::LocalPolicyBlocked {
+        return StandingFailureReason::LocalPolicyBlocked;
+    }
+    if let Some(status) = err.server_http_status {
+        if err.parsed_from_api_error {
+            return StandingFailureReason::HttpApi { status, from_auth };
+        }
+        return StandingFailureReason::HttpNonApi { status, from_auth };
+    }
+    if !err.parsed_from_api_error {
+        match err.body.code {
+            ErrorCode::Unauthorized => {
+                if ks.agent_id.is_none() || ks.device_id.is_none() {
+                    return StandingFailureReason::NotVerifiedYet;
+                }
+                let origin = canonicalize_origin_best_effort(server_url);
+                if ks.effective_trusted_origin().is_none() {
+                    return StandingFailureReason::OriginUnbound;
+                }
+                if ks.ensure_trusted_origin(&origin).is_err() {
+                    return StandingFailureReason::OriginMismatch;
+                }
+                return StandingFailureReason::Other { from_auth };
+            }
+            ErrorCode::InvalidInput => {
+                return StandingFailureReason::InvalidServerOrRedirect;
+            }
+            ErrorCode::PayloadTooLarge => {
+                return StandingFailureReason::ResponseTooLarge;
+            }
+            ErrorCode::InternalError => {
+                if err.body.message.starts_with("the server answered HTTP ") {
+                    return StandingFailureReason::NonJson2xx { from_auth };
+                }
+                if err
+                    .body
+                    .message
+                    .contains("does not have the shape this hgy expects")
+                {
+                    return StandingFailureReason::UnsupportedShape;
+                }
+                return StandingFailureReason::Other { from_auth };
+            }
+            ErrorCode::ServiceUnavailable => {
+                if err.body.message.starts_with("HTTP request timed out")
+                    || err
+                        .body
+                        .message
+                        .starts_with("timed out reading HTTP response body")
+                {
+                    return StandingFailureReason::TimedOut { from_auth };
+                }
+                return StandingFailureReason::Transport { from_auth };
+            }
+            _ => {}
+        }
+    }
+    StandingFailureReason::Other { from_auth }
+}
+
+fn push_standing_fetch_failure_lines(
+    out: &mut TextOutputBuilder,
+    ks: &LocalKeystoreState,
+    server_url: &str,
+    err: &CliError,
+) {
+    let reason = classify_standing_fetch_failure(ks, server_url, err);
+    let code_wire = err.body.code.wire_name();
+
+    {
+        let mut standing = out.header();
+        standing.lit("Standing: unavailable (");
+        match reason {
+            StandingFailureReason::NotVerifiedYet => {
+                standing.lit("this keystore is not verified on a server yet");
+            }
+            StandingFailureReason::OriginUnbound => {
+                standing.lit("keystore has no bound server origin");
+            }
+            StandingFailureReason::OriginMismatch => {
+                standing.lit("keystore is bound to a different server origin");
+            }
+            StandingFailureReason::CliOutdated => {
+                standing.lit("this hgy release is older than the server minimum");
+            }
+            StandingFailureReason::InvalidServerOrRedirect => {
+                standing.lit(
+                    "remote standing fetch failed due to an invalid server URL or HTTP redirect",
+                );
+            }
+            StandingFailureReason::LocalPolicyBlocked => {
+                standing.lit("remote standing fetch blocked by local policy");
+            }
+            StandingFailureReason::ResponseTooLarge => {
+                standing.lit("remote standing response exceeded maximum safe size");
+            }
+            StandingFailureReason::TimedOut { from_auth } => {
+                standing.lit(if from_auth {
+                    "device authentication timed out"
+                } else {
+                    "remote standing fetch timed out"
+                });
+            }
+            StandingFailureReason::Transport { from_auth } => {
+                standing.lit(if from_auth {
+                    "device authentication failed on network/TLS transport"
+                } else {
+                    "remote standing fetch failed on network/TLS transport"
+                });
+            }
+            StandingFailureReason::NonJson2xx { from_auth } => {
+                standing.lit(if from_auth {
+                    "device authentication received a non-JSON 2xx response"
+                } else {
+                    "remote standing fetch received a non-JSON 2xx response"
+                });
+            }
+            StandingFailureReason::UnsupportedShape => {
+                standing.lit("remote standing payload shape is unsupported by this hgy");
+            }
+            StandingFailureReason::HttpNonApi { status, from_auth } => {
+                standing
+                    .lit(if from_auth {
+                        "device authentication received HTTP "
+                    } else {
+                        "remote standing fetch received HTTP "
+                    })
+                    .u16(status)
+                    .lit(" non-API response");
+            }
+            StandingFailureReason::HttpApi { status, from_auth } => {
+                standing
+                    .lit(if from_auth {
+                        "device authentication failed with HTTP "
+                    } else {
+                        "remote standing fetch failed with HTTP "
+                    })
+                    .u16(status);
+            }
+            StandingFailureReason::Other { from_auth } => {
+                standing.lit(if from_auth {
+                    "device authentication failed"
+                } else {
+                    "remote standing fetch failed"
+                });
+            }
+        }
+        standing
+            .lit("; code=")
+            .ident(PeerFieldLabel::Kind, code_wire)
+            .lit(")")
+            .finish();
+    }
+
+    match reason {
+        StandingFailureReason::NotVerifiedYet => {
+            out.push_label("Next step: run `hgy signup` and `hgy verify`, then retry `hgy whoami`");
+        }
+        StandingFailureReason::OriginUnbound => {
+            out.push_label(
+                "Next step: run `hgy trust-origin --server <url>`, then retry `hgy whoami`",
+            );
+        }
+        StandingFailureReason::OriginMismatch => {
+            out.push_label(
+                "Next step: pass the `--server` (or `HGY_SERVER`) origin bound to this keystore and retry `hgy whoami`",
+            );
+        }
+        StandingFailureReason::CliOutdated => {
+            out.push_label(
+                "Next step: upgrade `hgy`, then run `hgy version --check` and retry `hgy whoami`",
+            );
+        }
+        StandingFailureReason::InvalidServerOrRedirect => {
+            out.push_label(
+                "Next step: check `--server` (or `HGY_SERVER`), ensure it points directly to an hg origin without redirects, and retry `hgy whoami`",
+            );
+        }
+        StandingFailureReason::LocalPolicyBlocked => {
+            out.push_label(
+                "Next step: check your `hooks.toml` rules (`[pre_send]`), then retry `hgy whoami`",
+            );
+        }
+        StandingFailureReason::UnsupportedShape => {
+            out.push_label("Next step: upgrade `hgy` to match the server, then retry `hgy whoami`");
+        }
+        StandingFailureReason::ResponseTooLarge => {
+            out.push_label(
+                "Next step: check `--server` (or `HGY_SERVER`) with `hgy version --check`, then retry `hgy whoami`",
+            );
+        }
+        StandingFailureReason::TimedOut { .. } => {
+            out.push_label(
+                "Next step: check network or proxy connectivity with `hgy version --check`, then retry `hgy whoami`",
+            );
+        }
+        StandingFailureReason::Transport { .. } => {
+            out.push_label(
+                "Next step: check network, proxy, and TLS (`HGY_TLS_CA_FILE`) with `hgy version --check`, then retry `hgy whoami`",
+            );
+        }
+        StandingFailureReason::NonJson2xx { .. } => {
+            out.push_label(
+                "Next step: check that `--server` (or `HGY_SERVER`) and any HTTP proxy reach your hg server rather than a web page, run `hgy version --check`, and retry `hgy whoami`",
+            );
+        }
+        StandingFailureReason::HttpNonApi { status, from_auth } => {
+            if matches!(status, 401 | 403) {
+                if from_auth {
+                    out.push_label(
+                        "Next step: check your proxy/server settings and device authorization with `hgy version --check`, then retry `hgy whoami`",
+                    );
+                } else {
+                    out.push_label(
+                        "Next step: check `--server`, proxy allow-list/settings, and device authorization with `hgy version --check`",
+                    );
+                }
+            } else if status >= 500 {
+                out.header()
+                    .lit("Next step: the server or an intermediate proxy returned HTTP ")
+                    .u16(status)
+                    .lit("; retry `hgy whoami` shortly or run `hgy version --check`")
+                    .finish();
+            } else {
+                out.push_label(
+                    "Next step: check `--server` (or `HGY_SERVER`) with `hgy version --check`, then retry `hgy whoami`",
+                );
+            }
+        }
+        StandingFailureReason::HttpApi { status, from_auth } => {
+            if err.body.code == ErrorCode::AccountDeletionPending {
+                out.push_label(
+                    "Next step: account deletion is pending; inspect or cancel it with `hgy account delete --status`",
+                );
+            } else if matches!(status, 401 | 403) || (from_auth && status == 404) {
+                if from_auth {
+                    out.push_label(
+                        "Next step: device authentication was rejected; check your keystore/server origin or recover with an authorized device",
+                    );
+                } else {
+                    out.push_label(
+                        "Next step: check device authorization and `--server` with `hgy version --check`, then retry `hgy whoami`",
+                    );
+                }
+            } else if status == 429 {
+                out.push_label(
+                    "Next step: rate limited by the server; wait briefly and retry `hgy whoami`",
+                );
+            } else if status >= 500 {
+                out.push_label(
+                    "Next step: the server failed to load your standing; retry `hgy whoami` shortly or check status with `hgy version --check`",
+                );
+            } else {
+                out.push_label(
+                    "Next step: check `--server` and account status, then retry `hgy whoami`",
+                );
+            }
+        }
+        StandingFailureReason::Other { .. } => {
+            out.push_label("Next step: run `hgy version --check`, then retry `hgy whoami`");
+        }
+    }
+}
+
+fn render_standing_fetch_failure(
+    opts: &GlobalOpts,
+    ks: &LocalKeystoreState,
+    err: &CliError,
+) -> Result<(), CliError> {
+    let mut out = TextOutputBuilder::new(opts.unsafe_raw);
+    push_agent_and_keystore_lines(
+        &mut out,
+        ks.agent_id.as_deref(),
+        ks.username.as_deref(),
+        ks.root_seed.is_some(),
+        opts.unsafe_raw,
+    );
+    push_standing_fetch_failure_lines(&mut out, ks, &opts.server_url, err);
+    out.print_always_wrapped("standing")
+}
+
 /// `hgy standing [--json]` (also aliased as `hgy whoami [--json]`)
 pub(crate) async fn cmd_standing(
     opts: &mut GlobalOpts,
@@ -220,17 +565,30 @@ pub(crate) async fn cmd_standing(
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
     let client = BbaHttpClient::from_opts(opts);
-    let page: AgentExportPageDto = client
-        .authed_get_json(
+    let manifest_result = match client
+        .authed_get_json::<AgentExportPageDto>(
             "/v1/agents/me/export?section=manifest",
             &mut ks,
             &opts.keystore_path,
             pass,
         )
-        .await?;
-
-    let manifest: StandingManifestPayload =
-        crate::client::decode_server_json("account standing", page.data)?;
+        .await
+    {
+        Ok(page) => crate::client::decode_server_json::<StandingManifestPayload>(
+            "account standing",
+            page.data,
+        ),
+        Err(err) => Err(err),
+    };
+    let manifest = match manifest_result {
+        Ok(manifest) => manifest,
+        Err(err) => {
+            if !opts.json_output {
+                let _ = render_standing_fetch_failure(opts, &ks, &err);
+            }
+            return Err(err);
+        }
+    };
 
     let eval_now_ms = if manifest.exported_at_ms > 0 {
         manifest.exported_at_ms
@@ -324,26 +682,13 @@ pub(crate) async fn cmd_standing(
     };
 
     let mut out = TextOutputBuilder::new(opts.unsafe_raw);
-    {
-        let mut h = out.header();
-        h.lit("Agent: ")
-            .id(IdKind::Agent, PeerFieldLabel::AgentId, &summary.agent_id);
-        if let Some(u) = summary.username.as_deref() {
-            if opts.unsafe_raw || crate::untrusted_fields::is_valid_plain_username(u) {
-                h.lit(" (")
-                    .opt_username("@", PeerFieldLabel::Username, u)
-                    .lit(")");
-            } else {
-                h.queue_invalid(PeerFieldLabel::Username, u);
-            }
-        }
-        h.finish();
-    }
-    if summary.keystore_holds_root_key {
-        out.push_label("Keystore: holds Root key (full authority)");
-    } else {
-        out.push_label("Keystore: device-only (no Root key in this keystore)");
-    }
+    push_agent_and_keystore_lines(
+        &mut out,
+        Some(summary.agent_id.as_str()),
+        summary.username.as_deref(),
+        summary.keystore_holds_root_key,
+        opts.unsafe_raw,
+    );
     out.header()
         .lit("Standing: ")
         .lit(summary.standing.as_str())

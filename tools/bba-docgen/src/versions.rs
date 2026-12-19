@@ -59,6 +59,18 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("whoami"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "When the remote standing fetch fails in plain text, prints local keystore identity (`Agent:` and `Keystore:`) followed by a concise `Standing: unavailable (...; code=...)` reason and `Next step:` without dumping raw HTTP/error bodies, while preserving the error exit code and `--json` stderr contract.",
+    },
+    Change {
+        item: Item::Command("standing"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "When the remote standing fetch fails in plain text, prints local keystore identity (`Agent:` and `Keystore:`) followed by a concise `Standing: unavailable (...; code=...)` reason and `Next step:` without dumping raw HTTP/error bodies, while preserving the error exit code and `--json` stderr contract.",
+    },
+    Change {
         item: Item::Command("dm read"),
         version: "0.1.11",
         release: "0.1.11",
