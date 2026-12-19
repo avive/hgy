@@ -3990,9 +3990,12 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         .map_err(|mut err| {
             if !err.parsed_from_api_error && err.network_error().is_none() && err.body.hint.is_none()
             {
-                err.body = err.body.with_hint(
-                    "a verification code may have been mailed without a saved token; run `hgy signup` again on the same server and use only the newest code",
-                );
+                let hint = if resend {
+                    "a verification code may have been mailed without a saved token; repeat `hgy signup --resend` with the same arguments on the same server and use only the newest code"
+                } else {
+                    "a verification code may have been mailed without a saved token; run `hgy signup` again on the same server and use only the newest code"
+                };
+                err.body = err.body.with_hint(hint);
             }
             err
         })?;
@@ -4011,7 +4014,7 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     let _ = update_keystore(&opts.keystore_path, pass, |latest| {
         latest_is_enrolled = latest.is_enrolled();
         latest.bind_initial_signup_origin(&signup_origin)?;
-        latest.clear_pending_signup();
+        latest.clear_all_pending_signups();
         latest.pending_signup = Some(PendingSignup {
             token: validated_token.to_string(),
             username: pending_username.clone(),
@@ -4211,6 +4214,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             if let Err(save_err) = update_keystore(&opts.keystore_path, pass, |latest| {
                 latest.agent_id = Some(persist_agent);
                 latest.device_id = Some(persist_device);
+                latest.clear_all_pending_signups();
                 Ok(())
             }) {
                 let mut e = keystore_err(format!(
@@ -4312,7 +4316,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         if let Some((ref cmy_id, ref welcome_msg)) = signup_welcome_save {
             latest.record_signup_welcome_seen(cmy_id, welcome_msg);
         }
-        let _ = signup_pending::clear_pending_if_token_matches(latest, &submitted_token);
+        latest.clear_all_pending_signups();
         Ok(())
     }) {
         Ok((ks_saved, ())) => ks_saved,

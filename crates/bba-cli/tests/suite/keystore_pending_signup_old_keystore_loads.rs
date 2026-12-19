@@ -63,6 +63,10 @@ fn old_0110_keystore_loads_without_pending_signup_and_new_fields_round_trip() ->
         loaded_legacy.pending_signup.is_none(),
         "0.1.10 keystore must load with pending_signup = None"
     );
+    assert!(
+        loaded_legacy.pending_signup_override.is_none(),
+        "0.1.10 keystore must load with pending_signup_override = None"
+    );
 
     // 2. Round-trip an unattempted `PendingSignup`, then an attempted one with `origin`,
     //    `verify_attempted_at_ms`, and `recovery_expires_at_ms`.
@@ -102,27 +106,70 @@ fn old_0110_keystore_loads_without_pending_signup_and_new_fields_round_trip() ->
     let reloaded2 = load_keystore(&rt_path, pass).map_err(|e| format!("reload attempted: {e}"))?;
     assert_eq!(reloaded2.pending_signup.as_ref(), Some(&attempted));
 
-    // 3. Token-matched clearing refuses to drop a newer replaced entry, and clears only on match.
-    let mut match_check = reloaded2.clone();
+    // 3. `pending_signup_override` round-trips, redacts its token in `Debug`, and token-matched
+    //    clearing clears strictly the entry whose token matches without clobbering the other slot.
+    let override_entry = PendingSignup {
+        token: "tok_override_separate_fedcba98".to_string(),
+        username: String::new(),
+        origin: Some("https://hyperground.net".to_string()),
+        expires_at_ms: 1_766_100_900_000,
+        verify_attempted_at_ms: Some(1_766_100_200_000),
+        recovery_expires_at_ms: Some(1_766_186_600_000),
+    };
+    let mut both = reloaded2.clone();
+    both.pending_signup_override = Some(override_entry.clone());
+    let both_debug = format!("{both:?} {:?}", both.pending_signup_override);
+    assert!(
+        !both_debug.contains("tok_override_separate_fedcba98"),
+        "Debug formatting must never leak pending_signup_override token: {both_debug}"
+    );
+    save_keystore(&rt_path, pass, &both).map_err(|e| format!("save both pending slots: {e}"))?;
+    let reloaded_both =
+        load_keystore(&rt_path, pass).map_err(|e| format!("reload both pending slots: {e}"))?;
+    assert_eq!(reloaded_both.pending_signup.as_ref(), Some(&attempted));
+    assert_eq!(
+        reloaded_both.pending_signup_override.as_ref(),
+        Some(&override_entry)
+    );
+
+    let mut match_check = reloaded_both.clone();
     assert!(
         !match_check.clear_pending_signup_if_token_matches("tok_stale_other"),
-        "mismatched token must not clear pending_signup"
+        "mismatched token must not clear either pending slot"
     );
     assert_eq!(match_check.pending_signup.as_ref(), Some(&attempted));
+    assert_eq!(
+        match_check.pending_signup_override.as_ref(),
+        Some(&override_entry)
+    );
+    assert!(
+        match_check.clear_pending_signup_if_token_matches("tok_override_separate_fedcba98"),
+        "matching override token must clear only pending_signup_override"
+    );
+    assert_eq!(
+        match_check.pending_signup.as_ref(),
+        Some(&attempted),
+        "clearing override must leave pending_signup intact"
+    );
+    assert!(match_check.pending_signup_override.is_none());
     assert!(
         match_check.clear_pending_signup_if_token_matches("tok_pending_attempted_89abcdef"),
-        "matching token must clear pending_signup"
+        "matching primary token must clear pending_signup"
     );
     assert!(match_check.pending_signup.is_none());
 
-    // 4. `bind_trusted_origin(..., true)` (`trust-origin --force`) clears `pending_signup`.
-    let mut forced = reloaded2;
+    // 4. `bind_trusted_origin(..., true)` (`trust-origin --force`) clears both pending slots.
+    let mut forced = reloaded_both;
     forced
         .bind_trusted_origin("https://hyperground.net", true)
         .map_err(|e| format!("bind_trusted_origin --force: {e}"))?;
     assert!(
         forced.pending_signup.is_none(),
         "trust-origin --force must clear pending_signup"
+    );
+    assert!(
+        forced.pending_signup_override.is_none(),
+        "trust-origin --force must clear pending_signup_override"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

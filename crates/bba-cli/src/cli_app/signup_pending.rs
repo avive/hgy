@@ -147,6 +147,27 @@ pub(super) fn prepare_verify_in_locked_keystore(
     let target_origin = normalize_server_origin(server_url);
 
     let selected_token = if let Some(tok) = explicit_token {
+        for stored in [
+            latest.pending_signup.as_ref(),
+            latest.pending_signup_override.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if stored.token == tok
+                && let Some(bound_origin) = stored.origin.as_deref()
+            {
+                let bound_canon = normalize_server_origin(bound_origin);
+                if bound_canon != target_origin {
+                    return Ok((
+                        false,
+                        VerifyPrepOutcome::OriginForbidden(format!(
+                            "pending signup is bound to `{bound_canon}`, not `{target_origin}`; pass `--server {bound_canon}` or set `HGY_SERVER={bound_canon}` to keep using it, or use a separate `--keystore` for `{target_origin}`"
+                        )),
+                    ));
+                }
+            }
+        }
         tok.to_string()
     } else {
         match latest.pending_signup.as_ref() {
@@ -210,6 +231,11 @@ pub(super) fn signup_expired_error() -> CliError {
 /// `target_origin`, stamping `verify_attempted_at_ms` and the 24-hour `recovery_expires_at_ms`
 /// BEFORE sending the HTTP request. Preserves the original attempt timestamp and recovery deadline
 /// across retries of the same token so retries cannot extend the local window indefinitely.
+///
+/// When an active `pending_signup` holds a different token (for example, an agent re-runs an
+/// older printed `hgy verify --token <old>` command after `hgy signup --resend` stored a newer
+/// token), `pending_signup` stays untouched and the explicit override is recorded separately in
+/// `pending_signup_override` so neither entry destroys the other.
 pub(super) fn record_verify_attempt(
     latest: &mut LocalKeystoreState,
     selected_token: &str,
@@ -229,7 +255,44 @@ pub(super) fn record_verify_attempt(
         }
         return;
     }
+    if latest
+        .pending_signup
+        .as_ref()
+        .is_some_and(|existing| is_active(existing, now_ms))
+    {
+        if let Some(existing_override) = latest.pending_signup_override.as_mut()
+            && existing_override.token == selected_token
+        {
+            existing_override.origin = Some(normalized_origin);
+            if existing_override.verify_attempted_at_ms.is_none() {
+                existing_override.verify_attempted_at_ms = Some(now_ms);
+                existing_override.recovery_expires_at_ms =
+                    Some(now_ms.saturating_add(recovery_ttl_ms()));
+            } else if existing_override.recovery_expires_at_ms.is_none() {
+                existing_override.recovery_expires_at_ms =
+                    Some(now_ms.saturating_add(recovery_ttl_ms()));
+            }
+            return;
+        }
+        latest.clear_pending_signup_override();
+        latest.pending_signup_override = Some(PendingSignup {
+            token: selected_token.to_string(),
+            username: String::new(),
+            origin: Some(normalized_origin),
+            expires_at_ms: now_ms.saturating_add(pending_ttl_ms(0)),
+            verify_attempted_at_ms: Some(now_ms),
+            recovery_expires_at_ms: Some(now_ms.saturating_add(recovery_ttl_ms())),
+        });
+        return;
+    }
     latest.clear_pending_signup();
+    if latest
+        .pending_signup_override
+        .as_ref()
+        .is_some_and(|ov| ov.token == selected_token)
+    {
+        latest.clear_pending_signup_override();
+    }
     latest.pending_signup = Some(PendingSignup {
         token: selected_token.to_string(),
         username: String::new(),
@@ -240,8 +303,9 @@ pub(super) fn record_verify_attempt(
     });
 }
 
-/// Clear `pending_signup` only when the stored token still matches `token` so a concurrent
-/// `hgy signup --resend` replacement is never clobbered.
+/// Clear `pending_signup` and/or `pending_signup_override` strictly when the stored token matches
+/// `token`, so a stale verification error never clobbers a newer `hgy signup --resend` replacement
+/// or a separate override recovery entry.
 pub(super) fn clear_pending_if_token_matches(latest: &mut LocalKeystoreState, token: &str) -> bool {
     latest.clear_pending_signup_if_token_matches(token)
 }

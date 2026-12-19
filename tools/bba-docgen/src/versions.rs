@@ -59,6 +59,18 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("signup"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Stores `signup_token` encrypted in the keystore (`pending_signup`, bound to the normalized server origin) and shortens printed/`--json` `next_command` to `hgy verify --code <8-char-code>` (keeping `signup_token` in `--json`). Refuses repeat `hgy signup` while unexpired locally (`CONFLICT`, `retryable: false`, hint `signup_pending`, zero HTTP/mail) unless `--resend` is passed to replace the pending token (`use only the newest code`).",
+    },
+    Change {
+        item: Item::Command("verify"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Makes `--token` optional: `hgy verify --code <8-char-code>` reads the origin-bound `pending_signup` entry from the encrypted keystore (returning exit `2` with hint `no_pending_signup` or `signup_expired` when absent or expired). Persists origin binding and a 24-hour post-attempt recovery deadline atomically before `POST /v1/signup/verify` (storing a differing explicit `--token` separately in `pending_signup_override` so a stale `--token` retry never overwrites the newest resend token), clearing both slots on enrollment and clearing strictly matching entries on terminal server errors.",
+    },
+    Change {
         item: Item::Command("read"),
         version: "0.1.11",
         release: "0.1.11",

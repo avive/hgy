@@ -191,6 +191,11 @@ pub struct LocalKeystoreState {
     /// Pending email signup awaiting `hgy verify --code <code>` (or post-attempt 24h recovery).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_signup: Option<PendingSignup>,
+    /// Separate recovery record for an explicit `hgy verify --token <tok>` attempt whose token
+    /// differs from an active `pending_signup` entry, so re-running an older printed command never
+    /// overwrites the newest `hgy signup --resend` token while preserving recovery for the override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_signup_override: Option<PendingSignup>,
 }
 
 impl Drop for LocalKeystoreState {
@@ -202,6 +207,9 @@ impl Drop for LocalKeystoreState {
             tok.zeroize();
         }
         if let Some(pending) = self.pending_signup.as_mut() {
+            pending.token.zeroize();
+        }
+        if let Some(pending) = self.pending_signup_override.as_mut() {
             pending.token.zeroize();
         }
         self.rfq_ephemeral_keys.clear();
@@ -222,6 +230,10 @@ impl std::fmt::Debug for LocalKeystoreState {
             .field("trusted_origin", &self.trusted_origin)
             .field("rfq_ephemeral_key_count", &self.rfq_ephemeral_keys.len())
             .field("has_pending_signup", &self.pending_signup.is_some())
+            .field(
+                "has_pending_signup_override",
+                &self.pending_signup_override.is_some(),
+            )
             .finish()
     }
 }
@@ -261,6 +273,7 @@ impl LocalKeystoreState {
             rfq_ephemeral_keys: BTreeMap::new(),
             signup_welcome_seen: None,
             pending_signup: None,
+            pending_signup_override: None,
         }
     }
 
@@ -271,20 +284,42 @@ impl LocalKeystoreState {
         }
     }
 
-    /// Zeroize and clear `pending_signup` strictly when its stored token equals `token`, so a
-    /// stale verification error never clobbers a newer `hgy signup --resend` replacement.
-    /// Returns `true` when an entry was cleared.
+    /// Zeroize and clear any stored explicit-token override pending signup entry.
+    pub fn clear_pending_signup_override(&mut self) {
+        if let Some(mut pending) = self.pending_signup_override.take() {
+            pending.token.zeroize();
+        }
+    }
+
+    /// Zeroize and clear both `pending_signup` and `pending_signup_override`.
+    pub fn clear_all_pending_signups(&mut self) {
+        self.clear_pending_signup();
+        self.clear_pending_signup_override();
+    }
+
+    /// Zeroize and clear `pending_signup` and/or `pending_signup_override` strictly when the
+    /// stored token equals `token`, so a stale verification error never clobbers a newer
+    /// `hgy signup --resend` replacement or a separate override recovery entry.
+    /// Returns `true` when at least one entry was cleared.
     pub fn clear_pending_signup_if_token_matches(&mut self, token: &str) -> bool {
+        let mut cleared = false;
         if self
             .pending_signup
             .as_ref()
             .is_some_and(|pending| pending.token == token)
         {
             self.clear_pending_signup();
-            true
-        } else {
-            false
+            cleared = true;
         }
+        if self
+            .pending_signup_override
+            .as_ref()
+            .is_some_and(|pending| pending.token == token)
+        {
+            self.clear_pending_signup_override();
+            cleared = true;
+        }
+        cleared
     }
 
     /// Record the pinned signup welcome displayed by `hgy verify` so joining the same community
@@ -474,6 +509,20 @@ impl LocalKeystoreState {
             })
         {
             self.clear_pending_signup();
+        }
+        if force
+            || self
+                .pending_signup_override
+                .as_ref()
+                .is_some_and(|pending| {
+                    pending
+                        .origin
+                        .as_deref()
+                        .map(normalize_server_origin)
+                        .is_some_and(|origin| origin != target)
+                })
+        {
+            self.clear_pending_signup_override();
         }
         self.trusted_origin = Some(target.clone());
         if self

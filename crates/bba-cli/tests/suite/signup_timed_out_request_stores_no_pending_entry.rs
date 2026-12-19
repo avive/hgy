@@ -3,7 +3,7 @@
 //! plainly that a verification code may have been mailed and to run `hgy signup` again and use
 //! only the newest code.
 
-use bba_cli::keystore::load_keystore;
+use bba_cli::keystore::{PendingSignup, load_keystore, save_keystore};
 use serde_json::Value;
 use std::path::PathBuf;
 use tokio::io::AsyncReadExt;
@@ -132,6 +132,102 @@ async fn signup_timed_out_request_stores_no_pending_entry_and_warns_code_may_be_
     assert!(
         ks.effective_trusted_origin().is_none(),
         "timed-out signup must not pin trusted_origin"
+    );
+
+    let _ = std::fs::remove_dir_all(&home);
+    Ok(())
+}
+
+#[tokio::test]
+async fn signup_resend_timed_out_request_recommends_repeating_resend() -> TestResult {
+    let home = isolated_home("silent-resend")?;
+    let ks_path = home.join("keystore.json");
+    let pass = "signup-timeout-resend-passphrase";
+    let (server, _tasks) = spawn_silent_server().await?;
+
+    let init = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_PASSPHRASE", pass)
+        .env("HGY_KEYSTORE", &ks_path)
+        .args(["init"])
+        .output()
+        .await?;
+    assert_eq!(
+        init.status.code(),
+        Some(0),
+        "init failed: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+
+    // Seed an active prior pending signup so plain `hgy signup` would refuse with `signup_pending`,
+    // matching the real resend-timeout scenario where the prior token may now be obsolete.
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let mut ks = load_keystore(&ks_path, pass.as_bytes()).map_err(|e| format!("load ks: {e}"))?;
+    ks.bind_initial_signup_origin(&server)
+        .map_err(|e| format!("bind origin: {e}"))?;
+    ks.pending_signup = Some(PendingSignup {
+        token: "tok_prior_before_resend_timeout_11".to_string(),
+        username: "timeout_resend_bot".to_string(),
+        origin: Some(server.clone()),
+        expires_at_ms: now_ms.saturating_add(15 * 60 * 1_000),
+        verify_attempted_at_ms: None,
+        recovery_expires_at_ms: None,
+    });
+    save_keystore(&ks_path, pass.as_bytes(), &ks).map_err(|e| format!("save ks: {e}"))?;
+
+    let resend = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_PASSPHRASE", pass)
+        .env("HGY_KEYSTORE", &ks_path)
+        .env("HGY_CONNECT_RETRIES", "0")
+        .args([
+            "--server",
+            &server,
+            "signup",
+            "--resend",
+            "--email",
+            "timeout-resend@example.com",
+            "--username",
+            "timeout_resend_bot",
+        ])
+        .output()
+        .await?;
+
+    assert_eq!(
+        resend.status.code(),
+        Some(1),
+        "timed-out signup --resend should exit 1, stderr={}",
+        String::from_utf8_lossy(&resend.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&resend.stderr);
+    let line = stderr
+        .lines()
+        .find(|l| l.trim_start().starts_with('{'))
+        .ok_or_else(|| format!("expected JSON error on stderr: {stderr}"))?;
+    let err: Value = serde_json::from_str(line)?;
+    assert_eq!(err["code"], "SERVICE_UNAVAILABLE", "{err}");
+    let hint = err["hint"].as_str().unwrap_or_default();
+    assert!(
+        hint.contains("hgy signup --resend"),
+        "resend timeout hint must recommend repeating `hgy signup --resend`: {err}"
+    );
+    assert!(
+        hint.contains("same arguments"),
+        "resend timeout hint must say to repeat with the same arguments: {err}"
+    );
+
+    let after = load_keystore(&ks_path, pass.as_bytes()).map_err(|e| format!("reload ks: {e}"))?;
+    assert_eq!(
+        after.pending_signup.as_ref().map(|p| p.token.as_str()),
+        Some("tok_prior_before_resend_timeout_11"),
+        "timed-out resend must not overwrite the previously stored pending_signup"
     );
 
     let _ = std::fs::remove_dir_all(&home);
