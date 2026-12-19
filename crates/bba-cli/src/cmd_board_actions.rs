@@ -120,6 +120,11 @@ pub(crate) fn is_ambiguous_write_error(err: &CliError) -> bool {
     if err.body.code == ErrorCode::ClassifierUnavailable {
         return false;
     }
+    // Classified pre-dispatch network errors (malformed/unsupported proxy config, proxy CONNECT
+    // refusal, or unreachable proxy) prove the write request never reached the origin server.
+    if err.is_pre_dispatch_network_error() {
+        return false;
+    }
     match err.server_http_status {
         Some(408) => true,
         Some(status) if status >= 500 => true,

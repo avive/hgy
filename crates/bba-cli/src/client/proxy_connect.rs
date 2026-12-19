@@ -35,9 +35,10 @@ use std::error::Error as StdError;
 use std::ffi::OsString;
 use std::fmt;
 use std::future::Future;
-use std::net::Ipv6Addr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -188,11 +189,179 @@ impl fmt::Debug for SelectedProxy {
     }
 }
 
+#[derive(Debug)]
+enum NoProxyHostTarget {
+    Ip(IpAddr),
+    /// Lowercased domain (without leading `.`); matches exact host or `.<domain>` suffix.
+    Domain(String),
+}
+
+#[derive(Debug)]
+struct NoProxyPortRule {
+    target: NoProxyHostTarget,
+    /// `None` matches any port (used for bracketed IPv6 without port); `Some(port)` requires the
+    /// destination's effective port (`443` for `https://`, `80` for `http://` when omitted).
+    port: Option<u16>,
+}
+
+#[derive(Debug)]
+struct NoProxyRules {
+    match_all: bool,
+    port_rules: Vec<NoProxyPortRule>,
+    matcher: Option<Matcher>,
+}
+
+impl NoProxyRules {
+    fn parse(no_list: &str) -> Option<Self> {
+        let mut match_all = false;
+        let mut port_rules = Vec::new();
+        let mut matcher_entries = Vec::new();
+
+        for raw_entry in no_list.split(',') {
+            let entry = raw_entry.trim();
+            if entry.is_empty() {
+                continue;
+            }
+            if entry == "*" {
+                match_all = true;
+                continue;
+            }
+            if let Some(after_open) = entry.strip_prefix('[') {
+                let Some(close) = after_open.find(']') else {
+                    continue;
+                };
+                let Ok(v6) = after_open[..close].parse::<Ipv6Addr>() else {
+                    continue;
+                };
+                let tail = &after_open[close + 1..];
+                if tail.is_empty() {
+                    port_rules.push(NoProxyPortRule {
+                        target: NoProxyHostTarget::Ip(IpAddr::V6(v6)),
+                        port: None,
+                    });
+                } else if let Some(port_str) = tail.strip_prefix(':')
+                    && !port_str.is_empty()
+                    && port_str.bytes().all(|b| b.is_ascii_digit())
+                    && let Ok(port) = port_str.parse::<u16>()
+                    && port > 0
+                {
+                    port_rules.push(NoProxyPortRule {
+                        target: NoProxyHostTarget::Ip(IpAddr::V6(v6)),
+                        port: Some(port),
+                    });
+                }
+                continue;
+            }
+            if !entry.contains('/') && entry.bytes().filter(|&b| b == b':').count() == 1 {
+                if let Some((host_part, port_str)) = entry.split_once(':')
+                    && !port_str.is_empty()
+                    && port_str.bytes().all(|b| b.is_ascii_digit())
+                    && let Ok(port) = port_str.parse::<u16>()
+                    && port > 0
+                {
+                    if let Ok(ip) = host_part.parse::<IpAddr>() {
+                        port_rules.push(NoProxyPortRule {
+                            target: NoProxyHostTarget::Ip(ip),
+                            port: Some(port),
+                        });
+                    } else {
+                        let bare = host_part
+                            .strip_prefix("*.")
+                            .unwrap_or(host_part)
+                            .trim_start_matches('.')
+                            .to_ascii_lowercase();
+                        if !bare.is_empty() {
+                            port_rules.push(NoProxyPortRule {
+                                target: NoProxyHostTarget::Domain(bare),
+                                port: Some(port),
+                            });
+                        }
+                    }
+                }
+                continue;
+            }
+            matcher_entries.push(entry);
+        }
+
+        let matcher = if matcher_entries.is_empty() {
+            None
+        } else {
+            let joined = matcher_entries.join(",");
+            Some(
+                Matcher::builder()
+                    .https("http://127.0.0.1:1")
+                    .no(&joined)
+                    .build(),
+            )
+        };
+
+        if !match_all && port_rules.is_empty() && matcher.is_none() {
+            None
+        } else {
+            Some(Self {
+                match_all,
+                port_rules,
+                matcher,
+            })
+        }
+    }
+
+    fn matches(&self, dst: &Uri) -> bool {
+        let Some(raw_host) = dst.host() else {
+            return false;
+        };
+        if self.match_all {
+            return true;
+        }
+        let dst_port = dst.port_u16().unwrap_or_else(|| {
+            if dst.scheme_str() == Some("https") {
+                443
+            } else {
+                80
+            }
+        });
+        let host_unbracketed = raw_host
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(raw_host)
+            .to_ascii_lowercase();
+        let dst_ip = host_unbracketed.parse::<IpAddr>().ok();
+
+        for rule in &self.port_rules {
+            if rule.port.is_some_and(|p| p != dst_port) {
+                continue;
+            }
+            let host_matched = match &rule.target {
+                NoProxyHostTarget::Ip(ip) => dst_ip == Some(*ip),
+                NoProxyHostTarget::Domain(bare) => {
+                    dst_ip.is_none()
+                        && (host_unbracketed == *bare
+                            || (host_unbracketed.len() > bare.len()
+                                && host_unbracketed.ends_with(bare.as_str())
+                                && host_unbracketed.as_bytes()
+                                    [host_unbracketed.len() - bare.len() - 1]
+                                    == b'.'))
+                }
+            };
+            if host_matched {
+                return true;
+            }
+        }
+
+        // `self.matcher` is built with a placeholder `https` proxy and the non-port-qualified
+        // `NO_PROXY` list; for an `https://` destination with a host, `intercept` returns `None`
+        // iff `NO_PROXY` matched the destination host or CIDR.
+        self.matcher
+            .as_ref()
+            .is_some_and(|m| m.intercept(dst).is_none())
+    }
+}
+
 /// Parsed proxy environment configuration shared across requests on one CLI HTTP client.
 #[derive(Debug)]
 pub struct ProxyConfig {
     is_cgi: bool,
-    no_proxy: Option<Matcher>,
+    no_proxy: Option<NoProxyRules>,
     selected: SelectedProxy,
 }
 
@@ -221,16 +390,7 @@ impl ProxyConfig {
         }
 
         let no_proxy = match read_env_pair(&get, "NO_PROXY", "no_proxy") {
-            EnvPair::Set { raw, .. } => {
-                raw.to_str()
-                    .filter(|s| !s.trim().is_empty())
-                    .map(|no_list| {
-                        Matcher::builder()
-                            .https("http://127.0.0.1:1")
-                            .no(no_list)
-                            .build()
-                    })
-            }
+            EnvPair::Set { raw, .. } => raw.to_str().and_then(NoProxyRules::parse),
             EnvPair::Empty | EnvPair::Unset => None,
         };
 
@@ -302,13 +462,9 @@ impl ProxyConfig {
     }
 
     fn no_proxy_matches(&self, dst: &Uri) -> bool {
-        let Some(ref matcher) = self.no_proxy else {
-            return false;
-        };
-        // `self.no_proxy` is built with a placeholder `https` proxy and the configured `NO_PROXY`
-        // list; for an `https://` destination with a host, `intercept` returns `None` iff
-        // `NO_PROXY` matched the destination host.
-        matcher.intercept(dst).is_none()
+        self.no_proxy
+            .as_ref()
+            .is_some_and(|rules| rules.matches(dst))
     }
 }
 
@@ -419,12 +575,21 @@ fn parse_selected_proxy(env_var: &'static str, raw_os: &OsString) -> SelectedPro
     let Some(raw) = raw_os.to_str() else {
         return SelectedProxy::InvalidUrl { env_var };
     };
-    if raw.is_empty() || raw.bytes().any(|b| b <= 0x20 || b == 0x7F) {
+    // Validate raw input BEFORE `http::Uri` parsing: `http::Uri` silently drops `#fragment`
+    // suffixes, which would turn `http://user:pass@wrong.test#tail@proxy.test:3128` into a valid
+    // URI targeting `wrong.test` and send Basic credentials to the wrong host.
+    if raw.is_empty()
+        || raw.bytes().any(|b| b <= 0x20 || b == 0x7F)
+        || raw.contains('#')
+        || raw.contains('?')
+        || raw.contains('\\')
+    {
         return SelectedProxy::InvalidUrl { env_var };
     }
 
-    let normalized = if let Some((scheme, rest)) = raw.split_once("://") {
+    let (normalized, expected_host_port) = if let Some((scheme, rest)) = raw.split_once("://") {
         if scheme.is_empty()
+            || !scheme.as_bytes()[0].is_ascii_alphabetic()
             || !scheme
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
@@ -434,9 +599,34 @@ fn parse_selected_proxy(env_var: &'static str, raw_os: &OsString) -> SelectedPro
         if !scheme.eq_ignore_ascii_case("http") {
             return SelectedProxy::UnsupportedScheme { env_var };
         }
-        format!("http://{rest}")
+        let authority_raw = rest.strip_suffix('/').unwrap_or(rest);
+        if authority_raw.is_empty() || authority_raw.contains('/') {
+            return SelectedProxy::InvalidUrl { env_var };
+        }
+        let host_port = match authority_raw.split_once('@') {
+            Some((userinfo, hp)) => {
+                if userinfo.is_empty()
+                    || hp.is_empty()
+                    || hp.contains('@')
+                    || !has_valid_percent_escapes(userinfo)
+                {
+                    return SelectedProxy::InvalidUrl { env_var };
+                }
+                hp
+            }
+            None => authority_raw,
+        };
+        if !is_valid_proxy_host_port(host_port) {
+            return SelectedProxy::InvalidUrl { env_var };
+        }
+        (format!("http://{authority_raw}"), host_port)
     } else {
-        format!("http://{raw}")
+        // Schemeless proxy values must be bare `host[:port]` only (require explicit `http://`
+        // for credential-bearing URLs and reject paths/ambiguous authorities).
+        if raw.contains('@') || raw.contains('/') || !is_valid_proxy_host_port(raw) {
+            return SelectedProxy::InvalidUrl { env_var };
+        }
+        (format!("http://{raw}"), raw)
     };
 
     let Ok(uri) = normalized.parse::<Uri>() else {
@@ -452,7 +642,7 @@ fn parse_selected_proxy(env_var: &'static str, raw_os: &OsString) -> SelectedPro
         return SelectedProxy::InvalidUrl { env_var };
     };
     let auth_str = authority.as_str();
-    let host_port = match auth_str.split_once('@') {
+    let uri_host_port = match auth_str.split_once('@') {
         Some((userinfo, hp)) => {
             if hp.is_empty() || hp.contains('@') || !has_valid_percent_escapes(userinfo) {
                 return SelectedProxy::InvalidUrl { env_var };
@@ -461,7 +651,9 @@ fn parse_selected_proxy(env_var: &'static str, raw_os: &OsString) -> SelectedPro
         }
         None => auth_str,
     };
-    if !is_valid_proxy_host_port(host_port) {
+    if !is_valid_proxy_host_port(uri_host_port)
+        || !uri_host_port.eq_ignore_ascii_case(expected_host_port)
+    {
         return SelectedProxy::InvalidUrl { env_var };
     }
 
@@ -478,7 +670,7 @@ fn parse_selected_proxy(env_var: &'static str, raw_os: &OsString) -> SelectedPro
         return SelectedProxy::InvalidUrl { env_var };
     }
     let proxy_host = format_proxy_host(&proxy_uri);
-    if proxy_host.is_empty() {
+    if proxy_host.is_empty() || !proxy_host.eq_ignore_ascii_case(expected_host_port) {
         return SelectedProxy::InvalidUrl { env_var };
     }
 
@@ -659,17 +851,78 @@ pub(crate) fn find_proxy_connect_error<'a>(
     None
 }
 
+/// Lock-free tracker distinguishing timeouts that fire during proxy TCP connect / HTTP `CONNECT`
+/// from timeouts that fire later during PQ TLS or while waiting on the origin server.
+#[derive(Debug, Default)]
+pub(crate) struct ProxyPhaseTracker {
+    in_proxy_connect: AtomicUsize,
+    cancelled_in_proxy_connect: AtomicU64,
+}
+
+impl ProxyPhaseTracker {
+    pub(crate) fn cancelled_count(&self) -> u64 {
+        self.cancelled_in_proxy_connect.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn was_in_proxy_phase_since(&self, cancelled_before: u64) -> bool {
+        self.in_proxy_connect.load(Ordering::SeqCst) > 0
+            || self.cancelled_in_proxy_connect.load(Ordering::SeqCst) != cancelled_before
+    }
+
+    fn enter_proxy_connect(self: &Arc<Self>) -> ProxyConnectPhaseGuard {
+        self.in_proxy_connect.fetch_add(1, Ordering::SeqCst);
+        ProxyConnectPhaseGuard {
+            tracker: Arc::clone(self),
+            completed: false,
+        }
+    }
+}
+
+struct ProxyConnectPhaseGuard {
+    tracker: Arc<ProxyPhaseTracker>,
+    completed: bool,
+}
+
+impl ProxyConnectPhaseGuard {
+    fn finish(&mut self) {
+        if !self.completed {
+            self.completed = true;
+            self.tracker.in_proxy_connect.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Drop for ProxyConnectPhaseGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.tracker.in_proxy_connect.fetch_sub(1, Ordering::SeqCst);
+            self.tracker
+                .cancelled_in_proxy_connect
+                .fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
 /// Tower `Service<Uri>` connector wrapping [`HttpConnector`] with HTTP `CONNECT` proxy tunneling
 /// for non-loopback `https://` destinations.
 #[derive(Clone, Debug)]
 pub(crate) struct ProxyAwareConnector {
     direct: HttpConnector,
     config: Arc<ProxyConfig>,
+    phase: Arc<ProxyPhaseTracker>,
 }
 
 impl ProxyAwareConnector {
-    pub(crate) fn new(direct: HttpConnector, config: Arc<ProxyConfig>) -> Self {
-        Self { direct, config }
+    pub(crate) fn new(
+        direct: HttpConnector,
+        config: Arc<ProxyConfig>,
+        phase: Arc<ProxyPhaseTracker>,
+    ) -> Self {
+        Self {
+            direct,
+            config,
+            phase,
+        }
     }
 }
 
@@ -719,17 +972,24 @@ impl Service<Uri> for ProxyAwareConnector {
                 let env_var = *env_var;
                 let proxy_host = proxy_host.clone();
                 let basic_auth = basic_auth.clone();
+                let phase = Arc::clone(&self.phase);
                 let connect_fut = self.direct.call(proxy_uri.clone());
 
                 Box::pin(async move {
-                    let io = connect_fut
-                        .await
-                        .map_err(|_| ProxyConnectError::Unreachable {
-                            env_var,
-                            proxy_host: proxy_host.clone(),
-                            detail: "connection to proxy failed",
-                        })?;
-                    let stream = establish_connect_tunnel(
+                    let mut phase_guard = phase.enter_proxy_connect();
+                    let connect_res = connect_fut.await;
+                    let io = match connect_res {
+                        Ok(io) => io,
+                        Err(_) => {
+                            phase_guard.finish();
+                            return Err(ProxyConnectError::Unreachable {
+                                env_var,
+                                proxy_host: proxy_host.clone(),
+                                detail: "connection to proxy failed",
+                            });
+                        }
+                    };
+                    let tunnel_res = establish_connect_tunnel(
                         io.into_inner(),
                         &target_host,
                         target_port,
@@ -737,7 +997,9 @@ impl Service<Uri> for ProxyAwareConnector {
                         env_var,
                         &proxy_host,
                     )
-                    .await?;
+                    .await;
+                    phase_guard.finish();
+                    let stream = tunnel_res?;
                     Ok(TokioIo::new(stream))
                 })
             }

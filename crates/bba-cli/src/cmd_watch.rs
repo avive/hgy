@@ -2703,17 +2703,20 @@ async fn replay_mls_row(
     }
 }
 
+/// Returns `true` if a non-retryable classified network error (e.g. `proxy_refused`) occurred and
+/// the background heartbeat worker should stop instead of continuing to retry.
 async fn execute_heartbeat_pass(
     hb: &AvailabilityHeartbeatConfig,
     active_listings: &mut Vec<String>,
     client: &BbaHttpClient,
     ks_path: &Path,
     pass: &[u8],
-) {
+) -> bool {
     if active_listings.is_empty() {
-        return;
+        return false;
     }
     let mut stop_ids: HashSet<String> = HashSet::new();
+    let mut terminal_network_error = false;
     for mkt_id in active_listings.iter() {
         if let Some(ref argv) = hb.command {
             let payload = json!({
@@ -2791,11 +2794,16 @@ async fn execute_heartbeat_pass(
                 "hgy watch: heartbeat POST failed for {mkt_id}: {}",
                 e.body.message
             );
+            if e.is_non_retryable_network_error() {
+                terminal_network_error = true;
+                break;
+            }
         }
     }
     if !stop_ids.is_empty() {
         active_listings.retain(|id| !stop_ids.contains(id));
     }
+    terminal_network_error
 }
 
 /// Entrypoint for `hgy watch [--hooks-config <p>] [--lane <l>]... [--since <c>] [--once] [--stdout] [--replay-dlq]`.
@@ -3144,8 +3152,11 @@ async fn cmd_watch_inner(
         let mut stop_rx_hb = stop_rx.clone();
         hb_set.spawn(async move {
             let mut active_listings = hb.listing_ids.clone();
-            execute_heartbeat_pass(&hb, &mut active_listings, &hb_client, &ks_path, &pass_z).await;
-            if once || active_listings.is_empty() {
+            if execute_heartbeat_pass(&hb, &mut active_listings, &hb_client, &ks_path, &pass_z)
+                .await
+                || once
+                || active_listings.is_empty()
+            {
                 return;
             }
             let interval = Duration::from_secs(hb.interval_secs);
@@ -3157,15 +3168,16 @@ async fn cmd_watch_inner(
                         }
                     }
                     () = tokio::time::sleep(interval) => {
-                        execute_heartbeat_pass(
+                        if execute_heartbeat_pass(
                             &hb,
                             &mut active_listings,
                             &hb_client,
                             &ks_path,
                             &pass_z,
                         )
-                        .await;
-                        if active_listings.is_empty() {
+                        .await
+                            || active_listings.is_empty()
+                        {
                             break;
                         }
                     }
@@ -3186,7 +3198,7 @@ async fn cmd_watch_inner(
             let run_once = || async {
                 let Ok(mut item_ks) = load_keystore(&item_ks_path, &item_pass_z) else {
                     crate::cli_eprintln!("hgy watch: item auto-deliver failed to load keystore");
-                    return;
+                    return false;
                 };
                 match crate::cmd_item::deliver::run_watch_auto_deliver_round(
                     &item_cursor_path,
@@ -3226,36 +3238,46 @@ async fn cmd_watch_inner(
                                 report.server_skipped.len() - MAX_WATCH_SKIP_DIAGNOSTICS
                             );
                         }
+                        false
                     }
                     Err(err) => {
                         crate::cli_eprintln!(
                             "hgy watch: item auto-deliver round failed: {}",
                             err.body.message
                         );
+                        err.is_non_retryable_network_error()
                     }
                 }
             };
-            run_once().await;
+            if run_once().await {
+                return;
+            }
             let interval = Duration::from_secs(300);
             loop {
                 tokio::select! {
                     biased;
                     msg = rx.recv() => {
                         match msg {
-                            Some(()) => run_once().await,
+                            Some(()) => {
+                                if run_once().await {
+                                    break;
+                                }
+                            }
                             None => break,
                         }
                     }
                     _ = stop_rx_items.changed() => {
                         if *stop_rx_items.borrow() {
                             if rx.try_recv().is_ok() {
-                                run_once().await;
+                                let _ = run_once().await;
                             }
                             break;
                         }
                     }
                     () = tokio::time::sleep(interval) => {
-                        run_once().await;
+                        if run_once().await {
+                            break;
+                        }
                     }
                 }
             }

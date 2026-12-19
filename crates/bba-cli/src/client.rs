@@ -456,6 +456,15 @@ impl CliError {
         self.network_error().is_some_and(|k| !k.is_retryable())
     }
 
+    /// Returns `true` when this error is a classified pre-dispatch network failure (proxy URL or
+    /// scheme error, proxy `CONNECT` refusal, or unreachable proxy) proving the HTTP request could
+    /// not have been transmitted to the origin server.
+    pub(crate) fn is_pre_dispatch_network_error(&self) -> bool {
+        !self.delivery_uncertain
+            && self.server_http_status.is_none()
+            && self.network_error().is_some()
+    }
+
     /// Validated server `X-Request-Id` header captured from the failed HTTP response, if present.
     pub fn request_id(&self) -> Option<&str> {
         self.extra.as_deref().and_then(|e| e.request_id.as_deref())
@@ -663,8 +672,48 @@ impl UnauthedHttpGuard {
     }
 }
 
-pub(crate) type SharedHttpsClient =
-    Client<HttpsConnector<proxy_connect::ProxyAwareConnector>, Full<Bytes>>;
+#[derive(Clone)]
+pub(crate) struct SharedHttpsClient {
+    inner: Client<HttpsConnector<proxy_connect::ProxyAwareConnector>, Full<Bytes>>,
+    proxy_config: std::sync::Arc<proxy_connect::ProxyConfig>,
+    proxy_phase: std::sync::Arc<proxy_connect::ProxyPhaseTracker>,
+}
+
+impl SharedHttpsClient {
+    fn request(&self, req: Request<Full<Bytes>>) -> hyper_util::client::legacy::ResponseFuture {
+        self.inner.request(req)
+    }
+
+    fn classify_request_timeout(
+        &self,
+        url: &str,
+        cancelled_before: u64,
+        retry_suffix: &str,
+        fallback_msg: String,
+        mark_delivery_uncertain: bool,
+    ) -> CliError {
+        if self.proxy_phase.was_in_proxy_phase_since(cancelled_before)
+            && let Ok(uri) = url.parse::<http::Uri>()
+            && let proxy_connect::ProxyResolution::UseProxy {
+                env_var,
+                proxy_host,
+            } = self.proxy_config.resolve_for_uri(&uri)
+            && let Some(err) = (proxy_connect::ProxyConnectError::Unreachable {
+                env_var,
+                proxy_host,
+                detail: "timed out connecting to proxy or waiting for CONNECT response",
+            })
+            .to_cli_error(retry_suffix)
+        {
+            return err;
+        }
+        let mut err = CliError::local(ErrorCode::ServiceUnavailable, fallback_msg);
+        if mark_delivery_uncertain {
+            err.delivery_uncertain = true;
+        }
+        err
+    }
+}
 
 pub struct BbaHttpClient {
     base_url: String,
@@ -703,9 +752,12 @@ fn build_cli_https_client() -> Result<SharedHttpsClient, String> {
     // stalling behind delayed-ACK timers on every request (matches bba-server's socket config).
     http.set_nodelay(true);
     http.enforce_http(false);
+    let proxy_config = std::sync::Arc::new(proxy_connect::ProxyConfig::from_env());
+    let proxy_phase = std::sync::Arc::new(proxy_connect::ProxyPhaseTracker::default());
     let proxy_connector = proxy_connect::ProxyAwareConnector::new(
         http,
-        std::sync::Arc::new(proxy_connect::ProxyConfig::from_env()),
+        std::sync::Arc::clone(&proxy_config),
+        std::sync::Arc::clone(&proxy_phase),
     );
     let connector = HttpsConnectorBuilder::new()
         .with_tls_config(tls_cfg)
@@ -718,7 +770,11 @@ fn build_cli_https_client() -> Result<SharedHttpsClient, String> {
     builder
         .pool_timer(TokioTimer::new())
         .pool_idle_timeout(Duration::from_secs(60));
-    Ok(builder.build(connector))
+    Ok(SharedHttpsClient {
+        inner: builder.build(connector),
+        proxy_config,
+        proxy_phase,
+    })
 }
 
 /// Shared transport-error classifier used by ordinary HTTP requests, SSE streams (`hgy watch`),
@@ -1242,6 +1298,7 @@ impl BbaHttpClient {
             let attempt_timeout = req_timeout
                 .saturating_sub(started.elapsed())
                 .max(Duration::from_millis(100));
+            let cancelled_before = client.proxy_phase.cancelled_count();
             match tokio::time::timeout(attempt_timeout, client.request(req)).await {
                 Ok(Ok(resp)) => return Ok(resp),
                 Ok(Err(e)) => {
@@ -1280,15 +1337,16 @@ impl BbaHttpClient {
                     } else {
                         String::new()
                     };
-                    let mut err = CliError::local(
-                        ErrorCode::ServiceUnavailable,
+                    return Err(client.classify_request_timeout(
+                        url,
+                        cancelled_before,
+                        &retry_suffix,
                         format!(
                             "HTTP request timed out after {}s{retry_suffix}",
                             req_timeout.as_secs()
                         ),
-                    );
-                    err.delivery_uncertain = true;
-                    return Err(err);
+                        true,
+                    ));
                 }
             }
         }
@@ -1546,12 +1604,16 @@ impl BbaHttpClient {
             .client
             .as_ref()
             .map_err(|e| CliError::local(ErrorCode::InvalidInput, e.clone()))?;
+        let cancelled_before = client.proxy_phase.cancelled_count();
         let resp = tokio::time::timeout(self.timeout, client.request(req))
             .await
             .map_err(|_| {
-                CliError::local(
-                    ErrorCode::ServiceUnavailable,
+                client.classify_request_timeout(
+                    &url,
+                    cancelled_before,
+                    "",
                     format!("SSE connect timed out after {}s", self.timeout.as_secs()),
+                    false,
                 )
             })?
             .map_err(|e| classify_transport_error(&e, &url, "", "SSE transport error"))?;
@@ -2308,10 +2370,11 @@ impl BbaHttpClient {
                 if matches!(
                     err.body.code,
                     ErrorCode::LocalPolicyBlocked | ErrorCode::InvalidInput
-                ) =>
+                ) || err.is_non_retryable_network_error() =>
             {
-                // Preserve local policy (`[pre_send]` deny) and redirect security refusals;
-                // dropping `guard` clears `InFlight` without locking in Allowed/Refused.
+                // Preserve local policy (`[pre_send]` deny), redirect security refusals, and
+                // non-retryable classified network errors (e.g. `proxy_refused`); dropping `guard`
+                // clears `InFlight` without locking in Allowed/Refused.
                 return Err(err);
             }
             Err(_) => {
@@ -2684,19 +2747,25 @@ impl BbaHttpClient {
         }
 
         if status == StatusCode::NO_CONTENT {
-            let parsed = serde_json::from_str("null")
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+            let parsed = serde_json::from_str("null").map_err(|e| {
+                let mut err = CliError::local(ErrorCode::InternalError, e.to_string());
+                err.set_request_id(request_id.clone());
+                err.delivery_uncertain = true;
+                err
+            })?;
             return Ok((parsed, status, resp_headers, server_clock));
         }
         // A 2xx body that is not the expected hg answer is reported by its kind only: serde's
         // error would quote the foreign text (`invalid type: string "..."`) into stderr.
+        // Keep `server_http_status = None` (matching pre-F14 decode-error semantics) so callers
+        // such as scheduled-DM idempotent retry and ambiguous-write readback retain recovery state
+        // while still surfacing the validated `X-Request-Id`.
         let parsed = serde_json::from_slice(&bytes).map_err(|_| {
             let content_type = resp_headers
                 .get(http::header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok());
             let msg = format_non_api_http_error(status, content_type, &bytes);
             let mut err = CliError::local(ErrorCode::InternalError, msg);
-            err.server_http_status = Some(status.as_u16());
             err.set_request_id(request_id);
             err.delivery_uncertain = true;
             err

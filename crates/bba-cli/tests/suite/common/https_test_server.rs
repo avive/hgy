@@ -78,6 +78,9 @@ pub struct HttpsTestServerConfig {
     pub sse_error: Option<StaticHttpResponse>,
     /// Optional response override for `GET /v1/posts`.
     pub posts_response: Option<StaticHttpResponse>,
+    /// When `true`, accept PQ TLS 1.3 and read the HTTP request, then stall without replying so
+    /// tests can contrast origin-response timeouts against proxy CONNECT timeouts.
+    pub stall_origin_response: bool,
 }
 
 impl Default for HttpsTestServerConfig {
@@ -88,6 +91,7 @@ impl Default for HttpsTestServerConfig {
             sse_body: Vec::new(),
             sse_error: None,
             posts_response: None,
+            stall_origin_response: false,
         }
     }
 }
@@ -283,6 +287,11 @@ async fn handle_tls_http1_connection(
     };
     count.fetch_add(1, Ordering::SeqCst);
     let _ = tx.send(req.clone());
+
+    if cfg.stall_origin_response {
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        return;
+    }
 
     let path = req.target.split('?').next().unwrap_or(req.target.as_str());
     let default_rid = cfg.request_id.as_deref();

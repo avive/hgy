@@ -218,7 +218,9 @@ pub(crate) async fn post_listing_relay_once(
     };
     final_res.map_err(|err| {
         if err.delivery_uncertain {
-            uncertain_relay_delivery_error()
+            let mut out = uncertain_relay_delivery_error();
+            out.set_request_id(err.request_id().map(str::to_string));
+            out
         } else {
             err
         }

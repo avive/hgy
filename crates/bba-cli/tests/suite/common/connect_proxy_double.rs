@@ -51,6 +51,9 @@ pub enum ProxyBehavior {
         status: u16,
         reason: String,
     },
+    /// Accept TCP and read the `CONNECT` head, then stall without sending any response until the
+    /// client closes or times out (used to test CONNECT timeout classification).
+    StallConnect,
 }
 
 /// Running HTTP `CONNECT` proxy double bound to `127.0.0.1:0`.
@@ -226,13 +229,26 @@ async fn handle_proxy_client(
         return;
     }
 
+    if matches!(behavior, ProxyBehavior::StallConnect) {
+        let _ = tx.send(RecordedConnect {
+            request_line,
+            target,
+            host_header,
+            proxy_authorization,
+            saw_tls_client_hello: false,
+        });
+        // Hold the socket open silently so the client hits its timeout during CONNECT.
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        return;
+    }
+
     let (forward_to, required_auth) = match behavior {
         ProxyBehavior::Tunnel {
             forward_to,
             required_auth,
         } => (*forward_to, required_auth.as_deref()),
         ProxyBehavior::TunnelThenRefuse { forward_to, .. } => (*forward_to, None),
-        ProxyBehavior::Refuse { .. } => return,
+        ProxyBehavior::Refuse { .. } | ProxyBehavior::StallConnect => return,
     };
 
     if let Some(expected) = required_auth
