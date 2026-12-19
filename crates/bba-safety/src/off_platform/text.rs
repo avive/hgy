@@ -257,19 +257,26 @@ impl<'a> Text<'a> {
             && self.negated_directly(j - 1)
     }
 
-    /// NEG2 (payment methods): within the 3 tokens after `end_tok - 1`, in the same clause (with
-    /// no `.`, closing bracket/paren, or line break before the predicate), match a payment-refusal
-    /// predicate:
+    /// NEG2 (payment methods): right after the method token (`end_tok`), or after one directly
+    /// attached method-continuation noun (`payment`/`payments`/`transfer`/`transfers`/`card`/
+    /// `cards`/`code`/`codes` across [`Self::neg_gap_ok`], never across commas, colons, parens, or
+    /// unrelated subjects), in the same clause (with no `.`, closing bracket/paren, or line break
+    /// before the predicate), match a payment-refusal predicate:
     /// - `isn't` / `isnt` / `aren't` / `arent`, OR
     /// - `is` / `are` followed directly by `not` / `never`, OR
-    /// - `not` / `never` followed directly by a refusal word (`accepted`, `allowed`, `permitted`,
-    ///   `supported`, `taken`, `used`, `ok`, `okay`, `fine`, `welcome`, `possible`, `available`)
-    ///   or by `an option`.
+    /// - `not` / `never`,
     ///
-    /// Narrowing NEG2 to predicate forms keeps benign disclaimers (`Payment via PayPal: not
-    /// accepted.`, `Payment via Venmo: not possible.`, `Payment by "PayPal" isn't allowed.`,
-    /// `PayPal (not accepted)`) silent while blocking bypasses like `Pay me via PayPal, never late`
-    /// or `Pay me via PayPal not later than Friday`.
+    /// where the negator (`not`/`never`/`isn't`/`isnt`/`aren't`/`arent`) is followed directly
+    /// across [`Self::neg_gap_ok`] by a refusal word (`accepted`, `allowed`, `permitted`,
+    /// `supported`, `taken`, `used`, `ok`, `okay`, `fine`, `welcome`, `possible`, `available`) or
+    /// by `an option`.
+    ///
+    /// Restricting both subject attachment and predicate tails keeps genuine method disclaimers
+    /// (`Payment via PayPal: not accepted.`, `Payment by "PayPal" isn't allowed.`,
+    /// `PayPal payments are not accepted.`, `PayPal (not accepted)`) silent while catching both
+    /// non-refusal copula bypasses (`Pay via PayPal, fee is not included`, `Pay me via PayPal: it
+    /// is not an issue at all`) and trailing new-subject clauses (`Pay via PayPal, refund is not
+    /// accepted`).
     pub(super) fn negated_after(&self, end_tok: usize) -> bool {
         const REFUSAL_WORDS: &[&str] = &[
             "accepted",
@@ -285,12 +292,30 @@ impl<'a> Text<'a> {
             "possible",
             "available",
         ];
+        const METHOD_NOUNS: &[&str] = &[
+            "payment",
+            "payments",
+            "transfer",
+            "transfers",
+            "card",
+            "cards",
+            "code",
+            "codes",
+        ];
         let Some(last) = end_tok.checked_sub(1) else {
             return false;
         };
         let clause = self.tok_clause(last);
-        for k in end_tok..end_tok.saturating_add(3).min(self.len()) {
-            if self.tok_clause(k) != clause {
+        let max_k = if end_tok < self.len()
+            && self.neg_gap_ok(end_tok)
+            && self.tok_is(end_tok, METHOD_NOUNS)
+        {
+            end_tok + 1
+        } else {
+            end_tok
+        };
+        for k in end_tok..=max_k {
+            if k >= self.len() || self.tok_clause(k) != clause {
                 break;
             }
             let gap = self.gap_before(k);
@@ -304,29 +329,39 @@ impl<'a> Text<'a> {
             {
                 break;
             }
-            if self.tok_is(k, &["isn't", "isnt", "aren't", "arent"]) {
+            if self.tok_is(k, &["isn't", "isnt", "aren't", "arent"])
+                && self.refusal_predicate_after(k, REFUSAL_WORDS)
+            {
                 return true;
             }
             if self.tok_is(k, &["is", "are"])
                 && k + 1 < self.len()
                 && self.neg_gap_ok(k + 1)
                 && self.tok_is(k + 1, &["not", "never"])
+                && self.refusal_predicate_after(k + 1, REFUSAL_WORDS)
             {
                 return true;
             }
-            if self.tok_is(k, &["not", "never"])
-                && k + 1 < self.len()
-                && self.neg_gap_ok(k + 1)
-                && (self.tok_is(k + 1, REFUSAL_WORDS)
-                    || (self.tok_is(k + 1, &["an"])
-                        && k + 2 < self.len()
-                        && self.neg_gap_ok(k + 2)
-                        && self.tok_is(k + 2, &["option"])))
-            {
+            if self.tok_is(k, &["not", "never"]) && self.refusal_predicate_after(k, REFUSAL_WORDS) {
                 return true;
             }
         }
         false
+    }
+
+    /// True when negator `neg_tok` (`not`, `never`, `isn't`, `isnt`, `aren't`, `arent`) is
+    /// followed directly across [`Self::neg_gap_ok`] in the same clause by one of `refusal_words`
+    /// or `an option`.
+    fn refusal_predicate_after(&self, neg_tok: usize, refusal_words: &[&str]) -> bool {
+        let next = neg_tok + 1;
+        if next >= self.len() || !self.neg_gap_ok(next) {
+            return false;
+        }
+        self.tok_is(next, refusal_words)
+            || (self.tok_is(next, &["an"])
+                && next + 1 < self.len()
+                && self.neg_gap_ok(next + 1)
+                && self.tok_is(next + 1, &["option"]))
     }
 
     /// Same clause as token `i`.

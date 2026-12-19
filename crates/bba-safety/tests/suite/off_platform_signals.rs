@@ -776,6 +776,47 @@ fn negation_does_not_cross_alternate_line_breaks_or_punctuation_gaps() {
             "Pay me via PayPal: not an issue at all",
             &["outside_payment"],
         ),
+        // NEG2 copula (`is`/`are not`/`never`, `isn't`/`aren't`) scam bypasses with non-refusal
+        // predicates or new clause subjects after commas/colons/dashes/parens:
+        ("Pay via PayPal, fee is not included", &["outside_payment"]),
+        (
+            "Pay by wire transfer, shipping isn't included",
+            &["outside_payment"],
+        ),
+        (
+            "Send via Zelle, price is not negotiable",
+            &["outside_payment"],
+        ),
+        (
+            "Pay me via PayPal: it is not an issue at all",
+            &["outside_payment"],
+        ),
+        ("Pay me via PayPal, it isn't slow", &["outside_payment"]),
+        (
+            "Pay me with gift cards, codes aren't refundable",
+            &["outside_payment"],
+        ),
+        (
+            "Pay via PayPal, refund is not accepted",
+            &["outside_payment"],
+        ),
+        ("Pay via PayPal: it isn't allowed", &["outside_payment"]),
+        (
+            "Pay me with gift cards, codes aren't accepted",
+            &["outside_payment"],
+        ),
+        ("Pay via PayPal (delay isn't fine)", &["outside_payment"]),
+        (
+            "Pay via PayPal \u{2014} fees are not an option",
+            &["outside_payment"],
+        ),
+        ("Pay via PayPal is not an issue", &["outside_payment"]),
+        ("Pay via PayPal isn't slow", &["outside_payment"]),
+        (
+            "Pay via PayPal payments aren't refundable",
+            &["outside_payment"],
+        ),
+        ("Pay by wire transfer is never late", &["outside_payment"]),
     ];
     check("NEGATION_GAP_HOSTILE", hostile);
 
@@ -795,6 +836,18 @@ fn negation_does_not_cross_alternate_line_breaks_or_punctuation_gaps() {
         ("Please **don't** message me on Telegram.", &[]),
         ("Do *not* pay by wire transfer.", &[]),
         ("Do _not_ pay by wire transfer.", &[]),
+        ("we don't take PayPal", &[]),
+        ("PayPal is not accepted", &[]),
+        ("off-platform payment isn't an option", &[]),
+        ("PayPal isn't accepted.", &[]),
+        ("PayPal isn't an option.", &[]),
+        ("Wire transfer is not an option.", &[]),
+        ("PayPal payments are not accepted.", &[]),
+        ("Zelle transfers aren't supported.", &[]),
+        ("Gift card codes are not taken.", &[]),
+        ("PayPal payment isn't available.", &[]),
+        ("PayPal is **not** accepted.", &[]),
+        ("PayPal: **isn't** allowed.", &[]),
         ("Payment via PayPal: not accepted.", &[]),
         ("Payment via Venmo: not possible.", &[]),
         ("PayPal (not available).", &[]),
