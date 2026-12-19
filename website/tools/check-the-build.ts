@@ -157,7 +157,7 @@ const llms = read("llms.txt");
 for (const line of [`${DOCS_URL}/llms.txt`, `${SITE_ORIGIN}/SKILL.md`, `${SITE_ORIGIN}/v1/openapi.json`, `${SITE_ORIGIN}/mcp`]) {
   if (!llms.includes(line)) fail(`llms.txt: missing ${line}`);
 }
-if (Buffer.byteLength(llms, "utf8") > 3072) fail("llms.txt: over 3 KB");
+if (Buffer.byteLength(llms, "utf8") > 4096) fail("llms.txt: over 4 KB");
 
 for (const file of ["_pages.json", "favicon.svg", "site.webmanifest", "share.png", "chrome/webmcp.js"]) {
   if (!existsSync(join(DIST, file))) fail(`${file} missing`);

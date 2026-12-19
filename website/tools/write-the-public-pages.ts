@@ -119,8 +119,8 @@ for (const page of SECONDARY_PUBLIC_PAGES) {
   if (page.markdownPath) write(page.markdownPath.slice(1), drawn.markdownFor(page.path));
 }
 const llms = drawn.llmsTxt();
-if (Buffer.byteLength(llms, "utf8") > 3072) {
-  throw new Error(`write-the-public-pages: llms.txt is ${Buffer.byteLength(llms, "utf8")} bytes, over the 3 KB cap`);
+if (Buffer.byteLength(llms, "utf8") > 4096) {
+  throw new Error(`write-the-public-pages: llms.txt is ${Buffer.byteLength(llms, "utf8")} bytes, over the 4 KB cap`);
 }
 write("llms.txt", llms);
 
