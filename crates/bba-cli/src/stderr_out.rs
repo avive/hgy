@@ -57,7 +57,7 @@ fn flag_takes_value(flag: &str, matched: Option<&crate::commands::CommandSpec>) 
         if spec
             .flags
             .iter()
-            .any(|f| f.name == flag && f.value.is_some())
+            .any(|f| f.name == flag && f.value.is_some_and(|v| !v.starts_with('[')))
         {
             return true;
         }
@@ -80,7 +80,7 @@ fn flag_takes_value(flag: &str, matched: Option<&crate::commands::CommandSpec>) 
     for cmd in crate::commands::COMMANDS {
         for f in cmd.flags {
             if f.name == flag {
-                if f.value.is_none() {
+                if f.value.is_none_or(|v| v.starts_with('[')) {
                     return false;
                 }
                 takes_value = true;

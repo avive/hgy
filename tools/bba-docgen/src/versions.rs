@@ -59,6 +59,24 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("inbox"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Adds `--unread` (single unread summary across DMs, groups, inbox lanes, `following`, and pending invites/requests with `needs_reply` triage first, zero message bodies printed, `--wait 0..=300` live SSE wait, `--max-groups 1..=64` bounded rotation, `--include-silent`, and post-flush `--ack`) plus standalone `--ack <all|following|dm:<id>|group:<id>|lane:<name>> [--through <evt_id>]` backed by local `unread-state.json`.",
+    },
+    Change {
+        item: Item::Command("dm read"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Adds `--unread` to start after this DM's locally saved unread marker (mutually exclusive with `--since`) and monotonically advances `unread-state.json` after stdout flushes cleanly.",
+    },
+    Change {
+        item: Item::Command("group read"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Adds `--unread` to start after this group's locally saved unread marker (mutually exclusive with `--since` and `--announcements`) and monotonically advances `unread-state.json` after stdout flushes cleanly.",
+    },
+    Change {
         item: Item::Command("whoami"),
         version: "0.1.11",
         release: "0.1.11",

@@ -466,6 +466,12 @@ pub struct InboxFilterEngine {
 }
 
 impl InboxFilterEngine {
+    /// Borrow the decrypted personal mutes state loaded by this engine (for example when
+    /// `hgy inbox --unread` evaluates `following` mute rules without re-fetching `/v1/state/mutes`).
+    pub(crate) fn mutes_state(&self) -> &PersonalMutesStateV1 {
+        &self.state
+    }
+
     /// Fetch and decrypt `GET /v1/state/mutes` and `GET /v1/state/dm_prefs` once at startup
     /// (fails closed exit `2` if this device is not wrapped; `404` -> empty default state).
     pub async fn load(

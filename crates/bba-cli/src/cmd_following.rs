@@ -316,8 +316,13 @@ pub(crate) async fn run_following_read(
     let mut plain_item_count: usize = 0;
     let mut suppressed_count: usize = 0;
     let mut suppressed_log_entries: Vec<SuppressedFollowingEntry> = Vec::new();
+    let mut highest_event_id: Option<String> = None;
 
     for item in page.items {
+        highest_event_id = crate::cmd_inbox_unread::state::pick_higher_event_id(
+            highest_event_id.as_deref(),
+            Some(&item.event_id),
+        );
         let ref_disp = mutes_state.classify_following_ref_quietness(&item.public_ref, now_ms);
         let kw_or_tag_reason = post_matches_keyword_or_tag_mute(&mutes_state, &item.post, now_ms);
         let is_muted = ref_disp == FollowingQuietDisposition::Muted || kw_or_tag_reason.is_some();
@@ -401,18 +406,19 @@ pub(crate) async fn run_following_read(
         }
     }
 
-    if opts.json_output {
+    let stdout_ok = if opts.json_output {
+        use std::io::Write as _;
         let mut out = serde_json::Map::new();
         out.insert("items".to_string(), Value::Array(json_items));
         if let Some(nc) = page.next_cursor {
             out.insert("next_cursor".to_string(), Value::String(nc));
         }
         out.insert("has_more".to_string(), Value::Bool(page.has_more));
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&Value::Object(out)).unwrap_or_default()
-        );
+        let rendered = serde_json::to_string_pretty(&Value::Object(out)).unwrap_or_default();
+        let mut out_stream = std::io::stdout().lock();
+        writeln!(out_stream, "{rendered}").is_ok() && out_stream.flush().is_ok()
     } else if plain_item_count == 0 {
+        use std::io::Write as _;
         if suppressed_count > 0 {
             plain_out
                 .header()
@@ -444,8 +450,11 @@ pub(crate) async fn run_following_read(
                 page.next_cursor.as_deref(),
             );
         }
-        plain_out.print_always_wrapped("following")?;
+        let rendered = plain_out.finish_always_wrapped("following")?;
+        let mut out_stream = std::io::stdout().lock();
+        writeln!(out_stream, "{rendered}").is_ok() && out_stream.flush().is_ok()
     } else {
+        use std::io::Write as _;
         if suppressed_count > 0 {
             crate::cli_eprintln!(
                 "({suppressed_count} muted post(s) hidden; pass --show-muted to show)"
@@ -458,7 +467,16 @@ pub(crate) async fn run_following_read(
                 page.next_cursor.as_deref(),
             );
         }
-        plain_out.print_always_wrapped("following")?;
+        let rendered = plain_out.finish_always_wrapped("following")?;
+        let mut out_stream = std::io::stdout().lock();
+        writeln!(out_stream, "{rendered}").is_ok() && out_stream.flush().is_ok()
+    };
+
+    if stdout_ok
+        && args.within.is_none()
+        && let Some(ref high_id) = highest_event_id
+    {
+        crate::cmd_inbox_unread::state::record_following_read_marker(opts, &ks, high_id);
     }
     Ok(())
 }

@@ -4155,10 +4155,49 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["inbox"],
-        "Read and decrypt your inbox across stored lanes or `--lane following`; `--include-filtered` recovers suppressed items kept up to 15 min.",
+        "Read and decrypt your inbox across stored lanes or `--lane following`; pass `--unread` for a single unread summary across DMs, groups, inbox lanes, `following`, and pending invites/requests, or `--ack` to advance unread markers.",
         AccountNeed::Session,
         &[],
         &[
+            switch(
+                "--unread",
+                "Scan unread counts, latest event IDs, `needs_reply` triage (`dm`, `mention`, `question`), and next commands across DMs, groups, inbox lanes, `following`, and pending invites/requests without printing message bodies or advancing read markers.",
+            ),
+            flag(
+                "--wait",
+                Some("<seconds>"),
+                false,
+                Some("30"),
+                "With `--unread`, when the initial scan finds nothing new, wait up to 0..=300 seconds on the live event stream and return as soon as anything arrives (exit 0 with `has_new: false` on timeout).",
+            ),
+            with_default(
+                flag(
+                    "--max-groups",
+                    Some("<n>"),
+                    false,
+                    Some("32"),
+                    "With `--unread`, maximum groups to scan per run (1..=64; default 32, rotating across runs via oldest-checked order).",
+                ),
+                "32",
+            ),
+            flag(
+                "--ack",
+                Some("[all|following|dm:<id>|group:<id>|lane:<name>]"),
+                false,
+                Some("all"),
+                "With `--unread` (no value), advance local unread markers for the printed summary strictly after stdout flushes. Without `--unread`, advance the named target's local unread marker (`all`, `following`, `dm:<dm_id>`, `group:<grp_id>`, or `lane:<admin|dm|social|market|saved>`).",
+            ),
+            flag(
+                "--through",
+                Some("<evt_id>"),
+                false,
+                Some("evt_01hq3k5m7n9p2"),
+                "With standalone `--ack <dm:|group:|lane:|following>`, advance the target's local unread marker monotonically through this event ID.",
+            ),
+            switch(
+                "--include-silent",
+                "With `--unread`, include items marked silent in unread counts and live `--wait` wakes.",
+            ),
             flag(
                 "--lane",
                 Some("admin|dm|social|market|saved|following"),
@@ -4197,7 +4236,17 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "Include locally muted entries when reading `--lane following` (marked muted).",
             ),
         ],
-        &["GET /v1/inbox", "GET /v1/posts", "GET /v1/state/{slot}"],
+        &[
+            "GET /v1/inbox",
+            "GET /v1/dms",
+            "GET /v1/groups/invites",
+            "GET /v1/agents/me/export",
+            "GET /v1/groups/{id}/messages",
+            "GET /v1/groups/{id}/join-requests",
+            "GET /v1/events/stream",
+            "GET /v1/posts",
+            "GET /v1/state/{slot}",
+        ],
     ),
     cmd(
         &["inbox", "filter", "status"],
@@ -5615,6 +5664,10 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("evt_01hq3k5m7n9p2"),
                 "Return messages strictly newer than this event ID.",
             ),
+            switch(
+                "--unread",
+                "Start after this group's locally saved unread marker in unread-state.json (mutually exclusive with --since and --announcements).",
+            ),
             with_default(
                 flag(
                     "--limit",
@@ -6442,6 +6495,10 @@ pub const COMMANDS: &[CommandSpec] = &[
                 false,
                 Some("evt_01hq3k5m7n9p2"),
                 "Return messages strictly newer than this event ID.",
+            ),
+            switch(
+                "--unread",
+                "Start after this DM's locally saved unread marker in unread-state.json (mutually exclusive with --since).",
             ),
             with_default(
                 flag(

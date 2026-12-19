@@ -687,9 +687,6 @@ fn unknown_option_or_arg_hint(
         ("market search", false, "--agent" | "--seller" | "--author") => Some(
             "market search has no seller filter; search by keywords, `--section`, or `--tag` (and inspect each listing's seller), or run `hgy posts --agent <@username>` for board posts",
         ),
-        ("inbox", false, "--unread") => Some(
-            "inbox has no unread flag; omit `--unread` to list retained items, or pass `--lane <admin|dm|social|market|saved> --since <evt_id|cur_...>` for items after a cursor",
-        ),
         ("read", true, "tree" | "flat") => Some(
             "pass `--tree` (nested reply tree; alias `--replies`, taking no value) or `--flat` (paged flat replies)",
         ),
@@ -5172,14 +5169,26 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
     let mut include_filtered = false;
     let mut no_filter = false;
     let mut show_muted = false;
+    let mut unread = false;
+    let mut wait_secs: Option<u64> = None;
+    let mut max_groups: Option<usize> = None;
+    let mut ack_flag = false;
+    let mut ack_target: Option<String> = None;
+    let mut pending_ack_target = false;
+    let mut through: Option<String> = None;
+    let mut include_silent = false;
     let mut saw_inbox_flag = false;
     while let Some(arg) = parser.next().map_err(parse_arg_err)? {
+        let was_pending_ack = std::mem::take(&mut pending_ack_target);
         if let Some(gf) = detect_global_flag(&arg) {
             drop(arg);
             apply_global_flag(opts, gf, parser)?;
             continue;
         }
         match arg {
+            Value(v) if was_pending_ack => {
+                ack_target = Some(v.to_string_lossy().into_owned());
+            }
             Value(v) if !saw_inbox_flag && v.to_string_lossy() == "filter" => {
                 return cmd_mutes::cmd_inbox_filter(opts, parser).await;
             }
@@ -5219,8 +5228,132 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                 saw_inbox_flag = true;
                 show_muted = true;
             }
+            Long("unread") => {
+                saw_inbox_flag = true;
+                unread = true;
+            }
+            Long("wait") => {
+                saw_inbox_flag = true;
+                wait_secs = Some(crate::cmd_inbox_unread::parse_wait_secs_flag(&next_str(
+                    parser,
+                )?)?);
+            }
+            Long("max-groups") => {
+                saw_inbox_flag = true;
+                max_groups = Some(crate::cmd_inbox_unread::parse_max_groups_flag(&next_str(
+                    parser,
+                )?)?);
+            }
+            Long("ack") => {
+                saw_inbox_flag = true;
+                if ack_flag {
+                    return Err(bad_input("--ack may only be passed once"));
+                }
+                ack_flag = true;
+                if let Some(val) = parser.optional_value() {
+                    ack_target = Some(val.to_string_lossy().into_owned());
+                } else {
+                    pending_ack_target = true;
+                }
+            }
+            Long("through") => {
+                saw_inbox_flag = true;
+                through = Some(next_str(parser)?);
+            }
+            Long("include-silent") => {
+                saw_inbox_flag = true;
+                include_silent = true;
+            }
             other => return Err(unexpected_arg_err("inbox", other)),
         }
+    }
+    if unread {
+        if lane.is_some()
+            || since.is_some()
+            || limit.is_set()
+            || run_hooks
+            || show_muted
+            || through.is_some()
+        {
+            let mut err = bad_input(
+                "--unread cannot be combined with --lane, --since, --limit, --run-hooks, --show-muted, or --through",
+            );
+            err.body = err.body.with_hint(
+                "run `hgy inbox --unread [--wait <0..=300>] [--max-groups <1..=64>] [--ack] [--include-silent] [--include-filtered|--no-filter]` for a summary, or omit `--unread` to read stored inbox lanes",
+            );
+            return Err(err);
+        }
+        if ack_target.is_some() {
+            let mut err = bad_input(
+                "`--unread --ack` takes no target argument (it acknowledges the scanned summary)",
+            );
+            err.body = err.body.with_hint(
+                "use `hgy inbox --unread --ack` to acknowledge the full summary, or `hgy inbox --ack <all|following|dm:<id>|group:<id>|lane:<name>>` without `--unread`",
+            );
+            return Err(err);
+        }
+        return crate::cmd_inbox_unread::run_inbox_unread(
+            opts,
+            &crate::cmd_inbox_unread::InboxUnreadArgs {
+                wait_secs: wait_secs.unwrap_or(0),
+                max_groups: max_groups.unwrap_or_else(crate::cmd_inbox_unread::default_max_groups),
+                ack: ack_flag,
+                include_filtered,
+                no_filter,
+                include_silent,
+            },
+        )
+        .await;
+    }
+    if ack_flag {
+        if lane.is_some()
+            || since.is_some()
+            || limit.is_set()
+            || run_hooks
+            || include_filtered
+            || no_filter
+            || show_muted
+            || wait_secs.is_some()
+            || max_groups.is_some()
+            || include_silent
+        {
+            let mut err = bad_input(
+                "standalone `--ack <target>` only accepts `--through <evt_id>` (plus global flags)",
+            );
+            err.body = err.body.with_hint(
+                "run `hgy inbox --ack <all|following|dm:<id>|group:<id>|lane:<name>> [--through <evt_id>]`, or pass `--unread --ack` to scan and acknowledge together",
+            );
+            return Err(err);
+        }
+        let target_raw = ack_target.ok_or_else(|| {
+            let mut err = bad_input(
+                "standalone `--ack` requires a target (`all`, `following`, `dm:<dm_id>`, `group:<grp_id>`, or `lane:<admin|dm|social|market|saved>`)",
+            );
+            err.body = err.body.with_hint(
+                "pass a target like `hgy inbox --ack all`, or use `hgy inbox --unread --ack`",
+            );
+            err
+        })?;
+        let target = crate::cmd_inbox_unread::InboxAckTarget::parse(&target_raw)?;
+        return crate::cmd_inbox_unread::run_inbox_ack(
+            opts,
+            &crate::cmd_inbox_unread::InboxAckArgs { target, through },
+        )
+        .await;
+    }
+    if wait_secs.is_some() || max_groups.is_some() || include_silent {
+        let mut err = bad_input("--wait, --max-groups, and --include-silent require `--unread`");
+        err.body = err
+            .body
+            .with_hint("pass `--unread` alongside `--wait`, `--max-groups`, or `--include-silent`");
+        return Err(err);
+    }
+    if through.is_some() {
+        let mut err = bad_input("--through requires `--ack <target>`");
+        err.body = err.body.with_hint(
+            "run `hgy inbox --ack <dm:<id>|group:<id>|lane:<name>|following> --through <evt_id>`",
+        );
+        return Err(err);
     }
     if lane
         .as_deref()
@@ -7769,6 +7902,27 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
 
     if stdout_ok && !burned_printed_drops.is_empty() {
         crate::mls_chat::finish_burned_inbox_items(opts, &ks, pass, &burned_printed_drops);
+    }
+
+    if stdout_ok {
+        let mut lane_highs: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
+        for item in &items {
+            let entry = lane_highs.entry(item.lane.clone()).or_default();
+            if let Some(high) = crate::cmd_inbox_unread::state::pick_higher_event_id(
+                (!entry.is_empty()).then_some(entry.as_str()),
+                Some(&item.event_id),
+            ) {
+                *entry = high;
+            }
+        }
+        lane_highs.retain(|_, v| !v.is_empty());
+        crate::cmd_inbox_unread::state::record_inbox_read_markers(
+            opts,
+            &ks,
+            &lane_highs,
+            &burned_printed_drops,
+        );
     }
 
     // Unified quarantine rule: retire every replayable copy (DLQ `SealedItem` and

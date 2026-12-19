@@ -1436,6 +1436,7 @@ async fn resolve_active_dm_target_after_validate(
 async fn cmd_dm_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
     let mut dm_id: Option<String> = None;
     let mut since: Option<String> = None;
+    let mut unread = false;
     let mut limit = LimitFlag::default();
     let mut include_filtered = false;
     let mut no_filter = false;
@@ -1449,6 +1450,7 @@ async fn cmd_dm_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         match arg {
             Long("dm") => dm_id = Some(next_str(parser)?),
             Long("since") => since = Some(next_str(parser)?),
+            Long("unread") => unread = true,
             Long("limit") => limit.parse_next(parser)?,
             Long("include-filtered") => include_filtered = true,
             Long("no-filter") => no_filter = true,
@@ -1456,9 +1458,13 @@ async fn cmd_dm_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             other => return Err(crate::unexpected_arg_err("dm read", other)),
         }
     }
-    let dm_id = dm_id
-        .ok_or_else(|| bad_input("usage: hgy dm read <dm_id> [--since <evt_id>] [--limit <n>]"))?;
+    let dm_id = dm_id.ok_or_else(|| {
+        bad_input("usage: hgy dm read <dm_id> [--since <evt_id> | --unread] [--limit <n>]")
+    })?;
     let _ = parse_dm_or_channel_lookup(&dm_id)?;
+    if unread && since.is_some() {
+        return Err(bad_input("--unread and --since are mutually exclusive"));
+    }
     if let Some(ref cur) = since {
         crate::parse_cli_typed_id(IdKind::Event, cur).map_err(|e| {
             CliError::local(
@@ -1470,6 +1476,12 @@ async fn cmd_dm_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     let limit = limit.resolve(LIMIT_1_200_CLAMP)?;
     match resolve_dm_for_read(opts, &dm_id).await? {
         ResolvedDmForRead::Active { target, dm } => {
+            if unread {
+                let pass = require_passphrase(opts)?;
+                let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+                since =
+                    crate::cmd_inbox_unread::state::read_dm_unread_marker(opts, &ks, &dm.dm_id)?;
+            }
             run_mls_read(
                 opts,
                 &target,

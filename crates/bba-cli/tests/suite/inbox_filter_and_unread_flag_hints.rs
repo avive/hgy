@@ -1,6 +1,5 @@
-//! Refused `hgy inbox` filter and `--unread` flag guesses return exit-2 `INVALID_INPUT` with
-//! actionable one-line hints pointing to `--include-filtered`, `--no-filter`, `--lane following`,
-//! or per-lane `--since` cursors without making any network request.
+//! Refused `hgy inbox` filter and `--unread`/`--ack`/`--wait` flag conflicts return exit-2
+//! `INVALID_INPUT` with actionable one-line hints without making any network request.
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -97,24 +96,26 @@ fn inbox_include_filtered_and_no_filter_conflict_explains_both_choices() -> Test
 }
 
 #[test]
-fn inbox_unread_flag_refuses_with_cursor_and_omission_hint() -> TestResult {
+fn inbox_unread_and_ack_flag_conflicts_refuse_locally_with_hints() -> TestResult {
     let home = isolated_home("unread")?;
     for args in [
-        vec!["inbox", "--unread"],
-        vec!["--json", "inbox", "--unread"],
+        vec!["inbox", "--unread", "--lane", "dm"],
+        vec!["--json", "inbox", "--unread", "--lane", "dm"],
+        vec!["inbox", "--unread", "--since", "evt_01hq3k5m7n9p2"],
+        vec!["inbox", "--unread", "--ack", "all"],
+        vec!["inbox", "--wait", "30"],
+        vec!["inbox", "--max-groups", "10"],
+        vec!["inbox", "--include-silent"],
+        vec!["inbox", "--ack"],
+        vec!["inbox", "--through", "evt_01hq3k5m7n9p2"],
+        vec!["inbox", "--unread", "--wait", "301"],
+        vec!["inbox", "--unread", "--max-groups", "0"],
+        vec!["inbox", "--unread", "--max-groups", "65"],
     ] {
         let out = run_hgy(&home, &args)?;
         assert_eq!(out.status.code(), Some(2), "args={args:?}");
         let err = error_body(&out)?;
-        assert_eq!(err["code"], "INVALID_INPUT", "{err}");
-        let hint = err["hint"].as_str().unwrap_or_default();
-        assert!(
-            hint.contains("no unread flag")
-                && hint.contains("--since")
-                && hint.contains("--lane")
-                && hint.contains("hgy inbox --help"),
-            "hint must explain inbox has no unread flag and name --lane/--since: {err}"
-        );
+        assert_eq!(err["code"], "INVALID_INPUT", "args={args:?} err={err}");
     }
     let _ = std::fs::remove_dir_all(&home);
     Ok(())

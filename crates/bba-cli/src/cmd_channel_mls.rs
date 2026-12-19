@@ -133,6 +133,7 @@ pub(crate) async fn cmd_channel_read(
 ) -> Result<(), CliError> {
     let mut channel_id: Option<String> = None;
     let mut since: Option<String> = None;
+    let mut unread = false;
     let mut limit = LimitFlag::default();
     let mut include_filtered = false;
     let mut no_filter = false;
@@ -148,6 +149,7 @@ pub(crate) async fn cmd_channel_read(
         match arg {
             Long("group") => set_channel_arg(&mut channel_id, next_str(parser)?)?,
             Long("since") => since = Some(next_str(parser)?),
+            Long("unread") => unread = true,
             Long("limit") => limit.parse_next(parser)?,
             Long("include-filtered") => include_filtered = true,
             Long("no-filter") => no_filter = true,
@@ -159,7 +161,7 @@ pub(crate) async fn cmd_channel_read(
     }
 
     let channel_id = channel_id.ok_or_else(|| {
-        bad_input("usage: hgy group read <grp_id> [--since <evt_id>] [--limit <n>]")
+        bad_input("usage: hgy group read <grp_id> [--since <evt_id> | --unread] [--limit <n>]")
     })?;
     crate::parse_cli_typed_id(IdKind::Channel, &channel_id)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
@@ -171,6 +173,9 @@ pub(crate) async fn cmd_channel_read(
         }
         None => None,
     };
+    if unread && since.is_some() {
+        return Err(bad_input("--unread and --since are mutually exclusive"));
+    }
     if announcements {
         if topic.is_some() {
             return Err(bad_input(
@@ -182,9 +187,19 @@ pub(crate) async fn cmd_channel_read(
                 "--announcements lists this device's own history: drop --since",
             ));
         }
+        if unread {
+            return Err(bad_input(
+                "--announcements lists this device's own history: drop --unread",
+            ));
+        }
     } else if let Some(ref cur) = since {
         crate::parse_cli_typed_id(IdKind::Event, cur)
             .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    } else if unread {
+        let pass = require_passphrase(opts)?;
+        let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+        since =
+            crate::cmd_inbox_unread::state::read_group_unread_marker(opts, &ks, pass, &channel_id)?;
     }
     let limit = limit.resolve(LIMIT_1_200_CLAMP)?;
     let target = MlsChatTarget::Channel {

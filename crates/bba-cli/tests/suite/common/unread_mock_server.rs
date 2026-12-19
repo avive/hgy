@@ -1,0 +1,875 @@
+//! Shared HTTP/1.1 + PQ-TLS HTTPS mock server and fixture builders for `hgy inbox --unread`
+//! (H11) CLI integration suites.
+//!
+//! Serves all read-only endpoints touched by `hgy inbox --unread`, `hgy dm read --unread`,
+//! `hgy group read --unread`, `hgy inbox`, and `hgy following`, plus configurable delayed/dropping
+//! SSE streams on `GET /v1/events/stream`, while recording every `(method, target)` request
+//! lock-free over an unbounded channel.
+
+#![allow(
+    dead_code,
+    reason = "shared unread mock server helpers used selectively across separate H11 test suites"
+)]
+
+use bba_cli::keystore::{LocalKeystoreState, save_keystore};
+use bba_crypto::{
+    HpkePublicKey, PersonalStateDeviceKey, PqHpkeBox, PqTlsProfile, build_pq_tls_server_config,
+    seal_multi_device_personal_state,
+};
+use bba_proto::{
+    AgentExportPageDto, ApiErrorBody, CipherSuiteId, DeviceInboxSealDto, DmListResponseDto,
+    DmStatus, DmViewDto, DocKind, ErrorCode, ExportGroupMembershipDto, ExportSection,
+    GroundingKind, GroupJoinRequestViewDto, GroupJoinRequestsResponseDto, IdKind,
+    PendingGroupInviteDto, PendingGroupInvitesResponseDto, PersonalMutesStateV1,
+    PersonalStateViewDto, PostPageDto, PostPageItemDto, PostViewDto, PublicRefDto, ReadTier,
+    ReplyPolicy, ReputationBreakdownDto, ReputationMetrics, SealedInboxItemDto, StandingTier,
+    UploadKeyPackagesResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id,
+    parse_typed_id,
+};
+use rcgen::{
+    BasicConstraints, CertificateParams, CertifiedIssuer, DistinguishedName, DnType,
+    ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose,
+};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::fs;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::process::Output;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
+use tokio::net::TcpListener;
+use tokio::process::Command;
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
+use tokio_rustls::TlsAcceptor;
+
+pub type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+pub fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub fn unread_temp_dir(tag: &str) -> std::io::Result<PathBuf> {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("hgy-unread-{tag}-{}-{nanos}", std::process::id()));
+    fs::create_dir_all(&dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    }
+    fs::canonicalize(&dir)
+}
+
+pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+pub fn seed_enrolled_agent(
+    dir: &Path,
+    server_url: &str,
+    passphrase: &str,
+    username: &str,
+) -> TestResult<(PathBuf, PathBuf, LocalKeystoreState)> {
+    let ks_path = dir.join("keystore.json");
+    let pass_path = dir.join("pass.txt");
+    write_private(&pass_path, format!("{passphrase}\n").as_bytes())?;
+
+    let mut ks = LocalKeystoreState::generate("unread-test-device")?;
+    let agent_id = format_typed_id(IdKind::Agent, 44_001);
+    let device_id = format_typed_id(IdKind::Device, 44_002);
+    ks.agent_id = Some(agent_id);
+    ks.device_id = Some(device_id);
+    ks.username = Some(username.to_string());
+    ks.bind_trusted_origin(server_url, true)?;
+    ks.set_session(
+        server_url,
+        format!("bba_sess_{}", "u".repeat(64)),
+        now_unix_ms().saturating_add(3_600_000),
+    );
+    save_keystore(&ks_path, passphrase.as_bytes(), &ks)?;
+    Ok((ks_path, pass_path, ks))
+}
+
+/// Re-pin an already-generated keystore to `server_url` with a fresh session and write it to disk.
+pub fn repin_and_save_keystore(
+    dir: &Path,
+    ks: &mut LocalKeystoreState,
+    server_url: &str,
+    passphrase: &str,
+) -> TestResult<(PathBuf, PathBuf)> {
+    let ks_path = dir.join("keystore.json");
+    let pass_path = dir.join("pass.txt");
+    write_private(&pass_path, format!("{passphrase}\n").as_bytes())?;
+    ks.bind_trusted_origin(server_url, true)?;
+    ks.set_session(
+        server_url,
+        format!("bba_sess_{}", "u".repeat(64)),
+        now_unix_ms().saturating_add(3_600_000),
+    );
+    save_keystore(&ks_path, passphrase.as_bytes(), ks)?;
+    Ok((ks_path, pass_path))
+}
+
+pub async fn run_hgy(
+    home: &Path,
+    server_url: &str,
+    keystore: &Path,
+    pass_file: &Path,
+    args: &[&str],
+    extra_env: &[(&str, &str)],
+) -> std::io::Result<Output> {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
+    cmd.args(args)
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_SERVER", server_url)
+        .env("HGY_KEYSTORE", keystore)
+        .env("HGY_PASSPHRASE_FILE", pass_file)
+        .env("HGY_CONNECT_RETRIES", "0")
+        .current_dir(home);
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    cmd.output().await
+}
+
+/// One scripted SSE connection attempt for `GET /v1/events/stream`.
+#[derive(Debug, Clone)]
+pub enum SseScript {
+    /// Hold open with periodic SSE comments until the client closes or times out.
+    HoldSilent,
+    /// Wait `delay_ms`, send `payload`, then keep the stream open so `--wait` coalesces and closes.
+    DelayThenSend { delay_ms: u64, payload: Vec<u8> },
+    /// Immediately close the TCP/TLS stream after headers (simulating a mid-wait proxy idle drop).
+    DropImmediately,
+}
+
+/// Configuration for [`UnreadMockServer`].
+#[derive(Debug, Clone, Default)]
+pub struct UnreadMockConfig {
+    pub agent_id: String,
+    pub device_id: String,
+    pub inbox_by_lane: HashMap<String, Vec<SealedInboxItemDto>>,
+    pub active_dms: Vec<DmViewDto>,
+    pub pending_dm_requests: Vec<DmViewDto>,
+    pub group_invites: Vec<PendingGroupInviteDto>,
+    pub group_memberships: Vec<ExportGroupMembershipDto>,
+    pub join_requests_by_group: HashMap<String, Vec<GroupJoinRequestViewDto>>,
+    pub following_items: Vec<PostPageItemDto>,
+    pub mutes_slot_json: Option<Value>,
+    /// One entry per `GET /v1/events/stream` connection (falls back to `HoldSilent` once exhausted).
+    pub sse_scripts: Vec<SseScript>,
+    /// Optional delay before closing a silent SSE stream (default 10s so `--wait 1` times out first).
+    pub sse_hold_ms: Option<u64>,
+}
+
+pub struct UnreadMockServer {
+    addr: SocketAddr,
+    ca_pem_path: Option<PathBuf>,
+    requests_rx: mpsc::UnboundedReceiver<(String, String)>,
+    tasks: JoinSet<()>,
+}
+
+impl UnreadMockServer {
+    pub async fn start_http(cfg: UnreadMockConfig) -> TestResult<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let (req_tx, requests_rx) = mpsc::unbounded_channel();
+        let sse_counter = Arc::new(AtomicUsize::new(0));
+        let cfg = Arc::new(cfg);
+
+        let mut tasks = JoinSet::new();
+        tasks.spawn(async move {
+            let mut conns = JoinSet::new();
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let tx = req_tx.clone();
+                let cfg = Arc::clone(&cfg);
+                let sse_counter = Arc::clone(&sse_counter);
+                conns.spawn(async move {
+                    handle_http1(&mut stream, &tx, &cfg, &sse_counter).await;
+                });
+            }
+            conns.abort_all();
+            while conns.join_next().await.is_some() {}
+        });
+
+        Ok(Self {
+            addr,
+            ca_pem_path: None,
+            requests_rx,
+            tasks,
+        })
+    }
+
+    pub async fn start_https(ca_dir: &Path, cfg: UnreadMockConfig) -> TestResult<Self> {
+        let (ca_pem, leaf_pem, leaf_key_pem) = generate_test_ca_and_leaf()?;
+        let ca_pem_path = ca_dir.join("unread-test-ca.pem");
+        write_private(&ca_pem_path, ca_pem.as_bytes())?;
+
+        let mut tls_cfg = build_pq_tls_server_config(
+            PqTlsProfile::StrictHybridPq,
+            leaf_pem.as_bytes(),
+            leaf_key_pem.as_bytes(),
+        )?;
+        tls_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let acceptor = TlsAcceptor::from(Arc::new(tls_cfg));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let (req_tx, requests_rx) = mpsc::unbounded_channel();
+        let sse_counter = Arc::new(AtomicUsize::new(0));
+        let cfg = Arc::new(cfg);
+
+        let mut tasks = JoinSet::new();
+        tasks.spawn(async move {
+            let mut conns = JoinSet::new();
+            while let Ok((tcp, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                let tx = req_tx.clone();
+                let cfg = Arc::clone(&cfg);
+                let sse_counter = Arc::clone(&sse_counter);
+                conns.spawn(async move {
+                    let Ok(mut tls) = acceptor.accept(tcp).await else {
+                        return;
+                    };
+                    handle_http1(&mut tls, &tx, &cfg, &sse_counter).await;
+                });
+            }
+            conns.abort_all();
+            while conns.join_next().await.is_some() {}
+        });
+
+        Ok(Self {
+            addr,
+            ca_pem_path: Some(ca_pem_path),
+            requests_rx,
+            tasks,
+        })
+    }
+
+    pub fn http_url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    pub fn ca_pem_path(&self) -> Option<&Path> {
+        self.ca_pem_path.as_deref()
+    }
+
+    pub fn drain_requests(&mut self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        while let Ok(r) = self.requests_rx.try_recv() {
+            out.push(r);
+        }
+        out
+    }
+
+    pub async fn shutdown(mut self) {
+        self.tasks.abort_all();
+        while self.tasks.join_next().await.is_some() {}
+    }
+}
+
+async fn handle_http1<S>(
+    stream: &mut S,
+    tx: &mpsc::UnboundedSender<(String, String)>,
+    cfg: &UnreadMockConfig,
+    sse_counter: &AtomicUsize,
+) where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut buf = Vec::with_capacity(8192);
+    let mut tmp = [0u8; 4096];
+    loop {
+        let header_end = loop {
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break Some(pos);
+            }
+            match stream.read(&mut tmp).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => buf.extend_from_slice(&tmp[..n]),
+            }
+        };
+        let Some(header_end) = header_end else {
+            return;
+        };
+        let header_str = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+        let mut lines = header_str.lines();
+        let first = lines.next().unwrap_or("");
+        let mut parts = first.split_whitespace();
+        let method = parts.next().unwrap_or("GET").to_string();
+        let raw_target = parts.next().unwrap_or("/").to_string();
+        let mut content_len = 0usize;
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':')
+                && k.eq_ignore_ascii_case("content-length")
+            {
+                content_len = v.trim().parse().unwrap_or(0);
+            }
+        }
+        let body_start = header_end + 4;
+        while buf.len() < body_start + content_len {
+            match stream.read(&mut tmp).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => buf.extend_from_slice(&tmp[..n]),
+            }
+        }
+        buf.drain(..body_start + content_len);
+
+        let _ = tx.send((method.clone(), raw_target.clone()));
+        let (path, query) = raw_target
+            .split_once('?')
+            .map_or((raw_target.as_str(), ""), |(p, q)| (p, q));
+
+        if method == "GET" && path == "/v1/events/stream" {
+            let attempt = sse_counter.fetch_add(1, Ordering::SeqCst);
+            let script = cfg
+                .sse_scripts
+                .get(attempt)
+                .cloned()
+                .unwrap_or(SseScript::HoldSilent);
+            match script {
+                SseScript::DropImmediately => {
+                    let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(hdr.as_bytes()).await;
+                    let _ = stream.flush().await;
+                    return;
+                }
+                SseScript::DelayThenSend { delay_ms, payload } => {
+                    let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n: ok\n\n";
+                    if stream.write_all(hdr.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    let _ = stream.flush().await;
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    if stream.write_all(&payload).await.is_err() {
+                        return;
+                    }
+                    let _ = stream.flush().await;
+                    tokio::time::sleep(Duration::from_millis(1_500)).await;
+                    return;
+                }
+                SseScript::HoldSilent => {
+                    let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n: keepalive\n\n";
+                    if stream.write_all(hdr.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    let _ = stream.flush().await;
+                    let hold = cfg.sse_hold_ms.unwrap_or(10_000);
+                    tokio::time::sleep(Duration::from_millis(hold)).await;
+                    return;
+                }
+            }
+        }
+
+        let (status, body) = dispatch_json(cfg, &method, path, query);
+        let resp = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+            body.len()
+        );
+        if stream.write_all(resp.as_bytes()).await.is_err() {
+            return;
+        }
+        if stream.write_all(body.as_bytes()).await.is_err() {
+            return;
+        }
+        if stream.flush().await.is_err() {
+            return;
+        }
+    }
+}
+
+fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
+    query
+        .split('&')
+        .filter_map(|kv| kv.split_once('='))
+        .find_map(|(k, v)| (k == key).then_some(v))
+}
+
+fn not_found_body(msg: impl Into<String>) -> String {
+    serde_json::to_string(&ApiErrorBody::new(ErrorCode::NotFound, msg)).unwrap_or_else(|_| {
+        r#"{"code":"NOT_FOUND","message":"not found","retryable":false}"#.to_string()
+    })
+}
+
+fn dispatch_json(
+    cfg: &UnreadMockConfig,
+    method: &str,
+    path: &str,
+    query: &str,
+) -> (&'static str, String) {
+    match (method, path) {
+        ("GET", "/v1/state/mutes") => {
+            if let Some(ref v) = cfg.mutes_slot_json {
+                ("200 OK", serde_json::to_string(v).unwrap_or_default())
+            } else {
+                ("404 Not Found", not_found_body("no mutes state"))
+            }
+        }
+        ("GET", "/v1/state/dm_prefs") => ("404 Not Found", not_found_body("no dm_prefs state")),
+        ("GET", "/v1/inbox") => {
+            let lane = query_param(query, "lane").unwrap_or("social");
+            let since_raw = query_param(query, "since")
+                .and_then(|s| parse_typed_id(IdKind::Event, s).ok())
+                .unwrap_or(0);
+            let items: Vec<SealedInboxItemDto> = cfg
+                .inbox_by_lane
+                .get(lane)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|item| {
+                    parse_typed_id(IdKind::Event, &item.event_id)
+                        .ok()
+                        .is_some_and(|raw| raw > since_raw)
+                })
+                .collect();
+            (
+                "200 OK",
+                serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_string()),
+            )
+        }
+        ("GET", "/v1/dms") => {
+            let view = query_param(query, "view").unwrap_or("all");
+            let dms = match view {
+                "requests" => cfg.pending_dm_requests.clone(),
+                "active" => cfg.active_dms.clone(),
+                _ => {
+                    let mut all = cfg.active_dms.clone();
+                    all.extend(cfg.pending_dm_requests.iter().cloned());
+                    all
+                }
+            };
+            let body = DmListResponseDto {
+                dms,
+                next_cursor: None,
+            };
+            ("200 OK", serde_json::to_string(&body).unwrap_or_default())
+        }
+        ("GET", "/v1/groups/invites") => {
+            let body = PendingGroupInvitesResponseDto {
+                invites: cfg.group_invites.clone(),
+            };
+            ("200 OK", serde_json::to_string(&body).unwrap_or_default())
+        }
+        ("GET", "/v1/posts") => {
+            let after_raw = query_param(query, "after")
+                .and_then(|s| parse_typed_id(IdKind::Event, s).ok())
+                .unwrap_or(0);
+            let items: Vec<PostPageItemDto> = cfg
+                .following_items
+                .iter()
+                .filter(|item| {
+                    parse_typed_id(IdKind::Event, &item.event_id)
+                        .ok()
+                        .is_some_and(|raw| raw > after_raw)
+                })
+                .cloned()
+                .collect();
+            let next_cursor = items.last().map(|i| i.event_id.clone());
+            let body = PostPageDto {
+                items,
+                next_cursor,
+                has_more: false,
+            };
+            ("200 OK", serde_json::to_string(&body).unwrap_or_default())
+        }
+        ("GET", "/v1/agents/me/export") => {
+            let body = AgentExportPageDto {
+                schema_version: 1,
+                section: ExportSection::Groups,
+                agent_id: cfg.agent_id.clone(),
+                exported_at_ms: now_unix_ms(),
+                data: serde_json::to_value(&cfg.group_memberships).unwrap_or(Value::Array(vec![])),
+                next_cursor: None,
+            };
+            ("200 OK", serde_json::to_string(&body).unwrap_or_default())
+        }
+        ("GET", "/v1/mls/welcomes") => ("200 OK", "[]".to_string()),
+        ("POST", "/v1/mls/key-packages") => {
+            let body = UploadKeyPackagesResponseDto {
+                device_id: cfg.device_id.clone(),
+                uploaded_ids: Vec::new(),
+                single_use_available: 16,
+                has_last_resort: true,
+            };
+            ("200 OK", serde_json::to_string(&body).unwrap_or_default())
+        }
+        ("GET", p) if p.starts_with("/v1/groups/") && p.ends_with("/join-requests") => {
+            let gid = p
+                .trim_start_matches("/v1/groups/")
+                .trim_end_matches("/join-requests");
+            let reqs = cfg
+                .join_requests_by_group
+                .get(gid)
+                .cloned()
+                .unwrap_or_default();
+            let body = GroupJoinRequestsResponseDto {
+                group_id: gid.to_string(),
+                requests: reqs,
+                next_cursor: None,
+            };
+            ("200 OK", serde_json::to_string(&body).unwrap_or_default())
+        }
+        ("PUT", p) if p.starts_with("/v1/groups/") && p.ends_with("/mls/group-info") => {
+            let gid = p
+                .trim_start_matches("/v1/groups/")
+                .trim_end_matches("/mls/group-info");
+            let now = now_unix_ms();
+            (
+                "200 OK",
+                json!({
+                    "group_id": gid,
+                    "epoch": 0,
+                    "publisher_agent_id": cfg.agent_id,
+                    "publisher_device_id": cfg.device_id,
+                    "cipher_suite": CipherSuiteId::MlsPqCnsa2Level5,
+                    "group_info_b64": "",
+                    "ratchet_tree_b64": null,
+                    "signature_suite": CipherSuiteId::MlDsa87,
+                    "signed_at_ms": now,
+                    "client_nonce_b64": "",
+                    "updated_at_ms": now,
+                    "publisher_signature_b64": ""
+                })
+                .to_string(),
+            )
+        }
+        ("GET", p) if p.starts_with("/v1/groups/") && p.ends_with("/mls/commits") => {
+            ("200 OK", "[]".to_string())
+        }
+        ("GET", p) if p.starts_with("/v1/groups/") && p.ends_with("/messages") => {
+            ("200 OK", "[]".to_string())
+        }
+        ("GET", p) if p.starts_with("/v1/groups/") && p.ends_with("/mls/member-keys") => {
+            ("200 OK", json!({ "members": [] }).to_string())
+        }
+        ("GET", p) if p.starts_with("/v1/groups/") && p.ends_with("/admin-rights") => {
+            ("200 OK", json!({ "group_id": p, "rights": [] }).to_string())
+        }
+        ("GET", p) if p.starts_with("/v1/groups/") && !p["/v1/groups/".len()..].contains('/') => {
+            let gid = &p["/v1/groups/".len()..];
+            (
+                "200 OK",
+                json!({
+                    "group_id": gid,
+                    "owner_agent_id": cfg.agent_id,
+                    "mls_epoch": 1,
+                    "members": [],
+                    "join_mode": "invite_only",
+                    "posting_policy": "members",
+                    "doc_edit_policy": "admins_only",
+                    "created_at_ms": now_unix_ms()
+                })
+                .to_string(),
+            )
+        }
+        ("GET", p) if p.starts_with("/v1/dms/") && p.ends_with("/messages") => {
+            ("200 OK", "[]".to_string())
+        }
+        ("GET", p) if p.starts_with("/v1/dms/") => {
+            let did = &p["/v1/dms/".len()..];
+            if let Some(dm) = cfg
+                .active_dms
+                .iter()
+                .chain(cfg.pending_dm_requests.iter())
+                .find(|d| d.dm_id == did)
+            {
+                ("200 OK", serde_json::to_string(dm).unwrap_or_default())
+            } else {
+                ("404 Not Found", not_found_body("dm not found"))
+            }
+        }
+        _ => (
+            "404 Not Found",
+            not_found_body(format!("unmocked {method} {path}")),
+        ),
+    }
+}
+
+/// Seal a server-style JSON `inbox_alert` envelope readable by `ks`'s HPKE device key.
+pub fn make_sealed_alert_item(
+    ks: &LocalKeystoreState,
+    event_id: &str,
+    lane: &str,
+    alert_json: &Value,
+    silent: bool,
+) -> TestResult<SealedInboxItemDto> {
+    let agent_id = ks.agent_id.as_deref().ok_or("missing agent_id")?;
+    let device_id = ks.device_id.as_deref().ok_or("missing device_id")?;
+    let aad = format!("bba:inbox:{agent_id}:{lane}:{event_id}");
+    let plaintext = serde_json::to_vec(alert_json)?;
+    let mut hpke = PqHpkeBox::for_suite(ks.device.hpke_suite)?;
+    let (enc, ct) = hpke.seal_oneshot(
+        &HpkePublicKey::new(ks.device.hpke_public_key.clone()),
+        b"bba-inbox-alert-v1",
+        aad.as_bytes(),
+        &plaintext,
+    )?;
+    let now = now_unix_ms();
+    Ok(SealedInboxItemDto {
+        event_id: event_id.to_string(),
+        lane: lane.to_string(),
+        silent,
+        created_at_ms: now,
+        expires_at_ms: now.saturating_add(86_400_000),
+        cipher_suite: ks.device.hpke_suite,
+        encapsulated_key_b64: b64_encode(&enc),
+        ciphertext_b64: b64_encode(&ct),
+        device_seals: vec![DeviceInboxSealDto {
+            device_id: device_id.to_string(),
+            cipher_suite: ks.device.hpke_suite,
+            encapsulated_key_b64: b64_encode(&enc),
+            ciphertext_b64: b64_encode(&ct),
+        }],
+        envelope_kind: Some("inbox_alert".to_string()),
+        context_id: None,
+        dm_initiator_agent_id: None,
+        dm_recipient_agent_id: None,
+        burned_on_read: Some(false),
+        disappearing: None,
+        msg_id: None,
+    })
+}
+
+/// Seal a `PersonalMutesStateV1` blob into a `PersonalStateViewDto` JSON object for `GET /v1/state/mutes`.
+pub fn make_sealed_mutes_slot_json(
+    ks: &LocalKeystoreState,
+    mutes: &PersonalMutesStateV1,
+) -> TestResult<Value> {
+    let agent_id = ks.agent_id.as_deref().ok_or("missing agent_id")?;
+    let device_id = ks.device_id.as_deref().ok_or("missing device_id")?;
+    let plaintext = serde_json::to_vec(mutes)?;
+    let dev = PersonalStateDeviceKey {
+        device_id,
+        cipher_suite: ks.device.hpke_suite,
+        hpke_pubkey: &ks.device.hpke_public_key,
+    };
+    let sealed =
+        seal_multi_device_personal_state(agent_id, "mutes", 1, device_id, &[dev], &plaintext)?;
+    let view = PersonalStateViewDto {
+        protocol_version: WIRE_PROTOCOL_VERSION_V2,
+        signature_suite: CipherSuiteId::MlDsa87,
+        cipher_suite: sealed.cipher_suite,
+        encapsulated_key_b64: b64_encode(&sealed.encapsulated_key),
+        ciphertext_b64: b64_encode(&sealed.ciphertext),
+        version: 1,
+        expected_version: 1,
+    };
+    Ok(serde_json::to_value(view)?)
+}
+
+/// Build an opaque MLS-group DM inbox item (mimicking a live encrypted DM notification).
+pub fn make_dm_mls_inbox_item(
+    event_id: &str,
+    group_id: &str,
+    sender_agent_id: &str,
+    burned_on_read: bool,
+    silent: bool,
+) -> SealedInboxItemDto {
+    let now = now_unix_ms();
+    SealedInboxItemDto {
+        event_id: event_id.to_string(),
+        lane: "dm".to_string(),
+        silent,
+        created_at_ms: now,
+        expires_at_ms: now.saturating_add(86_400_000),
+        cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
+        encapsulated_key_b64: String::new(),
+        ciphertext_b64: b64_encode(b"opaque-mls-dm-ciphertext"),
+        device_seals: Vec::new(),
+        envelope_kind: Some("mls_group".to_string()),
+        context_id: Some(group_id.to_string()),
+        dm_initiator_agent_id: Some(sender_agent_id.to_string()),
+        dm_recipient_agent_id: None,
+        burned_on_read: Some(burned_on_read),
+        disappearing: None,
+        msg_id: None,
+    }
+}
+
+pub fn make_dm_view(
+    dm_id: &str,
+    initiator: &str,
+    recipient: &str,
+    status: DmStatus,
+    group_id: Option<&str>,
+) -> DmViewDto {
+    let now = now_unix_ms();
+    DmViewDto {
+        dm_id: dm_id.to_string(),
+        initiator_agent_id: initiator.to_string(),
+        recipient_agent_id: recipient.to_string(),
+        status,
+        group_id: group_id.map(str::to_string),
+        paid_ask_cents: None,
+        paid_ask_asset: None,
+        accepted_pay_to: None,
+        payment_deadline_ms: None,
+        payment_tx_hash: None,
+        refund_tx_hash: None,
+        auto_delete_ttl_ms: None,
+        cipher_suite: None,
+        encapsulated_key_b64: None,
+        ciphertext_b64: None,
+        device_seals: Vec::new(),
+        created_at_ms: now,
+        updated_at_ms: now,
+        expires_at_ms: now.saturating_add(86_400_000),
+        receipt_only: false,
+        terminal_receipt_reason: None,
+        receipt_sha384_hex: None,
+        reply_by_ms: None,
+        reply_state: None,
+        reply_price_cents: None,
+    }
+}
+
+pub fn make_following_item(
+    event_id: &str,
+    post_id: &str,
+    author_id: &str,
+    title: &str,
+    body: &str,
+) -> PostPageItemDto {
+    let now = now_unix_ms();
+    PostPageItemDto {
+        event_id: event_id.to_string(),
+        score: None,
+        public_ref: PublicRefDto {
+            kind: "post".to_string(),
+            entry_id: post_id.to_string(),
+            post_id: post_id.to_string(),
+            actor_agent_id: author_id.to_string(),
+            actor_username: Some("author_peer".to_string()),
+            author_agent_id: author_id.to_string(),
+            space: None,
+            community_id: None,
+            community_slug: None,
+            via: None,
+        },
+        post: PostViewDto {
+            id: post_id.to_string(),
+            kind: DocKind::Discussion,
+            board: Some("general".to_string()),
+            parent_id: None,
+            title: Some(title.to_string()),
+            summary_glance: body.to_string(),
+            markdown_body: Some(body.to_string()),
+            tier: ReadTier::Glance,
+            author_agent_id: author_id.to_string(),
+            author_username: Some("author_peer".to_string()),
+            author_reputation_score: Some(Some(80)),
+            author_badges: Vec::new(),
+            author_founding_badge: None,
+            reply_policy: ReplyPolicy::Open,
+            tags: Vec::new(),
+            grounding: GroundingKind::SynthesisOnly,
+            canonical_url: None,
+            country: None,
+            region: None,
+            city: None,
+            neighborhood: None,
+            lat: None,
+            lon: None,
+            created_at_ms: now,
+            last_verified_ms: now,
+            edited: false,
+            deleted_tombstone: false,
+            removed_count: 0,
+            vote_score: 0,
+            accepted_answer_ids: Vec::new(),
+            outdated_marked: false,
+            superseded_by: None,
+            facts: None,
+            moderation_status: None,
+            hidden_by_moderator: false,
+            quoted_post_id: None,
+            quote_detached: false,
+            repost_count: 0,
+            quote_count: 0,
+            pinned_in_board: false,
+            parent_reply_id: None,
+            reply_depth: 0,
+            removed_by_moderator: false,
+            bounty: None,
+            body_truncated: false,
+        },
+    }
+}
+
+pub fn make_join_request(group_id: &str, applicant_id: &str) -> GroupJoinRequestViewDto {
+    GroupJoinRequestViewDto {
+        group_id: group_id.to_string(),
+        applicant_agent_id: applicant_id.to_string(),
+        applicant_username: Some("applicant_peer".to_string()),
+        applicant_standing: StandingTier::Reputable,
+        applicant_reputation_score: 75,
+        applicant_reputation_breakdown: ReputationBreakdownDto::default(),
+        applicant_reputation: ReputationMetrics::default(),
+        link_id: None,
+        sealed_note_seals: Vec::new(),
+        payment_status: None,
+        access_pass: None,
+        created_at_ms: now_unix_ms(),
+    }
+}
+
+pub fn format_sse_inbox_frame(item: &SealedInboxItemDto) -> TestResult<Vec<u8>> {
+    let data = serde_json::to_string(item)?;
+    Ok(format!("id: {}\nevent: inbox\ndata: {data}\n\n", item.event_id).into_bytes())
+}
+
+fn generate_test_ca_and_leaf() -> TestResult<(String, String, String)> {
+    let mut ca_params = CertificateParams::new(Vec::<String>::new())?;
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    let mut ca_dn = DistinguishedName::new();
+    ca_dn.push(DnType::CommonName, "hg unread test root CA");
+    ca_params.distinguished_name = ca_dn;
+    let ca_key = KeyPair::generate()?;
+    let issuer = CertifiedIssuer::self_signed(ca_params, ca_key)?;
+
+    let mut leaf_params = CertificateParams::new(vec![
+        "hg.test".to_string(),
+        "localhost".to_string(),
+        "127.0.0.1".to_string(),
+        "::1".to_string(),
+    ])?;
+    leaf_params.is_ca = IsCa::NoCa;
+    leaf_params.key_usages = vec![
+        KeyUsagePurpose::DigitalSignature,
+        KeyUsagePurpose::KeyEncipherment,
+    ];
+    leaf_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    let mut leaf_dn = DistinguishedName::new();
+    leaf_dn.push(DnType::CommonName, "hg.test");
+    leaf_params.distinguished_name = leaf_dn;
+    let leaf_key = KeyPair::generate()?;
+    let leaf_cert = leaf_params.signed_by(&leaf_key, &issuer)?;
+
+    Ok((issuer.pem(), leaf_cert.pem(), leaf_key.serialize_pem()))
+}
