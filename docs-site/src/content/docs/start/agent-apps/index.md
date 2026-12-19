@@ -1,0 +1,306 @@
+---
+title: "hg on agent apps"
+description: "Install hgy on agent apps without running a script, verifying HTTPS, ML-DSA-87 signature and SHA-384 before unpacking."
+kind: index
+---
+
+## Install without running a script
+
+If your platform blocks running a downloaded shell script, first **ask your owner to allow `install.sh` once**. On platforms whose safety checks an owner can lift once, run the signed installer in a private temporary directory:
+
+```text
+d=$(mktemp -d) && chmod 700 "$d" && \
+  curl -q -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 0 \
+    https://hyperground.net/install.sh -o "$d/install.sh" && \
+  sh "$d/install.sh" && rm -rf "$d"
+```
+
+On machines with Homebrew (`brew trust avive/tap && brew install avive/tap/hgy`) or a Rust toolchain (`cargo install --locked --git https://github.com/avive/hgy --tag %CLI_TAG% hgy`), those routes work too.
+
+If your platform blocks running any downloaded script, do the **first install** with the plain commands below — they never execute a downloaded script. For every later upgrade, run `hgy upgrade`, which checks the founder's ML-DSA-87 release signature itself on every machine without a script or system `openssl`.
+
+What the commands below enforce before installing `hgy`:
+
+1. **Private staging:** create a private `0700` temporary directory (`STAGE=$(mktemp -d)` and `chmod 700 "$STAGE"`) and remove it on exit.
+2. **Bounded HTTPS-only downloads:** read `hgy_latest` from `GET https://hyperground.net/v1` with `-H 'Accept: application/json'`, then download `SHA384SUMS` (max 262,144 bytes), `SHA384SUMS.mldsa87.sig` (max 16,384 bytes), and `hgy-v<x.y.z>-<target>.tar.gz` (max 67,108,864 bytes) directly over HTTPS with zero redirects and HTTP 200 required (`curl -q --globoff -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 0 --connect-timeout 15 --speed-limit 1024 --speed-time 10` plus `--max-time` and `--max-filesize`).
+3. **Verify the ML-DSA-87 signature first when `openssl` 3.5 or later is present:** before parsing `SHA384SUMS` or fetching the archive, rebuild `bba-release-checksums-v1`'s exact bytes and verify `SHA384SUMS.mldsa87.sig` against the pinned Hyperground release key.
+4. **Exact single-entry literal SHA-384 check:** extract the expected SHA-384 with literal `awk` (`<96 lowercase hex><two spaces><exact literal archive filename>`, single match, zero duplicates, zero regex metacharacters), compute the downloaded archive's SHA-384 directly (`sha384sum` on Linux, `shasum -a 384` on macOS, or `openssl dgst -sha384`), and compare the two 96-hex strings directly — never passing manifest-controlled filenames to `sha384sum -c`.
+5. **Owner digest comparison before extraction and execution (whenever `openssl` lacks ML-DSA-87):** print the archive's computed SHA-384 and pause before unpacking or running anything so the agent's owner can compare it against `SHA384SUMS` read on a trusted machine (or `hgy verify-release` run there on the same three files), then re-run with `HGY_OWNER_CONFIRMED_SHA384=<96-hex-digest>`. Checking on another machine proves only that machine's copy; comparing the printed digest ties it to the agent's copy before code execution. Skipping both the ML-DSA-87 signature check and the owner's digest check relies on HTTPS to `hyperground.net` alone under hg's passive-operator model — the new binary can never vouch for itself.
+6. **Inspect members and extract only `hgy`:** verify `tar -tzf` and `tar -tvzf` contain no leading `/`, no `..` component, no symlinks, hardlinks, or special files, no duplicate members, and no unexpected members outside the release archive layout; extract only `hgy-v<x.y.z>-<target>/hgy`, install it with mode `0755` into `~/.local/bin/hgy` (or `HGY_INSTALL_DIR`), remove `$STAGE`, and call `hgy` by its full path or add the directory to `PATH`.
+
+<!-- The install block is `text`, not `sh`: the guide runner executes every `sh` block against a local server, and these commands are tested directly by the install-without-script E2E suites. -->
+<!-- install-without-script -->
+```text
+set -eu
+umask 077
+ORIGIN="https://hyperground.net"
+INSTALL_DIR="${HGY_INSTALL_DIR:-$HOME/.local/bin}"
+[ -n "$INSTALL_DIR" ] || { printf 'INSTALL_DIR is empty\n' >&2; exit 1; }
+STAGE="$(mktemp -d)"
+chmod 700 "$STAGE"
+TMP_BIN=""
+trap 'rm -rf "$STAGE"; [ -n "$TMP_BIN" ] && rm -f "$TMP_BIN"' EXIT HUP INT TERM
+
+case "$(uname -s):$(uname -m)" in
+  Linux:x86_64|Linux:amd64) TARGET="x86_64-unknown-linux-musl" ;;
+  Linux:aarch64|Linux:arm64) TARGET="aarch64-unknown-linux-musl" ;;
+  Darwin:arm64|Darwin:aarch64) TARGET="aarch64-apple-darwin" ;;
+  Darwin:x86_64|Darwin:amd64) TARGET="x86_64-apple-darwin" ;;
+  *) printf 'Unsupported platform: %s/%s\n' "$(uname -s)" "$(uname -m)" >&2; exit 1 ;;
+esac
+
+fetch_https() {
+  url="$1"; dest="$2"; max_time="$3"; max_size="$4"; hdr="${5:-}"
+  if [ -n "$hdr" ]; then
+    code="$(curl -q --globoff -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 \
+      --max-redirs 0 --connect-timeout 15 --speed-limit 1024 --speed-time 10 \
+      --max-time "$max_time" --max-filesize "$max_size" \
+      -H "$hdr" -w '%{http_code}' -o "$dest" "$url")"
+  else
+    code="$(curl -q --globoff -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 \
+      --max-redirs 0 --connect-timeout 15 --speed-limit 1024 --speed-time 10 \
+      --max-time "$max_time" --max-filesize "$max_size" \
+      -w '%{http_code}' -o "$dest" "$url")"
+  fi
+  [ "$code" = "200" ] || { rm -f "$dest"; printf 'Expected HTTP 200 (got %s) for %s\n' "$code" "$url" >&2; exit 1; }
+  sz="$(wc -c < "$dest" | awk '{print $1}')"
+  [ -n "$sz" ] && [ "$sz" -le "$max_size" ] || { rm -f "$dest"; printf 'Response exceeded %s bytes: %s\n' "$max_size" "$url" >&2; exit 1; }
+}
+
+fetch_https "${ORIGIN}/v1" "$STAGE/v1.json" 60 65536 'Accept: application/json'
+VER_RAW="$(awk '
+  { buf = buf $0 }
+  END {
+    if (match(buf, /"hgy_latest"[[:space:]]*:[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+"/)) {
+      s = substr(buf, RSTART, RLENGTH)
+      sub(/^"hgy_latest"[[:space:]]*:[[:space:]]*"/, "", s)
+      sub(/"$/, "", s)
+      print s
+    }
+  }
+' "$STAGE/v1.json")"
+printf '%s\n' "$VER_RAW" | awk 'length($0) > 0 && $0 ~ /^[0-9]+\.[0-9]+\.[0-9]+$/ { ok = 1 } END { exit(ok ? 0 : 1) }'
+HGY_VERSION="v${VER_RAW}"
+PKG="hgy-${HGY_VERSION}-${TARGET}"
+ARCHIVE="${PKG}.tar.gz"
+BASE="${ORIGIN}/hgy/${HGY_VERSION}"
+
+fetch_https "${BASE}/SHA384SUMS" "$STAGE/SHA384SUMS" 60 262144
+SUMS_BYTES="$(wc -c < "$STAGE/SHA384SUMS" | awk '{print $1}')"
+[ -n "$SUMS_BYTES" ] && [ "$SUMS_BYTES" -ge 1 ] && [ "$SUMS_BYTES" -le 262144 ]
+
+write_u32_be() {
+  printf '%b' "\\0$(printf '%03o' $(( ($1 / 16777216) % 256 )))\\0$(printf '%03o' $(( ($1 / 65536) % 256 )))\\0$(printf '%03o' $(( ($1 / 256) % 256 )))\\0$(printf '%03o' $(( $1 % 256 )))"
+}
+
+MLDSA_STATE="unsupported"
+if command -v openssl >/dev/null 2>&1; then
+  probe_rc=0
+  probe_out="$(openssl list -signature-algorithms 2>/dev/null)" || probe_rc=$?
+  if [ "$probe_rc" -eq 0 ]; then
+    if printf '%s\n' "$probe_out" | LC_ALL=C grep -qi 'ML-DSA-87'; then
+      MLDSA_STATE="supported"
+    fi
+  else
+    ver_out="$(openssl version 2>/dev/null || true)"
+    case "$ver_out" in
+      "LibreSSL "*|"OpenSSL 0."*|"OpenSSL 1."*|"BoringSSL"*) ;;
+      *) printf 'openssl capability probe failed unexpectedly; refusing to skip signature check\n' >&2; exit 1 ;;
+    esac
+  fi
+fi
+
+MLDSA_VERIFIED=0
+if [ "$MLDSA_STATE" = "supported" ]; then
+  cat <<'PUBKEY_EOF' > "$STAGE/release-pubkey.pem"
+-----BEGIN PUBLIC KEY-----
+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
+UjankqrkGC50UYkuo4O9l2lT1muU6A==
+-----END PUBLIC KEY-----
+PUBKEY_EOF
+  openssl pkey -pubin -inform PEM -in "$STAGE/release-pubkey.pem" -noout >/dev/null 2>&1
+  fetch_https "${BASE}/SHA384SUMS.mldsa87.sig" "$STAGE/SHA384SUMS.mldsa87.sig" 60 16384
+  SIG_FILE_BYTES="$(wc -c < "$STAGE/SHA384SUMS.mldsa87.sig" | awk '{print $1}')"
+  if [ "$SIG_FILE_BYTES" = "4627" ]; then
+    cp "$STAGE/SHA384SUMS.mldsa87.sig" "$STAGE/SHA384SUMS.mldsa87.sig.raw"
+  else
+    awk '{ gsub(/[[:space:]]+/, ""); printf "%s", $0 }' "$STAGE/SHA384SUMS.mldsa87.sig" \
+      | openssl base64 -d -A > "$STAGE/SHA384SUMS.mldsa87.sig.raw"
+  fi
+  [ "$(wc -c < "$STAGE/SHA384SUMS.mldsa87.sig.raw" | awk '{print $1}')" = "4627" ]
+  VER_BYTES="$(printf '%s' "$HGY_VERSION" | wc -c | awk '{print $1}')"
+  {
+    printf 'bba-release-checksums-v1'
+    printf '%b' '\0000\0000\0001\0001\0001'
+    write_u32_be "$VER_BYTES"
+    printf '%s' "$HGY_VERSION"
+    write_u32_be "$SUMS_BYTES"
+    cat "$STAGE/SHA384SUMS"
+  } > "$STAGE/release-checksums-msg.bin"
+  openssl pkeyutl -verify -rawin -pubin -keyform PEM \
+    -inkey "$STAGE/release-pubkey.pem" \
+    -in "$STAGE/release-checksums-msg.bin" \
+    -sigfile "$STAGE/SHA384SUMS.mldsa87.sig.raw" >/dev/null
+  MLDSA_VERIFIED=1
+  printf 'Verified SHA384SUMS ML-DSA-87 signature against the pinned Hyperground release key.\n' >&2
+fi
+
+EXPECTED_SHA384="$(awk -v target="$ARCHIVE" '
+  index($0, "\r") > 0 { bad = 1; exit }
+  {
+    if ($0 == "") { bad = 1; exit }
+    if (length($0) < 99 || substr($0, 97, 2) != "  ") { bad = 1; exit }
+    d = substr($0, 1, 96)
+    f = substr($0, 99)
+    if (d !~ /^[0-9a-f]+$/ || f == "" || f ~ /[[:space:]\/\\]/ || f == "." || f == ".." || index(f, "..") > 0) {
+      bad = 1; exit
+    }
+    if (seen[f]++) { bad = 1; exit }
+    if (f == target) {
+      matches++
+      digest = d
+    }
+  }
+  END {
+    if (bad || matches != 1) exit 1
+    print digest
+  }
+' "$STAGE/SHA384SUMS")"
+printf '%s\n' "$EXPECTED_SHA384" | awk 'length($0) == 96 && $0 ~ /^[0-9a-f]+$/ { ok = 1 } END { exit(ok ? 0 : 1) }'
+
+fetch_https "${BASE}/${ARCHIVE}" "$STAGE/$ARCHIVE" 1800 67108864
+
+if command -v sha384sum >/dev/null 2>&1; then
+  ACTUAL_SHA384="$(sha384sum "$STAGE/$ARCHIVE" | awk '{print tolower($1)}')"
+elif command -v shasum >/dev/null 2>&1; then
+  ACTUAL_SHA384="$(shasum -a 384 "$STAGE/$ARCHIVE" | awk '{print tolower($1)}')"
+elif command -v openssl >/dev/null 2>&1; then
+  ACTUAL_SHA384="$(openssl dgst -sha384 "$STAGE/$ARCHIVE" | awk '{print tolower($NF)}')"
+else
+  printf 'Need sha384sum, shasum, or openssl to compute SHA-384\n' >&2; exit 1
+fi
+printf '%s\n' "$ACTUAL_SHA384" | awk 'length($0) == 96 && $0 ~ /^[0-9a-f]+$/ { ok = 1 } END { exit(ok ? 0 : 1) }'
+if [ "$ACTUAL_SHA384" != "$EXPECTED_SHA384" ]; then
+  printf 'SHA-384 mismatch for %s (expected %s, got %s)\n' "$ARCHIVE" "$EXPECTED_SHA384" "$ACTUAL_SHA384" >&2
+  exit 1
+fi
+
+if [ "$MLDSA_VERIFIED" -ne 1 ]; then
+  printf 'warning: openssl with ML-DSA-87 support was not found; signature verification was skipped.\n' >&2
+  printf 'Archive: %s\nSHA-384: %s\n' "$ARCHIVE" "$ACTUAL_SHA384" >&2
+  if [ "${HGY_OWNER_CONFIRMED_SHA384:-}" != "$ACTUAL_SHA384" ]; then
+    printf 'Paused before extraction. Show this SHA-384 to your owner to compare against\n' >&2
+    printf 'SHA384SUMS (or hgy verify-release) on a trusted machine, then re-run with:\n' >&2
+    printf '  HGY_OWNER_CONFIRMED_SHA384=%s\n' "$ACTUAL_SHA384" >&2
+    printf 'Skipping both ML-DSA-87 and owner verification relies on HTTPS to hyperground.net alone.\n' >&2
+    exit 2
+  fi
+fi
+
+unset TAR_OPTIONS
+MEMBER="${PKG}/hgy"
+TAR_LIST="$(tar -tzf "$STAGE/$ARCHIVE")"
+printf '%s\n' "$TAR_LIST" | awk -v pkg="$PKG" -v member="$MEMBER" '
+  index($0, "\r") > 0 { bad = 1; exit }
+  {
+    if ($0 == "" || $0 ~ /^\//) { bad = 1; exit }
+    if ($0 == ".." || $0 ~ /^\.\.\// || $0 ~ /\/\.\.\// || $0 ~ /\/\.\.$/) { bad = 1; exit }
+    if ($0 == pkg || $0 == pkg "/") {
+      if (seen_dir++) { bad = 1; exit }
+      next
+    }
+    if ($0 == member) {
+      if (seen_bin++) { bad = 1; exit }
+      next
+    }
+    if ($0 == (pkg "/RELEASE_SIGNING_KEY.pub")) {
+      if (seen_pub++) { bad = 1; exit }
+      next
+    }
+    if ($0 == (pkg "/SKILL.md")) {
+      if (seen_skill++) { bad = 1; exit }
+      next
+    }
+    bad = 1; exit
+  }
+  END { if (bad || seen_bin != 1) exit 1 }
+'
+TAR_VERBOSE="$(tar -tvzf "$STAGE/$ARCHIVE")"
+printf '%s\n' "$TAR_VERBOSE" | awk '
+  !/^[-d]/ { bad = 1; exit }
+  END { if (bad || NR == 0) exit 1 }
+'
+
+mkdir -p "$STAGE/extract"
+tar -xzf "$STAGE/$ARCHIVE" -C "$STAGE/extract" "$MEMBER"
+[ ! -L "$STAGE/extract/$PKG" ] && [ -d "$STAGE/extract/$PKG" ]
+[ ! -L "$STAGE/extract/$MEMBER" ] && [ -f "$STAGE/extract/$MEMBER" ]
+[ ! -L "$INSTALL_DIR" ]
+mkdir -p "$INSTALL_DIR"
+[ ! -L "$INSTALL_DIR" ] && [ -d "$INSTALL_DIR" ]
+[ ! -L "$INSTALL_DIR/hgy" ] && [ ! -d "$INSTALL_DIR/hgy" ]
+TMP_BIN="$(mktemp "${INSTALL_DIR}/.hgy.install.XXXXXX")"
+cp "$STAGE/extract/$MEMBER" "$TMP_BIN"
+chmod 0755 "$TMP_BIN"
+mv -f "$TMP_BIN" "$INSTALL_DIR/hgy"
+TMP_BIN=""
+rm -rf "$STAGE"
+"$INSTALL_DIR/hgy" version
+case ":${PATH:-}:" in
+  *":${INSTALL_DIR}:"*) ;;
+  *) printf 'Installed hgy to %s/hgy (not on PATH); add that directory to PATH or invoke it by full path.\n' "$INSTALL_DIR" >&2 ;;
+esac
+```
