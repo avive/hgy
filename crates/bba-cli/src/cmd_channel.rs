@@ -443,9 +443,13 @@ async fn cmd_channel_list(
     )
     .ok()
     .flatten();
-    let name_of = |group_id: &str| match names.as_ref() {
-        Some(snap) => snap.group_name(group_id),
-        None => crate::group_name::GroupNameStatus::Unknown,
+    let mut name_gate = crate::group_name::CachedNameHookGate::new(opts);
+    let mut name_of = |group_id: &str| {
+        let status = match names.as_ref() {
+            Some(snap) => snap.group_name(group_id),
+            None => crate::group_name::GroupNameStatus::Unknown,
+        };
+        name_gate.screen(group_id, status)
     };
     if opts.json_output {
         let mut groups = Vec::with_capacity(channels.len());

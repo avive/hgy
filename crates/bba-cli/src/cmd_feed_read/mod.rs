@@ -1588,14 +1588,16 @@ pub(crate) async fn cmd_feed_read(
         let session = crate::mls_sync::MlsSession::open_if_exists(opts, &ks, pass)
             .ok()
             .flatten();
+        let mut name_gate = crate::group_name::CachedNameHookGate::new(opts);
         for rep in reports
             .iter_mut()
             .filter(|r| r.kind == FeedSourceKind::Group.as_str())
         {
-            rep.group_name = Some(match session.as_ref() {
+            let cached = match session.as_ref() {
                 Some(s) => crate::group_name::cached_status(s, &rep.target_ref),
                 None => crate::group_name::GroupNameStatus::Unknown,
-            });
+            };
+            rep.group_name = Some(name_gate.screen(&rep.target_ref, cached));
         }
     }
 

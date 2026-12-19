@@ -137,6 +137,24 @@ pub const CHANGED: &[Change] = &[
         line: "Live `hgy watch` stamps `msg_id` onto `LocalSealed` DM dead-letter rows so explicit `[post_decrypt]` quarantines during `dm read`, `group read`, `feed read`, or `inbox` retire them alongside `SealedItem` rows.",
     },
     Change {
+        item: Item::Command("feed read"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "When the hooks config cannot be loaded, cached private group names on group sources and items (`--peek` included) are withheld (`Name:` omitted, `name_status: \"unreadable\"`, `name: null`) and stderr explains why.",
+    },
+    Change {
+        item: Item::Command("feed show"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "When the hooks config cannot be loaded, plain-text output withholds cached private group `Name:` lines and explains why on stderr.",
+    },
+    Change {
+        item: Item::Command("group list"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "When the hooks config cannot be loaded, cached private group names are withheld (`Name:` omitted, `name_status: \"unreadable\"`, `name: null`) and stderr explains why instead of showing the device's cached name.",
+    },
+    Change {
         item: Item::Command("poll vote"),
         version: "0.1.11",
         release: "0.1.11",

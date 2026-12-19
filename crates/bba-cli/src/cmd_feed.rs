@@ -107,6 +107,7 @@ fn print_feed_details_plain(
     if feed.sources.is_empty() {
         out.push_label("(no sources)");
     }
+    let mut name_gate = crate::group_name::CachedNameHookGate::new(opts);
     for src in &feed.sources {
         {
             let mut h = out.header();
@@ -125,7 +126,10 @@ fn print_feed_details_plain(
         if src.kind == FeedSourceKind::Group
             && let Some(session) = mls_session
         {
-            crate::group_name::cached_status(session, &src.target_ref).push_text(&mut out);
+            let status = crate::group_name::cached_status(session, &src.target_ref);
+            name_gate
+                .screen(&src.target_ref, status)
+                .push_text(&mut out);
         }
     }
     out.print_always_wrapped(&feed_fence_source(&feed.name))

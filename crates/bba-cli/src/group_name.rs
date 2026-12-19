@@ -463,6 +463,53 @@ pub(crate) fn is_screening_refusal(err: &CliError) -> bool {
         && err.body.code == ErrorCode::LocalPolicyBlocked
 }
 
+fn report_hooks_config_load_withheld(group_id: &str, code: &str, message: &str) {
+    crate::cli_eprintln!(
+        "hgy: the name of group {group_id} is withheld: the hooks config could not be loaded ({code}: {message})"
+    );
+}
+
+/// Gate that checks once per command whether `hooks.toml` can be loaded when displaying cached
+/// group names without a live fetch (`hgy group list`, `hgy feed read`, `hgy feed show`).
+///
+/// If loading `hooks.toml` fails, every cached `GroupNameStatus::Set(_)` name is withheld as
+/// `GroupNameStatus::Unreadable` (`name: null` in `--json`, no `Name:` line in text) with one
+/// stderr explanation per group ID while leaving the on-disk name record untouched.
+pub(crate) struct CachedNameHookGate<'a> {
+    opts: &'a GlobalOpts,
+    cached_check: Option<Result<(), (String, String)>>,
+    warned_groups: std::collections::HashSet<String>,
+}
+
+impl<'a> CachedNameHookGate<'a> {
+    pub(crate) fn new(opts: &'a GlobalOpts) -> Self {
+        Self {
+            opts,
+            cached_check: None,
+            warned_groups: std::collections::HashSet::new(),
+        }
+    }
+
+    pub(crate) fn screen(&mut self, group_id: &str, status: GroupNameStatus) -> GroupNameStatus {
+        if !matches!(status, GroupNameStatus::Set(_)) {
+            return status;
+        }
+        let check = self.cached_check.get_or_insert_with(|| {
+            match crate::hooks_runtime::load_post_decrypt_config(self.opts) {
+                Ok(_) => Ok(()),
+                Err(err) => Err((err.body.code.wire_name().to_string(), err.body.message)),
+            }
+        });
+        if let Err((code, message)) = check {
+            if self.warned_groups.insert(group_id.to_string()) {
+                report_hooks_config_load_withheld(group_id, code, message);
+            }
+            return GroupNameStatus::Unreadable;
+        }
+        status
+    }
+}
+
 /// The cached name of `group_id`, for a command that holds no MLS session: opens this device's
 /// state for the lookup alone, with no request (§3.3). `unknown` when there is no state or it
 /// can't be opened, so a name never fails the command.
@@ -662,10 +709,10 @@ async fn screen_name_body(
         // A hooks file that can't be loaded can't screen the name: it is withheld this time, as
         // when the hook fails to run, and never shown from this device's record instead.
         Err(err) => {
-            crate::cli_eprintln!(
-                "hgy: the name of group {group_id} is withheld: the hooks config could not be loaded ({}: {})",
+            report_hooks_config_load_withheld(
+                group_id,
                 err.body.code.wire_name(),
-                err.body.message
+                &err.body.message,
             );
             return Ok(Screening::Unscreened);
         }

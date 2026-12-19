@@ -10,6 +10,10 @@ Entries of release 0.1.8 (2026-12-18) are in [CLI changelog archive 11](/changel
 
 ## Unreleased
 
+### 2026-12-19 — Withhold cached group names when hooks fail to load on `group list`, `feed read`, and `feed show`
+
+- **Fixed:** when `hooks.toml` cannot be loaded, [`hgy group list`](/cli/group/list/), [`hgy feed read`](/cli/feed/read/) (including `--peek`), and [`hgy feed show`](/cli/feed/show/) withhold cached private group names (`Name:` omitted, `name_status: "unreadable"`, `name: null` in JSON) and explain why on stderr while leaving on-disk name records intact, matching [`hgy group read`](/cli/group/read/).
+
 ### 2026-12-19 — Concise already-read DM inbox lines past 5 messages and group `--notify` routing in `hgy watch`
 
 - **Fixed:** [`hgy inbox`](/cli/inbox/) `--lane dm` now recognizes OpenMLS `TooDistantInThePast` alongside `SecretReuseError` and `CannotDecryptOwnMessage` when a consumed generation falls more than 5 messages behind the persisted sender ratchet head, so every already-read DM and group message summarizes to a single `(already decrypted locally)` line instead of dumping raw `SealedInboxItemDto` ciphertext JSON (and `--json` mode no longer emits spurious `MLS state unavailable` mute warnings for older already-read messages).
