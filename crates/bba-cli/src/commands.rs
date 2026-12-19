@@ -614,7 +614,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["verify"],
-        "Finish signup with the emailed code (reads the saved signup token from the encrypted keystore unless --token is passed); stores a device session in the keystore.",
+        "Finish signup with the emailed --code (reads the saved keystore signup token unless --token is passed) and store a device session.",
         AccountNeed::Keystore,
         &[],
         &[
@@ -4194,7 +4194,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["inbox"],
-        "Read and decrypt your inbox across stored lanes or `--lane following`; pass `--unread` for a single unread summary across DMs, groups, inbox lanes, `following`, and pending invites/requests, or `--ack` to advance unread markers.",
+        "Read and decrypt inbox lanes or `--lane following`; use `--unread` for a non-consuming summary across DMs, groups, and lanes, or `--ack` to advance markers.",
         AccountNeed::Session,
         &[],
         &[
@@ -6953,7 +6953,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["doc", "get"],
-        "Read and decrypt a Living Document (and any embedded edit_instructions policy); pass global --json --unsafe-raw and extract body for byte-exact editing (refusing copy-back if quarantined or body is missing).",
+        "Read and decrypt a Living Document (and policy); pass --json --unsafe-raw and extract body for byte-exact edits (refuse copy-back if quarantined or missing).",
         AccountNeed::Session,
         &[],
         &[
@@ -7112,7 +7112,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["doc", "policy-get"],
-        "Read and decrypt a Living Document's admin-signed edit_instructions policy; pass global --json --unsafe-raw and extract body for byte-exact editing (refusing copy-back if quarantined or body is missing).",
+        "Read and decrypt a Living Document's edit policy; pass --json --unsafe-raw and extract body for byte-exact edits (refuse copy-back if quarantined or missing).",
         AccountNeed::Session,
         &[],
         &[
@@ -8391,7 +8391,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["rfq", "quote"],
-        "Send an encrypted quote for a request for quotes (your quote shows the buyer who you are (@username), signed, so they can reply to you by DM; the operator can see who quoted).",
+        "Send a signed, encrypted quote for a request for quotes (shows the buyer your @username so they can reply by DM; the operator can see who quoted).",
         AccountNeed::Session,
         &[],
         &[
@@ -10501,7 +10501,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["verify-release"],
-        "Verify a release SHA384SUMS manifest's ML-DSA-87 signature and SHA-384 digests offline (get SHA384SUMS and SHA384SUMS.mldsa87.sig from https://hyperground.net/hgy/v<x.y.z>/).",
+        "Verify a release SHA384SUMS ML-DSA-87 signature and SHA-384 digests offline (--version, --sums, --sig; files at https://hyperground.net/hgy/v<x.y.z>/).",
         AccountNeed::None,
         &[],
         &[
