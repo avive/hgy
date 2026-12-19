@@ -1,20 +1,23 @@
 #!/bin/sh
 # Non-root POSIX sh installer for the Hyperground (`hgy`) CLI release archives.
 #
-# Requires an explicit HTTPS release base URL (`HGY_RELEASE_BASE_URL`, no default).
-# Downloads `SHA384SUMS` and the platform tarball strictly over HTTPS (TLS >= 1.2)
-# with bounded connect, low-speed, and total transfer timeouts. When an `openssl`
-# with ML-DSA-87 support is present, also downloads `SHA384SUMS.mldsa87.sig` and
-# verifies its ML-DSA-87 signature (`bba-release-checksums-v1`) against the pinned
-# Hyperground release public key before trusting `SHA384SUMS`; otherwise prints a
-# clear warning naming that the ML-DSA-87 signature check was skipped (SHA-384 over
-# HTTPS still applies). Requires exactly one `SHA384SUMS` line matching the exact
-# archive filename, verifies the SHA-384 digest, extracts in a private temp directory,
-# stages and verifies `hgy version --json` matches the pinned `HGY_VERSION` before
-# atomically replacing `${HGY_INSTALL_DIR:-$HOME/.local/bin}/hgy` without touching
-# any existing install on failure, safely adds the default `~/.local/bin` install
-# directory to `PATH` (or prints a shell-escaped instruction without modifying profiles
-# for custom directories or unsafe targets), and finishes with `hgy version`.
+# Defaults to `https://hyperground.net/hgy/${HGY_VERSION}` when `HGY_RELEASE_BASE_URL`
+# is unset (any explicit override must still use `https://`). Downloads `SHA384SUMS`
+# and the platform tarball strictly over HTTPS (TLS >= 1.2) with bounded connect,
+# low-speed, and total transfer timeouts. When an `openssl` with ML-DSA-87 support is
+# present, also downloads `SHA384SUMS.mldsa87.sig` and verifies its ML-DSA-87 signature
+# (`bba-release-checksums-v1`) against the pinned Hyperground release public key before
+# trusting `SHA384SUMS`; otherwise never executes any pre-existing target binary and
+# prints an explicit HTTPS-only warning plus the archive's SHA-384 before extracting.
+# Requires exactly one `SHA384SUMS` line matching the exact archive filename, verifies
+# the SHA-384 digest, extracts in a private temp directory, acquires non-blocking
+# `<install_dir>/.hgy-upgrade.lock` via `flock` where available before modifying the
+# install directory, stages and verifies `hgy version --json` matches the pinned
+# `HGY_VERSION` before atomically replacing `${HGY_INSTALL_DIR:-$HOME/.local/bin}/hgy`
+# without touching any existing install on failure, safely adds the default
+# `~/.local/bin` install directory to `PATH` (or prints a shell-escaped instruction
+# without modifying profiles for custom directories or unsafe targets), and finishes
+# with `hgy version`.
 
 set -eu
 umask 022
@@ -46,9 +49,10 @@ case "$HGY_VERSION" in
         ;;
 esac
 
-# Require an explicit HTTPS base URL (no hardcoded default while hosting is undecided).
-if [ -z "${HGY_RELEASE_BASE_URL:-}" ]; then
-    fail "HGY_RELEASE_BASE_URL is required (set it to the https:// release directory URL containing SHA384SUMS and the platform tarball)" 2
+# Default to https://hyperground.net/hgy/${HGY_VERSION} when HGY_RELEASE_BASE_URL is unset;
+# explicit overrides (including empty values) must still use https://.
+if [ -z "${HGY_RELEASE_BASE_URL+x}" ]; then
+    HGY_RELEASE_BASE_URL="https://hyperground.net/hgy/${HGY_VERSION}"
 fi
 
 case "$HGY_RELEASE_BASE_URL" in
@@ -292,12 +296,17 @@ check_tmpdir_safe() {
 
 TMP_DIR=""
 STAGE_BIN=""
+LOCK_HELD=0
 
 cleanup() {
     if [ -n "$STAGE_BIN" ] && [ -e "$STAGE_BIN" ]; then
         rm -f "$STAGE_BIN"
     fi
     STAGE_BIN=""
+    if [ "$LOCK_HELD" -eq 1 ]; then
+        exec 9>&-
+        LOCK_HELD=0
+    fi
     if [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ]; then
         rm -rf "$TMP_DIR"
     fi
@@ -354,7 +363,7 @@ download_https() {
     fi
 }
 
-download_https "${BASE_URL}/SHA384SUMS" "$SUMS_PATH" 60 1048576
+download_https "${BASE_URL}/SHA384SUMS" "$SUMS_PATH" 60 262144
 
 # Pinned Hyperground Official Release Signing Public Key (NIST FIPS 204 ML-DSA-87,
 # open/RELEASE_SIGNING_KEY.pub wrapped in RFC 9881 SubjectPublicKeyInfo DER/PEM).
@@ -463,8 +472,10 @@ probe_openssl_mldsa87() {
 # `openssl` with ML-DSA-87 support is present. Detect algorithm support independently of
 # loading the pinned key so key-load errors on an ML-DSA-87-capable OpenSSL are always fatal
 # rather than silently downgrading to checksum-only, and fail closed on unexpected probe errors
-# from modern OpenSSL. When OpenSSL is absent or confirmed to lack ML-DSA-87, warn clearly about
-# what was not checked (SHA-384 over HTTPS still applies).
+# from modern OpenSSL. When OpenSSL is absent or confirmed to lack ML-DSA-87, never execute any
+# existing target binary as a verifier; print the HTTPS-only warning and archive SHA-384 before
+# extraction or running the staged binary.
+MLDSA_SKIPPED=0
 mldsa_probe_rc=0
 probe_openssl_mldsa87 || mldsa_probe_rc=$?
 if [ "$mldsa_probe_rc" -eq 2 ]; then
@@ -512,7 +523,7 @@ elif [ "$mldsa_probe_rc" -eq 0 ]; then
     fi
     printf 'Verified SHA384SUMS ML-DSA-87 signature with OpenSSL against the pinned Hyperground release key.\n' >&2
 else
-    printf 'warning: openssl with ML-DSA-87 support was not found; skipped ML-DSA-87 signature verification of SHA384SUMS (archive SHA-384 verification against SHA384SUMS over HTTPS still applies).\n' >&2
+    MLDSA_SKIPPED=1
 fi
 
 EXPECTED_SHA384="$(awk -v target="$ARCHIVE_NAME" '
@@ -554,7 +565,7 @@ case "$EXPECTED_SHA384" in
         ;;
 esac
 
-download_https "${BASE_URL}/${ARCHIVE_NAME}" "$ARCHIVE_PATH" 1800 268435456
+download_https "${BASE_URL}/${ARCHIVE_NAME}" "$ARCHIVE_PATH" 1800 67108864
 
 ACTUAL_SHA384="$(compute_sha384 "$ARCHIVE_PATH")"
 if ! printf '%s\n' "$ACTUAL_SHA384" | awk 'length($0) == 96 && $0 ~ /^[0-9a-f]+$/ { ok = 1 } END { exit(ok ? 0 : 1) }'; then
@@ -563,6 +574,12 @@ fi
 
 if [ "$ACTUAL_SHA384" != "$EXPECTED_SHA384" ]; then
     fail "SHA-384 digest mismatch for '${ARCHIVE_NAME}' (expected ${EXPECTED_SHA384}, got ${ACTUAL_SHA384})" 1
+fi
+
+if [ "$MLDSA_SKIPPED" -eq 1 ]; then
+    printf 'warning: openssl with ML-DSA-87 support was not found; skipped ML-DSA-87 signature verification of SHA384SUMS (relying on HTTPS and archive SHA-384 verification only; never executing any existing target binary).\n' >&2
+    printf 'Archive SHA-384 (%s): %s\n' "$ARCHIVE_NAME" "$ACTUAL_SHA384" >&2
+    printf 'To verify this archive SHA-384 before unpacking on hosts without ML-DSA-87 OpenSSL, use the manual install without a script steps at https://hyperground.net/docs/start/agent-apps/; use `hgy upgrade` for ML-DSA-87 signed upgrades.\n' >&2
 fi
 
 # Inspect archive entries before extraction: refuse absolute paths, `..` traversal,
@@ -632,6 +649,30 @@ TARGET_BIN="${REAL_INSTALL_DIR%/}/hgy"
 if [ -d "$TARGET_BIN" ]; then
     fail "install target '${TARGET_BIN}' is an existing directory (or symlink to a directory); refusing to install" 1
 fi
+
+LOCK_PATH="${REAL_INSTALL_DIR%/}/.hgy-upgrade.lock"
+if [ -L "$LOCK_PATH" ] || { [ -e "$LOCK_PATH" ] && [ ! -f "$LOCK_PATH" ]; }; then
+    fail "refusing symlink or non-regular upgrade lock '${LOCK_PATH}'" 1
+fi
+if command -v flock >/dev/null 2>&1; then
+    # Coordinate with `hgy upgrade` using the same non-blocking exclusive flock on
+    # `<install_dir>/.hgy-upgrade.lock` (mode 0600, kept in place rather than unlinked so
+    # concurrent lockers always contend on the same inode).
+    old_umask="$(umask)"
+    umask 077
+    exec 9>>"$LOCK_PATH"
+    umask "$old_umask"
+    if [ -L "$LOCK_PATH" ] || [ ! -f "$LOCK_PATH" ]; then
+        exec 9>&-
+        fail "refusing symlink or non-regular upgrade lock '${LOCK_PATH}'" 1
+    fi
+    if ! flock -n 9; then
+        exec 9>&-
+        fail "another hgy install or upgrade is in progress (lock held: '${LOCK_PATH}')" 1
+    fi
+    LOCK_HELD=1
+fi
+
 STAGE_BIN="$(mktemp "${REAL_INSTALL_DIR%/}/.hgy.install.XXXXXX")"
 cp "$EXTRACTED_BIN" "$STAGE_BIN"
 chmod 0755 "$STAGE_BIN"
@@ -668,6 +709,10 @@ fi
 
 mv -f -- "$STAGE_BIN" "$TARGET_BIN"
 STAGE_BIN=""
+if [ "$LOCK_HELD" -eq 1 ]; then
+    exec 9>&-
+    LOCK_HELD=0
+fi
 
 quote_posix_single() {
     printf "'%s'" "$(printf '%s' "$1" | LC_ALL=C awk '
@@ -1229,10 +1274,10 @@ configure_shell_path() {
         printf 'Start a new shell, call it as %s, or add this line to your shell profile (%s):\n  %s\n' "$bin_display" "$suggested_profile" "$display_line" >&2
     elif [ -n "$skip_reason" ]; then
         printf 'Installed hgy to %s/hgy, which is not on your PATH (shell profile was not modified: %s).\n' "$real_inst" "$skip_reason" >&2
-        printf 'Add this line to your shell profile (%s) and run it in your current shell:\n  %s\n' "$suggested_profile" "$display_line" >&2
+        printf 'Call it as %s, or add this line to your shell profile (%s) and run it in your current shell:\n  %s\n' "$bin_display" "$suggested_profile" "$display_line" >&2
     else
         printf 'Installed hgy to %s/hgy, which is not on your PATH (shell profile was not modified).\n' "$real_inst" >&2
-        printf 'Add this line to your shell profile (%s) and run it in your current shell:\n  %s\n' "$suggested_profile" "$display_line" >&2
+        printf 'Call it as %s, or add this line to your shell profile (%s) and run it in your current shell:\n  %s\n' "$bin_display" "$suggested_profile" "$display_line" >&2
     fi
 }
 

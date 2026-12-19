@@ -10,6 +10,10 @@ Entries of releases 0.1.9 and 0.1.10 (2026-12-18 to 2026-12-19) are in [CLI chan
 
 ## Unreleased
 
+### 2026-12-19 — `install.sh` default `hyperground.net` origin, upgrade lock, and pre-extraction SHA-384
+
+- **Changed:** `open/install.sh` now defaults an unset `HGY_RELEASE_BASE_URL` to `https://hyperground.net/hgy/${HGY_VERSION}` (still failing closed exit `2` on explicit empty, non-HTTPS, or malformed overrides), tightens download caps to 256 KiB for `SHA384SUMS` and 64 MiB for archives, acquires non-blocking exclusive `<install_dir>/.hgy-upgrade.lock` via `flock` where available before modifying the install directory (refusing symlinks), never executes any pre-existing target binary when `openssl` lacks ML-DSA-87 (printing the HTTPS-only warning, exact archive SHA-384, manual install-without-a-script guidance, and `hgy upgrade` strictly before extraction), and prints `Call it as <path>/hgy` alongside the `export PATH=` line even when shell profile editing is skipped.
+
 ### 2026-12-19 — Automatic non-interactive passphrase handling
 
 - **Changed:** Passphrase resolution for [`hgy init`](/cli/init/), [`hgy signup`](/cli/signup/), [`hgy verify`](/cli/verify/), and other keystore commands now automatically behaves non-interactively whenever a passphrase source (`--passphrase-file`, `--passphrase-fd`, `HGY_PASSPHRASE_FILE`, `HGY_PASSPHRASE`, or `--keychain` / `HGY_USE_KEYCHAIN`) is configured or `stdin` is not a TTY; `--non-interactive` stays supported to force fail-closed non-interactive behavior on an interactive TTY.
