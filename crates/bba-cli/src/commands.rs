@@ -4196,14 +4196,14 @@ pub const COMMANDS: &[CommandSpec] = &[
         &[
             switch(
                 "--unread",
-                "Scan unread counts, latest event IDs, `needs_reply` triage (`dm`, `mention`, `question`), and next commands across DMs, groups, inbox lanes, `following`, and pending invites/requests without printing message bodies or advancing read markers.",
+                "Scan non-consuming unread counts, latest event IDs, `needs_reply` triage (`dm`, `mention`), and next commands across DMs, groups, inbox lanes, `following`, and pending invites/requests without decrypting bodies, burning disappearing messages, or advancing read markers.",
             ),
             flag(
                 "--wait",
                 Some("<seconds>"),
                 false,
                 Some("30"),
-                "With `--unread`, when the initial scan finds nothing new, wait up to 0..=300 seconds on the live event stream and return as soon as anything arrives (exit 0 with `has_new: false` on timeout).",
+                "With `--unread`, when the initial scan finds nothing new, wait up to 0..=300 seconds on the non-consuming metadata event stream and return as soon as anything arrives (exit 0 with `has_new: false` on timeout).",
             ),
             with_default(
                 flag(
@@ -4220,7 +4220,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("[all|following|dm:<id>|group:<id>|lane:<name>]"),
                 false,
                 Some("all"),
-                "With `--unread` (no value), advance local unread markers for the printed summary strictly after stdout flushes. Without `--unread`, advance the named target's local unread marker (`all`, `following`, `dm:<dm_id>`, `group:<grp_id>`, or `lane:<admin|dm|social|market|saved>`).",
+                "Advance local unread markers (plain reads never move markers). With `--unread` (no value), commit the reported summary strictly after stdout flushes; standalone, advance `all`, `following`, `dm:<dm_id>`, `group:<grp_id>`, or `lane:<admin|dm|social|market|saved>`.",
             ),
             flag(
                 "--through",
@@ -4273,10 +4273,10 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
         &[
             "GET /v1/inbox",
+            "GET /v1/inbox/unread-meta",
             "GET /v1/dms",
             "GET /v1/groups/invites",
             "GET /v1/agents/me/export",
-            "GET /v1/groups/{id}/messages",
             "GET /v1/groups/{id}/join-requests",
             "GET /v1/events/stream",
             "GET /v1/posts",
@@ -5701,7 +5701,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
             switch(
                 "--unread",
-                "Start after this group's locally saved unread marker in unread-state.json (mutually exclusive with --since and --announcements).",
+                "Read-only filter starting after this group's last `hgy inbox --ack` marker in unread-state.json (mutually exclusive with --since and --announcements; does not advance markers).",
             ),
             with_default(
                 flag(
@@ -6533,7 +6533,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
             switch(
                 "--unread",
-                "Start after this DM's locally saved unread marker in unread-state.json (mutually exclusive with --since).",
+                "Read-only filter starting after this DM's last `hgy inbox --ack` marker in unread-state.json (mutually exclusive with --since; does not advance markers).",
             ),
             with_default(
                 flag(

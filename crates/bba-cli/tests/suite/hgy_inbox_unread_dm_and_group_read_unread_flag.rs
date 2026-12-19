@@ -1,7 +1,8 @@
 //! H11 test 11: `hgy dm read <dm_id> --unread` and `hgy group read <grp_id> --unread` validate
-//! mutually exclusive flags locally (exit 2), pass the locally saved `read_event_id` marker as
-//! `?since=<evt_id>` to the server, and `hgy following` + `hgy inbox` advance their markers in
-//! `unread-state.json` strictly after stdout flushes.
+//! mutually exclusive flags locally (exit 2), pass the locally saved explicit-ack markers
+//! (`read_mls_event_id` for DMs, `read_event_id` for groups — keeping inbox vs MLS IDs strictly
+//! separate) as `?since=<evt_id>`, and plain `hgy dm read`, `hgy group read`, `hgy inbox`, and
+//! `hgy following` NEVER auto-advance unread markers (markers advance ONLY on explicit `--ack`).
 
 use crate::common::unread_mock_server::{
     TestResult, UnreadMockConfig, UnreadMockServer, make_dm_view, make_following_item,
@@ -13,8 +14,8 @@ use serde_json::{Value, json};
 use std::fs;
 
 #[tokio::test]
-async fn dm_group_read_unread_uses_saved_marker_and_inbox_following_advance_markers() -> TestResult
-{
+async fn dm_group_read_unread_uses_saved_ack_marker_and_plain_reads_never_auto_advance()
+-> TestResult {
     let dir = unread_temp_dir("read-unread-flags")?;
     let peer_id = format_typed_id(IdKind::Agent, 59_001);
     let dm_id = format_typed_id(IdKind::Dm, 59_101);
@@ -22,7 +23,8 @@ async fn dm_group_read_unread_uses_saved_marker_and_inbox_following_advance_mark
     let grp_id = format_typed_id(IdKind::Channel, 59_201);
     let post_id = format_typed_id(IdKind::Post, 59_301);
 
-    let dm_marker_evt = format_typed_id(IdKind::Event, 94_005);
+    let dm_inbox_evt = format_typed_id(IdKind::Event, 94_001);
+    let dm_mls_evt = format_typed_id(IdKind::Event, 94_005);
     let grp_marker_evt = format_typed_id(IdKind::Event, 94_009);
     let social_evt = format_typed_id(IdKind::Event, 94_015);
     let following_evt = format_typed_id(IdKind::Event, 94_025);
@@ -70,7 +72,7 @@ async fn dm_group_read_unread_uses_saved_marker_and_inbox_following_advance_mark
 
     // 1. Local mutual-exclusion refusals (exit 2, zero HTTP).
     for conflict_args in [
-        vec!["dm", "read", &dm_id, "--unread", "--since", &dm_marker_evt],
+        vec!["dm", "read", &dm_id, "--unread", "--since", &dm_mls_evt],
         vec![
             "group",
             "read",
@@ -94,7 +96,8 @@ async fn dm_group_read_unread_uses_saved_marker_and_inbox_following_advance_mark
         "conflict refusals must make zero network calls"
     );
 
-    // 2. Seed `unread-state.json` with saved DM and group read markers.
+    // 2. Seed `unread-state.json` with distinct inbox vs MLS DM markers (`read_inbox_event_id` !=
+    //    `read_mls_event_id`) and a group read marker.
     let state_path = dir.join(".hgy").join("unread-state.json");
     let seeded = json!({
         "schema_version": 1,
@@ -107,16 +110,16 @@ async fn dm_group_read_unread_uses_saved_marker_and_inbox_following_advance_mark
             &dm_id: {
                 "group_id": dm_grp_id,
                 "peer_agent_id": peer_id,
-                "read_event_id": dm_marker_evt,
-                "last_seen_event_id": dm_marker_evt,
+                "read_inbox_event_id": dm_inbox_evt,
+                "read_mls_event_id": dm_mls_evt,
                 "updated_at_ms": 1_700_000_000_000u64,
             }
         },
         "groups": {
             &grp_id: {
                 "read_event_id": grp_marker_evt,
-                "fetched_event_id": grp_marker_evt,
                 "last_checked_at_ms": 1_700_000_000_000u64,
+                "updated_at_ms": 1_700_000_000_000u64,
             }
         },
         "following": {}
@@ -126,8 +129,8 @@ async fn dm_group_read_unread_uses_saved_marker_and_inbox_following_advance_mark
         serde_json::to_string_pretty(&seeded)?.as_bytes(),
     )?;
 
-    // 3. `hgy dm read <dm_id> --unread` sends `since=<dm_marker_evt>` on `/v1/dms/{dm_id}/messages`
-    //    (or backing `/v1/groups/{dm_grp_id}/messages`).
+    // 3. `hgy dm read <dm_id> --unread` sends `since=<dm_mls_evt>` (NOT `dm_inbox_evt`!) on
+    //    `/v1/dms/{dm_id}/messages` (or backing `/v1/groups/{dm_grp_id}/messages`).
     let dm_read = run_hgy(
         &dir,
         &url,
@@ -146,8 +149,8 @@ async fn dm_group_read_unread_uses_saved_marker_and_inbox_following_advance_mark
     assert!(
         dm_reqs
             .iter()
-            .any(|(_, t)| t.contains("/messages?") && t.contains(&format!("since={dm_marker_evt}"))),
-        "dm read --unread must pass saved read_event_id as since=: {dm_reqs:?}"
+            .any(|(_, t)| t.contains("/messages?") && t.contains(&format!("since={dm_mls_evt}"))),
+        "dm read --unread must pass saved read_mls_event_id as since=: {dm_reqs:?}"
     );
 
     // 4. `hgy group read <grp_id> --unread` sends `since=<grp_marker_evt>` on `/v1/groups/{grp_id}/messages`.
@@ -174,8 +177,8 @@ async fn dm_group_read_unread_uses_saved_marker_and_inbox_following_advance_mark
         "group read --unread must pass saved read_event_id as since=: {grp_reqs:?}"
     );
 
-    // 5. Normal `hgy inbox --lane social` and `hgy following` advance `unread-state.json` so a
-    //    subsequent `hgy inbox --unread` reports `has_new: false`!
+    // 5. Plain `hgy inbox --lane social` and `hgy following` MUST NOT advance `unread-state.json`
+    //    (explicit `--ack` ONLY contract!).
     let inbox_out = run_hgy(
         &dir,
         &url,
@@ -205,7 +208,7 @@ async fn dm_group_read_unread_uses_saved_marker_and_inbox_following_advance_mark
         String::from_utf8_lossy(&fol_out.stderr)
     );
 
-    let after = run_hgy(
+    let after_plain = run_hgy(
         &dir,
         &url,
         &ks_path,
@@ -214,11 +217,40 @@ async fn dm_group_read_unread_uses_saved_marker_and_inbox_following_advance_mark
         &[],
     )
     .await?;
-    assert!(after.status.success());
-    let v_after: Value = serde_json::from_slice(&after.stdout)?;
+    assert!(after_plain.status.success());
+    let v_plain: Value = serde_json::from_slice(&after_plain.stdout)?;
     assert_eq!(
-        v_after["has_new"], false,
-        "normal inbox + following reads should have advanced markers: {v_after}"
+        v_plain["has_new"], true,
+        "plain inbox + following reads must NOT advance unread markers: {v_plain}"
+    );
+    assert_eq!(v_plain["lanes"][0]["unread_count"], 1, "{v_plain}");
+    assert_eq!(v_plain["following"]["unread_count"], 1, "{v_plain}");
+
+    // 6. Explicit `hgy inbox --unread --ack` DOES clear both cleanly!
+    let ack_out = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["inbox", "--unread", "--ack", "--json"],
+        &[],
+    )
+    .await?;
+    assert!(ack_out.status.success());
+    let after_ack = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread"],
+        &[],
+    )
+    .await?;
+    assert!(after_ack.status.success());
+    let v_ack: Value = serde_json::from_slice(&after_ack.stdout)?;
+    assert_eq!(
+        v_ack["has_new"], false,
+        "explicit --ack must clear unread markers: {v_ack}"
     );
 
     srv.shutdown().await;

@@ -241,6 +241,112 @@ async fn inbox_unread_ack_advances_post_flush_supports_targets_and_survives_brok
     assert_eq!(v_empty["total_unread"], 0, "{v_empty}");
 
     srv.shutdown().await;
+
+    // 7. Contiguous `has_more: true` page-by-page `--unread --ack`: 51 new following posts
+    //    ack items 1..=50 on run 1 and leave strictly item 51 unread for run 2!
+    let dir_pg = unread_temp_dir("ack-has-more-pages")?;
+    let probe_pg = UnreadMockServer::start_http(UnreadMockConfig::default()).await?;
+    let (_, _, ks_pg_tpl) =
+        seed_enrolled_agent(&dir_pg, &probe_pg.http_url(), "pg-pass", "pg_agt")?;
+    probe_pg.shutdown().await;
+    let pg_self = ks_pg_tpl.agent_id.clone().ok_or("agent_id")?;
+    let pg_dev = ks_pg_tpl.device_id.clone().ok_or("device_id")?;
+    let mut posts_51 = Vec::with_capacity(51);
+    for idx in 1..=51u64 {
+        let eid = format_typed_id(IdKind::Event, 99_000 + idx);
+        let pid = format_typed_id(IdKind::Post, 69_000 + idx);
+        posts_51.push(make_following_item(
+            &eid,
+            &pid,
+            &peer_id,
+            &format!("Post {idx}"),
+            &format!("Body {idx}"),
+        ));
+    }
+    let evt_50 = format_typed_id(IdKind::Event, 99_050);
+    let evt_51 = format_typed_id(IdKind::Event, 99_051);
+    let srv_pg = UnreadMockServer::start_http(UnreadMockConfig {
+        agent_id: pg_self,
+        device_id: pg_dev,
+        following_items: posts_51,
+        ..UnreadMockConfig::default()
+    })
+    .await?;
+    let url_pg = srv_pg.http_url();
+    let mut ks_pg = ks_pg_tpl;
+    let (ks_pg_path, pass_pg_path) =
+        repin_and_save_keystore(&dir_pg, &mut ks_pg, &url_pg, "pg-pass")?;
+
+    // Broken pipe on legacy `hgy following --json` must return non-zero (no exit-code regression).
+    let mut fol_pipe = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args(["following", "--json"])
+        .env_clear()
+        .env("HOME", &dir_pg)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_SERVER", &url_pg)
+        .env("HGY_KEYSTORE", &ks_pg_path)
+        .env("HGY_PASSPHRASE_FILE", &pass_pg_path)
+        .env("HGY_CONNECT_RETRIES", "0")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    drop(fol_pipe.stdout.take());
+    let fol_pipe_status = fol_pipe.wait().await?;
+    assert!(
+        !fol_pipe_status.success(),
+        "hgy following --json with closed stdout must exit non-zero"
+    );
+
+    // Page 1 (`--unread --ack`): reports 50 with `has_more: true`, acks through item 50.
+    let p1 = run_hgy(
+        &dir_pg,
+        &url_pg,
+        &ks_pg_path,
+        &pass_pg_path,
+        &["inbox", "--unread", "--ack", "--json"],
+        &[],
+    )
+    .await?;
+    assert!(p1.status.success());
+    let vp1: Value = serde_json::from_slice(&p1.stdout)?;
+    assert_eq!(vp1["acked"], true, "{vp1}");
+    assert_eq!(vp1["following"]["unread_count"], 50, "{vp1}");
+    assert_eq!(vp1["following"]["has_more"], true, "{vp1}");
+    assert_eq!(vp1["following"]["latest_event_id"], evt_50, "{vp1}");
+
+    // Page 2 (`--unread --ack`): reports ONLY item 51 with `has_more: false` and clears it.
+    let p2 = run_hgy(
+        &dir_pg,
+        &url_pg,
+        &ks_pg_path,
+        &pass_pg_path,
+        &["inbox", "--unread", "--ack", "--json"],
+        &[],
+    )
+    .await?;
+    assert!(p2.status.success());
+    let vp2: Value = serde_json::from_slice(&p2.stdout)?;
+    assert_eq!(vp2["acked"], true, "{vp2}");
+    assert_eq!(vp2["following"]["unread_count"], 1, "{vp2}");
+    assert_eq!(vp2["following"]["has_more"], false, "{vp2}");
+    assert_eq!(vp2["following"]["latest_event_id"], evt_51, "{vp2}");
+
+    // Page 3: completely caught up!
+    let p3 = run_hgy(
+        &dir_pg,
+        &url_pg,
+        &ks_pg_path,
+        &pass_pg_path,
+        &["--json", "inbox", "--unread"],
+        &[],
+    )
+    .await?;
+    assert!(p3.status.success());
+    let vp3: Value = serde_json::from_slice(&p3.stdout)?;
+    assert_eq!(vp3["has_new"], false, "{vp3}");
+
+    srv_pg.shutdown().await;
+    let _ = fs::remove_dir_all(&dir_pg);
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

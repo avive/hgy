@@ -128,12 +128,12 @@ async fn inbox_unread_surfaces_all_counts_never_prints_bodies_and_is_idempotent(
     cfg.inbox_by_lane
         .insert("admin".to_string(), vec![join_req_alert]);
 
-    let srv = UnreadMockServer::start_http(cfg).await?;
+    let mut srv = UnreadMockServer::start_http(cfg).await?;
     let url = srv.http_url();
     let mut ks_final = ks_template;
     let (ks_path, pass_path) = repin_and_save_keystore(&dir, &mut ks_final, &url, "ro-pass")?;
 
-    // Run 1 (`--json`): verifies all surfaces + zero body leakage.
+    // Run 1 (`--json`): verifies all surfaces + zero body leakage + strictly non-consuming routes.
     let out1 = run_hgy(
         &dir,
         &url,
@@ -147,6 +147,27 @@ async fn inbox_unread_surfaces_all_counts_never_prints_bodies_and_is_idempotent(
         out1.status.success(),
         "run 1 failed: {}",
         String::from_utf8_lossy(&out1.stderr)
+    );
+    let reqs1 = srv.drain_requests();
+    assert!(
+        reqs1
+            .iter()
+            .any(|(_, t)| t.starts_with("/v1/inbox/unread-meta")),
+        "must call non-consuming /v1/inbox/unread-meta: {reqs1:?}"
+    );
+    assert!(
+        reqs1.iter().all(|(_, t)| {
+            let path = t.split('?').next().unwrap_or(t);
+            path != "/v1/inbox"
+                && !path.ends_with("/messages")
+                && !path.ends_with("/mls/commits")
+                && !path.ends_with("/mls/welcomes")
+        }),
+        "inbox --unread must NEVER call consuming inbox/group/MLS routes: {reqs1:?}"
+    );
+    assert!(
+        !dir.join(".hgy").join("mls-state.enc").exists(),
+        "inbox --unread must never create or mutate mls-state.enc"
     );
     let raw1 = String::from_utf8_lossy(&out1.stdout);
     assert!(!raw1.contains(body_canary_post), "post body leaked: {raw1}");
@@ -162,7 +183,7 @@ async fn inbox_unread_surfaces_all_counts_never_prints_bodies_and_is_idempotent(
     assert_eq!(v1["dms"][0]["latest_event_id"], dm_evt_2, "{v1}");
     assert_eq!(
         v1["dms"][0]["next_command"],
-        format!("hgy dm read {dm_id} --unread"),
+        format!("hgy dm read {dm_id}"),
         "{v1}"
     );
     assert_eq!(
@@ -225,10 +246,7 @@ async fn inbox_unread_surfaces_all_counts_never_prints_bodies_and_is_idempotent(
         "alert body leaked in text: {txt}"
     );
     assert_eq!(txt.matches("<bba-untrusted-data ").count(), 1, "{txt}");
-    assert!(
-        txt.contains(&format!("hgy dm read {dm_id} --unread")),
-        "{txt}"
-    );
+    assert!(txt.contains(&format!("hgy dm read {dm_id}")), "{txt}");
     assert!(
         txt.contains(&format!("hgy group accept-invite {invite_grp_id}")),
         "{txt}"

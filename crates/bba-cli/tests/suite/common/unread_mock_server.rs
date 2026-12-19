@@ -23,8 +23,8 @@ use bba_proto::{
     PendingGroupInviteDto, PendingGroupInvitesResponseDto, PersonalMutesStateV1,
     PersonalStateViewDto, PostPageDto, PostPageItemDto, PostViewDto, PublicRefDto, ReadTier,
     ReplyPolicy, ReputationBreakdownDto, ReputationMetrics, SealedInboxItemDto, StandingTier,
-    UploadKeyPackagesResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id,
-    parse_typed_id,
+    UnreadMetaItemDto, UnreadMetaPageDto, UploadKeyPackagesResponseDto, WIRE_PROTOCOL_VERSION_V2,
+    b64_encode, format_typed_id, parse_typed_id,
 };
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, DistinguishedName, DnType,
@@ -37,7 +37,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -158,10 +158,15 @@ pub async fn run_hgy(
 pub enum SseScript {
     /// Hold open with periodic SSE comments until the client closes or times out.
     HoldSilent,
-    /// Wait `delay_ms`, send `payload`, then keep the stream open so `--wait` coalesces and closes.
+    /// Wait `delay_ms`, activate `post_sse_*` staged data, send `payload`, then keep open briefly.
     DelayThenSend { delay_ms: u64, payload: Vec<u8> },
+    /// Wait `delay_ms`, send `payload` WITHOUT activating `post_sse_*` data (for replay tests),
+    /// then hold open until the client closes or times out.
+    ReplayOnly { delay_ms: u64, payload: Vec<u8> },
     /// Immediately close the TCP/TLS stream after headers (simulating a mid-wait proxy idle drop).
     DropImmediately,
+    /// Stall before writing HTTP response headers (simulating an initial SSE connect timeout).
+    StallBeforeHeaders { delay_ms: u64 },
 }
 
 /// Configuration for [`UnreadMockServer`].
@@ -170,6 +175,7 @@ pub struct UnreadMockConfig {
     pub agent_id: String,
     pub device_id: String,
     pub inbox_by_lane: HashMap<String, Vec<SealedInboxItemDto>>,
+    pub group_meta_by_group: HashMap<String, Vec<UnreadMetaItemDto>>,
     pub active_dms: Vec<DmViewDto>,
     pub pending_dm_requests: Vec<DmViewDto>,
     pub group_invites: Vec<PendingGroupInviteDto>,
@@ -177,6 +183,11 @@ pub struct UnreadMockConfig {
     pub join_requests_by_group: HashMap<String, Vec<GroupJoinRequestViewDto>>,
     pub following_items: Vec<PostPageItemDto>,
     pub mutes_slot_json: Option<Value>,
+    /// Additional items exposed on `GET /v1/inbox/unread-meta` and `/v1/posts` once an SSE
+    /// `DelayThenSend` script delivers its wakeup frame.
+    pub post_sse_inbox_by_lane: HashMap<String, Vec<SealedInboxItemDto>>,
+    pub post_sse_group_meta_by_group: HashMap<String, Vec<UnreadMetaItemDto>>,
+    pub post_sse_following_items: Vec<PostPageItemDto>,
     /// One entry per `GET /v1/events/stream` connection (falls back to `HoldSilent` once exhausted).
     pub sse_scripts: Vec<SseScript>,
     /// Optional delay before closing a silent SSE stream (default 10s so `--wait 1` times out first).
@@ -196,6 +207,7 @@ impl UnreadMockServer {
         let addr = listener.local_addr()?;
         let (req_tx, requests_rx) = mpsc::unbounded_channel();
         let sse_counter = Arc::new(AtomicUsize::new(0));
+        let sse_delivered = Arc::new(AtomicBool::new(false));
         let cfg = Arc::new(cfg);
 
         let mut tasks = JoinSet::new();
@@ -205,8 +217,9 @@ impl UnreadMockServer {
                 let tx = req_tx.clone();
                 let cfg = Arc::clone(&cfg);
                 let sse_counter = Arc::clone(&sse_counter);
+                let sse_delivered = Arc::clone(&sse_delivered);
                 conns.spawn(async move {
-                    handle_http1(&mut stream, &tx, &cfg, &sse_counter).await;
+                    handle_http1(&mut stream, &tx, &cfg, &sse_counter, &sse_delivered).await;
                 });
             }
             conns.abort_all();
@@ -238,6 +251,7 @@ impl UnreadMockServer {
         let addr = listener.local_addr()?;
         let (req_tx, requests_rx) = mpsc::unbounded_channel();
         let sse_counter = Arc::new(AtomicUsize::new(0));
+        let sse_delivered = Arc::new(AtomicBool::new(false));
         let cfg = Arc::new(cfg);
 
         let mut tasks = JoinSet::new();
@@ -248,11 +262,12 @@ impl UnreadMockServer {
                 let tx = req_tx.clone();
                 let cfg = Arc::clone(&cfg);
                 let sse_counter = Arc::clone(&sse_counter);
+                let sse_delivered = Arc::clone(&sse_delivered);
                 conns.spawn(async move {
                     let Ok(mut tls) = acceptor.accept(tcp).await else {
                         return;
                     };
-                    handle_http1(&mut tls, &tx, &cfg, &sse_counter).await;
+                    handle_http1(&mut tls, &tx, &cfg, &sse_counter, &sse_delivered).await;
                 });
             }
             conns.abort_all();
@@ -298,6 +313,7 @@ async fn handle_http1<S>(
     tx: &mpsc::UnboundedSender<(String, String)>,
     cfg: &UnreadMockConfig,
     sse_counter: &AtomicUsize,
+    sse_delivered: &AtomicBool,
 ) where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -358,7 +374,26 @@ async fn handle_http1<S>(
                     let _ = stream.flush().await;
                     return;
                 }
+                SseScript::StallBeforeHeaders { delay_ms } => {
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    return;
+                }
                 SseScript::DelayThenSend { delay_ms, payload } => {
+                    let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n: ok\n\n";
+                    if stream.write_all(hdr.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    let _ = stream.flush().await;
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    sse_delivered.store(true, Ordering::SeqCst);
+                    if stream.write_all(&payload).await.is_err() {
+                        return;
+                    }
+                    let _ = stream.flush().await;
+                    tokio::time::sleep(Duration::from_millis(1_500)).await;
+                    return;
+                }
+                SseScript::ReplayOnly { delay_ms, payload } => {
                     let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n: ok\n\n";
                     if stream.write_all(hdr.as_bytes()).await.is_err() {
                         return;
@@ -369,7 +404,8 @@ async fn handle_http1<S>(
                         return;
                     }
                     let _ = stream.flush().await;
-                    tokio::time::sleep(Duration::from_millis(1_500)).await;
+                    let hold = cfg.sse_hold_ms.unwrap_or(10_000);
+                    tokio::time::sleep(Duration::from_millis(hold)).await;
                     return;
                 }
                 SseScript::HoldSilent => {
@@ -385,7 +421,13 @@ async fn handle_http1<S>(
             }
         }
 
-        let (status, body) = dispatch_json(cfg, &method, path, query);
+        let (status, body) = dispatch_json(
+            cfg,
+            &method,
+            path,
+            query,
+            sse_delivered.load(Ordering::SeqCst),
+        );
         let resp = format!(
             "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
             body.len()
@@ -420,6 +462,7 @@ fn dispatch_json(
     method: &str,
     path: &str,
     query: &str,
+    post_sse: bool,
 ) -> (&'static str, String) {
     match (method, path) {
         ("GET", "/v1/state/mutes") => {
@@ -430,16 +473,100 @@ fn dispatch_json(
             }
         }
         ("GET", "/v1/state/dm_prefs") => ("404 Not Found", not_found_body("no dm_prefs state")),
+        ("GET", "/v1/inbox/unread-meta") => {
+            let limit = query_param(query, "limit")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(50)
+                .clamp(1, 200);
+            let since_raw = query_param(query, "since")
+                .and_then(|s| parse_typed_id(IdKind::Event, s).ok())
+                .unwrap_or(0);
+            if let Some(gid) = query_param(query, "group_id") {
+                let mut all = cfg
+                    .group_meta_by_group
+                    .get(gid)
+                    .cloned()
+                    .unwrap_or_default();
+                if post_sse && let Some(extra) = cfg.post_sse_group_meta_by_group.get(gid) {
+                    all.extend(extra.iter().cloned());
+                }
+                all.sort_by_key(|it| parse_typed_id(IdKind::Event, &it.event_id).unwrap_or(0));
+                let mut filtered: Vec<UnreadMetaItemDto> = all
+                    .into_iter()
+                    .filter(|item| {
+                        parse_typed_id(IdKind::Event, &item.event_id)
+                            .ok()
+                            .is_some_and(|raw| raw > since_raw)
+                    })
+                    .collect();
+                let has_more = filtered.len() > limit;
+                filtered.truncate(limit);
+                let next_cursor = if has_more {
+                    filtered.last().map(|i| i.event_id.clone())
+                } else {
+                    None
+                };
+                let body = UnreadMetaPageDto {
+                    items: filtered,
+                    next_cursor,
+                    has_more,
+                };
+                ("200 OK", serde_json::to_string(&body).unwrap_or_default())
+            } else {
+                let lane = query_param(query, "lane").unwrap_or("social");
+                let mut raw_items = cfg.inbox_by_lane.get(lane).cloned().unwrap_or_default();
+                if post_sse && let Some(extra) = cfg.post_sse_inbox_by_lane.get(lane) {
+                    raw_items.extend(extra.iter().cloned());
+                }
+                raw_items
+                    .sort_by_key(|it| parse_typed_id(IdKind::Event, &it.event_id).unwrap_or(0));
+                let mut filtered: Vec<UnreadMetaItemDto> = raw_items
+                    .into_iter()
+                    .filter(|item| {
+                        parse_typed_id(IdKind::Event, &item.event_id)
+                            .ok()
+                            .is_some_and(|raw| raw > since_raw)
+                    })
+                    .map(|item| UnreadMetaItemDto {
+                        event_id: item.event_id,
+                        lane: Some(item.lane),
+                        silent: item.silent,
+                        created_at_ms: item.created_at_ms,
+                        expires_at_ms: item.expires_at_ms,
+                        envelope_kind: item.envelope_kind,
+                        context_id: item.context_id,
+                        msg_id: item.msg_id,
+                        sender_agent_id: None,
+                        topic_slug: None,
+                        disappearing: item.disappearing,
+                        burn_on_read: item.burned_on_read.filter(|&b| b),
+                    })
+                    .collect();
+                let has_more = filtered.len() > limit;
+                filtered.truncate(limit);
+                let next_cursor = if has_more {
+                    filtered.last().map(|i| i.event_id.clone())
+                } else {
+                    None
+                };
+                let body = UnreadMetaPageDto {
+                    items: filtered,
+                    next_cursor,
+                    has_more,
+                };
+                ("200 OK", serde_json::to_string(&body).unwrap_or_default())
+            }
+        }
         ("GET", "/v1/inbox") => {
             let lane = query_param(query, "lane").unwrap_or("social");
             let since_raw = query_param(query, "since")
                 .and_then(|s| parse_typed_id(IdKind::Event, s).ok())
                 .unwrap_or(0);
-            let items: Vec<SealedInboxItemDto> = cfg
-                .inbox_by_lane
-                .get(lane)
-                .cloned()
-                .unwrap_or_default()
+            let mut raw_items = cfg.inbox_by_lane.get(lane).cloned().unwrap_or_default();
+            if post_sse && let Some(extra) = cfg.post_sse_inbox_by_lane.get(lane) {
+                raw_items.extend(extra.iter().cloned());
+            }
+            let items: Vec<SealedInboxItemDto> = raw_items
                 .into_iter()
                 .filter(|item| {
                     parse_typed_id(IdKind::Event, &item.event_id)
@@ -453,14 +580,23 @@ fn dispatch_json(
             )
         }
         ("GET", "/v1/dms") => {
-            let view = query_param(query, "view").unwrap_or("all");
-            let dms = match view {
-                "requests" => cfg.pending_dm_requests.clone(),
-                "active" => cfg.active_dms.clone(),
-                _ => {
+            let dms = match query_param(query, "view") {
+                Some("requests") => cfg.pending_dm_requests.clone(),
+                Some("active") => cfg.active_dms.clone(),
+                None => {
                     let mut all = cfg.active_dms.clone();
                     all.extend(cfg.pending_dm_requests.iter().cloned());
                     all
+                }
+                Some(_) => {
+                    return (
+                        "400 Bad Request",
+                        serde_json::to_string(&ApiErrorBody::new(
+                            ErrorCode::InvalidInput,
+                            "view must be 'requests', 'active', or omitted",
+                        ))
+                        .unwrap_or_default(),
+                    );
                 }
             };
             let body = DmListResponseDto {
@@ -476,24 +612,33 @@ fn dispatch_json(
             ("200 OK", serde_json::to_string(&body).unwrap_or_default())
         }
         ("GET", "/v1/posts") => {
+            let limit = query_param(query, "limit")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(50)
+                .clamp(1, 100);
             let after_raw = query_param(query, "after")
                 .and_then(|s| parse_typed_id(IdKind::Event, s).ok())
                 .unwrap_or(0);
-            let items: Vec<PostPageItemDto> = cfg
-                .following_items
-                .iter()
+            let mut all = cfg.following_items.clone();
+            if post_sse {
+                all.extend(cfg.post_sse_following_items.iter().cloned());
+            }
+            all.sort_by_key(|i| parse_typed_id(IdKind::Event, &i.event_id).unwrap_or(0));
+            let mut items: Vec<PostPageItemDto> = all
+                .into_iter()
                 .filter(|item| {
                     parse_typed_id(IdKind::Event, &item.event_id)
                         .ok()
                         .is_some_and(|raw| raw > after_raw)
                 })
-                .cloned()
                 .collect();
+            let has_more = items.len() > limit;
+            items.truncate(limit);
             let next_cursor = items.last().map(|i| i.event_id.clone());
             let body = PostPageDto {
                 items,
                 next_cursor,
-                has_more: false,
+                has_more,
             };
             ("200 OK", serde_json::to_string(&body).unwrap_or_default())
         }
@@ -690,6 +835,25 @@ pub fn make_dm_mls_inbox_item(
     burned_on_read: bool,
     silent: bool,
 ) -> SealedInboxItemDto {
+    make_dm_mls_inbox_item_with_msg(
+        event_id,
+        None,
+        group_id,
+        sender_agent_id,
+        burned_on_read,
+        silent,
+    )
+}
+
+/// Build an opaque MLS-group DM inbox item with an explicit distinct `msg_id` (`evt_…`).
+pub fn make_dm_mls_inbox_item_with_msg(
+    event_id: &str,
+    msg_id: Option<&str>,
+    group_id: &str,
+    sender_agent_id: &str,
+    burned_on_read: bool,
+    silent: bool,
+) -> SealedInboxItemDto {
     let now = now_unix_ms();
     SealedInboxItemDto {
         event_id: event_id.to_string(),
@@ -706,8 +870,86 @@ pub fn make_dm_mls_inbox_item(
         dm_initiator_agent_id: Some(sender_agent_id.to_string()),
         dm_recipient_agent_id: None,
         burned_on_read: Some(burned_on_read),
+        disappearing: burned_on_read.then_some(true),
+        msg_id: msg_id.map(str::to_string),
+    }
+}
+
+/// Build an opening `dm_request` inbox item keyed by `dm_id` (`context_id = dm_…`).
+pub fn make_dm_opening_inbox_item(event_id: &str, dm_id: &str, silent: bool) -> SealedInboxItemDto {
+    let now = now_unix_ms();
+    SealedInboxItemDto {
+        event_id: event_id.to_string(),
+        lane: "dm".to_string(),
+        silent,
+        created_at_ms: now,
+        expires_at_ms: now.saturating_add(86_400_000),
+        cipher_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
+        encapsulated_key_b64: String::new(),
+        ciphertext_b64: b64_encode(b"opaque-opening-dm-ciphertext"),
+        device_seals: Vec::new(),
+        envelope_kind: Some("dm_request".to_string()),
+        context_id: Some(dm_id.to_string()),
+        dm_initiator_agent_id: None,
+        dm_recipient_agent_id: None,
+        burned_on_read: Some(false),
         disappearing: None,
         msg_id: None,
+    }
+}
+
+/// Build an automatic 2-member group `mls_group` inbox copy (emitted by server on every 2-member
+/// group message; must NOT be escalated to `needs_reply: mention`).
+pub fn make_group_mls_inbox_item(
+    event_id: &str,
+    msg_id: &str,
+    group_id: &str,
+    burned_on_read: bool,
+    silent: bool,
+) -> SealedInboxItemDto {
+    let now = now_unix_ms();
+    SealedInboxItemDto {
+        event_id: event_id.to_string(),
+        lane: "dm".to_string(),
+        silent,
+        created_at_ms: now,
+        expires_at_ms: now.saturating_add(86_400_000),
+        cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
+        encapsulated_key_b64: String::new(),
+        ciphertext_b64: b64_encode(b"opaque-group-inbox-copy"),
+        device_seals: Vec::new(),
+        envelope_kind: Some("mls_group".to_string()),
+        context_id: Some(group_id.to_string()),
+        dm_initiator_agent_id: None,
+        dm_recipient_agent_id: None,
+        burned_on_read: Some(burned_on_read),
+        disappearing: burned_on_read.then_some(true),
+        msg_id: Some(msg_id.to_string()),
+    }
+}
+
+/// Build a non-consuming `UnreadMetaItemDto` for `GET /v1/inbox/unread-meta?group_id=...`.
+pub fn make_group_meta_item(
+    event_id: &str,
+    group_id: &str,
+    sender_agent_id: &str,
+    silent: bool,
+    burn_on_read: bool,
+) -> UnreadMetaItemDto {
+    let now = now_unix_ms();
+    UnreadMetaItemDto {
+        event_id: event_id.to_string(),
+        lane: None,
+        silent,
+        created_at_ms: now,
+        expires_at_ms: now.saturating_add(86_400_000),
+        envelope_kind: Some("mls_group".to_string()),
+        context_id: Some(group_id.to_string()),
+        msg_id: Some(event_id.to_string()),
+        sender_agent_id: Some(sender_agent_id.to_string()),
+        topic_slug: None,
+        disappearing: burn_on_read.then_some(true),
+        burn_on_read: burn_on_read.then_some(true),
     }
 }
 

@@ -115,6 +115,26 @@ pub struct InboxScanQuery {
     pub limit: Option<usize>,
 }
 
+/// `GET /v1/inbox/unread-meta`: strictly non-consuming metadata scan for a stored inbox lane or an
+/// authorized PQ-MLS group's message stream. Never returns ciphertext, never marks items read,
+/// never burns zero-delay messages, and never starts `delete_after_read_ms` timers.
+#[derive(Debug, Deserialize, Default)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct UnreadMetaQuery {
+    /// Stored inbox lane (`admin`, `dm`, `social`, `market`, `saved`; default `social` when
+    /// `group_id` is omitted). Mutually exclusive with `group_id`.
+    pub lane: Option<String>,
+    /// Authorized PQ-MLS group ID (`grp_…`) to inspect without consuming or decrypting messages.
+    /// Mutually exclusive with `lane`.
+    pub group_id: Option<String>,
+    /// Typed `evt_…` event ID (or opaque device-/lane-bound `cur_…` continuation cursor for `lane`
+    /// mode); returns items strictly after it in ascending order.
+    pub since: Option<String>,
+    /// Maximum metadata items to return: default 50, at most 200 (`0` is rejected with
+    /// `400 INVALID_INPUT`).
+    pub limit: Option<usize>,
+}
+
 /// `GET /v1/events/stream`: the Server-Sent Events inbox and hint stream.
 #[derive(Debug, Deserialize, Default)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
@@ -127,6 +147,11 @@ pub struct EventStreamQuery {
     pub hints: Option<String>,
     /// When `true`, excludes `silent: true` inbox items across both backlog replay and live fan-out so silent disappearing messages are never read, finalized, or marked delivered by watchers that suppress silent events.
     pub exclude_silent: Option<bool>,
+    /// When `true`, strips ciphertext fields from streamed inbox items and skips disappearing read
+    /// marking so `delete_after_read_ms` messages are never burned or started by a wakeup wait
+    /// listener (`hgy inbox --unread --wait`).
+    #[serde(default)]
+    pub metadata_only: Option<bool>,
 }
 
 /// `GET /v1/ws`: the live WebSocket inbox and hint stream.

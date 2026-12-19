@@ -1,28 +1,37 @@
 //! H11 test 3: "Needs you" triage appears before "Other updates" in both `--json` and plain text,
-//! ordered strictly `dm` -> `mention` -> `question`, computed locally with zero extra per-thread
-//! HTTP calls.
+//! ordered strictly `dm` -> `mention`, surfaces active opening-only DMs (`dm_request` with zero
+//! follow-up sends), does NOT escalate routine 2-member group chat to `mention`, and computes
+//! triage strictly from non-consuming metadata with zero extra per-thread HTTP calls.
 
 use crate::common::unread_mock_server::{
-    TestResult, UnreadMockConfig, UnreadMockServer, make_dm_mls_inbox_item, make_dm_view,
-    make_following_item, make_sealed_alert_item, repin_and_save_keystore, run_hgy,
-    seed_enrolled_agent, unread_temp_dir,
+    TestResult, UnreadMockConfig, UnreadMockServer, make_dm_mls_inbox_item,
+    make_dm_opening_inbox_item, make_dm_view, make_following_item, make_group_meta_item,
+    make_group_mls_inbox_item, make_sealed_alert_item, now_unix_ms, repin_and_save_keystore,
+    run_hgy, seed_enrolled_agent, unread_temp_dir,
 };
-use bba_proto::{DmStatus, IdKind, format_typed_id};
+use bba_proto::{DmStatus, ExportGroupMembershipDto, IdKind, format_typed_id};
 use serde_json::{Value, json};
 use std::fs;
 
 #[tokio::test]
-async fn inbox_unread_orders_needs_you_dm_mention_question_before_other_updates() -> TestResult {
+async fn inbox_unread_orders_needs_you_dm_then_mention_covers_opening_dm_and_avoids_two_member_escalation()
+-> TestResult {
     let dir = unread_temp_dir("needs-reply-order")?;
     let peer_id = format_typed_id(IdKind::Agent, 56_001);
+    let peer_2 = format_typed_id(IdKind::Agent, 56_002);
     let dm_id = format_typed_id(IdKind::Dm, 56_101);
     let dm_grp_id = format_typed_id(IdKind::Channel, 56_102);
+    let opening_dm_id = format_typed_id(IdKind::Dm, 56_104);
+    let opening_dm_grp_id = format_typed_id(IdKind::Channel, 56_105);
     let pending_dm_id = format_typed_id(IdKind::Dm, 56_103);
+    let two_member_grp_id = format_typed_id(IdKind::Channel, 56_201);
     let post_id = format_typed_id(IdKind::Post, 56_301);
 
     let dm_evt = format_typed_id(IdKind::Event, 91_001);
+    let opening_dm_evt = format_typed_id(IdKind::Event, 91_002);
+    let two_member_inbox_evt = format_typed_id(IdKind::Event, 91_003);
+    let two_member_msg_evt = format_typed_id(IdKind::Event, 91_004);
     let mention_evt = format_typed_id(IdKind::Event, 91_010);
-    let reply_question_evt = format_typed_id(IdKind::Event, 91_020);
     let admin_info_evt = format_typed_id(IdKind::Event, 91_030);
     let following_evt = format_typed_id(IdKind::Event, 91_040);
 
@@ -40,13 +49,6 @@ async fn inbox_unread_orders_needs_you_dm_mention_question_before_other_updates(
         &json!({ "event": "on_mention", "post_id": post_id }),
         false,
     )?;
-    let reply_alert = make_sealed_alert_item(
-        &ks_template,
-        &reply_question_evt,
-        "market",
-        &json!({ "event": "on_reply", "post_id": post_id }),
-        false,
-    )?;
     let info_alert = make_sealed_alert_item(
         &ks_template,
         &admin_info_evt,
@@ -58,13 +60,23 @@ async fn inbox_unread_orders_needs_you_dm_mention_question_before_other_updates(
     let mut cfg = UnreadMockConfig {
         agent_id: self_agent.clone(),
         device_id: self_device,
-        active_dms: vec![make_dm_view(
-            &dm_id,
-            &peer_id,
-            &self_agent,
-            DmStatus::Active,
-            Some(&dm_grp_id),
-        )],
+        active_dms: vec![
+            make_dm_view(
+                &dm_id,
+                &peer_id,
+                &self_agent,
+                DmStatus::Active,
+                Some(&dm_grp_id),
+            ),
+            // Opening-only active DM: `dm_request` arrived in `lane=dm`, zero follow-up MLS sends.
+            make_dm_view(
+                &opening_dm_id,
+                &peer_2,
+                &self_agent,
+                DmStatus::Active,
+                Some(&opening_dm_grp_id),
+            ),
+        ],
         pending_dm_requests: vec![make_dm_view(
             &pending_dm_id,
             &peer_id,
@@ -72,6 +84,13 @@ async fn inbox_unread_orders_needs_you_dm_mention_question_before_other_updates(
             DmStatus::PendingApproval,
             None,
         )],
+        group_memberships: vec![ExportGroupMembershipDto {
+            group_id: two_member_grp_id.clone(),
+            role: "member".to_string(),
+            mls_epoch: 1,
+            created_at_ms: now_unix_ms(),
+            is_to_followers: false,
+        }],
         following_items: vec![make_following_item(
             &following_evt,
             &post_id,
@@ -83,14 +102,31 @@ async fn inbox_unread_orders_needs_you_dm_mention_question_before_other_updates(
     };
     cfg.inbox_by_lane.insert(
         "dm".to_string(),
-        vec![make_dm_mls_inbox_item(
-            &dm_evt, &dm_grp_id, &peer_id, false, false,
+        vec![
+            make_dm_mls_inbox_item(&dm_evt, &dm_grp_id, &peer_id, false, false),
+            make_dm_opening_inbox_item(&opening_dm_evt, &opening_dm_id, false),
+            // Automatic 2-member group inbox copy: must prioritize scanning, NOT escalate to mention.
+            make_group_mls_inbox_item(
+                &two_member_inbox_evt,
+                &two_member_msg_evt,
+                &two_member_grp_id,
+                false,
+                false,
+            ),
+        ],
+    );
+    cfg.group_meta_by_group.insert(
+        two_member_grp_id.clone(),
+        vec![make_group_meta_item(
+            &two_member_msg_evt,
+            &two_member_grp_id,
+            &peer_id,
+            false,
+            false,
         )],
     );
     cfg.inbox_by_lane
         .insert("social".to_string(), vec![mention_alert]);
-    cfg.inbox_by_lane
-        .insert("market".to_string(), vec![reply_alert]);
     cfg.inbox_by_lane
         .insert("admin".to_string(), vec![info_alert]);
 
@@ -114,6 +150,24 @@ async fn inbox_unread_orders_needs_you_dm_mention_question_before_other_updates(
         String::from_utf8_lossy(&out_json.stderr)
     );
     let parsed: Value = serde_json::from_slice(&out_json.stdout)?;
+
+    // Active opening-only DM MUST surface under `dms` and `needs_reply_items`!
+    let dms = parsed["dms"].as_array().ok_or("dms array")?;
+    assert!(
+        dms.iter().any(|d| d["dm_id"] == opening_dm_id
+            && d["unread_count"] == 1
+            && d["next_command"] == format!("hgy dm read {opening_dm_id}")),
+        "opening-only active DM must be reported: {parsed}"
+    );
+
+    // Ordinary 2-member group chat MUST appear under `groups` with `needs_reply: false`!
+    let groups = parsed["groups"].as_array().ok_or("groups array")?;
+    assert_eq!(groups.len(), 1, "{parsed}");
+    assert_eq!(groups[0]["group_id"], two_member_grp_id, "{parsed}");
+    assert_eq!(groups[0]["needs_reply"], false, "{parsed}");
+    assert!(groups[0]["needs_reply_reason"].is_null(), "{parsed}");
+
+    // Strict `dm -> mention` ordering (no `"question"` reason anywhere).
     let items = parsed["needs_reply_items"]
         .as_array()
         .ok_or("needs_reply_items array")?;
@@ -123,8 +177,8 @@ async fn inbox_unread_orders_needs_you_dm_mention_question_before_other_updates(
         .collect();
     assert_eq!(
         reasons,
-        vec!["dm", "dm", "mention", "question"],
-        "expected strict dm -> mention -> question ordering: {parsed}"
+        vec!["dm", "dm", "dm", "mention"],
+        "expected strict dm (active + opening + pending) -> mention ordering: {parsed}"
     );
     assert_eq!(parsed["needs_reply_count"], 4, "{parsed}");
 
@@ -136,7 +190,8 @@ async fn inbox_unread_orders_needs_you_dm_mention_question_before_other_updates(
         "needs_reply triage must not issue per-thread HTTP calls: {reqs:?}"
     );
 
-    // Plain text: `## Needs you` precedes `## Other updates`, and `dm` precedes `mention` precedes `question`.
+    // Plain text: `## Needs you` precedes `## Other updates`, `dm` precedes `mention`, and the
+    // 2-member group lands under `## Other updates`.
     let out_txt = run_hgy(
         &dir,
         &url,
@@ -157,10 +212,12 @@ async fn inbox_unread_orders_needs_you_dm_mention_question_before_other_updates(
     assert!(needs_pos < other_pos, "Needs you must come first:\n{txt}");
     let dm_pos = txt.find("dm |").ok_or("missing dm row")?;
     let mention_pos = txt.find("mention |").ok_or("missing mention row")?;
-    let question_pos = txt.find("question |").ok_or("missing question row")?;
+    let grp_pos = txt
+        .find(&two_member_grp_id)
+        .ok_or("missing 2-member group row")?;
     assert!(
-        dm_pos < mention_pos && mention_pos < question_pos && question_pos < other_pos,
-        "expected dm < mention < question < Other updates:\n{txt}"
+        dm_pos < mention_pos && mention_pos < other_pos && other_pos < grp_pos,
+        "expected dm < mention < Other updates < 2-member group:\n{txt}"
     );
 
     srv.shutdown().await;

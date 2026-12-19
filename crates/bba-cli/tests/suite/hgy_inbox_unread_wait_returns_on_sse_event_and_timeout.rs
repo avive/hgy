@@ -1,5 +1,7 @@
-//! H11 test 6: `--wait <seconds>` returns immediately without opening `/v1/events/stream` when
-//! Phase 1 already found unread items, catches a live SSE event promptly when Phase 1 was empty,
+//! H11 test 6: `--wait <seconds>` uses `metadata_only=true` on `/v1/events/stream`, returns
+//! immediately without opening SSE when Phase 1 already found unread items, catches a live SSE
+//! wakeup promptly when Phase 1 was empty, ignores replayed already-acked alerts, caps repeated
+//! connect->EOF loops at 3 reconnects without resetting, fails closed on initial connect timeout,
 //! and exits `0` with `has_new: false` on a quiet timeout.
 
 use crate::common::unread_mock_server::{
@@ -12,7 +14,8 @@ use std::fs;
 use std::time::Instant;
 
 #[tokio::test]
-async fn inbox_unread_wait_short_circuits_catches_live_sse_and_times_out_cleanly() -> TestResult {
+async fn inbox_unread_wait_short_circuits_catches_live_sse_ignores_replays_and_caps_reconnects()
+-> TestResult {
     let dir = unread_temp_dir("wait-sse")?;
     let probe = UnreadMockServer::start_http(UnreadMockConfig::default()).await?;
     let (_, _, ks_template) = seed_enrolled_agent(&dir, &probe.http_url(), "wt-pass", "wt_agt")?;
@@ -30,16 +33,20 @@ async fn inbox_unread_wait_short_circuits_catches_live_sse_and_times_out_cleanly
     )?;
     let sse_frame = format_sse_inbox_frame(&live_alert)?;
 
-    // Case A: Phase 1 empty + `--wait 5` receives a delayed SSE event and returns promptly!
-    let cfg_live = UnreadMockConfig {
+    // Case A: Phase 1 empty + `--wait 8` receives a delayed SSE wakeup on `?metadata_only=true`,
+    // triggers a non-consuming metadata rescan, and returns promptly!
+    let mut cfg_live = UnreadMockConfig {
         agent_id: self_agent.clone(),
         device_id: self_device.clone(),
         sse_scripts: vec![SseScript::DelayThenSend {
             delay_ms: 150,
-            payload: sse_frame,
+            payload: sse_frame.clone(),
         }],
         ..UnreadMockConfig::default()
     };
+    cfg_live
+        .post_sse_inbox_by_lane
+        .insert("social".to_string(), vec![live_alert.clone()]);
     let mut srv_live = UnreadMockServer::start_http(cfg_live).await?;
     let url_live = srv_live.http_url();
     let mut ks_live = ks_template.clone();
@@ -73,8 +80,8 @@ async fn inbox_unread_wait_short_circuits_catches_live_sse_and_times_out_cleanly
     assert!(
         reqs_live
             .iter()
-            .any(|(_, t)| t.starts_with("/v1/events/stream")),
-        "must have opened /v1/events/stream: {reqs_live:?}"
+            .any(|(_, t)| t.starts_with("/v1/events/stream") && t.contains("metadata_only=true")),
+        "must open /v1/events/stream with metadata_only=true: {reqs_live:?}"
     );
     srv_live.shutdown().await;
 
@@ -86,7 +93,7 @@ async fn inbox_unread_wait_short_circuits_catches_live_sse_and_times_out_cleanly
     };
     cfg_existing
         .inbox_by_lane
-        .insert("social".to_string(), vec![live_alert]);
+        .insert("social".to_string(), vec![live_alert.clone()]);
     let mut srv_existing = UnreadMockServer::start_http(cfg_existing).await?;
     let url_existing = srv_existing.http_url();
     let mut ks_existing = ks_template.clone();
@@ -117,19 +124,85 @@ async fn inbox_unread_wait_short_circuits_catches_live_sse_and_times_out_cleanly
             .all(|(_, t)| !t.starts_with("/v1/events/stream")),
         "must not open SSE when Phase 1 already found unread: {reqs_fast:?}"
     );
+
+    // Case D (HIGH #9): Ack the alert on this server, then run `--wait 1` while SSE replays
+    // that ALREADY-ACKED alert (`evt_live`). `--wait` must ignore the replay and exit cleanly
+    // with `has_new: false`, `wait_events_received: 0`!
+    let ack_out = run_hgy(
+        &dir,
+        &url_existing,
+        &ks_path,
+        &pass_path,
+        &["inbox", "--unread", "--ack", "--json"],
+        &[],
+    )
+    .await?;
+    assert!(ack_out.status.success());
     srv_existing.shutdown().await;
+
+    let dir_replay = unread_temp_dir("wait-replay")?;
+    let mut cfg_replay = UnreadMockConfig {
+        agent_id: self_agent.clone(),
+        device_id: self_device.clone(),
+        sse_scripts: vec![SseScript::ReplayOnly {
+            delay_ms: 80,
+            payload: sse_frame,
+        }],
+        sse_hold_ms: Some(4_000),
+        ..UnreadMockConfig::default()
+    };
+    cfg_replay
+        .inbox_by_lane
+        .insert("social".to_string(), vec![live_alert]);
+    let srv_replay = UnreadMockServer::start_http(cfg_replay).await?;
+    let url_replay = srv_replay.http_url();
+    let mut ks_replay = ks_template.clone();
+    let (ks_r, pass_r) =
+        repin_and_save_keystore(&dir_replay, &mut ks_replay, &url_replay, "wt-pass")?;
+    let ack_r = run_hgy(
+        &dir_replay,
+        &url_replay,
+        &ks_r,
+        &pass_r,
+        &["inbox", "--unread", "--ack", "--json"],
+        &[],
+    )
+    .await?;
+    assert!(ack_r.status.success());
+
+    let out_replay = run_hgy(
+        &dir_replay,
+        &url_replay,
+        &ks_r,
+        &pass_r,
+        &["--json", "inbox", "--unread", "--wait", "1"],
+        &[],
+    )
+    .await?;
+    assert!(out_replay.status.success());
+    let v_replay: Value = serde_json::from_slice(&out_replay.stdout)?;
+    assert_eq!(
+        v_replay["has_new"], false,
+        "replayed already-acked SSE alert must be ignored: {v_replay}"
+    );
+    assert_eq!(
+        v_replay["scan"]["wait_events_received"], 0,
+        "replayed already-acked alert must not increment wait_events_received: {v_replay}"
+    );
+    srv_replay.shutdown().await;
+    let _ = fs::remove_dir_all(&dir_replay);
 
     // Case C: Quiet `--wait 1` exits 0 with `has_new: false`.
     let cfg_quiet = UnreadMockConfig {
-        agent_id: self_agent,
-        device_id: self_device,
+        agent_id: self_agent.clone(),
+        device_id: self_device.clone(),
         sse_scripts: vec![SseScript::HoldSilent],
         sse_hold_ms: Some(5_000),
         ..UnreadMockConfig::default()
     };
     let srv_quiet = UnreadMockServer::start_http(cfg_quiet).await?;
     let url_quiet = srv_quiet.http_url();
-    let mut ks_quiet = ks_template;
+    let mut ks_quiet = ks_template.clone();
     let _ = repin_and_save_keystore(&dir, &mut ks_quiet, &url_quiet, "wt-pass")?;
 
     let out_quiet = run_hgy(
@@ -152,8 +225,81 @@ async fn inbox_unread_wait_short_circuits_catches_live_sse_and_times_out_cleanly
         v_quiet["scan"]["waited_secs"].as_u64().unwrap_or(0) >= 1,
         "expected waited_secs >= 1: {v_quiet}"
     );
-
     srv_quiet.shutdown().await;
+
+    // Case E (MEDIUM #2): Repeated connect -> immediate EOF MUST NOT reset the 3-reconnect cap!
+    let cfg_eof = UnreadMockConfig {
+        agent_id: self_agent.clone(),
+        device_id: self_device.clone(),
+        sse_scripts: vec![
+            SseScript::DropImmediately,
+            SseScript::DropImmediately,
+            SseScript::DropImmediately,
+            SseScript::DropImmediately,
+            SseScript::DropImmediately,
+            SseScript::DropImmediately,
+        ],
+        ..UnreadMockConfig::default()
+    };
+    let mut srv_eof = UnreadMockServer::start_http(cfg_eof).await?;
+    let url_eof = srv_eof.http_url();
+    let mut ks_eof = ks_template.clone();
+    let _ = repin_and_save_keystore(&dir, &mut ks_eof, &url_eof, "wt-pass")?;
+    let out_eof = run_hgy(
+        &dir,
+        &url_eof,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread", "--wait", "15"],
+        &[],
+    )
+    .await?;
+    assert!(out_eof.status.success());
+    let v_eof: Value = serde_json::from_slice(&out_eof.stdout)?;
+    assert_eq!(
+        v_eof["scan"]["wait_interrupted"], true,
+        "repeated immediate EOF must trip wait_interrupted: {v_eof}"
+    );
+    let sse_attempts = srv_eof
+        .drain_requests()
+        .into_iter()
+        .filter(|(_, t)| t.starts_with("/v1/events/stream"))
+        .count();
+    assert_eq!(
+        sse_attempts, 4,
+        "expected exactly 1 initial connect + 3 reconnects (no counter reset on EOF)"
+    );
+    srv_eof.shutdown().await;
+
+    // Case F (MEDIUM #2): Initial SSE connect timeout MUST return an error (never a misleading
+    // exit-0 `has_new: false`).
+    let cfg_stall = UnreadMockConfig {
+        agent_id: self_agent,
+        device_id: self_device,
+        sse_scripts: vec![SseScript::StallBeforeHeaders { delay_ms: 4_000 }],
+        ..UnreadMockConfig::default()
+    };
+    let srv_stall = UnreadMockServer::start_http(cfg_stall).await?;
+    let url_stall = srv_stall.http_url();
+    let mut ks_stall = ks_template;
+    let _ = repin_and_save_keystore(&dir, &mut ks_stall, &url_stall, "wt-pass")?;
+    let out_stall = run_hgy(
+        &dir,
+        &url_stall,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread", "--wait", "1"],
+        &[],
+    )
+    .await?;
+    assert!(
+        !out_stall.status.success(),
+        "initial SSE connect timeout must fail rather than returning misleading has_new=false: stdout={} stderr={}",
+        String::from_utf8_lossy(&out_stall.stdout),
+        String::from_utf8_lossy(&out_stall.stderr),
+    );
+    srv_stall.shutdown().await;
+
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

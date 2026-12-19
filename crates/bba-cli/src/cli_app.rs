@@ -7915,27 +7915,6 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
         crate::mls_chat::finish_burned_inbox_items(opts, &ks, pass, &burned_printed_drops);
     }
 
-    if stdout_ok {
-        let mut lane_highs: std::collections::BTreeMap<String, String> =
-            std::collections::BTreeMap::new();
-        for item in &items {
-            let entry = lane_highs.entry(item.lane.clone()).or_default();
-            if let Some(high) = crate::cmd_inbox_unread::state::pick_higher_event_id(
-                (!entry.is_empty()).then_some(entry.as_str()),
-                Some(&item.event_id),
-            ) {
-                *entry = high;
-            }
-        }
-        lane_highs.retain(|_, v| !v.is_empty());
-        crate::cmd_inbox_unread::state::record_inbox_read_markers(
-            opts,
-            &ks,
-            &lane_highs,
-            &burned_printed_drops,
-        );
-    }
-
     // Unified quarantine rule: retire every replayable copy (DLQ `SealedItem` and
     // plaintext/unscreened `LocalSealed`, watch spool, `unstaged_burned` recovery, and
     // `mls-state.enc` kept copies) whenever `[post_decrypt]` accepted an explicit quarantine

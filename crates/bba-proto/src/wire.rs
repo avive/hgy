@@ -1236,6 +1236,57 @@ pub struct SealedInboxItemDto {
     pub msg_id: Option<String>,
 }
 
+/// Strictly non-consuming metadata entry returned by `GET /v1/inbox/unread-meta`.
+///
+/// Carries only identifiers, timestamps, visibility flags, and envelope routing metadata already
+/// exposed by `GET /v1/inbox` and `GET /v1/groups/{id}/messages`, never ciphertext or message
+/// content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct UnreadMetaItemDto {
+    pub event_id: String,
+    /// Stored inbox lane name (`admin`, `dm`, `social`, `market`, `saved`); omitted on `group_id`
+    /// scans.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane: Option<String>,
+    pub silent: bool,
+    pub created_at_ms: u64,
+    pub expires_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub envelope_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_id: Option<String>,
+    /// Underlying group/DM message ID (`evt_…`) on `mls_group` inbox copies and `group_id` scans.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub msg_id: Option<String>,
+    /// Sender agent ID (`agt_…`) on `group_id` scans (so callers skip their own sent messages
+    /// without decrypting).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_agent_id: Option<String>,
+    /// Optional server-side topic slug on `group_id` scans.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic_slug: Option<String>,
+    /// `true` when this item carries a disappearing timer (`delete_after_read_ms` or
+    /// `auto_delete_ttl_ms`). Omitted otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disappearing: Option<bool>,
+    /// `true` strictly when this item has a zero-delay `delete_after_read_ms == Some(0)` timer
+    /// (will burn once actually read via `GET /v1/inbox` or `GET /v1/groups/{id}/messages`).
+    /// Omitted otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub burn_on_read: Option<bool>,
+}
+
+/// Paginated response from `GET /v1/inbox/unread-meta`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct UnreadMetaPageDto {
+    pub items: Vec<UnreadMetaItemDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    pub has_more: bool,
+}
+
 /// Opaque PQ-HPKE synced personal client state blob (`bookmarks`, `mutes`, `dm_prefs`, `folders`,
 /// `market_prefs`, `sync_keys`, `profile_hidden`, `item_keys`, `feeds`).
 #[derive(Debug, Clone, Serialize, Deserialize)]

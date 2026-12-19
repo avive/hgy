@@ -32,7 +32,7 @@ async fn inbox_unread_wait_tunnels_proxy_reconnects_on_drop_and_aborts_on_403() 
 
     // 1. Tunnel through CONNECT proxy; first SSE stream drops immediately (simulating idle proxy
     //    reset), second SSE stream delivers the live alert cleanly!
-    let cfg = UnreadMockConfig {
+    let mut cfg = UnreadMockConfig {
         agent_id: self_agent,
         device_id: self_device,
         sse_scripts: vec![
@@ -44,6 +44,8 @@ async fn inbox_unread_wait_tunnels_proxy_reconnects_on_drop_and_aborts_on_403() 
         ],
         ..UnreadMockConfig::default()
     };
+    cfg.post_sse_inbox_by_lane
+        .insert("social".to_string(), vec![live_alert]);
     let srv = UnreadMockServer::start_https(&dir, cfg).await?;
     let ca_str = srv
         .ca_pem_path()

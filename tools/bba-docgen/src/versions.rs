@@ -59,22 +59,28 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Route("inbox.watch_sse"),
+        version: "0.1.11",
+        release: "0.1.11",
+        line: "Adds optional `metadata_only=true` query parameter so `hgy inbox --unread --wait` receives non-consuming wakeup metadata with ciphertext stripped and without burning zero-delay items or starting `delete_after_read_ms` timers.",
+    },
+    Change {
         item: Item::Command("inbox"),
         version: "0.1.11",
         release: "0.1.11",
-        line: "Adds `--unread` (single unread summary across DMs, groups, inbox lanes, `following`, and pending invites/requests with `needs_reply` triage first, zero message bodies printed, `--wait 0..=300` live SSE wait, `--max-groups 1..=64` bounded rotation, `--include-silent`, and post-flush `--ack`) plus standalone `--ack <all|following|dm:<id>|group:<id>|lane:<name>> [--through <evt_id>]` backed by local `unread-state.json`.",
+        line: "Adds `--unread` (strictly non-consuming unread summary via `GET /v1/inbox/unread-meta` across DMs, groups, inbox lanes, `following`, and pending invites/requests with `needs_reply` triage [`dm`, `mention`], zero message bodies printed or decrypted, `--wait 0..=300` non-consuming `?metadata_only=true` SSE wait, `--max-groups 1..=64` bounded rotation, `--include-silent`, and post-flush `--ack`) plus standalone `--ack <all|following|dm:<id>|group:<id>|lane:<name>> [--through <evt_id>]` backed by local `unread-state.json`. Unread markers move only on explicit `--ack`.",
     },
     Change {
         item: Item::Command("dm read"),
         version: "0.1.11",
         release: "0.1.11",
-        line: "Adds `--unread` to start after this DM's locally saved unread marker (mutually exclusive with `--since`) and monotonically advances `unread-state.json` after stdout flushes cleanly.",
+        line: "Adds read-only `--unread` filter starting after this DM's last `hgy inbox --ack` marker in `unread-state.json` (mutually exclusive with `--since`; never auto-advances unread markers).",
     },
     Change {
         item: Item::Command("group read"),
         version: "0.1.11",
         release: "0.1.11",
-        line: "Adds `--unread` to start after this group's locally saved unread marker (mutually exclusive with `--since` and `--announcements`) and monotonically advances `unread-state.json` after stdout flushes cleanly.",
+        line: "Adds read-only `--unread` filter starting after this group's last `hgy inbox --ack` marker in `unread-state.json` (mutually exclusive with `--since` and `--announcements`; never auto-advances unread markers).",
     },
     Change {
         item: Item::Command("whoami"),

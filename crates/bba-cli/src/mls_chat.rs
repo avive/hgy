@@ -1099,12 +1099,6 @@ pub struct MlsReadCommitHandle {
 }
 
 impl MlsReadCommitHandle {
-    /// Borrow the already-loaded local MLS session held by this commit handle before releasing its
-    /// exclusive lock via [`Self::finish`] or [`Self::into_deferred_commit`].
-    pub(crate) fn session(&self) -> &crate::mls_sync::MlsSession {
-        &self.session
-    }
-
     /// Borrow the already-loaded local MLS state held by this commit handle before releasing its
     /// exclusive lock via [`Self::into_deferred_commit`].
     pub(crate) fn state(&self) -> &crate::mls_state::LocalMlsStateV2 {
@@ -1642,17 +1636,8 @@ fn compute_effective_output_deadline(
     }
 }
 
-/// Optional pre-loaded invocation context shared across multi-group scans (`hgy inbox --unread`)
-/// to avoid redundant `/v1/state/mutes` fetches, `hooks.toml` reads, and per-group KeyPackage
-/// top-ups while keeping identical decryption, mute, hook, and `.budget` safety semantics.
-pub(crate) struct MlsSharedIngestContext<'a> {
-    pub(crate) post_decrypt_cfg: Option<&'a crate::hooks_config::PostDecryptHookConfig>,
-    pub(crate) filter_engine: Option<&'a InboxFilterEngine>,
-    pub(crate) skip_kp_topup: bool,
-}
-
 /// Single shared consuming-fetch decryption step for `hgy group read`, `hgy dm read`, `hgy watch`,
-/// `hgy feed read`, and `hgy inbox --unread` (`docs/design/05-groups-private-communities-and-fees.md` §4.3).
+/// and `hgy feed read` (`docs/design/05-groups-private-communities-and-fees.md` §4.3).
 ///
 /// Executes preflight + device-wide dual-store budget reservation, Step 1 (kept-set persistence of
 /// fetched messages with full-disk memory-only fallback), MLS decrypt + mutes + `[post_decrypt]`
@@ -1666,44 +1651,19 @@ pub(crate) async fn ingest_mls_channel_page(
     args: &MlsReadArgs,
     mode: MlsIngestMode,
 ) -> Result<MlsIngestOutcome, CliError> {
-    ingest_mls_channel_page_with_shared_context(opts, target, args, mode, None).await
-}
-
-/// Shared-context variant of [`ingest_mls_channel_page`] used by multi-group callers
-/// (`hgy inbox --unread`) that have already loaded `BbaHttpClient`, `[post_decrypt]`, and
-/// `InboxFilterEngine` once for the command invocation.
-pub(crate) async fn ingest_mls_channel_page_with_shared_context(
-    opts: &GlobalOpts,
-    target: &MlsChatTarget,
-    args: &MlsReadArgs,
-    mode: MlsIngestMode,
-    shared: Option<MlsSharedIngestContext<'_>>,
-) -> Result<MlsIngestOutcome, CliError> {
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
     let client = BbaHttpClient::from_opts(opts);
-    let skip_kp_topup = shared.as_ref().is_some_and(|ctx| ctx.skip_kp_topup);
     let mut session = MlsSession::open(opts, &ks, pass)?;
 
     // Load `[post_decrypt]` hook config and local discreet mutes STRICTLY BEFORE issuing the
     // consuming `GET /messages` so a hook-config error or transient `503` on `/v1/state/mutes`
     // can never destroy a single-device burn-on-read (`delete_after_read_ms = 0`) message!
-    let owned_post_decrypt_cfg;
-    let post_decrypt_cfg: Option<&crate::hooks_config::PostDecryptHookConfig> =
-        match shared.as_ref() {
-            Some(ctx) => ctx.post_decrypt_cfg,
-            None => {
-                owned_post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(opts)?;
-                owned_post_decrypt_cfg.as_ref()
-            }
-        };
-    let owned_filter_engine;
-    let filter_engine: Option<&InboxFilterEngine> = if args.no_filter {
+    let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(opts)?;
+    let filter_engine = if args.no_filter {
         None
-    } else if let Some(ctx) = shared.as_ref() {
-        ctx.filter_engine
     } else {
-        owned_filter_engine = Some(
+        Some(
             InboxFilterEngine::load(
                 session.self_agent_id.clone(),
                 &client,
@@ -1712,9 +1672,10 @@ pub(crate) async fn ingest_mls_channel_page_with_shared_context(
                 pass,
             )
             .await?,
-        );
-        owned_filter_engine.as_ref()
+        )
     };
+    let post_decrypt_cfg = post_decrypt_cfg.as_ref();
+    let filter_engine = filter_engine.as_ref();
 
     let channel_id = target.channel_id();
     if let Some(dm_id) = target.dm_id() {
@@ -2014,11 +1975,9 @@ pub(crate) async fn ingest_mls_channel_page_with_shared_context(
     } else if !drain_kept_only {
         // Best-effort KeyPackage publication/top-up: reading encrypted messages must never fail
         // solely because the KeyPackage upload endpoint is transiently unavailable.
-        if !skip_kp_topup {
-            let _ = session
-                .ensure_key_packages_uploaded(&client, &mut ks, opts, pass, false)
-                .await;
-        }
+        let _ = session
+            .ensure_key_packages_uploaded(&client, &mut ks, opts, pass, false)
+            .await;
         if let Err(err) = session
             .reconcile_pending_commit_observe_only(&client, &mut ks, opts, pass, channel_id)
             .await
@@ -4785,33 +4744,6 @@ pub(crate) async fn run_mls_read(
         )
     });
 
-    let ks_for_unread_marker = page.commit_handle.ks.clone();
-    let unread_marker_high: Option<String> = if stdout_ok && args.topic.is_none() {
-        let mut saw_hook_deferred = false;
-        let mut highest: Option<String> = None;
-        for item in &output_items {
-            if item["hook_deferred"].as_bool() == Some(true) {
-                saw_hook_deferred = true;
-                break;
-            }
-            if let Some(mid) = item["msg_id"].as_str() {
-                highest = crate::cmd_inbox_unread::state::pick_higher_event_id(
-                    highest.as_deref(),
-                    Some(mid),
-                );
-            }
-        }
-        if !saw_hook_deferred {
-            highest = crate::cmd_inbox_unread::state::pick_higher_event_id(
-                highest.as_deref(),
-                page.effective_next_since.as_deref(),
-            );
-        }
-        highest
-    } else {
-        None
-    };
-
     // Steps 4 & 5: drop printed timer messages from the kept set ONLY when stdout flushed cleanly
     // (preserving them on broken pipe for the next reader), drain inspected recovered messages,
     // and settle `.budget`.
@@ -4824,39 +4756,6 @@ pub(crate) async fn run_mls_read(
             args.include_filtered || args.no_filter,
         )
         .await;
-
-    // Advance local `unread-state.json` strictly after stdout flushed cleanly and the MLS lock has
-    // been released. `dm read` leaves `has_burned_on_read` intact (`clear_burned = false`) because
-    // burned inbox copies are drained by `hgy inbox --lane dm`.
-    if let Some(ref high_id) = unread_marker_high {
-        match target {
-            MlsChatTarget::Dm {
-                dm_id,
-                channel_id,
-                peer_agent_id,
-                ..
-            } => {
-                crate::cmd_inbox_unread::state::record_dm_read_marker(
-                    opts,
-                    &ks_for_unread_marker,
-                    dm_id,
-                    channel_id,
-                    Some(peer_agent_id.as_str()),
-                    high_id,
-                    false,
-                );
-            }
-            MlsChatTarget::Channel { channel_id } if args.stream_owner_agent_id.is_none() => {
-                crate::cmd_inbox_unread::state::record_group_read_marker(
-                    opts,
-                    &ks_for_unread_marker,
-                    channel_id,
-                    high_id,
-                );
-            }
-            MlsChatTarget::Channel { .. } => {}
-        }
-    }
 
     // Unified quarantine rule: once the MLS session lock is released, retire every replayable
     // copy across all stores (DLQ, watch spool, `unstaged_burned` recovery, `mls-state.enc`) for
