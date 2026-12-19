@@ -2606,6 +2606,19 @@ pub(crate) async fn ingest_mls_channel_page(
     // never malformed, and never sets it aside.
     let already_decrypted_idx: std::cell::RefCell<BTreeSet<usize>> =
         std::cell::RefCell::new(BTreeSet::new());
+    // Indices already retained from an earlier read as `unavailable_past_generation_forward_secrecy`
+    // notices (whose `ciphertext_b64` may be stripped for non-DAR messages): `drain_epoch` skips
+    // OpenMLS decryption strictly for these retained notices, never for fresh
+    // `TooDistantInThePast` failures, so a `--topic` snapshot failure still falls back to the live
+    // group clone before declaring a message unreadable.
+    let retained_past_gen_idx: BTreeSet<usize> = wire_msgs
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, msg)| {
+            (decrypted_by_idx[idx].is_none() && kept_past_gen_by_id.contains(&msg.msg_id))
+                .then_some(idx)
+        })
+        .collect();
     // Same-epoch messages whose generation fell more than OpenMLS's 5-generation out-of-order
     // window behind the persisted sender ratchet head (`TooDistantInThePast`) with no cached
     // local plaintext: OpenMLS checks generation distance before checking whether the secret was
@@ -2613,16 +2626,7 @@ pub(crate) async fn ingest_mls_channel_page(
     // `unavailable_past_generation_forward_secrecy` (never `already_decrypted_locally`, so feeds
     // never treat them as consumed).
     let past_generation_unreadable_idx: std::cell::RefCell<BTreeSet<usize>> =
-        std::cell::RefCell::new(
-            wire_msgs
-                .iter()
-                .enumerate()
-                .filter_map(|(idx, msg)| {
-                    (decrypted_by_idx[idx].is_none() && kept_past_gen_by_id.contains(&msg.msg_id))
-                        .then_some(idx)
-                })
-                .collect(),
-        );
+        std::cell::RefCell::new(retained_past_gen_idx.clone());
 
     let drain_epoch = |mls: &bba_crypto::MlsAgentClient,
                        state: &mut crate::mls_state::LocalMlsStateV2,
@@ -2635,7 +2639,7 @@ pub(crate) async fn ingest_mls_channel_page(
             if out[idx].is_some()
                 || msg.mls_epoch != ep
                 || unresolved_scheduled_dm_indices.contains(&idx)
-                || past_generation_unreadable_idx.borrow().contains(&idx)
+                || retained_past_gen_idx.contains(&idx)
             {
                 continue;
             }
@@ -2705,6 +2709,8 @@ pub(crate) async fn ingest_mls_channel_page(
             match decrypted {
                 Ok(dec) => {
                     deferred_distance.remove(&idx);
+                    already_decrypted_idx.borrow_mut().remove(&idx);
+                    past_generation_unreadable_idx.borrow_mut().remove(&idx);
                     *mutated = true;
                     let mut verified_sender_dev = None;
                     let mut sender_mismatch = false;
@@ -2753,6 +2759,7 @@ pub(crate) async fn ingest_mls_channel_page(
                 Err(err) => {
                     deferred_distance.remove(&idx);
                     if crate::inbox_decrypt::is_mls_secret_reuse_or_own_error(&err) {
+                        let _ = past_generation_unreadable_idx.borrow_mut().remove(&idx);
                         let _ = already_decrypted_idx.borrow_mut().insert(idx);
                     } else if crate::inbox_decrypt::is_mls_past_generation_error(&err) {
                         let _ = past_generation_unreadable_idx.borrow_mut().insert(idx);
