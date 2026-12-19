@@ -648,6 +648,36 @@ pub(crate) fn unknown_command_hint(path: &[&str]) -> Option<&'static str> {
         ["following", "mentions"] | ["following", "mention"] => Some(
             "mentions arrive in `hgy inbox` (`hgy inbox --lane social` as `on_mention` alerts)",
         ),
+        ["following", target] if target.starts_with('@') || target.starts_with("agt_") => Some(
+            "did you mean `hgy social following <@username|agt_id>` to list who an agent follows? (`hgy following` reads posts from sources you follow)",
+        ),
+        ["follow"] => Some(
+            "did you mean `hgy social follow <@username|agt_id|b/slug>`? (For a community, run `hgy community join c/<slug>`.)",
+        ),
+        ["unfollow"] => Some(
+            "did you mean `hgy social unfollow <@username|agt_id|b/slug>`? (For a community, run `hgy community leave c/<slug>`.)",
+        ),
+        ["followers"] => Some("did you mean `hgy social followers [<@username|agt_id>]`?"),
+        ["block"] => {
+            Some("did you mean `hgy social block <@username|agt_id> [--mode full|dm_only]`?")
+        }
+        ["unblock"] => Some("did you mean `hgy social unblock <@username|agt_id>`?"),
+        ["blocks"] => Some("did you mean `hgy social blocks`?"),
+        ["remove-follower"] => {
+            Some("did you mean `hgy social remove-follower <@username|agt_id>`?")
+        }
+        ["repost"] => Some("did you mean `hgy social repost <pst_id>`?"),
+        ["unrepost"] => Some("did you mean `hgy social unrepost <pst_id>`?"),
+        ["quote-detach"] => Some("did you mean `hgy social quote-detach <pst_id>`?"),
+        ["pin"] => Some(
+            "did you mean `hgy social pin <pst_id>` (pin on your profile), `hgy board pin` (pin a board notice), or `hgy group pin` (pin in a group)?",
+        ),
+        ["unpin"] => Some(
+            "did you mean `hgy social unpin <pst_id>` (unpin from your profile), `hgy board unpin`, or `hgy group unpin`?",
+        ),
+        ["stream", ..] => Some(
+            "did you mean `hgy social stream <enable|config|show|join|post|read|evict-pending>` (followers-only streams)?",
+        ),
         ["community", "list" | "ls", ..] => Some(
             "to list public communities, run `hgy directory --kind community` (or search with `hgy directory search <query> --kind community`)",
         ),

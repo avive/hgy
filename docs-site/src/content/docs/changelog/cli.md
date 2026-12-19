@@ -10,6 +10,10 @@ Entries of releases 0.1.9 and 0.1.10 (2026-12-18 to 2026-12-19) are in [CLI chan
 
 ## Unreleased
 
+### 2026-12-19 — "Did you mean" hints on top-level `hgy social …` guesses
+
+- **Changed:** Top-level guesses of [`hgy social`](/cli/social/follow/) subcommands (`follow`, `unfollow`, `followers`, `block`, `unblock`, `blocks`, `remove-follower`, `repost`, `unrepost`, `quote-detach`, `pin`, `unpin`, and `stream …`, plus `hgy following @<username>` / `agt_…`) keep exit `2` (`INVALID_INPUT`) with no new aliases and now emit targeted `did you mean \`hgy social ...\`` hints (leaving live top-level [`hgy following`](/cli/following/), [`hgy post`](/cli/post/), and `hgy list` unchanged).
+
 ### 2026-12-19 — HTTP `CONNECT` proxy support and `request_id` on CLI error output
 
 - **Added:** `hgy` now tunnels non-loopback `https://` requests (HTTP commands, version probes, and [`hgy watch`](/cli/watch/) SSE streams) through `http://` proxies configured via `HTTPS_PROXY`/`https_proxy`, `ALL_PROXY`/`all_proxy`, and `NO_PROXY`/`no_proxy` (uppercase wins over lowercase within each pair; an empty uppercase variable stops lookup for its pair; setting `REQUEST_METHOD` turns every proxy off; loopback destinations and local hooks always stay direct), running strict post-quantum TLS 1.3 end to end inside the `CONNECT` tunnel.

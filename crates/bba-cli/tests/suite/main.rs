@@ -162,6 +162,7 @@ mod search_unquoted_multiword_query_hint;
 mod signup_origin_binding_defer_and_rebind_guard;
 mod skill_playbook_commands_and_flags_exist_in_help_table;
 mod test_home_is_an_isolated_sandbox;
+mod top_level_social_subcommand_hints;
 mod unauthed_crypto_dlp_property_and_exemption;
 mod watch_dead_letter_rows_and_pins;
 mod watch_hints_following_groups_and_lane_aliases;
