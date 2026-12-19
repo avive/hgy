@@ -300,7 +300,7 @@ pub(super) fn no_pending_signup_error() -> CliError {
 /// Local exit-2 error when a stored pending signup has expired (after clearing it from the keystore).
 pub(super) fn signup_expired_error() -> CliError {
     let mut err = crate::bad_input(
-        "pending signup expired; run `hgy signup` again to request a fresh verification code",
+        "pending signup expired; repeat your original `hgy signup` arguments (adding `--resend` if a newer pending signup exists) to request a fresh verification code",
     );
     err.body = err.body.with_hint(HINT_SIGNUP_EXPIRED);
     err

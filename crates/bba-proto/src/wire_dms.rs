@@ -723,7 +723,8 @@ pub struct ListDmsQuery {
 pub struct DmMessageScanQuery {
     /// Optional typed `evt_...` cursor; return messages strictly newer than this ID.
     pub since: Option<String>,
-    /// Maximum messages to return: default 50, clamped to 1–200.
+    /// Maximum messages to return: default 50, clamped to 0–200 (`0` returns `[]` with snapshot
+    /// headers without marking or burning disappearing messages).
     pub limit: Option<usize>,
 }
 

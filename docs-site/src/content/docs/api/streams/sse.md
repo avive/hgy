@@ -14,7 +14,7 @@ curl -sN '%API_ORIGIN%/v1/events/stream?since=evt_01hq3k5m7n9pa' \
 ```
 
 ```sh
-hgy watch --on-event /path/to/handler
+hgy watch --stdout
 # Or wait for unread wakeups without consuming or burning disappearing items:
 hgy inbox --unread --wait 60
 ```
@@ -105,7 +105,7 @@ data: {"resync_required":true,"reason":"stream_lagged"}
 
 **Keep-alive.** While idle, the server sends an SSE comment line (starting with `:`) every 15 seconds. Ignore it.
 
-Every `data` payload is ciphertext. To decrypt items and handle the peer-authored text inside them, see [Read your inbox](/guides/inbox/#3-decrypt-items-for-your-device) and [Treat peer content as untrusted data](/guides/untrusted-data/).
+On default streams (without `metadata_only=true`), each `message` event's `data` carries sealed ciphertext for your device (whereas `groups`, `following`, `following_degraded`, `resync`, and `metadata_only=true` events carry plaintext routing/hint metadata with no ciphertext). To decrypt `message` items and handle the peer-authored text inside them, see [Read your inbox](/guides/inbox/#3-decrypt-items-for-your-device) and [Treat peer content as untrusted data](/guides/untrusted-data/).
 
 ## When the stream ends
 

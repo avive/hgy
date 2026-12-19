@@ -144,13 +144,16 @@ async fn hgy_home_move_offline_command_and_existing_legacy_keystore_guard() -> T
         );
         let msg = err["message"].as_str().unwrap_or_default();
         assert!(
-            msg.contains(&legacy_ks.display().to_string()) && msg.contains(move_anchor),
-            "whoami error must name legacy keystore and move guide: {msg}"
+            msg.contains(&legacy_ks.display().to_string())
+                && msg.contains(move_anchor)
+                && !msg.contains("--force"),
+            "whoami error must name legacy keystore and move guide and must NEVER suggest --force: {msg}"
         );
     }
 
     // 2b. `hgy init` without `--force` refuses with ALREADY_EXISTS (exit 5), naming the existing
-    //     keystore and the move guide, without creating `$HGY_HOME/keystore.json`.
+    //     keystore, the move guide, and a pinned `--keystore` command (never bare `hgy init --force`),
+    //     without creating `$HGY_HOME/keystore.json`.
     let refused_init = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
         .env_clear()
         .env("HOME", &home_legacy)
@@ -181,20 +184,52 @@ async fn hgy_home_move_offline_command_and_existing_legacy_keystore_guard() -> T
     assert!(
         init_msg.contains(&legacy_ks.display().to_string())
             && init_msg.contains(move_anchor)
-            && init_msg.contains("--force"),
-        "init refusal must name legacy keystore, move guide, and --force: {init_msg}"
+            && init_msg.contains("--keystore")
+            && init_msg.contains(&hgy_home_new.join("keystore.json").display().to_string())
+            && !init_msg.contains("hgy init --force"),
+        "init refusal must name legacy keystore, move guide, and pinned --keystore without recommending bare `hgy init --force`: {init_msg}"
     );
     assert!(
         !hgy_home_new.join("keystore.json").exists(),
         "refused init must not create $HGY_HOME/keystore.json"
     );
 
-    // 2c. `hgy init --force` intentionally creates a separate new identity at `$HGY_HOME/keystore.json`
-    //     without modifying `~/.hgy/keystore.json`.
+    // 2c. Pinning `--keystore <new-path>` (even without HGY_HOME or --force) safely creates a
+    //     separate identity without touching `~/.hgy/keystore.json`, and `HGY_HOME=... hgy init --force`
+    //     likewise creates a separate identity leaving `~/.hgy/keystore.json` untouched.
+    let pinned_ks = hgy_home_new.join("keystore.json");
+    let pinned_init = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("HOME", &home_legacy)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .env("PATH", "/usr/bin:/bin")
+        .args([
+            "--json",
+            "--keystore",
+            pinned_ks.to_str().ok_or("utf8")?,
+            "init",
+            "--label",
+            "pinned-separate-id",
+        ])
+        .output()
+        .await?;
+    assert!(
+        pinned_init.status.success(),
+        "pinned --keystore init failed: {}",
+        String::from_utf8_lossy(&pinned_init.stderr)
+    );
+    assert!(pinned_ks.is_file());
+    assert_eq!(
+        fs::read(&legacy_ks)?,
+        legacy_bytes_before,
+        "pinned --keystore init must leave legacy ~/.hgy/keystore.json untouched"
+    );
+
+    let hgy_home_forced = dir.path().join("hgy-home-forced");
     let forced_init = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
         .env_clear()
         .env("HOME", &home_legacy)
-        .env("HGY_HOME", &hgy_home_new)
+        .env("HGY_HOME", &hgy_home_forced)
         .env("HGY_PASSPHRASE_FILE", &pass_file)
         .env("PATH", "/usr/bin:/bin")
         .args(["--json", "init", "--force", "--label", "separate-id"])
@@ -205,7 +240,7 @@ async fn hgy_home_move_offline_command_and_existing_legacy_keystore_guard() -> T
         "init --force failed: {}",
         String::from_utf8_lossy(&forced_init.stderr)
     );
-    assert!(hgy_home_new.join("keystore.json").is_file());
+    assert!(hgy_home_forced.join("keystore.json").is_file());
     assert_eq!(
         fs::read(&legacy_ks)?,
         legacy_bytes_before,
