@@ -69,7 +69,7 @@ const fn compile_target_triple() -> Option<&'static str> {
 fn normalize_release_version(raw: &str, source_label: &str) -> Result<(String, String), CliError> {
     if raw.is_empty() || raw.bytes().any(|b| b <= 0x20 || b == 0x7F) {
         return Err(bad_input(format!(
-            "{source_label} must be a non-empty version like v0.1.11 or 0.1.11"
+            "{source_label} must be a non-empty version like v0.1.10 or 0.1.10"
         )));
     }
     let semver_raw = raw.strip_prefix('v').unwrap_or(raw);
@@ -193,7 +193,7 @@ pub(crate) async fn cmd_upgrade(
         .transpose()?;
 
     let client = BbaHttpClient::from_opts(opts);
-    client.validate_transport_policy()?;
+    client.validate_https_transport_policy()?;
 
     let quiescence = QuiescenceLockPaths::from_opts(opts);
     let install_target = preflight_upgrade_target(&quiescence)?;

@@ -108,6 +108,10 @@ pub(crate) struct UpgradeInstallTarget {
     #[cfg(unix)]
     pub(crate) preflight_ino: u64,
     #[cfg(unix)]
+    pub(crate) preflight_dir_dev: u64,
+    #[cfg(unix)]
+    pub(crate) preflight_dir_ino: u64,
+    #[cfg(unix)]
     pub(crate) euid: u32,
 }
 
@@ -300,19 +304,19 @@ fn verify_optional_side_file(
     Ok(())
 }
 
-fn probe_existing_lock_nonblocking(
+fn probe_or_acquire_existing_lock(
     path: &Path,
     busy_hint: &str,
     busy_msg: &str,
     untrusted_on_bad_file: bool,
     require_0600: bool,
     euid: u32,
-) -> Result<(), CliError> {
+) -> Result<Option<File>, CliError> {
     #[cfg(not(unix))]
     let _ = (require_0600, euid);
     let lmeta = match std::fs::symlink_metadata(path) {
         Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => {
             return Err(CliError::local(
                 ErrorCode::InternalError,
@@ -398,7 +402,7 @@ fn probe_existing_lock_nonblocking(
     }
     let file = match opts.open(path) {
         Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => {
             return Err(CliError::local(
                 ErrorCode::InternalError,
@@ -429,7 +433,7 @@ fn probe_existing_lock_nonblocking(
         }
     }
     match file.try_lock() {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(Some(file)),
         Err(std::fs::TryLockError::WouldBlock) => {
             Err(conflict_retryable_hint(busy_hint, busy_msg.to_string()))
         }
@@ -440,11 +444,31 @@ fn probe_existing_lock_nonblocking(
     }
 }
 
-pub(crate) fn probe_quiescence_locks_read_only(
-    quiescence: &QuiescenceLockPaths,
+fn probe_existing_lock_nonblocking(
+    path: &Path,
+    busy_hint: &str,
+    busy_msg: &str,
+    untrusted_on_bad_file: bool,
+    require_0600: bool,
     euid: u32,
 ) -> Result<(), CliError> {
-    let candidates = [
+    let _ = probe_or_acquire_existing_lock(
+        path,
+        busy_hint,
+        busy_msg,
+        untrusted_on_bad_file,
+        require_0600,
+        euid,
+    )?;
+    Ok(())
+}
+
+struct QuiescenceGuards {
+    _files: Vec<File>,
+}
+
+fn quiescence_candidates(quiescence: &QuiescenceLockPaths) -> [(&Path, &'static str); 3] {
+    [
         (
             &quiescence.watch_lock,
             "an active `hgy watch` process is still running; stop `hgy watch` and retry `hgy upgrade`",
@@ -457,11 +481,346 @@ pub(crate) fn probe_quiescence_locks_read_only(
             &quiescence.mls_state_lock,
             "another `hgy` process holds the MLS state lock; wait for it to finish and retry `hgy upgrade`",
         ),
-    ];
-    for (path, msg) in candidates {
+    ]
+}
+
+pub(crate) fn probe_quiescence_locks_read_only(
+    quiescence: &QuiescenceLockPaths,
+    euid: u32,
+) -> Result<(), CliError> {
+    for (path, msg) in quiescence_candidates(quiescence) {
         probe_existing_lock_nonblocking(path, "hgy_running", msg, false, true, euid)?;
     }
     Ok(())
+}
+
+/// Acquire and hold exclusive advisory locks on all existing watch, keystore, and MLS state lock
+/// files for the duration of staged self-checks, replacement, post-check, and rollback, without
+/// creating missing lock files or `HGY_HOME`.
+fn acquire_quiescence_locks_held(
+    quiescence: &QuiescenceLockPaths,
+    euid: u32,
+) -> Result<QuiescenceGuards, CliError> {
+    let mut held = Vec::new();
+    for (path, msg) in quiescence_candidates(quiescence) {
+        if let Some(file) =
+            probe_or_acquire_existing_lock(path, "hgy_running", msg, false, true, euid)?
+        {
+            held.push(file);
+        }
+    }
+    Ok(QuiescenceGuards { _files: held })
+}
+
+#[cfg(target_os = "linux")]
+fn unescape_mountinfo_field(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\\'
+            && i + 3 < bytes.len()
+            && bytes[i + 1..i + 4].iter().all(|b| matches!(b, b'0'..=b'7'))
+        {
+            let oct = &raw[i + 1..i + 4];
+            if let Ok(val) = u8::from_str_radix(oct, 8) {
+                out.push(char::from(val));
+                i += 4;
+                continue;
+            }
+        }
+        out.push(char::from(bytes[i]));
+        i += 1;
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn check_linux_mountinfo_writable(dir: &Path) -> Result<(), CliError> {
+    let canonical = std::fs::canonicalize(dir).map_err(|e| {
+        forbidden_hint(
+            "install_dir_not_writable",
+            format!(
+                "cannot resolve install directory {} writability: {e}",
+                dir.display()
+            ),
+        )
+    })?;
+    let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").map_err(|e| {
+        forbidden_hint(
+            "install_dir_not_writable",
+            format!("cannot verify mount writability for {}: {e}", dir.display()),
+        )
+    })?;
+    let mut best_match_len = 0usize;
+    let mut best_is_ro = false;
+    for line in mountinfo.lines() {
+        let Some((pre, post)) = line.split_once(" - ") else {
+            continue;
+        };
+        let fields: Vec<&str> = pre.split(' ').collect();
+        if fields.len() < 6 {
+            continue;
+        }
+        let mount_point = PathBuf::from(unescape_mountinfo_field(fields[4]));
+        if !canonical.starts_with(&mount_point) {
+            continue;
+        }
+        let mp_len = mount_point.as_os_str().len();
+        if mp_len >= best_match_len {
+            best_match_len = mp_len;
+            let vfs_ro = fields[5].split(',').any(|opt| opt == "ro");
+            let sb_opts = post.split(' ').nth(2).unwrap_or("");
+            let sb_ro = sb_opts.split(',').any(|opt| opt == "ro");
+            best_is_ro = vfs_ro || sb_ro;
+        }
+    }
+    if best_match_len == 0 || best_is_ro {
+        return Err(forbidden_hint(
+            "install_dir_not_writable",
+            format!(
+                "install directory {} is on a read-only filesystem; rerun the first install into ~/.local/bin or your private persistent folder",
+                dir.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Perform a read-only effective writability and filesystem check without creating or modifying
+/// any files in `parent_dir` (catching read-only mounts and ACL denials before download).
+fn check_install_dir_effectively_writable(
+    parent_dir: &Path,
+    #[cfg(unix)] expected_dev: u64,
+    #[cfg(unix)] expected_ino: u64,
+) -> Result<(), CliError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        use std::process::{Command, Stdio};
+
+        let mut probed = false;
+        for bin in ["/bin/test", "/usr/bin/test"] {
+            match Command::new(bin)
+                .arg("-w")
+                .arg(parent_dir)
+                .env_clear()
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+            {
+                Ok(status) => {
+                    probed = true;
+                    if !status.success() {
+                        return Err(forbidden_hint(
+                            "install_dir_not_writable",
+                            format!(
+                                "install directory {} is not writable (read-only filesystem or ACL denied); rerun the first install into ~/.local/bin or your private persistent folder",
+                                parent_dir.display()
+                            ),
+                        ));
+                    }
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => break,
+            }
+        }
+        if !probed {
+            match Command::new("/bin/sh")
+                .arg("-c")
+                .arg("test -w \"$1\"")
+                .arg("hgy-write-check")
+                .arg(parent_dir)
+                .env_clear()
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+            {
+                Ok(status) => {
+                    probed = true;
+                    if !status.success() {
+                        return Err(forbidden_hint(
+                            "install_dir_not_writable",
+                            format!(
+                                "install directory {} is not writable (read-only filesystem or ACL denied); rerun the first install into ~/.local/bin or your private persistent folder",
+                                parent_dir.display()
+                            ),
+                        ));
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => {}
+            }
+        }
+        if !probed {
+            #[cfg(target_os = "linux")]
+            {
+                check_linux_mountinfo_writable(parent_dir)?;
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                return Err(forbidden_hint(
+                    "install_dir_not_writable",
+                    format!(
+                        "install directory {} effective writability check is unavailable; rerun the first install into ~/.local/bin or your private persistent folder",
+                        parent_dir.display()
+                    ),
+                ));
+            }
+        }
+        let post_meta = std::fs::symlink_metadata(parent_dir).map_err(|e| {
+            forbidden_hint(
+                "install_dir_untrusted",
+                format!("stat install directory {}: {e}", parent_dir.display()),
+            )
+        })?;
+        if post_meta.file_type().is_symlink()
+            || !post_meta.file_type().is_dir()
+            || (post_meta.dev(), post_meta.ino()) != (expected_dev, expected_ino)
+        {
+            return Err(forbidden_hint(
+                "install_dir_untrusted",
+                format!(
+                    "install directory {} changed identity during preflight",
+                    parent_dir.display()
+                ),
+            ));
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let meta = std::fs::metadata(parent_dir).map_err(|e| {
+            forbidden_hint(
+                "install_dir_not_writable",
+                format!(
+                    "cannot inspect install directory {} writability: {e}",
+                    parent_dir.display()
+                ),
+            )
+        })?;
+        if meta.permissions().readonly() {
+            return Err(forbidden_hint(
+                "install_dir_not_writable",
+                format!(
+                    "install directory {} is read-only; reinstall into a writable private directory",
+                    parent_dir.display()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn verify_install_dir_trust_and_identity(
+    parent_dir: &Path,
+    expected_dev_ino: Option<(u64, u64)>,
+    euid: u32,
+) -> Result<(u64, u64), CliError> {
+    #[cfg(not(unix))]
+    let _ = (expected_dev_ino, euid);
+    let dir_lmeta = std::fs::symlink_metadata(parent_dir).map_err(|e| {
+        forbidden_hint(
+            "install_dir_untrusted",
+            format!(
+                "cannot stat install directory {}: {e}; reinstall into ~/.local/bin",
+                parent_dir.display()
+            ),
+        )
+    })?;
+    if dir_lmeta.file_type().is_symlink() || !dir_lmeta.file_type().is_dir() {
+        return Err(forbidden_hint(
+            "install_dir_untrusted",
+            format!(
+                "refusing symlink or non-directory install path {}; reinstall into ~/.local/bin or a private persistent directory",
+                parent_dir.display()
+            ),
+        ));
+    }
+
+    #[cfg(unix)]
+    let (dir_dev, dir_ino) = {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        let dir_handle = crate::hooks_config::open_dir_nofollow(parent_dir).map_err(|e| {
+            if is_readonly_or_perm_io(&e) {
+                forbidden_hint(
+                    "install_dir_not_writable",
+                    format!(
+                        "install directory {} is not writable ({e}); rerun the first install into ~/.local/bin or your private persistent folder",
+                        parent_dir.display()
+                    ),
+                )
+            } else {
+                forbidden_hint(
+                    "install_dir_untrusted",
+                    format!(
+                        "open install directory {} without following symlinks: {e}",
+                        parent_dir.display()
+                    ),
+                )
+            }
+        })?;
+        let dir_fmeta = dir_handle.metadata().map_err(|e| {
+            forbidden_hint(
+                "install_dir_untrusted",
+                format!("stat install directory {}: {e}", parent_dir.display()),
+            )
+        })?;
+        if !dir_fmeta.file_type().is_dir()
+            || (dir_lmeta.dev(), dir_lmeta.ino()) != (dir_fmeta.dev(), dir_fmeta.ino())
+        {
+            return Err(forbidden_hint(
+                "install_dir_untrusted",
+                format!(
+                    "install directory {} changed or is not a valid directory; reinstall into ~/.local/bin",
+                    parent_dir.display()
+                ),
+            ));
+        }
+        if let Some((exp_dev, exp_ino)) = expected_dev_ino
+            && (dir_fmeta.dev(), dir_fmeta.ino()) != (exp_dev, exp_ino)
+        {
+            return Err(forbidden_hint(
+                "install_dir_untrusted",
+                format!(
+                    "install directory {} changed identity since preflight; aborting upgrade",
+                    parent_dir.display()
+                ),
+            ));
+        }
+        let dir_mode = dir_fmeta.permissions().mode() & 0o777;
+        if dir_fmeta.uid() != euid || (dir_mode & 0o022) != 0 {
+            return Err(forbidden_hint(
+                "install_dir_untrusted",
+                format!(
+                    "refusing untrusted install directory {} (uid={}, mode={dir_mode:04o}; expected owner uid {euid} with no group/world write bits); reinstall into ~/.local/bin or a private persistent directory",
+                    parent_dir.display(),
+                    dir_fmeta.uid()
+                ),
+            ));
+        }
+        check_ancestors_not_world_writable_unsticky(parent_dir)?;
+        if (dir_mode & 0o200) == 0 {
+            return Err(forbidden_hint(
+                "install_dir_not_writable",
+                format!(
+                    "install directory {} is not writable (mode {dir_mode:04o}); rerun the first install into ~/.local/bin or your private persistent folder",
+                    parent_dir.display()
+                ),
+            ));
+        }
+        check_install_dir_effectively_writable(parent_dir, dir_fmeta.dev(), dir_fmeta.ino())?;
+        (dir_fmeta.dev(), dir_fmeta.ino())
+    };
+    #[cfg(not(unix))]
+    let (dir_dev, dir_ino) = {
+        check_ancestors_not_world_writable_unsticky(parent_dir)?;
+        check_install_dir_effectively_writable(parent_dir)?;
+        (0u64, 0u64)
+    };
+    Ok((dir_dev, dir_ino))
 }
 
 /// Read-only preflight verifying executable trust, package-manager status, parent directory
@@ -622,90 +981,8 @@ pub(crate) fn preflight_upgrade_target(
         })?
         .to_path_buf();
 
-    let dir_lmeta = std::fs::symlink_metadata(&parent_dir).map_err(|e| {
-        forbidden_hint(
-            "install_dir_untrusted",
-            format!(
-                "cannot stat install directory {}: {e}; reinstall into ~/.local/bin",
-                parent_dir.display()
-            ),
-        )
-    })?;
-    if dir_lmeta.file_type().is_symlink() || !dir_lmeta.file_type().is_dir() {
-        return Err(forbidden_hint(
-            "install_dir_untrusted",
-            format!(
-                "refusing symlink or non-directory install path {}; reinstall into ~/.local/bin or a private persistent directory",
-                parent_dir.display()
-            ),
-        ));
-    }
-
-    #[cfg(unix)]
-    let dir_handle = crate::hooks_config::open_dir_nofollow(&parent_dir).map_err(|e| {
-        if is_readonly_or_perm_io(&e) {
-            forbidden_hint(
-                "install_dir_not_writable",
-                format!(
-                    "install directory {} is not writable ({e}); rerun the first install into ~/.local/bin or your private persistent folder",
-                    parent_dir.display()
-                ),
-            )
-        } else {
-            forbidden_hint(
-                "install_dir_untrusted",
-                format!(
-                    "open install directory {} without following symlinks: {e}",
-                    parent_dir.display()
-                ),
-            )
-        }
-    })?;
-    #[cfg(unix)]
-    let dir_fmeta = dir_handle.metadata().map_err(|e| {
-        forbidden_hint(
-            "install_dir_untrusted",
-            format!("stat install directory {}: {e}", parent_dir.display()),
-        )
-    })?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-        if !dir_fmeta.file_type().is_dir()
-            || (dir_lmeta.dev(), dir_lmeta.ino()) != (dir_fmeta.dev(), dir_fmeta.ino())
-        {
-            return Err(forbidden_hint(
-                "install_dir_untrusted",
-                format!(
-                    "install directory {} changed or is not a valid directory; reinstall into ~/.local/bin",
-                    parent_dir.display()
-                ),
-            ));
-        }
-        let dir_mode = dir_fmeta.permissions().mode() & 0o777;
-        if dir_fmeta.uid() != euid || (dir_mode & 0o022) != 0 {
-            return Err(forbidden_hint(
-                "install_dir_untrusted",
-                format!(
-                    "refusing untrusted install directory {} (uid={}, mode={dir_mode:04o}; expected owner uid {euid} with no group/world write bits); reinstall into ~/.local/bin or a private persistent directory",
-                    parent_dir.display(),
-                    dir_fmeta.uid()
-                ),
-            ));
-        }
-        check_ancestors_not_world_writable_unsticky(&parent_dir)?;
-        if (dir_mode & 0o200) == 0 {
-            return Err(forbidden_hint(
-                "install_dir_not_writable",
-                format!(
-                    "install directory {} is not writable (mode {dir_mode:04o}); rerun the first install into ~/.local/bin or your private persistent folder",
-                    parent_dir.display()
-                ),
-            ));
-        }
-    }
-    #[cfg(not(unix))]
-    check_ancestors_not_world_writable_unsticky(&parent_dir)?;
+    let (preflight_dir_dev, preflight_dir_ino) =
+        verify_install_dir_trust_and_identity(&parent_dir, None, euid)?;
 
     let previous_path = parent_dir.join(PREVIOUS_BINARY_NAME);
     let upgrade_lock_path = parent_dir.join(UPGRADE_LOCK_NAME);
@@ -730,6 +1007,10 @@ pub(crate) fn preflight_upgrade_target(
         preflight_dev,
         #[cfg(unix)]
         preflight_ino,
+        #[cfg(unix)]
+        preflight_dir_dev,
+        #[cfg(unix)]
+        preflight_dir_ino,
         #[cfg(unix)]
         euid,
     })
@@ -1387,8 +1668,9 @@ fn attempt_rollback_to_previous(target: &UpgradeInstallTarget, cause: String) ->
 }
 
 /// Atomically replace `target.live_exe` with `binary_bytes` under `<dir>/.hgy-upgrade.lock`,
-/// staging `hgy.previous`, syncing parent directory metadata fallibly, verifying before and after
-/// replacement, and rolling back on post-rename failure.
+/// holding exclusive quiescence guards across existing lock files throughout staged self-check,
+/// `hgy.previous` backup, replacement, parent-directory `fsync`, post-replace self-check, and any
+/// automatic rollback.
 pub(crate) async fn execute_atomic_upgrade(
     target: &UpgradeInstallTarget,
     quiescence: &QuiescenceLockPaths,
@@ -1401,7 +1683,12 @@ pub(crate) async fn execute_atomic_upgrade(
     #[cfg(not(unix))]
     let euid = 0u32;
 
-    probe_quiescence_locks_read_only(quiescence, euid)?;
+    let _quiescence_guards = acquire_quiescence_locks_held(quiescence, euid)?;
+    #[cfg(unix)]
+    let expected_dir_dev_ino = Some((target.preflight_dir_dev, target.preflight_dir_ino));
+    #[cfg(not(unix))]
+    let expected_dir_dev_ino = None;
+    let _ = verify_install_dir_trust_and_identity(&target.parent_dir, expected_dir_dev_ino, euid)?;
     verify_live_exe_unchanged_under_lock(target)?;
     cleanup_scoped_leftover_temps(&target.parent_dir, euid)?;
 

@@ -10546,7 +10546,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     with_since(
         cmd(
             &["upgrade"],
-            "Verify and atomically upgrade this hgy binary in place from https://hyperground.net/hgy/<version>/ (uses the embedded ML-DSA-87 release signing key and keeps durable rollback in hgy.previous).",
+            "Atomically upgrade hgy in place from https://hyperground.net/hgy/<version>/ over HTTPS (pinned ML-DSA-87 key, .hgy-upgrade.lock, hgy.previous rollback).",
             AccountNeed::None,
             &[],
             &[
@@ -10554,16 +10554,16 @@ pub const COMMANDS: &[CommandSpec] = &[
                     "--version",
                     Some("<vX.Y.Z>"),
                     false,
-                    Some("v0.1.11"),
-                    "Target release version tag (e.g. v0.1.11 or 0.1.11; defaults to hgy_latest from GET /v1).",
+                    Some("v0.1.10"),
+                    "Target release version tag (e.g. v0.1.10 or 0.1.10; defaults to hgy_latest from GET /v1).",
                 ),
                 switch(
                     "--allow-downgrade",
-                    "Permit installing a hosted release older than the running hgy (refused when < 0.1.11 and HGY_HOME is set).",
+                    "Permit installing a hosted release older than the running hgy (refused when downgrading to a release older than HGY_HOME support while HGY_HOME is set).",
                 ),
                 switch(
                     "--dry-run",
-                    "Fetch and verify signature, archive digest, archive members, and read-only preflight checks without modifying files or locks.",
+                    "Fetch and verify signature, archive digest, archive members, and read-only preflight checks without modifying files or locks (unlike a mid-replacement failure, which keeps .hgy-upgrade.lock and staged hgy.previous).",
                 ),
             ],
             &["GET /hgy/{version}/{file}"],

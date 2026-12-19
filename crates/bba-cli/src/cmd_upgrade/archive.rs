@@ -164,13 +164,26 @@ pub(crate) fn verify_and_extract_release_archive(
         archive.set_unpack_xattrs(false);
         let entries = archive
             .entries()
-            .map_err(|e| invalid_sig(format!("invalid release archive header stream: {e}")))?;
+            .map_err(|e| invalid_sig(format!("invalid release archive header stream: {e}")))?
+            .raw(true);
         for entry_res in entries {
             let mut entry =
                 entry_res.map_err(|e| invalid_sig(format!("malformed release tar entry: {e}")))?;
-            let (entry_type, declared_size, has_link_target, raw_path) = {
+            let (entry_type, is_gnu_or_ustar, declared_size, has_link_target, raw_path) = {
                 let header = entry.header();
                 let entry_type = header.entry_type();
+                if entry_type.is_gnu_longname()
+                    || entry_type.is_gnu_longlink()
+                    || entry_type.is_gnu_sparse()
+                    || entry_type.is_pax_local_extensions()
+                    || entry_type.is_pax_global_extensions()
+                {
+                    return Err(invalid_sig(format!(
+                        "refusing GNU/PAX tar extension record (type `{}`) inside release archive",
+                        char::from(entry_type.as_byte())
+                    )));
+                }
+                let is_gnu_or_ustar = header.as_ustar().is_some() || header.as_gnu().is_some();
                 let size = header
                     .size()
                     .map_err(|e| invalid_sig(format!("invalid archive member size field: {e}")))?;
@@ -178,9 +191,14 @@ pub(crate) fn verify_and_extract_release_archive(
                     .link_name_bytes()
                     .is_some_and(|bytes| !bytes.is_empty());
                 let raw_path = header.path_bytes().into_owned();
-                (entry_type, size, has_link, raw_path)
+                (entry_type, is_gnu_or_ustar, size, has_link, raw_path)
             };
 
+            if !is_gnu_or_ustar {
+                return Err(invalid_sig(
+                    "refusing non-ustar/non-GNU tar header format inside release archive",
+                ));
+            }
             if has_link_target {
                 return Err(invalid_sig(
                     "refusing archive member containing a symlink or hardlink target",
@@ -277,14 +295,24 @@ pub(crate) fn verify_and_extract_release_archive(
         }
     }
 
-    // Drain any trailing decompressed bytes (including tar zero blocks or appended gzip streams) so
-    // an oversized decompressed bomb past the tar EOF marker still fails closed at 130 MiB.
-    let mut sink = std::io::sink();
-    std::io::copy(&mut bomb_guard, &mut sink).map_err(|e| {
-        invalid_sig(format!(
-            "release archive failed gzip integrity / 130 MiB decompressed stream check: {e}"
-        ))
-    })?;
+    // Drain trailing decompressed bytes after tar termination (bounded by the cumulative 130 MiB
+    // decompression stream cap) and fail closed on any non-zero trailing byte.
+    let mut tail_buf = [0u8; 8192];
+    loop {
+        let n = bomb_guard.read(&mut tail_buf).map_err(|e| {
+            invalid_sig(format!(
+                "release archive failed gzip integrity / 130 MiB decompressed stream check: {e}"
+            ))
+        })?;
+        if n == 0 {
+            break;
+        }
+        if tail_buf[..n].iter().any(|&b| b != 0) {
+            return Err(invalid_sig(
+                "refusing non-zero trailing data after release tar archive end",
+            ));
+        }
+    }
 
     let binary_bytes = extracted_bin.ok_or_else(|| {
         invalid_sig(format!(

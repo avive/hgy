@@ -1017,6 +1017,22 @@ pub(crate) fn validate_server_origin_url(server_url: &str) -> Result<String, Cli
     Ok(canonical)
 }
 
+/// Strictly validate an origin URL for `hgy upgrade` discovery and release artifact downloads,
+/// refusing plaintext `http://` even on loopback hosts before any hook or socket call (`exit 2`,
+/// `INVALID_INPUT`).
+pub(crate) fn validate_https_server_origin_url(server_url: &str) -> Result<String, CliError> {
+    let canonical = validate_server_origin_url(server_url)?;
+    if !canonical.starts_with("https://") {
+        return Err(CliError::local(
+            ErrorCode::InvalidInput,
+            format!(
+                "refusing non-https origin `{server_url}` for release download (PQ TLS 1.3 https:// required even on loopback)"
+            ),
+        ));
+    }
+    Ok(canonical)
+}
+
 /// Returns `true` for loopback HTTP hosts allowed in `HGY_DOCS_URL`: `127.0.0.1`, `[::1]`,
 /// `localhost`, and RFC 6761 `*.localhost` subdomains (such as `docs.localhost`).
 fn is_loopback_docs_http_url(canonical_url: &str) -> bool {
@@ -1338,6 +1354,10 @@ impl BbaHttpClient {
         validate_server_origin_url(&self.base_url)
     }
 
+    pub(crate) fn validate_https_transport_policy(&self) -> Result<String, CliError> {
+        validate_https_server_origin_url(&self.base_url)
+    }
+
     /// Return the sanitized verified peer leaf certificate issuer captured on a successful TLS
     /// handshake on this client, if any.
     #[must_use]
@@ -1569,7 +1589,7 @@ impl BbaHttpClient {
     /// while still enforcing transport policy, outbound DLP, `[pre_send]` hooks (without
     /// creating missing `HGY_HOME`), `3xx` redirect refusal, and the 15-second overall deadline.
     pub async fn get_release_version_latest(&self) -> Result<String, CliError> {
-        let canonical_origin = self.validate_transport_policy()?;
+        let canonical_origin = self.validate_https_transport_policy()?;
         bba_safety::scan_outbound_dlp("/v1")?;
         bba_safety::scan_outbound_dlp("application/json")?;
         crate::hooks_runtime::enforce_accountless_http_pre_send_read_only(
@@ -1614,10 +1634,7 @@ impl BbaHttpClient {
         if remaining.is_zero() {
             let mut err = CliError::local(
                 ErrorCode::ServiceUnavailable,
-                format!(
-                    "HTTP request timed out after {}s",
-                    self.timeout.as_secs()
-                ),
+                format!("HTTP request timed out after {}s", self.timeout.as_secs()),
             );
             err.set_request_id(request_id);
             return Err(err);
@@ -1667,7 +1684,7 @@ impl BbaHttpClient {
         low_speed_stall_timeout: Option<Duration>,
         max_bytes: usize,
     ) -> Result<Vec<u8>, CliError> {
-        let canonical_origin = self.validate_transport_policy()?;
+        let canonical_origin = self.validate_https_transport_policy()?;
         bba_safety::scan_outbound_dlp(path_and_query)?;
         let decoded_path = percent_decode_for_dlp(path_and_query);
         if decoded_path != path_and_query {

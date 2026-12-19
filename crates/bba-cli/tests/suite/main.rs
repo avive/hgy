@@ -183,6 +183,7 @@ mod hgy_upgrade_dry_run_replaces_nothing;
 mod hgy_upgrade_failed_self_test_and_fault_injection_rolls_back;
 mod hgy_upgrade_hostile_archive_member_refused;
 mod hgy_upgrade_leftover_temp_file_removed;
+mod hgy_upgrade_loopback_http_refused;
 mod hgy_upgrade_outdated_client_downloads_full_size_archive;
 mod hgy_upgrade_package_manager_path_refused;
 mod hgy_upgrade_redirect_refused;

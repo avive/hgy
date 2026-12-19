@@ -82,17 +82,77 @@ async fn hgy_upgrade_already_current_downloads_nothing() -> TestResult {
     assert_eq!(snapshot_dir_tree(&home)?, home_before);
     assert_eq!(snapshot_dir_tree(&hgy_home)?, hgy_home_before);
 
-    // Also verify missing `HGY_HOME` is never created on an `already_current` check.
+    // Also verify missing `HGY_HOME` is never created on an `already_current` check, including
+    // when a configured `hooks.toml` triggers read-only hook loading (`GET /v1` `[pre_send]`),
+    // while an existing insecure `HGY_HOME` is still validated and refused.
+    let hooks_dir = dir.join("hooks-cfg");
+    fs::create_dir_all(&hooks_dir)?;
+    let hooks_path = hooks_dir.join("hooks.toml");
+    let hook_cmd = if std::path::Path::new("/usr/bin/true").exists() {
+        "/usr/bin/true"
+    } else {
+        "/bin/true"
+    };
+    let hooks_body = format!("[pre_send]\ncommand = [\"{hook_cmd}\"]\ntimeout_ms = 5000\n");
+    write_private_file(&hooks_path, hooks_body.as_bytes())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&hooks_dir, fs::Permissions::from_mode(0o700))?;
+    }
+    let hooks_str = hooks_path.to_string_lossy().into_owned();
     let absent_str = absent_hgy_home.to_string_lossy().into_owned();
     let out2 = run_hgy_binary(
         &live_exe,
         &home,
-        &["upgrade", "--json", "--server", &url],
+        &[
+            "--hooks-config",
+            &hooks_str,
+            "upgrade",
+            "--json",
+            "--server",
+            &url,
+        ],
         &[("HGY_TLS_CA_FILE", &ca_str), ("HGY_HOME", &absent_str)],
     )
     .await?;
-    assert!(out2.status.success());
-    assert!(!absent_hgy_home.exists());
+    assert!(
+        out2.status.success(),
+        "already_current with configured hooks.toml failed: {}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    assert!(
+        !absent_hgy_home.exists(),
+        "already_current with configured hooks.toml must not create HGY_HOME"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let unsafe_hgy_home = dir.join("unsafe-hgy-home");
+        fs::create_dir_all(&unsafe_hgy_home)?;
+        fs::set_permissions(&unsafe_hgy_home, fs::Permissions::from_mode(0o777))?;
+        let unsafe_str = unsafe_hgy_home.to_string_lossy().into_owned();
+        let out_unsafe = run_hgy_binary(
+            &live_exe,
+            &home,
+            &[
+                "--hooks-config",
+                &hooks_str,
+                "upgrade",
+                "--json",
+                "--server",
+                &url,
+            ],
+            &[("HGY_TLS_CA_FILE", &ca_str), ("HGY_HOME", &unsafe_str)],
+        )
+        .await;
+        fs::set_permissions(&unsafe_hgy_home, fs::Permissions::from_mode(0o700))?;
+        let out_unsafe = out_unsafe?;
+        assert_eq!(out_unsafe.status.code(), Some(2));
+        let err_unsafe: Value = serde_json::from_slice(&out_unsafe.stderr)?;
+        assert_eq!(err_unsafe["hint"], "hgy_home_unsafe_permissions");
+    }
 
     srv.shutdown().await;
     Ok(())

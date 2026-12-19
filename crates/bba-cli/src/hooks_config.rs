@@ -233,6 +233,27 @@ pub struct WatchDaemonConfig {
     pub routes: BTreeMap<String, WatchRouteConfig>,
 }
 
+impl WatchDaemonConfig {
+    /// Build default daemon configuration from an already-resolved state directory without
+    /// calling `default_bba_state_path()` or creating a missing `HGY_HOME` directory.
+    pub(crate) fn with_default_state_dir(state_dir: Option<&Path>) -> Self {
+        let cursor_path = default_bba_state_path_for_state_dir(state_dir, "watch-cursor.json");
+        Self {
+            debounce_ms: DEFAULT_WATCH_DEBOUNCE_MS,
+            max_concurrent_callbacks: DEFAULT_WATCH_MAX_CONCURRENT,
+            max_callbacks_per_min: DEFAULT_WATCH_MAX_PER_MIN,
+            dead_letter_path: default_bba_state_path_for_state_dir(state_dir, "watch-dlq.jsonl"),
+            following_cursor_path: derive_sibling_cursor_path(&cursor_path, ".following"),
+            groups_cursor_path: derive_sibling_cursor_path(&cursor_path, ".groups"),
+            cursor_path,
+            lanes: Vec::new(),
+            hints: Vec::new(),
+            suppress_silent: true,
+            routes: BTreeMap::new(),
+        }
+    }
+}
+
 impl Default for WatchDaemonConfig {
     fn default() -> Self {
         let cursor_path = default_bba_state_path("watch-cursor.json");
@@ -362,6 +383,26 @@ pub struct HooksConfig {
 }
 
 impl HooksConfig {
+    /// Construct a `HooksConfig` whose `[watch]` default state paths use `watch_default_dir`
+    /// without resolving environment paths or creating missing directories on disk.
+    pub(crate) fn with_default_watch_dir(watch_default_dir: Option<&Path>) -> Self {
+        Self {
+            pre_send: Vec::new(),
+            pre_pay: None,
+            pre_delete: Vec::new(),
+            post_decrypt: None,
+            on_availability_heartbeat: None,
+            watch: WatchDaemonConfig::with_default_state_dir(watch_default_dir),
+            devices: None,
+            account: None,
+            items: None,
+            has_watch_config: false,
+            allowed_test_commands: Vec::new(),
+            system_floor_loaded: false,
+            system_floor: None,
+        }
+    }
+
     /// Propagate active Layer 1 system-floor metadata across this config and every child hook table.
     pub(crate) fn mark_system_floor(&mut self, ctx: Option<SystemFloorContext>) {
         let loaded = ctx.is_some();
@@ -1145,7 +1186,7 @@ pub(crate) fn create_private_dir_0700(dir: &Path, label: &str) -> Result<(), Cli
     Ok(())
 }
 
-fn validate_or_create_private_hgy_home(dir: &Path) -> Result<(), CliError> {
+fn validate_hgy_home_dir(dir: &Path, create_if_missing: bool) -> Result<(), CliError> {
     match std::fs::symlink_metadata(dir) {
         Ok(meta) => {
             if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
@@ -1187,15 +1228,17 @@ fn validate_or_create_private_hgy_home(dir: &Path) -> Result<(), CliError> {
             Ok(())
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            #[cfg(unix)]
-            {
-                create_private_dir_0700(dir, "HGY_HOME")?;
-            }
-            #[cfg(not(unix))]
-            {
-                std::fs::create_dir_all(dir).map_err(|err| {
-                    hgy_home_err(format!("create HGY_HOME {}: {err}", dir.display()))
-                })?;
+            if create_if_missing {
+                #[cfg(unix)]
+                {
+                    create_private_dir_0700(dir, "HGY_HOME")?;
+                }
+                #[cfg(not(unix))]
+                {
+                    std::fs::create_dir_all(dir).map_err(|err| {
+                        hgy_home_err(format!("create HGY_HOME {}: {err}", dir.display()))
+                    })?;
+                }
             }
             Ok(())
         }
@@ -1227,7 +1270,7 @@ pub fn resolve_hgy_home_dir() -> Result<Option<PathBuf>, CliError> {
     else {
         return Ok(None);
     };
-    validate_or_create_private_hgy_home(&dir)?;
+    validate_hgy_home_dir(&dir, true)?;
     Ok(Some(dir))
 }
 
@@ -1245,6 +1288,16 @@ pub(crate) fn configured_hgy_home_candidate() -> Result<Option<PathBuf>, CliErro
         env_home.as_deref(),
         passwd_home.as_deref(),
     )
+}
+
+/// Read-only variant of [`resolve_hgy_home_dir`] that validates any existing `HGY_HOME` directory
+/// without creating a missing directory on disk.
+pub(crate) fn resolve_hgy_home_dir_no_create() -> Result<Option<PathBuf>, CliError> {
+    let Some(dir) = configured_hgy_home_candidate()? else {
+        return Ok(None);
+    };
+    validate_hgy_home_dir(&dir, false)?;
+    Ok(Some(dir))
 }
 
 /// Resolve the default `keystore.json` path without creating any missing `HGY_HOME` directory
@@ -1275,6 +1328,13 @@ pub fn try_default_bba_state_path(file_name: &str) -> Result<PathBuf, CliError> 
         env_home_dir().or_else(os_passwd_home_dir).as_deref(),
         file_name,
     ))
+}
+
+fn default_bba_state_path_for_state_dir(state_dir: Option<&Path>, file_name: &str) -> PathBuf {
+    if let Some(dir) = state_dir {
+        return dir.join(file_name);
+    }
+    PathBuf::from(".hgy").join(file_name)
 }
 
 fn default_bba_state_path_for_home(home_base: Option<&Path>, file_name: &str) -> PathBuf {
@@ -2110,7 +2170,7 @@ fn load_hooks_layers_inner(
     let hgy_home = if create_hgy_home {
         resolve_hgy_home_dir()?
     } else {
-        configured_hgy_home_candidate()?
+        resolve_hgy_home_dir_no_create()?
     };
     let passwd_home_opt = passwd_home_res.as_ref().ok().map(PathBuf::as_path);
     let floor_pre_pay_dir = passwd_home_opt.map(|h| h.join(".hgy"));
@@ -2515,7 +2575,7 @@ fn parse_hooks_toml_with_dirs(
         table.insert(key.to_string(), parsed_val);
     }
 
-    let mut cfg = HooksConfig::default();
+    let mut cfg = HooksConfig::with_default_watch_dir(watch_default_dir);
 
     if let Some(table) = sections.remove(&SectionId::PreSend) {
         cfg.pre_send.push(build_pre_send(table)?);

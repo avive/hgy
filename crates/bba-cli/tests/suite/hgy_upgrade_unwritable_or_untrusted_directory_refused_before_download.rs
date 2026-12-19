@@ -29,7 +29,8 @@ async fn hgy_upgrade_unwritable_or_untrusted_directory_refused_before_download()
     let url = format!("https://127.0.0.1:{}", srv.addr().port());
     let ca = srv.ca_pem_path().to_string_lossy().into_owned();
 
-    // 1. Read-only directory -> install_dir_not_writable, naming dir, never suggesting sudo.
+    // 1. Read-only directory (0500) -> install_dir_not_writable for normal and --dry-run, naming dir,
+    //    never suggesting sudo.
     let ro_dir = dir.join("ro-bin");
     let ro_exe = copy_hgy_into_private_dir(&ro_dir)?;
     fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o500))?;
@@ -40,15 +41,101 @@ async fn hgy_upgrade_unwritable_or_untrusted_directory_refused_before_download()
         &[("HGY_TLS_CA_FILE", &ca)],
     )
     .await;
+    let out_ro_dry = run_hgy_binary(
+        &ro_exe,
+        &home,
+        &["upgrade", "--dry-run", "--json", "--server", &url],
+        &[("HGY_TLS_CA_FILE", &ca)],
+    )
+    .await;
     fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o700))?;
     let out_ro = out_ro?;
+    let out_ro_dry = out_ro_dry?;
     assert_eq!(out_ro.status.code(), Some(3));
+    assert_eq!(out_ro_dry.status.code(), Some(3));
     let err_ro: Value = serde_json::from_slice(&out_ro.stderr)?;
     assert_eq!(err_ro["code"], "FORBIDDEN");
     assert_eq!(err_ro["hint"], "install_dir_not_writable");
+    let ro_dry_err: Value = serde_json::from_slice(&out_ro_dry.stderr)?;
+    assert_eq!(ro_dry_err["hint"], "install_dir_not_writable");
     let ro_msg = err_ro["message"].as_str().unwrap_or("");
     assert!(ro_msg.contains(&ro_dir.to_string_lossy().into_owned()));
     assert!(!ro_msg.to_ascii_lowercase().contains("sudo"));
+
+    // 1b. Owned 0755 directory whose effective write access is denied by ACL/flags ->
+    //     install_dir_not_writable BEFORE download for both normal and --dry-run.
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::Command;
+        let acl_dir = dir.join("acl-bin");
+        let acl_exe = copy_hgy_into_private_dir(&acl_dir)?;
+        fs::set_permissions(&acl_dir, fs::Permissions::from_mode(0o755))?;
+        let me_out = Command::new("/usr/bin/id").arg("-un").output()?;
+        assert!(me_out.status.success());
+        let me = String::from_utf8_lossy(&me_out.stdout).trim().to_string();
+        let deny_rule = format!("{me} deny add_file,add_subdirectory,delete,delete_child");
+        let chmod_acl = Command::new("/bin/chmod")
+            .args(["+a", &deny_rule])
+            .arg(&acl_dir)
+            .status()?;
+        assert!(chmod_acl.success(), "chmod +a failed on macOS");
+
+        let out_acl = run_hgy_binary(
+            &acl_exe,
+            &home,
+            &["upgrade", "--json", "--server", &url],
+            &[("HGY_TLS_CA_FILE", &ca)],
+        )
+        .await;
+        let out_acl_dry = run_hgy_binary(
+            &acl_exe,
+            &home,
+            &["upgrade", "--dry-run", "--json", "--server", &url],
+            &[("HGY_TLS_CA_FILE", &ca)],
+        )
+        .await;
+        let _ = Command::new("/bin/chmod").arg("-N").arg(&acl_dir).status();
+
+        let out_acl = out_acl?;
+        let out_acl_dry = out_acl_dry?;
+        assert_eq!(out_acl.status.code(), Some(3));
+        assert_eq!(out_acl_dry.status.code(), Some(3));
+        let err_acl: Value = serde_json::from_slice(&out_acl.stderr)?;
+        assert_eq!(err_acl["code"], "FORBIDDEN");
+        assert_eq!(err_acl["hint"], "install_dir_not_writable");
+        let err_acl_dry: Value = serde_json::from_slice(&out_acl_dry.stderr)?;
+        assert_eq!(err_acl_dry["code"], "FORBIDDEN");
+        assert_eq!(err_acl_dry["hint"], "install_dir_not_writable");
+    }
+
+    // Also test non-mode writability block using user-immutable flag where available on Unix.
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::Command;
+        let imm_dir = dir.join("uchg-bin");
+        let imm_exe = copy_hgy_into_private_dir(&imm_dir)?;
+        fs::set_permissions(&imm_dir, fs::Permissions::from_mode(0o755))?;
+        let set_imm = Command::new("/usr/bin/chflags")
+            .arg("uchg")
+            .arg(&imm_dir)
+            .status()?;
+        assert!(set_imm.success());
+        let out_imm_dry = run_hgy_binary(
+            &imm_exe,
+            &home,
+            &["upgrade", "--dry-run", "--json", "--server", &url],
+            &[("HGY_TLS_CA_FILE", &ca)],
+        )
+        .await;
+        let _ = Command::new("/usr/bin/chflags")
+            .arg("nouchg")
+            .arg(&imm_dir)
+            .status();
+        let out_imm_dry = out_imm_dry?;
+        assert_eq!(out_imm_dry.status.code(), Some(3));
+        let err_imm: Value = serde_json::from_slice(&out_imm_dry.stderr)?;
+        assert_eq!(err_imm["hint"], "install_dir_not_writable");
+    }
 
     // 2. Group/world-writable directory -> install_dir_untrusted.
     let gw_dir = dir.join("gw-bin");

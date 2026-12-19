@@ -301,6 +301,147 @@ async fn hgy_upgrade_running_watch_or_state_lock_refused() -> TestResult {
     assert!(out_ok.status.success());
 
     srv_locks.shutdown().await;
+
+    // 4. Exclusive watch/keystore/mls-state locks remain continuously held across staged pre-replace
+    //    self-check through completion, and initially absent locks + missing HGY_HOME stay absent.
+    let hold_hgy_home = dir.join("hgy-home-hold");
+    fs::create_dir_all(&hold_hgy_home)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&hold_hgy_home, fs::Permissions::from_mode(0o700))?;
+    }
+    let watch_l = open_lock_file(&hold_hgy_home.join(".hgy-watch.lock"))?;
+    let ks_l = open_lock_file(&hold_hgy_home.join(".bba-keystore.lock"))?;
+    let mls_l = open_lock_file(&hold_hgy_home.join(".bba-mls-state.lock"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(
+            hold_hgy_home.join(".hgy-watch.lock"),
+            fs::Permissions::from_mode(0o600),
+        )?;
+        fs::set_permissions(
+            hold_hgy_home.join(".bba-keystore.lock"),
+            fs::Permissions::from_mode(0o600),
+        )?;
+        fs::set_permissions(
+            hold_hgy_home.join(".bba-mls-state.lock"),
+            fs::Permissions::from_mode(0o600),
+        )?;
+    }
+    drop((watch_l, ks_l, mls_l));
+
+    let ready_marker = dir.join("selfcheck-ready");
+    let release_marker = dir.join("selfcheck-release");
+    let hold_script = format!(
+        "#!/bin/sh\nif [ \"$1\" = \"version\" ] && [ \"$2\" = \"--json\" ]; then\n  : > '{}'\n  i=0\n  while [ ! -f '{}' ] && [ \"$i\" -lt 80 ]; do\n    sleep 0.1\n    i=$((i + 1))\n  done\n  printf '{{\"cli_version\":\"9.9.9\",\"api_version\":\"v1\"}}\\n'\n  exit 0\nfi\nexit 0\n",
+        ready_marker.display(),
+        release_marker.display()
+    );
+    let srv_hold = UpgradeReleaseServer::start(
+        &dir.join("srv-hold"),
+        UpgradeReleaseConfig {
+            version_tag: "v9.9.9".to_string(),
+            custom_hgy_bytes: Some(hold_script.into_bytes()),
+            ..UpgradeReleaseConfig::default()
+        },
+    )
+    .await?;
+    let url_h = srv_hold.base_url();
+    let ca_h = srv_hold.ca_pem_path().to_string_lossy().into_owned();
+    let pk_h = srv_hold.pubkey_pem_path().to_string_lossy().into_owned();
+    let hold_hgy_str = hold_hgy_home.to_string_lossy().into_owned();
+    let install_hold = dir.join("inst-hold");
+    let exe_hold = copy_hgy_into_private_dir(&install_hold)?;
+
+    let upgrade_child = Command::new(&exe_hold)
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_HOME", &hold_hgy_str)
+        .env("HGY_TLS_CA_FILE", &ca_h)
+        .env("HGY_TEST_RELEASE_PUBKEY_FILE", &pk_h)
+        .args(["upgrade", "--json", "--server", &url_h])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+
+    let wait_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !ready_marker.exists() {
+        assert!(
+            tokio::time::Instant::now() < wait_deadline,
+            "timed out waiting for staged pre-replace self-check to start"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    // While pre-replace self-check is running inside `execute_atomic_upgrade`, `.hgy-upgrade.lock`
+    // AND all three quiescence locks must still be exclusively held (never dropped early).
+    let probe_u = open_lock_file(&install_hold.join(".hgy-upgrade.lock"))?;
+    assert!(matches!(
+        probe_u.try_lock(),
+        Err(fs::TryLockError::WouldBlock)
+    ));
+    let probe_w = open_lock_file(&hold_hgy_home.join(".hgy-watch.lock"))?;
+    assert!(matches!(
+        probe_w.try_lock_shared(),
+        Err(fs::TryLockError::WouldBlock)
+    ));
+    let probe_k = open_lock_file(&hold_hgy_home.join(".bba-keystore.lock"))?;
+    assert!(matches!(
+        probe_k.try_lock(),
+        Err(fs::TryLockError::WouldBlock)
+    ));
+    let probe_m = open_lock_file(&hold_hgy_home.join(".bba-mls-state.lock"))?;
+    assert!(matches!(
+        probe_m.try_lock(),
+        Err(fs::TryLockError::WouldBlock)
+    ));
+    drop((probe_u, probe_w, probe_k, probe_m));
+
+    fs::write(&release_marker, b"go\n")?;
+    let upgrade_out = upgrade_child.wait_with_output().await?;
+    assert!(
+        upgrade_out.status.success(),
+        "held-quiescence upgrade failed: {}",
+        String::from_utf8_lossy(&upgrade_out.stderr)
+    );
+
+    // After upgrade finishes, all four locks are released cleanly.
+    let rel_u = open_lock_file(&install_hold.join(".hgy-upgrade.lock"))?;
+    rel_u.try_lock()?;
+    let rel_w = open_lock_file(&hold_hgy_home.join(".hgy-watch.lock"))?;
+    rel_w.try_lock()?;
+    let rel_k = open_lock_file(&hold_hgy_home.join(".bba-keystore.lock"))?;
+    rel_k.try_lock()?;
+    let rel_m = open_lock_file(&hold_hgy_home.join(".bba-mls-state.lock"))?;
+    rel_m.try_lock()?;
+    drop((rel_u, rel_w, rel_k, rel_m));
+
+    // When HGY_HOME and state/watch locks are initially absent, upgrade succeeds without creating
+    // HGY_HOME or any lock file under it.
+    let absent_hgy_home = dir.join("absent-hgy-home-locks");
+    let absent_hgy_str = absent_hgy_home.to_string_lossy().into_owned();
+    let install_absent = dir.join("inst-absent");
+    let exe_absent = copy_hgy_into_private_dir(&install_absent)?;
+    let out_absent = run_hgy_binary(
+        &exe_absent,
+        &home,
+        &["upgrade", "--json", "--server", &url_h],
+        &[
+            ("HGY_HOME", &absent_hgy_str),
+            ("HGY_TLS_CA_FILE", &ca_h),
+            ("HGY_TEST_RELEASE_PUBKEY_FILE", &pk_h),
+        ],
+    )
+    .await?;
+    assert!(out_absent.status.success());
+    assert!(!absent_hgy_home.exists());
+
+    srv_hold.shutdown().await;
     Ok(())
 }
 

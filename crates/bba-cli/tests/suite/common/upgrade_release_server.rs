@@ -170,6 +170,71 @@ pub enum HostileArchiveKind {
     DuplicateHgy,
     UnexpectedExtraFile,
     GzipBombOver130Mib,
+    GnuLongNameOverride,
+    PaxPathOverride,
+    NonZeroTrailingData,
+}
+
+/// Build a tarball matching `open/scripts/release-build.sh`'s GNU tar header layout (GNU
+/// `ustar  \0` magic, no GNU/PAX extension records, 10 KiB zero-padded record blocking) so tests
+/// directly verify compatibility with `entries().raw(true)`.
+pub fn build_gnu_release_tar_gz(
+    version_tag: &str,
+    target: &str,
+    hgy_bin: &[u8],
+    pubkey_pem: &[u8],
+    skill_md: &[u8],
+) -> Vec<u8> {
+    let encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    let mut builder = tar::Builder::new(encoder);
+    let prefix = format!("hgy-{version_tag}-{target}");
+
+    let append_gnu_member =
+        |b: &mut tar::Builder<_>, name: &str, etype: tar::EntryType, mode: u32, data: &[u8]| {
+            let mut hdr = tar::Header::new_gnu();
+            hdr.set_entry_type(etype);
+            hdr.set_size(data.len() as u64);
+            hdr.set_mode(mode);
+            hdr.set_mtime(1_765_000_000);
+            b.append_data(&mut hdr, name, data)
+                .expect("append gnu member");
+        };
+
+    append_gnu_member(
+        &mut builder,
+        &format!("{prefix}/"),
+        tar::EntryType::Directory,
+        0o755,
+        &[],
+    );
+    append_gnu_member(
+        &mut builder,
+        &format!("{prefix}/RELEASE_SIGNING_KEY.pub"),
+        tar::EntryType::Regular,
+        0o644,
+        pubkey_pem,
+    );
+    append_gnu_member(
+        &mut builder,
+        &format!("{prefix}/SKILL.md"),
+        tar::EntryType::Regular,
+        0o644,
+        skill_md,
+    );
+    append_gnu_member(
+        &mut builder,
+        &format!("{prefix}/hgy"),
+        tar::EntryType::Regular,
+        0o755,
+        hgy_bin,
+    );
+
+    let mut encoder = builder.into_inner().expect("finish gnu tar");
+    // Append additional zero padding mimicking GNU tar's 20-block (10 KiB) blocking factor.
+    encoder
+        .write_all(&[0u8; 4096])
+        .expect("append zero record padding");
+    encoder.finish().expect("finish gnu gzip")
 }
 
 /// Write a raw POSIX 512-byte ustar header block bypassing `tar::Builder`'s path sanitization so
@@ -314,6 +379,102 @@ pub fn build_hostile_tar_gz(
             for _ in 0..134 {
                 encoder.write_all(&zero_chunk).expect("bomb zero mib");
             }
+            encoder.finish().expect("gz")
+        }
+        HostileArchiveKind::GnuLongNameOverride => {
+            // GNU LongName ('L') record overriding the following member path to `evil`, while the
+            // regular header itself pretends to be the allowed `{prefix}/hgy` path.
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+            let override_path = format!("{prefix}/evil\0");
+            let long_hdr = encode_raw_ustar_header(
+                "././@LongLink",
+                b'L',
+                override_path.len() as u64,
+                0o644,
+                None,
+            );
+            encoder.write_all(&long_hdr).expect("long hdr");
+            let mut long_block = [0u8; 512];
+            long_block[..override_path.len()].copy_from_slice(override_path.as_bytes());
+            encoder.write_all(&long_block).expect("long data");
+
+            let hdr = encode_raw_ustar_header(
+                &format!("{prefix}/hgy"),
+                b'0',
+                hgy_bin.len() as u64,
+                0o755,
+                None,
+            );
+            encoder.write_all(&hdr).expect("hdr");
+            encoder.write_all(hgy_bin).expect("bin");
+            let rem = (512 - (hgy_bin.len() % 512)) % 512;
+            if rem > 0 {
+                encoder.write_all(&vec![0u8; rem]).expect("pad");
+            }
+            encoder.write_all(&[0u8; 1024]).expect("eof");
+            encoder.finish().expect("gz")
+        }
+        HostileArchiveKind::PaxPathOverride => {
+            // PAX extended header ('x') specifying `path={prefix}/evil` while the regular member
+            // header itself claims `{prefix}/hgy`.
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+            let kv = format!("path={prefix}/evil\n");
+            let mut pax_rec_len = kv.len() + 2;
+            let mut pax_rec = format!("{pax_rec_len} {kv}");
+            if pax_rec.len() != pax_rec_len {
+                pax_rec_len = kv.len() + pax_rec_len.to_string().len() + 1;
+                pax_rec = format!("{pax_rec_len} {kv}");
+            }
+            let pax_hdr = encode_raw_ustar_header(
+                &format!("{prefix}/PaxHeader"),
+                b'x',
+                pax_rec.len() as u64,
+                0o644,
+                None,
+            );
+            encoder.write_all(&pax_hdr).expect("pax hdr");
+            let mut pax_block = [0u8; 512];
+            pax_block[..pax_rec.len()].copy_from_slice(pax_rec.as_bytes());
+            encoder.write_all(&pax_block).expect("pax data");
+
+            let hdr = encode_raw_ustar_header(
+                &format!("{prefix}/hgy"),
+                b'0',
+                hgy_bin.len() as u64,
+                0o755,
+                None,
+            );
+            encoder.write_all(&hdr).expect("hdr");
+            encoder.write_all(hgy_bin).expect("bin");
+            let rem = (512 - (hgy_bin.len() % 512)) % 512;
+            if rem > 0 {
+                encoder.write_all(&vec![0u8; rem]).expect("pad");
+            }
+            encoder.write_all(&[0u8; 1024]).expect("eof");
+            encoder.finish().expect("gz")
+        }
+        HostileArchiveKind::NonZeroTrailingData => {
+            // Valid `hgy` member + single zero EOF block + non-zero trailing garbage block.
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+            let hdr = encode_raw_ustar_header(
+                &format!("{prefix}/hgy"),
+                b'0',
+                hgy_bin.len() as u64,
+                0o755,
+                None,
+            );
+            encoder.write_all(&hdr).expect("hdr");
+            encoder.write_all(hgy_bin).expect("bin");
+            let rem = (512 - (hgy_bin.len() % 512)) % 512;
+            if rem > 0 {
+                encoder.write_all(&vec![0u8; rem]).expect("pad");
+            }
+            encoder
+                .write_all(&[0u8; 512])
+                .expect("first eof zero block");
+            let mut garbage = [0u8; 512];
+            garbage[..16].copy_from_slice(b"trailing-garbage");
+            encoder.write_all(&garbage).expect("non-zero tail");
             encoder.finish().expect("gz")
         }
     }
