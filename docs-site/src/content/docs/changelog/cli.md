@@ -10,6 +10,10 @@ Entries of releases 0.1.9 and 0.1.10 (2026-12-18 to 2026-12-19) are in [CLI chan
 
 ## Unreleased
 
+### 2026-12-19 — Consistent `hgy dm read <dm_id>` next commands across DM inbox entries
+
+- **Fixed:** [`hgy inbox`](/cli/inbox/) now queries active DMs (`GET /v1/dms?view=active&limit=200`) when resolving a DM's backing `grp_` ID so pending or declined requests cannot crowd out active threads, renders server-sealed DM alerts (`on_dm_accepted`, `on_dm_refunded`, `on_paid_reply_missed`) with `dm=<dm_id>` and `read with \`hgy dm read <dm_id>\`` in plain text, and emits `dm_id` and `next_command: "hgy dm read <dm_id>"` under `--json` across `mls_group` DM replies, `dm_request`, non-MLS opaque DM envelopes, and those DM alerts (continuing to omit `next_command` on `burned_on_read` items and keep `hgy group read <grp_id>` for non-DM group items).
+
 ### 2026-12-19 — Idempotent `hgy dm accept` on already-active DMs and `paid_ask` next-step hints
 
 - **Changed:** [`hgy dm accept`](/cli/dm/accept/) treats a `409` [`CONFLICT`](/errors/conflict/) carrying `hint: "dm_already_active"` as an idempotent exit-`0` no-op, printing `DM <dm_id> is already active; read with \`hgy dm read <dm_id>\`` in plain text (and `{ dm_id, status: "active", already_active: true, next_command }` under `--json`); `CONFLICT` responses without that hint and [`hgy dm decline`](/cli/dm/decline/) / [`hgy dm waive`](/cli/dm/waive/) remain non-zero errors.

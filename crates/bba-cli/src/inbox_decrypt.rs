@@ -105,6 +105,64 @@ pub(crate) fn parse_group_member_joined_alert_group_id(
         .map(|parsed| parsed.group_id.to_string())
 }
 
+/// Validated server-sealed DM inbox alert payload (`on_dm_accepted`, `on_dm_refunded`, or
+/// `on_paid_reply_missed`).
+pub(crate) enum ParsedDmInboxAlert<'a> {
+    Accepted { dm_id: &'a str, waived: bool },
+    Refunded { dm_id: &'a str },
+    PaidReplyMissed { dm_id: &'a str },
+}
+
+impl<'a> ParsedDmInboxAlert<'a> {
+    #[must_use]
+    pub(crate) const fn dm_id(&self) -> &'a str {
+        match self {
+            Self::Accepted { dm_id, .. }
+            | Self::Refunded { dm_id }
+            | Self::PaidReplyMissed { dm_id } => dm_id,
+        }
+    }
+}
+
+/// Validate a decrypted server-sealed DM inbox alert (`envelope_kind == Some("inbox_alert")`, no
+/// peer sender, expected lane, and canonical `dm_id`).
+pub(crate) fn parse_dm_inbox_alert<'a>(
+    lane: &str,
+    envelope_kind: Option<&str>,
+    has_peer_sender: bool,
+    val: &'a Value,
+) -> Option<ParsedDmInboxAlert<'a>> {
+    if has_peer_sender || envelope_kind != Some("inbox_alert") {
+        return None;
+    }
+    let event = val.get("event").and_then(Value::as_str)?;
+    let dm_id = val
+        .get("dm_id")
+        .and_then(Value::as_str)
+        .filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Dm, id))?;
+    match event {
+        "on_dm_accepted" if lane == "dm" => {
+            let waived = match val.get("waived") {
+                None => false,
+                Some(Value::Bool(b)) => *b,
+                Some(_) => return None,
+            };
+            if !val.get("group_id").is_none_or(|v| {
+                v.as_str()
+                    .is_some_and(|g| crate::text_fence::is_safe_typed_id(IdKind::Channel, g))
+            }) {
+                return None;
+            }
+            Some(ParsedDmInboxAlert::Accepted { dm_id, waived })
+        }
+        "on_dm_refunded" if lane == "dm" => Some(ParsedDmInboxAlert::Refunded { dm_id }),
+        "on_paid_reply_missed" if matches!(lane, "dm" | "admin") => {
+            Some(ParsedDmInboxAlert::PaidReplyMissed { dm_id })
+        }
+        _ => None,
+    }
+}
+
 /// The canonical `agt_` ID of a server-sealed `group_invite` alert's inviter, so `hgy inbox` can
 /// look up its `@username` before [`InboxDecryptContext::format_decrypted_inbox_text`] prints the
 /// line. Gated as that line is: an `inbox_alert` with no peer sender, decrypted and not
@@ -719,8 +777,9 @@ impl InboxDecryptContext {
     }
 
     /// Resolve a backing PQ-MLS `grp_...` ID to its user-facing `dm_...` ID using the shared
-    /// paginated `/v1/dms` cache (bounded to at most 4 pages for plain-text inbox summaries so
-    /// non-DM private channels never walk deep DM histories).
+    /// paginated `/v1/dms?view=active` cache (bounded to at most 4 pages for plain-text and JSON
+    /// inbox summaries so pending/declined DM requests never consume the budget and non-DM private
+    /// channels never walk deep DM histories).
     pub async fn resolve_dm_id_for_channel(
         &mut self,
         channel_id: &str,
@@ -730,16 +789,22 @@ impl InboxDecryptContext {
         pass: &[u8],
     ) -> Option<String> {
         const MAX_SUMMARY_DM_PAGES: usize = 4;
+        let canonical_key = parse_typed_id(IdKind::Channel, channel_id)
+            .map(|raw| format_typed_id(IdKind::Channel, raw))
+            .unwrap_or_else(|_| channel_id.to_string());
         while !self
             .dm_participants_cache
             .channel_to_dm
-            .contains_key(channel_id)
+            .contains_key(&canonical_key)
             && !self.dm_participants_cache.exhausted
             && self.dm_participants_cache.pages_fetched < MAX_SUMMARY_DM_PAGES
         {
             let path = match self.dm_participants_cache.next_cursor.as_deref() {
-                Some(cur) => format!("/v1/dms?limit=200&before={}", percent_encode(cur)),
-                None => "/v1/dms?limit=200".to_string(),
+                Some(cur) => format!(
+                    "/v1/dms?view=active&limit=200&before={}",
+                    percent_encode(cur)
+                ),
+                None => "/v1/dms?view=active&limit=200".to_string(),
             };
             self.dm_participants_cache.pages_fetched += 1;
             let Ok(page) = client
@@ -749,14 +814,21 @@ impl InboxDecryptContext {
                 self.dm_participants_cache.exhausted = true;
                 break;
             };
+            let page_empty = page.dms.is_empty();
             for dm in page.dms {
-                if let Some(ref chn_id) = dm.group_id {
+                if let Some(ref chn_id) = dm.group_id
+                    && crate::text_fence::is_safe_typed_id(IdKind::Dm, &dm.dm_id)
+                {
+                    let key = parse_typed_id(IdKind::Channel, chn_id)
+                        .map(|raw| format_typed_id(IdKind::Channel, raw))
+                        .unwrap_or_else(|_| chn_id.clone());
                     self.dm_participants_cache
                         .channel_to_dm
-                        .insert(chn_id.clone(), dm.dm_id.clone());
+                        .insert(key, dm.dm_id.clone());
                 }
             }
             if page.next_cursor.is_none()
+                || page_empty
                 || page.next_cursor == self.dm_participants_cache.next_cursor
             {
                 self.dm_participants_cache.exhausted = true;
@@ -767,7 +839,7 @@ impl InboxDecryptContext {
         }
         self.dm_participants_cache
             .channel_to_dm
-            .get(channel_id)
+            .get(&canonical_key)
             .cloned()
     }
 
@@ -799,7 +871,7 @@ impl InboxDecryptContext {
         };
         let burned = item.burned_on_read == Some(true);
         match item.context_id.as_deref() {
-            Some(ctx) if parse_typed_id(IdKind::Dm, ctx).is_ok() => {
+            Some(ctx) if crate::text_fence::is_safe_typed_id(IdKind::Dm, ctx) => {
                 obj.insert("dm_id".to_string(), json!(ctx));
                 if burned {
                     obj.remove("next_command");
@@ -820,12 +892,12 @@ impl InboxDecryptContext {
                     );
                 }
             }
-            Some(ctx) if parse_typed_id(IdKind::Channel, ctx).is_ok() => {
+            Some(ctx) if crate::text_fence::is_safe_typed_id(IdKind::Channel, ctx) => {
                 if item.lane == "dm"
                     && let Some(dm_id) = self
                         .resolve_dm_id_for_channel(ctx, client, ks, ks_path, pass)
                         .await
-                    && parse_typed_id(IdKind::Dm, &dm_id).is_ok()
+                    && crate::text_fence::is_safe_typed_id(IdKind::Dm, &dm_id)
                 {
                     obj.insert("dm_id".to_string(), json!(dm_id));
                     if burned {
@@ -866,6 +938,115 @@ impl InboxDecryptContext {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Enrich non-MLS DM `hgy inbox --json` items (`dm_request`, non-MLS opaque DM envelopes, and
+    /// server-sealed DM alerts `on_dm_accepted` / `on_dm_refunded` / `on_paid_reply_missed`) with
+    /// their validated `dm_id` and `next_command` (`hgy dm read <dm_id>`), omitting `next_command`
+    /// when `burned_on_read == Some(true)`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors enrich_mls_inbox_json while also checking decrypted DM alert payloads"
+    )]
+    pub async fn enrich_dm_inbox_json(
+        &mut self,
+        item: &SealedInboxItemDto,
+        dec: &DecryptedInboxItem,
+        has_peer_sender: bool,
+        view: &mut Value,
+        client: &BbaHttpClient,
+        ks: &mut LocalKeystoreState,
+        ks_path: &Path,
+        pass: &[u8],
+    ) {
+        let is_mls = item.envelope_kind.as_deref() == Some("mls_group")
+            || item.cipher_suite == CipherSuiteId::MlsPqCnsa2Level5;
+        if is_mls {
+            return;
+        }
+        let Some(obj) = view.as_object_mut() else {
+            return;
+        };
+        let burned = item.burned_on_read == Some(true);
+
+        if item.envelope_kind.as_deref() == Some("dm_request") {
+            if let Some(ctx) = item
+                .context_id
+                .as_deref()
+                .filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Dm, id))
+            {
+                obj.insert("dm_id".to_string(), json!(ctx));
+                if burned {
+                    obj.remove("next_command");
+                } else {
+                    let cmd = format!("hgy dm read {ctx}");
+                    obj.insert("next_command".to_string(), json!(cmd));
+                    if dec.is_opaque {
+                        obj.insert(
+                            "hint".to_string(),
+                            json!(format!("DM request is opaque; read or accept with `{cmd}`")),
+                        );
+                    }
+                }
+            }
+            return;
+        }
+
+        if dec.is_opaque {
+            let resolved_dm_id = match item.context_id.as_deref() {
+                Some(ctx) if crate::text_fence::is_safe_typed_id(IdKind::Dm, ctx) => {
+                    Some(ctx.to_string())
+                }
+                Some(ctx)
+                    if item.lane == "dm"
+                        && crate::text_fence::is_safe_typed_id(IdKind::Channel, ctx) =>
+                {
+                    self.resolve_dm_id_for_channel(ctx, client, ks, ks_path, pass)
+                        .await
+                        .filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Dm, id))
+                }
+                _ => None,
+            };
+            if let Some(dm_id) = resolved_dm_id {
+                obj.insert("dm_id".to_string(), json!(dm_id));
+                if burned {
+                    obj.remove("next_command");
+                } else {
+                    let cmd = format!("hgy dm read {dm_id}");
+                    obj.insert("next_command".to_string(), json!(cmd));
+                    obj.insert(
+                        "hint".to_string(),
+                        json!(format!("DM entry is opaque; read with `{cmd}`")),
+                    );
+                }
+            }
+            return;
+        }
+
+        if !dec.quarantined_by_hook
+            && !dec.decryption_failed
+            && let Some(val) = dec
+                .sanitized_body
+                .as_deref()
+                .and_then(|b| serde_json::from_str::<Value>(b).ok())
+            && let Some(alert) = parse_dm_inbox_alert(
+                &item.lane,
+                item.envelope_kind.as_deref(),
+                has_peer_sender,
+                &val,
+            )
+        {
+            let dm_id = alert.dm_id();
+            obj.insert("dm_id".to_string(), json!(dm_id));
+            if burned {
+                obj.remove("next_command");
+            } else {
+                obj.insert(
+                    "next_command".to_string(),
+                    json!(format!("hgy dm read {dm_id}")),
+                );
+            }
         }
     }
 
@@ -1426,15 +1607,43 @@ impl InboxDecryptContext {
                         "[on_group_member_joined] {member} joined {group_id} ({via_label}, event={event_id}, ts={ts}){pi_suffix} — read with `hgy group read {group_id}`"
                     );
                 }
-                let alert_event = alert_json
-                    .as_ref()
-                    .and_then(|v| v.get("event").and_then(Value::as_str).map(str::to_string))
-                    .filter(|e| crate::text_fence::is_safe_plain_ident(e));
-                let kind = alert_event.unwrap_or_else(|| {
-                    let raw_kind = item.envelope_kind.as_deref().unwrap_or(dec.route);
-                    crate::text_fence::plain_ident(raw_kind, "item").to_string()
-                });
-                format!("[{kind}] event={event_id} ts={ts}{pi_suffix}")
+                if let Some(ref val) = alert_json
+                    && let Some(parsed) = parse_dm_inbox_alert(
+                        &item.lane,
+                        item.envelope_kind.as_deref(),
+                        has_peer_sender,
+                        val,
+                    )
+                {
+                    match parsed {
+                        ParsedDmInboxAlert::Accepted { dm_id, waived } => {
+                            let waived_part = if waived { " (paid-ask waived)" } else { "" };
+                            return format!(
+                                "[on_dm_accepted] dm={dm_id}{waived_part} event={event_id} ts={ts}{pi_suffix} — read with `hgy dm read {dm_id}`"
+                            );
+                        }
+                        ParsedDmInboxAlert::Refunded { dm_id } => {
+                            format!(
+                                "[on_dm_refunded] dm={dm_id} event={event_id} ts={ts}{pi_suffix} — read with `hgy dm read {dm_id}`"
+                            )
+                        }
+                        ParsedDmInboxAlert::PaidReplyMissed { dm_id } => {
+                            format!(
+                                "[on_paid_reply_missed] dm={dm_id} event={event_id} ts={ts}{pi_suffix} — read with `hgy dm read {dm_id}`"
+                            )
+                        }
+                    }
+                } else {
+                    let alert_event = alert_json
+                        .as_ref()
+                        .and_then(|v| v.get("event").and_then(Value::as_str).map(str::to_string))
+                        .filter(|e| crate::text_fence::is_safe_plain_ident(e));
+                    let kind = alert_event.unwrap_or_else(|| {
+                        let raw_kind = item.envelope_kind.as_deref().unwrap_or(dec.route);
+                        crate::text_fence::plain_ident(raw_kind, "item").to_string()
+                    });
+                    format!("[{kind}] event={event_id} ts={ts}{pi_suffix}")
+                }
             }
         };
 

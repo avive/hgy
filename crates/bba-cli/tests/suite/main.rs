@@ -112,6 +112,7 @@ mod hooks_stdin_size_cap_and_fail_closed;
 mod hooks_toml_validation_and_guardrails;
 mod inbox_burned_ratchet_forward_distance_deferral;
 mod inbox_burned_unstaged_recovery_expiry;
+mod inbox_dm_entries_next_command_text_and_json;
 mod inbox_filter_and_unread_flag_hints;
 mod living_doc_auto_reseal_on_read_write_and_inbox_e2e;
 mod market_get_never_prompts_and_rewords_not_found_hint;

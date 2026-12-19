@@ -6796,9 +6796,10 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                     }
                 };
 
-            // Enrich opaque MLS `--json` views with `dm_id` and `next_command` (retained items),
-            // and decrypt burned-on-read (`burned_on_read == Some(true)`) MLS items inline via the
-            // unified crash-safe kept-set -> decrypt -> `[post_decrypt]` -> ratchet pipeline.
+            // Enrich opaque MLS and DM `--json` views with `dm_id` and `next_command` (retained
+            // items), and decrypt burned-on-read (`burned_on_read == Some(true)`) MLS items inline
+            // via the unified crash-safe kept-set -> decrypt -> `[post_decrypt]` -> ratchet
+            // pipeline.
             // Returns `(effective_deadline, expired_dropped, burned_done, burned_quarantine)`:
             // `burned_done` when a burned item was shown with usable plaintext or its hook
             // quarantined it by verdict, and `burned_quarantine` when `[post_decrypt]` explicitly
@@ -6828,6 +6829,18 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                     }
                     decrypt_ctx
                         .enrich_mls_inbox_json(item, view, &client, ks, &opts.keystore_path, pass)
+                        .await;
+                    decrypt_ctx
+                        .enrich_dm_inbox_json(
+                            item,
+                            &dec,
+                            has_peer_sender(item, &dec),
+                            view,
+                            &client,
+                            ks,
+                            &opts.keystore_path,
+                            pass,
+                        )
                         .await;
                     if !dec.quarantined_by_hook
                         && !dec.decryption_failed
