@@ -76,13 +76,122 @@ fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
     random_bytes::<16>().map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
 }
 
+const DUPLICATE_GROUP_ID_ERR: &str =
+    "group ID specified more than once; pass either <grp_id> or --group <grp_id>, not both";
+
+fn format_unexpected_arg_preview(raw: &str) -> String {
+    let mut out = String::new();
+    let mut truncated = false;
+    for (chars_kept, ch) in raw.chars().enumerate() {
+        if chars_kept >= 40 {
+            truncated = true;
+            break;
+        }
+        match ch {
+            '\n' | '\r' | '\t' => out.push(' '),
+            c if c.is_control() => out.push('\u{FFFD}'),
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c => out.push(c),
+        }
+    }
+    if truncated {
+        out.push('…');
+    }
+    out
+}
+
+fn unexpected_extra_channel_arg_err(
+    unexpected: &str,
+    command_path: Option<&str>,
+    missing_arg_reason: Option<&str>,
+) -> CliError {
+    let preview = format_unexpected_arg_preview(unexpected);
+    if let Some(cmd) = command_path {
+        let mut fallback = crate::unexpected_arg_err(
+            cmd,
+            lexopt::Arg::Value(std::ffi::OsString::from(unexpected)),
+        );
+        // Preserve misplaced typed-ID hints (such as `group announce <grp> <evt_id>` ->
+        // `--notify-only <evt_id>`) ahead of generic missing-body prose.
+        if fallback
+            .body
+            .hint
+            .as_deref()
+            .is_some_and(|h| h.contains("takes this ID as"))
+        {
+            let mut err = bad_input(format!("unexpected argument \"{preview}\""));
+            if let Some(hint) = fallback.body.hint.take() {
+                err.body = err.body.with_hint(hint);
+            }
+            return err;
+        }
+        let mut err = match missing_arg_reason {
+            Some(reason) => bad_input(format!("unexpected argument \"{preview}\": {reason}")),
+            None => bad_input(format!("unexpected argument for {cmd}: \"{preview}\"")),
+        };
+        err.body = err.body.with_hint(format!(
+            "run `hgy {cmd} --help` to see accepted flags and arguments"
+        ));
+        return err;
+    }
+    match missing_arg_reason {
+        Some(reason) => bad_input(format!("unexpected argument \"{preview}\": {reason}")),
+        None => bad_input(format!(
+            "unexpected argument \"{preview}\": expected a single group ID"
+        )),
+    }
+}
+
+/// Assign a channel ID for commands whose callers can supply an extra positional-argument hint
+/// (for example `--body "<text>"` on `group send` / `group announce`), preserving the duplicate-ID
+/// error whenever both inputs parse as canonical group IDs or `--group` is passed repeatedly.
+pub(crate) fn set_channel_arg_with_hint(
+    slot: &mut Option<String>,
+    val: String,
+    command_path: &str,
+    missing_arg_reason: Option<&str>,
+    from_group_flag: bool,
+) -> Result<(), CliError> {
+    if let Some(prev) = slot.as_deref() {
+        let prev_is_channel = crate::parse_cli_typed_id(IdKind::Channel, prev).is_ok();
+        let next_is_channel = crate::parse_cli_typed_id(IdKind::Channel, &val).is_ok();
+        if !from_group_flag && !next_is_channel {
+            return Err(unexpected_extra_channel_arg_err(
+                &val,
+                Some(command_path),
+                missing_arg_reason,
+            ));
+        }
+        if !prev_is_channel && next_is_channel {
+            return Err(unexpected_extra_channel_arg_err(
+                prev,
+                Some(command_path),
+                missing_arg_reason,
+            ));
+        }
+        return Err(bad_input(DUPLICATE_GROUP_ID_ERR));
+    }
+    // Normalize valid canonical IDs here, but defer rejection of invalid values until after
+    // `lexopt` finishes so unexpected flags still surface as parser errors (`INVALID_INPUT`)
+    // first; every caller validates the slot with `parse_cli_typed_id`/`parse_cli_id_arg`.
+    let normalized = match crate::parse_cli_typed_id(IdKind::Channel, &val) {
+        Ok(raw) => format_typed_id(IdKind::Channel, raw),
+        Err(_) => val,
+    };
+    *slot = Some(normalized);
+    Ok(())
+}
+
 /// Assign a channel ID supplied either positionally (`<grp_id>`) or via `--group <grp_id>`,
-/// rejecting duplicate or combined invocations with exit 2 (`INVALID_INPUT`).
+/// preserving the duplicate-ID error when the second value parses as a canonical group ID and
+/// reporting an unexpected non-group argument with exit 2 (`INVALID_INPUT`) otherwise.
 pub(crate) fn set_channel_arg(slot: &mut Option<String>, val: String) -> Result<(), CliError> {
     if slot.is_some() {
-        return Err(bad_input(
-            "group ID specified more than once; pass either <grp_id> or --group <grp_id>, not both",
-        ));
+        if crate::parse_cli_typed_id(IdKind::Channel, &val).is_err() {
+            return Err(unexpected_extra_channel_arg_err(&val, None, None));
+        }
+        return Err(bad_input(DUPLICATE_GROUP_ID_ERR));
     }
     // Normalize valid canonical IDs here, but defer rejection of invalid values until after
     // `lexopt` finishes so unexpected flags still surface as parser errors (`INVALID_INPUT`)

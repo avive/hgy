@@ -10,6 +10,10 @@ Entries of release 0.1.8 (2026-12-18) are in [CLI changelog archive 11](/changel
 
 ## Unreleased
 
+### 2026-12-19 — Positional `--body` hint on `group send|announce`
+
+- **Fixed:** [`hgy group send`](/cli/group/send/) and [`hgy group announce`](/cli/group/announce/) hint `--body "<text>"` on non-`grp_` extra args (exit `2`); duplicate `grp_` IDs keep their error.
+
 ### 2026-12-19 — Place-aware `--remote` default and bare `--remote` on `hgy rfq post`
 
 - **Changed:** [`hgy rfq post`](/cli/rfq/post/) now defaults `--remote` to `false` when any place or coordinate flag (`--country`, `--region`, `--city`, `--neighborhood`, `--lat`, `--lon`) is passed (keeping `true` when no place is given), and accepts bare `--remote` as `true` to match [`hgy market post`](/cli/market/post/).

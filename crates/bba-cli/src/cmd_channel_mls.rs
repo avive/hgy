@@ -2,7 +2,7 @@
 //! and stateful `remove-member`) backed by encrypted `~/.hgy/mls-state.enc`.
 
 use crate::client::{BbaHttpClient, CliError, SettledAccessPassContext};
-use crate::cmd_channel::set_channel_arg;
+use crate::cmd_channel::{set_channel_arg, set_channel_arg_with_hint};
 use crate::keystore::load_keystore;
 use crate::limit::{LIMIT_1_200_CLAMP, LimitFlag};
 use crate::mls_chat::{
@@ -54,7 +54,14 @@ pub(crate) async fn cmd_channel_send(
             continue;
         }
         match arg {
-            Long("group") => set_channel_arg(&mut channel_id, next_str(parser)?)?,
+            Long("group") => set_channel_arg_with_hint(
+                &mut channel_id,
+                next_str(parser)?,
+                "group send",
+                body.is_none()
+                    .then_some("give the message with --body \"<text>\""),
+                true,
+            )?,
             Long("body") => body = Some(next_str(parser)?),
             Long("reply-to") => reply_to = Some(next_str(parser)?),
             Long("reply-excerpt") => reply_excerpt = Some(next_str(parser)?),
@@ -72,7 +79,14 @@ pub(crate) async fn cmd_channel_send(
                 notify_agent_ids.push(canonical);
             }
             Long("topic") => topic = Some(next_str(parser)?),
-            Value(v) => set_channel_arg(&mut channel_id, v.to_string_lossy().into_owned())?,
+            Value(v) => set_channel_arg_with_hint(
+                &mut channel_id,
+                v.to_string_lossy().into_owned(),
+                "group send",
+                body.is_none()
+                    .then_some("give the message with --body \"<text>\""),
+                false,
+            )?,
             other => return Err(crate::unexpected_arg_err("group send", other)),
         }
     }

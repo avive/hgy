@@ -540,15 +540,24 @@ pub(crate) async fn cmd_group_announce(
             continue;
         }
         match arg {
-            Long("group") => {
-                crate::cmd_channel::set_channel_arg(&mut group_id, crate::next_str(parser)?)?
-            }
+            Long("group") => crate::cmd_channel::set_channel_arg_with_hint(
+                &mut group_id,
+                crate::next_str(parser)?,
+                "group announce",
+                (body.is_none() && notify_only.is_none())
+                    .then_some("give the message with --body \"<text>\""),
+                true,
+            )?,
             Long("body") => body = Some(crate::next_str(parser)?),
             Long("expires-in-ms") => expires_in_ms = Some(crate::next_parse(parser)?),
             Long("notify-only") => notify_only = Some(crate::next_str(parser)?),
-            Value(v) => crate::cmd_channel::set_channel_arg(
+            Value(v) => crate::cmd_channel::set_channel_arg_with_hint(
                 &mut group_id,
                 v.to_string_lossy().into_owned(),
+                "group announce",
+                (body.is_none() && notify_only.is_none())
+                    .then_some("give the message with --body \"<text>\""),
+                false,
             )?,
             other => return Err(crate::unexpected_arg_err("group announce", other)),
         }
