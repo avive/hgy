@@ -1210,13 +1210,13 @@ async fn docs_guides_index_singular_member_and_all_ls_list_aliases() -> TestResu
         );
     }
 
-    // Top-level `hgy list --help`, `hgy help list`, `hgy social list --help`, and `hgy help`
+    // Top-level `hgy list --help`, `hgy help list`, `hgy social list --help`, and `hgy help --all`
     // show the list command group and alias row cleanly (not just `social list create`).
     let overview = Command::new(env!("CARGO_BIN_EXE_hgy"))
         .env_clear()
         .env("HOME", &home)
         .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .args(["help"])
+        .args(["help", "--all"])
         .output()
         .await?;
     assert!(overview.status.success());
@@ -1224,7 +1224,7 @@ async fn docs_guides_index_singular_member_and_all_ls_list_aliases() -> TestResu
     assert!(
         overview_txt.contains("  list <subcommand>")
             && overview_txt.contains("Alias for `hgy social list`"),
-        "`hgy help` overview must include a `list <subcommand>` row:\n{overview_txt}"
+        "`hgy help --all` overview must include a `list <subcommand>` row:\n{overview_txt}"
     );
 
     let list_help = Command::new(env!("CARGO_BIN_EXE_hgy"))

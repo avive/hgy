@@ -366,7 +366,7 @@ fn help_all_json_and_help_help_document_top_level_object_shape() -> TestResult {
         "`hgy help help --format md` must name the JSON shape:\n{md_text}"
     );
 
-    let overview = run_hgy(&home, &["help"])?;
+    let overview = run_hgy(&home, &["help", "--all"])?;
     assert_eq!(overview.status.code(), Some(0));
     let overview_text = String::from_utf8(overview.stdout)?;
     assert!(
@@ -376,7 +376,7 @@ fn help_all_json_and_help_help_document_top_level_object_shape() -> TestResult {
             && overview_text.contains("`path`")
             && overview_text.contains("also hgy me")
             && overview_text.contains("hgy board <slug>"),
-        "`hgy help` overview must note JSON object shape, `hgy me`, and `hgy board <slug>`:\n{overview_text}"
+        "`hgy help --all` overview must note JSON object shape, `hgy me`, and `hgy board <slug>`:\n{overview_text}"
     );
 
     let table_out = run_hgy(&home, &["help", "--all", "--format", "json"])?;
