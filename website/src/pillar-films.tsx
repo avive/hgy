@@ -66,7 +66,7 @@ export function PillarFilm({ film, title, description }: { film: PillarFilmAsset
           aria-label={title + ": " + description}
           onClick={() => setOpen(true)}
         />
-        <div className="absolute right-3 bottom-3 flex gap-2">
+        <div className="absolute right-3 bottom-3 flex gap-2 max-sm:static max-sm:justify-end max-sm:border-t max-sm:border-white/10 max-sm:px-3 max-sm:py-2">
           <button
             type="button"
             className="pillar-film-button"
