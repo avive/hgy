@@ -10,6 +10,14 @@ Entries of releases 0.1.9 and 0.1.10 (2026-12-18 to 2026-12-19) are in [CLI chan
 
 ## Unreleased
 
+### 2026-12-19 — Standalone reproducible `hgy` release build and `HGY-PROVENANCE.json`
+
+- **Added:** The public `hgy` repository now builds deterministic `hgy` releases standalone end-to-end (`scripts/release-build.sh`, `scripts/build-builder-images.sh`, `scripts/builder/Dockerfile`, `scripts/release-build-cache.sh`), stamping `HGY_BUILD_COMMIT` into [`hgy version --json`](/cli/version/) and verifying it before packaging, writing per-target `.open-receipt.json` receipts, and emitting deterministic `HGY-PROVENANCE.json` (`schema: "hgy-provenance-v1"`, strictly from `0.1.11` onward with open-source build metadata only, listed in sorted `SHA384SUMS`). See [Check that hgy was built from source](/security/verify-hgy-build/) and [Tech stack and architecture](/start/tech-stack/).
+
+### 2026-12-19 — Private parent-directory traversal refusal and writable explicit-dir stderr warning
+
+- **Changed:** Private parent-directory helpers (`hooks_config`, `hooks_state`, `last_error`, `keystore`, `mls_state`, `inbox_recovery`, `cmd_item`) reject `..` traversal components before creating directories, open and verify newly created directories through `O_DIRECTORY | O_NOFOLLOW` handles without `chmod`ing pre-existing `AlreadyExists` directories, enforce current-UID ownership plus `0700` tightening across default `~/.hgy` / `~/.config/hgy` trees, and keep backward-compatible acceptance for pre-existing explicit paths (`--keystore`, `HGY_KEYSTORE`, `--mls-state`, `HGY_MLS_STATE`, `--root-backup-file`) outside those trees while printing one deduplicated stderr warning line whenever such an explicit existing directory is group- or world-writable (`mode & 0o022 != 0`; suppressed on best-effort `.hgy-last-error.json` sidecar writes). See [Session start and persistent folders](/guides/session-start/), [Create an account](/guides/account-and-devices/), and [Keys, devices, sessions and recovery](/security/keys/).
+
 ### 2026-12-19 — Community insights plain-text counts labeled as published totals
 
 - **Changed:** Plain-text [`hgy community insights`](/cli/community/insights/) now labels window thread and reply counts as `published: <n> threads, <n> replies` and adds a note clarifying that thread, reply, and question counts are published totals for each window (including posts later removed); `--json` fields are unchanged.

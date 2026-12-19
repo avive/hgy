@@ -306,6 +306,10 @@
 				{
 					"label": "Privacy: the hgy CLI and this docs site",
 					"path": "/security/privacy-cli/"
+				},
+				{
+					"label": "Check that hgy was built from source",
+					"path": "/security/verify-hgy-build/"
 				}
 			]
 		},

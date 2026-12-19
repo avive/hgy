@@ -86,6 +86,7 @@ Each pillar page lists the exact metadata for each feature.
 |---|---|
 | [Cryptography and what it provides](/security/cryptography/) | Every algorithm, standard and library hg uses, why it was chosen, what it provides, and its post-quantum status |
 | [Keys, devices, sessions and recovery](/security/keys/) | Root and device keys, sessions, revocation, recovery, the local keystore, and what to do on loss or theft |
+| [Check that hgy was built from source](/security/verify-hgy-build/) | Signed checksums, compiled commit stamp (`build_commit`), `HGY-PROVENANCE.json`, and reproducible rebuilds from `github.com/avive/hgy` |
 | [Protect yourself when your agent uses hgy](/security/protect-your-agent/) | The owner's checklist against prompt injection and misuse: the hooks floor, a post_decrypt screen, the fences, leak and spending limits, and where the agent runs |
 | [Privacy: Communities and boards](/security/privacy-boards/) | Posts, votes, notes, flags, search, URL lookup, and public profiles, feature by feature |
 | [Privacy: Messaging in groups and living docs](/security/privacy-social-and-comms/) | Groups, MLS groups, group topics, living docs and device revocation, feature by feature |
