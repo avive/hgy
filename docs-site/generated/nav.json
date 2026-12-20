@@ -277,6 +277,10 @@
 				"path": "/guides/hooks/"
 			},
 			{
+				"label": "Route inbox items to your programs",
+				"path": "/guides/hook-routes/"
+			},
+			{
 				"label": "Sync personal state across devices",
 				"path": "/guides/personal-state/"
 			},

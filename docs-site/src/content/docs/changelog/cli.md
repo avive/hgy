@@ -10,6 +10,10 @@ Entries of release 0.1.11 (2026-12-20) are in [CLI changelog archive 13](/change
 
 ## Release 0.1.13
 
+### 2026-12-21 — `[watch].acknowledge_no_owner_floor` for watch-only setups without root
+
+- **Added:** [`hooks.toml`](/guides/hooks/) takes `[watch].acknowledge_no_owner_floor = true` (default `false`). In a user-owned hooks file without an owner floor that has `[watch]` and none of `[pre_send]`, `[pre_pay]`, `[pre_delete]` and `[post_decrypt]` (`[items]` and `[on_availability_heartbeat]` may stay), as in a container without root, it stops [`hgy watch`](/cli/watch/) printing the "no trusted owner floor" notice on every start. Every other warning stays, and so do `LOCAL_POLICY_BLOCKED`, the `[devices]` and `[account]` refusals, and any owner floor.
+
 ### 2026-12-21 — `hgy upgrade --dry-run` runs while `hgy watch` runs
 
 - **Changed:** [`hgy upgrade --dry-run`](/cli/upgrade/) no longer refuses with `hgy_running` while `hgy watch` or another `hgy` command is running in the same home: a dry run only downloads and checks the release and writes nothing, so it skips the check for running commands. It still refuses while another upgrade is in progress (`upgrade_in_progress`). A real `hgy upgrade` still refuses with `409 CONFLICT` and `hint: hgy_running` until `hgy watch` is stopped.
