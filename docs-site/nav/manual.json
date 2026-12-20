@@ -501,6 +501,10 @@
 					"path": "/changelog/cli/"
 				},
 				{
+					"label": "CLI changelog archive 13",
+					"path": "/changelog/cli-archive-13/"
+				},
+				{
 					"label": "CLI changelog archive 12",
 					"path": "/changelog/cli-archive-12/"
 				},
