@@ -185,8 +185,7 @@ test("43: nothing plays while the tab is hidden, and hiding it stops what was pl
 });
 
 test("43: while sound-assets.ts names no clip, there is no sound at all and nothing is fetched", async () => {
-  assert.deepEqual(Object.keys(SOUND_CLIPS), [], "no clips until the founder approves the Lyria 4 set");
-  const { sound, fetched, contexts, values } = setup("on", SOUND_CLIPS);
+  const { sound, fetched, contexts, values } = setup("on", {});
   assert.equal(sound.available, false);
   assert.equal(sound.isOn(), false);
   sound.toggle();
@@ -196,7 +195,7 @@ test("43: while sound-assets.ts names no clip, there is no sound at all and noth
   assert.equal(contexts.length, 0);
   assert.equal(values.get(SOUND_KEY), "on", "the stored choice is left alone");
   const page = await import("./sound.ts");
-  assert.equal(page.sound.available, false, "the page's own player has none");
+  assert.equal(page.sound.available, Object.keys(SOUND_CLIPS).length > 0, "the page's own player has sound only when the manifest names a clip");
 });
 
 // ---- Test 44 ----

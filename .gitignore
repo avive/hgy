@@ -14,5 +14,8 @@ site-dist/
 *.flac
 *.aiff
 *.mp3
+# The hg BBS's six sound clips are the exception: about 96 KB in all, they are
+# kept in Git (founder, 20 December 2026; design doc 22 §6.8).
+!bbs/public/sounds/*.mp4
 *.m4a
 *.pcm
