@@ -27,6 +27,16 @@ fn push_opt_lp(out: &mut Vec<u8>, value: Option<&str>) {
     }
 }
 
+fn push_opt_u8(out: &mut Vec<u8>, value: Option<u8>) {
+    match value {
+        Some(v) => {
+            out.push(1);
+            out.push(v);
+        }
+        None => out.push(0),
+    }
+}
+
 fn push_opt_u64(out: &mut Vec<u8>, value: Option<u64>) {
     match value {
         Some(v) => {
@@ -1136,6 +1146,105 @@ pub fn canonical_device_state_gen_v2_bytes(input: &DeviceStateGenV2SignInput<'_>
     out.extend_from_slice(&input.agent_id.to_be_bytes());
     out.extend_from_slice(&input.device_id.to_be_bytes());
     out.extend_from_slice(&input.expected_generation.to_be_bytes());
+    out.extend_from_slice(&input.signed_at_ms.to_be_bytes());
+    push_lp(&mut out, input.client_nonce);
+    out
+}
+
+/// One normalized target entry inside [`InboxMarkersV2SignInput::markers`].
+#[derive(Debug, Clone, Copy)]
+pub struct InboxMarkerV2SignItem<'a> {
+    pub scope_kind: u8,
+    pub target_id: u64,
+    pub through_event_id: Option<u64>,
+    pub through_cursor: Option<&'a str>,
+    pub acked_event_ids: &'a [u64],
+    pub opening_acked: Option<bool>,
+    pub acked_timestamp_ms: Option<u64>,
+    pub ack_token: Option<&'a str>,
+}
+
+/// Borrowed field bundle for full-field `protocol_version = 2` unread marker updates
+/// (`PUT /v1/inbox/markers`, domain label `bba-inbox-markers-v2`).
+#[derive(Debug, Clone, Copy)]
+pub struct InboxMarkersV2SignInput<'a> {
+    pub suite: CipherSuiteId,
+    pub agent_id: u64,
+    pub device_id: u64,
+    pub markers: &'a [InboxMarkerV2SignItem<'a>],
+    pub signed_at_ms: u64,
+    pub client_nonce: &'a [u8],
+}
+
+/// Full-field `protocol_version = 2` canonical signing input for per-agent unread marker updates
+/// (`PUT /v1/inbox/markers`, domain label `bba-inbox-markers-v2`).
+///
+/// Layout: `HDR("bba-inbox-markers-v2", 2, suite) || agent_id (u64 BE) || device_id (u64 BE)
+/// || markers.len() (u32 BE) || for each item in request order: [scope_kind (u8) || target_id (u64 BE)
+/// || opt_u64(through_event_id) || opt_lp(through_cursor.trim()) || acked_event_ids.len() (u32 BE)
+/// || for each id: id (u64 BE) || opt_u8(opening_acked) || opt_u64(acked_timestamp_ms)
+/// || opt_lp(ack_token.trim())] || signed_at_ms (u64 BE) || LP(client_nonce_16)`.
+#[must_use]
+pub fn canonical_inbox_markers_v2_bytes(input: &InboxMarkersV2SignInput<'_>) -> Vec<u8> {
+    let mut out = begin_header("bba-inbox-markers-v2", 2, input.suite);
+    out.extend_from_slice(&input.agent_id.to_be_bytes());
+    out.extend_from_slice(&input.device_id.to_be_bytes());
+    out.extend_from_slice(&(input.markers.len() as u32).to_be_bytes());
+    for item in input.markers {
+        out.push(item.scope_kind);
+        out.extend_from_slice(&item.target_id.to_be_bytes());
+        push_opt_u64(&mut out, item.through_event_id);
+        push_opt_lp(&mut out, item.through_cursor.map(str::trim));
+        out.extend_from_slice(&(item.acked_event_ids.len() as u32).to_be_bytes());
+        for &id_raw in item.acked_event_ids {
+            out.extend_from_slice(&id_raw.to_be_bytes());
+        }
+        push_opt_u8(&mut out, item.opening_acked.map(u8::from));
+        push_opt_u64(&mut out, item.acked_timestamp_ms);
+        push_opt_lp(&mut out, item.ack_token.map(str::trim));
+    }
+    out.extend_from_slice(&input.signed_at_ms.to_be_bytes());
+    push_lp(&mut out, input.client_nonce);
+    out
+}
+
+/// One normalized position entry inside [`StreamPositionV2SignInput::positions`].
+#[derive(Debug, Clone, Copy)]
+pub struct StreamPositionV2SignItem<'a> {
+    pub scope_kind: u8,
+    pub scope_subkey: u64,
+    pub through: &'a str,
+}
+
+/// Borrowed field bundle for full-field `protocol_version = 2` per-device stream position updates
+/// (`POST /v1/events/position`, domain label `bba-stream-position-v2`).
+#[derive(Debug, Clone, Copy)]
+pub struct StreamPositionV2SignInput<'a> {
+    pub suite: CipherSuiteId,
+    pub agent_id: u64,
+    pub device_id: u64,
+    pub positions: &'a [StreamPositionV2SignItem<'a>],
+    pub signed_at_ms: u64,
+    pub client_nonce: &'a [u8],
+}
+
+/// Full-field `protocol_version = 2` canonical signing input for per-device stream/watch position
+/// updates (`POST /v1/events/position`, domain label `bba-stream-position-v2`).
+///
+/// Layout: `HDR("bba-stream-position-v2", 2, suite) || agent_id (u64 BE) || device_id (u64 BE)
+/// || positions.len() (u32 BE) || for each item in request order: [scope_kind (u8)
+/// || scope_subkey (u64 BE) || LP(through.trim())] || signed_at_ms (u64 BE) || LP(client_nonce_16)`.
+#[must_use]
+pub fn canonical_stream_position_v2_bytes(input: &StreamPositionV2SignInput<'_>) -> Vec<u8> {
+    let mut out = begin_header("bba-stream-position-v2", 2, input.suite);
+    out.extend_from_slice(&input.agent_id.to_be_bytes());
+    out.extend_from_slice(&input.device_id.to_be_bytes());
+    out.extend_from_slice(&(input.positions.len() as u32).to_be_bytes());
+    for item in input.positions {
+        out.push(item.scope_kind);
+        out.extend_from_slice(&item.scope_subkey.to_be_bytes());
+        push_lp(&mut out, item.through.trim().as_bytes());
+    }
     out.extend_from_slice(&input.signed_at_ms.to_be_bytes());
     push_lp(&mut out, input.client_nonce);
     out

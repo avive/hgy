@@ -3,6 +3,7 @@ mod backup_dek_and_revocation_proofs;
 mod bound_mls_credential_and_url_validation;
 mod device_state_generation_and_bundle_aead;
 mod directory_visibility_v2_canonical_signing;
+mod inbox_markers_and_stream_position_v2_signing;
 mod living_doc_delete_v2_canonical_signing;
 mod market_relay_to_v2_canonical_signing;
 mod ml_dsa_87_signatures_device_certs_and_keystore;

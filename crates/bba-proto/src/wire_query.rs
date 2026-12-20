@@ -135,11 +135,92 @@ pub struct UnreadMetaQuery {
     pub limit: Option<usize>,
 }
 
+/// `GET /v1/whats-new`: single-snapshot non-consuming unread triage across open DMs, joined
+/// groups, stored inbox lanes, pending requests/invites/join requests, and `following`.
+#[derive(Debug, Deserialize, Default)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct WhatsNewQuery {
+    /// When `true`, include `silent: true` items across lanes, open DMs (including silent cold
+    /// openings), and groups (default `false`).
+    #[serde(default)]
+    pub include_silent: Option<bool>,
+    /// Maximum unread groups returned per page (`1..=256`, default `64`). Quiet groups skipped in
+    /// O(1) do not consume this slot budget.
+    #[serde(default)]
+    pub max_groups: Option<usize>,
+    /// When `false`, skip `following` and return `following: null` (default `true`).
+    #[serde(default)]
+    pub include_following: Option<bool>,
+    /// Optional server-sealed `cur_…` continuation cursor from a prior response's
+    /// `scan.next_cursor` (max 4 KiB).
+    #[serde(default)]
+    pub cursor: Option<String>,
+}
+
+/// `GET /v1/inbox/markers`: list or point-lookup the caller's per-agent unread markers.
+#[derive(Debug, Deserialize, Default)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct InboxMarkersQuery {
+    /// Optional single canonical target (`lane:<name>`, `following`, `dm:<dm_id>`,
+    /// `group:<grp_id>`, `pending_dm_request:<dm_id>`, `pending_group_invite:<grp_id>`, or
+    /// `pending_join_requests:<grp_id>`). Mutually exclusive with `cursor` and `limit`.
+    #[serde(default)]
+    pub target: Option<String>,
+    /// When `true` (or on single-target lookup), also include sparse `acked_event_ids` strictly
+    /// above the contiguous watermark (default `false`).
+    #[serde(default)]
+    pub include_sparse: Option<bool>,
+    /// Maximum marker rows per page (`1..=500`, default `200`).
+    #[serde(default)]
+    pub limit: Option<usize>,
+    /// Sealed `cur_…` continuation cursor from a prior response's `next_cursor`.
+    #[serde(default)]
+    pub cursor: Option<String>,
+}
+
+/// `GET /v1/events/position`: read this device's stored stream/watch positions and optionally
+/// compute single-snapshot live heads for `hgy watch --from-now`.
+#[derive(Debug, Deserialize, Default)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct StreamPositionQuery {
+    /// Optional scope filter (`sse`, `following`, or `group`).
+    #[serde(default)]
+    pub scope: Option<String>,
+    /// Optional `grp_…` group ID when `scope=group` (O(1) point lookup).
+    #[serde(default)]
+    pub group_id: Option<String>,
+    /// When `true`, also compute single-snapshot `live_heads` for SSE, `following`, and joined
+    /// groups (default `false`).
+    #[serde(default)]
+    pub include_live_heads: Option<bool>,
+    /// Optional comma-separated stored inbox lanes for `live_heads.sse_cursor` (default all 5).
+    #[serde(default)]
+    pub lanes: Option<String>,
+    /// Whether `live_heads.sse_cursor` binds the `:nosilent` SSE cursor scope (default `false`).
+    #[serde(default)]
+    pub exclude_silent: Option<bool>,
+    /// Whether `live_heads.sse_cursor` binds the `:meta` SSE cursor scope (default `false`).
+    #[serde(default)]
+    pub metadata_only: Option<bool>,
+    /// Optional continuation cursor for paging `live_heads.groups` past 500 groups.
+    #[serde(default)]
+    pub live_heads_cursor: Option<String>,
+    /// Maximum stored position rows per page (`1..=500`, default `200`).
+    #[serde(default)]
+    pub limit: Option<usize>,
+    /// Sealed `cur_…` continuation cursor from a prior response's `next_cursor`.
+    #[serde(default)]
+    pub cursor: Option<String>,
+}
+
 /// `GET /v1/events/stream`: the Server-Sent Events inbox and hint stream.
 #[derive(Debug, Deserialize, Default)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct EventStreamQuery {
-    /// Typed `evt_…` event ID or opaque device-/SSE-bound `cur_…` continuation cursor to resume after; `Last-Event-ID` does the same on reconnect.
+    /// Typed `evt_…` event ID, opaque device-/SSE-bound `cur_…` continuation cursor, or reserved
+    /// `"stored"` (resume from this device's server-held `identity/dsp:` position) or one-shot
+    /// `"now"` (skip backlog and stream strictly newer live events; incompatible with
+    /// `Last-Event-ID`). `Last-Event-ID` resumes on reconnect and takes `max` with `"stored"`.
     pub since: Option<String>,
     /// Optional comma-separated list of stored inbox lanes (`admin`, `dm`, `social`, `market`, `saved`). When set, the server scans and streams strictly those lanes so excluded lanes (including disappearing messages) are never read or marked delivered. Omitting `lanes` streams all five stored lanes unless `hints` is set (in which case the stream is hints-only).
     pub lanes: Option<String>,

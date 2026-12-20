@@ -9,3 +9,4 @@ mod posts_directory_and_insights_wire_dtos;
 mod profile_ext_record_postcard_and_stack_dto_wire;
 mod reputation_score_formula_and_standing_vectors;
 mod signup_verify_welcome_tolerant_deserialization;
+mod whats_new_markers_and_stream_position_wire;

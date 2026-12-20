@@ -409,6 +409,14 @@ pub struct ErrorDetailsDto {
     /// server's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<ErrorNetworkDetailsDto>,
+    /// Canonical unread marker target (`lane:…`, `following`, `dm:…`, `group:…`) on
+    /// `unknown_target_event_id` rejections from `PUT /v1/inbox/markers`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// Rejected `evt_…` identifier on `unknown_target_event_id` rejections from
+    /// `PUT /v1/inbox/markers`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_id: Option<String>,
 }
 
 impl ErrorDetailsDto {
@@ -568,6 +576,17 @@ impl ErrorDetailsDto {
         Self {
             route: Some(route.into()),
             reason: Some(reason.into()),
+            ..Self::default()
+        }
+    }
+
+    /// Construct `INVALID_INPUT` details naming the marker `target` and rejected `event_id`
+    /// when `PUT /v1/inbox/markers` cannot prove an event belongs to the target frontier.
+    #[must_use]
+    pub fn unknown_target_event(target: impl Into<String>, event_id: impl Into<String>) -> Self {
+        Self {
+            target: Some(target.into()),
+            event_id: Some(event_id.into()),
             ..Self::default()
         }
     }

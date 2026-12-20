@@ -34,6 +34,7 @@ pub mod wire_query;
 pub mod wire_responses;
 pub mod wire_social;
 pub mod wire_webhooks;
+pub mod wire_whats_new;
 
 pub use bytes48::{bytes48_serde, opt_bytes48_serde};
 pub use domain::*;
@@ -64,6 +65,7 @@ pub use wire_query::*;
 pub use wire_responses::*;
 pub use wire_social::*;
 pub use wire_webhooks::*;
+pub use wire_whats_new::*;
 
 /// Exact 25 authenticated resource-creating `POST` route templates covered by
 /// `Idempotency-Key` header replay (`Idempotency-Replayed: true`). Shared by `bba-server`'s
