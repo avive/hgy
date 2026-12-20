@@ -210,6 +210,7 @@
     flex: none;
     min-width: 40px;
   }
+  .port-film .port-enter:hover,
   .port-film figcaption button:hover {
     color: #ffbd67;
   }
@@ -234,18 +235,19 @@
     font: 0.8rem var(--font-mono);
     color: #b6cdc9;
   }
+  /* A link now (it opens /bbs/), laid out as the bar's buttons are. */
   .port-film .port-enter {
+    display: inline-flex;
+    align-items: center;
+    align-self: stretch;
+    flex: none;
+    min-width: 40px;
+    text-decoration: none;
     color: #a1fbd6;
     gap: 0.4rem;
     padding-inline: 0.65rem;
     border-left: 1px solid #395468;
     white-space: nowrap;
-  }
-  .port-terminal::backdrop {
-    background: rgb(2 6 16 / 0.91);
-  }
-  html:has(.port dialog[open]) {
-    overflow: hidden;
   }
 }
 @media (max-width: 64rem) {
@@ -379,172 +381,6 @@
     width: auto;
   }
 }
-
-.port-terminal {
-  width: min(94vw, 44rem, calc((100dvh - 13rem) * 4 / 3));
-  min-width: min(92vw, 20rem);
-  max-height: 96dvh;
-  margin: auto;
-  border-radius: 10px;
-  border: 2px solid #fae3b8;
-  color: #141827;
-  background: #dfc291;
-  box-shadow:
-    inset 0 -5px #ac8058,
-    0 15px 80px #020922;
-  font: 600 1rem/1.3 var(--font-mono);
-}
-.port-terminal > div {
-  padding: 0 clamp(0.65rem, 2.5vw, 1.35rem) 1.2rem;
-}
-.port-terminal-top,
-.port-terminal-bottom,
-.port-keys {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.port-terminal-top {
-  padding: 0.2rem 0;
-}
-.port-terminal-top > span {
-  margin-right: auto;
-  font-weight: bold;
-}
-.port-terminal-top button:hover,
-.port-terminal-bottom button:first-child:hover {
-  background: #cdac78;
-}
-.port .port-glass {
-  display: block;
-  width: 100%;
-  border-radius: 7px;
-  overflow: hidden;
-  border: clamp(5px, 1vw, 10px) solid #211e1b;
-  position: relative;
-  background: #060605;
-  box-shadow:
-    0 -3px #856854,
-    0 3px #fae3b8;
-}
-.port-glass canvas {
-  width: 100%;
-  height: auto;
-  aspect-ratio: 4/3;
-  image-rendering: pixelated;
-}
-.port-glass::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: repeating-linear-gradient(transparent, transparent 2px, #10140929 2px, #10140929 3px);
-  box-shadow: inset 0 0 24px 6px #0008;
-}
-.port-terminal :focus-visible {
-  outline: 3px solid #0b5f76;
-}
-.port-keys {
-  gap: 0.5rem;
-  margin: 1rem 0 0.75rem;
-}
-.port-keys button,
-.port-terminal-bottom button {
-  font: 600 0.94rem var(--font-mono);
-  border-radius: 5px;
-}
-.port-keys button {
-  flex: 1 1 auto;
-  color: #fff5dc;
-  background: #293447;
-  box-shadow: inset 0 -4px #121a24;
-  padding: 0 0.25rem;
-}
-.port-keys kbd {
-  color: #ffb65c;
-}
-.port-keys button[aria-pressed="true"],
-.port-keys button:hover {
-  background: #12464e;
-  color: #98f2ce;
-}
-.port-terminal-bottom button:last-child {
-  background: #ff9f39;
-  box-shadow: inset 0 -4px #b36622;
-  padding: 0 0.9rem;
-}
-.port-terminal-bottom button:last-child:hover {
-  background: #ffb851;
-}
-@media (max-width: 38rem), (max-height: 38rem) {
-  .port-terminal {
-    font-size: 0.85rem;
-  }
-  .port-keys {
-    gap: 0.27rem;
-  }
-  .port-keys button {
-    flex-direction: column;
-    gap: 0.15rem;
-    font-size: 0.73rem;
-    padding: 0.4rem 0.12rem 0.55rem;
-  }
-  .port-terminal-bottom button {
-    font-size: 0.8rem;
-  }
-  .port-terminal-bottom button:last-child {
-    padding: 0 0.45rem;
-  }
-}
-@media (max-width: 24rem) {
-  .port-keys button {
-    font-size: 0.67rem;
-  }
-  .port-keys {
-    gap: 0.15rem;
-  }
-  .port-terminal-top button {
-    min-width: 38px;
-  }
-  .port-terminal-bottom button {
-    font-size: 0.74rem;
-  }
-}
-/* On a short landscape screen the keys fit alongside a larger display. */
-@media (min-width: 30rem) and (max-height: 31rem) and (orientation: landscape) {
-  .port-terminal {
-    width: min(96vw, calc((94dvh - 5rem) * 4 / 3 + 13rem));
-    min-width: 0;
-  }
-  .port-terminal > div {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 10.5rem;
-    column-gap: 0.875rem;
-    padding: 0 0.875rem 0.875rem;
-  }
-  .port-terminal-top {
-    grid-column: 1 / -1;
-  }
-  .port .port-glass {
-    grid-row: 2 / 4;
-    align-self: center;
-  }
-  .port-keys,
-  .port-terminal-bottom {
-    display: grid;
-    grid-template-columns: 1fr;
-    align-content: center;
-    gap: 0.3rem;
-    margin: 0;
-  }
-  .port-keys button {
-    flex-direction: row;
-    gap: 0.55rem;
-    font-size: 0.85rem;
-  }
-  .port-terminal-bottom {
-    padding-top: 0.3rem;
-  }
-}
 @media (max-width: 45rem) and (max-height: 46rem) {
   .port {
     padding-top: 4.75rem;
@@ -559,24 +395,6 @@
   }
 }
 
-.port-reader {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-}
-@media (max-width: 38rem) and (min-height: 33rem) {
-  .port-reader {
-    position: static;
-    clip-path: none;
-    width: auto;
-    height: auto;
-    min-height: 4em;
-    margin-top: 0.95rem;
-    font: 500 0.91rem/1.35 var(--font-sans);
-  }
-}
 @media (scripting: none) {
   .port {
     background: #060c23 url("./harbor/desktop.webp") center bottom / 100% 100% no-repeat;
