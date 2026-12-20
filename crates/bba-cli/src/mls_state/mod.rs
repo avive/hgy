@@ -23,6 +23,8 @@
 //!   chat epoch keys are ever retained. Living-doc rollback snapshots are strictly bounded
 //!   (`<= 64` docs/group, `<= 10` versions/doc, `<= 12 MiB` aggregate UTF-8).
 
+pub mod bundle;
+mod bundle_cli;
 mod burned_spool;
 mod caches;
 mod group_store;
@@ -52,39 +54,44 @@ pub use caches::{
     is_staged_burned_pending_entry, is_staged_burned_signing_domain,
 };
 pub use group_store::{
-    MlsGroupStore, canonical_device_id, canonical_group_id, device_groups_dir, groups_root_dir,
+    BUNDLE_CLAIM_FILE_NAME, MlsGroupStore, RecognizedGroupStoreFile, canonical_device_id,
+    canonical_group_id, classify_recognized_group_store_file, device_groups_dir, groups_root_dir,
 };
 pub use io::{
     LoadedMlsState, MlsStateLock, MlsStateWipeReport, acquire_mls_state_lock,
-    load_or_init_mls_state, resolve_mls_state_path, rotate_mls_state_for_device_recovery,
-    save_mls_state_locked, wipe_mls_state_if_owned,
+    bundle_unpack_journal_path, check_bundle_unpack_not_in_progress, load_or_init_mls_state,
+    resolve_mls_state_path, rotate_mls_state_for_device_recovery, save_mls_state_locked,
+    wipe_mls_state_if_owned,
 };
 pub use types::{
-    CachedMlsMessage, ChannelGroupIndexEntry, ChannelGroupIndexFileV1, ChannelGroupStateFileV1,
-    ChannelMessageSecretsFileV1, ChannelMlsResetFileV1, ChannelPendingCommitFileV1,
-    CoreStateTxFileV1, CoreTxGroupTarget, DocCacheOverflowReason,
-    EXTERNAL_GROUP_STORE_SCHEMA_VERSION, FeedCachePinsFileV1, FeedPinAttempt,
-    GroupAnnouncementVerdict, GroupAnnouncementVerdictsFileV1, GroupNameRecordFileV1,
-    HKDF_SALT_CORE_TX_V1, HKDF_SALT_GROUP_INDEX_V1, HKDF_SALT_GROUP_PENDING_COMMIT_V1,
-    HKDF_SALT_GROUP_RESET_V1, HKDF_SALT_GROUP_SECRETS_V1, HKDF_SALT_GROUP_STATE_V1,
-    IrreplaceablePendingUsage, LocalDocPolicySnapshot, LocalDocRollbackSnapshot,
-    LocalFileWipeOutcome, LocalMlsStateV2, MAGIC_CORE_TX_V1, MAGIC_GROUP_INDEX_V1,
-    MAGIC_GROUP_PENDING_COMMIT_V1, MAGIC_GROUP_RESET_V1, MAGIC_GROUP_SECRETS_V1,
-    MAGIC_GROUP_STATE_V1, MAX_CACHED_MLS_MESSAGE_BYTES, MAX_CACHED_MLS_MESSAGES,
-    MAX_CORE_TX_FILE_BYTES, MAX_FEED_CACHE_PINS, MAX_FORWARD_DISTANCE_PENDING_PER_CHANNEL,
-    MAX_GROUP_INDEX_FILE_BYTES, MAX_GROUP_PENDING_COMMIT_FILE_BYTES, MAX_GROUP_RESET_FILE_BYTES,
-    MAX_GROUP_SECRETS_FILE_BYTES, MAX_GROUP_STATE_FILE_BYTES, MAX_LOCAL_DOC_DOCS,
-    MAX_LOCAL_DOC_TOTAL_BYTES, MAX_LOCAL_SNAPSHOTS_PER_DOC, MAX_MLS_STATE_FILE_BYTES,
-    MAX_PENDING_REJOIN_CHANNELS, MAX_PENDING_SCHEDULED_DM_REQUESTS,
-    MAX_PENDING_UNDECRYPTED_PER_CHANNEL, MAX_PENDING_UNDECRYPTED_PER_CHANNEL_BYTES,
-    MAX_PENDING_UNDECRYPTED_TOTAL_BYTES, MAX_TOPIC_RECEIVE_SNAPSHOTS,
-    MAX_TOPIC_RECEIVE_SNAPSHOTS_TOTAL_BYTES, MAX_TRACKED_WELCOME_FAILURES,
-    MAX_UNFILTERED_READ_WATERMARKS, MLS_STATE_LOCK_TIMEOUT, MLS_STATE_SCHEMA_VERSION,
-    MlsStateError, MlsStateRotationOutcome, NORMAL_MLS_STATE_FILE_BYTES,
+    BUNDLE_CLAIM_SCHEMA_VERSION, BUNDLE_COMPRESSION_RAW, BUNDLE_FORMAT_VERSION_V1,
+    BUNDLE_UNPACK_IN_PROGRESS_FILENAME, BundleClaimStateV1, BundleEntryV1, BundlePayloadV1,
+    BundlePublicHeaderV1, BundleSlotV1, CachedMlsMessage, ChannelGroupIndexEntry,
+    ChannelGroupIndexFileV1, ChannelGroupStateFileV1, ChannelMessageSecretsFileV1,
+    ChannelMlsResetFileV1, ChannelPendingCommitFileV1, CoreStateTxFileV1, CoreTxGroupTarget,
+    DocCacheOverflowReason, EXTERNAL_GROUP_STORE_SCHEMA_VERSION, FeedCachePinsFileV1,
+    FeedPinAttempt, GroupAnnouncementVerdict, GroupAnnouncementVerdictsFileV1,
+    GroupNameRecordFileV1, HKDF_SALT_BUNDLE_CLAIM_V1, HKDF_SALT_CORE_TX_V1,
+    HKDF_SALT_GROUP_INDEX_V1, HKDF_SALT_GROUP_PENDING_COMMIT_V1, HKDF_SALT_GROUP_RESET_V1,
+    HKDF_SALT_GROUP_SECRETS_V1, HKDF_SALT_GROUP_STATE_V1, IrreplaceablePendingUsage,
+    LocalDocPolicySnapshot, LocalDocRollbackSnapshot, LocalFileWipeOutcome, LocalMlsStateV2,
+    MAGIC_BUNDLE_CLAIM_V1, MAGIC_CORE_TX_V1, MAGIC_GROUP_INDEX_V1, MAGIC_GROUP_PENDING_COMMIT_V1,
+    MAGIC_GROUP_RESET_V1, MAGIC_GROUP_SECRETS_V1, MAGIC_GROUP_STATE_V1,
+    MAX_BUNDLE_CLAIM_FILE_BYTES, MAX_BUNDLE_ENTRIES, MAX_BUNDLE_FILE_BYTES,
+    MAX_CACHED_MLS_MESSAGE_BYTES, MAX_CACHED_MLS_MESSAGES, MAX_CORE_TX_FILE_BYTES,
+    MAX_FEED_CACHE_PINS, MAX_FORWARD_DISTANCE_PENDING_PER_CHANNEL, MAX_GROUP_INDEX_FILE_BYTES,
+    MAX_GROUP_PENDING_COMMIT_FILE_BYTES, MAX_GROUP_RESET_FILE_BYTES, MAX_GROUP_SECRETS_FILE_BYTES,
+    MAX_GROUP_STATE_FILE_BYTES, MAX_LOCAL_DOC_DOCS, MAX_LOCAL_DOC_TOTAL_BYTES,
+    MAX_LOCAL_SNAPSHOTS_PER_DOC, MAX_MLS_STATE_FILE_BYTES, MAX_PENDING_REJOIN_CHANNELS,
+    MAX_PENDING_SCHEDULED_DM_REQUESTS, MAX_PENDING_UNDECRYPTED_PER_CHANNEL,
+    MAX_PENDING_UNDECRYPTED_PER_CHANNEL_BYTES, MAX_PENDING_UNDECRYPTED_TOTAL_BYTES,
+    MAX_TOPIC_RECEIVE_SNAPSHOTS, MAX_TOPIC_RECEIVE_SNAPSHOTS_TOTAL_BYTES,
+    MAX_TRACKED_WELCOME_FAILURES, MAX_UNFILTERED_READ_WATERMARKS, MLS_STATE_LOCK_TIMEOUT,
+    MLS_STATE_SCHEMA_VERSION, MlsStateError, MlsStateRotationOutcome, NORMAL_MLS_STATE_FILE_BYTES,
     PENDING_SCHEDULED_DM_TTL_MS, PENDING_UNDECRYPTED_RETRY_TTL_MS, PendingCommitReplayPayload,
     PendingKeyPackagesUploadV1, PendingLocalMlsCommit, PendingScheduledDmRequest,
     PersistedMlsGroupState, PersistedPendingUndecryptedMessage, PersistedTopicReceiveState,
-    SERVER_MAX_MESSAGES_PAGE_BYTES, TOPIC_READ_RESERVED_BYTES, TOPIC_READ_RESERVED_SLOTS,
-    UnfilteredReadWatermark, WELCOME_TRANSIENT_ACK_THRESHOLD, WORST_CASE_PENDING_MSG_JSON_BYTES,
-    living_doc_envelope_b64_sha384, living_doc_envelope_sha384,
+    SERVER_MAX_MESSAGES_PAGE_BYTES, SOFT_BUNDLE_WARN_BYTES, TOPIC_READ_RESERVED_BYTES,
+    TOPIC_READ_RESERVED_SLOTS, UnfilteredReadWatermark, WELCOME_TRANSIENT_ACK_THRESHOLD,
+    WORST_CASE_PENDING_MSG_JSON_BYTES, living_doc_envelope_b64_sha384, living_doc_envelope_sha384,
 };

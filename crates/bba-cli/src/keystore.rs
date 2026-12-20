@@ -558,6 +558,13 @@ impl LocalKeystoreState {
         self.session_token.is_some()
     }
 
+    /// Return `true` when this keystore holds any active or pending per-RFQ ephemeral PQ-HPKE
+    /// private keys (which remain inside `keystore.json` rather than state bundles).
+    #[must_use]
+    pub fn has_rfq_ephemeral_keys(&self) -> bool {
+        !self.rfq_ephemeral_keys.is_empty()
+    }
+
     /// Copy independent active and pending per-RFQ ephemeral PQ-HPKE keys from `other` (used when
     /// staging an in-place same-account device recovery).
     pub fn copy_rfq_ephemeral_keys_from(&mut self, other: &Self) {
@@ -1072,6 +1079,18 @@ fn ensure_private_parent_dir(parent: &Path) -> Result<(), String> {
         .map_err(|e| e.body.message)
 }
 
+/// RAII exclusive advisory lock guard on sibling `.bba-keystore.lock` (shared with
+/// `hgy bundle pack`/`unpack` to maintain deadlock-free lock ordering).
+pub struct KeystoreLockGuard {
+    _file: File,
+}
+
+/// Acquire the exclusive advisory OS lock on sibling `.bba-keystore.lock`.
+pub fn acquire_keystore_lock_guard(path: &Path) -> Result<KeystoreLockGuard, String> {
+    let _file = acquire_keystore_lock(path)?;
+    Ok(KeystoreLockGuard { _file })
+}
+
 /// Acquire an exclusive advisory OS lock on sibling `.bba-keystore.lock` to serialize
 /// concurrent CLI processes mutating the same keystore (session refreshes, ephemeral RFQ keys),
 /// refusing symlinks/non-regular files and enforcing a bounded acquisition timeout.
@@ -1562,6 +1581,16 @@ where
 /// regular-file checks, and advisory OS locking.
 pub fn load_keystore(path: &Path, passphrase: &[u8]) -> Result<LocalKeystoreState, String> {
     let _lock = acquire_keystore_lock(path)?;
+    load_keystore_unlocked(path, passphrase)
+}
+
+/// Load and decrypt an existing `LocalKeystoreState` while the caller already holds
+/// [`KeystoreLockGuard`] on `.bba-keystore.lock`.
+pub fn load_keystore_locked(
+    path: &Path,
+    passphrase: &[u8],
+    _lock: &KeystoreLockGuard,
+) -> Result<LocalKeystoreState, String> {
     load_keystore_unlocked(path, passphrase)
 }
 

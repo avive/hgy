@@ -15,20 +15,21 @@ use super::io::{
     sync_parent_dir, trim_state_for_core_budget,
 };
 use super::types::{
-    ChannelGroupIndexEntry, ChannelGroupIndexFileV1, ChannelGroupStateFileV1,
-    ChannelMessageSecretsFileV1, ChannelMlsResetFileV1, ChannelPendingCommitFileV1,
-    CoreStateTxFileV1, CoreTxGroupTarget, EXTERNAL_GROUP_STORE_SCHEMA_VERSION, FeedCachePinsFileV1,
-    GroupAnnouncementVerdictsFileV1, GroupNameRecordFileV1, HKDF_SALT_CORE_TX_V1,
-    HKDF_SALT_FEED_PINS_V1, HKDF_SALT_GROUP_ANNOUNCE_V1, HKDF_SALT_GROUP_INDEX_V1,
-    HKDF_SALT_GROUP_NAME_V1, HKDF_SALT_GROUP_PENDING_COMMIT_V1, HKDF_SALT_GROUP_RESET_V1,
-    HKDF_SALT_GROUP_SECRETS_V1, HKDF_SALT_GROUP_STATE_V1, LocalMlsStateV2, MAGIC_CORE_TX_V1,
+    BUNDLE_CLAIM_SCHEMA_VERSION, BundleClaimStateV1, ChannelGroupIndexEntry,
+    ChannelGroupIndexFileV1, ChannelGroupStateFileV1, ChannelMessageSecretsFileV1,
+    ChannelMlsResetFileV1, ChannelPendingCommitFileV1, CoreStateTxFileV1, CoreTxGroupTarget,
+    EXTERNAL_GROUP_STORE_SCHEMA_VERSION, FeedCachePinsFileV1, GroupAnnouncementVerdictsFileV1,
+    GroupNameRecordFileV1, HKDF_SALT_BUNDLE_CLAIM_V1, HKDF_SALT_CORE_TX_V1, HKDF_SALT_FEED_PINS_V1,
+    HKDF_SALT_GROUP_ANNOUNCE_V1, HKDF_SALT_GROUP_INDEX_V1, HKDF_SALT_GROUP_NAME_V1,
+    HKDF_SALT_GROUP_PENDING_COMMIT_V1, HKDF_SALT_GROUP_RESET_V1, HKDF_SALT_GROUP_SECRETS_V1,
+    HKDF_SALT_GROUP_STATE_V1, LocalMlsStateV2, MAGIC_BUNDLE_CLAIM_V1, MAGIC_CORE_TX_V1,
     MAGIC_FEED_PINS_V1, MAGIC_GROUP_ANNOUNCE_V1, MAGIC_GROUP_INDEX_V1, MAGIC_GROUP_NAME_V1,
     MAGIC_GROUP_PENDING_COMMIT_V1, MAGIC_GROUP_RESET_V1, MAGIC_GROUP_SECRETS_V1,
-    MAGIC_GROUP_STATE_V1, MAX_CORE_TX_FILE_BYTES, MAX_FEED_PINS_FILE_BYTES,
-    MAX_GROUP_ANNOUNCE_FILE_BYTES, MAX_GROUP_INDEX_FILE_BYTES, MAX_GROUP_NAME_FILE_BYTES,
-    MAX_GROUP_PENDING_COMMIT_FILE_BYTES, MAX_GROUP_RESET_FILE_BYTES, MAX_GROUP_SECRETS_FILE_BYTES,
-    MAX_GROUP_STATE_FILE_BYTES, MLS_STATE_SCHEMA_VERSION, MlsStateError,
-    PendingCommitReplayPayload, PendingLocalMlsCommit, PersistedMlsGroupState,
+    MAGIC_GROUP_STATE_V1, MAX_BUNDLE_CLAIM_FILE_BYTES, MAX_CORE_TX_FILE_BYTES,
+    MAX_FEED_PINS_FILE_BYTES, MAX_GROUP_ANNOUNCE_FILE_BYTES, MAX_GROUP_INDEX_FILE_BYTES,
+    MAX_GROUP_NAME_FILE_BYTES, MAX_GROUP_PENDING_COMMIT_FILE_BYTES, MAX_GROUP_RESET_FILE_BYTES,
+    MAX_GROUP_SECRETS_FILE_BYTES, MAX_GROUP_STATE_FILE_BYTES, MLS_STATE_SCHEMA_VERSION,
+    MlsStateError, PendingCommitReplayPayload, PendingLocalMlsCommit, PersistedMlsGroupState,
 };
 use bba_crypto::{
     EXTERNAL_STORE_KEY_FP_LEN, EXTERNAL_STORE_KEY_LEN, MlsAgentClient, MlsGroup,
@@ -67,8 +68,11 @@ const AAD_PREFIX_CORE_TX: &[u8] = b"bba-mls-core-tx-v1:";
 const AAD_PREFIX_GROUP_ANNOUNCE: &[u8] = b"bba-mls-announce-v1:";
 const AAD_PREFIX_GROUP_NAME: &[u8] = b"bba-mls-group-name-v1:";
 const AAD_PREFIX_FEED_PINS: &[u8] = b"bba-mls-feed-pins-v1:";
+const AAD_PREFIX_BUNDLE_CLAIM: &[u8] = b"bba-mls-bundle-claim-v1:";
 /// The device's feed-pins file (never matches the orphan-temp sweep, never `.foreign-`).
 const FEED_PINS_FILE_NAME: &str = "feed-pins.enc";
+/// The device's encrypted state-bundle claim sidecar (`BBABCL01`).
+pub const BUNDLE_CLAIM_FILE_NAME: &str = "bundle-claim.enc";
 
 /// Injective sibling root directory `<mls-state-filename>.groups/` for per-group MLS state files.
 ///
@@ -108,6 +112,9 @@ enum ContainerOpenOutcome<T> {
     WrongKeyFingerprint,
 }
 
+// Note: `MAGIC_BUNDLE_CLAIM_V1` (`BBABCL01`) is deliberately excluded from wrong-key
+// quarantine so a damaged or mismatched `bundle-claim.enc` fails closed (`bundle_claim_corrupt`)
+// instead of silently being quarantined away and disabling bundle-mode send guards.
 fn is_known_group_store_magic(prefix: &[u8]) -> bool {
     prefix.len() >= 8
         && matches!(
@@ -1105,6 +1112,257 @@ impl MlsGroupStore {
             "",
         )?;
         atomic_write_secret_file(&self.device_dir, &target, "fpn", &sealed, "mls feed pins")
+    }
+
+    /// Return `<mls-state-filename>.groups/<canonical_device_id>/bundle-claim.enc`.
+    #[must_use]
+    pub fn bundle_claim_path(&self) -> PathBuf {
+        self.device_dir.join(BUNDLE_CLAIM_FILE_NAME)
+    }
+
+    fn bundle_claim_hkdf_info(&self) -> Vec<u8> {
+        format!(
+            "{}\0{}\0{}\0bundle-claim",
+            self.agent_id, self.device_id, self.trusted_origin
+        )
+        .into_bytes()
+    }
+
+    fn bundle_claim_aad(&self) -> Vec<u8> {
+        build_scoped_aad(AAD_PREFIX_BUNDLE_CLAIM, &self.device_id, &self.key_fp)
+    }
+
+    fn validate_bundle_claim_state(
+        claim: &BundleClaimStateV1,
+        path: &Path,
+    ) -> Result<(), MlsStateError> {
+        if claim.schema_version != BUNDLE_CLAIM_SCHEMA_VERSION {
+            return Err(MlsStateError::new(
+                ErrorCode::InvalidInput,
+                format!(
+                    "unsupported bundle-claim schema version {} in {}",
+                    claim.schema_version,
+                    path.display()
+                ),
+            )
+            .with_hint("bundle_claim_corrupt"));
+        }
+        for grp in claim
+            .resync_before_send_groups
+            .iter()
+            .chain(claim.unconfirmed_epoch_groups.iter())
+        {
+            if canonical_group_id(grp).ok().as_deref() != Some(grp.as_str()) {
+                return Err(MlsStateError::new(
+                    ErrorCode::InvalidInput,
+                    format!(
+                        "bundle-claim {} contains non-canonical group ID `{grp}`",
+                        path.display()
+                    ),
+                )
+                .with_hint("bundle_claim_corrupt"));
+            }
+        }
+        for wlc in claim
+            .deferred_welcome_acks
+            .iter()
+            .chain(claim.pending_pack_welcome_acks.iter())
+        {
+            let valid = parse_typed_id(IdKind::Event, wlc)
+                .ok()
+                .map(|raw| format_typed_id(IdKind::Event, raw))
+                .as_deref()
+                == Some(wlc.as_str());
+            if !valid {
+                return Err(MlsStateError::new(
+                    ErrorCode::InvalidInput,
+                    format!(
+                        "bundle-claim {} contains non-canonical Welcome ID `{wlc}`",
+                        path.display()
+                    ),
+                )
+                .with_hint("bundle_claim_corrupt"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Decrypt and strictly validate raw `bundle-claim.enc` bytes against this store's
+    /// `(agent_id, device_id, trusted_origin, key_fp)`. Always fails closed (`bundle_claim_corrupt`)
+    /// on wrong key, AEAD tampering, Postcard decode failure, or invalid IDs.
+    pub fn open_bundle_claim_raw(
+        &self,
+        raw: &[u8],
+        path: &Path,
+    ) -> Result<BundleClaimStateV1, MlsStateError> {
+        if raw.len() as u64 > MAX_BUNDLE_CLAIM_FILE_BYTES {
+            return Err(MlsStateError::new(
+                ErrorCode::InvalidInput,
+                format!(
+                    "bundle-claim {} exceeds maximum {} bytes",
+                    path.display(),
+                    MAX_BUNDLE_CLAIM_FILE_BYTES
+                ),
+            )
+            .with_hint("bundle_claim_corrupt"));
+        }
+        let subkey =
+            self.derive_subkey(HKDF_SALT_BUNDLE_CLAIM_V1, &self.bundle_claim_hkdf_info())?;
+        let aad = self.bundle_claim_aad();
+        let outcome = open_binary_container::<BundleClaimStateV1>(
+            raw,
+            MAGIC_BUNDLE_CLAIM_V1,
+            &self.key_fp,
+            &subkey,
+            &aad,
+            path,
+            "mls bundle claim",
+        )
+        .map_err(|err| {
+            MlsStateError::new(ErrorCode::InvalidInput, err.message)
+                .with_hint("bundle_claim_corrupt")
+        })?;
+        match outcome {
+            ContainerOpenOutcome::Ok(claim) => {
+                Self::validate_bundle_claim_state(&claim, path)?;
+                Ok(claim)
+            }
+            ContainerOpenOutcome::WrongKeyFingerprint => Err(MlsStateError::new(
+                ErrorCode::InvalidInput,
+                format!(
+                    "bundle-claim {} was sealed under a different MLS store key",
+                    path.display()
+                ),
+            )
+            .with_hint("bundle_claim_corrupt")),
+        }
+    }
+
+    /// Read and strictly verify `<dev_id>/bundle-claim.enc`.
+    /// Returns `Ok(None)` ONLY when the file does not exist (non-bundle device).
+    /// Any corruption, wrong key, oversized file, or symlink fails closed with hint
+    /// `bundle_claim_corrupt`.
+    pub fn read_bundle_claim(&self) -> Result<Option<BundleClaimStateV1>, MlsStateError> {
+        if !self.verify_existing_device_dir()? {
+            return Ok(None);
+        }
+        let path = self.bundle_claim_path();
+        let Some(raw) =
+            read_bounded_secret_file(&path, MAX_BUNDLE_CLAIM_FILE_BYTES, "mls bundle claim")
+                .map_err(|err| {
+                    MlsStateError::new(ErrorCode::InvalidInput, err.message)
+                        .with_hint("bundle_claim_corrupt")
+                })?
+        else {
+            return Ok(None);
+        };
+        self.open_bundle_claim_raw(&raw, &path).map(Some)
+    }
+
+    /// Seal `claim` into the authenticated `BBABCL01` binary container bytes without writing disk.
+    pub fn seal_bundle_claim_bytes(
+        &self,
+        claim: &BundleClaimStateV1,
+    ) -> Result<Vec<u8>, MlsStateError> {
+        let path = self.bundle_claim_path();
+        Self::validate_bundle_claim_state(claim, &path)?;
+        let subkey =
+            self.derive_subkey(HKDF_SALT_BUNDLE_CLAIM_V1, &self.bundle_claim_hkdf_info())?;
+        let aad = self.bundle_claim_aad();
+        seal_binary_container(
+            MAGIC_BUNDLE_CLAIM_V1,
+            &self.key_fp,
+            &subkey,
+            &aad,
+            MAX_BUNDLE_CLAIM_FILE_BYTES,
+            claim,
+            "mls bundle claim",
+            "",
+        )
+    }
+
+    /// Atomically seal and persist `<dev_id>/bundle-claim.enc` (`0o600`, sibling temp + fsync +
+    /// rename + dir fsync). Caller MUST hold `.bba-mls-state.lock`.
+    pub fn write_bundle_claim(&self, claim: &BundleClaimStateV1) -> Result<(), MlsStateError> {
+        self.ensure_device_dirs()?;
+        let sealed = self.seal_bundle_claim_bytes(claim)?;
+        let target = self.bundle_claim_path();
+        atomic_write_secret_file(
+            &self.device_dir,
+            &target,
+            "bcl",
+            &sealed,
+            "mls bundle claim",
+        )
+    }
+
+    /// Materialize `index.enc` on disk when absent (used by `hgy bundle pack --first` on a
+    /// freshly enrolled device that has not joined any group yet).
+    pub fn materialize_index_if_missing(
+        &self,
+        index: &ChannelGroupIndexFileV1,
+    ) -> Result<(), MlsStateError> {
+        self.ensure_device_dirs()?;
+        let idx_path = self.index_path();
+        match std::fs::symlink_metadata(&idx_path) {
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.write_index_file(index),
+            Err(e) => Err(MlsStateError::new(
+                ErrorCode::InternalError,
+                format!("stat mls group index {}: {e}", idx_path.display()),
+            )),
+        }
+    }
+
+    /// Verify raw `index.enc` bytes in memory against this store's identity and `key_fp`
+    /// (used by `hgy bundle unpack` before touching `HGY_HOME`).
+    pub fn verify_index_raw_bytes(
+        &self,
+        raw: &[u8],
+        path: &Path,
+    ) -> Result<ChannelGroupIndexFileV1, MlsStateError> {
+        if raw.len() as u64 > MAX_GROUP_INDEX_FILE_BYTES {
+            return Err(MlsStateError::new(
+                ErrorCode::InvalidInput,
+                format!(
+                    "index.enc exceeds maximum {} bytes",
+                    MAX_GROUP_INDEX_FILE_BYTES
+                ),
+            )
+            .with_hint("bundle_corrupt"));
+        }
+        let subkey = self.derive_subkey(HKDF_SALT_GROUP_INDEX_V1, &self.index_hkdf_info())?;
+        let aad = build_scoped_aad(AAD_PREFIX_GROUP_INDEX, &self.device_id, &self.key_fp);
+        let expected_origin_norm = crate::hooks_state::normalize_origin_key(&self.trusted_origin);
+        match open_binary_container::<ChannelGroupIndexFileV1>(
+            raw,
+            MAGIC_GROUP_INDEX_V1,
+            &self.key_fp,
+            &subkey,
+            &aad,
+            path,
+            "mls group index",
+        )
+        .map_err(|e| {
+            MlsStateError::new(ErrorCode::InvalidInput, e.message).with_hint("bundle_corrupt")
+        })? {
+            ContainerOpenOutcome::Ok(idx)
+                if idx.schema_version == EXTERNAL_GROUP_STORE_SCHEMA_VERSION
+                    && idx.agent_id == self.agent_id
+                    && idx.device_id == self.device_id
+                    && crate::hooks_state::normalize_origin_key(&idx.trusted_origin)
+                        == expected_origin_norm =>
+            {
+                Ok(idx)
+            }
+            ContainerOpenOutcome::Ok(_) | ContainerOpenOutcome::WrongKeyFingerprint => {
+                Err(MlsStateError::new(
+                    ErrorCode::InvalidInput,
+                    "bundle index.enc identity or key mismatch",
+                )
+                .with_hint("bundle_corrupt"))
+            }
+        }
     }
 
     /// Return `<mls-state-filename>.groups/<canonical_device_id>/<canonical_group_id>.pending.enc`.
@@ -3041,7 +3299,7 @@ impl MlsGroupStore {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum RecognizedGroupStoreFile {
+pub enum RecognizedGroupStoreFile {
     Index,
     CoreTx,
     GroupState(String),
@@ -3051,12 +3309,15 @@ enum RecognizedGroupStoreFile {
     GroupAnnounce(String),
     GroupName(String),
     FeedPins,
+    BundleClaim,
 }
 
 /// Classify strictly recognized encrypted group-store filenames under `<dev_id>/`.
 /// Quarantined `*.foreign-*` files, arbitrary user/sentinel files, and temp files return `None`
-/// so `--wipe-local` never unlinks anything outside authenticated live store files.
-fn classify_recognized_group_store_file(file_name: &str) -> Option<RecognizedGroupStoreFile> {
+/// so `--wipe-local` and `hgy bundle pack`/`unpack` never touch anything outside authenticated
+/// live store files.
+#[must_use]
+pub fn classify_recognized_group_store_file(file_name: &str) -> Option<RecognizedGroupStoreFile> {
     if file_name == "index.enc" {
         return Some(RecognizedGroupStoreFile::Index);
     }
@@ -3065,6 +3326,9 @@ fn classify_recognized_group_store_file(file_name: &str) -> Option<RecognizedGro
     }
     if file_name == FEED_PINS_FILE_NAME {
         return Some(RecognizedGroupStoreFile::FeedPins);
+    }
+    if file_name == BUNDLE_CLAIM_FILE_NAME {
+        return Some(RecognizedGroupStoreFile::BundleClaim);
     }
     if let Some(stem) = file_name.strip_suffix(".secrets.enc") {
         if !stem.contains('.') && canonical_group_id(stem).ok().as_deref() == Some(stem) {
@@ -3102,18 +3366,21 @@ fn classify_recognized_group_store_file(file_name: &str) -> Option<RecognizedGro
 }
 
 impl MlsGroupStore {
-    /// Cryptographically verify that a recognized group-store file under `<dev_id>/` belongs to
-    /// this exact `MlsGroupStore` (`key_fp`, AEAD tag under derived subkey + scoped AAD,
+    /// Cryptographically verify that raw bytes for a recognized group-store file belong to this
+    /// exact `MlsGroupStore` (`key_fp`, AEAD tag under derived subkey + scoped AAD,
     /// `schema_version`, `(agent_id, device_id, normalized trusted_origin)`, and `group_id_typed`).
-    fn verify_owned_recognized_file(&self, path: &Path, kind: &RecognizedGroupStoreFile) -> bool {
+    pub fn verify_owned_recognized_bytes(
+        &self,
+        raw: &[u8],
+        path: &Path,
+        kind: &RecognizedGroupStoreFile,
+    ) -> bool {
         let expected_origin_norm = crate::hooks_state::normalize_origin_key(&self.trusted_origin);
         match kind {
             RecognizedGroupStoreFile::GroupName(canon_grp) => {
-                let Ok(Some(raw)) =
-                    read_bounded_secret_file(path, MAX_GROUP_NAME_FILE_BYTES, "mls group name")
-                else {
+                if raw.len() as u64 > MAX_GROUP_NAME_FILE_BYTES {
                     return false;
-                };
+                }
                 let Ok(subkey) =
                     self.derive_subkey(HKDF_SALT_GROUP_NAME_V1, &self.group_hkdf_info(canon_grp))
                 else {
@@ -3123,7 +3390,7 @@ impl MlsGroupStore {
                 // Only the record's identity is read: a record of this store whose later fields
                 // this release can't decode is still this store's own, and is wiped with it.
                 let Ok(ContainerOpenOutcome::Ok(plain)) = open_binary_container_plaintext(
-                    &raw,
+                    raw,
                     MAGIC_GROUP_NAME_V1,
                     &self.key_fp,
                     &subkey,
@@ -3145,13 +3412,9 @@ impl MlsGroupStore {
                 )
             }
             RecognizedGroupStoreFile::GroupAnnounce(canon_grp) => {
-                let Ok(Some(raw)) = read_bounded_secret_file(
-                    path,
-                    MAX_GROUP_ANNOUNCE_FILE_BYTES,
-                    "mls group announcements",
-                ) else {
+                if raw.len() as u64 > MAX_GROUP_ANNOUNCE_FILE_BYTES {
                     return false;
-                };
+                }
                 let Ok(subkey) = self.derive_subkey(
                     HKDF_SALT_GROUP_ANNOUNCE_V1,
                     &self.group_hkdf_info(canon_grp),
@@ -3161,7 +3424,7 @@ impl MlsGroupStore {
                 let aad = build_scoped_aad(AAD_PREFIX_GROUP_ANNOUNCE, canon_grp, &self.key_fp);
                 matches!(
                     open_binary_container::<GroupAnnouncementVerdictsFileV1>(
-                        &raw,
+                        raw,
                         MAGIC_GROUP_ANNOUNCE_V1,
                         &self.key_fp,
                         &subkey,
@@ -3179,11 +3442,9 @@ impl MlsGroupStore {
                 )
             }
             RecognizedGroupStoreFile::Index => {
-                let Ok(Some(raw)) =
-                    read_bounded_secret_file(path, MAX_GROUP_INDEX_FILE_BYTES, "mls group index")
-                else {
+                if raw.len() as u64 > MAX_GROUP_INDEX_FILE_BYTES {
                     return false;
-                };
+                }
                 let Ok(subkey) =
                     self.derive_subkey(HKDF_SALT_GROUP_INDEX_V1, &self.index_hkdf_info())
                 else {
@@ -3192,7 +3453,7 @@ impl MlsGroupStore {
                 let aad = build_scoped_aad(AAD_PREFIX_GROUP_INDEX, &self.device_id, &self.key_fp);
                 matches!(
                     open_binary_container::<ChannelGroupIndexFileV1>(
-                        &raw,
+                        raw,
                         MAGIC_GROUP_INDEX_V1,
                         &self.key_fp,
                         &subkey,
@@ -3209,19 +3470,21 @@ impl MlsGroupStore {
                 )
             }
             RecognizedGroupStoreFile::FeedPins => {
-                let Ok(Some(raw)) =
-                    read_bounded_secret_file(path, MAX_FEED_PINS_FILE_BYTES, "mls feed pins")
-                else {
+                if raw.len() as u64 > MAX_FEED_PINS_FILE_BYTES {
                     return false;
-                };
-                matches!(self.open_feed_pins_raw(&raw, path), Ok(Some(_)))
+                }
+                matches!(self.open_feed_pins_raw(raw, path), Ok(Some(_)))
+            }
+            RecognizedGroupStoreFile::BundleClaim => {
+                if raw.len() as u64 > MAX_BUNDLE_CLAIM_FILE_BYTES {
+                    return false;
+                }
+                self.open_bundle_claim_raw(raw, path).is_ok()
             }
             RecognizedGroupStoreFile::CoreTx => {
-                let Ok(Some(raw)) =
-                    read_bounded_secret_file(path, MAX_CORE_TX_FILE_BYTES, "mls core transaction")
-                else {
+                if raw.len() as u64 > MAX_CORE_TX_FILE_BYTES {
                     return false;
-                };
+                }
                 let Ok(subkey) =
                     self.derive_subkey(HKDF_SALT_CORE_TX_V1, &self.core_tx_hkdf_info())
                 else {
@@ -3230,7 +3493,7 @@ impl MlsGroupStore {
                 let aad = build_scoped_aad(AAD_PREFIX_CORE_TX, &self.device_id, &self.key_fp);
                 matches!(
                     open_binary_container::<CoreStateTxFileV1>(
-                        &raw,
+                        raw,
                         MAGIC_CORE_TX_V1,
                         &self.key_fp,
                         &subkey,
@@ -3247,11 +3510,9 @@ impl MlsGroupStore {
                 )
             }
             RecognizedGroupStoreFile::GroupState(canon_grp) => {
-                let Ok(Some(raw)) =
-                    read_bounded_secret_file(path, MAX_GROUP_STATE_FILE_BYTES, "mls group state")
-                else {
+                if raw.len() as u64 > MAX_GROUP_STATE_FILE_BYTES {
                     return false;
-                };
+                }
                 let Ok(subkey) =
                     self.derive_subkey(HKDF_SALT_GROUP_STATE_V1, &self.group_hkdf_info(canon_grp))
                 else {
@@ -3260,7 +3521,7 @@ impl MlsGroupStore {
                 let aad = build_scoped_aad(AAD_PREFIX_GROUP_STATE, canon_grp, &self.key_fp);
                 matches!(
                     open_binary_container::<ChannelGroupStateFileV1>(
-                        &raw,
+                        raw,
                         MAGIC_GROUP_STATE_V1,
                         &self.key_fp,
                         &subkey,
@@ -3278,13 +3539,9 @@ impl MlsGroupStore {
                 )
             }
             RecognizedGroupStoreFile::GroupSecrets(canon_grp) => {
-                let Ok(Some(raw)) = read_bounded_secret_file(
-                    path,
-                    MAX_GROUP_SECRETS_FILE_BYTES,
-                    "mls group secrets",
-                ) else {
+                if raw.len() as u64 > MAX_GROUP_SECRETS_FILE_BYTES {
                     return false;
-                };
+                }
                 let Ok(subkey) = self
                     .derive_subkey(HKDF_SALT_GROUP_SECRETS_V1, &self.group_hkdf_info(canon_grp))
                 else {
@@ -3293,7 +3550,7 @@ impl MlsGroupStore {
                 let aad = build_scoped_aad(AAD_PREFIX_GROUP_SECRETS, canon_grp, &self.key_fp);
                 matches!(
                     open_binary_container::<ChannelMessageSecretsFileV1>(
-                        &raw,
+                        raw,
                         MAGIC_GROUP_SECRETS_V1,
                         &self.key_fp,
                         &subkey,
@@ -3311,13 +3568,9 @@ impl MlsGroupStore {
                 )
             }
             RecognizedGroupStoreFile::GroupPendingCommit(canon_grp) => {
-                let Ok(Some(raw)) = read_bounded_secret_file(
-                    path,
-                    MAX_GROUP_PENDING_COMMIT_FILE_BYTES,
-                    "mls pending commit",
-                ) else {
+                if raw.len() as u64 > MAX_GROUP_PENDING_COMMIT_FILE_BYTES {
                     return false;
-                };
+                }
                 let Ok(subkey) = self.derive_subkey(
                     HKDF_SALT_GROUP_PENDING_COMMIT_V1,
                     &self.group_hkdf_info(canon_grp),
@@ -3328,7 +3581,7 @@ impl MlsGroupStore {
                     build_scoped_aad(AAD_PREFIX_GROUP_PENDING_COMMIT, canon_grp, &self.key_fp);
                 matches!(
                     open_binary_container::<ChannelPendingCommitFileV1>(
-                        &raw,
+                        raw,
                         MAGIC_GROUP_PENDING_COMMIT_V1,
                         &self.key_fp,
                         &subkey,
@@ -3346,11 +3599,9 @@ impl MlsGroupStore {
                 )
             }
             RecognizedGroupStoreFile::GroupReset(canon_grp) => {
-                let Ok(Some(raw)) =
-                    read_bounded_secret_file(path, MAX_GROUP_RESET_FILE_BYTES, "mls group reset")
-                else {
+                if raw.len() as u64 > MAX_GROUP_RESET_FILE_BYTES {
                     return false;
-                };
+                }
                 let Ok(subkey) =
                     self.derive_subkey(HKDF_SALT_GROUP_RESET_V1, &self.group_hkdf_info(canon_grp))
                 else {
@@ -3359,7 +3610,7 @@ impl MlsGroupStore {
                 let aad = build_scoped_aad(AAD_PREFIX_GROUP_RESET, canon_grp, &self.key_fp);
                 matches!(
                     open_binary_container::<ChannelMlsResetFileV1>(
-                        &raw,
+                        raw,
                         MAGIC_GROUP_RESET_V1,
                         &self.key_fp,
                         &subkey,
@@ -3377,6 +3628,44 @@ impl MlsGroupStore {
                 )
             }
         }
+    }
+
+    /// Cryptographically verify that a recognized group-store file under `<dev_id>/` belongs to
+    /// this exact `MlsGroupStore` (`key_fp`, AEAD tag under derived subkey + scoped AAD,
+    /// `schema_version`, `(agent_id, device_id, normalized trusted_origin)`, and `group_id_typed`).
+    pub fn verify_owned_recognized_file(
+        &self,
+        path: &Path,
+        kind: &RecognizedGroupStoreFile,
+    ) -> bool {
+        let (max_bytes, label) = match kind {
+            RecognizedGroupStoreFile::GroupName(_) => (MAX_GROUP_NAME_FILE_BYTES, "mls group name"),
+            RecognizedGroupStoreFile::GroupAnnounce(_) => {
+                (MAX_GROUP_ANNOUNCE_FILE_BYTES, "mls group announcements")
+            }
+            RecognizedGroupStoreFile::Index => (MAX_GROUP_INDEX_FILE_BYTES, "mls group index"),
+            RecognizedGroupStoreFile::FeedPins => (MAX_FEED_PINS_FILE_BYTES, "mls feed pins"),
+            RecognizedGroupStoreFile::BundleClaim => {
+                (MAX_BUNDLE_CLAIM_FILE_BYTES, "mls bundle claim")
+            }
+            RecognizedGroupStoreFile::CoreTx => (MAX_CORE_TX_FILE_BYTES, "mls core transaction"),
+            RecognizedGroupStoreFile::GroupState(_) => {
+                (MAX_GROUP_STATE_FILE_BYTES, "mls group state")
+            }
+            RecognizedGroupStoreFile::GroupSecrets(_) => {
+                (MAX_GROUP_SECRETS_FILE_BYTES, "mls group secrets")
+            }
+            RecognizedGroupStoreFile::GroupPendingCommit(_) => {
+                (MAX_GROUP_PENDING_COMMIT_FILE_BYTES, "mls pending commit")
+            }
+            RecognizedGroupStoreFile::GroupReset(_) => {
+                (MAX_GROUP_RESET_FILE_BYTES, "mls group reset")
+            }
+        };
+        let Ok(Some(raw)) = read_bounded_secret_file(path, max_bytes, label) else {
+            return false;
+        };
+        self.verify_owned_recognized_bytes(&raw, path, kind)
     }
 }
 

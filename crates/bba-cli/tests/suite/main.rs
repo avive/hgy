@@ -1,6 +1,7 @@
 mod account_deletion_cli_flows_and_wipe_local;
 mod account_deletion_hooks_floor_and_pre_delete;
 mod bba_docs_origin_env_overrides_cli_docs_urls_and_guide;
+mod bundle_codec_allowlist_and_limits;
 mod channel_create_next_step_and_join_missing_group_info_hint;
 mod channel_flag_consistency_and_approve_comp;
 mod cli_appeals_invites_doc_history_and_state_validation_and_hooks;

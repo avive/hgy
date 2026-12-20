@@ -1653,6 +1653,7 @@ async fn run_parsed(
         "mute" => cmd_mutes::cmd_mute(opts, parser).await,
         "unmute" => cmd_mutes::cmd_unmute(opts, parser).await,
         "state" => cmd_state::cmd_state(opts, parser).await,
+        "bundle" => crate::mls_state::bundle::cmd_bundle(opts, parser),
         "save" => cmd_doc_saved::cmd_save(opts, parser).await,
         "group" => cmd_channel::cmd_channel(opts, parser).await,
         "dm" => cmd_dm::cmd_dm(opts, parser).await,

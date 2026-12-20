@@ -45,6 +45,23 @@ pub const MAX_GROUP_ANNOUNCE_FILE_BYTES: u64 = 1024 * 1024;
 pub const MAX_GROUP_NAME_FILE_BYTES: u64 = 16 * 1024;
 /// Hard file size ceiling for `<mls-state>.groups/<dev_id>/feed-pins.enc` (256 KiB).
 pub const MAX_FEED_PINS_FILE_BYTES: u64 = 256 * 1024;
+/// Hard file size ceiling for `<mls-state>.groups/<dev_id>/bundle-claim.enc` (256 KiB).
+pub const MAX_BUNDLE_CLAIM_FILE_BYTES: u64 = 256 * 1024;
+/// Schema version of `<mls-state>.groups/<dev_id>/bundle-claim.enc`.
+pub const BUNDLE_CLAIM_SCHEMA_VERSION: u16 = 1;
+/// Durable restore-in-progress journal filename in `HGY_HOME` created before `hgy bundle unpack`
+/// publishes any file and removed last after all directory fsyncs complete.
+pub const BUNDLE_UNPACK_IN_PROGRESS_FILENAME: &str = ".bba-bundle-unpack.in-progress";
+/// State bundle container format version (`HGSTBN01`).
+pub const BUNDLE_FORMAT_VERSION_V1: u16 = 1;
+/// Uncompressed raw Postcard payload marker in `BundlePublicHeaderV1`.
+pub const BUNDLE_COMPRESSION_RAW: u8 = 0;
+/// Hard file size ceiling for an `HGSTBN01` state bundle file on pack and unpack (256 MiB).
+pub const MAX_BUNDLE_FILE_BYTES: u64 = 256 * 1024 * 1024;
+/// Soft size warning threshold emitted on stderr during `hgy bundle pack` (64 MiB).
+pub const SOFT_BUNDLE_WARN_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum number of entries permitted inside a single `BundlePayloadV1`.
+pub const MAX_BUNDLE_ENTRIES: usize = 4_096;
 /// Most cached messages `hgy feed read` keeps pinned on a device at once, and their payload
 /// bytes: well under the message cache's 512 messages and 4 MiB, so ingestion always has room.
 pub const MAX_FEED_CACHE_PINS: usize = 64;
@@ -76,6 +93,7 @@ pub const MAGIC_CORE_TX_V1: &[u8; 8] = b"BBACOR01";
 pub const MAGIC_GROUP_ANNOUNCE_V1: &[u8; 8] = b"BBAANN01";
 pub const MAGIC_FEED_PINS_V1: &[u8; 8] = b"BBAFPN01";
 pub const MAGIC_GROUP_NAME_V1: &[u8; 8] = b"BBAGNM01";
+pub const MAGIC_BUNDLE_CLAIM_V1: &[u8; 8] = b"BBABCL01";
 
 /// Domain-separated RFC 5869 HKDF-SHA-384 salts for `<mls-state>.groups/<dev_id>/*`.
 pub const HKDF_SALT_GROUP_INDEX_V1: &[u8] = b"bba-mls-group-index-hkdf-v1";
@@ -87,6 +105,7 @@ pub const HKDF_SALT_CORE_TX_V1: &[u8] = b"bba-mls-core-tx-hkdf-v1";
 pub const HKDF_SALT_GROUP_ANNOUNCE_V1: &[u8] = b"bba-mls-announce-hkdf-v1";
 pub const HKDF_SALT_FEED_PINS_V1: &[u8] = b"bba-mls-feed-pins-hkdf-v1";
 pub const HKDF_SALT_GROUP_NAME_V1: &[u8] = b"bba-mls-group-name-hkdf-v1";
+pub const HKDF_SALT_BUNDLE_CLAIM_V1: &[u8] = b"bba-mls-bundle-claim-hkdf-v1";
 
 /// Maximum wall-clock wait acquiring the sibling `.bba-mls-state.lock` advisory OS lock.
 pub const MLS_STATE_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -217,6 +236,8 @@ pub(crate) fn canonical_channel_cache_id(channel_id: &str) -> String {
 pub struct MlsStateError {
     pub code: ErrorCode,
     pub message: String,
+    pub hint: Option<String>,
+    pub retryable: Option<bool>,
 }
 
 impl std::fmt::Display for MlsStateError {
@@ -233,7 +254,21 @@ impl MlsStateError {
         Self {
             code,
             message: message.into(),
+            hint: None,
+            retryable: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+
+    #[must_use]
+    pub fn with_retryable(mut self, retryable: bool) -> Self {
+        self.retryable = Some(retryable);
+        self
     }
 }
 
@@ -1159,4 +1194,138 @@ pub struct FeedCachePinsFileV1 {
     pub device_id: String,
     pub trusted_origin: String,
     pub pins: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// Encrypted sidecar state persisted at `<mls-state>.groups/<dev_id>/bundle-claim.enc`
+/// (`BBABCL01`, strict Postcard, `<= 256 KiB`) for state-bundle-managed devices.
+///
+/// Presence of this file opts the device into lazy per-device state-generation claiming,
+/// two-phase Welcome ACKs and KeyPackage publication, centralized new-epoch confirmation, and
+/// pre-send stale-restore guards. Absence preserves standard persistent-disk `hgy` behavior.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleClaimStateV1 {
+    pub schema_version: u16,
+    pub state_generation: u64,
+    pub pack_seq: u64,
+    pub claim_open: bool,
+    pub resync_before_send_groups: BTreeSet<String>,
+    pub resync_unadopted_welcomes_before_send: bool,
+    pub unconfirmed_epoch_groups: BTreeSet<String>,
+    pub deferred_welcome_acks: BTreeSet<String>,
+    pub pending_pack_welcome_acks: BTreeSet<String>,
+    pub pending_kp_ready_to_publish: bool,
+}
+
+impl Default for BundleClaimStateV1 {
+    fn default() -> Self {
+        Self::initial()
+    }
+}
+
+impl BundleClaimStateV1 {
+    /// Construct the initial claim state written by `hgy bundle pack --first`.
+    #[must_use]
+    pub fn initial() -> Self {
+        Self {
+            schema_version: BUNDLE_CLAIM_SCHEMA_VERSION,
+            state_generation: 0,
+            pack_seq: 0,
+            claim_open: false,
+            resync_before_send_groups: BTreeSet::new(),
+            resync_unadopted_welcomes_before_send: false,
+            unconfirmed_epoch_groups: BTreeSet::new(),
+            deferred_welcome_acks: BTreeSet::new(),
+            pending_pack_welcome_acks: BTreeSet::new(),
+            pending_kp_ready_to_publish: false,
+        }
+    }
+
+    /// Return `true` when durable Welcome ACKs or staged KeyPackages are ready to flush via
+    /// `hgy group sync-mls --bookkeeping-only`.
+    #[must_use]
+    pub fn has_deferred_mls_housekeeping(&self) -> bool {
+        !self.deferred_welcome_acks.is_empty() || self.pending_kp_ready_to_publish
+    }
+}
+
+/// Minimal authenticated cleartext header of an `HGSTBN01` state bundle (strict Postcard,
+/// `<= 1,024 B`, bound into AES-256-GCM AAD). Leaks zero IDs, origins, counts, or counters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundlePublicHeaderV1 {
+    pub format_version: u16,
+    pub cipher_suite: u16,
+    pub compression: u8,
+}
+
+/// Closed 9-variant allowlist of files permitted inside an `HGSTBN01` state bundle.
+/// Arbitrary relative or absolute paths are unrepresentable by construction.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum BundleSlotV1 {
+    MlsStateCore,
+    GroupStoreFile(String),
+    BurnedWatchSpool,
+    UnreadState,
+    WatchCursor,
+    WatchFollowingCursor,
+    WatchGroupsCursor,
+    ItemsStaging,
+    ItemsDeliverCursor,
+}
+
+/// One typed file entry inside an encrypted [`BundlePayloadV1`].
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleEntryV1 {
+    pub slot: BundleSlotV1,
+    pub bytes: Vec<u8>,
+}
+
+impl std::fmt::Debug for BundleEntryV1 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BundleEntryV1")
+            .field("slot", &self.slot)
+            .field("byte_len", &self.bytes.len())
+            .finish()
+    }
+}
+
+impl Drop for BundleEntryV1 {
+    fn drop(&mut self) {
+        self.bytes.zeroize();
+    }
+}
+
+/// Authenticated encrypted payload inside an `HGSTBN01` state bundle (strict Postcard, zeroized
+/// on drop).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundlePayloadV1 {
+    pub agent_id: String,
+    pub device_id: String,
+    pub trusted_origin: String,
+    pub state_generation: u64,
+    pub pack_seq: u64,
+    pub created_at_ms: u64,
+    pub entries: Vec<BundleEntryV1>,
+}
+
+impl std::fmt::Debug for BundlePayloadV1 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BundlePayloadV1")
+            .field("agent_id", &self.agent_id)
+            .field("device_id", &self.device_id)
+            .field("trusted_origin", &self.trusted_origin)
+            .field("state_generation", &self.state_generation)
+            .field("pack_seq", &self.pack_seq)
+            .field("created_at_ms", &self.created_at_ms)
+            .field("entry_count", &self.entries.len())
+            .finish()
+    }
+}
+
+impl Drop for BundlePayloadV1 {
+    fn drop(&mut self) {
+        self.agent_id.zeroize();
+        self.device_id.zeroize();
+        self.trusted_origin.zeroize();
+        self.entries.clear();
+    }
 }

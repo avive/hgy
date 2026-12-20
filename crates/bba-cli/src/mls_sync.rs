@@ -128,7 +128,14 @@ pub(crate) fn format_external_commit_resync_failure(rejoin_err: &CliError) -> St
 
 impl From<MlsStateError> for CliError {
     fn from(err: MlsStateError) -> Self {
-        CliError::local(err.code, err.message)
+        let mut cli = CliError::local(err.code, err.message);
+        if let Some(hint) = err.hint {
+            cli.body = cli.body.with_hint(hint);
+        }
+        if let Some(retryable) = err.retryable {
+            cli.body.retryable = retryable;
+        }
+        cli
     }
 }
 
@@ -889,6 +896,7 @@ impl MlsSession {
         passphrase: &[u8],
     ) -> Result<Option<Self>, CliError> {
         let path = resolve_mls_state_path(opts.mls_state_path.as_deref(), &opts.keystore_path);
+        crate::mls_state::check_bundle_unpack_not_in_progress(&path)?;
         match std::fs::symlink_metadata(&path) {
             Ok(_) => Self::open(opts, ks, passphrase).map(Some),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),

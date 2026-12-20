@@ -5,9 +5,10 @@ use super::group_store::{
     MlsGroupStore, canonical_device_id, groups_root_dir, remove_owned_device_groups_dir,
 };
 use super::types::{
-    ChannelGroupIndexFileV1, LocalFileWipeOutcome, LocalMlsStateV2, MAX_MLS_STATE_FILE_BYTES,
-    MAX_PENDING_REJOIN_CHANNELS, MLS_STATE_LOCK_TIMEOUT, MLS_STATE_SCHEMA_VERSION, MlsStateError,
-    MlsStateRotationOutcome, NORMAL_MLS_STATE_FILE_BYTES, canonical_channel_cache_id,
+    BUNDLE_UNPACK_IN_PROGRESS_FILENAME, ChannelGroupIndexFileV1, LocalFileWipeOutcome,
+    LocalMlsStateV2, MAX_MLS_STATE_FILE_BYTES, MAX_PENDING_REJOIN_CHANNELS, MLS_STATE_LOCK_TIMEOUT,
+    MLS_STATE_SCHEMA_VERSION, MlsStateError, MlsStateRotationOutcome, NORMAL_MLS_STATE_FILE_BYTES,
+    canonical_channel_cache_id,
 };
 use bba_crypto::{
     EXTERNAL_STORE_KEY_LEN, MlsAgentClient, MlsGroup, PersistedMlsClientSnapshot, RootIdentity,
@@ -80,6 +81,65 @@ pub(crate) fn sync_parent_dir(parent: &Path) -> Result<(), MlsStateError> {
     #[cfg(not(unix))]
     let _ = parent;
     Ok(())
+}
+
+/// Path of the durable restore-in-progress journal `<HGY_HOME>/.bba-bundle-unpack.in-progress`
+/// sibling to `mls_state_path`.
+#[must_use]
+pub fn bundle_unpack_journal_path(mls_state_path: &Path) -> PathBuf {
+    let parent = mls_state_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    parent.join(BUNDLE_UNPACK_IN_PROGRESS_FILENAME)
+}
+
+/// Fail closed with `CONFLICT` (`retryable: false`, hint `bundle_unpack_interrupted`) if a prior
+/// `hgy bundle unpack` was interrupted before removing its restore journal.
+pub fn check_bundle_unpack_not_in_progress(mls_state_path: &Path) -> Result<(), MlsStateError> {
+    let journal = bundle_unpack_journal_path(mls_state_path);
+    match std::fs::symlink_metadata(&journal) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(_) => Err(MlsStateError::new(
+            ErrorCode::Conflict,
+            format!(
+                "previous `hgy bundle unpack` was interrupted ({} is still present); re-run `hgy bundle unpack --in <path>` cleanly before using MLS state",
+                journal.display()
+            ),
+        )
+        .with_hint("bundle_unpack_interrupted")
+        .with_retryable(false)),
+        Err(e) => Err(MlsStateError::new(
+            ErrorCode::InternalError,
+            format!("stat bundle unpack journal {}: {e}", journal.display()),
+        )),
+    }
+}
+
+/// Strictly decode a decrypted `mls-state.enc` JSON/Postcard payload for verification inside
+/// `hgy bundle unpack` before touching `HGY_HOME`.
+pub(crate) fn decode_mls_state_sealed_bytes_for_bundle(
+    raw_bytes: &[u8],
+    passphrase: &[u8],
+    label_path: &Path,
+) -> Result<LocalMlsStateV2, MlsStateError> {
+    let sealed: SealedKeystore = serde_json::from_slice(raw_bytes).map_err(|e| {
+        MlsStateError::new(
+            ErrorCode::InvalidInput,
+            format!("parse bundled mls-state envelope: {e}"),
+        )
+        .with_hint("bundle_corrupt")
+    })?;
+    let plain = Zeroizing::new(open_mls_state(passphrase, &sealed).map_err(|e| {
+        MlsStateError::new(
+            ErrorCode::InvalidInput,
+            format!("decrypt bundled mls-state failed: {e}"),
+        )
+        .with_hint("bundle_corrupt")
+    })?);
+    decode_mls_state_plain(label_path, &plain).map_err(|e| {
+        MlsStateError::new(ErrorCode::InvalidInput, e.message).with_hint("bundle_corrupt")
+    })
 }
 
 /// Acquire the exclusive advisory OS lock on sibling `.bba-mls-state.lock`, refusing symlinks,
@@ -552,6 +612,7 @@ pub fn load_or_init_mls_state(
     now_ms: u64,
     lock: &MlsStateLock,
 ) -> Result<LoadedMlsState, MlsStateError> {
+    check_bundle_unpack_not_in_progress(path)?;
     let Some(raw_bytes) = read_regular_mls_state_bytes(path)? else {
         let (mut state, client) = LocalMlsStateV2::init_fresh(
             expected_agent_id,
