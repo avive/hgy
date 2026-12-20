@@ -213,6 +213,7 @@ mod hgy_watch_following_default_route_and_stdout;
 mod hooks_no_floor_warning_reads_vs_writes;
 mod hooks_stdin_size_cap_and_fail_closed;
 mod hooks_toml_validation_and_guardrails;
+mod hooks_watch_acknowledge_no_owner_floor;
 mod inbox_burned_ratchet_forward_distance_deferral;
 mod inbox_burned_unstaged_recovery_expiry;
 mod inbox_dm_entries_next_command_text_and_json;

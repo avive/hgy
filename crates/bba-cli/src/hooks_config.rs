@@ -233,6 +233,13 @@ pub struct WatchDaemonConfig {
     pub lanes: Vec<String>,
     pub hints: Vec<String>,
     pub suppress_silent: bool,
+    /// Explicit acknowledgement for watch-only user-owned `hooks.toml` configs running without a
+    /// root-owned `/etc/hgy/hooks.toml` or OS passwd-home floor (e.g. Option B no-root containers).
+    /// Silences only the routine no-owner-floor stderr notice when no guardrail hook sections
+    /// (`[pre_send]`, `[pre_pay]`, `[pre_delete]`, `[post_decrypt]`) are configured; never grants
+    /// `[devices]`/`[account]`, never suppresses `LOCAL_POLICY_BLOCKED` floor warnings, and is
+    /// ignored when merging a lower-precedence override onto a higher-precedence config or floor.
+    pub acknowledge_no_owner_floor: bool,
     pub routes: BTreeMap<String, WatchRouteConfig>,
 }
 
@@ -253,6 +260,7 @@ impl WatchDaemonConfig {
             lanes: Vec::new(),
             hints: Vec::new(),
             suppress_silent: true,
+            acknowledge_no_owner_floor: false,
             routes: BTreeMap::new(),
         }
     }
@@ -273,6 +281,7 @@ impl Default for WatchDaemonConfig {
             lanes: Vec::new(),
             hints: Vec::new(),
             suppress_silent: true,
+            acknowledge_no_owner_floor: false,
             routes: BTreeMap::new(),
         }
     }
@@ -406,6 +415,18 @@ impl HooksConfig {
             system_floor_loaded: false,
             system_floor: None,
         }
+    }
+
+    /// Return `true` when any security guardrail hook section (`[pre_send]`, `[pre_pay]`,
+    /// `[pre_delete]`, or `[post_decrypt]`) is configured. Guardrail configs loaded without a
+    /// trusted owner floor always emit the no-owner-floor warning even when
+    /// `[watch].acknowledge_no_owner_floor = true` is set.
+    #[must_use]
+    pub fn has_guardrail_hooks(&self) -> bool {
+        !self.pre_send.is_empty()
+            || self.pre_pay.is_some()
+            || !self.pre_delete.is_empty()
+            || self.post_decrypt.is_some()
     }
 
     /// Propagate active Layer 1 system-floor metadata across this config and every child hook table.
@@ -598,6 +619,12 @@ pub(crate) struct LoadedHooks {
     /// loaded; emitted on `stderr` (and attached as `"hooks_floor_warning"` on JSON errors so
     /// `stderr` remains a single parseable JSON object on failure).
     pub no_owner_floor_warning: Option<String>,
+    /// `true` when an unfloored watch-only Layer 3/4 config explicitly set
+    /// `[watch].acknowledge_no_owner_floor = true` and defines no guardrail hook sections
+    /// (`[pre_send]`, `[pre_pay]`, `[pre_delete]`, `[post_decrypt]`). Suppresses routine stderr
+    /// startup/success notices while keeping `no_owner_floor_warning` available for
+    /// `LOCAL_POLICY_BLOCKED` errors.
+    pub suppress_routine_no_owner_floor_warning: bool,
 }
 
 /// Return `true` on Unix when `/etc/hgy/hooks.toml` exists as a regular root-owned file under
@@ -1948,6 +1975,8 @@ fn merge_watch_strict_override(
         .max_callbacks_per_min
         .min(override_watch.max_callbacks_per_min);
     floor.suppress_silent = floor.suppress_silent || override_watch.suppress_silent;
+    // Never let a lower-precedence override turn `acknowledge_no_owner_floor` on when the
+    // higher-precedence config did not explicitly opt in (nor weaken an active owner floor).
     Ok(floor)
 }
 
@@ -2356,9 +2385,26 @@ fn load_hooks_layers_inner(
         cfg.mark_system_floor(system_floor_ctx);
         cfg
     });
+    let watch_only_unfloored = !owner_floor_loaded
+        && config
+            .as_ref()
+            .is_some_and(|cfg| cfg.has_watch_config && !cfg.has_guardrail_hooks());
+    let suppress_routine_no_owner_floor_warning = watch_only_unfloored
+        && config
+            .as_ref()
+            .is_some_and(|cfg| cfg.watch.acknowledge_no_owner_floor);
+    if watch_only_unfloored
+        && !suppress_routine_no_owner_floor_warning
+        && let Some(ref mut warn) = no_owner_floor_warning
+    {
+        warn.push_str(
+            "; if this is an intentional user-owned watch config without root, set `acknowledge_no_owner_floor = true` under `[watch]` to silence this notice",
+        );
+    }
     Ok(LoadedHooks {
         config,
         no_owner_floor_warning,
+        suppress_routine_no_owner_floor_warning,
     })
 }
 
@@ -3249,6 +3295,7 @@ fn build_watch(
             "lanes",
             "hints",
             "suppress_silent",
+            "acknowledge_no_owner_floor",
         ],
     )?;
     let debounce_ms =
@@ -3358,6 +3405,8 @@ fn build_watch(
     }
     hints.sort();
     let suppress_silent = take_bool(&mut table, "watch", "suppress_silent")?.unwrap_or(true);
+    let acknowledge_no_owner_floor =
+        take_bool(&mut table, "watch", "acknowledge_no_owner_floor")?.unwrap_or(false);
     Ok(WatchDaemonConfig {
         debounce_ms,
         coalesce_ms,
@@ -3370,6 +3419,7 @@ fn build_watch(
         lanes,
         hints,
         suppress_silent,
+        acknowledge_no_owner_floor,
         routes: BTreeMap::new(),
     })
 }

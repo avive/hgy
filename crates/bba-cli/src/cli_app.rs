@@ -99,6 +99,7 @@ pub(crate) struct GlobalOpts {
         std::sync::Arc<std::sync::OnceLock<Result<crate::client::SharedHttpsClient, String>>>,
     pub(crate) no_owner_floor_warning: std::sync::OnceLock<String>,
     pub(crate) no_owner_floor_warning_emitted: std::sync::atomic::AtomicBool,
+    pub(crate) suppress_routine_no_owner_floor_warning: std::sync::atomic::AtomicBool,
     pub(crate) hooks_config: Option<PathBuf>,
     #[cfg(feature = "test-doubles")]
     pub(crate) floor_paths: FloorPaths,
@@ -199,6 +200,10 @@ impl GlobalOpts {
             shared_http_client: std::sync::Arc::clone(&self.shared_http_client),
             no_owner_floor_warning,
             no_owner_floor_warning_emitted: std::sync::atomic::AtomicBool::new(true),
+            suppress_routine_no_owner_floor_warning: std::sync::atomic::AtomicBool::new(
+                self.suppress_routine_no_owner_floor_warning
+                    .load(std::sync::atomic::Ordering::Acquire),
+            ),
             hooks_config: self.hooks_config.clone(),
             #[cfg(feature = "test-doubles")]
             floor_paths: self.floor_paths.clone(),
@@ -210,6 +215,12 @@ impl GlobalOpts {
         let recorded = self.no_owner_floor_warning.get()?;
         let has_loaded_hooks_file = self.cached_hooks_config.get().is_some_and(Option::is_some);
         if has_loaded_hooks_file {
+            if self
+                .suppress_routine_no_owner_floor_warning
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                return None;
+            }
             Some((
                 recorded.clone(),
                 "install a root-owned /etc/hgy/hooks.toml or ~/.config/hgy/hooks.toml owner floor"
@@ -282,6 +293,7 @@ pub async fn run_watch_with_clock_and_shutdown(
         shared_http_client: std::sync::Arc::new(std::sync::OnceLock::new()),
         no_owner_floor_warning: std::sync::OnceLock::new(),
         no_owner_floor_warning_emitted: std::sync::atomic::AtomicBool::new(false),
+        suppress_routine_no_owner_floor_warning: std::sync::atomic::AtomicBool::new(false),
         hooks_config,
         #[cfg(feature = "test-doubles")]
         floor_paths: FloorPaths::production(),
@@ -553,6 +565,7 @@ pub async fn run_with_args_and_floor_paths(
         shared_http_client: std::sync::Arc::new(std::sync::OnceLock::new()),
         no_owner_floor_warning: std::sync::OnceLock::new(),
         no_owner_floor_warning_emitted: std::sync::atomic::AtomicBool::new(false),
+        suppress_routine_no_owner_floor_warning: std::sync::atomic::AtomicBool::new(false),
         hooks_config: None,
         floor_paths,
         json_output: false,
@@ -1495,6 +1508,7 @@ async fn run() -> Result<(), CliError> {
         shared_http_client: std::sync::Arc::new(std::sync::OnceLock::new()),
         no_owner_floor_warning: std::sync::OnceLock::new(),
         no_owner_floor_warning_emitted: std::sync::atomic::AtomicBool::new(false),
+        suppress_routine_no_owner_floor_warning: std::sync::atomic::AtomicBool::new(false),
         hooks_config: None,
         #[cfg(feature = "test-doubles")]
         floor_paths: FloorPaths::production(),

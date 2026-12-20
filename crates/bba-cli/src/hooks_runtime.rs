@@ -110,6 +110,10 @@ fn load_hooks_config_for_opts_inner(
     {
         let _ = opts.no_owner_floor_warning.set(warning);
     }
+    if loaded.suppress_routine_no_owner_floor_warning {
+        opts.suppress_routine_no_owner_floor_warning
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
     let _ = opts.cached_hooks_config.set(loaded.config.clone());
     Ok(loaded.config)
 }

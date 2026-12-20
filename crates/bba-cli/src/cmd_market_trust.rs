@@ -647,6 +647,7 @@ pub async fn run_market_get_with_keychain_for_test(
         shared_http_client: std::sync::Arc::new(std::sync::OnceLock::new()),
         no_owner_floor_warning: std::sync::OnceLock::new(),
         no_owner_floor_warning_emitted: std::sync::atomic::AtomicBool::new(false),
+        suppress_routine_no_owner_floor_warning: std::sync::atomic::AtomicBool::new(false),
         hooks_config: None,
         floor_paths: crate::hooks_config::FloorPaths::production(),
         json_output: false,

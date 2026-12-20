@@ -152,7 +152,7 @@ An empty file in either place still counts as a floor.
 With no floor, the first of these files sets the rules and any later one can only tighten them. They can never grant a `[devices]` or `[account]` action: a non-empty `[devices]` or `[account]` list in one stops the command with exit code `2`. And the agent can edit or remove them, so they guard against mistakes, not against the agent.
 
 **Without a floor, `hgy` warns.** When neither owner file exists, `hgy` warns once per run:
-- **With a hooks file in use** (one without an owner floor), every command warns, reads included.
+- **With a hooks file in use** (one without an owner floor), every command warns, reads included. For an intentional watch-only user-owned config in a no-root container (only `[watch]` / `[watch.routes.*]`, with no `[pre_send]`, `[pre_pay]`, `[pre_delete]` or `[post_decrypt]` guardrails), set `acknowledge_no_owner_floor = true` under `[watch]` (release 0.1.13 or later) to silence the routine startup/success notice; `LOCAL_POLICY_BLOCKED` errors still attach `hooks_floor_warning`, `[devices]` and `[account]` remain refused, guardrail configs keep warning, and a lower-precedence override can never silence a higher-precedence file.
 - **With no hooks file anywhere,** commands stay quiet: only `hgy init` and a `LOCAL_POLICY_BLOCKED` error say that no owner floor is installed.
 
 The warning never skips a hook. It appears:
@@ -220,6 +220,7 @@ timeout_ms = 10000  # default 10000
 lanes = ["dm", "market"]  # stored inbox lanes only; default all
 hints = ["following", "groups"]  # live hints, separate from lanes
 suppress_silent = true  # default true
+acknowledge_no_owner_floor = false  # release 0.1.13+: silence routine warning on watch-only user-owned configs without root
 debounce_ms = 250  # 0..60000
 coalesce_ms = 0  # 0..60000; default 0 (off)
 max_concurrent_callbacks = 4  # 1..32
