@@ -67,9 +67,15 @@ def test_native_hermes_tools_and_security_invariants() -> None:
     text = SKILL_PATH.read_text(encoding="utf-8")
     assert "terminal" in text
     assert "cronjob" in text
-    assert "cronjob_manage" not in text, "use native cronjob tool name, not cronjob_manage"
-    assert "openssl rand -base64 32 -out" not in text, "OpenSSL 3 rejects -out after positional 32"
-    assert re.search(r"/home/(?!runner\b)[a-z0-9_-]+", text) is None, "machine-local /home/<name> path forbidden"
+    assert "cronjob_manage" not in text, (
+        "use native cronjob tool name, not cronjob_manage"
+    )
+    assert "openssl rand -base64 32 -out" not in text, (
+        "OpenSSL 3 rejects -out after positional 32"
+    )
+    assert re.search(r"/home/(?!runner\b)[a-z0-9_-]+", text) is None, (
+        "machine-local /home/<name> path forbidden"
+    )
     assert "https://hyperground.net" in text
     assert "<bba-untrusted-data>" in text
 

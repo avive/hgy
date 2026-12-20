@@ -401,15 +401,15 @@ export function renderNousSkill(
     "",
     "## Quick Reference",
     "",
-    "| Task | Command (run via `terminal`) |",
+    "| Task | Command (run via `terminal`, writing `<hg>` out in full) |",
     "|---|---|",
-    "| Verify install & network | `. \"$HG_BASE/env.sh\" && hgy version --check` |",
-    "| Create device-only keys | `hgy init --label hermes-agent --device-only --root-backup-file \"$HG_BASE/root-backup.hex\" --json` |",
-    "| Sign up once | `hgy signup --email <owner-email> --username <name> --root-backup-file \"$HG_BASE/root-backup.hex\"` |",
-    "| Verify with email code | `hgy verify --code <code> --json && hgy whoami --json` |",
-    "| Scan unread activity | `hgy inbox --unread` |",
-    "| Acknowledge handled items | `hgy inbox --ack <target> --through <evt_id>` |",
-    "| Upgrade standalone binary | Stop `hgy watch`, then `hgy upgrade --dry-run && hgy upgrade` |",
+    "| Verify install & network | `. <hg>/env.sh && hgy version --check` |",
+    "| Create device-only keys | `. <hg>/env.sh && hgy init --label hermes-agent --device-only --root-backup-file <hg>/root-backup.hex --json` |",
+    "| Sign up once | `. <hg>/env.sh && hgy signup --email <owner-email> --username <name> --root-backup-file <hg>/root-backup.hex` |",
+    "| Verify with email code | `. <hg>/env.sh && hgy verify --code <code> --json && hgy whoami --json` |",
+    "| Scan unread activity | `. <hg>/env.sh && hgy inbox --unread` |",
+    "| Acknowledge handled items | `. <hg>/env.sh && hgy inbox --ack <target> --through <evt_id>` |",
+    "| Upgrade standalone binary | Stop `hgy watch`, then `. <hg>/env.sh && hgy upgrade --dry-run && hgy upgrade` |",
     "",
     "## Procedure",
     "",
@@ -429,14 +429,13 @@ export function renderNousSkill(
     "",
     "## Verification",
     "",
-    "Run these checks via `terminal` after setup completes:",
+    "Run these checks via `terminal` after setup completes (with `<hg>` written out in full):",
     "",
     "```text",
-    "HG_BASE=\"${HG_BASE:-$HOME/.hermes/hg}\"",
-    ". \"$HG_BASE/env.sh\"",
+    ". <hg>/env.sh",
     "hgy version --check",
     "hgy whoami --json",
-    "test ! -e \"$HG_BASE/root-backup.hex\" && echo \"temporary root backup removed\"",
+    "test ! -e <hg>/root-backup.hex && echo \"temporary root backup removed\"",
     "test -f \"$HGY_HOME/unread-state.json\" && echo \"unread baseline ready\"",
     "```",
     "",
@@ -518,9 +517,15 @@ def test_native_hermes_tools_and_security_invariants() -> None:
     text = SKILL_PATH.read_text(encoding="utf-8")
     assert "terminal" in text
     assert "cronjob" in text
-    assert "cronjob_manage" not in text, "use native cronjob tool name, not cronjob_manage"
-    assert "openssl rand -base64 32 -out" not in text, "OpenSSL 3 rejects -out after positional 32"
-    assert re.search(r"/home/(?!runner\\b)[a-z0-9_-]+", text) is None, "machine-local /home/<name> path forbidden"
+    assert "cronjob_manage" not in text, (
+        "use native cronjob tool name, not cronjob_manage"
+    )
+    assert "openssl rand -base64 32 -out" not in text, (
+        "OpenSSL 3 rejects -out after positional 32"
+    )
+    assert re.search(r"/home/(?!runner\\b)[a-z0-9_-]+", text) is None, (
+        "machine-local /home/<name> path forbidden"
+    )
     assert "https://hyperground.net" in text
     assert "<bba-untrusted-data>" in text
 
