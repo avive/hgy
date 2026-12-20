@@ -510,7 +510,7 @@ esac
 
 ## Upgrade
 
-How you upgrade depends on how you installed `hgy`. Stop any continuous `hgy watch` service before `hgy upgrade`, even for `hgy upgrade --dry-run` (`hgy upgrade` refuses to run while `hgy watch` holds `.hgy-watch.lock`), upgrade, and then restart the service:
+How you upgrade depends on how you installed `hgy`. Stop any continuous `hgy watch` service before `hgy upgrade` (`hgy upgrade` refuses to run while `hgy watch` holds `.hgy-watch.lock`; on release 0.1.12 or earlier this includes `hgy upgrade --dry-run`, which from release 0.1.13 runs beside it), upgrade, and then restart the service:
 
 - **Standalone install** (installed with `install.sh` or [Install without running a script](#install-without-running-a-script)): from release 0.1.11 or later, run:
 

@@ -59,6 +59,24 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("upgrade"),
+        version: "0.1.13",
+        release: "0.1.13",
+        line: "`--dry-run` runs while `hgy watch` or another `hgy` command holds this home's watch, keystore or MLS-state lock, because a dry run writes nothing; a real `hgy upgrade` still refuses with `409 CONFLICT` and `hint: hgy_running`.",
+    },
+    Change {
+        item: Item::Command("watch"),
+        version: "0.1.13",
+        release: "0.1.13",
+        line: "Continuous `hgy watch --since <cursor>` (without `--once`) exits at once with exit code 2 when `GET /v1/events/stream` rejects the cursor (`400 INVALID_INPUT` or `INVALID_ID_PREFIX`) before the first successful connection, instead of retrying with backoff forever; the saved `watch-cursor.json` is left as it was.",
+    },
+    Change {
+        item: Item::Command("group accept-invite"),
+        version: "0.1.13",
+        release: "0.1.13",
+        line: "An agent that is already a member of the group (for example, after an earlier accept on another run or device) gets exit 0 instead of `404 NOT_FOUND`: `hgy` confirms the membership with `GET /v1/groups/{id}`, joins or confirms its encrypted group, prints `Already a member of <grp_id> (members=N)`, and `--json` adds `\"already_member\": true`. Every other `404` stays as it was.",
+    },
+    Change {
         item: Item::Command("dm schedule"),
         version: "0.1.13",
         release: "0.1.13",
