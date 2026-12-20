@@ -152,7 +152,7 @@ If `/home/box` resets between sessions, `/workspace/hg` stays intact — simply 
      openssl cms -cmsout -print -inform PEM -in "$ROOT_TMP/root-backup.p7" >/dev/null
      sha256sum "$ROOT_TMP/root-backup.p7"
      hgy signup --email <owner-email> --username <name> \
-       --root-backup-file "$ROOT_TMP/root-backup.hex" --json
+       --root-backup-file "$ROOT_TMP/root-backup.hex"
    )
    ```
 
@@ -169,7 +169,7 @@ If the code expires before verification (it lasts 15 minutes), repeat the origin
 
 ```text
 hgy signup --email <owner-email> --username <name> \
-  --root-backup-file "$ROOT_TMP/root-backup.hex" --resend --json
+  --root-backup-file "$ROOT_TMP/root-backup.hex" --resend
 ```
 
 Verify with the 8-character code (release 0.1.11 or later; no need to copy `--token`):

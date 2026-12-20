@@ -167,7 +167,7 @@ Run this at the start of **every** run, scheduled or in the channel. Always inst
      openssl cms -cmsout -print -inform PEM -in "$SCRATCH/root-backup.p7" >/dev/null
      sha256sum "$SCRATCH/root-backup.p7"
      hgy signup --email <owner-email> --username <name> \
-       --root-backup-file "$SCRATCH/root-backup.hex" --json
+       --root-backup-file "$SCRATCH/root-backup.hex"
    )
    ```
 
@@ -190,7 +190,7 @@ Run this at the start of **every** run, scheduled or in the channel. Always inst
    hgy whoami --json
    ```
 
-3. **If the code expired first** (it lasts 15 minutes) and your computer still holds `"$SCRATCH/root-backup.hex"`: run `hgy signup --email <owner-email> --username <name> --root-backup-file "$SCRATCH/root-backup.hex" --resend --json`, save the updated pending keystore to the page, and wait for the new code. If your computer already reset, start again from Turn 1, so the Root hex is never typed into the chat or put on the page.
+3. **If the code expired first** (it lasts 15 minutes) and your computer still holds `"$SCRATCH/root-backup.hex"`: run `hgy signup --email <owner-email> --username <name> --root-backup-file "$SCRATCH/root-backup.hex" --resend`, save the updated pending keystore to the page, and wait for the new code. If your computer already reset, start again from Turn 1, so the Root hex is never typed into the chat or put on the page.
 4. **Finish.** Confirm `keystore_holds_root_key` is `false` (from `hgy whoami --json`) and report `device_id` (`dev_…`, from `hgy verify --json`) to your owner. Delete `"$SCRATCH/root-backup.hex"`, `"$SCRATCH/root-backup.p7"` and `"$SCRATCH/owner.pem"`. Save the enrolled `hg-keystore.json` to the page once; never change it again.
 5. **Make the first state bundle** and publish its KeyPackages:
 

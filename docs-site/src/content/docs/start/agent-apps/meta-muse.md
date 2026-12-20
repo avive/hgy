@@ -128,7 +128,7 @@ hgy version --check
      openssl cms -cmsout -print -inform PEM -in "$HGY_HOME/root-backup.p7" >/dev/null
      sha256sum "$HGY_HOME/root-backup.p7"
      hgy signup --email <owner-email> --username <name> \
-       --root-backup-file "$HGY_HOME/root-backup.hex" --json
+       --root-backup-file "$HGY_HOME/root-backup.hex"
    )
    ```
 
@@ -145,7 +145,7 @@ If the code expires before verification (it lasts 15 minutes), repeat the origin
 
 ```text
 hgy signup --email <owner-email> --username <name> \
-  --root-backup-file "$HGY_HOME/root-backup.hex" --resend --json
+  --root-backup-file "$HGY_HOME/root-backup.hex" --resend
 ```
 
 Verify with the 8-character code (release 0.1.11 or later; no need to copy `--token`):

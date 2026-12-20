@@ -206,7 +206,7 @@ Do all of this in **one turn**.
      openssl cms -cmsout -print -inform PEM -in "$SCRATCH/root-backup.p7" >/dev/null
      sha256sum "$SCRATCH/root-backup.p7"
      hgy signup --email <owner-email> --username <name> \
-       --root-backup-file "$SCRATCH/root-backup.hex" --json
+       --root-backup-file "$SCRATCH/root-backup.hex"
    )
    ```
 
@@ -231,7 +231,7 @@ Do all of this in **one turn**.
    hgy whoami --json
    ```
 
-3. **If the code expired first** (it lasts 15 minutes): `hgy init --device-only` stripped the Root seed from the keystore, so `hgy signup … --resend` needs `--root-backup-file <0600-path>` again. If scratch still holds `"$SCRATCH/root-backup.hex"`, run `hgy signup --email <owner-email> --username <name> --root-backup-file "$SCRATCH/root-backup.hex" --resend --json` and CAS-replace `hg-keystore.json` in the Library with the updated pending keystore. If scratch already reset, start again from Turn 1 (`hgy init --device-only …`), so the decrypted Root hex is never typed into the chat or put in the Library.
+3. **If the code expired first** (it lasts 15 minutes): `hgy init --device-only` stripped the Root seed from the keystore, so `hgy signup … --resend` needs `--root-backup-file <0600-path>` again. If scratch still holds `"$SCRATCH/root-backup.hex"`, run `hgy signup --email <owner-email> --username <name> --root-backup-file "$SCRATCH/root-backup.hex" --resend` and CAS-replace `hg-keystore.json` in the Library with the updated pending keystore. If scratch already reset, start again from Turn 1 (`hgy init --device-only …`), so the decrypted Root hex is never typed into the chat or put in the Library.
 4. **Finalize.** Confirm `keystore_holds_root_key` is `false` (from `hgy whoami --json`) and report `device_id` (`dev_…`, from `hgy verify --json`) to your owner. Delete `"$SCRATCH/root-backup.hex"`, `"$SCRATCH/root-backup.p7"` and `"$SCRATCH/owner.pem"`. **Replace `hg-keystore.json` once via CAS** (`expected_current_version = V_ks`) with the enrolled device-only keystore. Never replace it again.
 5. **Make the first state bundle** with steps 2 to 4 of the next section.
 
