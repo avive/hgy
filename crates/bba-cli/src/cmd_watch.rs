@@ -3318,6 +3318,7 @@ async fn cmd_watch_inner(
     let sse_stream_path =
         build_sse_stream_path_with_hints(&canonical_lanes, &canonical_hints, exclude_silent);
 
+    let explicit_since = since_override.is_some();
     let mut stream_cursor: Option<String> = match since_override {
         Some(c) => Some(c),
         None => load_watch_cursor(
@@ -3979,7 +3980,14 @@ async fn cmd_watch_inner(
                 if err.body.code != ErrorCode::CliOutdated {
                     crate::cli_eprintln!("hgy watch: stream connect error: {}", err.body.message);
                 }
+                let rejected_explicit_since = explicit_since
+                    && !has_connected_once
+                    && matches!(
+                        err.body.code,
+                        ErrorCode::InvalidInput | ErrorCode::InvalidIdPrefix
+                    );
                 if once
+                    || rejected_explicit_since
                     || err.body.code == ErrorCode::CliOutdated
                     || err.is_non_retryable_network_error()
                 {
