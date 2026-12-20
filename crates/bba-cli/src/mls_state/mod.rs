@@ -25,6 +25,7 @@
 
 pub mod bundle;
 mod bundle_cli;
+mod bundle_guard;
 mod burned_spool;
 mod caches;
 mod group_store;

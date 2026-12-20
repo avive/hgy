@@ -23,8 +23,8 @@ use bba_cli::mls_state::{
     save_mls_state_locked,
 };
 use bba_crypto::{
-    RootIdentity, STATE_BUNDLE_AAD_PREFIX, STATE_BUNDLE_MAGIC, random_bytes,
-    state_bundle_header_aad,
+    ExpectedMlsDeviceIdentity, MlsAgentClient, RootIdentity, STATE_BUNDLE_AAD_PREFIX,
+    STATE_BUNDLE_MAGIC, WelcomeJoinOutcome, random_bytes, seal_mls_state, state_bundle_header_aad,
 };
 use bba_proto::{CipherSuiteId, ErrorCode, IdKind, format_typed_id};
 use std::collections::BTreeSet;
@@ -561,9 +561,17 @@ fn cli_bundle_pack_first_two_phase_promotion_unpack_and_offline_refusals() {
 
     // 2. `hgy bundle pack --first --json` materializes mls-state.enc, index.enc, bundle-claim.enc,
     //    and staged KeyPackages with zero server calls.
+    let owned_unread = serde_json::json!({
+        "schema_version": 1,
+        "server_url": origin,
+        "agent_id": agent_id,
+        "device_id": device_id,
+        "updated_at_ms": 10_000u64,
+    })
+    .to_string();
     write_0600(
         &dir_a.path().join("unread-state.json"),
-        br#"{"cursor":"first-run"}"#,
+        owned_unread.as_bytes(),
     );
     let out_first = run_hgy(
         dir_a.path(),
@@ -696,10 +704,21 @@ fn cli_bundle_pack_first_two_phase_promotion_unpack_and_offline_refusals() {
         assert!(!local_claim.pending_kp_ready_to_publish);
     }
 
-    // Plant non-bundle files and a stale companion cursor in scratch B before unpack.
+    // Plant non-bundle files and an owned stale companion cursor in scratch B before unpack.
     write_0600(&dir_b.path().join("hooks.toml"), b"# keep hooks\n");
     write_0600(&dir_b.path().join("spend-ledger.json"), b"{\"keep\":true}");
-    write_0600(&dir_b.path().join("watch-cursor.json"), b"{\"stale\":true}");
+    let owned_stale_cursor = serde_json::json!({
+        "server_url": origin,
+        "agent_id": agent_id,
+        "device_id": device_id,
+        "cursor": "evt_000000000001",
+        "updated_at_ms": 9_000u64,
+    })
+    .to_string();
+    write_0600(
+        &dir_b.path().join("watch-cursor.json"),
+        owned_stale_cursor.as_bytes(),
+    );
 
     let out_unpack = run_hgy(
         dir_b.path(),
@@ -735,7 +754,7 @@ fn cli_bundle_pack_first_two_phase_promotion_unpack_and_offline_refusals() {
     );
     assert_eq!(
         std::fs::read_to_string(dir_b.path().join("unread-state.json")).unwrap(),
-        r#"{"cursor":"first-run"}"#
+        owned_unread
     );
     assert!(!dir_b.path().join("watch-cursor.json").exists());
 
@@ -909,4 +928,693 @@ fn cli_bundle_pack_first_two_phase_promotion_unpack_and_offline_refusals() {
         "expected stderr warning mentioning keystore_has_rfq_keys, got: {}",
         String::from_utf8_lossy(&out_rfq.stderr)
     );
+}
+
+#[test]
+fn bundle_pack_and_unpack_reject_missing_indexed_group_and_missing_or_stale_secrets_overlay() {
+    let dir_src = TestDir::new("bundle-grp-src");
+    let dir_dst = TestDir::new("bundle-grp-dst");
+    let out_dir = TestDir::new("bundle-grp-out");
+
+    let pass = "bundle-group-integrity-passphrase";
+    let origin = "https://hg.example";
+    let alice_raw = 71_001u64;
+    let alice_dev_raw = 72_001u64;
+    let bob_raw = 71_002u64;
+    let bob_dev_raw = 72_002u64;
+    let alice_id = format_typed_id(IdKind::Agent, alice_raw);
+    let alice_dev = format_typed_id(IdKind::Device, alice_dev_raw);
+    let chn_id = format_typed_id(IdKind::Channel, 73_001);
+    let canon_grp = canonical_group_id(&chn_id).expect("canon grp");
+
+    let ks_alice = seed_enrolled_home(dir_src.path(), pass, &alice_id, &alice_dev, origin);
+    std::fs::copy(
+        dir_src.path().join("keystore.json"),
+        dir_dst.path().join("keystore.json"),
+    )
+    .expect("copy keystore to dst");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(
+            dir_dst.path().join("keystore.json"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .expect("chmod 0600 dst keystore");
+    }
+
+    // Create a real joined 2-member OpenMLS group and advance its same-epoch sender ratchet so
+    // BOTH `<grp>.enc` AND a required newer `<grp>.secrets.enc` (`ratchet_generation >= 1`) exist.
+    let alice_signer = ks_alice.device_signer().expect("alice signer");
+    let alice_pk = alice_signer.public_key_bytes().to_vec();
+    let bob_signer = RootIdentity::generate().expect("bob signer");
+    let bob_pk = bob_signer.public_key_bytes().to_vec();
+    let mut bob_mls =
+        MlsAgentClient::new_bound(bob_raw, bob_dev_raw, &bob_signer).expect("bob mls");
+    let bob_kp = bob_mls.create_key_package_bytes(false).expect("bob kp");
+    let bob_expected = ExpectedMlsDeviceIdentity {
+        agent_id: bob_raw,
+        device_id: bob_dev_raw,
+        device_signing_pubkey: bob_pk.clone(),
+    };
+    let mls_src = dir_src.path().join("mls-state.enc");
+    {
+        let lock = acquire_mls_state_lock(&mls_src).expect("lock src");
+        let mut loaded = load_or_init_mls_state(
+            &mls_src,
+            pass.as_bytes(),
+            &alice_id,
+            &alice_dev,
+            origin,
+            &alice_signer,
+            50_000,
+            &lock,
+        )
+        .expect("init src");
+        let mut grp = loaded.client.create_group_for_ds().expect("create group");
+        let gid = grp.group_id().as_slice().to_vec();
+        let staged = loaded
+            .client
+            .stage_add_members_from_key_package_bytes(
+                &mut grp,
+                &[(bob_kp.as_slice(), &bob_expected)],
+            )
+            .expect("stage add bob");
+        loaded
+            .client
+            .merge_pending_commit(&mut grp)
+            .expect("merge add bob");
+        let _bob_join = bob_mls
+            .join_from_welcome_bytes(
+                &staged.welcome_bytes,
+                Some(&staged.ratchet_tree_bytes),
+                |aid, did| {
+                    if aid == alice_raw && did == alice_dev_raw {
+                        Some(alice_pk.clone())
+                    } else if aid == bob_raw && did == bob_dev_raw {
+                        Some(bob_pk.clone())
+                    } else {
+                        None
+                    }
+                },
+            )
+            .expect("bob join");
+        assert!(matches!(_bob_join, WelcomeJoinOutcome::Joined(_)));
+        let mut channel_group_ids = std::collections::BTreeMap::new();
+        channel_group_ids.insert(canon_grp.clone(), gid.clone());
+        loaded
+            .persist_self_groups_locked(&channel_group_ids, pass.as_bytes(), 50_001, &lock)
+            .expect("persist epoch 1 group state");
+
+        // Encrypt one application message in epoch 1 to create a required `.secrets.enc` overlay.
+        let _ct = loaded
+            .client
+            .encrypt_application_bytes(&mut grp, b"epoch-1-ratchet-step")
+            .expect("encrypt msg");
+        loaded
+            .persist_self_groups_locked(&channel_group_ids, pass.as_bytes(), 50_002, &lock)
+            .expect("persist secrets overlay");
+        let idx_entry = loaded.group_index.groups.get(&canon_grp).expect("indexed");
+        assert!(
+            idx_entry.ratchet_generation >= 1,
+            "expected ratchet_generation >= 1, got {}",
+            idx_entry.ratchet_generation
+        );
+    }
+
+    let dev_src = device_groups_dir(&mls_src, &alice_dev).expect("dev src");
+    let grp_file = dev_src.join(format!("{canon_grp}.enc"));
+    let sec_file = dev_src.join(format!("{canon_grp}.secrets.enc"));
+    assert!(grp_file.exists());
+    assert!(sec_file.exists());
+
+    // Baseline valid pack --first and unpack into dst succeed.
+    let baseline = out_dir.path().join("baseline.hgbundle");
+    let out_p1 = run_hgy(
+        dir_src.path(),
+        pass,
+        &[
+            "bundle",
+            "pack",
+            "--first",
+            "--out",
+            baseline.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert!(
+        out_p1.status.success(),
+        "baseline pack failed: {}",
+        String::from_utf8_lossy(&out_p1.stderr)
+    );
+    let baseline_bytes = std::fs::read(&baseline).expect("read baseline");
+
+    let out_u1 = run_hgy(
+        dir_dst.path(),
+        pass,
+        &[
+            "bundle",
+            "unpack",
+            "--in",
+            baseline.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert!(
+        out_u1.status.success(),
+        "baseline unpack failed: {}",
+        String::from_utf8_lossy(&out_u1.stderr)
+    );
+    let dst_dev = device_groups_dir(&dir_dst.path().join("mls-state.enc"), &alice_dev).unwrap();
+    let dst_grp_before = std::fs::read(dst_dev.join(format!("{canon_grp}.enc"))).unwrap();
+    let dst_sec_before = std::fs::read(dst_dev.join(format!("{canon_grp}.secrets.enc"))).unwrap();
+
+    // 1a. Missing indexed `<grp>.enc` on disk -> `pack` refuses with `bundle_corrupt` and preserves
+    //     both the previous `baseline.hgbundle` output and `bundle-claim.enc`.
+    let saved_grp_bytes = std::fs::read(&grp_file).unwrap();
+    std::fs::remove_file(&grp_file).unwrap();
+    let out_pack_missing_grp = run_hgy(
+        dir_src.path(),
+        pass,
+        &[
+            "bundle",
+            "pack",
+            "--out",
+            baseline.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert!(!out_pack_missing_grp.status.success());
+    let err_pmg: serde_json::Value = serde_json::from_slice(&out_pack_missing_grp.stderr).unwrap();
+    assert_eq!(err_pmg["hint"], "bundle_corrupt");
+    assert_eq!(std::fs::read(&baseline).unwrap(), baseline_bytes);
+    write_0600(&grp_file, &saved_grp_bytes);
+
+    // 1b. Bundle stripped of `<grp>.enc` -> `unpack` refuses with `bundle_corrupt` and preserves
+    //     dst's last good `<grp>.enc` and `<grp>.secrets.enc`.
+    let (_, mut stripped_grp_payload) =
+        decode_state_bundle(pass.as_bytes(), &baseline_bytes).unwrap();
+    stripped_grp_payload
+        .entries
+        .retain(|e| e.slot != BundleSlotV1::GroupStoreFile(format!("{canon_grp}.enc")));
+    let bad_missing_grp = out_dir.path().join("missing-grp.hgbundle");
+    write_0600(
+        &bad_missing_grp,
+        &encode_state_bundle(pass.as_bytes(), &stripped_grp_payload).unwrap(),
+    );
+    let out_unpack_missing_grp = run_hgy(
+        dir_dst.path(),
+        pass,
+        &[
+            "bundle",
+            "unpack",
+            "--in",
+            bad_missing_grp.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert!(!out_unpack_missing_grp.status.success());
+    let err_umg: serde_json::Value =
+        serde_json::from_slice(&out_unpack_missing_grp.stderr).unwrap();
+    assert_eq!(err_umg["hint"], "bundle_corrupt");
+    assert_eq!(
+        std::fs::read(dst_dev.join(format!("{canon_grp}.enc"))).unwrap(),
+        dst_grp_before
+    );
+    assert_eq!(
+        std::fs::read(dst_dev.join(format!("{canon_grp}.secrets.enc"))).unwrap(),
+        dst_sec_before
+    );
+    assert!(!bundle_unpack_journal_path(&dir_dst.path().join("mls-state.enc")).exists());
+
+    // 1c. Missing required newer `<grp>.secrets.enc` on disk -> `pack` refuses with `bundle_corrupt`
+    //     and preserves `baseline.hgbundle`.
+    let saved_sec_bytes = std::fs::read(&sec_file).unwrap();
+    std::fs::remove_file(&sec_file).unwrap();
+    let out_pack_missing_sec = run_hgy(
+        dir_src.path(),
+        pass,
+        &[
+            "bundle",
+            "pack",
+            "--out",
+            baseline.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert!(!out_pack_missing_sec.status.success());
+    let err_pms: serde_json::Value = serde_json::from_slice(&out_pack_missing_sec.stderr).unwrap();
+    assert_eq!(err_pms["hint"], "bundle_corrupt");
+    assert_eq!(std::fs::read(&baseline).unwrap(), baseline_bytes);
+    write_0600(&sec_file, &saved_sec_bytes);
+
+    // 1d. Bundle stripped of required newer `<grp>.secrets.enc` -> `unpack` refuses with
+    //     `bundle_corrupt` and preserves dst's last good `<grp>.enc` and `<grp>.secrets.enc`.
+    let (_, mut stripped_sec_payload) =
+        decode_state_bundle(pass.as_bytes(), &baseline_bytes).unwrap();
+    stripped_sec_payload
+        .entries
+        .retain(|e| e.slot != BundleSlotV1::GroupStoreFile(format!("{canon_grp}.secrets.enc")));
+    let bad_missing_sec = out_dir.path().join("missing-sec.hgbundle");
+    write_0600(
+        &bad_missing_sec,
+        &encode_state_bundle(pass.as_bytes(), &stripped_sec_payload).unwrap(),
+    );
+    let out_unpack_missing_sec = run_hgy(
+        dir_dst.path(),
+        pass,
+        &[
+            "bundle",
+            "unpack",
+            "--in",
+            bad_missing_sec.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert!(!out_unpack_missing_sec.status.success());
+    let err_ums: serde_json::Value =
+        serde_json::from_slice(&out_unpack_missing_sec.stderr).unwrap();
+    assert_eq!(err_ums["hint"], "bundle_corrupt");
+    assert_eq!(
+        std::fs::read(dst_dev.join(format!("{canon_grp}.enc"))).unwrap(),
+        dst_grp_before
+    );
+    assert_eq!(
+        std::fs::read(dst_dev.join(format!("{canon_grp}.secrets.enc"))).unwrap(),
+        dst_sec_before
+    );
+    assert!(!bundle_unpack_journal_path(&dir_dst.path().join("mls-state.enc")).exists());
+}
+
+#[test]
+fn bundle_rejects_path_collisions_and_out_of_home_layouts_while_allowing_bundle_overwrite() {
+    let dir_a = TestDir::new("bundle-col-a");
+    let dir_b = TestDir::new("bundle-col-b");
+    let dir_hooks = TestDir::new("bundle-col-hooks");
+
+    let pass = "bundle-collision-test-passphrase";
+    let origin = "https://hg.example";
+    let agent_id = format_typed_id(IdKind::Agent, 81_001);
+    let device_id = format_typed_id(IdKind::Device, 82_001);
+
+    let _ks_a = seed_enrolled_home(dir_a.path(), pass, &agent_id, &device_id, origin);
+    let _ks_b = seed_enrolled_home(dir_b.path(), pass, &agent_id, &device_id, origin);
+    let ks_bytes_before = std::fs::read(dir_a.path().join("keystore.json")).unwrap();
+    write_0600(&dir_a.path().join("hooks.toml"), b"# keep hooks\n");
+
+    let separate_bundle = dir_a.path().join("state.hgbundle");
+    let out_first = run_hgy(
+        dir_a.path(),
+        pass,
+        &[
+            "bundle",
+            "pack",
+            "--first",
+            "--out",
+            separate_bundle.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert!(
+        out_first.status.success(),
+        "initial pack failed: {}",
+        String::from_utf8_lossy(&out_first.stderr)
+    );
+    let mls_bytes_before = std::fs::read(dir_a.path().join("mls-state.enc")).unwrap();
+
+    // 1. Deliberate overwrite of a separate `.hgbundle` file succeeds cleanly.
+    let out_overwrite = run_hgy(
+        dir_a.path(),
+        pass,
+        &[
+            "bundle",
+            "pack",
+            "--out",
+            separate_bundle.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert!(
+        out_overwrite.status.success(),
+        "deliberate bundle overwrite must succeed: {}",
+        String::from_utf8_lossy(&out_overwrite.stderr)
+    );
+
+    // 2. `--mls-state` pointing to `keystore.json` is rejected on BOTH unpack and pack without
+    //    overwriting `keystore.json`.
+    let out_mls_is_ks = run_hgy(
+        dir_a.path(),
+        pass,
+        &[
+            "bundle",
+            "unpack",
+            "--in",
+            separate_bundle.to_str().unwrap(),
+            "--mls-state",
+            dir_a.path().join("keystore.json").to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert!(!out_mls_is_ks.status.success());
+    let err_mk: serde_json::Value = serde_json::from_slice(&out_mls_is_ks.stderr).unwrap();
+    assert_eq!(err_mk["hint"], "bundle_requires_unified_home");
+    assert_eq!(
+        std::fs::read(dir_a.path().join("keystore.json")).unwrap(),
+        ks_bytes_before
+    );
+
+    // 3. `pack --out` targeting protected files or inside `.groups/` is rejected (`bundle_path_collision`).
+    let protected_targets = [
+        dir_a.path().join("keystore.json"),
+        dir_a.path().join("mls-state.enc"),
+        dir_a.path().join("hooks.toml"),
+        dir_a.path().join("unread-state.json"),
+        dir_a
+            .path()
+            .join("mls-state.enc.groups")
+            .join("inside.hgbundle"),
+    ];
+    for target in &protected_targets {
+        let out_col = run_hgy(
+            dir_a.path(),
+            pass,
+            &[
+                "bundle",
+                "pack",
+                "--out",
+                target.to_str().unwrap(),
+                "--json",
+            ],
+        );
+        assert!(
+            !out_col.status.success(),
+            "expected collision rejection for {}",
+            target.display()
+        );
+        let err_col: serde_json::Value = serde_json::from_slice(&out_col.stderr).unwrap();
+        assert_eq!(err_col["hint"], "bundle_path_collision");
+    }
+    assert_eq!(
+        std::fs::read(dir_a.path().join("keystore.json")).unwrap(),
+        ks_bytes_before
+    );
+    assert_eq!(
+        std::fs::read(dir_a.path().join("mls-state.enc")).unwrap(),
+        mls_bytes_before
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir_a.path().join("hooks.toml")).unwrap(),
+        "# keep hooks\n"
+    );
+
+    // 4. `HGY_HOME=dir_a` with `--keystore dir_b/keystore.json` (and implicit `dir_b/mls-state.enc`)
+    //    fails closed with `bundle_requires_unified_home`.
+    let out_mismatched_home = run_hgy(
+        dir_a.path(),
+        pass,
+        &[
+            "bundle",
+            "pack",
+            "--first",
+            "--keystore",
+            dir_b.path().join("keystore.json").to_str().unwrap(),
+            "--out",
+            dir_b.path().join("out.hgbundle").to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert!(!out_mismatched_home.status.success());
+    let err_mh: serde_json::Value = serde_json::from_slice(&out_mismatched_home.stderr).unwrap();
+    assert_eq!(err_mh["hint"], "bundle_requires_unified_home");
+
+    // 5. `--hooks-config` pointing `watch.cursor_path` outside `HGY_HOME` fails closed with
+    //    `bundle_requires_unified_home` on both pack and unpack.
+    let hooks_path = dir_a.path().join("hooks.toml");
+    let hooks_bad = format!(
+        "[watch]\ncursor_path = \"{}\"\n",
+        dir_hooks.path().join("watch-cursor.json").display()
+    );
+    write_0600(&hooks_path, hooks_bad.as_bytes());
+    let out_hooks_pack = run_hgy(
+        dir_a.path(),
+        pass,
+        &[
+            "bundle",
+            "pack",
+            "--hooks-config",
+            hooks_path.to_str().unwrap(),
+            "--out",
+            separate_bundle.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert!(!out_hooks_pack.status.success());
+    let err_hp: serde_json::Value = serde_json::from_slice(&out_hooks_pack.stderr).unwrap();
+    assert_eq!(err_hp["hint"], "bundle_requires_unified_home");
+
+    let out_hooks_unpack = run_hgy(
+        dir_a.path(),
+        pass,
+        &[
+            "bundle",
+            "unpack",
+            "--hooks-config",
+            hooks_path.to_str().unwrap(),
+            "--in",
+            separate_bundle.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert!(!out_hooks_unpack.status.success());
+    let err_hu: serde_json::Value = serde_json::from_slice(&out_hooks_unpack.stderr).unwrap();
+    assert_eq!(err_hu["hint"], "bundle_requires_unified_home");
+}
+
+#[test]
+fn bundle_refuses_foreign_profile_destinations_while_allowing_same_identity_journal_resume() {
+    let dir_a = TestDir::new("bundle-prof-a");
+    let dir_b_src = TestDir::new("bundle-prof-b-src");
+    let out_dir = TestDir::new("bundle-prof-out");
+
+    let pass = "bundle-profile-ownership-passphrase";
+    let origin = "https://hg.example";
+    let agent_a = format_typed_id(IdKind::Agent, 91_001);
+    let dev_a = format_typed_id(IdKind::Device, 92_001);
+    let agent_b = format_typed_id(IdKind::Agent, 91_002);
+    let dev_b = format_typed_id(IdKind::Device, 92_002);
+
+    let _ks_a = seed_enrolled_home(dir_a.path(), pass, &agent_a, &dev_a, origin);
+    let _ks_b = seed_enrolled_home(dir_b_src.path(), pass, &agent_b, &dev_b, origin);
+
+    // Populate Profile A's home with A's mls-state.enc, items-staging.enc, unread-state.json,
+    // and pack A's baseline bundle.
+    let unread_a = serde_json::json!({
+        "schema_version": 1,
+        "server_url": origin,
+        "agent_id": agent_a,
+        "device_id": dev_a,
+        "updated_at_ms": 12_000u64,
+    })
+    .to_string();
+    write_0600(&dir_a.path().join("unread-state.json"), unread_a.as_bytes());
+    let items_plain_a = serde_json::json!({
+        "schema_version": 1,
+        "agent_id": agent_a,
+        "device_id": dev_a,
+        "trusted_origin": origin,
+        "pending_creates": [],
+        "pending_received": [],
+    })
+    .to_string();
+    let items_sealed_a = serde_json::to_vec(
+        &seal_mls_state(pass.as_bytes(), items_plain_a.as_bytes()).expect("seal items A"),
+    )
+    .expect("json items A");
+    write_0600(&dir_a.path().join("items-staging.enc"), &items_sealed_a);
+
+    let bundle_a = out_dir.path().join("prof-a.hgbundle");
+    let out_pa = run_hgy(
+        dir_a.path(),
+        pass,
+        &[
+            "bundle",
+            "pack",
+            "--first",
+            "--out",
+            bundle_a.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert!(
+        out_pa.status.success(),
+        "pack A failed: {}",
+        String::from_utf8_lossy(&out_pa.stderr)
+    );
+    let mls_a_bytes = std::fs::read(dir_a.path().join("mls-state.enc")).unwrap();
+
+    // Pack Profile B's valid bundle (carrying ZERO companions).
+    let bundle_b = out_dir.path().join("prof-b.hgbundle");
+    let out_pb = run_hgy(
+        dir_b_src.path(),
+        pass,
+        &[
+            "bundle",
+            "pack",
+            "--first",
+            "--out",
+            bundle_b.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert!(
+        out_pb.status.success(),
+        "pack B failed: {}",
+        String::from_utf8_lossy(&out_pb.stderr)
+    );
+
+    // Swap Profile B's keystore into dir_a (reused home still holding A's mls-state.enc,
+    // items-staging.enc, and unread-state.json).
+    let ks_a_bytes = std::fs::read(dir_a.path().join("keystore.json")).unwrap();
+    let ks_b_bytes = std::fs::read(dir_b_src.path().join("keystore.json")).unwrap();
+    write_0600(&dir_a.path().join("keystore.json"), &ks_b_bytes);
+
+    // 1. B's unpack over A's mls-state.enc fails (`bundle_identity_mismatch`), leaving A's files
+    //    untouched and writing zero unpack journal.
+    let out_b_over_a_mls = run_hgy(
+        dir_a.path(),
+        pass,
+        &[
+            "bundle",
+            "unpack",
+            "--in",
+            bundle_b.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert!(!out_b_over_a_mls.status.success());
+    let err_1: serde_json::Value = serde_json::from_slice(&out_b_over_a_mls.stderr).unwrap();
+    assert_eq!(err_1["hint"], "bundle_identity_mismatch");
+    assert_eq!(
+        std::fs::read(dir_a.path().join("mls-state.enc")).unwrap(),
+        mls_a_bytes
+    );
+    assert_eq!(
+        std::fs::read(dir_a.path().join("items-staging.enc")).unwrap(),
+        items_sealed_a
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir_a.path().join("unread-state.json")).unwrap(),
+        unread_a
+    );
+    assert!(!bundle_unpack_journal_path(&dir_a.path().join("mls-state.enc")).exists());
+
+    // 2. Remove A's mls-state.enc, leaving A's items-staging.enc -> B's unpack STILL fails without
+    //    deleting A's items-staging.enc.
+    std::fs::remove_file(dir_a.path().join("mls-state.enc")).unwrap();
+    let out_b_over_a_items = run_hgy(
+        dir_a.path(),
+        pass,
+        &[
+            "bundle",
+            "unpack",
+            "--in",
+            bundle_b.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert!(!out_b_over_a_items.status.success());
+    let err_2: serde_json::Value = serde_json::from_slice(&out_b_over_a_items.stderr).unwrap();
+    assert_eq!(err_2["hint"], "bundle_identity_mismatch");
+    assert_eq!(
+        std::fs::read(dir_a.path().join("items-staging.enc")).unwrap(),
+        items_sealed_a
+    );
+    assert!(!bundle_unpack_journal_path(&dir_a.path().join("mls-state.enc")).exists());
+
+    // 3. Remove A's items-staging.enc, leaving A's unread-state.json -> BOTH B's unpack AND B's
+    //    pack --first fail (`bundle_identity_mismatch`) without copying or deleting A's markers.
+    std::fs::remove_file(dir_a.path().join("items-staging.enc")).unwrap();
+    let out_b_over_a_unread = run_hgy(
+        dir_a.path(),
+        pass,
+        &[
+            "bundle",
+            "unpack",
+            "--in",
+            bundle_b.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert!(!out_b_over_a_unread.status.success());
+    let err_3: serde_json::Value = serde_json::from_slice(&out_b_over_a_unread.stderr).unwrap();
+    assert_eq!(err_3["hint"], "bundle_identity_mismatch");
+    assert_eq!(
+        std::fs::read_to_string(dir_a.path().join("unread-state.json")).unwrap(),
+        unread_a
+    );
+
+    let bad_b_pack = out_dir.path().join("prof-b-tainted.hgbundle");
+    let out_b_pack_foreign_unread = run_hgy(
+        dir_a.path(),
+        pass,
+        &[
+            "bundle",
+            "pack",
+            "--first",
+            "--out",
+            bad_b_pack.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert!(!out_b_pack_foreign_unread.status.success());
+    let err_4: serde_json::Value =
+        serde_json::from_slice(&out_b_pack_foreign_unread.stderr).unwrap();
+    assert_eq!(err_4["hint"], "bundle_identity_mismatch");
+    assert!(!bad_b_pack.exists());
+    assert!(!dir_a.path().join("mls-state.enc").exists());
+
+    // 4. Same-identity interrupted restore journal allows Profile A to recover cleanly (even with
+    //    a damaged mid-write mls-state.enc), while refusing Profile B.
+    let journal_path = bundle_unpack_journal_path(&dir_a.path().join("mls-state.enc"));
+    let journal_a = format!(
+        "agent_id={agent_a}\ndevice_id={dev_a}\ntrusted_origin={origin}\nstate_generation=0\npack_seq=1\n"
+    );
+    write_0600(&journal_path, journal_a.as_bytes());
+    write_0600(&dir_a.path().join("mls-state.enc"), b"truncated-mid-write");
+    // Profile B is still refused against Profile A's journal.
+    let out_b_foreign_journal = run_hgy(
+        dir_a.path(),
+        pass,
+        &[
+            "bundle",
+            "unpack",
+            "--in",
+            bundle_b.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert!(!out_b_foreign_journal.status.success());
+    let err_5: serde_json::Value = serde_json::from_slice(&out_b_foreign_journal.stderr).unwrap();
+    assert_eq!(err_5["hint"], "bundle_identity_mismatch");
+    assert!(journal_path.exists());
+
+    // Restore Profile A's keystore -> Profile A resumes interrupted restore cleanly!
+    write_0600(&dir_a.path().join("keystore.json"), &ks_a_bytes);
+    let out_a_resume = run_hgy(
+        dir_a.path(),
+        pass,
+        &[
+            "bundle",
+            "unpack",
+            "--in",
+            bundle_a.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert!(
+        out_a_resume.status.success(),
+        "same-identity interrupted restore must recover cleanly: {}",
+        String::from_utf8_lossy(&out_a_resume.stderr)
+    );
+    assert!(!journal_path.exists());
 }

@@ -2,7 +2,11 @@
 //!
 //! Security & durability invariants:
 //! - Unified single-filesystem `HGY_HOME` verification ensures atomic same-filesystem renames
-//!   during `unpack` and refuses split `--keystore`/`--mls-state` directories before touching disk.
+//!   during `unpack`, validates effective watch/item cursor paths, rejects path collisions with
+//!   protected host files, and verifies destination ownership before touching disk.
+//! - Complete in-memory snapshot integrity validation against `mls-state.enc`, `index.enc`,
+//!   `<grp>.enc`, and required `<grp>.secrets.enc` overlays runs BEFORE closing/bumping the local
+//!   claim on `pack` and BEFORE writing the restore journal or publishing any file on `unpack`.
 //! - Durable `<HGY_HOME>/.bba-bundle-unpack.in-progress` restore journal is written and fsynced
 //!   before publishing any file and removed last after all directory fsyncs; interrupted restores
 //!   fail closed on MLS open (`bundle_unpack_interrupted`) until `hgy bundle unpack` succeeds.
@@ -15,24 +19,27 @@
 
 use super::bundle::{
     MAX_COMPANION_SLOT_BYTES, acquire_burned_spool_lock_for_bundle, acquire_exclusive_watch_lock,
-    atomic_write_0600_file, cli_err_with_hint, companion_slot_specs, decode_state_bundle,
-    emit_bundle_warning, encode_state_bundle, is_allowed_bundle_group_store_file, random_hex_16,
+    atomic_write_0600_file, cli_err_with_hint, decode_state_bundle, emit_bundle_warning,
+    encode_state_bundle, is_allowed_bundle_group_store_file, random_hex_16,
     read_regular_file_bounded, require_enrolled_keystore, sha384_hex,
-    validate_bundle_group_store_filename, verify_unified_home,
+    validate_bundle_group_store_filename,
+};
+use super::bundle_guard::{
+    format_unpack_journal, preflight_existing_home_ownership_for_unpack,
+    verify_companion_bytes_owned, verify_pack_out_path_safe, verify_unified_home_layout,
 };
 use super::group_store::{
     BUNDLE_CLAIM_FILE_NAME, MlsGroupStore, RecognizedGroupStoreFile,
-    classify_recognized_group_store_file, device_groups_dir, groups_root_dir,
+    classify_recognized_group_store_file, device_groups_dir,
 };
 use super::io::{
-    acquire_mls_state_lock, apply_safe_secret_open_flags, bundle_unpack_journal_path,
-    decode_mls_state_sealed_bytes_for_bundle, load_or_init_mls_state, resolve_mls_state_path,
-    save_mls_state_locked, sync_parent_dir,
+    acquire_mls_state_lock, apply_safe_secret_open_flags, decode_mls_state_sealed_bytes_for_bundle,
+    load_or_init_mls_state, resolve_mls_state_path, save_mls_state_locked, sync_parent_dir,
 };
 use super::types::{
     BUNDLE_CLAIM_SCHEMA_VERSION, BundleClaimStateV1, BundleEntryV1, BundlePayloadV1, BundleSlotV1,
-    MAX_BUNDLE_FILE_BYTES, MAX_MLS_STATE_FILE_BYTES, PendingKeyPackagesUploadV1,
-    SOFT_BUNDLE_WARN_BYTES,
+    MAX_BUNDLE_ENTRIES, MAX_BUNDLE_FILE_BYTES, MAX_MLS_STATE_FILE_BYTES,
+    PendingKeyPackagesUploadV1, SOFT_BUNDLE_WARN_BYTES,
 };
 use crate::cli_app::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, next_str, parse_arg_err,
@@ -40,9 +47,7 @@ use crate::cli_app::{
 };
 use crate::client::CliError;
 use crate::hooks_runtime::now_unix_ms;
-use crate::hooks_state::{
-    ensure_private_parent_dir_shared, normalize_origin_key, with_private_file_lock,
-};
+use crate::hooks_state::{normalize_origin_key, with_private_file_lock};
 use crate::keystore::{acquire_keystore_lock_guard, load_keystore, load_keystore_locked};
 use bba_proto::ErrorCode;
 use lexopt::prelude::*;
@@ -99,26 +104,58 @@ pub(crate) fn cmd_bundle(
     }
 }
 
-fn preflight_bundle_out_path(out_path: &Path) -> Result<(), CliError> {
-    let parent = out_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    if !parent.exists() {
-        return Err(bad_input(format!(
-            "parent directory {} for state bundle does not exist",
-            parent.display()
-        )));
+/// Enforce running entry-count and aggregate byte budgets BEFORE reading each file into memory so
+/// over-limit homes fail fast with `bundle_too_many_entries` / `bundle_too_large` without
+/// exhausting memory.
+fn reserve_pack_budget(
+    running_entries: &mut usize,
+    running_bytes: &mut u64,
+    next_bytes: u64,
+    label: &str,
+) -> Result<(), CliError> {
+    let next_count = running_entries.saturating_add(1);
+    if next_count > MAX_BUNDLE_ENTRIES {
+        return Err(cli_err_with_hint(
+            ErrorCode::InvalidInput,
+            format!(
+                "state bundle would exceed maximum {MAX_BUNDLE_ENTRIES} entries while gathering {label}"
+            ),
+            "bundle_too_many_entries",
+        ));
     }
-    if let Ok(m) = std::fs::symlink_metadata(out_path)
-        && m.file_type().is_symlink()
-    {
-        return Err(bad_input(format!(
-            "refusing to write state bundle through symlink {}",
-            out_path.display()
-        )));
+    let next_total = running_bytes.saturating_add(next_bytes);
+    if next_total > MAX_BUNDLE_FILE_BYTES {
+        return Err(cli_err_with_hint(
+            ErrorCode::InvalidInput,
+            format!(
+                "state bundle aggregate size ({next_total} bytes) exceeds maximum {MAX_BUNDLE_FILE_BYTES} bytes (256 MiB) while gathering {label}"
+            ),
+            "bundle_too_large",
+        ));
     }
+    *running_entries = next_count;
+    *running_bytes = next_total;
     Ok(())
+}
+
+fn stat_regular_file_len(path: &Path, label: &str) -> Result<Option<u64>, CliError> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(CliError::local(
+                ErrorCode::InternalError,
+                format!("stat {label} {}: {e}", path.display()),
+            ));
+        }
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(bad_input(format!(
+            "{label} {} must be a regular non-symlink file",
+            path.display()
+        )));
+    }
+    Ok(Some(meta.len()))
 }
 
 fn cmd_bundle_pack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
@@ -147,28 +184,101 @@ fn cmd_bundle_pack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             "`hgy bundle pack --out` requires a file path (`--out -` is not supported)",
         ));
     }
-    preflight_bundle_out_path(&out_path)?;
 
     let mls_state_path =
         resolve_mls_state_path(opts.mls_state_path.as_deref(), &opts.keystore_path);
-    let home_dir = verify_unified_home(&opts.keystore_path, &mls_state_path)?;
+    let layout = verify_unified_home_layout(opts, &mls_state_path)?;
+    verify_pack_out_path_safe(&out_path, &layout)?;
     let pass = require_passphrase(opts)?;
 
     // Acquire locks in exact deadlock-free order:
     // `.hgy-watch.lock` (exclusive) -> `.bba-keystore.lock` -> `.bba-mls-state.lock` -> `<mls>.burned-watch.lock`.
-    let _watch_lock = acquire_exclusive_watch_lock(&home_dir)?;
-    let ks_lock = acquire_keystore_lock_guard(&opts.keystore_path)
+    let _watch_lock = acquire_exclusive_watch_lock(&layout.home_dir)?;
+    let ks_lock = acquire_keystore_lock_guard(&layout.keystore_path)
         .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
     let mls_lock = acquire_mls_state_lock(&mls_state_path)?;
     let _spool_lock = acquire_burned_spool_lock_for_bundle(&mls_state_path)?;
 
-    let ks = load_keystore_locked(&opts.keystore_path, pass, &ks_lock)
+    let ks = load_keystore_locked(&layout.keystore_path, pass, &ks_lock)
         .map_err(|e| CliError::local(ErrorCode::Unauthorized, e))?;
     let enrolled = require_enrolled_keystore(&ks)?;
     let device_signer = ks
         .device_signer()
         .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
     let now_ms = now_unix_ms();
+
+    // Gather and ownership-verify companion slots BEFORE any `--first` initialization or claim
+    // mutation so foreign profile companions are never copied into a bundle and fail closed before
+    // writing anything to disk.
+    let mut running_entries = 1usize; // reserve slot for `bundle-claim.enc`
+    let mut running_bytes = 0u64;
+    let mut companion_entries: Vec<BundleEntryV1> = Vec::new();
+    for (slot, path, needs_file_lock) in &layout.companions {
+        let Some(approx_len) = stat_regular_file_len(path, "companion state file")? else {
+            continue;
+        };
+        if approx_len > MAX_COMPANION_SLOT_BYTES {
+            return Err(cli_err_with_hint(
+                ErrorCode::InvalidInput,
+                format!(
+                    "companion state file {} is {approx_len} bytes (exceeds maximum {MAX_COMPANION_SLOT_BYTES} bytes)",
+                    path.display()
+                ),
+                "bundle_too_large",
+            ));
+        }
+        reserve_pack_budget(
+            &mut running_entries,
+            &mut running_bytes,
+            approx_len,
+            &path.display().to_string(),
+        )?;
+        let raw_opt = if *needs_file_lock {
+            let res = with_private_file_lock(path, || {
+                Ok(read_regular_file_bounded(
+                    path,
+                    MAX_COMPANION_SLOT_BYTES,
+                    "companion state file",
+                    Some("bundle_too_large"),
+                ))
+            })
+            .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
+            res?
+        } else {
+            read_regular_file_bounded(
+                path,
+                MAX_COMPANION_SLOT_BYTES,
+                "companion state file",
+                Some("bundle_too_large"),
+            )?
+        };
+        if let Some(bytes) = raw_opt {
+            if bytes.len() as u64 > approx_len {
+                let extra = (bytes.len() as u64).saturating_sub(approx_len);
+                running_bytes = running_bytes.saturating_add(extra);
+                if running_bytes > MAX_BUNDLE_FILE_BYTES {
+                    return Err(cli_err_with_hint(
+                        ErrorCode::InvalidInput,
+                        format!(
+                            "state bundle aggregate size exceeds maximum {MAX_BUNDLE_FILE_BYTES} bytes (256 MiB)"
+                        ),
+                        "bundle_too_large",
+                    ));
+                }
+            }
+            verify_companion_bytes_owned(
+                slot,
+                &bytes,
+                pass,
+                &enrolled,
+                &format!("companion {}", path.display()),
+            )?;
+            companion_entries.push(BundleEntryV1 {
+                slot: slot.clone(),
+                bytes,
+            });
+        }
+    }
 
     let mut loaded = load_or_init_mls_state(
         &mls_state_path,
@@ -249,39 +359,23 @@ fn cmd_bundle_pack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
         }
     };
 
-    // Two-phase claim closure: persist `claim_open = false` + incremented `pack_seq` on local disk
-    // BEFORE writing `--out`, keeping local `unconfirmed_epoch_groups`, `pending_pack_welcome_acks`,
-    // and `pending_kp_ready_to_publish` unpromoted so the current scratch cannot prematurely ACK
-    // Welcomes, upload KeyPackages, or release replies before durable storage accepts the bundle.
-    let next_pack_seq = base_claim.pack_seq.checked_add(1).ok_or_else(|| {
-        CliError::local(
-            ErrorCode::InternalError,
-            "state bundle pack_seq overflowed u64::MAX",
+    // Gather `mls-state.enc` and every live allowlisted group-store file (except `bundle-claim.enc`)
+    // BEFORE closing/bumping the local claim so any missing `<grp>.enc`, missing/stale required
+    // `.secrets.enc`, corrupt file, or over-limit home fails closed with zero local claim or `--out`
+    // mutation.
+    let core_len = stat_regular_file_len(&mls_state_path, "mls-state.enc")?.ok_or_else(|| {
+        cli_err_with_hint(
+            ErrorCode::InvalidInput,
+            "mls-state.enc disappeared before packing",
+            "bundle_corrupt",
         )
     })?;
-    let mut local_claim = base_claim.clone();
-    local_claim.pack_seq = next_pack_seq;
-    local_claim.claim_open = false;
-    loaded.group_store.write_bundle_claim(&local_claim)?;
-
-    let mut promoted_deferred_welcomes = local_claim.deferred_welcome_acks.clone();
-    promoted_deferred_welcomes.extend(local_claim.pending_pack_welcome_acks.iter().cloned());
-    let packed_claim = BundleClaimStateV1 {
-        schema_version: BUNDLE_CLAIM_SCHEMA_VERSION,
-        state_generation: local_claim.state_generation,
-        pack_seq: next_pack_seq,
-        claim_open: false,
-        resync_before_send_groups: local_claim.resync_before_send_groups.clone(),
-        resync_unadopted_welcomes_before_send: local_claim.resync_unadopted_welcomes_before_send,
-        unconfirmed_epoch_groups: BTreeSet::new(),
-        deferred_welcome_acks: promoted_deferred_welcomes,
-        pending_pack_welcome_acks: BTreeSet::new(),
-        pending_kp_ready_to_publish: loaded.state.pending_key_packages_upload.is_some(),
-    };
-    let packed_claim_bytes = loaded.group_store.seal_bundle_claim_bytes(&packed_claim)?;
-
-    // Gather bundle entries strictly from the closed 9-variant allowlist.
-    let mut entries: Vec<BundleEntryV1> = Vec::new();
+    reserve_pack_budget(
+        &mut running_entries,
+        &mut running_bytes,
+        core_len,
+        "mls-state.enc",
+    )?;
     let core_bytes = read_regular_file_bounded(
         &mls_state_path,
         MAX_MLS_STATE_FILE_BYTES,
@@ -295,10 +389,6 @@ fn cmd_bundle_pack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             "bundle_corrupt",
         )
     })?;
-    entries.push(BundleEntryV1 {
-        slot: BundleSlotV1::MlsStateCore,
-        bytes: core_bytes,
-    });
 
     let dev_dir = device_groups_dir(&mls_state_path, &enrolled.device_id)?;
     let mut group_names: Vec<String> = Vec::new();
@@ -320,6 +410,7 @@ fn cmd_bundle_pack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
         };
         if let Some(kind) = classify_recognized_group_store_file(name)
             && is_allowed_bundle_group_store_file(&kind)
+            && kind != RecognizedGroupStoreFile::BundleClaim
         {
             group_names.push(name.to_string());
         }
@@ -327,29 +418,21 @@ fn cmd_bundle_pack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
     group_names.sort();
 
     let mut largest_group_file: Option<(String, usize)> = None;
+    let mut gathered_group_files: Vec<(String, Vec<u8>)> = Vec::with_capacity(group_names.len());
     for name in group_names {
-        let kind = validate_bundle_group_store_filename(&name)?;
-        if kind == RecognizedGroupStoreFile::BundleClaim {
-            entries.push(BundleEntryV1 {
-                slot: BundleSlotV1::GroupStoreFile(BUNDLE_CLAIM_FILE_NAME.to_string()),
-                bytes: packed_claim_bytes.clone(),
-            });
-            continue;
-        }
+        let _kind = validate_bundle_group_store_filename(&name)?;
         let path = dev_dir.join(&name);
-        if !loaded
-            .group_store
-            .verify_owned_recognized_file(&path, &kind)
-        {
-            return Err(cli_err_with_hint(
+        let file_len = stat_regular_file_len(&path, &name)?.ok_or_else(|| {
+            cli_err_with_hint(
                 ErrorCode::InvalidInput,
                 format!(
-                    "group-store file {} failed ownership or AEAD verification; refusing to pack corrupt or foreign state",
+                    "group-store file {} disappeared during pack",
                     path.display()
                 ),
                 "bundle_corrupt",
-            ));
-        }
+            )
+        })?;
+        reserve_pack_budget(&mut running_entries, &mut running_bytes, file_len, &name)?;
         let raw = read_regular_file_bounded(
             &path,
             MAX_BUNDLE_FILE_BYTES,
@@ -372,41 +455,83 @@ fn cmd_bundle_pack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
         {
             largest_group_file = Some((name.clone(), raw.len()));
         }
-        entries.push(BundleEntryV1 {
-            slot: BundleSlotV1::GroupStoreFile(name),
-            bytes: raw,
-        });
+        gathered_group_files.push((name, raw));
     }
 
-    for (slot, path, needs_file_lock) in companion_slot_specs(&home_dir, &mls_state_path) {
-        let raw_opt = if needs_file_lock {
-            match std::fs::symlink_metadata(&path) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                _ => {
-                    let res = with_private_file_lock(&path, || {
-                        Ok(read_regular_file_bounded(
-                            &path,
-                            MAX_COMPANION_SLOT_BYTES,
-                            "companion state file",
-                            Some("bundle_too_large"),
-                        ))
-                    })
-                    .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
-                    res?
-                }
-            }
-        } else {
-            read_regular_file_bounded(
-                &path,
-                MAX_COMPANION_SLOT_BYTES,
-                "companion state file",
-                Some("bundle_too_large"),
-            )?
-        };
-        if let Some(bytes) = raw_opt {
-            entries.push(BundleEntryV1 { slot, bytes });
-        }
+    // Validate the exact collected bytes against `loaded.state` and EVERY non-forgetting entry in
+    // `index.enc` (checking group ID, epoch, generation, and required `.secrets.enc` overlays)
+    // BEFORE persisting `local_claim` or writing `--out`.
+    let collected_index_raw = gathered_group_files
+        .iter()
+        .find(|(name, _)| name == "index.enc")
+        .map(|(_, bytes)| bytes.as_slice())
+        .ok_or_else(|| {
+            cli_err_with_hint(
+                ErrorCode::InvalidInput,
+                "index.enc missing from collected group-store snapshot",
+                "bundle_corrupt",
+            )
+        })?;
+    let collected_index = loaded
+        .group_store
+        .verify_index_raw_bytes(collected_index_raw, &loaded.group_store.index_path())?;
+    let collected_group_map: BTreeMap<String, &[u8]> = gathered_group_files
+        .iter()
+        .map(|(name, bytes)| (name.clone(), bytes.as_slice()))
+        .collect();
+    loaded.group_store.validate_bundle_group_files(
+        &loaded.state,
+        &collected_index,
+        &collected_group_map,
+    )?;
+
+    // Two-phase claim closure: prepare the sealed `HGSTBN01` bytes BEFORE persisting `local_claim`
+    // so an over-256-MiB final envelope still fails closed before mutating `bundle-claim.enc`,
+    // then persist `local_claim` (`claim_open = false`, `pack_seq += 1`, local sets unpromoted)
+    // strictly BEFORE atomically writing `--out`.
+    let next_pack_seq = base_claim.pack_seq.checked_add(1).ok_or_else(|| {
+        CliError::local(
+            ErrorCode::InternalError,
+            "state bundle pack_seq overflowed u64::MAX",
+        )
+    })?;
+    let mut local_claim = base_claim.clone();
+    local_claim.pack_seq = next_pack_seq;
+    local_claim.claim_open = false;
+
+    let mut promoted_deferred_welcomes = local_claim.deferred_welcome_acks.clone();
+    promoted_deferred_welcomes.extend(local_claim.pending_pack_welcome_acks.iter().cloned());
+    let packed_claim = BundleClaimStateV1 {
+        schema_version: BUNDLE_CLAIM_SCHEMA_VERSION,
+        state_generation: local_claim.state_generation,
+        pack_seq: next_pack_seq,
+        claim_open: false,
+        resync_before_send_groups: local_claim.resync_before_send_groups.clone(),
+        resync_unadopted_welcomes_before_send: local_claim.resync_unadopted_welcomes_before_send,
+        unconfirmed_epoch_groups: BTreeSet::new(),
+        deferred_welcome_acks: promoted_deferred_welcomes,
+        pending_pack_welcome_acks: BTreeSet::new(),
+        pending_kp_ready_to_publish: loaded.state.pending_key_packages_upload.is_some(),
+    };
+    let packed_claim_bytes = loaded.group_store.seal_bundle_claim_bytes(&packed_claim)?;
+
+    let mut entries: Vec<BundleEntryV1> =
+        Vec::with_capacity(2 + gathered_group_files.len() + companion_entries.len());
+    entries.push(BundleEntryV1 {
+        slot: BundleSlotV1::MlsStateCore,
+        bytes: core_bytes,
+    });
+    entries.push(BundleEntryV1 {
+        slot: BundleSlotV1::GroupStoreFile(BUNDLE_CLAIM_FILE_NAME.to_string()),
+        bytes: packed_claim_bytes,
+    });
+    for (name, bytes) in gathered_group_files {
+        entries.push(BundleEntryV1 {
+            slot: BundleSlotV1::GroupStoreFile(name),
+            bytes,
+        });
     }
+    entries.extend(companion_entries);
 
     let entry_count = entries.len();
     let payload = BundlePayloadV1 {
@@ -421,6 +546,9 @@ fn cmd_bundle_pack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
     let sealed_bundle = encode_state_bundle(pass, &payload)?;
     let size_bytes = sealed_bundle.len() as u64;
     let bundle_sha384 = sha384_hex(&sealed_bundle);
+
+    // Persist local `claim_open = false` + `pack_seq` strictly BEFORE writing `--out`.
+    loaded.group_store.write_bundle_claim(&local_claim)?;
 
     if size_bytes > SOFT_BUNDLE_WARN_BYTES {
         let largest_note = match largest_group_file {
@@ -511,15 +639,16 @@ fn cmd_bundle_unpack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         ));
     }
 
-    // 1. Pre-validate unified home, keystore enrollment, bundle size, AEAD, slots, identity,
-    //    `mls-state.enc`, `index.enc`, `bundle-claim.enc`, and every bundled group-store file
-    //    completely in memory BEFORE acquiring locks or touching any file in `HGY_HOME`.
+    // 1. Pre-validate unified home, path collisions, keystore enrollment, bundle size, AEAD,
+    //    slots, identity, `mls-state.enc`, `index.enc`, `bundle-claim.enc`, complete group/overlay
+    //    integrity for every non-forgetting index entry, and companion slot ownership completely in
+    //    memory BEFORE acquiring locks or touching any file in `HGY_HOME`.
     let mls_state_path =
         resolve_mls_state_path(opts.mls_state_path.as_deref(), &opts.keystore_path);
-    let home_dir = verify_unified_home(&opts.keystore_path, &mls_state_path)?;
+    let layout = verify_unified_home_layout(opts, &mls_state_path)?;
     let pass = require_passphrase(opts)?;
 
-    let ks_pre = load_keystore(&opts.keystore_path, pass)
+    let ks_pre = load_keystore(&layout.keystore_path, pass)
         .map_err(|e| CliError::local(ErrorCode::Unauthorized, e))?;
     let enrolled = require_enrolled_keystore(&ks_pre)?;
 
@@ -554,16 +683,27 @@ fn cmd_bundle_unpack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     let mut core_raw: Option<&[u8]> = None;
     let mut index_raw: Option<&[u8]> = None;
     let mut claim_raw: Option<&[u8]> = None;
+    let mut bundled_group_files: BTreeMap<String, &[u8]> = BTreeMap::new();
     for entry in &payload.entries {
         match &entry.slot {
             BundleSlotV1::MlsStateCore => core_raw = Some(entry.bytes.as_slice()),
-            BundleSlotV1::GroupStoreFile(name) if name == "index.enc" => {
-                index_raw = Some(entry.bytes.as_slice());
+            BundleSlotV1::GroupStoreFile(name) => {
+                if name == "index.enc" {
+                    index_raw = Some(entry.bytes.as_slice());
+                } else if name == BUNDLE_CLAIM_FILE_NAME {
+                    claim_raw = Some(entry.bytes.as_slice());
+                }
+                bundled_group_files.insert(name.clone(), entry.bytes.as_slice());
             }
-            BundleSlotV1::GroupStoreFile(name) if name == BUNDLE_CLAIM_FILE_NAME => {
-                claim_raw = Some(entry.bytes.as_slice());
+            companion_slot => {
+                verify_companion_bytes_owned(
+                    companion_slot,
+                    &entry.bytes,
+                    pass,
+                    &enrolled,
+                    &format!("bundled {companion_slot:?}"),
+                )?;
             }
-            _ => {}
         }
     }
     let core_raw = core_raw.ok_or_else(|| {
@@ -600,7 +740,7 @@ fn cmd_bundle_unpack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         ));
     }
     let verify_store = MlsGroupStore::from_state(&mls_state_path, &bundled_state)?;
-    let _verified_index =
+    let verified_index =
         verify_store.verify_index_raw_bytes(index_raw, &verify_store.index_path())?;
     let mut claim =
         verify_store.open_bundle_claim_raw(claim_raw, &verify_store.bundle_claim_path())?;
@@ -614,21 +754,12 @@ fn cmd_bundle_unpack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             "bundle_corrupt",
         ));
     }
-    for entry in &payload.entries {
-        if let BundleSlotV1::GroupStoreFile(name) = &entry.slot {
-            let kind = validate_bundle_group_store_filename(name)?;
-            let virtual_path = verify_store.device_dir().join(name);
-            if !verify_store.verify_owned_recognized_bytes(&entry.bytes, &virtual_path, &kind) {
-                return Err(cli_err_with_hint(
-                    ErrorCode::InvalidInput,
-                    format!(
-                        "bundled group-store file `{name}` failed ownership or AEAD verification"
-                    ),
-                    "bundle_corrupt",
-                ));
-            }
-        }
-    }
+    verify_store.validate_bundle_group_files(
+        &bundled_state,
+        &verified_index,
+        &bundled_group_files,
+    )?;
+
     // Always enforce `claim_open = false` on unpack so the first send must claim cleanly.
     let sealed_claim_bytes = if claim.claim_open {
         claim.claim_open = false;
@@ -637,14 +768,15 @@ fn cmd_bundle_unpack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         claim_raw.to_vec()
     };
 
-    // 2. Acquire locks in exact deadlock-free order and re-verify keystore identity under lock.
-    let _watch_lock = acquire_exclusive_watch_lock(&home_dir)?;
-    let ks_lock = acquire_keystore_lock_guard(&opts.keystore_path)
+    // 2. Acquire locks in exact deadlock-free order, re-verify keystore identity, and preflight
+    //    existing destination files for foreign ownership BEFORE writing the restore journal.
+    let _watch_lock = acquire_exclusive_watch_lock(&layout.home_dir)?;
+    let ks_lock = acquire_keystore_lock_guard(&layout.keystore_path)
         .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
     let _mls_lock = acquire_mls_state_lock(&mls_state_path)?;
     let _spool_lock = acquire_burned_spool_lock_for_bundle(&mls_state_path)?;
 
-    let ks_locked = load_keystore_locked(&opts.keystore_path, pass, &ks_lock)
+    let ks_locked = load_keystore_locked(&layout.keystore_path, pass, &ks_lock)
         .map_err(|e| CliError::local(ErrorCode::Unauthorized, e))?;
     let locked_enrolled = require_enrolled_keystore(&ks_locked)?;
     if locked_enrolled.agent_id != enrolled.agent_id
@@ -657,22 +789,21 @@ fn cmd_bundle_unpack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             "bundle_identity_mismatch",
         ));
     }
+    preflight_existing_home_ownership_for_unpack(&layout, pass, &enrolled)?;
 
     // 3. Write durable restore-in-progress journal BEFORE publishing any file.
-    let journal_path = bundle_unpack_journal_path(&mls_state_path);
-    let journal_bytes = format!(
-        "state_generation={}\npack_seq={}\n",
-        claim.state_generation, claim.pack_seq
-    );
+    let journal_bytes = format_unpack_journal(&enrolled, claim.state_generation, claim.pack_seq);
     atomic_write_0600_file(
-        &journal_path,
+        &layout.journal_path,
         "bba-unpack-journal",
         journal_bytes.as_bytes(),
         "bundle unpack journal",
     )?;
 
     // 4. Stage every entry into a sibling 0700 temp directory on the same filesystem and fsync.
-    let stage_dir = home_dir.join(format!(".bba-bundle-stage-{}", random_hex_16()?));
+    let stage_dir = layout
+        .home_dir
+        .join(format!(".bba-bundle-stage-{}", random_hex_16()?));
     let stage_res = (|| -> Result<usize, CliError> {
         {
             #[cfg(unix)]
@@ -748,16 +879,15 @@ fn cmd_bundle_unpack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         }
         sync_parent_dir(&stage_dir)?;
 
-        // 5. Publish in fail-closed order:
-        //    (a) ensure `.groups/<dev_id>/` (0700),
+        // 5. Publish in fail-closed order using strict non-symlink `0o700` directory creation:
+        //    (a) ensure `.groups/<dev_id>/` (0700, no symlinks, parent fsynced),
         //    (b) publish `bundle-claim.enc` FIRST + fsync `<dev_id>/`,
-        //    (c) publish remaining `.groups/<dev_id>/*` + remove stale recognized group files + fsync,
+        //    (c) publish remaining `.groups/<dev_id>/*` + remove stale recognized group files
+        //        (propagating unlink errors with journal intact) + fsync,
         //    (d) publish `mls-state.enc` + companion slots + remove stale absent companion slots,
         //    (e) remove staging dir + fsync `home_dir`.
-        let groups_root = groups_root_dir(&mls_state_path);
-        ensure_private_parent_dir_shared(&groups_root, "mls-groups root")?;
-        let dev_dir = device_groups_dir(&mls_state_path, &enrolled.device_id)?;
-        ensure_private_parent_dir_shared(&dev_dir, "mls-groups device")?;
+        verify_store.ensure_device_dirs()?;
+        let dev_dir = verify_store.device_dir().to_path_buf();
 
         let claim_stage = staged_group_files
             .remove(BUNDLE_CLAIM_FILE_NAME)
@@ -808,11 +938,19 @@ fn cmd_bundle_unpack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             }
             if classify_recognized_group_store_file(name).is_some() {
                 let p = existing.path();
-                if let Ok(m) = std::fs::symlink_metadata(&p)
-                    && m.file_type().is_file()
-                    && !m.file_type().is_symlink()
-                {
-                    let _ = std::fs::remove_file(&p);
+                let meta = std::fs::symlink_metadata(&p).map_err(|e| {
+                    CliError::local(
+                        ErrorCode::InternalError,
+                        format!("stat stale group file {}: {e}", p.display()),
+                    )
+                })?;
+                if meta.file_type().is_file() && !meta.file_type().is_symlink() {
+                    std::fs::remove_file(&p).map_err(|e| {
+                        CliError::local(
+                            ErrorCode::InternalError,
+                            format!("remove stale group file {}: {e}", p.display()),
+                        )
+                    })?;
                 }
             }
         }
@@ -832,12 +970,12 @@ fn cmd_bundle_unpack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             )
         })?;
 
-        for (slot, dest_path, needs_file_lock) in companion_slot_specs(&home_dir, &mls_state_path) {
-            let staged_opt = staged_companions.remove(&slot);
+        for (slot, dest_path, needs_file_lock) in &layout.companions {
+            let staged_opt = staged_companions.remove(slot);
             let publish_op = || -> Result<(), String> {
                 match staged_opt {
                     Some(staged_path) => {
-                        if let Ok(m) = std::fs::symlink_metadata(&dest_path)
+                        if let Ok(m) = std::fs::symlink_metadata(dest_path)
                             && m.file_type().is_symlink()
                         {
                             return Err(format!(
@@ -845,7 +983,7 @@ fn cmd_bundle_unpack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                                 dest_path.display()
                             ));
                         }
-                        std::fs::rename(&staged_path, &dest_path).map_err(|e| {
+                        std::fs::rename(&staged_path, dest_path).map_err(|e| {
                             format!(
                                 "publish {} -> {}: {e}",
                                 staged_path.display(),
@@ -854,11 +992,11 @@ fn cmd_bundle_unpack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                         })
                     }
                     None => {
-                        if let Ok(m) = std::fs::symlink_metadata(&dest_path)
+                        if let Ok(m) = std::fs::symlink_metadata(dest_path)
                             && m.file_type().is_file()
                             && !m.file_type().is_symlink()
                         {
-                            std::fs::remove_file(&dest_path).map_err(|e| {
+                            std::fs::remove_file(dest_path).map_err(|e| {
                                 format!("remove stale {}: {e}", dest_path.display())
                             })?;
                         }
@@ -866,8 +1004,8 @@ fn cmd_bundle_unpack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     }
                 }
             };
-            if needs_file_lock {
-                with_private_file_lock(&dest_path, publish_op)
+            if *needs_file_lock {
+                with_private_file_lock(dest_path, publish_op)
                     .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
             } else {
                 publish_op().map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
@@ -875,7 +1013,7 @@ fn cmd_bundle_unpack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         }
 
         let _ = std::fs::remove_dir_all(&stage_dir);
-        sync_parent_dir(&home_dir)?;
+        sync_parent_dir(&layout.home_dir)?;
         Ok(payload.entries.len())
     })();
 
@@ -888,16 +1026,16 @@ fn cmd_bundle_unpack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     };
 
     // 6. Unlink restore journal LAST after all files and directories are durable.
-    std::fs::remove_file(&journal_path).map_err(|e| {
+    std::fs::remove_file(&layout.journal_path).map_err(|e| {
         CliError::local(
             ErrorCode::InternalError,
             format!(
                 "remove bundle unpack journal {}: {e}",
-                journal_path.display()
+                layout.journal_path.display()
             ),
         )
     })?;
-    sync_parent_dir(&home_dir)?;
+    sync_parent_dir(&layout.home_dir)?;
 
     let pending_resync_groups: Vec<String> =
         claim.resync_before_send_groups.iter().cloned().collect();

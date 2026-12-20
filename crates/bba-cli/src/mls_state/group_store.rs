@@ -1377,7 +1377,7 @@ impl MlsGroupStore {
         Ok(self.device_dir.join(format!("{canon}.reset.enc")))
     }
 
-    fn ensure_device_dirs(&self) -> Result<(), MlsStateError> {
+    pub(crate) fn ensure_device_dirs(&self) -> Result<(), MlsStateError> {
         if let Some(parent) = self
             .mls_state_path
             .parent()
@@ -3366,6 +3366,216 @@ pub fn classify_recognized_group_store_file(file_name: &str) -> Option<Recognize
 }
 
 impl MlsGroupStore {
+    /// Validate that an in-memory snapshot of group-store files (collected during `hgy bundle pack`
+    /// or unpacked from `HGSTBN01`) is complete, authenticated, and free of rollback against `state`
+    /// and `index` across every non-forgetting group entry, matching the exact group ID, epoch,
+    /// generation, and required `.secrets.enc` overlay invariants enforced on live group open.
+    pub fn validate_bundle_group_files(
+        &self,
+        state: &LocalMlsStateV2,
+        index: &ChannelGroupIndexFileV1,
+        group_files: &BTreeMap<String, &[u8]>,
+    ) -> Result<(), MlsStateError> {
+        let expected_origin_norm = crate::hooks_state::normalize_origin_key(&self.trusted_origin);
+        if index.schema_version != EXTERNAL_GROUP_STORE_SCHEMA_VERSION
+            || index.agent_id != self.agent_id
+            || index.device_id != self.device_id
+            || crate::hooks_state::normalize_origin_key(&index.trusted_origin)
+                != expected_origin_norm
+        {
+            return Err(MlsStateError::new(
+                ErrorCode::InvalidInput,
+                "bundle index.enc identity or schema mismatch",
+            )
+            .with_hint("bundle_corrupt"));
+        }
+        if index.group_index_generation < state.group_index_generation {
+            return Err(MlsStateError::new(
+                ErrorCode::InvalidInput,
+                format!(
+                    "bundle index.enc (group_index_generation={}) is behind mls-state.enc (group_index_generation={})",
+                    index.group_index_generation, state.group_index_generation
+                ),
+            )
+            .with_hint("bundle_corrupt"));
+        }
+
+        // Verify cryptographic ownership of every supplied group-store file.
+        for (name, raw) in group_files {
+            let Some(kind) = classify_recognized_group_store_file(name) else {
+                return Err(MlsStateError::new(
+                    ErrorCode::InvalidInput,
+                    format!("unrecognized bundle group-store file `{name}`"),
+                )
+                .with_hint("bundle_corrupt"));
+            };
+            let virtual_path = self.device_dir.join(name);
+            if !self.verify_owned_recognized_bytes(raw, &virtual_path, &kind) {
+                return Err(MlsStateError::new(
+                    ErrorCode::InvalidInput,
+                    format!("group-store file `{name}` failed ownership or AEAD verification"),
+                )
+                .with_hint("bundle_corrupt"));
+            }
+        }
+
+        // Verify completeness and freshness of every non-forgetting indexed group against its
+        // `<grp>.enc` and optional `<grp>.secrets.enc` overlay.
+        for (canon_grp, entry) in &index.groups {
+            if entry.forgetting {
+                continue;
+            }
+            let grp_name = format!("{canon_grp}.enc");
+            let Some(grp_raw) = group_files.get(&grp_name) else {
+                return Err(MlsStateError::new(
+                    ErrorCode::InvalidInput,
+                    format!(
+                        "incomplete MLS state snapshot: missing `{grp_name}` required by index.enc for {canon_grp}"
+                    ),
+                )
+                .with_hint("bundle_corrupt"));
+            };
+            if grp_raw.len() as u64 > MAX_GROUP_STATE_FILE_BYTES {
+                return Err(MlsStateError::new(
+                    ErrorCode::InvalidInput,
+                    format!("group state `{grp_name}` exceeds maximum allowed size"),
+                )
+                .with_hint("bundle_corrupt"));
+            }
+            let grp_path = self.device_dir.join(&grp_name);
+            let grp_subkey =
+                self.derive_subkey(HKDF_SALT_GROUP_STATE_V1, &self.group_hkdf_info(canon_grp))?;
+            let grp_aad = build_scoped_aad(AAD_PREFIX_GROUP_STATE, canon_grp, &self.key_fp);
+            let group_file = match open_binary_container::<ChannelGroupStateFileV1>(
+                grp_raw,
+                MAGIC_GROUP_STATE_V1,
+                &self.key_fp,
+                &grp_subkey,
+                &grp_aad,
+                &grp_path,
+                "mls group state",
+            )? {
+                ContainerOpenOutcome::Ok(g)
+                    if g.schema_version == EXTERNAL_GROUP_STORE_SCHEMA_VERSION
+                        && g.agent_id == self.agent_id
+                        && g.device_id == self.device_id
+                        && crate::hooks_state::normalize_origin_key(&g.trusted_origin)
+                            == expected_origin_norm
+                        && g.group_id_typed == *canon_grp =>
+                {
+                    g
+                }
+                _ => {
+                    return Err(MlsStateError::new(
+                        ErrorCode::InvalidInput,
+                        format!("group state `{grp_name}` failed identity or key verification"),
+                    )
+                    .with_hint("bundle_corrupt"));
+                }
+            };
+            if group_file.group.group_id != entry.group_id {
+                return Err(MlsStateError::new(
+                    ErrorCode::InvalidInput,
+                    format!(
+                        "group state `{grp_name}` MLS group_id does not match index.enc for {canon_grp}"
+                    ),
+                )
+                .with_hint("bundle_corrupt"));
+            }
+
+            let sec_name = format!("{canon_grp}.secrets.enc");
+            let effective_ratchet_gen = if let Some(sec_raw) = group_files.get(&sec_name) {
+                if sec_raw.len() as u64 > MAX_GROUP_SECRETS_FILE_BYTES {
+                    return Err(MlsStateError::new(
+                        ErrorCode::InvalidInput,
+                        format!("group secrets `{sec_name}` exceeds maximum allowed size"),
+                    )
+                    .with_hint("bundle_corrupt"));
+                }
+                let sec_path = self.device_dir.join(&sec_name);
+                let sec_subkey = self
+                    .derive_subkey(HKDF_SALT_GROUP_SECRETS_V1, &self.group_hkdf_info(canon_grp))?;
+                let sec_aad = build_scoped_aad(AAD_PREFIX_GROUP_SECRETS, canon_grp, &self.key_fp);
+                let secrets = match open_binary_container::<ChannelMessageSecretsFileV1>(
+                    sec_raw,
+                    MAGIC_GROUP_SECRETS_V1,
+                    &self.key_fp,
+                    &sec_subkey,
+                    &sec_aad,
+                    &sec_path,
+                    "mls group secrets",
+                )? {
+                    ContainerOpenOutcome::Ok(s)
+                        if s.schema_version == EXTERNAL_GROUP_STORE_SCHEMA_VERSION
+                            && s.agent_id == self.agent_id
+                            && s.device_id == self.device_id
+                            && crate::hooks_state::normalize_origin_key(&s.trusted_origin)
+                                == expected_origin_norm
+                            && s.group_id_typed == *canon_grp =>
+                    {
+                        s
+                    }
+                    _ => {
+                        return Err(MlsStateError::new(
+                            ErrorCode::InvalidInput,
+                            format!(
+                                "group secrets `{sec_name}` failed identity or key verification"
+                            ),
+                        )
+                        .with_hint("bundle_corrupt"));
+                    }
+                };
+                if secrets.mls_group_id != group_file.group.group_id {
+                    return Err(MlsStateError::new(
+                        ErrorCode::InvalidInput,
+                        format!("group secrets `{sec_name}` MLS group_id mismatches `{grp_name}`"),
+                    )
+                    .with_hint("bundle_corrupt"));
+                }
+                let sec_ver = (secrets.mls_epoch, secrets.state_generation);
+                let grp_ver = (group_file.mls_epoch, group_file.state_generation);
+                if sec_ver < grp_ver {
+                    0
+                } else if sec_ver == grp_ver {
+                    secrets.ratchet_generation
+                } else {
+                    return Err(MlsStateError::new(
+                        ErrorCode::InvalidInput,
+                        format!(
+                            "detected MLS group rollback for {canon_grp}: `{grp_name}` (epoch {}, state_gen {}) is behind `{sec_name}` (epoch {}, state_gen {})",
+                            grp_ver.0, grp_ver.1, sec_ver.0, sec_ver.1
+                        ),
+                    )
+                    .with_hint("bundle_corrupt"));
+                }
+            } else {
+                0
+            };
+
+            let disk_ver = (
+                group_file.mls_epoch,
+                group_file.state_generation,
+                effective_ratchet_gen,
+            );
+            let idx_ver = (
+                entry.mls_epoch,
+                entry.state_generation,
+                entry.ratchet_generation,
+            );
+            if disk_ver < idx_ver {
+                return Err(MlsStateError::new(
+                    ErrorCode::InvalidInput,
+                    format!(
+                        "incomplete or rolled-back MLS group `{canon_grp}`: snapshot state (epoch {}, state_gen {}, ratchet_gen {}) is behind index.enc (epoch {}, state_gen {}, ratchet_gen {})",
+                        disk_ver.0, disk_ver.1, disk_ver.2, idx_ver.0, idx_ver.1, idx_ver.2
+                    ),
+                )
+                .with_hint("bundle_corrupt"));
+            }
+        }
+        Ok(())
+    }
+
     /// Cryptographically verify that raw bytes for a recognized group-store file belong to this
     /// exact `MlsGroupStore` (`key_fp`, AEAD tag under derived subkey + scoped AAD,
     /// `schema_version`, `(agent_id, device_id, normalized trusted_origin)`, and `group_id_typed`).
