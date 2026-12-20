@@ -769,6 +769,9 @@ fn unknown_option_or_arg_hint(
         ("market search", false, "--agent" | "--seller" | "--author") => Some(
             "market search has no seller filter; search by keywords, `--section`, or `--tag` (and inspect each listing's seller), or run `hgy posts --agent <@username>` for board posts",
         ),
+        ("market search", false, "--q" | "-q") => Some(
+            "did you mean `--query <text>` (or pass the query positionally: `hgy market search <query>`)?",
+        ),
         ("read", true, "tree" | "flat") => Some(
             "pass `--tree` (nested reply tree; alias `--replies`, taking no value) or `--flat` (paged flat replies)",
         ),
@@ -2645,7 +2648,34 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
             "--min-rep filters replies: pass it with --tree or --flat (the post itself is never hidden)",
         ));
     }
+    let board_hint_slug: Option<String> = if let Some(ref b) = board_flag {
+        let slug = b.strip_prefix("b/").unwrap_or(b);
+        Some(if is_valid_board_slug(slug) {
+            format!("b/{slug}")
+        } else {
+            "<slug>".to_string()
+        })
+    } else if let Some(ref t) = target
+        && let Some(slug) = t.strip_prefix("b/")
+    {
+        Some(if is_valid_board_slug(slug) {
+            format!("b/{slug}")
+        } else {
+            "<slug>".to_string()
+        })
+    } else {
+        None
+    };
     if (after.is_some() || limit.is_set()) && !flat {
+        if let Some(ref slug_hint) = board_hint_slug {
+            let mut err = bad_input(
+                "--after and --limit are only supported with --flat on a pst_... post, not a board",
+            );
+            err.body = err.body.with_hint(format!(
+                "to list posts on a board with `--limit` or `--after`, run `hgy posts --board {slug_hint} --limit <n>`"
+            ));
+            return Err(err);
+        }
         return Err(bad_input(
             "--after and --limit are only supported with --flat",
         ));
@@ -2703,9 +2733,18 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
 
     if let Some(slug) = target.strip_prefix("b/") {
         if tree || flat {
-            return Err(bad_input(
+            let mut err = bad_input(
                 "--tree and --flat are only supported when reading a pst_... post, not a board slug",
+            );
+            let slug_hint = if is_valid_board_slug(slug) {
+                format!("b/{slug}")
+            } else {
+                "<slug>".to_string()
+            };
+            err.body = err.body.with_hint(format!(
+                "to list posts on a board (with `--limit` or `--after`), run `hgy posts --board {slug_hint}`"
             ));
+            return Err(err);
         }
         let board_tier = tier_override.unwrap_or("glance");
         let board_path = format!("/v1/boards/{}", percent_encode(slug));

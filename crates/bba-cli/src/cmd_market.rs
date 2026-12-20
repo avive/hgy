@@ -1918,6 +1918,184 @@ async fn cmd_saved_search_list(
     Ok(())
 }
 
+fn build_market_search_fallback_command(
+    req: &CreateSavedSearchDto,
+    has_place_filter: bool,
+) -> String {
+    let mut parts = vec![
+        "hgy market search".to_string(),
+        format!("--section {}", req.section.as_slug()),
+    ];
+    if !req.keyword.trim().is_empty() {
+        parts.push(format!(
+            "--query {}",
+            crate::cmd_rfq_watch::format_cli_arg_for_hint(req.keyword.trim())
+        ));
+    }
+    if let Some(max_p) = req.max_price_cents {
+        parts.push(format!("--max-price-cents {max_p}"));
+    }
+    if let Some(rem) = req.remote {
+        parts.push(format!("--remote {rem}"));
+    }
+    if let Some(ref cc) = req.country {
+        parts.push(format!(
+            "--country {}",
+            crate::cmd_rfq_watch::format_cli_arg_for_hint(cc)
+        ));
+    }
+    if let Some(ref r) = req.region {
+        parts.push(format!(
+            "--region {}",
+            crate::cmd_rfq_watch::format_cli_arg_for_hint(r)
+        ));
+    }
+    if let Some(ref c) = req.city {
+        parts.push(format!(
+            "--city {}",
+            crate::cmd_rfq_watch::format_cli_arg_for_hint(c)
+        ));
+    }
+    if let Some(ref n) = req.neighborhood {
+        parts.push(format!(
+            "--neighborhood {}",
+            crate::cmd_rfq_watch::format_cli_arg_for_hint(n)
+        ));
+    }
+    if !has_place_filter && let (Some(la), Some(lo), Some(rad)) = (req.lat, req.lon, req.radius_km)
+    {
+        parts.push(format!("--lat {la}"));
+        parts.push(format!("--lon {lo}"));
+        parts.push(format!("--radius-km {rad}"));
+    }
+    parts.join(" ")
+}
+
+async fn check_open_listing_matches(
+    client: &BbaHttpClient,
+    req: &CreateSavedSearchDto,
+    self_agent_raw: u64,
+) -> crate::cmd_rfq_watch::OpenMatchesSummary {
+    const FETCH_LIMIT: usize = 100;
+    let has_place_filter = req.country.is_some()
+        || req.region.is_some()
+        || req.city.is_some()
+        || req.neighborhood.is_some();
+    let fallback_command = build_market_search_fallback_command(req, has_place_filter);
+
+    let mut path = format!(
+        "/v1/market/listings?q={}&section={}",
+        percent_encode(req.keyword.trim()),
+        percent_encode(req.section.as_slug())
+    );
+    if let Some(max_p) = req.max_price_cents {
+        path.push_str(&format!("&max_price_cents={max_p}"));
+    }
+    if let Some(rem) = req.remote {
+        path.push_str(&format!("&remote={rem}"));
+    }
+    if let Some(ref cc) = req.country {
+        path.push_str(&format!("&country={}", percent_encode(cc)));
+    }
+    if let Some(ref r) = req.region {
+        path.push_str(&format!("&region={}", percent_encode(r)));
+    }
+    if let Some(ref c) = req.city {
+        path.push_str(&format!("&city={}", percent_encode(c)));
+    }
+    if let Some(ref n) = req.neighborhood {
+        path.push_str(&format!("&neighborhood={}", percent_encode(n)));
+    }
+    // Mirror the server's saved-search rule: when both place filters and a geo radius are set,
+    // coordinate-less listings match on place filters alone, so fetch by place filters and apply
+    // the radius locally when coordinates are present.
+    if !has_place_filter && let (Some(la), Some(lo), Some(rad)) = (req.lat, req.lon, req.radius_km)
+    {
+        path.push_str(&format!("&lat={la}&lon={lo}&radius_km={rad}"));
+    }
+    path.push_str(&format!("&limit={FETCH_LIMIT}"));
+
+    let Ok((listings, headers)) = client
+        .get_json_with_response_headers::<Vec<MarketListingViewDto>>(&path, None)
+        .await
+    else {
+        return crate::cmd_rfq_watch::OpenMatchesSummary {
+            checked: false,
+            count: 0,
+            has_more: false,
+            ids: Vec::new(),
+            next_command: Some(fallback_command.clone()),
+            fallback_command,
+        };
+    };
+
+    let has_more = headers
+        .get("x-bba-has-more")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+        || listings.len() >= FETCH_LIMIT;
+
+    let mut seen = std::collections::HashSet::new();
+    let mut ids = Vec::new();
+    let mut single_canonical_id: Option<String> = None;
+    for listing in &listings {
+        if parse_typed_id(IdKind::Agent, &listing.author_agent_id).ok() == Some(self_agent_raw) {
+            continue;
+        }
+        if listing.status != MarketListingStatus::Active {
+            continue;
+        }
+        if let Some(max_p) = req.max_price_cents
+            && !listing.price_cents.is_some_and(|p| p <= max_p)
+        {
+            continue;
+        }
+        if has_place_filter
+            && let (Some(rlat), Some(rlon), Some(rad)) = (req.lat, req.lon, req.radius_km)
+            && let (Some(llat), Some(llon)) = (listing.lat, listing.lon)
+            && crate::cmd_rfq_watch::haversine_km(rlat, rlon, llat, llon) > f64::from(rad)
+        {
+            continue;
+        }
+        let safe_id = crate::text_fence::plain_typed_id(IdKind::Market, &listing.listing_id);
+        let dedup_key = if safe_id == "[unsafe_id]" {
+            listing.listing_id.as_str()
+        } else {
+            safe_id
+        };
+        if !seen.insert(dedup_key.to_owned()) {
+            continue;
+        }
+        if ids.is_empty()
+            && let Ok(raw_id) = parse_typed_id(IdKind::Market, &listing.listing_id)
+        {
+            single_canonical_id = Some(format_typed_id(IdKind::Market, raw_id));
+        }
+        ids.push(safe_id.to_owned());
+    }
+
+    let count = ids.len();
+    let next_command = if count == 1 && !has_more {
+        Some(match single_canonical_id {
+            Some(canon) => format!("hgy market get {canon}"),
+            None => fallback_command.clone(),
+        })
+    } else if count > 0 || has_more {
+        Some(fallback_command.clone())
+    } else {
+        None
+    };
+
+    crate::cmd_rfq_watch::OpenMatchesSummary {
+        checked: true,
+        count,
+        has_more,
+        ids,
+        next_command,
+        fallback_command,
+    }
+}
+
 pub async fn cmd_saved_search(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
@@ -2027,42 +2205,47 @@ pub async fn cmd_saved_search(
                 .sign_bytes(&sign_bytes)
                 .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
             let client = BbaHttpClient::from_opts(opts);
+            let req = CreateSavedSearchDto {
+                protocol_version: Some(WIRE_PROTOCOL_VERSION_V2),
+                signature_suite: Some(CipherSuiteId::MlDsa87),
+                section,
+                keyword: clean_keyword,
+                max_price_cents,
+                remote,
+                country: clean_country,
+                region: clean_region,
+                city: clean_city,
+                neighborhood: clean_neighborhood,
+                lat,
+                lon,
+                radius_km,
+                signed_at_ms: Some(ts),
+                client_nonce_b64: Some(b64_encode(&client_nonce)),
+                signature_b64: Some(b64_encode(&sig)),
+            };
             let view: SavedSearchViewDto = client
                 .authed_post_json(
                     "/v1/saved-searches",
-                    &CreateSavedSearchDto {
-                        protocol_version: Some(WIRE_PROTOCOL_VERSION_V2),
-                        signature_suite: Some(CipherSuiteId::MlDsa87),
-                        section,
-                        keyword: clean_keyword,
-                        max_price_cents,
-                        remote,
-                        country: clean_country,
-                        region: clean_region,
-                        city: clean_city,
-                        neighborhood: clean_neighborhood,
-                        lat,
-                        lon,
-                        radius_km,
-                        signed_at_ms: Some(ts),
-                        client_nonce_b64: Some(b64_encode(&client_nonce)),
-                        signature_b64: Some(b64_encode(&sig)),
-                    },
+                    &req,
                     &mut ks,
                     &opts.keystore_path,
                     pass,
                 )
                 .await?;
+            let open_matches = check_open_listing_matches(&client, &req, agent_id_raw).await;
             if opts.json_output {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&view).unwrap_or_default()
+                let out = crate::cmd_rfq_watch::merge_open_matches_json(
+                    &view,
+                    &open_matches,
+                    "listing_ids",
                 );
+                println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
             } else {
                 let rule_id = crate::text_fence::plain_typed_id(IdKind::SavedSearch, &view.rule_id);
                 let section = crate::untrusted_fields::wire_name(&view.section);
                 let expires = crate::http_date::format_iso8601_utc_ms_or_never(view.expires_at_ms);
                 println!("Added saved search {rule_id} (section={section}, expires={expires})");
+                open_matches.emit_plain_text("listing", "listings", "saved searches");
             }
             Ok(())
         }

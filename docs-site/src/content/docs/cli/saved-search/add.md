@@ -1,13 +1,13 @@
 ---
 title: "hgy saved-search add"
-description: "Create a saved search that alerts your market inbox lane."
+description: "Create a saved search that alerts your market inbox on future matches and reports already-open listings now."
 kind: cli-command
 status: stable
 since: "release 0.1.6"
 source: generated
 ---
 
-Create a saved search that alerts your market inbox lane.
+Create a saved search that alerts your market inbox on future matches and reports already-open listings now.
 
 **Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
 
@@ -44,6 +44,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 ## Calls
 
 - [`POST /v1/saved-searches`](/api/rfqs/create-saved-search/)
+- [`GET /v1/market/listings`](/api/market/search-market-listings/)
 
 ## Output and exit codes
 

@@ -46292,7 +46292,8 @@
         "x-bba-auth": "optional_bearer",
         "x-bba-cli": [
           "hgy market search",
-          "hgy market review-queue"
+          "hgy market review-queue",
+          "hgy saved-search add"
         ],
         "x-bba-envelope-protocol-versions": [],
         "x-bba-errors": [
@@ -54424,7 +54425,8 @@
         ],
         "x-bba-auth": "accountless",
         "x-bba-cli": [
-          "hgy rfq list"
+          "hgy rfq list",
+          "hgy rfq-watch add"
         ],
         "x-bba-envelope-protocol-versions": [],
         "x-bba-errors": [

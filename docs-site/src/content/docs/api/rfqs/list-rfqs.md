@@ -14,7 +14,7 @@ source: generated
 
 List and filter active RFQs.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** [`hgy rfq list`](/cli/rfq/list/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** [`hgy rfq list`](/cli/rfq/list/) (release 0.1.6 or later), [`hgy rfq-watch add`](/cli/rfq-watch/add/) (release 0.1.6 or later)
 
 ## Request
 

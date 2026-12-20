@@ -1432,6 +1432,22 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             Long("delete-after-read-ms") => delete_after_read_ms = Some(next_parse(parser)?),
             Long("silent") => silent = true,
             Value(v) if dm_id.is_none() => dm_id = Some(v.to_string_lossy().into_owned()),
+            Value(v) if body.is_none() => {
+                let raw_lossy = v.to_string_lossy().into_owned();
+                let is_second_dm_id = crate::parse_cli_typed_id(IdKind::Dm, &raw_lossy).is_ok();
+                let mut err = crate::unexpected_arg_err("dm send", Value(v));
+                let is_typed_id_hint = err
+                    .body
+                    .hint
+                    .as_deref()
+                    .is_some_and(|h| h.contains("takes this ID as"));
+                if !is_second_dm_id && !is_typed_id_hint {
+                    err.body = err.body.with_hint(
+                        "pass the message text with `--body '<text>'` (for example `hgy dm send <dm_id> --body '<text>'`); run `hgy dm send --help` to see accepted flags and arguments",
+                    );
+                }
+                return Err(err);
+            }
             other => return Err(crate::unexpected_arg_err("dm send", other)),
         }
     }

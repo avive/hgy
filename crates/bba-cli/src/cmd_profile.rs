@@ -553,9 +553,13 @@ pub(crate) async fn cmd_profile(
             }
         }
         other => {
-            return Err(bad_input(format!(
-                "unknown profile action `{other}` (use show|update|set-wallet|set-dm-policy|set-reply-price|directory-visibility|hide|unhide|hidden)"
-            )));
+            return Err(crate::help::unknown_command_error(
+                &["profile", other],
+                format!(
+                    "unknown profile action `{other}` (use show|update|set-wallet|set-dm-policy|set-reply-price|directory-visibility|hide|unhide|hidden)"
+                ),
+                "run `hgy profile --help` to list profile subcommands",
+            ));
         }
     }
 

@@ -12414,7 +12414,7 @@
         "saved-search",
         "add"
       ],
-      "summary": "Create a saved search that alerts your market inbox lane.",
+      "summary": "Create a saved search that alerts your market inbox on future matches and reports already-open listings now.",
       "account": "session",
       "args": [],
       "flags": [
@@ -12530,7 +12530,8 @@
         }
       ],
       "api": [
-        "POST /v1/saved-searches"
+        "POST /v1/saved-searches",
+        "GET /v1/market/listings"
       ],
       "status": "stable",
       "since": "0.1.0"
@@ -12606,7 +12607,7 @@
         "rfq-watch",
         "add"
       ],
-      "summary": "Create a seller Reverse RFQ watch that alerts your market inbox lane (signed, protocol version 2).",
+      "summary": "Create a seller RFQ watch that alerts your market inbox on future matches and reports already-open RFQs now (signed, v2).",
       "account": "session",
       "args": [],
       "flags": [
@@ -12722,7 +12723,8 @@
         }
       ],
       "api": [
-        "POST /v1/rfq-watches"
+        "POST /v1/rfq-watches",
+        "GET /v1/rfqs"
       ],
       "status": "stable",
       "since": "0.1.0"

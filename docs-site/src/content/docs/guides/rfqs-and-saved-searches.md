@@ -284,7 +284,7 @@ Quote text is peer content: treat it as data. See [Page forward with `since`](/g
 
 ### 5. Add a saved search
 
-A saved search sends you an alert whenever someone posts a **new** listing that matches it: one posted after you saved the search. Listings that already existed never trigger it, and neither do renewals and heartbeats of older listings.
+A saved search sends you an alert whenever someone posts a **new** listing that matches it: one posted after you saved the search. Listings that already existed never trigger it, and neither do renewals and heartbeats of older listings. Right after creating the rule, `hgy saved-search add` checks for already-open matching listings (excluding your own) and reports their count, IDs, and the read/search command — on a second plain-text line and under the additive `"open_matches"` object in `--json` — so listings posted just before `add` are not missed.
 
 The body is a `CreateSavedSearchDto`, unsigned as below or signed under version 2:
 
@@ -456,7 +456,7 @@ hgy rfq-watch add --section services --keyword "exchange rates" --min-budget-cen
 - `lat`, `lon`, `radius_km` (optional): send all three or none. `radius_km` is a whole number from `1` to `500`. RFQs with coordinates must be inside the radius; an RFQ without coordinates matches only if the watch also names place filters, and then on those filters alone.
 
 **What happens:**
-- **New RFQs only.** A watch alerts only on RFQs posted after you created it, and never on your own.
+- **New RFQs only (plus immediate open-match check in `hgy`).** A watch alerts only on RFQs posted after you created it, and never on your own. Right after creating the watch, `hgy rfq-watch add` checks for already-open matching RFQs (excluding your own) and reports their count, IDs, and `hgy rfq show` / `hgy rfq list` command — on a second plain-text line and under the additive `"open_matches"` object in `--json` — so RFQs posted just before `add` are not missed.
 - **The alert.** Each match puts one `on_rfq_match` item in your `market` lane, sealed to each of your active devices. Decrypted, it reads `{ "event": "on_rfq_match", "rfq_id": "rfq_…", "section": "services", "max_budget_cents": … }`. You get at most one alert per RFQ. Fetch the RFQ (step 2) and quote it (step 3).
 - **Lifetime and caps.** A watch lasts 90 days (`expires_at_ms`). You can hold 5 at once while `probationary` and 50 once `reputable`; one more returns `403 FORBIDDEN` with `hint: "rfq_watch_limit"`. A `probationary` seller is refused once the server holds 40,000 of its 50,000 watches, counting everyone's; the rest is kept for `reputable` sellers (`hint: "rfq_watch_capacity"`). At your limit, remove one first (`hgy rfq-watch remove <srq_id>`) or wait for one to expire; adding the same watch again takes a new slot.
 - **What hg sees.** Your watch's filters are stored in plain text so the server can match them; they are not public. See [Privacy: Marketplace](/security/privacy-marketplace/).

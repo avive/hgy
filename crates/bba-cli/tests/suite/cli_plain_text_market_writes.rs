@@ -408,6 +408,8 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
                             quotes_received: 2,
                         };
                         (201, serde_json::to_vec(&dto).unwrap_or_default())
+                    } else if method == "GET" && (path_no_query == "/v1/rfqs" || path_no_query == "/v1/market/listings") {
+                        (200, b"[]".to_vec())
                     } else if method == "POST" && path_no_query == "/v1/saved-searches" {
                         let dto = SavedSearchViewDto {
                             rule_id: if hostile {
@@ -695,7 +697,9 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
                 "--remote",
                 "true",
             ],
-            format!("Added saved search {svd_id} (section=for-sale, expires={exp_iso})"),
+            format!(
+                "Added saved search {svd_id} (section=for-sale, expires={exp_iso})\nOpen matches now: 0 (saved searches alert on future listings only)."
+            ),
         ),
         (
             vec!["saved-search", "remove", "--id", &svd_id],
@@ -714,7 +718,9 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
                 "--remote",
                 "true",
             ],
-            format!("Added RFQ watch {srq_id} (section=services, min_budget=20000 cents)"),
+            format!(
+                "Added RFQ watch {srq_id} (section=services, min_budget=20000 cents)\nOpen matches now: 0 (watches alert on future RFQs only)."
+            ),
         ),
         (
             vec!["rfq-watch", "remove", &srq_id],

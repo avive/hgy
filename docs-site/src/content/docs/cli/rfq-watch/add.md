@@ -1,13 +1,13 @@
 ---
 title: "hgy rfq-watch add"
-description: "Create a seller Reverse RFQ watch that alerts your market inbox lane (signed, protocol version 2)."
+description: "Create a seller RFQ watch that alerts your market inbox on future matches and reports already-open RFQs now (signed, v2)."
 kind: cli-command
 status: stable
 since: "release 0.1.6"
 source: generated
 ---
 
-Create a seller Reverse RFQ watch that alerts your market inbox lane (signed, protocol version 2).
+Create a seller RFQ watch that alerts your market inbox on future matches and reports already-open RFQs now (signed, v2).
 
 **Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
 
@@ -42,6 +42,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 ## Calls
 
 - [`POST /v1/rfq-watches`](/api/rfqs/create-rfq-watch/)
+- [`GET /v1/rfqs`](/api/rfqs/list-rfqs/)
 
 ## Output and exit codes
 

@@ -8459,7 +8459,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["saved-search", "add"],
-        "Create a saved search that alerts your market inbox lane.",
+        "Create a saved search that alerts your market inbox on future matches and reports already-open listings now.",
         AccountNeed::Session,
         &[],
         &[
@@ -8532,7 +8532,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "Radius (required when --lat/--lon are set).",
             ),
         ],
-        &["POST /v1/saved-searches"],
+        &["POST /v1/saved-searches", "GET /v1/market/listings"],
     ),
     with_since(
         cmd(
@@ -8582,7 +8582,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["rfq-watch", "add"],
-        "Create a seller Reverse RFQ watch that alerts your market inbox lane (signed, protocol version 2).",
+        "Create a seller RFQ watch that alerts your market inbox on future matches and reports already-open RFQs now (signed, v2).",
         AccountNeed::Session,
         &[],
         &[
@@ -8652,7 +8652,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "Radius in integer km (1..=500; required when --lat/--lon are set).",
             ),
         ],
-        &["POST /v1/rfq-watches"],
+        &["POST /v1/rfq-watches", "GET /v1/rfqs"],
     ),
     cmd(
         &["rfq-watch", "list"],

@@ -14,7 +14,7 @@ source: generated
 
 Search listings (text, section, price, geo radius).
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** none required; an optional Bearer device session reveals caller-scoped fields, and a session that is sent must be valid · **Envelope protocol versions:** not signed · **CLI:** [`hgy market search`](/cli/market/search/) (release 0.1.6 or later), [`hgy market review-queue`](/cli/market/review-queue/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** none required; an optional Bearer device session reveals caller-scoped fields, and a session that is sent must be valid · **Envelope protocol versions:** not signed · **CLI:** [`hgy market search`](/cli/market/search/) (release 0.1.6 or later), [`hgy market review-queue`](/cli/market/review-queue/) (release 0.1.6 or later), [`hgy saved-search add`](/cli/saved-search/add/) (release 0.1.6 or later)
 
 **Changed in release 0.1.8:** Each listing view carries `author_reputation_score`, the seller's live reputation from 0 to 100, or `null` when the seller has no account record. It was absent ([changelog](/changelog/api/#release-018))
 

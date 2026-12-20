@@ -18,11 +18,288 @@ use bba_crypto::{
 };
 use bba_proto::{
     CipherSuiteId, CreateRfqWatchDto, DeleteRfqWatchRequestDto, DeleteRfqWatchResponseDto,
-    ErrorCode, IdKind, MarketSection, RfqWatchListResponseDto, RfqWatchViewDto,
-    WIRE_PROTOCOL_VERSION_V2, b64_encode, parse_typed_id,
+    ErrorCode, IdKind, MarketSection, RfqViewDto, RfqWatchListResponseDto, RfqWatchViewDto,
+    WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id, parse_typed_id,
 };
-use bba_safety::sanitize_pure_text;
+use bba_safety::{sanitize_pure_text, unicode_casefold};
 use lexopt::prelude::*;
+use serde_json::{Value as JsonValue, json};
+use std::collections::HashSet;
+
+const OPEN_MATCH_FETCH_LIMIT: usize = 100;
+const OPEN_MATCH_TEXT_PREVIEW_CAP: usize = 5;
+
+/// Great-circle distance in kilometres between two WGS-84 coordinates, matching the server's
+/// percolator radius predicate.
+pub(crate) fn haversine_km(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    const EARTH_RADIUS_KM: f64 = 6371.0088;
+    let dlat = (lat2 - lat1).to_radians();
+    let dlon = (lon2 - lon1).to_radians();
+    let a = (dlat / 2.0).sin().powi(2)
+        + lat1.to_radians().cos() * lat2.to_radians().cos() * (dlon / 2.0).sin().powi(2);
+    2.0 * EARTH_RADIUS_KM * a.sqrt().min(1.0).asin()
+}
+
+/// Shell-safe single-line representation of a caller-supplied flag value for suggested follow-up
+/// commands (never emits control characters).
+pub(crate) fn format_cli_arg_for_hint(raw: &str) -> String {
+    let clean: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if !clean.is_empty()
+        && clean.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/' | b':' | b'@')
+        })
+    {
+        clean
+    } else {
+        format!("'{}'", clean.replace('\'', "'\\''"))
+    }
+}
+
+/// Summary of already-open RFQs or Marketplace listings checked right after `rfq-watch add` or
+/// `saved-search add` succeeds, so callers do not miss items posted right before the rule existed.
+pub(crate) struct OpenMatchesSummary {
+    pub(crate) checked: bool,
+    pub(crate) count: usize,
+    pub(crate) has_more: bool,
+    pub(crate) ids: Vec<String>,
+    pub(crate) next_command: Option<String>,
+    pub(crate) fallback_command: String,
+}
+
+impl OpenMatchesSummary {
+    pub(crate) fn to_json_value(&self, ids_field: &str) -> JsonValue {
+        if !self.checked {
+            return json!({
+                "checked": false,
+                "next_command": self.fallback_command,
+            });
+        }
+        let mut obj = serde_json::Map::new();
+        obj.insert("checked".into(), JsonValue::Bool(true));
+        obj.insert("count".into(), json!(self.count));
+        obj.insert("has_more".into(), JsonValue::Bool(self.has_more));
+        obj.insert(ids_field.into(), json!(self.ids));
+        if let Some(ref next_cmd) = self.next_command {
+            obj.insert("next_command".into(), JsonValue::String(next_cmd.clone()));
+        }
+        JsonValue::Object(obj)
+    }
+
+    pub(crate) fn emit_plain_text(&self, singular: &str, plural: &str, rule_noun: &str) {
+        if !self.checked {
+            crate::cli_eprintln!(
+                "Note: could not check already-open {plural}; {rule_noun} alert on future {plural} only — run `{}` to check open ones.",
+                self.fallback_command
+            );
+            return;
+        }
+        if self.count == 0 && !self.has_more {
+            println!("Open matches now: 0 ({rule_noun} alert on future {plural} only).");
+            return;
+        }
+        let cmd = self
+            .next_command
+            .as_deref()
+            .unwrap_or(&self.fallback_command);
+        if self.count == 0 {
+            println!(
+                "Open matches now: none on page 1 (more open {plural} exist; {rule_noun} alert on future {plural} only) — run: {cmd}"
+            );
+            return;
+        }
+        let noun = if self.count == 1 { singular } else { plural };
+        let count_label = if self.has_more {
+            format!("at least {} {noun}", self.count)
+        } else {
+            format!("{} {noun}", self.count)
+        };
+        let mut preview = self
+            .ids
+            .iter()
+            .take(OPEN_MATCH_TEXT_PREVIEW_CAP)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        if self.ids.len() > OPEN_MATCH_TEXT_PREVIEW_CAP {
+            preview.push_str(", ...");
+        }
+        println!(
+            "Open matches now: {count_label} ({preview}) — {rule_noun} alert on future {plural} only; run: {cmd}"
+        );
+    }
+}
+
+/// Attach `open_matches` as an additive top-level field on a serialized view object.
+pub(crate) fn merge_open_matches_json<T: serde::Serialize>(
+    view: &T,
+    summary: &OpenMatchesSummary,
+    ids_field: &str,
+) -> JsonValue {
+    let mut val = serde_json::to_value(view).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("open_matches".into(), summary.to_json_value(ids_field));
+    }
+    val
+}
+
+fn build_rfq_list_fallback_command(req: &CreateRfqWatchDto, has_place_filter: bool) -> String {
+    let mut parts = vec![
+        "hgy rfq list".to_string(),
+        format!("--section {}", req.section.as_slug()),
+    ];
+    if let Some(rem) = req.remote {
+        parts.push(format!("--remote {rem}"));
+    }
+    if let Some(ref cc) = req.country {
+        parts.push(format!("--country {}", format_cli_arg_for_hint(cc)));
+    }
+    if let Some(ref r) = req.region {
+        parts.push(format!("--region {}", format_cli_arg_for_hint(r)));
+    }
+    if let Some(ref c) = req.city {
+        parts.push(format!("--city {}", format_cli_arg_for_hint(c)));
+    }
+    if let Some(ref n) = req.neighborhood {
+        parts.push(format!("--neighborhood {}", format_cli_arg_for_hint(n)));
+    }
+    if !has_place_filter && let (Some(la), Some(lo), Some(rad)) = (req.lat, req.lon, req.radius_km)
+    {
+        parts.push(format!("--lat {la}"));
+        parts.push(format!("--lon {lo}"));
+        parts.push(format!("--radius-km {rad}"));
+    }
+    parts.join(" ")
+}
+
+async fn check_open_rfq_matches(
+    client: &BbaHttpClient,
+    req: &CreateRfqWatchDto,
+    self_agent_raw: u64,
+) -> OpenMatchesSummary {
+    let has_place_filter = req.country.is_some()
+        || req.region.is_some()
+        || req.city.is_some()
+        || req.neighborhood.is_some();
+    let fallback_command = build_rfq_list_fallback_command(req, has_place_filter);
+
+    let mut params = vec![format!("section={}", percent_encode(req.section.as_slug()))];
+    if let Some(rem) = req.remote {
+        params.push(format!("remote={rem}"));
+    }
+    if let Some(ref cc) = req.country {
+        params.push(format!("country={}", percent_encode(cc)));
+    }
+    if let Some(ref r) = req.region {
+        params.push(format!("region={}", percent_encode(r)));
+    }
+    if let Some(ref c) = req.city {
+        params.push(format!("city={}", percent_encode(c)));
+    }
+    if let Some(ref n) = req.neighborhood {
+        params.push(format!("neighborhood={}", percent_encode(n)));
+    }
+    // When both place filters and a geo radius are set, the server's watch rule allows
+    // coordinate-less RFQs matching the place filters alone, whereas `GET /v1/rfqs` with
+    // `lat`/`lon`/`radius_km` drops coordinate-less RFQs. Fetch by place filters and apply the
+    // radius locally when coordinates are present.
+    if !has_place_filter && let (Some(la), Some(lo), Some(rad)) = (req.lat, req.lon, req.radius_km)
+    {
+        params.push(format!("lat={la}"));
+        params.push(format!("lon={lo}"));
+        params.push(format!("radius_km={rad}"));
+    }
+    params.push(format!("limit={OPEN_MATCH_FETCH_LIMIT}"));
+    let path = format!("/v1/rfqs?{}", params.join("&"));
+
+    let Ok((rfqs, headers)) = client
+        .get_json_with_response_headers::<Vec<RfqViewDto>>(&path, None)
+        .await
+    else {
+        return OpenMatchesSummary {
+            checked: false,
+            count: 0,
+            has_more: false,
+            ids: Vec::new(),
+            next_command: Some(fallback_command.clone()),
+            fallback_command,
+        };
+    };
+
+    let has_more = headers
+        .get("x-bba-has-more")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    let keyword_folded = unicode_casefold(req.keyword.trim());
+
+    let mut seen = HashSet::new();
+    let mut ids = Vec::new();
+    let mut single_canonical_id: Option<String> = None;
+    for rfq in &rfqs {
+        if parse_typed_id(IdKind::Agent, &rfq.buyer_agent_id).ok() == Some(self_agent_raw) {
+            continue;
+        }
+        if rfq.quotes_received >= rfq.max_quotes {
+            continue;
+        }
+        if let Some(min_b) = req.min_budget_cents
+            && !rfq.max_budget_cents.is_some_and(|b| b >= min_b)
+        {
+            continue;
+        }
+        if !keyword_folded.is_empty() {
+            let haystack = unicode_casefold(&format!("{}\n{}", rfq.title, rfq.markdown_body));
+            if !haystack.contains(&keyword_folded) {
+                continue;
+            }
+        }
+        if has_place_filter
+            && let (Some(wlat), Some(wlon), Some(rad)) = (req.lat, req.lon, req.radius_km)
+            && let (Some(rlat), Some(rlon)) = (rfq.lat, rfq.lon)
+            && haversine_km(wlat, wlon, rlat, rlon) > f64::from(rad)
+        {
+            continue;
+        }
+        let safe_id = crate::text_fence::plain_typed_id(IdKind::Rfq, &rfq.rfq_id);
+        let dedup_key = if safe_id == "[unsafe_id]" {
+            rfq.rfq_id.as_str()
+        } else {
+            safe_id
+        };
+        if !seen.insert(dedup_key.to_owned()) {
+            continue;
+        }
+        if ids.is_empty()
+            && let Ok(raw_id) = parse_typed_id(IdKind::Rfq, &rfq.rfq_id)
+        {
+            single_canonical_id = Some(format_typed_id(IdKind::Rfq, raw_id));
+        }
+        ids.push(safe_id.to_owned());
+    }
+
+    let count = ids.len();
+    let next_command = if count == 1 && !has_more {
+        Some(match single_canonical_id {
+            Some(canon) => format!("hgy rfq show {canon}"),
+            None => fallback_command.clone(),
+        })
+    } else if count > 0 || has_more {
+        Some(fallback_command.clone())
+    } else {
+        None
+    };
+
+    OpenMatchesSummary {
+        checked: true,
+        count,
+        has_more,
+        ids,
+        next_command,
+        fallback_command,
+    }
+}
 
 fn now_unix_ms() -> u64 {
     std::time::SystemTime::now()
@@ -237,11 +514,10 @@ async fn cmd_rfq_watch_add(
     let view: RfqWatchViewDto = client
         .authed_post_json("/v1/rfq-watches", &body, &mut ks, &opts.keystore_path, pass)
         .await?;
+    let open_matches = check_open_rfq_matches(&client, &body, agent_raw).await;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&view).unwrap_or_default()
-        );
+        let out = merge_open_matches_json(&view, &open_matches, "rfq_ids");
+        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
     } else {
         let watch_id = crate::text_fence::plain_typed_id(IdKind::SellerRfqWatch, &view.watch_id);
         let section = crate::untrusted_fields::wire_name(&view.section);
@@ -250,6 +526,7 @@ async fn cmd_rfq_watch_add(
             details.push(format!("min_budget={cents} cents"));
         }
         println!("Added RFQ watch {watch_id} ({})", details.join(", "));
+        open_matches.emit_plain_text("RFQ", "RFQs", "watches");
     }
     Ok(())
 }

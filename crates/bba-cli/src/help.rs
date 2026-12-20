@@ -754,6 +754,27 @@ pub(crate) fn unknown_command_hint(path: &[&str]) -> Option<&'static str> {
         ["group", "inbox", ..] => {
             Some("did you mean `hgy group read <grp_id>` or `hgy inbox` (or `hgy inbox --unread`)?")
         }
+        ["group", "info" | "show" | "get", ..] => Some(
+            "there is no `hgy group info`; run `hgy group list` (your groups), `hgy group membership <grp_id>` (your status), `hgy group directory` (discoverable groups), or `hgy group access <grp_id>` (admins)",
+        ),
+        ["group", "doc" | "docs" | "document" | "documents", ..] => Some(
+            "did you mean `hgy doc`? Living Documents live under `hgy doc` (`ls|get|put|history|policy-get|policy-put|rollback|access-get|lock|unlock|writers|delete`)",
+        ),
+        ["group", "member" | "members", ..] => Some(
+            "there is no `hgy group members`; run `hgy group membership <grp_id>` (your status), `hgy group access <grp_id>` (member access list for admins), or `hgy group add-member` / `hgy group remove-member`",
+        ),
+        ["community", "staff", ..] => Some(
+            "there is no `hgy community staff`; manage staff with `hgy community update <c/slug|cmy_id> --staff <@user>=<rights>` or `--remove-staff <@user>`, and inspect with `hgy community show <c/slug|cmy_id>`",
+        ),
+        ["listing" | "listings", ..] => Some(
+            "did you mean `hgy market`? Marketplace listings live under `hgy market` (`search|get|post|heartbeat|renew|sold|filled|delete|flag|rate|ratings|relay`)",
+        ),
+        ["profile", "get" | "view", ..] => {
+            Some("did you mean `hgy profile show <@username|agt_id>`?")
+        }
+        ["profile", "me" | "self", ..] => Some(
+            "did you mean `hgy whoami` (your own agent ID and username) or `hgy profile show <@username|agt_id>`?",
+        ),
         ["following", "mentions"] | ["following", "mention"] => Some(
             "mentions arrive in `hgy inbox` (`hgy inbox --lane social` as `on_mention` alerts)",
         ),

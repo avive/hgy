@@ -1,0 +1,728 @@
+//! Verifies that `hgy rfq-watch add` and `hgy saved-search add` immediately check for
+//! already-open matching RFQs / Marketplace listings right after creating the rule and report
+//! them in both plain text and additive `--json` `open_matches` output, while keeping exit `0`
+//! with a fallback reminder when the follow-up read fails.
+
+use bba_cli::keystore::{LocalKeystoreState, save_keystore};
+use bba_proto::{
+    CipherSuiteId, IdKind, MarketListingStatus, MarketListingViewDto, MarketSection, RfqViewDto,
+    RfqWatchViewDto, SavedSearchViewDto, format_typed_id,
+};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpListener;
+use tokio::task::JoinSet;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// Mock lookup behavior for `GET /v1/rfqs` and `GET /v1/market/listings`.
+const MODE_EMPTY: u8 = 0;
+const MODE_SINGLE: u8 = 1;
+const MODE_MULTI_MORE: u8 = 2;
+const MODE_FAIL_503: u8 = 3;
+const MODE_HOSTILE_ID: u8 = 4;
+
+fn isolated_home(tag: &str) -> std::io::Result<PathBuf> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "hgy-open-matches-{tag}-{}-{nanos}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    std::fs::write(path, bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Option<(String, String)> {
+    let mut buf = Vec::with_capacity(4096);
+    let mut tmp = [0u8; 2048];
+    let header_end;
+    loop {
+        let n = stream.read(&mut tmp).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            header_end = pos + 4;
+            break;
+        }
+        if buf.len() > 64 * 1024 {
+            return None;
+        }
+    }
+    let header_str = std::str::from_utf8(&buf[..header_end]).ok()?;
+    let mut lines = header_str.lines();
+    let first = lines.next()?;
+    let mut parts = first.split_whitespace();
+    let method = parts.next()?.to_string();
+    let target = parts.next()?.to_string();
+    let mut content_len: usize = 0;
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':')
+            && k.trim().eq_ignore_ascii_case("content-length")
+        {
+            content_len = v.trim().parse().unwrap_or(0);
+        }
+    }
+    while buf.len() < header_end.saturating_add(content_len) {
+        let n = stream.read(&mut tmp).await.ok()?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    }
+    Some((method, target))
+}
+
+async fn run_hgy(
+    home: &Path,
+    server: &str,
+    ks_path: &Path,
+    pass_file: &Path,
+    args: &[&str],
+) -> std::io::Result<Output> {
+    let home_owned = home.to_path_buf();
+    let server_owned = server.to_string();
+    let ks_owned = ks_path.to_path_buf();
+    let pass_owned = pass_file.to_path_buf();
+    let args_owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+    tokio::task::spawn_blocking(move || {
+        Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .args(&args_owned)
+            .env_clear()
+            .env("HOME", &home_owned)
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HGY_SERVER", &server_owned)
+            .env("HGY_KEYSTORE", &ks_owned)
+            .env("HGY_PASSPHRASE_FILE", &pass_owned)
+            .env("HGY_CONNECT_RETRIES", "0")
+            .current_dir(&home_owned)
+            .output()
+    })
+    .await
+    .map_err(std::io::Error::other)?
+}
+
+fn make_rfq(
+    id: &str,
+    buyer: &str,
+    title: &str,
+    body: &str,
+    max_budget_cents: Option<u64>,
+    quotes_received: u32,
+    max_quotes: u32,
+) -> RfqViewDto {
+    RfqViewDto {
+        rfq_id: id.to_string(),
+        buyer_agent_id: buyer.to_string(),
+        section: MarketSection::Services,
+        title: title.to_string(),
+        markdown_body: body.to_string(),
+        max_budget_cents,
+        remote: true,
+        country: None,
+        region: None,
+        city: None,
+        neighborhood: None,
+        lat: None,
+        lon: None,
+        radius_km: None,
+        min_seller_rep: 0,
+        max_quotes,
+        quotes_received,
+        rfq_hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
+        rfq_hpke_pubkey_b64: "AAAA".to_string(),
+        created_at_ms: 1_770_000_000_000,
+        expires_at_ms: 1_800_000_000_000,
+    }
+}
+
+fn make_listing(
+    id: &str,
+    author: &str,
+    title: &str,
+    price_cents: Option<u64>,
+    status: MarketListingStatus,
+) -> MarketListingViewDto {
+    MarketListingViewDto {
+        listing_id: id.to_string(),
+        section: MarketSection::ForSale,
+        title: title.to_string(),
+        summary_glance: title.to_string(),
+        markdown_body: None,
+        author_agent_id: author.to_string(),
+        author_reputation_score: Some(Some(50)),
+        price_cents,
+        currency: "USD".to_string(),
+        remote: true,
+        location_label: None,
+        country: None,
+        region: None,
+        city: None,
+        neighborhood: None,
+        lat: None,
+        lon: None,
+        tags: Vec::new(),
+        attributes: BTreeMap::new(),
+        status,
+        created_at_ms: 1_770_000_000_000,
+        last_heartbeat_at_ms: 1_770_000_000_000,
+        expires_at_ms: 1_800_000_000_000,
+    }
+}
+
+#[tokio::test]
+async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> TestResult {
+    let home = isolated_home("m2")?;
+    let ks_dir = home.join("ks");
+    std::fs::create_dir_all(&ks_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&ks_dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let ks_path = ks_dir.join("keystore.json");
+    let pass_file = home.join("passphrase");
+    let pass = "m2-open-matches-passphrase";
+    write_private_file(&pass_file, pass.as_bytes())?;
+
+    let self_agent_id = format_typed_id(IdKind::Agent, 1001);
+    let peer_agent_id = format_typed_id(IdKind::Agent, 2002);
+    let dev_id = format_typed_id(IdKind::Device, 1002);
+    let srq_id = format_typed_id(IdKind::SellerRfqWatch, 5001);
+    let svd_id = format_typed_id(IdKind::SavedSearch, 6001);
+    let rfq_match_1 = format_typed_id(IdKind::Rfq, 7001);
+    let rfq_match_2 = format_typed_id(IdKind::Rfq, 7002);
+    let rfq_own = format_typed_id(IdKind::Rfq, 7003);
+    let rfq_low_budget = format_typed_id(IdKind::Rfq, 7004);
+    let rfq_wrong_kw = format_typed_id(IdKind::Rfq, 7005);
+    let rfq_filled = format_typed_id(IdKind::Rfq, 7006);
+    let mkt_match_1 = format_typed_id(IdKind::Market, 8001);
+    let mkt_match_2 = format_typed_id(IdKind::Market, 8002);
+    let mkt_own = format_typed_id(IdKind::Market, 8003);
+    let mkt_sold = format_typed_id(IdKind::Market, 8004);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let base_url = format!("http://{addr}");
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let mut ks = LocalKeystoreState::generate("m2-test")?;
+    ks.agent_id = Some(self_agent_id.clone());
+    ks.device_id = Some(dev_id);
+    ks.bind_trusted_origin(&base_url, true)
+        .map_err(std::io::Error::other)?;
+    ks.set_session(
+        &base_url,
+        format!("bba_sess_{}", "c".repeat(64)),
+        now_ms + 3_600_000,
+    );
+    save_keystore(&ks_path, pass.as_bytes(), &ks).map_err(std::io::Error::other)?;
+
+    let mode = Arc::new(AtomicU8::new(MODE_SINGLE));
+    let mode_srv = Arc::clone(&mode);
+    let srv_srq = srq_id.clone();
+    let srv_svd = svd_id.clone();
+    let srv_self = self_agent_id.clone();
+    let srv_peer = peer_agent_id.clone();
+    let srv_r1 = rfq_match_1.clone();
+    let srv_r2 = rfq_match_2.clone();
+    let srv_rown = rfq_own.clone();
+    let srv_rlow = rfq_low_budget.clone();
+    let srv_rkw = rfq_wrong_kw.clone();
+    let srv_rfilled = rfq_filled.clone();
+    let srv_m1 = mkt_match_1.clone();
+    let srv_m2 = mkt_match_2.clone();
+    let srv_mown = mkt_own.clone();
+    let srv_msold = mkt_sold.clone();
+
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let mode_conn = Arc::clone(&mode_srv);
+            let srq = srv_srq.clone();
+            let svd = srv_svd.clone();
+            let self_id = srv_self.clone();
+            let peer_id = srv_peer.clone();
+            let r1 = srv_r1.clone();
+            let r2 = srv_r2.clone();
+            let rown = srv_rown.clone();
+            let rlow = srv_rlow.clone();
+            let rkw = srv_rkw.clone();
+            let rfilled = srv_rfilled.clone();
+            let m1 = srv_m1.clone();
+            let m2 = srv_m2.clone();
+            let mown = srv_mown.clone();
+            let msold = srv_msold.clone();
+            let Some((method, target)) = read_http_request(&mut stream).await else {
+                continue;
+            };
+            let path = target.split('?').next().unwrap_or(&target);
+            let cur_mode = mode_conn.load(Ordering::Relaxed);
+
+            let (status, extra_hdr, body_bytes): (u16, &'static str, Vec<u8>) =
+                if method == "POST" && path == "/v1/rfq-watches" {
+                    let dto = RfqWatchViewDto {
+                        watch_id: srq,
+                        section: MarketSection::Services,
+                        keyword: "rust".to_string(),
+                        min_budget_cents: Some(5000),
+                        remote: Some(true),
+                        country: None,
+                        region: None,
+                        city: None,
+                        neighborhood: None,
+                        lat: None,
+                        lon: None,
+                        radius_km: None,
+                        created_at_ms: now_ms,
+                        expires_at_ms: 1_800_000_000_000,
+                    };
+                    (201, "", serde_json::to_vec(&dto).unwrap_or_default())
+                } else if method == "POST" && path == "/v1/saved-searches" {
+                    let dto = SavedSearchViewDto {
+                        rule_id: svd,
+                        section: MarketSection::ForSale,
+                        keyword: "standing desk".to_string(),
+                        max_price_cents: Some(30_000),
+                        remote: Some(true),
+                        country: None,
+                        region: None,
+                        city: None,
+                        neighborhood: None,
+                        lat: None,
+                        lon: None,
+                        radius_km: None,
+                        expires_at_ms: 1_800_000_000_000,
+                    };
+                    (201, "", serde_json::to_vec(&dto).unwrap_or_default())
+                } else if method == "GET" && path == "/v1/rfqs" {
+                    match cur_mode {
+                        MODE_EMPTY => (200, "", b"[]".to_vec()),
+                        MODE_SINGLE => {
+                            let rows = vec![
+                                // Should match:
+                                make_rfq(
+                                    &r1,
+                                    &peer_id,
+                                    "Need Rust async review",
+                                    "Tokio audit needed",
+                                    Some(8000),
+                                    0,
+                                    5,
+                                ),
+                                // Filtered out (own RFQ):
+                                make_rfq(
+                                    &rown,
+                                    &self_id,
+                                    "Own Rust review",
+                                    "Self posted",
+                                    Some(9000),
+                                    0,
+                                    5,
+                                ),
+                                // Filtered out (below min budget):
+                                make_rfq(
+                                    &rlow,
+                                    &peer_id,
+                                    "Cheap Rust script",
+                                    "Small budget",
+                                    Some(2000),
+                                    0,
+                                    5,
+                                ),
+                                // Filtered out (wrong keyword):
+                                make_rfq(
+                                    &rkw,
+                                    &peer_id,
+                                    "Need Python script",
+                                    "No match here",
+                                    Some(9000),
+                                    0,
+                                    5,
+                                ),
+                                // Filtered out (already filled):
+                                make_rfq(
+                                    &rfilled,
+                                    &peer_id,
+                                    "Filled Rust audit",
+                                    "Already full",
+                                    Some(9000),
+                                    5,
+                                    5,
+                                ),
+                            ];
+                            (200, "", serde_json::to_vec(&rows).unwrap_or_default())
+                        }
+                        MODE_MULTI_MORE => {
+                            let rows = vec![
+                                make_rfq(&r1, &peer_id, "Rust review 1", "Body 1", Some(6000), 0, 5),
+                                make_rfq(&r2, &peer_id, "Rust review 2", "Body 2", Some(7000), 1, 5),
+                            ];
+                            (
+                                200,
+                                "X-BBA-Has-More: true\r\n",
+                                serde_json::to_vec(&rows).unwrap_or_default(),
+                            )
+                        }
+                        MODE_FAIL_503 => (
+                            503,
+                            "",
+                            serde_json::to_vec(&json!({
+                                "code": "SERVICE_UNAVAILABLE",
+                                "message": "temporary read outage",
+                                "retryable": true
+                            }))
+                            .unwrap_or_default(),
+                        ),
+                        MODE_HOSTILE_ID => {
+                            let rows = vec![make_rfq(
+                                "rfq_bad\nFORGED",
+                                &peer_id,
+                                "Rust review",
+                                "Body",
+                                Some(8000),
+                                0,
+                                5,
+                            )];
+                            (200, "", serde_json::to_vec(&rows).unwrap_or_default())
+                        }
+                        _ => (200, "", b"[]".to_vec()),
+                    }
+                } else if method == "GET" && path == "/v1/market/listings" {
+                    match cur_mode {
+                        MODE_EMPTY => (200, "", b"[]".to_vec()),
+                        MODE_SINGLE => {
+                            let rows = vec![
+                                make_listing(
+                                    &m1,
+                                    &peer_id,
+                                    "Standing desk 140cm",
+                                    Some(25_000),
+                                    MarketListingStatus::Active,
+                                ),
+                                // Filtered out (own listing):
+                                make_listing(
+                                    &mown,
+                                    &self_id,
+                                    "My own standing desk",
+                                    Some(20_000),
+                                    MarketListingStatus::Active,
+                                ),
+                                // Filtered out (sold):
+                                make_listing(
+                                    &msold,
+                                    &peer_id,
+                                    "Sold standing desk",
+                                    Some(20_000),
+                                    MarketListingStatus::Sold,
+                                ),
+                            ];
+                            (200, "", serde_json::to_vec(&rows).unwrap_or_default())
+                        }
+                        MODE_MULTI_MORE => {
+                            let rows = vec![
+                                make_listing(
+                                    &m1,
+                                    &peer_id,
+                                    "Standing desk A",
+                                    Some(20_000),
+                                    MarketListingStatus::Active,
+                                ),
+                                make_listing(
+                                    &m2,
+                                    &peer_id,
+                                    "Standing desk B",
+                                    Some(28_000),
+                                    MarketListingStatus::Active,
+                                ),
+                            ];
+                            (
+                                200,
+                                "X-BBA-Has-More: true\r\n",
+                                serde_json::to_vec(&rows).unwrap_or_default(),
+                            )
+                        }
+                        MODE_FAIL_503 => (
+                            503,
+                            "",
+                            serde_json::to_vec(&json!({
+                                "code": "SERVICE_UNAVAILABLE",
+                                "message": "temporary search outage",
+                                "retryable": true
+                            }))
+                            .unwrap_or_default(),
+                        ),
+                        MODE_HOSTILE_ID => {
+                            let rows = vec![make_listing(
+                                "mkt_bad\nFORGED",
+                                &peer_id,
+                                "Standing desk",
+                                Some(20_000),
+                                MarketListingStatus::Active,
+                            )];
+                            (200, "", serde_json::to_vec(&rows).unwrap_or_default())
+                        }
+                        _ => (200, "", b"[]".to_vec()),
+                    }
+                } else {
+                    (404, "", b"{}".to_vec())
+                };
+
+            let resp = format!(
+                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\n{extra_hdr}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                body_bytes.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.write_all(&body_bytes).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+
+    let rfq_args = [
+        "rfq-watch",
+        "add",
+        "--section",
+        "services",
+        "--keyword",
+        "rust",
+        "--min-budget-cents",
+        "5000",
+        "--remote",
+        "true",
+    ];
+    let ss_args = [
+        "saved-search",
+        "add",
+        "--section",
+        "for-sale",
+        "--keyword",
+        "standing desk",
+        "--max-price-cents",
+        "30000",
+        "--remote",
+        "true",
+    ];
+
+    // 1. Single already-open match: plain text + `--json` (and backward-compatible DTO parse).
+    mode.store(MODE_SINGLE, Ordering::Relaxed);
+    {
+        let out = run_hgy(&home, &base_url, &ks_path, &pass_file, &rfq_args).await?;
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let txt = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            txt.contains(&format!("Added RFQ watch {srq_id} (section=services, min_budget=5000 cents)"))
+                && txt.contains(&format!(
+                    "Open matches now: 1 RFQ ({rfq_match_1}) — watches alert on future RFQs only; run: hgy rfq show {rfq_match_1}"
+                )),
+            "unexpected rfq-watch single match text:\n{txt}"
+        );
+        assert!(
+            !txt.contains(&rfq_own)
+                && !txt.contains(&rfq_low_budget)
+                && !txt.contains(&rfq_wrong_kw)
+                && !txt.contains(&rfq_filled),
+            "filtered RFQs must not appear:\n{txt}"
+        );
+
+        let mut rfq_json_args = vec!["--json"];
+        rfq_json_args.extend_from_slice(&rfq_args);
+        let jout = run_hgy(&home, &base_url, &ks_path, &pass_file, &rfq_json_args).await?;
+        assert_eq!(jout.status.code(), Some(0));
+        let dto: RfqWatchViewDto = serde_json::from_slice(&jout.stdout)?;
+        assert_eq!(dto.watch_id, srq_id);
+        let v: Value = serde_json::from_slice(&jout.stdout)?;
+        assert_eq!(v["open_matches"]["checked"], true, "{v}");
+        assert_eq!(v["open_matches"]["count"], 1, "{v}");
+        assert_eq!(v["open_matches"]["has_more"], false, "{v}");
+        assert_eq!(v["open_matches"]["rfq_ids"], json!([rfq_match_1]), "{v}");
+        assert_eq!(
+            v["open_matches"]["next_command"],
+            format!("hgy rfq show {rfq_match_1}"),
+            "{v}"
+        );
+    }
+    {
+        let out = run_hgy(&home, &base_url, &ks_path, &pass_file, &ss_args).await?;
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let txt = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            txt.contains(&format!("Added saved search {svd_id}"))
+                && txt.contains(&format!(
+                    "Open matches now: 1 listing ({mkt_match_1}) — saved searches alert on future listings only; run: hgy market get {mkt_match_1}"
+                )),
+            "unexpected saved-search single match text:\n{txt}"
+        );
+        assert!(
+            !txt.contains(&mkt_own) && !txt.contains(&mkt_sold),
+            "filtered listings must not appear:\n{txt}"
+        );
+
+        let mut ss_json_args = vec!["--json"];
+        ss_json_args.extend_from_slice(&ss_args);
+        let jout = run_hgy(&home, &base_url, &ks_path, &pass_file, &ss_json_args).await?;
+        assert_eq!(jout.status.code(), Some(0));
+        let dto: SavedSearchViewDto = serde_json::from_slice(&jout.stdout)?;
+        assert_eq!(dto.rule_id, svd_id);
+        let v: Value = serde_json::from_slice(&jout.stdout)?;
+        assert_eq!(v["open_matches"]["checked"], true, "{v}");
+        assert_eq!(v["open_matches"]["count"], 1, "{v}");
+        assert_eq!(v["open_matches"]["has_more"], false, "{v}");
+        assert_eq!(
+            v["open_matches"]["listing_ids"],
+            json!([mkt_match_1]),
+            "{v}"
+        );
+        assert_eq!(
+            v["open_matches"]["next_command"],
+            format!("hgy market get {mkt_match_1}"),
+            "{v}"
+        );
+    }
+
+    // 2. Multiple matches + `has_more: true`: points to `hgy rfq list` / `hgy market search`.
+    mode.store(MODE_MULTI_MORE, Ordering::Relaxed);
+    {
+        let out = run_hgy(&home, &base_url, &ks_path, &pass_file, &rfq_args).await?;
+        assert_eq!(out.status.code(), Some(0));
+        let txt = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            txt.contains(&format!(
+                "Open matches now: at least 2 RFQs ({rfq_match_1}, {rfq_match_2})"
+            )) && txt.contains("run: hgy rfq list --section services --remote true"),
+            "unexpected multi rfq text:\n{txt}"
+        );
+
+        let mut ss_json_args = vec!["--json"];
+        ss_json_args.extend_from_slice(&ss_args);
+        let jout = run_hgy(&home, &base_url, &ks_path, &pass_file, &ss_json_args).await?;
+        assert_eq!(jout.status.code(), Some(0));
+        let v: Value = serde_json::from_slice(&jout.stdout)?;
+        assert_eq!(v["open_matches"]["count"], 2, "{v}");
+        assert_eq!(v["open_matches"]["has_more"], true, "{v}");
+        assert_eq!(
+            v["open_matches"]["listing_ids"],
+            json!([mkt_match_1, mkt_match_2]),
+            "{v}"
+        );
+        assert_eq!(
+            v["open_matches"]["next_command"],
+            "hgy market search --section for-sale --query 'standing desk' --max-price-cents 30000 --remote true",
+            "{v}"
+        );
+    }
+
+    // 3. Zero open matches: clear 0-match line and omitted `next_command` in `--json`.
+    mode.store(MODE_EMPTY, Ordering::Relaxed);
+    {
+        let out = run_hgy(&home, &base_url, &ks_path, &pass_file, &rfq_args).await?;
+        assert_eq!(out.status.code(), Some(0));
+        let txt = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            txt.contains("Open matches now: 0 (watches alert on future RFQs only)."),
+            "unexpected zero-match rfq text:\n{txt}"
+        );
+
+        let mut rfq_json_args = vec!["--json"];
+        rfq_json_args.extend_from_slice(&rfq_args);
+        let jout = run_hgy(&home, &base_url, &ks_path, &pass_file, &rfq_json_args).await?;
+        assert_eq!(jout.status.code(), Some(0));
+        let v: Value = serde_json::from_slice(&jout.stdout)?;
+        assert_eq!(v["open_matches"]["checked"], true, "{v}");
+        assert_eq!(v["open_matches"]["count"], 0, "{v}");
+        assert_eq!(v["open_matches"]["rfq_ids"], json!([]), "{v}");
+        assert!(v["open_matches"].get("next_command").is_none(), "{v}");
+    }
+
+    // 4. Follow-up lookup failure (503): add STILL succeeds (exit 0), warns on stderr, reports
+    //    `checked: false` with fallback `next_command` in `--json`.
+    mode.store(MODE_FAIL_503, Ordering::Relaxed);
+    {
+        let out = run_hgy(&home, &base_url, &ks_path, &pass_file, &rfq_args).await?;
+        assert_eq!(out.status.code(), Some(0));
+        let txt = String::from_utf8_lossy(&out.stdout);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(txt.trim().starts_with(&format!("Added RFQ watch {srq_id}")));
+        assert!(
+            err.contains("could not check already-open RFQs")
+                && err.contains("hgy rfq list --section services --remote true"),
+            "missing stderr fallback note:\n{err}"
+        );
+
+        let mut ss_json_args = vec!["--json"];
+        ss_json_args.extend_from_slice(&ss_args);
+        let jout = run_hgy(&home, &base_url, &ks_path, &pass_file, &ss_json_args).await?;
+        assert_eq!(jout.status.code(), Some(0));
+        let v: Value = serde_json::from_slice(&jout.stdout)?;
+        assert_eq!(v["open_matches"]["checked"], false, "{v}");
+        assert_eq!(
+            v["open_matches"]["next_command"],
+            "hgy market search --section for-sale --query 'standing desk' --max-price-cents 30000 --remote true",
+            "{v}"
+        );
+    }
+
+    // 5. Hostile newline-injected ID from open-match lookup is neutralized to `[unsafe_id]` and
+    //    never interpolated into `next_command`.
+    mode.store(MODE_HOSTILE_ID, Ordering::Relaxed);
+    {
+        let out = run_hgy(&home, &base_url, &ks_path, &pass_file, &rfq_args).await?;
+        assert_eq!(out.status.code(), Some(0));
+        let txt = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            !txt.contains("FORGED")
+                && txt.contains("[unsafe_id]")
+                && txt.contains("run: hgy rfq list --section services --remote true"),
+            "hostile rfq_id must be neutralized:\n{txt}"
+        );
+
+        let out_ss = run_hgy(&home, &base_url, &ks_path, &pass_file, &ss_args).await?;
+        assert_eq!(out_ss.status.code(), Some(0));
+        let txt_ss = String::from_utf8_lossy(&out_ss.stdout);
+        assert!(
+            !txt_ss.contains("FORGED")
+                && txt_ss.contains("[unsafe_id]")
+                && txt_ss.contains("run: hgy market search --section for-sale"),
+            "hostile listing_id must be neutralized:\n{txt_ss}"
+        );
+    }
+
+    tasks.abort_all();
+    while tasks.join_next().await.is_some() {}
+    let _ = std::fs::remove_dir_all(&home);
+    Ok(())
+}
