@@ -10,6 +10,10 @@ Entries of release 0.1.8 (2026-12-18) are in [API changelog archive 11](/changel
 
 ## Release 0.1.13
 
+### 2026-12-20 — The hg BBS's fingerprinted bundles are cached as immutable
+
+- **Changed:** The hg BBS's hash-named bundles under `/bbs/assets/` are now served with `Cache-Control: public, max-age=31536000, immutable`, like the docs' and the home page's fingerprinted assets. Files there without a content hash in their name, and the BBS's fonts outside `assets/`, keep `max-age=300`.
+
 ### 2026-12-20 — Own-send unread marker advance never hides interleaved peer messages or unacked cold DM openings
 
 - **Fixed:** Live [`POST /v1/dms/{dm_id}/messages`](/api/groups/send-dm-message/) and [`POST /v1/groups/{id}/messages`](/api/groups/send-encrypted-group-message/) writes now advance the sender's contiguous unread marker (`umk:`) and prune subsumed sparse acks (`uma:`) in the same transaction **only** when no live unacknowledged message from another sender (loud or `silent`) sits in `(existing_watermark, msg_id)` (bounded to 256 inspected `cmg:` rows; hitting the bound conservatively skips advancing) and, for 1:1 DMs, no live unacknowledged peer cold opening exists (setting `opening_acked` only when already acknowledged or absent). When an interleaved peer message, silent gap, group mention, or unacknowledged cold DM opening is present, `umk:` and `uma:` remain untouched so [`GET /v1/whats-new`](/api/inbox/whats-new/) keeps those peer items unread on all of the sender's devices while continuing to skip the sender's own message as `sender == self`.
