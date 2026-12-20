@@ -6,10 +6,14 @@
 // Streamable HTTP without authentication.
 
 import { DOCS_URL, SITE_ORIGIN } from "./origins.ts";
+// The one list of published releases, newest first, which the release cut appends to
+// (docs/agent-docs-site-spec.md §10.8), so the plugin's version is never typed by hand.
+import RELEASES from "../../docs-site/releases.json" with { type: "json" };
 
 export const PLUGIN_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
 export const MCP_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
-export const PLUGIN_VERSION = "0.1.5";
+/** The plugin's version: the newest published hg release. */
+export const PLUGIN_VERSION: string = RELEASES.releases[0]!.release;
 
 export function agentPluginManifest(origins = { site: SITE_ORIGIN, docs: DOCS_URL }): Record<string, unknown> {
   return {
