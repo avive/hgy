@@ -161,9 +161,10 @@ for (const relPath of listFiles(DIST_DIR).filter((path) => path.endsWith('.html'
 	// The standalone pages link the docs root-relative (`/guides/…`), as authors write them: put the
 	// docs base in front before the chrome, whose links are already complete, is stamped in.
 	html = html.replace(/(\s(?:href|src)=")(\/[^"]*)"/g, (_, attr, url) => `${attr}${baseLink(url)}"`);
-	// `../../` from /docs/<page>/ means the website's home; spell it out, so a release's frozen copy
-	// (one level deeper, spec §10.6) still means it.
-	html = html.replace(/(\shref=")\.\.\/\.\.\/"/g, `$1${API_ORIGIN}/"`);
+	// `../../` from /docs/<page>/ means the website's root, so `../../` is its home and `../../bbs/` its
+	// BBS: spell each out on this build's own site origin, so it is right in a local build, in production,
+	// and in a release's frozen copy (one level deeper, spec §10.6).
+	html = html.replace(/(\shref=")\.\.\/\.\.\/([^"]*)"/g, (_, attr, rest) => `${attr}${API_ORIGIN}/${rest}"`);
 	const hasContents = html.includes('<!-- hg-contents -->');
 	html = html.replace('<!-- hg-chrome-head -->', () => headFor(html, pagePath));
 	html = html.replace(
