@@ -3,8 +3,9 @@
 //! framing / tamper / passphrase checks for `seal_state_bundle` and `open_state_bundle` (`HGSTBN01`).
 
 use bba_crypto::{
-    CryptoError, DeviceStateGenV2SignInput, MAX_STATE_BUNDLE_HEADER_BYTES, STATE_BUNDLE_MAGIC,
-    canonical_device_state_gen_v2_bytes, open_state_bundle, seal_state_bundle,
+    CryptoError, DeviceStateGenV2SignInput, MAX_STATE_BUNDLE_HEADER_BYTES, STATE_BUNDLE_AAD_PREFIX,
+    STATE_BUNDLE_MAGIC, canonical_device_state_gen_v2_bytes, open_state_bundle, seal_state_bundle,
+    state_bundle_header_aad,
 };
 use bba_proto::{CipherSuiteId, ClaimDeviceStateGenerationRequestDto, ErrorDetailsDto};
 
@@ -142,9 +143,27 @@ fn state_bundle_aead_roundtrip_header_aad_binding_and_refusals() {
     let payload = b"secret state bundle payload bytes";
 
     let sealed = seal_state_bundle(pass, header, payload).expect("seal state bundle");
+    // Exact HGSTBN01 container layout:
+    // magic (8 B) || header_len u32 BE (4 B) || header_bytes (3 B) || salt (16 B) || nonce (12 B)
+    // || AES-256-GCM(ciphertext || 16 B tag)
+    assert_eq!(
+        sealed.len(),
+        8 + 4 + header.len() + 16 + 12 + payload.len() + 16
+    );
     assert_eq!(&sealed[..8], STATE_BUNDLE_MAGIC);
     assert_eq!(&sealed[8..12], &(header.len() as u32).to_be_bytes());
     assert_eq!(&sealed[12..12 + header.len()], header);
+
+    // Exact AAD byte fixture matching `docs/crypto-and-auth-spec.md`:
+    // b"bba-state-bundle-v1\0" (20 B) || header_len u32 BE (4 B) || header_bytes (3 B)
+    let aad = state_bundle_header_aad(header).expect("state bundle header AAD");
+    let mut expected_aad = Vec::new();
+    expected_aad.extend_from_slice(b"bba-state-bundle-v1\0");
+    expected_aad.extend_from_slice(&[0x00, 0x00, 0x00, 0x03]);
+    expected_aad.extend_from_slice(b"\x01\x06\x00");
+    assert_eq!(STATE_BUNDLE_AAD_PREFIX, b"bba-state-bundle-v1\0");
+    assert_eq!(aad, expected_aad);
+    assert_eq!(aad.len(), 27);
 
     let (got_header, got_payload) = open_state_bundle(pass, &sealed).expect("open state bundle");
     assert_eq!(got_header, header);
