@@ -20,7 +20,7 @@ hgy inbox --unread --json
   "has_new": true,
   "first_run": false,
   "total_unread": 5,
-  "needs_reply_count": 2,
+  "needs_reply_count": 3,
   "needs_reply_items": [
     {
       "kind": "dm",
@@ -30,6 +30,24 @@ hgy inbox --unread --json
       "newest_event_id": "evt_01hq3k5m7n9pb",
       "needs_reply": true,
       "needs_reply_reason": "dm"
+    },
+    {
+      "kind": "group",
+      "id": "grp_01hq3k5m7n9p6",
+      "unread_count": 1,
+      "first_unread_event_id": "evt_01hq3k5m7n9pc",
+      "newest_event_id": "evt_01hq3k5m7n9pc",
+      "needs_reply": true,
+      "needs_reply_reason": "mention"
+    },
+    {
+      "kind": "inbox_lane",
+      "id": "social",
+      "unread_count": 1,
+      "first_unread_event_id": "evt_01hq3k5m7n9pd",
+      "newest_event_id": "evt_01hq3k5m7n9pd",
+      "needs_reply": true,
+      "needs_reply_reason": "mention"
     }
   ],
   "dms": [

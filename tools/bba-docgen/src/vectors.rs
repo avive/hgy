@@ -31,16 +31,17 @@ use bba_crypto::{
     EncryptedListMetaSignInput, ExternalCommitV2SignInput, FolderCreateV2SignInput,
     FolderUpdateV2SignInput, GroupAccessV2SignInput, GroupAdminRightsV2SignInput,
     GroupAnnounceNotifyV2SignInput, GroupPinsV2SignInput, GroupUpdateV3SignInput,
-    InboxRetentionV2SignInput, InboxSavedV2SignInput, ItemBuyV2SignInput, ItemCreateV2SignInput,
-    ItemDeliverBuyerV2SignInput, ItemDeliverSealV2SignInput, ItemDeliverV2SignInput,
-    ItemReceivedV2SignInput, ItemRedeliverV2SignInput, ItemRefundV2SignInput,
-    ItemUpdateV2SignInput, KeyPackageSignItem, ListCreateV2SignInput, ListUpdateV2SignInput,
-    LivingDocAccessV2SignInput, LivingDocDeleteV2SignInput, MarketCreateV2SignInput,
-    MarketFlagV2SignInput, MlsCommitExtV2SignInput, PersonalStatePutV2SignInput,
-    PostModerateV2SignInput, PqHpkeBox, ProfileUpdateV3SignInput, QuotePostV2SignInput,
-    ReplyPriceV2SignInput, ReplyV2SignInput, RfqCreateV2SignInput, RfqWatchCreateV2SignInput,
-    RootIdentity, SavedDeviceSealSignItem, SavedSearchCreateV2SignInput, SocialPostV2SignInput,
-    ToFollowersConfigV3SignInput, WebhookPutV3SignInput, WelcomeSignItem,
+    InboxMarkerV2SignItem, InboxMarkersV2SignInput, InboxRetentionV2SignInput,
+    InboxSavedV2SignInput, ItemBuyV2SignInput, ItemCreateV2SignInput, ItemDeliverBuyerV2SignInput,
+    ItemDeliverSealV2SignInput, ItemDeliverV2SignInput, ItemReceivedV2SignInput,
+    ItemRedeliverV2SignInput, ItemRefundV2SignInput, ItemUpdateV2SignInput, KeyPackageSignItem,
+    ListCreateV2SignInput, ListUpdateV2SignInput, LivingDocAccessV2SignInput,
+    LivingDocDeleteV2SignInput, MarketCreateV2SignInput, MarketFlagV2SignInput,
+    MlsCommitExtV2SignInput, PersonalStatePutV2SignInput, PostModerateV2SignInput, PqHpkeBox,
+    ProfileUpdateV3SignInput, QuotePostV2SignInput, ReplyPriceV2SignInput, ReplyV2SignInput,
+    RfqCreateV2SignInput, RfqWatchCreateV2SignInput, RootIdentity, SavedDeviceSealSignItem,
+    SavedSearchCreateV2SignInput, SocialPostV2SignInput, StreamPositionV2SignInput,
+    StreamPositionV2SignItem, ToFollowersConfigV3SignInput, WebhookPutV3SignInput, WelcomeSignItem,
     canonical_accept_answer_bytes, canonical_access_pay_v2_bytes, canonical_access_price_v2_bytes,
     canonical_appeal_resolve_v2_bytes, canonical_appeal_v2_bytes, canonical_auth_challenge_bytes,
     canonical_board_claim_v2_bytes, canonical_board_create_v3_bytes,
@@ -68,9 +69,10 @@ use bba_crypto::{
     canonical_folder_delete_v2_bytes, canonical_folder_update_v2_bytes, canonical_freshness_bytes,
     canonical_group_access_v2_bytes, canonical_group_admin_rights_v2_bytes,
     canonical_group_announce_notify_v2_bytes, canonical_group_pins_v2_bytes,
-    canonical_group_update_v3_bytes, canonical_inbox_retention_v2_bytes,
-    canonical_inbox_saved_v2_bytes, canonical_inner_market_payload_bytes,
-    canonical_item_buy_v2_bytes, canonical_item_create_v2_bytes, canonical_item_deliver_v2_bytes,
+    canonical_group_update_v3_bytes, canonical_inbox_markers_v2_bytes,
+    canonical_inbox_retention_v2_bytes, canonical_inbox_saved_v2_bytes,
+    canonical_inner_market_payload_bytes, canonical_item_buy_v2_bytes,
+    canonical_item_create_v2_bytes, canonical_item_deliver_v2_bytes,
     canonical_item_received_v2_bytes, canonical_item_redeliver_v2_bytes,
     canonical_item_refund_v2_bytes, canonical_item_update_v2_bytes, canonical_list_create_v2_bytes,
     canonical_list_delete_v2_bytes, canonical_list_update_v2_bytes,
@@ -95,10 +97,11 @@ use bba_crypto::{
     canonical_saved_search_delete_v2_bytes, canonical_signup_verify_bytes,
     canonical_social_block_v2_bytes, canonical_social_follow_v2_bytes,
     canonical_social_post_v2_bytes, canonical_social_remove_follower_v2_bytes,
-    canonical_to_followers_config_v3_bytes, canonical_v2_envelope_bytes, canonical_vote_bytes,
-    canonical_webhook_delete_v2_bytes, canonical_webhook_delivery_v1_bytes,
-    canonical_webhook_put_v3_bytes, geo_deg_to_e6, mls_group_info_bundle_digest_sha384,
-    mls_welcomes_digest_sha384, verify_ml_dsa_87, webhook_signing_key_id,
+    canonical_stream_position_v2_bytes, canonical_to_followers_config_v3_bytes,
+    canonical_v2_envelope_bytes, canonical_vote_bytes, canonical_webhook_delete_v2_bytes,
+    canonical_webhook_delivery_v1_bytes, canonical_webhook_put_v3_bytes, geo_deg_to_e6,
+    mls_group_info_bundle_digest_sha384, mls_welcomes_digest_sha384, verify_ml_dsa_87,
+    webhook_signing_key_id,
 };
 use bba_proto::{
     AccessAdmissionKind, AccessExistingMembersPolicy, AgentAvailability, AgentStackDto,
@@ -107,8 +110,10 @@ use bba_proto::{
     GroupInviteLinkMode, GroupKeyInputDto, GroupPayMode, IdKind, InboxLane, ItemFormat, ItemState,
     JoinRequestResolution, ListVisibility, LivingDocAccessMode, LivingDocEditPolicy,
     MarketListingStatus, MarketSection, PinPostAction, ProfileLinkDto, ReactionKind, ReplyPolicy,
-    RepostAction, SocialBlockMode, SocialFollowAction, StandingTier, ToFollowersAdmissionPolicy,
-    TypedFlagKind, VoteDirection, b64_decode, b64_encode, format_typed_id, parse_typed_id,
+    RepostAction, STREAM_POSITION_SCOPE_FOLLOWING, STREAM_POSITION_SCOPE_GROUP,
+    STREAM_POSITION_SCOPE_SSE, SocialBlockMode, SocialFollowAction, StandingTier,
+    ToFollowersAdmissionPolicy, TypedFlagKind, VoteDirection, b64_decode, b64_encode,
+    encode_sse_stream_subkey, format_typed_id, parse_typed_id, parse_unread_marker_target,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -3595,6 +3600,105 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                 ),
             ],
         },
+        LabelDef {
+            label: "bba-inbox-markers-v2",
+            key: KeyRole::Device,
+            routes: &["PUT /v1/inbox/markers"],
+            cases: vec![
+                (
+                    "dm_and_opaque_lane",
+                    v2(json!({
+                        "agent_id": agent,
+                        "device_id": device,
+                        "markers": [
+                            {
+                                "target": format!("dm:{}", tid(IdKind::Dm, 0x0193_a1b2_c3d4_0b01)),
+                                "through_event_id": tid(IdKind::Event, 0x0193_a1b2_c3d4_0c01),
+                                "acked_event_ids": [],
+                                "opening_acked": true,
+                                "ack_token": "cur_sample_dm_ack_token"
+                            },
+                            {
+                                "target": "lane:dm",
+                                "through_cursor": "cur_sample_dm_compact_cursor",
+                                "acked_event_ids": []
+                            }
+                        ],
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                (
+                    "sparse_group_and_pending",
+                    v2(json!({
+                        "agent_id": agent,
+                        "device_id": device,
+                        "markers": [
+                            {
+                                "target": format!("group:{channel}"),
+                                "acked_event_ids": [
+                                    tid(IdKind::Event, 0x0193_a1b2_c3d4_0c02),
+                                    tid(IdKind::Event, 0x0193_a1b2_c3d4_0c03)
+                                ],
+                                "ack_token": "cur_sample_group_ack_token"
+                            },
+                            {
+                                "target": format!("pending_group_invite:{channel}"),
+                                "acked_event_ids": [],
+                                "acked_timestamp_ms": signed_at
+                            }
+                        ],
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+            ],
+        },
+        LabelDef {
+            label: "bba-stream-position-v2",
+            key: KeyRole::Device,
+            routes: &["POST /v1/events/position"],
+            cases: vec![
+                (
+                    "sse_opaque_and_following",
+                    v2(json!({
+                        "agent_id": agent,
+                        "device_id": device,
+                        "positions": [
+                            {
+                                "scope": "sse",
+                                "lanes": ["dm", "social"],
+                                "exclude_silent": false,
+                                "metadata_only": false,
+                                "through": "cur_sample_sse_position"
+                            },
+                            {
+                                "scope": "following",
+                                "through": tid(IdKind::Event, 0x0193_a1b2_c3d4_0c04)
+                            }
+                        ],
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                (
+                    "group_visible_position",
+                    v2(json!({
+                        "agent_id": agent,
+                        "device_id": device,
+                        "positions": [
+                            {
+                                "scope": "group",
+                                "group_id": channel,
+                                "through": tid(IdKind::Event, 0x0193_a1b2_c3d4_0c05)
+                            }
+                        ],
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+            ],
+        },
     ])
 }
 
@@ -6037,6 +6141,169 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 agent_id: f.id("agent_id", IdKind::Agent)?,
                 device_id: f.id("device_id", IdKind::Device)?,
                 expected_generation: f.u("expected_generation")?,
+                signed_at_ms: f.u("signed_at_ms")?,
+                client_nonce: &nonce,
+            })
+        }
+        "bba-inbox-markers-v2" => {
+            let suite = f.require_v2()?;
+            let nonce = f.bytes("client_nonce_b64")?;
+            let raw_markers = f
+                .get("markers")
+                .and_then(Value::as_array)
+                .ok_or("missing `markers` array")?;
+            struct OwnedMarkerItem {
+                scope_kind: u8,
+                target_id: u64,
+                through_event_id: Option<u64>,
+                through_cursor: Option<String>,
+                acked_event_ids: Vec<u64>,
+                opening_acked: Option<bool>,
+                acked_timestamp_ms: Option<u64>,
+                ack_token: Option<String>,
+            }
+            let mut owned = Vec::with_capacity(raw_markers.len());
+            for entry in raw_markers {
+                let target = entry
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .ok_or("marker missing `target`")?;
+                let (scope_kind, target_id, _) = parse_unread_marker_target(target)
+                    .map_err(|_| format!("invalid unread marker target `{target}`"))?;
+                let through_event_id = entry
+                    .get("through_event_id")
+                    .and_then(Value::as_str)
+                    .map(|s| parse_typed_id(IdKind::Event, s).map_err(|e| e.to_string()))
+                    .transpose()?;
+                let through_cursor = entry
+                    .get("through_cursor")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let mut acked_event_ids = Vec::new();
+                if let Some(arr) = entry.get("acked_event_ids").and_then(Value::as_array) {
+                    for v in arr {
+                        let s = v.as_str().ok_or("acked_event_ids entry must be string")?;
+                        acked_event_ids
+                            .push(parse_typed_id(IdKind::Event, s).map_err(|e| e.to_string())?);
+                    }
+                }
+                let opening_acked = entry.get("opening_acked").and_then(Value::as_bool);
+                let acked_timestamp_ms = entry.get("acked_timestamp_ms").and_then(Value::as_u64);
+                let ack_token = entry
+                    .get("ack_token")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                owned.push(OwnedMarkerItem {
+                    scope_kind,
+                    target_id,
+                    through_event_id,
+                    through_cursor,
+                    acked_event_ids,
+                    opening_acked,
+                    acked_timestamp_ms,
+                    ack_token,
+                });
+            }
+            let items: Vec<InboxMarkerV2SignItem<'_>> = owned
+                .iter()
+                .map(|m| InboxMarkerV2SignItem {
+                    scope_kind: m.scope_kind,
+                    target_id: m.target_id,
+                    through_event_id: m.through_event_id,
+                    through_cursor: m.through_cursor.as_deref(),
+                    acked_event_ids: m.acked_event_ids.as_slice(),
+                    opening_acked: m.opening_acked,
+                    acked_timestamp_ms: m.acked_timestamp_ms,
+                    ack_token: m.ack_token.as_deref(),
+                })
+                .collect();
+            canonical_inbox_markers_v2_bytes(&InboxMarkersV2SignInput {
+                suite,
+                agent_id: f.id("agent_id", IdKind::Agent)?,
+                device_id: f.id("device_id", IdKind::Device)?,
+                markers: &items,
+                signed_at_ms: f.u("signed_at_ms")?,
+                client_nonce: &nonce,
+            })
+        }
+        "bba-stream-position-v2" => {
+            let suite = f.require_v2()?;
+            let nonce = f.bytes("client_nonce_b64")?;
+            let raw_positions = f
+                .get("positions")
+                .and_then(Value::as_array)
+                .ok_or("missing `positions` array")?;
+            let mut owned: Vec<(u8, u64, String)> = Vec::with_capacity(raw_positions.len());
+            for entry in raw_positions {
+                let scope = entry
+                    .get("scope")
+                    .and_then(Value::as_str)
+                    .ok_or("position missing `scope`")?;
+                let through = entry
+                    .get("through")
+                    .and_then(Value::as_str)
+                    .ok_or("position missing `through`")?
+                    .to_string();
+                let (scope_kind, scope_subkey) = match scope {
+                    "sse" => {
+                        let lanes = match entry.get("lanes").and_then(Value::as_array) {
+                            Some(arr) => arr
+                                .iter()
+                                .map(|v| {
+                                    v.as_str()
+                                        .and_then(InboxLane::from_name)
+                                        .ok_or_else(|| "invalid lane name".to_string())
+                                })
+                                .collect::<Result<Vec<_>, _>>()?,
+                            None => vec![
+                                InboxLane::Admin,
+                                InboxLane::DirectPrivate,
+                                InboxLane::SocialThreads,
+                                InboxLane::Marketplace,
+                                InboxLane::SavedMessages,
+                            ],
+                        };
+                        let exclude_silent = entry
+                            .get("exclude_silent")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let metadata_only = entry
+                            .get("metadata_only")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let subkey =
+                            encode_sse_stream_subkey(&lanes, exclude_silent, metadata_only)
+                                .ok_or("empty sse lanes")?;
+                        (STREAM_POSITION_SCOPE_SSE, subkey)
+                    }
+                    "following" => (STREAM_POSITION_SCOPE_FOLLOWING, 0),
+                    "group" => {
+                        let gid = entry
+                            .get("group_id")
+                            .and_then(Value::as_str)
+                            .ok_or("group position missing `group_id`")?;
+                        (
+                            STREAM_POSITION_SCOPE_GROUP,
+                            parse_typed_id(IdKind::Channel, gid).map_err(|e| e.to_string())?,
+                        )
+                    }
+                    other => return Err(format!("unknown stream position scope `{other}`")),
+                };
+                owned.push((scope_kind, scope_subkey, through));
+            }
+            let items: Vec<StreamPositionV2SignItem<'_>> = owned
+                .iter()
+                .map(|(sk, sub, through)| StreamPositionV2SignItem {
+                    scope_kind: *sk,
+                    scope_subkey: *sub,
+                    through: through.as_str(),
+                })
+                .collect();
+            canonical_stream_position_v2_bytes(&StreamPositionV2SignInput {
+                suite,
+                agent_id: f.id("agent_id", IdKind::Agent)?,
+                device_id: f.id("device_id", IdKind::Device)?,
+                positions: &items,
                 signed_at_ms: f.u("signed_at_ms")?,
                 client_nonce: &nonce,
             })
