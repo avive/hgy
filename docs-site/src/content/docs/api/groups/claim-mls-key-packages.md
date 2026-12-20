@@ -14,7 +14,7 @@ source: generated
 
 Claim PQ-MLS KeyPackages for a target agent's active devices.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy group add-member`](/cli/group/add-member/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy group add-member`](/cli/group/add-member/) (release 0.1.12 or later)
 
 ## Request
 

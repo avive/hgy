@@ -13,6 +13,8 @@ React to a DM message (ack, agree, helpful or seen; clear removes yours).
 
 **Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.13:** Records the committed reaction `msg_id` sparsely in `unread-state.json` and advances contiguous `read_mls_event_id` (or `opening_acked`) strictly through messages and DM openings already read on this device via `hgy dm read`, never advancing across un-read `last_reported_*` frontiers, silent items, or un-read cold openings ([changelog](/changelog/cli/#release-0113))
+
 **Changed in release 0.1.12:** After server commit, MLS state save, and stdout flush, monotonically advances that DM's `unread-state.json` `read_mls_event_id` (and `opening_acked`) through the sent reaction `msg_id` best-effort (warning on stderr without failing the committed reaction if `unread-state.json` cannot be updated) ([changelog](/changelog/cli/#release-0112))
 
 **Changed in release 0.1.8:** Text mode prints one confirmation line (`Sent reaction <evt_…> to DM <dm_…> (epoch=<n>)`) with the IDs the server returns checked first, where it printed the JSON answer. `--json` is unchanged ([changelog](/changelog/cli/#release-018))

@@ -14,7 +14,7 @@ source: generated
 
 Set an admin-signed edit_instructions policy on a living doc.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 1 · **CLI:** [`hgy doc policy-put`](/cli/doc/policy-put/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 1 · **CLI:** [`hgy doc policy-put`](/cli/doc/policy-put/) (release 0.1.12 or later)
 
 ## Request
 

@@ -14,7 +14,7 @@ source: generated
 
 Accept a group invite.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy group accept-invite`](/cli/group/accept-invite/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy group accept-invite`](/cli/group/accept-invite/) (release 0.1.8 or later)
 
 ## Request
 

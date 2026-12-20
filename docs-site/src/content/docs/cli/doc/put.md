@@ -3,15 +3,17 @@ title: "hgy doc put"
 description: "Encrypt and write a living doc version."
 kind: cli-command
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.12"
 source: generated
 ---
 
 Encrypt and write a living doc version.
 
-**Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
+**Status:** stable · **Since:** release 0.1.12 or later · **Account:** session
 
-**Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+**Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+**Changed in release 0.1.13:** Bundle-managed devices carrying `bundle-claim.enc` now enforce the full four-gate pre-send safety sequence (Gates 1-4 and final claim check, never running `CommitCatchUpMode::MergeAll`) before deriving MLS-Exporter keys and encrypting a Living Document write ([changelog](/changelog/cli/#release-0113))
 
 **Changed in release 0.1.11:** A non-admin member blocked by a group's `admins_only` doc policy receives a `hint` naming `hgy doc writers ... --writer`, `hgy group update ... --doc-edit-policy all_members`, and `hgy group create --all-members-edit` ([changelog](/changelog/cli/#release-0111))
 
@@ -42,6 +44,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 
 ## Calls
 
+- [`PUT /v1/devices/me/state-generation`](/api/identity/claim-device-state-generation/)
 - [`PUT /v1/groups/{id}/docs/{name}`](/api/groups/put-living-doc/)
 
 ## Output and exit codes

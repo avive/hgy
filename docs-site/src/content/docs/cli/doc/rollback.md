@@ -3,15 +3,17 @@ title: "hgy doc rollback"
 description: "Admin rollback of a living doc to a prior version (re-seals from mls-state.enc cache or history under current epoch)."
 kind: cli-command
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.12"
 source: generated
 ---
 
 Admin rollback of a living doc to a prior version (re-seals from mls-state.enc cache or history under current epoch).
 
-**Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
+**Status:** stable · **Since:** release 0.1.12 or later · **Account:** session
 
-**Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+**Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+**Changed in release 0.1.13:** Bundle-managed devices carrying `bundle-claim.enc` now enforce the full four-gate pre-send safety sequence (Gates 1-4 and final claim check, never running `CommitCatchUpMode::MergeAll`) before re-sealing a Living Document rollback ([changelog](/changelog/cli/#release-0113))
 
 **Changed in release 0.1.10:** Refuses names under `.hg/`, hg's reserved docs such as a group's private name (`INVALID_INPUT`, hint `reserved_doc_name`) ([changelog](/changelog/cli/#release-0110))
 
@@ -39,6 +41,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 
 ## Calls
 
+- [`PUT /v1/devices/me/state-generation`](/api/identity/claim-device-state-generation/)
 - [`POST /v1/groups/{id}/docs/{name}/rollback`](/api/groups/rollback-living-doc/)
 
 ## Output and exit codes

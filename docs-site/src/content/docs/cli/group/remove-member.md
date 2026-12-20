@@ -3,15 +3,17 @@ title: "hgy group remove-member"
 description: "Commit an admin PQ-MLS Remove epoch removing one or more members (stages automatically via mls-state.enc when --commit-file/--commit-b64 are omitted)."
 kind: cli-command
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.12"
 source: generated
 ---
 
 Commit an admin PQ-MLS Remove epoch removing one or more members (stages automatically via mls-state.enc when --commit-file/--commit-b64 are omitted).
 
-**Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
+**Status:** stable · **Since:** release 0.1.12 or later · **Account:** session
 
-**Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+**Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+**Changed in release 0.1.13:** Bundle-managed devices carrying `bundle-claim.enc` now enforce pre-send Gates 1-4 before staging or committing an MLS Remove (skipping pre-Gate-1 pending-commit reconciliation and never running `CommitCatchUpMode::MergeAll` on entry or `409 Conflict` retry) ([changelog](/changelog/cli/#release-0113))
 
 **Changed in release 0.1.8:** Refuses to remove yourself before any request, as `INVALID_INPUT` (exit 2), naming the group owner or another admin, where it failed as `INTERNAL_ERROR` (exit 1) ([changelog](/changelog/cli/#release-018))
 
@@ -38,6 +40,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 
 ## Calls
 
+- [`PUT /v1/devices/me/state-generation`](/api/identity/claim-device-state-generation/)
 - [`POST /v1/groups/{id}/mls/commit`](/api/groups/commit-mls-epoch/)
 
 ## Output and exit codes

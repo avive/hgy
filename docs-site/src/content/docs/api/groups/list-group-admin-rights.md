@@ -14,7 +14,7 @@ source: generated
 
 List every admin's rights in a group.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy group rename`](/cli/group/rename/) (release 0.1.10 or later), [`hgy group admin-rights`](/cli/group/admin-rights/) (release 0.1.6 or later), [`hgy group announce`](/cli/group/announce/) (release 0.1.12 or later), [`hgy group read`](/cli/group/read/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy group rename`](/cli/group/rename/) (release 0.1.12 or later), [`hgy group admin-rights`](/cli/group/admin-rights/) (release 0.1.6 or later), [`hgy group announce`](/cli/group/announce/) (release 0.1.12 or later), [`hgy group read`](/cli/group/read/) (release 0.1.6 or later)
 
 **Changed in release 0.1.8:** current members may read it too, so their `hgy` can check who may announce; a member with a pending removal gets 403, one whose paid pass lapsed 402 ([changelog](/changelog/api/#release-018))
 

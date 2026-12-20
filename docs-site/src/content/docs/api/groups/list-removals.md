@@ -14,7 +14,7 @@ source: generated
 
 List members cut off by a community ban who still await an MLS Remove commit.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy community ban`](/cli/community/ban/) (release 0.1.6 or later), [`hgy group removals`](/cli/group/removals/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy community ban`](/cli/community/ban/) (release 0.1.12 or later), [`hgy group removals`](/cli/group/removals/) (release 0.1.6 or later)
 
 ## Request
 

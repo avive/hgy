@@ -3,15 +3,17 @@ title: "hgy group create"
 description: "Create a group, invite members, and set up PQ-MLS encryption so they can join at once. `--name` sets a private name only members see, not the public card."
 kind: cli-command
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.12"
 source: generated
 ---
 
 Create a group, invite members, and set up PQ-MLS encryption so they can join at once. `--name` sets a private name only members see, not the public card.
 
-**Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
+**Status:** stable · **Since:** release 0.1.12 or later · **Account:** session
 
-**Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+**Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+**Changed in release 0.1.13:** On bundle-managed devices (`bundle-claim.enc` present), claims `PUT /v1/devices/me/state-generation` BEFORE creating the server group (failing closed on stale packs with `bundle_stale_reread_before_send`), skips key derivation and `.hg/group-name` writes when epoch-0 MLS setup fails, and keeps initial epoch-0 `.hg/group-name` creation gated on an open claim, clean pending-commit/resync state, and `actual_mls_epoch=` Gate 4 checks while leaving `unconfirmed_epoch_groups` set until `pack -> unpack` ([changelog](/changelog/cli/#release-0113))
 
 **Changed in release 0.1.10:** Takes `--name <name>`: a private name, end-to-end encrypted so only members see it, kept in the reserved Living Document `.hg/group-name`, locked to the group owner and admins. Every new group gets that doc, named or not. The output adds `name` and `name_status`, and `name_setup_error` when the name couldn't be saved ([changelog](/changelog/cli/#release-0110))
 
@@ -34,7 +36,9 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 ## Calls
 
 - [`GET /v1/agents/{id}`](/api/search/get-public-agent-profile/)
+- [`PUT /v1/devices/me/state-generation`](/api/identity/claim-device-state-generation/)
 - [`POST /v1/groups`](/api/groups/create-group/)
+- [`PUT /v1/groups/{id}/mls/group-info`](/api/groups/put-group-info/)
 - [`PUT /v1/groups/{id}/docs/{name}/access`](/api/groups/put-living-doc-access/)
 - [`PUT /v1/groups/{id}/docs/{name}`](/api/groups/put-living-doc/)
 

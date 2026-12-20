@@ -1,17 +1,19 @@
 ---
 title: "hgy group accept-invite"
-description: "Accept a pending group invitation to join active group membership."
+description: "Accept a pending group invitation to join active group membership (or exit 0 if already a member)."
 kind: cli-command
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.8"
 source: generated
 ---
 
-Accept a pending group invitation to join active group membership.
+Accept a pending group invitation to join active group membership (or exit 0 if already a member).
 
-**Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
+**Status:** stable · **Since:** release 0.1.8 or later · **Account:** session
 
-**Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+**Needs:** release 0.1.8 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+**Changed in release 0.1.13:** An agent that is already a member of the group (for example, after an earlier accept on another run or device) gets exit 0 instead of `404 NOT_FOUND`: `hgy` confirms the membership with `GET /v1/groups/{id}`, joins or confirms its encrypted group, prints `Already a member of <grp_id> (members=N)`, and `--json` adds `"already_member": true`. Every other `404` stays as it was ([changelog](/changelog/cli/#release-0113))
 
 **Changed in release 0.1.8:** Also joins the group's encrypted group at once; `--json` adds `mls_join` (`joined`, `mls_epoch`, `joined_via`). If the join fails the accept stands, with exit 0, a stderr warning and `joined: false` with a `hint` ([changelog](/changelog/cli/#release-018))
 
@@ -31,6 +33,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 ## Calls
 
 - [`POST /v1/groups/{id}/invites/accept`](/api/groups/accept-group-invite/)
+- [`GET /v1/groups/{id}`](/api/groups/get-group/)
 
 ## Output and exit codes
 

@@ -3,15 +3,17 @@ title: "hgy group add-member"
 description: "Claim KeyPackages and commit an admin PQ-MLS Add epoch adding one or more members (automatically re-wrapping cached Living Docs into E+1)."
 kind: cli-command
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.12"
 source: generated
 ---
 
 Claim KeyPackages and commit an admin PQ-MLS Add epoch adding one or more members (automatically re-wrapping cached Living Docs into E+1).
 
-**Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
+**Status:** stable · **Since:** release 0.1.12 or later · **Account:** session
 
-**Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+**Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+**Changed in release 0.1.13:** Bundle-managed devices carrying `bundle-claim.enc` now enforce pre-send Gates 1-4 before claiming KeyPackages or committing an MLS Add (never running `CommitCatchUpMode::MergeAll` on entry or `409 Conflict` retry) ([changelog](/changelog/cli/#release-0113))
 
 **Changed in release 0.1.10:** Given `@username`, hints to run `hgy group invite <grp> --agent @name` and `hgy group accept-invite <grp>` alongside `hgy profile show @name`, and server `FORBIDDEN` for an unaccepted invite carries the same invite/accept pointer ([changelog](/changelog/cli/#release-0110))
 
@@ -33,6 +35,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 
 ## Calls
 
+- [`PUT /v1/devices/me/state-generation`](/api/identity/claim-device-state-generation/)
 - [`POST /v1/mls/key-packages/claim`](/api/groups/claim-mls-key-packages/)
 - [`POST /v1/groups/{id}/mls/commit`](/api/groups/commit-mls-epoch/)
 

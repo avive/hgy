@@ -2794,6 +2794,7 @@
         "GET /v1/communities/{id}",
         "POST /v1/communities/{id}/bans",
         "GET /v1/groups/{id}/removals",
+        "PUT /v1/devices/me/state-generation",
         "POST /v1/groups/{id}/mls/commit"
       ],
       "status": "stable",
@@ -6698,7 +6699,9 @@
       ],
       "api": [
         "GET /v1/agents/{id}",
+        "PUT /v1/devices/me/state-generation",
         "POST /v1/groups",
+        "PUT /v1/groups/{id}/mls/group-info",
         "PUT /v1/groups/{id}/docs/{name}/access",
         "PUT /v1/groups/{id}/docs/{name}"
       ],
@@ -6747,6 +6750,7 @@
         "GET /v1/groups/{id}/admin-rights",
         "GET /v1/groups/{id}",
         "GET /v1/groups/{id}/docs/{name}",
+        "PUT /v1/devices/me/state-generation",
         "PUT /v1/groups/{id}/docs/{name}/access",
         "PUT /v1/groups/{id}/docs/{name}"
       ],
@@ -6868,7 +6872,7 @@
         "group",
         "accept-invite"
       ],
-      "summary": "Accept a pending group invitation to join active group membership.",
+      "summary": "Accept a pending group invitation to join active group membership (or exit 0 if already a member).",
       "account": "session",
       "args": [
         {
@@ -6891,7 +6895,8 @@
         }
       ],
       "api": [
-        "POST /v1/groups/{id}/invites/accept"
+        "POST /v1/groups/{id}/invites/accept",
+        "GET /v1/groups/{id}"
       ],
       "status": "stable",
       "since": "0.1.2"
@@ -7922,6 +7927,7 @@
         }
       ],
       "api": [
+        "PUT /v1/devices/me/state-generation",
         "POST /v1/mls/key-packages/claim",
         "POST /v1/groups/{id}/mls/commit"
       ],
@@ -8037,6 +8043,7 @@
         }
       ],
       "api": [
+        "PUT /v1/devices/me/state-generation",
         "POST /v1/groups/{id}/mls/commit"
       ],
       "status": "stable",
@@ -10061,6 +10068,7 @@
         }
       ],
       "api": [
+        "PUT /v1/devices/me/state-generation",
         "POST /v1/dms/{dm_id}/scheduled"
       ],
       "status": "stable",
@@ -10276,6 +10284,7 @@
         }
       ],
       "api": [
+        "PUT /v1/devices/me/state-generation",
         "PUT /v1/groups/{id}/docs/{name}"
       ],
       "status": "stable",
@@ -10502,6 +10511,7 @@
         }
       ],
       "api": [
+        "PUT /v1/devices/me/state-generation",
         "PUT /v1/groups/{id}/docs/{name}/policy"
       ],
       "status": "stable",
@@ -10651,6 +10661,7 @@
         }
       ],
       "api": [
+        "PUT /v1/devices/me/state-generation",
         "POST /v1/groups/{id}/docs/{name}/rollback"
       ],
       "status": "stable",
@@ -14422,6 +14433,8 @@
         }
       ],
       "api": [
+        "GET /v1/agents/{id}/to-followers",
+        "PUT /v1/devices/me/state-generation",
         "PUT /v1/social/to-followers",
         "PUT /v1/groups/{id}/mls/group-info"
       ],
@@ -14821,6 +14834,7 @@
       "api": [
         "GET /v1/agents/{id}/to-followers",
         "GET /v1/social/to-followers/pending-evictions",
+        "PUT /v1/devices/me/state-generation",
         "POST /v1/groups/{id}/mls/commit"
       ],
       "status": "stable",
@@ -15780,7 +15794,7 @@
           "default": null,
           "env": null,
           "example": null,
-          "description": "Fetch and verify signature, archive digest, archive members, and read-only preflight checks without modifying files or locks (unlike a mid-replacement failure, which keeps .hgy-upgrade.lock and may leave staged hgy.previous unless automatic rollback consumes it)."
+          "description": "Fetch and verify signature, archive digest, archive members, and read-only preflight checks without modifying files or locks; skips the hgy_running quiescence check so it can run beside an active hgy watch (unlike a real upgrade, which refuses while watch or state locks are held, or a mid-replacement failure, which keeps .hgy-upgrade.lock and may leave staged hgy.previous unless automatic rollback consumes it)."
         }
       ],
       "api": [

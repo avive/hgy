@@ -13,6 +13,8 @@ Upload KeyPackages, adopt Welcomes, repair broken groups, and re-seal cached Liv
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.13:** On bundle-managed devices carrying `bundle-claim.enc`, both targeted `group sync-mls <grp_id>` and all-group `group sync-mls` defer automatic cached Living Doc re-sealing (keeping prior-epoch snapshots cached locally until explicit gated writes confirm an open generation claim and confirmed epoch) ([changelog](/changelog/cli/#release-0113))
+
 ## Synopsis
 
 ```sh

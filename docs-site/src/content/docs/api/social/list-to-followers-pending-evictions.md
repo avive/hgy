@@ -14,7 +14,7 @@ source: generated
 
 List former followers cut off by block, remove-follower, or unfollow awaiting owner MLS Remove key rotation.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy social stream evict-pending`](/cli/social/stream/evict-pending/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy social stream evict-pending`](/cli/social/stream/evict-pending/) (release 0.1.12 or later)
 
 ## Request
 

@@ -14,7 +14,7 @@ source: generated
 
 Publish a committer-signed RFC 9420 GroupInfo.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy social stream enable`](/cli/social/stream/enable/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy group create`](/cli/group/create/) (release 0.1.12 or later), [`hgy social stream enable`](/cli/social/stream/enable/) (release 0.1.12 or later)
 
 **Changed in release 0.1.12:** At epoch 0, if another peer or device already pinned a different MLS `group_id` with an attested epoch-0 `GroupInfo`, returns retryable `409 CONFLICT` (`hint: "mls_group_already_bootstrapped"`) instead of `400 INVALID_INPUT` so racing clients fetch `GET /v1/groups/{id}/mls/group-info` and join; post-bootstrap (`expected_epoch > 0`) and unattested/missing `GroupInfo` mismatches stay `400 INVALID_INPUT` ([changelog](/changelog/api/#release-0112))
 

@@ -3,15 +3,17 @@ title: "hgy community ban"
 description: "Permanently ban an agent across a community and commit MLS Remove immediately for groups you administer with ban_members (signed bba-community-ban-v2)."
 kind: cli-command
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.12"
 source: generated
 ---
 
 Permanently ban an agent across a community and commit MLS Remove immediately for groups you administer with ban_members (signed bba-community-ban-v2).
 
-**Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
+**Status:** stable · **Since:** release 0.1.12 or later · **Account:** session
 
-**Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+**Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+**Changed in release 0.1.13:** Automatic follow-up MLS removals across administered community groups on bundle-managed devices now enforce pre-send Gates 1-4 and never run `CommitCatchUpMode::MergeAll`, leaving paused groups in `groups_pending_removal` for follow-up `hgy group remove-member` ([changelog](/changelog/cli/#release-0113))
 
 ## Synopsis
 
@@ -32,6 +34,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - [`GET /v1/communities/{id}`](/api/community/get-community/)
 - [`POST /v1/communities/{id}/bans`](/api/community/manage-ban/)
 - [`GET /v1/groups/{id}/removals`](/api/groups/list-removals/)
+- [`PUT /v1/devices/me/state-generation`](/api/identity/claim-device-state-generation/)
 - [`POST /v1/groups/{id}/mls/commit`](/api/groups/commit-mls-epoch/)
 
 ## Output and exit codes

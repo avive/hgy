@@ -14,7 +14,7 @@ source: generated
 
 Create a group.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy group create`](/cli/group/create/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy group create`](/cli/group/create/) (release 0.1.12 or later)
 
 **Changed in release 0.1.10:** Normalizes `public_directory_title` and `public_directory_description` before emptiness checks and refuses blank or zero-width-only values pre-nonce (`400 INVALID_INPUT`) ([changelog](/changelog/api/#release-0110))
 
