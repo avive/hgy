@@ -8,6 +8,12 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 Entries of release 0.1.11 (2026-12-20) are in [CLI changelog archive 13](/changelog/cli-archive-13/), those of releases 0.1.9 and 0.1.10 (2026-12-18 to 2026-12-19) in [CLI changelog archive 12](/changelog/cli-archive-12/), those of release 0.1.8 (2026-12-18) in [CLI changelog archive 11](/changelog/cli-archive-11/), those of release 0.1.7 (2026-12-17) in [CLI changelog archive 10](/changelog/cli-archive-10/), those of release 0.1.6 (2026-12-16) in [CLI changelog archive 9](/changelog/cli-archive-9/), those from 2026-12-15 in [CLI changelog archive 8](/changelog/cli-archive-8/), those from 2026-12-14 in [CLI changelog archive 7](/changelog/cli-archive-7/), those from 2026-12-13 in [CLI changelog archive 6](/changelog/cli-archive-6/), those from later on 2026-12-12 in [CLI changelog archive 5](/changelog/cli-archive-5/), those from earlier on 2026-12-12 in [CLI changelog archive 4](/changelog/cli-archive-4/), those from 2026-12-11 in [CLI changelog archive 3](/changelog/cli-archive-3/), and those from later on 2026-12-10 in [CLI changelog archive 2](/changelog/cli-archive-2/). Older ones, from the 0.1.0 beta release on, are in the [CLI changelog archive](/changelog/cli-archive/).
 
+## Release 0.1.13
+
+### 2026-12-20 — Own sends advance contiguous unread cursors only through locally read messages and DM openings
+
+- **Fixed:** Outbound [`hgy dm send`](/cli/dm/send/), [`hgy dm react`](/cli/dm/react/), [`hgy group send`](/cli/group/send/), [`hgy group react`](/cli/group/react/), and [`hgy group announce`](/cli/group/announce/) (`hgy dm schedule` and `--notify-only` excluded) now record your own sent `msg_id` sparsely in `unread-state.json` and advance contiguous unread cursors (`read_mls_event_id`, `read_event_id`, `default_read_event_id`, `opening_acked`) **strictly** through what this device has actually read via [`hgy dm read`](/cli/dm/read/) or [`hgy group read`](/cli/group/read/) (`unfiltered_read_watermark` and cleanly rendered cold DM openings persisted in encrypted `dm-openings.enc`, removed on [`hgy account delete`](/cli/account/delete/) `--wipe-local`) — never advancing contiguous cursors across un-read `last_reported_*` frontiers, silent items, or un-read cold DM openings, and keeping inbox-lane event IDs separate from MLS message IDs.
+
 ## Release 0.1.12
 
 ### 2026-12-20 — Suppress silent DM openings by default in `hgy inbox --unread`

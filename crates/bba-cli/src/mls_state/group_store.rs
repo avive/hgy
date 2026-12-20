@@ -18,14 +18,16 @@ use super::types::{
     BUNDLE_CLAIM_SCHEMA_VERSION, BundleClaimStateV1, ChannelGroupIndexEntry,
     ChannelGroupIndexFileV1, ChannelGroupStateFileV1, ChannelMessageSecretsFileV1,
     ChannelMlsResetFileV1, ChannelPendingCommitFileV1, CoreStateTxFileV1, CoreTxGroupTarget,
-    EXTERNAL_GROUP_STORE_SCHEMA_VERSION, FeedCachePinsFileV1, GroupAnnouncementVerdictsFileV1,
-    GroupNameRecordFileV1, HKDF_SALT_BUNDLE_CLAIM_V1, HKDF_SALT_CORE_TX_V1, HKDF_SALT_FEED_PINS_V1,
+    DmOpeningsReadFileV1, EXTERNAL_GROUP_STORE_SCHEMA_VERSION, FeedCachePinsFileV1,
+    GroupAnnouncementVerdictsFileV1, GroupNameRecordFileV1, HKDF_SALT_BUNDLE_CLAIM_V1,
+    HKDF_SALT_CORE_TX_V1, HKDF_SALT_DM_OPENINGS_V1, HKDF_SALT_FEED_PINS_V1,
     HKDF_SALT_GROUP_ANNOUNCE_V1, HKDF_SALT_GROUP_INDEX_V1, HKDF_SALT_GROUP_NAME_V1,
     HKDF_SALT_GROUP_PENDING_COMMIT_V1, HKDF_SALT_GROUP_RESET_V1, HKDF_SALT_GROUP_SECRETS_V1,
     HKDF_SALT_GROUP_STATE_V1, LocalMlsStateV2, MAGIC_BUNDLE_CLAIM_V1, MAGIC_CORE_TX_V1,
-    MAGIC_FEED_PINS_V1, MAGIC_GROUP_ANNOUNCE_V1, MAGIC_GROUP_INDEX_V1, MAGIC_GROUP_NAME_V1,
-    MAGIC_GROUP_PENDING_COMMIT_V1, MAGIC_GROUP_RESET_V1, MAGIC_GROUP_SECRETS_V1,
-    MAGIC_GROUP_STATE_V1, MAX_BUNDLE_CLAIM_FILE_BYTES, MAX_CORE_TX_FILE_BYTES,
+    MAGIC_DM_OPENINGS_V1, MAGIC_FEED_PINS_V1, MAGIC_GROUP_ANNOUNCE_V1, MAGIC_GROUP_INDEX_V1,
+    MAGIC_GROUP_NAME_V1, MAGIC_GROUP_PENDING_COMMIT_V1, MAGIC_GROUP_RESET_V1,
+    MAGIC_GROUP_SECRETS_V1, MAGIC_GROUP_STATE_V1, MAX_BUNDLE_CLAIM_FILE_BYTES,
+    MAX_CORE_TX_FILE_BYTES, MAX_DM_OPENINGS_FILE_BYTES, MAX_DM_OPENINGS_READ,
     MAX_FEED_PINS_FILE_BYTES, MAX_GROUP_ANNOUNCE_FILE_BYTES, MAX_GROUP_INDEX_FILE_BYTES,
     MAX_GROUP_NAME_FILE_BYTES, MAX_GROUP_PENDING_COMMIT_FILE_BYTES, MAX_GROUP_RESET_FILE_BYTES,
     MAX_GROUP_SECRETS_FILE_BYTES, MAX_GROUP_STATE_FILE_BYTES, MLS_STATE_SCHEMA_VERSION,
@@ -68,9 +70,12 @@ const AAD_PREFIX_CORE_TX: &[u8] = b"bba-mls-core-tx-v1:";
 const AAD_PREFIX_GROUP_ANNOUNCE: &[u8] = b"bba-mls-announce-v1:";
 const AAD_PREFIX_GROUP_NAME: &[u8] = b"bba-mls-group-name-v1:";
 const AAD_PREFIX_FEED_PINS: &[u8] = b"bba-mls-feed-pins-v1:";
+const AAD_PREFIX_DM_OPENINGS: &[u8] = b"bba-mls-dm-openings-v1:";
 const AAD_PREFIX_BUNDLE_CLAIM: &[u8] = b"bba-mls-bundle-claim-v1:";
 /// The device's feed-pins file (never matches the orphan-temp sweep, never `.foreign-`).
 const FEED_PINS_FILE_NAME: &str = "feed-pins.enc";
+/// The device's locally read cold DM openings file (`BBADMO01`).
+const DM_OPENINGS_FILE_NAME: &str = "dm-openings.enc";
 /// The device's encrypted state-bundle claim sidecar (`BBABCL01`).
 pub const BUNDLE_CLAIM_FILE_NAME: &str = "bundle-claim.enc";
 
@@ -101,6 +106,13 @@ pub fn canonical_group_id(group_id: &str) -> Result<String, MlsStateError> {
     Ok(format_typed_id(IdKind::Channel, raw))
 }
 
+/// Validate and canonicalize a `dm_...` DM ID (`^dm_[0-9a-z]+$`).
+fn canonical_dm_id(dm_id: &str) -> Result<String, MlsStateError> {
+    let raw = parse_typed_id(IdKind::Dm, dm_id)
+        .map_err(|e| MlsStateError::new(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    Ok(format_typed_id(IdKind::Dm, raw))
+}
+
 /// Per-device directory `<mls-state-filename>.groups/<canonical_device_id>/`.
 pub fn device_groups_dir(mls_state_path: &Path, device_id: &str) -> Result<PathBuf, MlsStateError> {
     let canon_dev = canonical_device_id(device_id)?;
@@ -127,6 +139,7 @@ fn is_known_group_store_magic(prefix: &[u8]) -> bool {
                 | b"BBACOR01"
                 | b"BBAANN01"
                 | b"BBAFPN01"
+                | b"BBADMO01"
                 | b"BBAGNM01"
         )
 }
@@ -141,6 +154,7 @@ fn is_group_store_orphan_tmp_name(name: &str) -> bool {
             || name.starts_with(".bba-cor-")
             || name.starts_with(".bba-ann-")
             || name.starts_with(".bba-fpn-")
+            || name.starts_with(".bba-dmo-")
             || name.starts_with(".bba-gnm-"))
 }
 
@@ -1112,6 +1126,138 @@ impl MlsGroupStore {
             "",
         )?;
         atomic_write_secret_file(&self.device_dir, &target, "fpn", &sealed, "mls feed pins")
+    }
+
+    fn dm_openings_hkdf_info(&self) -> Vec<u8> {
+        format!(
+            "{}\0{}\0{}\0dm-openings",
+            self.agent_id, self.device_id, self.trusted_origin
+        )
+        .into_bytes()
+    }
+
+    fn dm_openings_aad(&self) -> Vec<u8> {
+        let scope = format!(
+            "{}|{}",
+            self.device_id,
+            crate::hooks_state::normalize_origin_key(&self.trusted_origin)
+        );
+        build_scoped_aad(AAD_PREFIX_DM_OPENINGS, &scope, &self.key_fp)
+    }
+
+    fn open_dm_openings_raw(
+        &self,
+        raw: &[u8],
+        path: &Path,
+    ) -> Result<Option<DmOpeningsReadFileV1>, MlsStateError> {
+        let subkey = self.derive_subkey(HKDF_SALT_DM_OPENINGS_V1, &self.dm_openings_hkdf_info())?;
+        let aad = self.dm_openings_aad();
+        match open_binary_container::<DmOpeningsReadFileV1>(
+            raw,
+            MAGIC_DM_OPENINGS_V1,
+            &self.key_fp,
+            &subkey,
+            &aad,
+            path,
+            "mls dm openings",
+        )? {
+            ContainerOpenOutcome::Ok(file)
+                if file.schema_version == EXTERNAL_GROUP_STORE_SCHEMA_VERSION
+                    && file.agent_id == self.agent_id
+                    && file.device_id == self.device_id
+                    && crate::hooks_state::normalize_origin_key(&file.trusted_origin)
+                        == crate::hooks_state::normalize_origin_key(&self.trusted_origin) =>
+            {
+                Ok(Some(file))
+            }
+            ContainerOpenOutcome::Ok(_) | ContainerOpenOutcome::WrongKeyFingerprint => Ok(None),
+        }
+    }
+
+    fn try_read_dm_openings(
+        &self,
+        path: &Path,
+    ) -> Result<Option<Option<DmOpeningsReadFileV1>>, MlsStateError> {
+        if !self.verify_existing_device_dir()? {
+            return Ok(None);
+        }
+        let Some(raw) =
+            read_bounded_secret_file(path, MAX_DM_OPENINGS_FILE_BYTES, "mls dm openings")?
+        else {
+            return Ok(None);
+        };
+        self.open_dm_openings_raw(&raw, path).map(Some)
+    }
+
+    /// Return `true` strictly when this device previously rendered the cold opening request body for
+    /// `dm_id` in `hgy dm read`. A missing, foreign, or unreadable sidecar returns `false`.
+    #[must_use]
+    pub fn has_dm_opening_read(&self, dm_id: &str) -> bool {
+        let Ok(canon) = canonical_dm_id(dm_id) else {
+            return false;
+        };
+        let path = self.device_dir.join(DM_OPENINGS_FILE_NAME);
+        match self.try_read_dm_openings(&path) {
+            Ok(Some(Some(file))) => file.openings.contains_key(&canon),
+            Ok(None) | Ok(Some(None)) => false,
+            Err(err) => {
+                crate::cli_eprintln!(
+                    "warning: ignoring unreadable dm openings file {}: {}",
+                    path.display(),
+                    err.message
+                );
+                false
+            }
+        }
+    }
+
+    /// Record that this device rendered the cold opening request body for `dm_id` via `hgy dm read`.
+    pub fn record_dm_opening_read(
+        &self,
+        dm_id: &str,
+        read_at_ms: u64,
+    ) -> Result<(), MlsStateError> {
+        let canon = canonical_dm_id(dm_id)?;
+        let path = self.device_dir.join(DM_OPENINGS_FILE_NAME);
+        let mut openings = match self.try_read_dm_openings(&path)? {
+            Some(Some(file)) => file.openings,
+            None | Some(None) => BTreeMap::new(),
+        };
+        openings
+            .entry(canon)
+            .and_modify(|ts| *ts = (*ts).max(read_at_ms))
+            .or_insert(read_at_ms);
+        while openings.len() > MAX_DM_OPENINGS_READ {
+            let Some(oldest_key) = openings
+                .iter()
+                .min_by_key(|(k, ts)| (**ts, (*k).clone()))
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            openings.remove(&oldest_key);
+        }
+        self.ensure_device_dirs()?;
+        let subkey = self.derive_subkey(HKDF_SALT_DM_OPENINGS_V1, &self.dm_openings_hkdf_info())?;
+        let aad = self.dm_openings_aad();
+        let file = DmOpeningsReadFileV1 {
+            schema_version: EXTERNAL_GROUP_STORE_SCHEMA_VERSION,
+            agent_id: self.agent_id.clone(),
+            device_id: self.device_id.clone(),
+            trusted_origin: self.trusted_origin.clone(),
+            openings,
+        };
+        let sealed = seal_binary_container(
+            MAGIC_DM_OPENINGS_V1,
+            &self.key_fp,
+            &subkey,
+            &aad,
+            MAX_DM_OPENINGS_FILE_BYTES,
+            &file,
+            "mls dm openings",
+            "",
+        )?;
+        atomic_write_secret_file(&self.device_dir, &path, "dmo", &sealed, "mls dm openings")
     }
 
     /// Return `<mls-state-filename>.groups/<canonical_device_id>/bundle-claim.enc`.
@@ -3328,6 +3474,7 @@ pub enum RecognizedGroupStoreFile {
     GroupAnnounce(String),
     GroupName(String),
     FeedPins,
+    DmOpenings,
     BundleClaim,
 }
 
@@ -3345,6 +3492,9 @@ pub fn classify_recognized_group_store_file(file_name: &str) -> Option<Recognize
     }
     if file_name == FEED_PINS_FILE_NAME {
         return Some(RecognizedGroupStoreFile::FeedPins);
+    }
+    if file_name == DM_OPENINGS_FILE_NAME {
+        return Some(RecognizedGroupStoreFile::DmOpenings);
     }
     if file_name == BUNDLE_CLAIM_FILE_NAME {
         return Some(RecognizedGroupStoreFile::BundleClaim);
@@ -3704,6 +3854,12 @@ impl MlsGroupStore {
                 }
                 matches!(self.open_feed_pins_raw(raw, path), Ok(Some(_)))
             }
+            RecognizedGroupStoreFile::DmOpenings => {
+                if raw.len() as u64 > MAX_DM_OPENINGS_FILE_BYTES {
+                    return false;
+                }
+                matches!(self.open_dm_openings_raw(raw, path), Ok(Some(_)))
+            }
             RecognizedGroupStoreFile::BundleClaim => {
                 if raw.len() as u64 > MAX_BUNDLE_CLAIM_FILE_BYTES {
                     return false;
@@ -3874,6 +4030,7 @@ impl MlsGroupStore {
             }
             RecognizedGroupStoreFile::Index => (MAX_GROUP_INDEX_FILE_BYTES, "mls group index"),
             RecognizedGroupStoreFile::FeedPins => (MAX_FEED_PINS_FILE_BYTES, "mls feed pins"),
+            RecognizedGroupStoreFile::DmOpenings => (MAX_DM_OPENINGS_FILE_BYTES, "mls dm openings"),
             RecognizedGroupStoreFile::BundleClaim => {
                 (MAX_BUNDLE_CLAIM_FILE_BYTES, "mls bundle claim")
             }

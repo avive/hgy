@@ -442,6 +442,9 @@ pub(crate) async fn render_pending_dm_read(
     } else {
         std::collections::HashMap::new()
     };
+    let clean_opening_rendered = opening.as_ref().is_some_and(|op| {
+        op["quarantined"].as_bool() != Some(true) && op["filtered"].as_bool() != Some(true)
+    });
     let stdout_ok = {
         use std::io::Write as _;
         let mut out_stream = std::io::stdout().lock();
@@ -489,6 +492,45 @@ pub(crate) async fn render_pending_dm_read(
         );
         err.body.retryable = false;
         return Err(err);
+    }
+    if clean_opening_rendered {
+        match crate::mls_sync::MlsSession::open(opts, &ks, pass) {
+            Ok(mut session) => {
+                let ensure_core = if !session.state_path().exists() {
+                    session.save_core_only(pass)
+                } else {
+                    Ok(())
+                };
+                match ensure_core {
+                    Ok(()) => {
+                        if let Err(err) = session.group_store.record_dm_opening_read(
+                            &dm.dm_id,
+                            now_ms.max(crate::mls_sync::now_unix_ms()),
+                        ) {
+                            crate::cli_eprintln!(
+                                "warning: failed to record locally read DM opening for {}: {}",
+                                dm.dm_id,
+                                err.message
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        crate::cli_eprintln!(
+                            "warning: failed to persist local MLS state before recording rendered DM opening for {}: {}",
+                            dm.dm_id,
+                            err.body.message
+                        );
+                    }
+                }
+            }
+            Err(err) => {
+                crate::cli_eprintln!(
+                    "warning: could not open local MLS state to record rendered DM opening for {}: {}",
+                    dm.dm_id,
+                    err.body.message
+                );
+            }
+        }
     }
     Ok(())
 }

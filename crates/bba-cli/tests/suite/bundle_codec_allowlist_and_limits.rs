@@ -232,6 +232,7 @@ fn bundle_slot_allowlist_uses_classify_recognized_group_store_file_and_rejects_e
         "index.enc".to_string(),
         BUNDLE_CLAIM_FILE_NAME.to_string(),
         "feed-pins.enc".to_string(),
+        "dm-openings.enc".to_string(),
         format!("{grp}.enc"),
         format!("{grp}.secrets.enc"),
         format!("{grp}.pending.enc"),

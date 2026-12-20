@@ -1491,11 +1491,26 @@ async fn execute_mls_payload_send_inner(
                         )
                         .await;
                 }
+                // Extract proven-read device state strictly BEFORE releasing the MLS session lock:
+                // own outbound sends advance contiguous unread cursors ONLY up to what this device
+                // has actually read (`unfiltered_read_watermark` and `dm-openings.enc`), never
+                // blindly past unread peer items or silent/opening messages.
+                let proven_read_event_id = session
+                    .state
+                    .unfiltered_read_watermark(&canon_channel)
+                    .filter(|wm| wm.max_event_id > 0)
+                    .map(|wm| format_typed_id(IdKind::Event, wm.max_event_id));
+                let opening_read_on_device = match target {
+                    MlsChatTarget::Dm { dm_id, .. } => {
+                        session.group_store.has_dm_opening_read(dm_id)
+                    }
+                    MlsChatTarget::Channel { .. } => false,
+                };
                 // The notes read public profiles: after the MLS state lock is released.
                 drop(session);
-                // Best-effort marker sync: committing an outbound send or reaction counts as
-                // having read that DM/group through `msg_id`; never fail a committed send on
-                // local unread I/O.
+                // Best-effort marker sync: record the committed outbound `msg_id` sparsely (and
+                // advance contiguous unread cursors only up to locally proven-read state); never
+                // fail a committed send on local unread I/O.
                 let unread_update_res = match target {
                     MlsChatTarget::Dm {
                         channel_id,
@@ -1509,10 +1524,16 @@ async fn execute_mls_payload_send_inner(
                         channel_id,
                         Some(peer_agent_id.as_str()),
                         &msg_id,
+                        proven_read_event_id.as_deref(),
+                        opening_read_on_device,
                     ),
                     MlsChatTarget::Channel { channel_id } => {
                         crate::cmd_inbox_unread::state::advance_group_unread_on_own_send(
-                            opts, &ks, channel_id, &msg_id,
+                            opts,
+                            &ks,
+                            channel_id,
+                            &msg_id,
+                            proven_read_event_id.as_deref(),
                         )
                     }
                 };
@@ -1680,6 +1701,7 @@ pub struct MlsReadCommitHandle {
     mls_rec_origin: String,
     recovery_key_cache: bba_crypto::InboxRecoveryKeyCache,
     mls_server_clock: Option<crate::client::ServerClockAnchor>,
+    dm_opening_rendered_dm_id: Option<String>,
     now_ms: u64,
     step1_failed: bool,
 }
@@ -1730,6 +1752,7 @@ impl MlsReadCommitHandle {
             mls_rec_origin: self.mls_rec_origin,
             recovery_key_cache: self.recovery_key_cache,
             mls_server_clock: self.mls_server_clock,
+            dm_opening_rendered_dm_id: self.dm_opening_rendered_dm_id,
             now_ms: self.now_ms,
             step1_failed: self.step1_failed,
         }
@@ -1737,7 +1760,8 @@ impl MlsReadCommitHandle {
 
     /// Complete Steps 4 and 5 of doc 05 §4.3:
     /// - If `output_flushed` is `true` (and Step 1 succeeded), removes `printed_timer_msg_ids`
-    ///   from the kept set (Step 4) and drains inspected recovered messages.
+    ///   from the kept set (Step 4), drains inspected recovered messages, and persists any
+    ///   cleanly rendered cold DM opening into `dm-openings.enc`.
     /// - If `output_flushed` is `false` (broken pipe / closed stdout), skips Step 4 so the kept
     ///   timer messages stay persisted and are printed first on the next read.
     /// - Always settles the device-wide `.budget` reservation (Step 5).
@@ -1749,6 +1773,36 @@ impl MlsReadCommitHandle {
         drain_recovered_ids: &[String],
         should_drain_recovered: bool,
     ) {
+        if output_flushed
+            && !self.step1_failed
+            && let Some(ref dm_id) = self.dm_opening_rendered_dm_id
+        {
+            let ensure_core = if !self.session.state_path().exists() {
+                self.session.save_core_only(pass)
+            } else {
+                Ok(())
+            };
+            match ensure_core {
+                Ok(()) => {
+                    if let Err(err) = self
+                        .session
+                        .group_store
+                        .record_dm_opening_read(dm_id, self.now_ms.max(now_unix_ms()))
+                    {
+                        crate::cli_eprintln!(
+                            "warning: failed to record locally read DM opening for {dm_id}: {}",
+                            err.message
+                        );
+                    }
+                }
+                Err(err) => {
+                    crate::cli_eprintln!(
+                        "warning: failed to persist local MLS state before recording rendered DM opening for {dm_id}: {}",
+                        err.body.message
+                    );
+                }
+            }
+        }
         if output_flushed && !self.step1_failed && !self.printed_timer_msg_ids.is_empty() {
             let mut removed_any = false;
             for mid in &self.printed_timer_msg_ids {
@@ -1857,6 +1911,7 @@ pub(crate) struct DeferredMlsReadCommit {
     mls_rec_origin: String,
     recovery_key_cache: bba_crypto::InboxRecoveryKeyCache,
     mls_server_clock: Option<crate::client::ServerClockAnchor>,
+    dm_opening_rendered_dm_id: Option<String>,
     now_ms: u64,
     step1_failed: bool,
 }
@@ -1914,6 +1969,7 @@ impl DeferredMlsReadCommit {
                 mls_rec_origin: self.mls_rec_origin,
                 recovery_key_cache: self.recovery_key_cache,
                 mls_server_clock: self.mls_server_clock,
+                dm_opening_rendered_dm_id: self.dm_opening_rendered_dm_id,
                 now_ms: self.now_ms,
                 step1_failed: self.step1_failed,
             };
@@ -2666,6 +2722,16 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
                     } else {
                         None
                     };
+                    let dm_opening_rendered_dm_id = if args.since.is_none()
+                        && let Some(dm_id) = target.dm_id()
+                        && opening_item.as_ref().is_some_and(|op| {
+                            op["quarantined"].as_bool() != Some(true)
+                                && op["filtered"].as_bool() != Some(true)
+                        }) {
+                        Some(dm_id.to_string())
+                    } else {
+                        None
+                    };
                     return Ok(MlsIngestOutcome::Page(Box::new(MlsIngestedPage {
                         new_announcements: 0,
                         channel_id: channel_id.to_string(),
@@ -2705,6 +2771,7 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
                             mls_rec_origin,
                             recovery_key_cache,
                             mls_server_clock,
+                            dm_opening_rendered_dm_id,
                             now_ms: now_pre,
                             step1_failed: false,
                         },
@@ -5217,6 +5284,17 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
         || deferred_by_key_lookup
         || deferred_by_scheduled_dm;
 
+    let dm_opening_rendered_dm_id = if args.since.is_none()
+        && !drain_local_pending_only
+        && let Some(dm_id) = target.dm_id()
+        && opening_item.as_ref().is_some_and(|op| {
+            op["quarantined"].as_bool() != Some(true) && op["filtered"].as_bool() != Some(true)
+        }) {
+        Some(dm_id.to_string())
+    } else {
+        None
+    };
+
     Ok(MlsIngestOutcome::Page(Box::new(MlsIngestedPage {
         new_announcements: announcements.newly_marked,
         channel_id: channel_id.to_string(),
@@ -5256,6 +5334,7 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
             mls_rec_origin,
             recovery_key_cache,
             mls_server_clock,
+            dm_opening_rendered_dm_id,
             now_ms: now,
             step1_failed: step1_failed_write_err.is_some(),
         },

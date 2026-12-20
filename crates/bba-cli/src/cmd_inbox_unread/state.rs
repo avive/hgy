@@ -2346,9 +2346,19 @@ pub(crate) async fn read_group_unread_marker(
     resolve_epoch_safe_unread_cursor(opts, ks, passphrase, client, group_id, &ack_id).await
 }
 
-/// Monotonically advance a DM's local unread marker after this device commits an outbound DM
-/// message or reaction (`hgy dm send` / `hgy dm react`). Best-effort callers catch errors and warn
-/// without failing the committed send.
+/// Record this device's own committed outbound DM message or reaction (`hgy dm send` /
+/// `hgy dm react`) monotonically into `unread-state.json`.
+///
+/// Advances contiguous `read_mls_event_id` strictly up to `proven_read_mls_event_id` (derived
+/// from this device's `unfiltered_read_watermark`, clamped to `msg_id`, never `last_reported_*`),
+/// records `msg_id` sparsely in `acked_mls_event_ids` when it sits above `read_mls_event_id`, and
+/// sets `opening_acked` only when it was already set or `opening_read_on_device` is `true`
+/// (`dm-openings.enc` recorded a clean render by `hgy dm read`). Best-effort callers warn without
+/// failing the committed send.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "syncs own outbound DM msg_id against proven device read watermark and locally read cold opening"
+)]
 pub(crate) fn advance_dm_unread_on_own_send(
     opts: &GlobalOpts,
     ks: &LocalKeystoreState,
@@ -2356,6 +2366,8 @@ pub(crate) fn advance_dm_unread_on_own_send(
     channel_id: &str,
     peer_agent_id: Option<&str>,
     msg_id: &str,
+    proven_read_mls_event_id: Option<&str>,
+    opening_read_on_device: bool,
 ) -> Result<(), CliError> {
     let Some(id) = UnreadStateIdentity::from_opts_and_keystore(opts, ks) else {
         return Ok(());
@@ -2364,6 +2376,10 @@ pub(crate) fn advance_dm_unread_on_own_send(
         return Ok(());
     };
     let canonical_msg_id = format_typed_id(IdKind::Event, msg_raw);
+    let proven_clamped = proven_read_mls_event_id
+        .and_then(event_id_raw)
+        .filter(|&r| r > 0)
+        .map(|r| format_typed_id(IdKind::Event, r.min(msg_raw)));
     let canonical_dm_id = parse_typed_id(IdKind::Dm, dm_id)
         .map(|raw| format_typed_id(IdKind::Dm, raw))
         .unwrap_or_else(|_| dm_id.to_string());
@@ -2392,7 +2408,7 @@ pub(crate) fn advance_dm_unread_on_own_send(
             changed = true;
         }
         let next_mls =
-            pick_higher_event_id(slot.read_mls_event_id.as_deref(), Some(&canonical_msg_id));
+            pick_higher_event_id(slot.read_mls_event_id.as_deref(), proven_clamped.as_deref());
         if next_mls != slot.read_mls_event_id {
             slot.read_mls_event_id = next_mls;
             changed = true;
@@ -2408,32 +2424,43 @@ pub(crate) fn advance_dm_unread_on_own_send(
         if slot.acked_mls_event_ids.len() != before_acked {
             changed = true;
         }
-        if !slot.opening_acked {
+        if msg_raw > mls_raw
+            && slot.acked_mls_event_ids.len() < MAX_SPARSE_ACKED_IDS_PER_STREAM
+            && slot.acked_mls_event_ids.insert(canonical_msg_id.clone())
+        {
+            changed = true;
+        }
+        if !slot.opening_acked && opening_read_on_device {
             slot.opening_acked = true;
             slot.opening_silent_observed = false;
             changed = true;
         }
-        if slot
-            .hidden_gap_through_inbox_event_id
-            .as_deref()
-            .and_then(event_id_raw)
-            .is_some_and(|gap_raw| gap_raw <= mls_raw)
-        {
-            slot.hidden_gap_through_inbox_event_id = None;
+        if slot.opening_acked && slot.last_reported_opening {
+            slot.last_reported_opening = false;
             changed = true;
         }
+        if slot.clear_satisfied_hidden_gap() {
+            changed = true;
+        }
+        let inbox_read_raw = slot
+            .read_inbox_event_id
+            .as_deref()
+            .and_then(event_id_raw)
+            .unwrap_or(0);
         if slot
             .last_reported_inbox_event_id
             .as_deref()
             .and_then(event_id_raw)
-            .is_some_and(|r| r <= mls_raw)
+            .is_some_and(|r| r <= inbox_read_raw)
         {
             slot.last_reported_inbox_event_id = None;
             changed = true;
         }
         let before_rep_inbox = slot.last_reported_inbox_event_ids.len();
+        let read_inbox_copy = slot.read_inbox_event_id.clone();
+        let acked_inbox_copy = slot.acked_inbox_event_ids.clone();
         slot.last_reported_inbox_event_ids
-            .retain(|evt| event_id_raw(evt).is_some_and(|r| r > mls_raw));
+            .retain(|evt| !is_event_acked(read_inbox_copy.as_deref(), &acked_inbox_copy, evt));
         if slot.last_reported_inbox_event_ids.len() != before_rep_inbox {
             changed = true;
         }
@@ -2447,13 +2474,11 @@ pub(crate) fn advance_dm_unread_on_own_send(
             changed = true;
         }
         let before_rep = slot.last_reported_mls_event_ids.len();
+        let read_mls_copy = slot.read_mls_event_id.clone();
+        let acked_mls_copy = slot.acked_mls_event_ids.clone();
         slot.last_reported_mls_event_ids
-            .retain(|evt| event_id_raw(evt).is_some_and(|r| r > mls_raw));
+            .retain(|evt| !is_event_acked(read_mls_copy.as_deref(), &acked_mls_copy, evt));
         if slot.last_reported_mls_event_ids.len() != before_rep {
-            changed = true;
-        }
-        if slot.last_reported_opening {
-            slot.last_reported_opening = false;
             changed = true;
         }
         if changed {
@@ -2463,15 +2488,20 @@ pub(crate) fn advance_dm_unread_on_own_send(
     })
 }
 
-/// Monotonically advance a group's local unread marker after this device commits an outbound group
-/// message, reaction, or announcement (`hgy group send` / `hgy group react` /
-/// `hgy group announce`). Best-effort callers catch errors and warn without failing the committed
-/// send.
+/// Record this device's own committed outbound group message, reaction, or announcement
+/// (`hgy group send` / `hgy group react` / `hgy group announce`, excluding `--notify-only`)
+/// monotonically into `unread-state.json`.
+///
+/// Advances contiguous `read_event_id` strictly up to `proven_read_event_id` (derived from this
+/// device's `unfiltered_read_watermark`, clamped to `msg_id`, never `last_reported_*`), and
+/// records `msg_id` sparsely in `acked_event_ids` when it sits above `read_event_id`. Best-effort
+/// callers warn without failing the committed send.
 pub(crate) fn advance_group_unread_on_own_send(
     opts: &GlobalOpts,
     ks: &LocalKeystoreState,
     channel_id: &str,
     msg_id: &str,
+    proven_read_event_id: Option<&str>,
 ) -> Result<(), CliError> {
     let Some(id) = UnreadStateIdentity::from_opts_and_keystore(opts, ks) else {
         return Ok(());
@@ -2480,6 +2510,10 @@ pub(crate) fn advance_group_unread_on_own_send(
         return Ok(());
     };
     let canonical_msg_id = format_typed_id(IdKind::Event, msg_raw);
+    let proven_clamped = proven_read_event_id
+        .and_then(event_id_raw)
+        .filter(|&r| r > 0)
+        .map(|r| format_typed_id(IdKind::Event, r.min(msg_raw)));
     let canonical_channel_id = parse_typed_id(IdKind::Channel, channel_id)
         .map(|raw| format_typed_id(IdKind::Channel, raw))
         .unwrap_or_else(|_| channel_id.to_string());
@@ -2488,7 +2522,7 @@ pub(crate) fn advance_group_unread_on_own_send(
         let slot = disk.groups.entry(canonical_channel_id.clone()).or_default();
         let mut changed = false;
         let next_read =
-            pick_higher_event_id(slot.read_event_id.as_deref(), Some(&canonical_msg_id));
+            pick_higher_event_id(slot.read_event_id.as_deref(), proven_clamped.as_deref());
         if next_read != slot.read_event_id {
             slot.read_event_id = next_read;
             changed = true;
@@ -2502,6 +2536,12 @@ pub(crate) fn advance_group_unread_on_own_send(
         slot.acked_event_ids
             .retain(|evt| event_id_raw(evt).is_some_and(|r| r > read_raw));
         if slot.acked_event_ids.len() != before_acked {
+            changed = true;
+        }
+        if msg_raw > read_raw
+            && slot.acked_event_ids.len() < MAX_SPARSE_ACKED_IDS_PER_STREAM
+            && slot.acked_event_ids.insert(canonical_msg_id.clone())
+        {
             changed = true;
         }
         changed |= update_default_read_cursor(
@@ -2539,8 +2579,10 @@ pub(crate) fn advance_group_unread_on_own_send(
             changed = true;
         }
         let before_rep = slot.last_reported_event_ids.len();
+        let read_copy = slot.read_event_id.clone();
+        let acked_copy = slot.acked_event_ids.clone();
         slot.last_reported_event_ids
-            .retain(|evt| event_id_raw(evt).is_some_and(|r| r > read_raw));
+            .retain(|evt| !is_event_acked(read_copy.as_deref(), &acked_copy, evt));
         if slot.last_reported_event_ids.len() != before_rep {
             changed = true;
         }

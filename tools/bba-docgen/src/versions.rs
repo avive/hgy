@@ -59,6 +59,36 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("dm send"),
+        version: "0.1.13",
+        release: "0.1.13",
+        line: "Records the committed `msg_id` sparsely in `unread-state.json` and advances contiguous `read_mls_event_id` (or `opening_acked`) strictly through messages and DM openings already read on this device via `hgy dm read` (`unfiltered_read_watermark` and encrypted `dm-openings.enc`), never advancing across un-read `last_reported_*` frontiers, silent items, or un-read cold openings.",
+    },
+    Change {
+        item: Item::Command("dm react"),
+        version: "0.1.13",
+        release: "0.1.13",
+        line: "Records the committed reaction `msg_id` sparsely in `unread-state.json` and advances contiguous `read_mls_event_id` (or `opening_acked`) strictly through messages and DM openings already read on this device via `hgy dm read`, never advancing across un-read `last_reported_*` frontiers, silent items, or un-read cold openings.",
+    },
+    Change {
+        item: Item::Command("group send"),
+        version: "0.1.13",
+        release: "0.1.13",
+        line: "Records the committed `msg_id` sparsely in `unread-state.json` and advances contiguous `read_event_id`/`default_read_event_id` strictly through messages already read on this device via `hgy group read` (`unfiltered_read_watermark`), never advancing across un-read `last_reported_*` frontiers or silent messages.",
+    },
+    Change {
+        item: Item::Command("group react"),
+        version: "0.1.13",
+        release: "0.1.13",
+        line: "Records the committed reaction `msg_id` sparsely in `unread-state.json` and advances contiguous `read_event_id`/`default_read_event_id` strictly through messages already read on this device via `hgy group read`, never advancing across un-read `last_reported_*` frontiers or silent messages.",
+    },
+    Change {
+        item: Item::Command("group announce"),
+        version: "0.1.13",
+        release: "0.1.13",
+        line: "When sending a new announcement (`--notify-only` excluded), records the committed `msg_id` sparsely in `unread-state.json` and advances contiguous `read_event_id`/`default_read_event_id` strictly through messages already read on this device via `hgy group read`, never advancing across un-read `last_reported_*` frontiers or silent messages.",
+    },
+    Change {
         item: Item::Route("market.list_agent_items"),
         version: "0.1.12",
         release: "0.1.12",

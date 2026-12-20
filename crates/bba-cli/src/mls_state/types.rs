@@ -45,6 +45,10 @@ pub const MAX_GROUP_ANNOUNCE_FILE_BYTES: u64 = 1024 * 1024;
 pub const MAX_GROUP_NAME_FILE_BYTES: u64 = 16 * 1024;
 /// Hard file size ceiling for `<mls-state>.groups/<dev_id>/feed-pins.enc` (256 KiB).
 pub const MAX_FEED_PINS_FILE_BYTES: u64 = 256 * 1024;
+/// Hard file size ceiling for `<mls-state>.groups/<dev_id>/dm-openings.enc` (256 KiB).
+pub const MAX_DM_OPENINGS_FILE_BYTES: u64 = 256 * 1024;
+/// Maximum number of locally read cold DM openings retained in `dm-openings.enc`.
+pub const MAX_DM_OPENINGS_READ: usize = 2_048;
 /// Hard file size ceiling for `<mls-state>.groups/<dev_id>/bundle-claim.enc` (256 KiB).
 pub const MAX_BUNDLE_CLAIM_FILE_BYTES: u64 = 256 * 1024;
 /// Schema version of `<mls-state>.groups/<dev_id>/bundle-claim.enc`.
@@ -92,6 +96,7 @@ pub const MAGIC_GROUP_RESET_V1: &[u8; 8] = b"BBARST01";
 pub const MAGIC_CORE_TX_V1: &[u8; 8] = b"BBACOR01";
 pub const MAGIC_GROUP_ANNOUNCE_V1: &[u8; 8] = b"BBAANN01";
 pub const MAGIC_FEED_PINS_V1: &[u8; 8] = b"BBAFPN01";
+pub const MAGIC_DM_OPENINGS_V1: &[u8; 8] = b"BBADMO01";
 pub const MAGIC_GROUP_NAME_V1: &[u8; 8] = b"BBAGNM01";
 pub const MAGIC_BUNDLE_CLAIM_V1: &[u8; 8] = b"BBABCL01";
 
@@ -104,6 +109,7 @@ pub const HKDF_SALT_GROUP_RESET_V1: &[u8] = b"bba-mls-reset-staging-hkdf-v1";
 pub const HKDF_SALT_CORE_TX_V1: &[u8] = b"bba-mls-core-tx-hkdf-v1";
 pub const HKDF_SALT_GROUP_ANNOUNCE_V1: &[u8] = b"bba-mls-announce-hkdf-v1";
 pub const HKDF_SALT_FEED_PINS_V1: &[u8] = b"bba-mls-feed-pins-hkdf-v1";
+pub const HKDF_SALT_DM_OPENINGS_V1: &[u8] = b"bba-mls-dm-openings-hkdf-v1";
 pub const HKDF_SALT_GROUP_NAME_V1: &[u8] = b"bba-mls-group-name-hkdf-v1";
 pub const HKDF_SALT_BUNDLE_CLAIM_V1: &[u8] = b"bba-mls-bundle-claim-hkdf-v1";
 
@@ -1194,6 +1200,19 @@ pub struct FeedCachePinsFileV1 {
     pub device_id: String,
     pub trusted_origin: String,
     pub pins: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// `<mls-state>.groups/<dev_id>/dm-openings.enc`: cold DM openings rendered on this device by
+/// `hgy dm read`, sealed like the group store's other files so plain reads leave
+/// `unread-state.json` untouched while follow-up outbound sends from this device know the
+/// opening was read locally.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DmOpeningsReadFileV1 {
+    pub schema_version: u16,
+    pub agent_id: String,
+    pub device_id: String,
+    pub trusted_origin: String,
+    pub openings: BTreeMap<String, u64>,
 }
 
 /// Encrypted sidecar state persisted at `<mls-state>.groups/<dev_id>/bundle-claim.enc`

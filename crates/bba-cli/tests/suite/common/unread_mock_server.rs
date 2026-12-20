@@ -17,34 +17,36 @@ use bba_cli::mls_state::{
     resolve_mls_state_path, save_mls_state_locked,
 };
 use bba_crypto::{
-    HpkePublicKey, MlsAgentClient, PersonalStateDeviceKey, PqHpkeBox, PqTlsProfile, RootIdentity,
-    build_pq_tls_server_config, canonical_mls_group_info_v2_bytes,
-    seal_multi_device_personal_state,
+    ExpectedMlsDeviceIdentity, HpkePublicKey, MlsAgentClient, PersonalStateDeviceKey, PqHpkeBox,
+    PqTlsProfile, RootIdentity, build_pq_tls_server_config, canonical_channel_msg_v2_bytes,
+    canonical_mls_group_info_v2_bytes, seal_dm_request, seal_multi_device_personal_state,
 };
 use bba_proto::{
     AgentDeviceKeysDto, AgentExportPageDto, ApiErrorBody, CipherSuiteId, DeviceInboxSealDto,
-    DmListResponseDto, DmStatus, DmViewDto, DocKind, ErrorCode, ExportGroupMembershipDto,
-    ExportSection, GroundingKind, GroupAdminRightsResponseDto, GroupDto, GroupInfoViewDto,
-    GroupJoinRequestViewDto, GroupJoinRequestsResponseDto, GroupMemberKeysPageDto, IdKind,
-    LivingDocEditPolicy, MlsCommitViewDto, PendingGroupInviteDto, PendingGroupInvitesResponseDto,
-    PersonalDmPrefsStateV1, PersonalMutesStateV1, PersonalStateViewDto, PostPageDto,
-    PostPageItemDto, PostViewDto, PublicDeviceKeyDto, PublicRefDto, ReadTier, ReplyPolicy,
-    ReputationBreakdownDto, ReputationMetrics, SealedInboxItemDto, StandingTier, UnreadMetaItemDto,
-    UnreadMetaPageDto, UploadKeyPackagesResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_encode,
-    format_typed_id, parse_typed_id,
+    DmListResponseDto, DmStatus, DmViewDto, DocKind, EncryptedGroupMessageViewDto, ErrorCode,
+    ExportGroupMembershipDto, ExportSection, GroundingKind, GroupAdminRightsResponseDto, GroupDto,
+    GroupInfoViewDto, GroupJoinRequestViewDto, GroupJoinRequestsResponseDto,
+    GroupMemberKeysPageDto, IdKind, LivingDocEditPolicy, MlsAppPayloadV2, MlsCommitViewDto,
+    PendingGroupInviteDto, PendingGroupInvitesResponseDto, PersonalDmPrefsStateV1,
+    PersonalMutesStateV1, PersonalStateViewDto, PostPageDto, PostPageItemDto, PostViewDto,
+    PublicDeviceKeyDto, PublicRefDto, ReadTier, ReplyPolicy, ReputationBreakdownDto,
+    ReputationMetrics, SealedInboxItemDto, SendDmMessageResponseDto, SendGroupMessageResponseDto,
+    StandingTier, UnreadMetaItemDto, UnreadMetaPageDto, UploadKeyPackagesResponseDto,
+    WIRE_PROTOCOL_VERSION_V2, b64_encode, encode_mls_app_payload_v2, format_typed_id,
+    parse_typed_id,
 };
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, DistinguishedName, DnType,
     ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose,
 };
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -208,6 +210,9 @@ pub struct UnreadMockConfig {
     pub agent_keys_by_agent: HashMap<String, AgentDeviceKeysDto>,
     pub join_requests_by_group: HashMap<String, Vec<GroupJoinRequestViewDto>>,
     pub following_items: Vec<PostPageItemDto>,
+    pub dm_messages_by_dm: HashMap<String, Vec<EncryptedGroupMessageViewDto>>,
+    pub group_messages_by_group: HashMap<String, Vec<EncryptedGroupMessageViewDto>>,
+    pub next_posted_msg_raw: Option<u64>,
     pub mutes_slot_json: Option<Value>,
     pub dm_prefs_slot_json: Option<Value>,
     /// Additional items exposed on `GET /v1/inbox/unread-meta` and `/v1/posts` once an SSE
@@ -237,6 +242,7 @@ impl UnreadMockServer {
         let (sse_id_tx, sse_last_event_ids_rx) = mpsc::unbounded_channel();
         let sse_counter = Arc::new(AtomicUsize::new(0));
         let dms_counter = Arc::new(AtomicUsize::new(0));
+        let post_msg_seq = Arc::new(AtomicU64::new(cfg.next_posted_msg_raw.unwrap_or(95_000)));
         let sse_delivered = Arc::new(AtomicBool::new(false));
         let cfg = Arc::new(cfg);
 
@@ -249,6 +255,7 @@ impl UnreadMockServer {
                 let cfg = Arc::clone(&cfg);
                 let sse_counter = Arc::clone(&sse_counter);
                 let dms_counter = Arc::clone(&dms_counter);
+                let post_msg_seq = Arc::clone(&post_msg_seq);
                 let sse_delivered = Arc::clone(&sse_delivered);
                 conns.spawn(async move {
                     handle_http1(
@@ -258,6 +265,7 @@ impl UnreadMockServer {
                         &cfg,
                         &sse_counter,
                         &dms_counter,
+                        &post_msg_seq,
                         &sse_delivered,
                     )
                     .await;
@@ -295,6 +303,7 @@ impl UnreadMockServer {
         let (sse_id_tx, sse_last_event_ids_rx) = mpsc::unbounded_channel();
         let sse_counter = Arc::new(AtomicUsize::new(0));
         let dms_counter = Arc::new(AtomicUsize::new(0));
+        let post_msg_seq = Arc::new(AtomicU64::new(cfg.next_posted_msg_raw.unwrap_or(95_000)));
         let sse_delivered = Arc::new(AtomicBool::new(false));
         let cfg = Arc::new(cfg);
 
@@ -308,6 +317,7 @@ impl UnreadMockServer {
                 let cfg = Arc::clone(&cfg);
                 let sse_counter = Arc::clone(&sse_counter);
                 let dms_counter = Arc::clone(&dms_counter);
+                let post_msg_seq = Arc::clone(&post_msg_seq);
                 let sse_delivered = Arc::clone(&sse_delivered);
                 conns.spawn(async move {
                     let Ok(mut tls) = acceptor.accept(tcp).await else {
@@ -320,6 +330,7 @@ impl UnreadMockServer {
                         &cfg,
                         &sse_counter,
                         &dms_counter,
+                        &post_msg_seq,
                         &sse_delivered,
                     )
                     .await;
@@ -372,6 +383,10 @@ impl UnreadMockServer {
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mock HTTP/1 connection handler carries request channel, SSE tracker, and counters"
+)]
 async fn handle_http1<S>(
     stream: &mut S,
     tx: &mpsc::UnboundedSender<(String, String)>,
@@ -379,6 +394,7 @@ async fn handle_http1<S>(
     cfg: &UnreadMockConfig,
     sse_counter: &AtomicUsize,
     dms_counter: &AtomicUsize,
+    post_msg_seq: &AtomicU64,
     sse_delivered: &AtomicBool,
 ) where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -425,6 +441,7 @@ async fn handle_http1<S>(
                 Ok(n) => buf.extend_from_slice(&tmp[..n]),
             }
         }
+        let req_body = buf[body_start..body_start + content_len].to_vec();
         buf.drain(..body_start + content_len);
 
         let _ = tx.send((method.clone(), raw_target.clone()));
@@ -524,8 +541,10 @@ async fn handle_http1<S>(
             &method,
             path,
             query,
+            &req_body,
             sse_delivered.load(Ordering::SeqCst),
             dms_counter,
+            post_msg_seq,
         );
         let mut resp = format!(
             "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n",
@@ -560,13 +579,19 @@ fn not_found_body(msg: impl Into<String>) -> String {
     })
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mock route dispatcher takes query, body bytes, and shared atomic counters"
+)]
 fn dispatch_json(
     cfg: &UnreadMockConfig,
     method: &str,
     path: &str,
     query: &str,
+    req_body: &[u8],
     post_sse: bool,
     dms_counter: &AtomicUsize,
+    post_msg_seq: &AtomicU64,
 ) -> (&'static str, Vec<(&'static str, String)>, String) {
     let ok = |body: String| ("200 OK", Vec::<(&'static str, String)>::new(), body);
     let _ = &ok;
@@ -1002,7 +1027,63 @@ fn dispatch_json(
             )
         }
         ("GET", p) if p.starts_with("/v1/groups/") && p.ends_with("/messages") => {
-            ("200 OK", Vec::new(), "[]".to_string())
+            let gid = p
+                .trim_start_matches("/v1/groups/")
+                .trim_end_matches("/messages");
+            let since_raw = query_param(query, "since")
+                .and_then(|s| parse_typed_id(IdKind::Event, s).ok())
+                .unwrap_or(0);
+            let msgs: Vec<EncryptedGroupMessageViewDto> = cfg
+                .group_messages_by_group
+                .get(gid)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|m| {
+                    parse_typed_id(IdKind::Event, &m.msg_id)
+                        .ok()
+                        .is_some_and(|raw| raw > since_raw)
+                })
+                .collect();
+            let snap_epoch = msgs
+                .iter()
+                .map(|m| m.mls_epoch)
+                .max()
+                .or_else(|| cfg.group_info_by_group.get(gid).map(|gi| gi.epoch))
+                .unwrap_or(1);
+            (
+                "200 OK",
+                vec![
+                    ("X-BBA-Has-More", "false".to_string()),
+                    ("X-BBA-Epoch", snap_epoch.to_string()),
+                ],
+                serde_json::to_string(&msgs).unwrap_or_else(|_| "[]".to_string()),
+            )
+        }
+        ("POST", p) if p.starts_with("/v1/groups/") && p.ends_with("/messages") => {
+            let gid = p
+                .trim_start_matches("/v1/groups/")
+                .trim_end_matches("/mls/messages")
+                .trim_end_matches("/messages");
+            let mls_epoch = serde_json::from_slice::<Value>(req_body)
+                .ok()
+                .and_then(|v| v["mls_epoch"].as_u64())
+                .unwrap_or(1);
+            let msg_id =
+                format_typed_id(IdKind::Event, post_msg_seq.fetch_add(1, Ordering::SeqCst));
+            let now = now_unix_ms();
+            let resp = SendGroupMessageResponseDto {
+                msg_id,
+                group_id: gid.to_string(),
+                mls_epoch,
+                expires_at_ms: Some(now.saturating_add(86_400_000)),
+                created_at_ms: Some(now),
+            };
+            (
+                "201 Created",
+                Vec::new(),
+                serde_json::to_string(&resp).unwrap_or_default(),
+            )
         }
         ("GET", p) if p.starts_with("/v1/groups/") && p.ends_with("/mls/member-keys") => {
             let gid = p
@@ -1054,7 +1135,64 @@ fn dispatch_json(
             )
         }
         ("GET", p) if p.starts_with("/v1/dms/") && p.ends_with("/messages") => {
-            ("200 OK", Vec::new(), "[]".to_string())
+            let did = p
+                .trim_start_matches("/v1/dms/")
+                .trim_end_matches("/messages");
+            let since_raw = query_param(query, "since")
+                .and_then(|s| parse_typed_id(IdKind::Event, s).ok())
+                .unwrap_or(0);
+            let msgs: Vec<EncryptedGroupMessageViewDto> = cfg
+                .dm_messages_by_dm
+                .get(did)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|m| {
+                    parse_typed_id(IdKind::Event, &m.msg_id)
+                        .ok()
+                        .is_some_and(|raw| raw > since_raw)
+                })
+                .collect();
+            let snap_epoch = msgs.iter().map(|m| m.mls_epoch).max().unwrap_or(1);
+            (
+                "200 OK",
+                vec![
+                    ("X-BBA-Has-More", "false".to_string()),
+                    ("X-BBA-Epoch", snap_epoch.to_string()),
+                ],
+                serde_json::to_string(&msgs).unwrap_or_else(|_| "[]".to_string()),
+            )
+        }
+        ("POST", p) if p.starts_with("/v1/dms/") && p.ends_with("/messages") => {
+            let did = p
+                .trim_start_matches("/v1/dms/")
+                .trim_end_matches("/messages");
+            let gid = cfg
+                .active_dms
+                .iter()
+                .chain(cfg.pending_dm_requests.iter())
+                .find(|d| d.dm_id == did)
+                .and_then(|d| d.group_id.clone())
+                .unwrap_or_else(|| did.to_string());
+            let mls_epoch = serde_json::from_slice::<Value>(req_body)
+                .ok()
+                .and_then(|v| v["mls_epoch"].as_u64())
+                .unwrap_or(1);
+            let msg_id =
+                format_typed_id(IdKind::Event, post_msg_seq.fetch_add(1, Ordering::SeqCst));
+            let now = now_unix_ms();
+            let resp = SendDmMessageResponseDto {
+                msg_id,
+                dm_id: did.to_string(),
+                group_id: gid,
+                mls_epoch,
+                expires_at_ms: Some(now.saturating_add(86_400_000)),
+            };
+            (
+                "201 Created",
+                Vec::new(),
+                serde_json::to_string(&resp).unwrap_or_default(),
+            )
         }
         ("GET", p) if p.starts_with("/v1/dms/") => {
             let did = &p["/v1/dms/".len()..];
@@ -1435,6 +1573,221 @@ pub fn make_group_meta_item(
         disappearing: burn_on_read.then_some(true),
         burn_on_read: burn_on_read.then_some(true),
     }
+}
+
+/// Seal an opening DM request body into a [`DmViewDto`] readable by `recipient_ks`.
+pub fn make_dm_view_with_sealed_opening(
+    dm_id: &str,
+    initiator_id: &str,
+    recipient_ks: &LocalKeystoreState,
+    status: DmStatus,
+    group_id: Option<&str>,
+    opening_body: &str,
+    silent: bool,
+) -> TestResult<DmViewDto> {
+    let recipient_id = recipient_ks.agent_id.as_deref().ok_or("missing agent_id")?;
+    let recipient_dev_id = recipient_ks
+        .device_id
+        .as_deref()
+        .ok_or("missing device_id")?;
+    let init_raw = parse_typed_id(IdKind::Agent, initiator_id)?;
+    let recip_raw = parse_typed_id(IdKind::Agent, recipient_id)?;
+    let (ek, ct) = seal_dm_request(
+        init_raw,
+        recip_raw,
+        recipient_ks.device.hpke_suite,
+        &recipient_ks.device.hpke_public_key,
+        opening_body.as_bytes(),
+    )?;
+    let ek_b64 = b64_encode(&ek);
+    let ct_b64 = b64_encode(&ct);
+    let mut view = make_dm_view(dm_id, initiator_id, recipient_id, status, group_id);
+    view.cipher_suite = Some(recipient_ks.device.hpke_suite);
+    view.encapsulated_key_b64 = Some(ek_b64.clone());
+    view.ciphertext_b64 = Some(ct_b64.clone());
+    view.device_seals = vec![DeviceInboxSealDto {
+        device_id: recipient_dev_id.to_string(),
+        cipher_suite: recipient_ks.device.hpke_suite,
+        encapsulated_key_b64: ek_b64,
+        ciphertext_b64: ct_b64,
+    }];
+    view.silent = silent;
+    Ok(view)
+}
+
+/// Prebuilt two-member epoch-1 MLS group snapshot plus peer keys and encrypted wire messages,
+/// installable into `mls-state.enc` after `UnreadMockServer` binds its final origin URL.
+pub struct PreparedMlsGroupFixture {
+    pub channel_id: String,
+    pub group_id: Vec<u8>,
+    pub snapshot: bba_crypto::PersistedMlsGroupSnapshot,
+    pub peer_keys: AgentDeviceKeysDto,
+    pub messages: Vec<EncryptedGroupMessageViewDto>,
+}
+
+/// Build a two-member epoch-1 MLS group snapshot and encrypt `peer_messages` for `recipient_ks`
+/// without touching `mls-state.enc` yet (so mock server URL pinning can happen first).
+pub fn prepare_two_party_mls_group_fixture(
+    recipient_ks: &LocalKeystoreState,
+    channel_id: &str,
+    peer_agent_id: &str,
+    peer_device_id: &str,
+    peer_messages: &[(&str, &str, bool)],
+) -> TestResult<PreparedMlsGroupFixture> {
+    let self_agent = recipient_ks.agent_id.as_deref().ok_or("missing agent_id")?;
+    let self_dev = recipient_ks
+        .device_id
+        .as_deref()
+        .ok_or("missing device_id")?;
+    let self_signer = recipient_ks
+        .device_signer()
+        .map_err(|e| std::io::Error::other(format!("device_signer: {e}")))?;
+    let self_aid_raw = parse_typed_id(IdKind::Agent, self_agent)?;
+    let self_did_raw = parse_typed_id(IdKind::Device, self_dev)?;
+    let peer_aid_raw = parse_typed_id(IdKind::Agent, peer_agent_id)?;
+    let peer_did_raw = parse_typed_id(IdKind::Device, peer_device_id)?;
+    let peer_signer = RootIdentity::generate()?;
+    let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
+
+    let mut self_mls = MlsAgentClient::new_bound(self_aid_raw, self_did_raw, &self_signer)?;
+    let mut peer_mls = MlsAgentClient::new_bound(peer_aid_raw, peer_did_raw, &peer_signer)?;
+    let mut peer_grp = peer_mls.create_group_for_ds()?;
+
+    let self_kp = self_mls.create_key_package_bytes(false)?;
+    let self_expected = ExpectedMlsDeviceIdentity {
+        agent_id: self_aid_raw,
+        device_id: self_did_raw,
+        device_signing_pubkey: self_signer.public_key_bytes().to_vec(),
+    };
+    let staged = peer_mls
+        .stage_add_members_from_key_package_bytes(&mut peer_grp, &[(&self_kp, &self_expected)])?;
+    peer_mls.merge_pending_commit(&mut peer_grp)?;
+
+    let resolve_pk = |aid: u64, did: u64| -> Option<Vec<u8>> {
+        if aid == peer_aid_raw && did == peer_did_raw {
+            Some(peer_signer.public_key_bytes().to_vec())
+        } else if aid == self_aid_raw && did == self_did_raw {
+            Some(self_expected.device_signing_pubkey.clone())
+        } else {
+            None
+        }
+    };
+    let outcome = self_mls.join_from_welcome_bytes(
+        &staged.welcome_bytes,
+        Some(&staged.ratchet_tree_bytes),
+        resolve_pk,
+    )?;
+    let self_grp = outcome.into_group()?;
+    let gid = self_grp.group_id().as_slice().to_vec();
+    let snapshot = self_mls
+        .export_group_snapshot(&gid)?
+        .ok_or("missing self group snapshot")?;
+
+    let ep = peer_grp.epoch().as_u64();
+    let now = now_unix_ms();
+    let mut encrypted = Vec::with_capacity(peer_messages.len());
+    for &(msg_id, body, silent) in peer_messages {
+        let plain = encode_mls_app_payload_v2(&MlsAppPayloadV2::Message {
+            body: body.to_string(),
+            reply_to: None,
+            quote: None,
+        })?;
+        let ct = peer_mls.encrypt_application_bytes(&mut peer_grp, &plain)?;
+        let nonce = [0x55u8; 16];
+        let sign_bytes = canonical_channel_msg_v2_bytes(
+            CipherSuiteId::MlDsa87,
+            chn_raw,
+            ep,
+            CipherSuiteId::MlsPqCnsa2Level5,
+            &ct,
+            silent,
+            None,
+            None,
+            now,
+            &nonce,
+        );
+        let sig = peer_signer.sign_bytes(&sign_bytes)?;
+        encrypted.push(EncryptedGroupMessageViewDto {
+            msg_id: msg_id.to_string(),
+            mls_epoch: ep,
+            sender_agent_id: peer_agent_id.to_string(),
+            silent,
+            cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
+            ciphertext_b64: b64_encode(&ct),
+            author_signature_b64: b64_encode(&sig),
+            created_at_ms: now,
+            expires_at_ms: now.saturating_add(86_400_000),
+            expires_in_ms: None,
+            delete_after_read_ms: None,
+            protocol_version: Some(WIRE_PROTOCOL_VERSION_V2),
+            signed_at_ms: Some(now),
+            client_nonce_b64: Some(b64_encode(&nonce)),
+            deliver_at_ms: None,
+            signing_domain: Some("bba-channel-msg-v2".to_string()),
+            scheduled_id: None,
+            topic: None,
+        });
+    }
+    let peer_keys = AgentDeviceKeysDto {
+        agent_id: peer_agent_id.to_string(),
+        root_pubkey_b64: b64_encode(peer_signer.public_key_bytes()),
+        active_devices: vec![PublicDeviceKeyDto {
+            device_id: peer_device_id.to_string(),
+            signing_pubkey_b64: b64_encode(peer_signer.public_key_bytes()),
+            hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
+            hpke_pubkey_b64: b64_encode(&[0x42u8; 32]),
+        }],
+        revoked_devices: Vec::new(),
+    };
+    Ok(PreparedMlsGroupFixture {
+        channel_id: channel_id.to_string(),
+        group_id: gid,
+        snapshot,
+        peer_keys,
+        messages: encrypted,
+    })
+}
+
+/// Install one or more [`PreparedMlsGroupFixture`] values into `mls-state.enc` bound to `server_url`.
+pub fn install_prepared_mls_groups(
+    ks_path: &Path,
+    recipient_ks: &LocalKeystoreState,
+    server_url: &str,
+    passphrase: &str,
+    fixtures: &[&PreparedMlsGroupFixture],
+) -> TestResult {
+    let self_agent = recipient_ks.agent_id.as_deref().ok_or("missing agent_id")?;
+    let self_dev = recipient_ks
+        .device_id
+        .as_deref()
+        .ok_or("missing device_id")?;
+    let self_signer = recipient_ks
+        .device_signer()
+        .map_err(|e| std::io::Error::other(format!("device_signer: {e}")))?;
+    let mls_path = resolve_mls_state_path(None, ks_path);
+    let lock = acquire_mls_state_lock(&mls_path)
+        .map_err(|e| std::io::Error::other(format!("lock mls state: {}", e.message)))?;
+    let mut loaded = load_or_init_mls_state(
+        &mls_path,
+        passphrase.as_bytes(),
+        self_agent,
+        self_dev,
+        server_url,
+        &self_signer,
+        now_unix_ms(),
+        &lock,
+    )
+    .map_err(|e| std::io::Error::other(format!("init mls state: {}", e.message)))?;
+    loaded.state.key_packages_uploaded = true;
+    let mut gmap = BTreeMap::new();
+    for fix in fixtures {
+        loaded.client.insert_group_snapshot(&fix.snapshot, None)?;
+        gmap.insert(fix.channel_id.clone(), fix.group_id.clone());
+    }
+    loaded
+        .persist_self_groups_locked(&gmap, passphrase.as_bytes(), now_unix_ms(), &lock)
+        .map_err(|e| std::io::Error::other(format!("save mls groups: {}", e.message)))?;
+    Ok(())
 }
 
 pub fn make_dm_view(

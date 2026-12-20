@@ -303,13 +303,18 @@ async fn wipe_local_preserves_quarantined_foreign_sentinel_and_reports_skipped()
             false,
             10_000,
         )?;
+        // And a rendered cold DM openings sidecar (`dm-openings.enc`) under key A too.
+        let dm_a = format_typed_id(IdKind::Dm, 71_020);
+        loaded.group_store.record_dm_opening_read(&dm_a, 10_000)?;
     }
 
-    // An interrupted group-name record write leaves its temp file behind; the next open sweeps it.
+    // Interrupted group-name and dm-openings writes leave temp files behind; the next open sweeps them.
     let orphan_name_tmp = dev_dir.join(format!(
         ".bba-gnm-{canon_a}-00112233445566778899aabbccddeeff.tmp"
     ));
     write_file_0600(&orphan_name_tmp, b"half-written name record");
+    let orphan_dmo_tmp = dev_dir.join(".bba-dmo-00112233445566778899aabbccddeeff.tmp");
+    write_file_0600(&orphan_dmo_tmp, b"half-written dm openings record");
 
     // 2. Remove `mls-state.enc` and reinitialize under a fresh external_store_key B so key A's
     //    files are quarantined to `*.foreign-20000`.
@@ -378,6 +383,10 @@ async fn wipe_local_preserves_quarantined_foreign_sentinel_and_reports_skipped()
             std::collections::BTreeSet::from(["evt_0000000000001".to_string()]),
         );
         loaded.group_store.write_feed_pins(&pins)?;
+        // And this device's locally read cold DM openings sidecar (`dm-openings.enc`).
+        let dm_b = format_typed_id(IdKind::Dm, 71_021);
+        loaded.group_store.record_dm_opening_read(&dm_b, 20_060)?;
+        assert!(loaded.group_store.has_dm_opening_read(&dm_b));
         // And an owned group name record (`<grp>.name.enc`).
         loaded.group_store.write_group_name_record(
             &chn_b,
@@ -393,9 +402,14 @@ async fn wipe_local_preserves_quarantined_foreign_sentinel_and_reports_skipped()
 
     let foreign_index_path = dev_dir.join("index.enc.foreign-20000");
     let foreign_a_path = dev_dir.join(format!("{canon_a}.enc.foreign-20000"));
+    let foreign_dmo_path = dev_dir.join("dm-openings.enc.foreign-20000");
     assert!(
         foreign_index_path.exists() && foreign_a_path.exists(),
         "reinitialization must quarantine prior key's files"
+    );
+    assert!(
+        foreign_dmo_path.exists(),
+        "dm-openings.enc sealed under the prior key must be quarantined"
     );
     assert!(
         dev_dir
@@ -405,8 +419,8 @@ async fn wipe_local_preserves_quarantined_foreign_sentinel_and_reports_skipped()
         "a group name record sealed under the prior key is quarantined, never left in place"
     );
     assert!(
-        !orphan_name_tmp.exists(),
-        "an orphaned group-name temp file is swept on open"
+        !orphan_name_tmp.exists() && !orphan_dmo_tmp.exists(),
+        "orphaned group-name and dm-openings temp files must be swept on open"
     );
     let foreign_index_bytes = fs::read(&foreign_index_path)?;
     let foreign_a_bytes = fs::read(&foreign_a_path)?;
@@ -435,8 +449,9 @@ async fn wipe_local_preserves_quarantined_foreign_sentinel_and_reports_skipped()
     assert!(!dev_dir.join(format!("{canon_b}.pending.enc")).exists());
     assert!(!dev_dir.join(format!("{canon_b}.announce.enc")).exists());
     assert!(!dev_dir.join("feed-pins.enc").exists());
+    assert!(!dev_dir.join("dm-openings.enc").exists());
     assert!(!dev_dir.join(format!("{canon_b}.name.enc")).exists());
-    assert_eq!(report.removed_group_files.len(), 7);
+    assert_eq!(report.removed_group_files.len(), 8);
 
     assert!(dev_dir.exists(), "non-empty device dir must be preserved");
     assert_eq!(fs::read(&foreign_index_path)?, foreign_index_bytes);
