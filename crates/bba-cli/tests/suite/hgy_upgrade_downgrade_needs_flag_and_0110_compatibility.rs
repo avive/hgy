@@ -26,6 +26,14 @@ async fn hgy_upgrade_downgrade_needs_flag_and_incompatible_hgy_home() -> TestRes
     let hgy_home = dir.join("hgy-home");
     fs::create_dir_all(&home)?;
     fs::create_dir_all(&hgy_home)?;
+    // An existing `HGY_HOME` must be owner-only (`0700`), or `hgy` refuses it with
+    // `hgy_home_unsafe_permissions` before the downgrade check runs; `create_dir_all`
+    // follows the umask, so set the mode explicitly.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&hgy_home, fs::Permissions::from_mode(0o700))?;
+    }
     let live_exe = copy_hgy_into_private_dir(&install_dir)?;
     let (older_tag, _older_semver) = older_target_version();
 

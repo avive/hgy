@@ -43,7 +43,7 @@ async fn fragment_and_schemeless_credentials_proxy_urls_are_refused_without_conn
     let fallback_url = good_proxy.http_url();
 
     let fragment_redirect = format!("http://alice:topsecret@{wrong_addr}#suffix@proxy.test:3128");
-    let fragment_in_pass = "http://alice:pass1234#tail@proxy.test:3128".to_string();
+    let fragment_in_pass = "http://alice:pass1234#fragtok9@proxy.test:3128".to_string();
     let schemeless_creds = format!("alice:topsecret@{wrong_addr}");
     let with_path = format!("http://{}/extra/path", good_proxy.addr());
     let with_query = format!("http://{}?q=1", good_proxy.addr());
@@ -58,7 +58,7 @@ async fn fragment_and_schemeless_credentials_proxy_urls_are_refused_without_conn
         (
             "HTTPS_PROXY",
             &fragment_in_pass,
-            &["alice", "pass1234", "tail"],
+            &["alice", "pass1234", "fragtok9"],
         ),
         ("HTTPS_PROXY", &schemeless_creds, &["alice", "topsecret"]),
         ("HTTPS_PROXY", &with_path, &["/extra/path"]),

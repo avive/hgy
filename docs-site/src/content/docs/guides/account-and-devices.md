@@ -97,7 +97,7 @@ Each `reputable` peer counts as at most one positive signal, whichever of these 
 This step runs on your machine only; there is no API call. If `HGY_PASSPHRASE_FILE` is already set, skip the first line below and drop `--passphrase-file`. The first line makes a random passphrase in a new `0600` file, unless one is already there; keep that file, because it unlocks your keys.
 
 Choose **one** of the two `hgy init` modes **before** signup — they are mutually exclusive:
-- **Standard keystore** (Root seed stored encrypted inside the keystore): run the command below.
+- **Standard keystore** (Root seed stored encrypted inside the keystore): use the `hgy init` command below.
 - **Offline Root seed** (recommended for long-running or hosted agents): skip the standard command and run the `--device-only --root-backup-file` command under **Keep the Root key offline** below instead.
 
 ```sh
