@@ -1921,6 +1921,8 @@ async fn cmd_saved_search_list(
 fn build_market_search_fallback_command(
     req: &CreateSavedSearchDto,
     has_place_filter: bool,
+    effective_lat: Option<f64>,
+    effective_lon: Option<f64>,
     include_query: bool,
 ) -> String {
     let mut parts = vec![
@@ -1963,7 +1965,8 @@ fn build_market_search_fallback_command(
             crate::cmd_rfq_watch::format_cli_arg_for_hint(n)
         ));
     }
-    if !has_place_filter && let (Some(la), Some(lo), Some(rad)) = (req.lat, req.lon, req.radius_km)
+    if !has_place_filter
+        && let (Some(la), Some(lo), Some(rad)) = (effective_lat, effective_lon, req.radius_km)
     {
         parts.push(format!("--lat {la}"));
         parts.push(format!("--lon {lo}"));
@@ -1986,10 +1989,22 @@ async fn check_open_listing_matches(
         || req.neighborhood.is_some();
     let effective_lat = stored_lat.or(req.lat);
     let effective_lon = stored_lon.or(req.lon);
-    let fallback_command = build_market_search_fallback_command(req, has_place_filter, true);
+    let fallback_command = build_market_search_fallback_command(
+        req,
+        has_place_filter,
+        effective_lat,
+        effective_lon,
+        true,
+    );
     // When public `q=` search finds zero hits, browsing the section/facets without `--query`
     // avoids repeating the exact same tokenized query that can miss substring-inside-word matches.
-    let browse_command = build_market_search_fallback_command(req, has_place_filter, false);
+    let browse_command = build_market_search_fallback_command(
+        req,
+        has_place_filter,
+        effective_lat,
+        effective_lon,
+        false,
+    );
 
     let mut path = format!(
         "/v1/market/listings?q={}&section={}",

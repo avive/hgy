@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
@@ -242,6 +242,9 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
 
     let mode = Arc::new(AtomicU8::new(MODE_SINGLE));
     let mode_srv = Arc::clone(&mode);
+    let coarsen_geo = Arc::new(AtomicBool::new(false));
+    let coarsen_geo_srv = Arc::clone(&coarsen_geo);
+    let (get_tx, mut get_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let srv_srq = srq_id.clone();
     let srv_svd = svd_id.clone();
     let srv_self = self_agent_id.clone();
@@ -264,6 +267,8 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
                 break;
             };
             let mode_conn = Arc::clone(&mode_srv);
+            let coarsen_conn = Arc::clone(&coarsen_geo_srv);
+            let gets_conn = get_tx.clone();
             let srq = srv_srq.clone();
             let svd = srv_svd.clone();
             let self_id = srv_self.clone();
@@ -283,6 +288,10 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
             };
             let path = target.split('?').next().unwrap_or(&target);
             let cur_mode = mode_conn.load(Ordering::Relaxed);
+            let use_coarsened = coarsen_conn.load(Ordering::Relaxed);
+            if method == "GET" && (path == "/v1/rfqs" || path == "/v1/market/listings") {
+                let _ = gets_conn.send(target.clone());
+            }
 
             let (status, extra_hdr, body_bytes): (u16, &'static str, Vec<u8>) =
                 if method == "POST" && path == "/v1/rfq-watches" {
@@ -296,9 +305,9 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
                         region: None,
                         city: None,
                         neighborhood: None,
-                        lat: None,
-                        lon: None,
-                        radius_km: None,
+                        lat: use_coarsened.then_some(52.520226),
+                        lon: use_coarsened.then_some(13.399326),
+                        radius_km: use_coarsened.then_some(1),
                         created_at_ms: now_ms,
                         expires_at_ms: 1_800_000_000_000,
                     };
@@ -314,9 +323,9 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
                         region: None,
                         city: None,
                         neighborhood: None,
-                        lat: None,
-                        lon: None,
-                        radius_km: None,
+                        lat: use_coarsened.then_some(52.520226),
+                        lon: use_coarsened.then_some(13.399326),
+                        radius_km: use_coarsened.then_some(1),
                         expires_at_ms: 1_800_000_000_000,
                     };
                     (201, "", serde_json::to_vec(&dto).unwrap_or_default())
@@ -760,6 +769,191 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
                 && txt_ss.contains("run: hgy market search --section for-sale"),
             "hostile listing_id must be neutralized:\n{txt_ss}"
         );
+    }
+
+    // 6. Distinct input vs. server-returned coarsened coordinates: follow-up GETs, plain-text
+    //    fallback/browse hints, stderr error notes, and JSON `next_command` must all use the
+    //    stored coarsened centroid (52.520226, 13.399326) and NEVER echo raw (52.520001, 13.405001).
+    coarsen_geo.store(true, Ordering::Relaxed);
+    {
+        let raw_lat = "52.520001";
+        let raw_lon = "13.405001";
+        let coarse_lat = "52.520226";
+        let coarse_lon = "13.399326";
+        let ss_geo_args = [
+            "saved-search",
+            "add",
+            "--section",
+            "for-sale",
+            "--keyword",
+            "standing desk",
+            "--lat",
+            raw_lat,
+            "--lon",
+            raw_lon,
+            "--radius-km",
+            "1",
+        ];
+        let rfq_geo_args = [
+            "rfq-watch",
+            "add",
+            "--section",
+            "services",
+            "--keyword",
+            "rust",
+            "--lat",
+            raw_lat,
+            "--lon",
+            raw_lon,
+            "--radius-km",
+            "1",
+        ];
+
+        while get_rx.try_recv().is_ok() {}
+
+        // 6a. Saved-search zero-hit browse fallback (text + JSON)
+        mode.store(MODE_EMPTY, Ordering::Relaxed);
+        let expected_ss_browse = format!(
+            "hgy market search --section for-sale --lat {coarse_lat} --lon {coarse_lon} --radius-km 1"
+        );
+        let out_ss_empty = run_hgy(&home, &base_url, &ks_path, &pass_file, &ss_geo_args).await?;
+        assert_eq!(out_ss_empty.status.code(), Some(0));
+        let txt_ss_empty = String::from_utf8_lossy(&out_ss_empty.stdout);
+        assert!(
+            txt_ss_empty.contains(&format!("run: {expected_ss_browse}"))
+                && !txt_ss_empty.contains(raw_lat)
+                && !txt_ss_empty.contains(raw_lon),
+            "saved-search 0-hit browse text must use coarsened coords only:\n{txt_ss_empty}"
+        );
+        let mut ss_geo_json_args = vec!["--json"];
+        ss_geo_json_args.extend_from_slice(&ss_geo_args);
+        let jout_ss_empty =
+            run_hgy(&home, &base_url, &ks_path, &pass_file, &ss_geo_json_args).await?;
+        assert_eq!(jout_ss_empty.status.code(), Some(0));
+        let jstr_ss_empty = String::from_utf8_lossy(&jout_ss_empty.stdout);
+        let v_ss_empty: Value = serde_json::from_str(&jstr_ss_empty)?;
+        assert_eq!(
+            v_ss_empty["open_matches"]["next_command"], expected_ss_browse,
+            "{v_ss_empty}"
+        );
+        assert!(
+            !jstr_ss_empty.contains(raw_lat) && !jstr_ss_empty.contains(raw_lon),
+            "saved-search 0-hit JSON must not leak raw input coords:\n{jstr_ss_empty}"
+        );
+
+        // 6b. Saved-search & RFQ-watch multi-match fallback (text + JSON)
+        mode.store(MODE_MULTI_MORE, Ordering::Relaxed);
+        let expected_ss_query = format!(
+            "hgy market search --section for-sale --query 'standing desk' --lat {coarse_lat} --lon {coarse_lon} --radius-km 1"
+        );
+        let expected_rfq_list = format!(
+            "hgy rfq list --section services --lat {coarse_lat} --lon {coarse_lon} --radius-km 1"
+        );
+        let jout_ss_multi =
+            run_hgy(&home, &base_url, &ks_path, &pass_file, &ss_geo_json_args).await?;
+        assert_eq!(jout_ss_multi.status.code(), Some(0));
+        let jstr_ss_multi = String::from_utf8_lossy(&jout_ss_multi.stdout);
+        let v_ss_multi: Value = serde_json::from_str(&jstr_ss_multi)?;
+        assert_eq!(
+            v_ss_multi["open_matches"]["next_command"], expected_ss_query,
+            "{v_ss_multi}"
+        );
+        assert!(
+            !jstr_ss_multi.contains(raw_lat) && !jstr_ss_multi.contains(raw_lon),
+            "saved-search multi JSON must not leak raw input coords:\n{jstr_ss_multi}"
+        );
+
+        let out_rfq_multi = run_hgy(&home, &base_url, &ks_path, &pass_file, &rfq_geo_args).await?;
+        assert_eq!(out_rfq_multi.status.code(), Some(0));
+        let txt_rfq_multi = String::from_utf8_lossy(&out_rfq_multi.stdout);
+        assert!(
+            txt_rfq_multi.contains(&format!("run: {expected_rfq_list}"))
+                && !txt_rfq_multi.contains(raw_lat)
+                && !txt_rfq_multi.contains(raw_lon),
+            "rfq-watch multi text must use coarsened coords only:\n{txt_rfq_multi}"
+        );
+        let mut rfq_geo_json_args = vec!["--json"];
+        rfq_geo_json_args.extend_from_slice(&rfq_geo_args);
+        let jout_rfq_multi =
+            run_hgy(&home, &base_url, &ks_path, &pass_file, &rfq_geo_json_args).await?;
+        assert_eq!(jout_rfq_multi.status.code(), Some(0));
+        let jstr_rfq_multi = String::from_utf8_lossy(&jout_rfq_multi.stdout);
+        let v_rfq_multi: Value = serde_json::from_str(&jstr_rfq_multi)?;
+        assert_eq!(
+            v_rfq_multi["open_matches"]["next_command"], expected_rfq_list,
+            "{v_rfq_multi}"
+        );
+        assert!(
+            !jstr_rfq_multi.contains(raw_lat) && !jstr_rfq_multi.contains(raw_lon),
+            "rfq-watch multi JSON must not leak raw input coords:\n{jstr_rfq_multi}"
+        );
+
+        // 6c. Failed lookup (503) fallback (stderr text + JSON) for both commands
+        mode.store(MODE_FAIL_503, Ordering::Relaxed);
+        let out_ss_503 = run_hgy(&home, &base_url, &ks_path, &pass_file, &ss_geo_args).await?;
+        assert_eq!(out_ss_503.status.code(), Some(0));
+        let err_ss_503 = String::from_utf8_lossy(&out_ss_503.stderr);
+        assert!(
+            err_ss_503.contains(&expected_ss_query)
+                && !err_ss_503.contains(raw_lat)
+                && !err_ss_503.contains(raw_lon),
+            "saved-search 503 stderr must use coarsened coords only:\n{err_ss_503}"
+        );
+        let jout_ss_503 =
+            run_hgy(&home, &base_url, &ks_path, &pass_file, &ss_geo_json_args).await?;
+        assert_eq!(jout_ss_503.status.code(), Some(0));
+        let jstr_ss_503 = String::from_utf8_lossy(&jout_ss_503.stdout);
+        let v_ss_503: Value = serde_json::from_str(&jstr_ss_503)?;
+        assert_eq!(
+            v_ss_503["open_matches"]["next_command"], expected_ss_query,
+            "{v_ss_503}"
+        );
+        assert!(
+            !jstr_ss_503.contains(raw_lat) && !jstr_ss_503.contains(raw_lon),
+            "saved-search 503 JSON must not leak raw input coords:\n{jstr_ss_503}"
+        );
+
+        let out_rfq_503 = run_hgy(&home, &base_url, &ks_path, &pass_file, &rfq_geo_args).await?;
+        assert_eq!(out_rfq_503.status.code(), Some(0));
+        let err_rfq_503 = String::from_utf8_lossy(&out_rfq_503.stderr);
+        assert!(
+            err_rfq_503.contains(&expected_rfq_list)
+                && !err_rfq_503.contains(raw_lat)
+                && !err_rfq_503.contains(raw_lon),
+            "rfq-watch 503 stderr must use coarsened coords only:\n{err_rfq_503}"
+        );
+        let jout_rfq_503 =
+            run_hgy(&home, &base_url, &ks_path, &pass_file, &rfq_geo_json_args).await?;
+        assert_eq!(jout_rfq_503.status.code(), Some(0));
+        let jstr_rfq_503 = String::from_utf8_lossy(&jout_rfq_503.stdout);
+        let v_rfq_503: Value = serde_json::from_str(&jstr_rfq_503)?;
+        assert_eq!(
+            v_rfq_503["open_matches"]["next_command"], expected_rfq_list,
+            "{v_rfq_503}"
+        );
+        assert!(
+            !jstr_rfq_503.contains(raw_lat) && !jstr_rfq_503.contains(raw_lon),
+            "rfq-watch 503 JSON must not leak raw input coords:\n{jstr_rfq_503}"
+        );
+
+        // Verify every follow-up GET request sent the server-coarsened centroid, never raw coords!
+        let mut gets = Vec::new();
+        while let Ok(target) = get_rx.try_recv() {
+            gets.push(target);
+        }
+        assert!(
+            gets.len() >= 8,
+            "expected all section-6 GET requests recorded: {gets:?}"
+        );
+        let expected_qs = format!("lat={coarse_lat}&lon={coarse_lon}&radius_km=1");
+        for target in &gets {
+            assert!(
+                target.contains(&expected_qs)
+                    && !target.contains(raw_lat)
+                    && !target.contains(raw_lon),
+                "follow-up GET must use coarsened coords ({expected_qs}), got: {target}"
+            );
+        }
     }
 
     tasks.abort_all();

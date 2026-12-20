@@ -191,7 +191,12 @@ pub(crate) fn merge_open_matches_json<T: serde::Serialize>(
     val
 }
 
-fn build_rfq_list_fallback_command(req: &CreateRfqWatchDto, has_place_filter: bool) -> String {
+fn build_rfq_list_fallback_command(
+    req: &CreateRfqWatchDto,
+    has_place_filter: bool,
+    effective_lat: Option<f64>,
+    effective_lon: Option<f64>,
+) -> String {
     let mut parts = vec![
         "hgy rfq list".to_string(),
         format!("--section {}", req.section.as_slug()),
@@ -211,7 +216,8 @@ fn build_rfq_list_fallback_command(req: &CreateRfqWatchDto, has_place_filter: bo
     if let Some(ref n) = req.neighborhood {
         parts.push(format!("--neighborhood {}", format_cli_arg_for_hint(n)));
     }
-    if !has_place_filter && let (Some(la), Some(lo), Some(rad)) = (req.lat, req.lon, req.radius_km)
+    if !has_place_filter
+        && let (Some(la), Some(lo), Some(rad)) = (effective_lat, effective_lon, req.radius_km)
     {
         parts.push(format!("--lat {la}"));
         parts.push(format!("--lon {lo}"));
@@ -233,7 +239,8 @@ async fn check_open_rfq_matches(
         || req.neighborhood.is_some();
     let effective_lat = stored_lat.or(req.lat);
     let effective_lon = stored_lon.or(req.lon);
-    let fallback_command = build_rfq_list_fallback_command(req, has_place_filter);
+    let fallback_command =
+        build_rfq_list_fallback_command(req, has_place_filter, effective_lat, effective_lon);
 
     let mut params = vec![format!("section={}", percent_encode(req.section.as_slug()))];
     if let Some(rem) = req.remote {
