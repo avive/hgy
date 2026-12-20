@@ -393,15 +393,18 @@ const idsIn = (file) => {
 	return idsCache.get(file);
 };
 const broken = [];
-// The files outside /bbs/ that link the BBS's page or twin: none may while it is unlinked (step 4b).
+// The files outside /bbs/ that link the BBS's page or twin: none may while it is unlinked (step 4b),
+// except the one link the founder ruled on 20 December (16:25): the home page hero's "Try the BBS",
+// exactly /bbs/ from /index.html (design doc 22 §9). The header, sitemap, llms.txt and twin stay off.
 const bbsLinkers = new Set();
+const HOME_HERO_BBS_LINK = (from, path) => from === '/index.html' && path === '/bbs/';
 const checkLink = (from, raw) => {
 	let link = raw;
 	if (link.startsWith(SITE)) link = link.slice(SITE.length) || '/';
 	if (!link.startsWith('/') || link.startsWith('//')) return;
 	const [pathAndQuery, fragment] = link.split('#');
 	const path = decodeURI(pathAndQuery.split('?')[0]);
-	if (!from.startsWith('/bbs/') && (path === '/bbs' || path.startsWith('/bbs/') || path === '/bbs.md')) bbsLinkers.add(from);
+	if (!from.startsWith('/bbs/') && (path === '/bbs' || path.startsWith('/bbs/') || path === '/bbs.md') && !HOME_HERO_BBS_LINK(from, path)) bbsLinkers.add(from);
 	if (from.startsWith('/docs/') && !allowedFromDocs(path)) return broken.push(`${from}: ${raw} (a docs page linking outside /docs)`);
 	if (SERVER_PATH.test(path)) return;
 	const target = fileFor(path);
