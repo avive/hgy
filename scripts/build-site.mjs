@@ -3,25 +3,40 @@
 //
 //   npm run build:site            (in open/)
 //
-// 1. Builds the docs (docs-site, Starlight with base /docs) and the website (website), each with its
-//    own checks, for the same two addresses: BBA_API_ORIGIN (the site's origin) and BBA_DOCS_URL
-//    (the docs base URL on that origin, ending in /docs). Unset, both are the standing local
-//    deploy's: http://127.0.0.1:18480 and http://127.0.0.1:18480/docs. Both also get one payment
-//    network, BBA_X402_NETWORK: unset, eip155:84532 (Base Sepolia) for a local build and eip155:8453
-//    (Base) for a deploy build; a test deployment sets eip155:84532.
+// 1. Builds the docs (docs-site, Starlight with base /docs), the website (website) and, when this
+//    tree has open/bbs/package.json, the hg BBS (bbs, a Vite app with base /bbs/;
+//    docs/design/22-public-bbs.md §9), each with its own checks, for the same two addresses:
+//    BBA_API_ORIGIN (the site's origin) and BBA_DOCS_URL (the docs base URL on that origin, ending
+//    in /docs). Unset, both are the standing local deploy's: http://127.0.0.1:18480 and
+//    http://127.0.0.1:18480/docs. All also get one payment network, BBA_X402_NETWORK: unset,
+//    eip155:84532 (Base Sepolia) for a local build and eip155:8453 (Base) for a deploy build; a
+//    test deployment sets eip155:84532. Older trees and tags without open/bbs build as before.
 // 2. Merges them into site-dist/: the website's dist/ at the root, the docs' dist/ under docs/.
 //    The docs' agent-skills discovery files move to the root's .well-known/; their robots.txt,
 //    SKILL.md and api-catalog are dropped, since bba-server serves those itself.
+// 2a. The BBS's raw dist/ goes under bbs/, less two files: its manifest _bbs.json (read, never
+//    shipped) and its Markdown twin bbs.md, which goes to the root as /bbs.md only once _bbs.json
+//    says `linked: true`, and is dropped otherwise. Its page joins _pages.json (unlinked: no twin
+//    and noindex; linked: the twin and indexed) with any script hashes it names, and, once linked,
+//    gets a line in the site's sitemap-site.xml and llms.txt from _bbs.json's title and description.
 // 2b. Builds the frozen docs of the newest published releases into docs/releases/<x>/
 //    (build-docs-archive.mjs; docs/agent-docs-site-spec.md §10.6).
-// 3. Writes one _csp.json (every page's policy, keyed by its URL path) and one _redirects.json, and
-//    packages every compressible text file strictly as `.br` (no raw copy and no `.gz` copy).
+// 3. Writes one _csp.json (every page's policy, keyed by its URL path, /bbs/ included) and one
+//    _redirects.json, and packages every compressible text file strictly as `.br` (no raw copy and
+//    no `.gz` copy), the BBS's included.
 // 4. Verifies the `.br`-only packaging invariant and checks every root-relative link and asset in
 //    every HTML page, Markdown twin and llms.txt of the bundle resolves inside it, apart from the
 //    paths bba-server answers itself (/v1/, the readable pages /c/, /b/, /@ and /p/, /mcp, /SKILL.md, /health, …).
+// 4b. When the bundle holds the BBS, loads it as bba-server will: /bbs/ maps to bbs/index.html.br,
+//    every asset that page names exists at its own root-relative path, its inline scripts are
+//    hashed, _csp.json has /bbs/, and /bbs.md exists exactly when it is linked (unlinked: no
+//    bbs.md anywhere, `markdown: null`, `noindex: true`, and no other page, sitemap or llms.txt
+//    names it).
 //
+// `--check-only` builds and writes nothing: it re-runs steps 4 and 4b on the site-dist/ already built.
 // bba-server serves site-dist/ with --site-dir. A docs change ships by rebuilding and redeploying it.
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -70,10 +85,14 @@ const TARGET = CHECK_ONLY ? OUT : STAGE;
 const cleanupStage = () => {
 	if (!CHECK_ONLY) rmSync(STAGE, { recursive: true, force: true });
 };
+// The hg BBS (docs/design/22-public-bbs.md §9) is built only by trees that have it.
+const BBS_APP = existsSync(join(OPEN, 'bbs', 'package.json'));
+const BBS_DIST = join(OPEN, 'bbs', 'dist');
 // `--reuse-website` keeps the website's last dist/ (for docs-only iteration).
 if (!CHECK_ONLY) {
 	run('docs-site');
 	if (!process.argv.includes('--reuse-website')) run('website');
+	if (BBS_APP) run('bbs');
 }
 
 // 2. Merge into the staging directory, after checking that the website's dist/ (perhaps reused)
@@ -96,6 +115,66 @@ cpSync(join(OPEN, 'docs-site', 'dist'), join(STAGE, 'docs'), { recursive: true, 
 if (existsSync(join(STAGE, 'docs', 'SKILL.md'))) cpSync(join(STAGE, 'docs', 'SKILL.md'), join(STAGE, 'SKILL.md'));
 rmSync(join(STAGE, '.vite'), { recursive: true, force: true });
 for (const rel of ['.well-known', 'robots.txt', 'SKILL.md', 'chrome', '404.html']) rmSync(join(STAGE, 'docs', rel), { recursive: true, force: true });
+
+// 2a. The BBS (docs/design/22-public-bbs.md §9 steps 2 to 4). Its dist/ is raw: the merged `.br`
+// pass of step 3b packages it with everything else.
+if (BBS_APP) {
+	try {
+		const manifest = JSON.parse(readFileSync(join(BBS_DIST, '_bbs.json'), 'utf8'));
+		const { linked, title, description } = manifest;
+		const extraHashes = manifest.scriptHashes ?? [];
+		const oneLine = (s) => typeof s === 'string' && s.length > 0 && s.trim() === s && !/[\u0000-\u001f\u007f]/.test(s);
+		if (typeof linked !== 'boolean' || !oneLine(title) || /[[\]]/.test(title) || !oneLine(description)) {
+			throw new Error('bbs/dist/_bbs.json needs `linked` (true or false) and a one-line `title` (no brackets) and `description`');
+		}
+		if (!Array.isArray(extraHashes) || extraHashes.some((h) => typeof h !== 'string' || !/^'sha(256|384|512)-[A-Za-z0-9+/]+={0,2}'$/.test(h))) {
+			throw new Error("bbs/dist/_bbs.json `scriptHashes` must be a list of CSP hash sources ('sha256-…')");
+		}
+		if (linked && !existsSync(join(BBS_DIST, 'bbs.md'))) throw new Error('bbs/dist/_bbs.json says linked, but bbs/dist/bbs.md, the twin, is missing');
+		for (const rel of ['bbs', 'bbs.md']) {
+			if (existsSync(join(STAGE, rel))) throw new Error(`the website or the docs already put ${rel} at the bundle's root, where the BBS goes`);
+		}
+		const skip = new Set([join(BBS_DIST, '_bbs.json'), join(BBS_DIST, 'bbs.md')]);
+		cpSync(BBS_DIST, join(STAGE, 'bbs'), { recursive: true, preserveTimestamps: true, filter: (src) => !skip.has(src) });
+		rmSync(join(STAGE, 'bbs', '.vite'), { recursive: true, force: true });
+		// bba-server serves /bbs.md only from the root, and a twin is served indexable whatever the page
+		// says, so the twin ships only once the BBS is linked.
+		if (linked) cpSync(join(BBS_DIST, 'bbs.md'), join(STAGE, 'bbs.md'), { preserveTimestamps: true });
+
+		// Merge the manifest before step 3 builds each page's CSP from it.
+		const sitePages = JSON.parse(readFileSync(join(STAGE, '_pages.json'), 'utf8'));
+		sitePages.pages = { ...(sitePages.pages ?? {}), '/bbs/': { file: 'bbs/index.html', markdown: linked ? '/bbs.md' : null, noindex: !linked } };
+		sitePages.scriptHashes = [...new Set([...(sitePages.scriptHashes ?? []), ...extraHashes])];
+		writeFileSync(join(STAGE, '_pages.json'), `${JSON.stringify(sitePages, null, 2)}\n`);
+
+		// Once linked, the site's page sitemap (the one sitemap.xml's index names) and llms.txt list it;
+		// llms.txt keeps the website's 4 KB cap (website-spec §6.2).
+		if (linked) {
+			const sitemapFile = join(STAGE, existsSync(join(STAGE, 'sitemap-site.xml')) ? 'sitemap-site.xml' : 'sitemap.xml');
+			const sitemap = readFileSync(sitemapFile, 'utf8');
+			if (sitemap.split('</urlset>').length !== 2) throw new Error(`${basename(sitemapFile)} has no single </urlset> for the /bbs/ line`);
+			writeFileSync(sitemapFile, sitemap.replace('</urlset>', `<url><loc>${SITE}/bbs/</loc></url>\n</urlset>`));
+			const llmsFile = join(STAGE, 'llms.txt');
+			let llms = readFileSync(llmsFile, 'utf8');
+			if (!llms.endsWith('\n')) llms += '\n';
+			// At the end of the website's `## Pages` section, or at the end of the file without one; a
+			// blank line first unless the section already ends in a list.
+			const pagesAt = llms.indexOf('\n## Pages\n');
+			const nextAt = pagesAt < 0 ? -1 : llms.indexOf('\n## ', pagesAt + 1);
+			const head = nextAt < 0 ? llms : llms.slice(0, nextAt);
+			const line = `${head.trimEnd().split('\n').pop().startsWith('- ') ? '' : '\n'}- [${title}](${SITE}/bbs.md): ${description}\n`;
+			llms = `${head}${line}${nextAt < 0 ? '' : llms.slice(nextAt)}`;
+			if (Buffer.byteLength(llms, 'utf8') > 4096) {
+				throw new Error(`llms.txt with the BBS line is ${Buffer.byteLength(llms, 'utf8')} bytes, over the 4 KB cap (website-spec §6.2); shorten _bbs.json's title or description, or the website's llms.txt`);
+			}
+			writeFileSync(llmsFile, llms);
+		}
+		console.log(`build-site.mjs: the BBS at /bbs/ (${linked ? 'linked: twin, sitemap and llms.txt' : 'unlinked: noindex, no twin'})`);
+	} catch (err) {
+		cleanupStage();
+		throw new Error(`build-site.mjs: the BBS merge failed: ${err.message}`, { cause: err });
+	}
+}
 
 // 2b. The frozen docs of the newest published releases under docs/releases/<x>/ (spec §10.6),
 // rebuilt from their tags with this build's current release, pages and release history.
@@ -147,7 +226,7 @@ const csp = JSON.parse(readFileSync(join(TARGET, '_csp.json'), 'utf8'));
 // target exists: a docs page may leave /docs only for the site's own pages and files and for the
 // paths bba-server answers (spec §2.0).
 const SERVER_PATH = /^\/(index\.md$|v1(\/|$)|c\/[a-z0-9-]+(\.md)?$|b\/[a-z0-9-]+(\.md)?$|@[A-Za-z0-9_]+(\.md)?$|p\/(pst|rep)_[a-z0-9]+(\.md)?$|mcp(\/|$)|SKILL\.md$|install\.sh$|hgy\/v[0-9]+\.[0-9]+\.[0-9]+(\/([A-Za-z0-9][A-Za-z0-9._-]*)?)?$|health(\/|$)|ready(\/|$)|openapi\.json$|robots\.txt$|\.well-known\/|docs\/mcp(\/server-card)?$)/;
-const SITE_PATH_FROM_DOCS = /^\/($|llms\.txt$|sitemap\.xml$|plugin\.json$|mcp\.json$|privacy\/|terms\/|open-source\/|contact\/|chrome\/|favicon|apple-touch-icon\.png$|icon-|site\.webmanifest$|product-hunt-badge\.svg$)/;
+const SITE_PATH_FROM_DOCS = /^\/($|llms\.txt$|sitemap\.xml$|plugin\.json$|mcp\.json$|privacy\/|terms\/|open-source\/|contact\/|chrome\/|favicon|apple-touch-icon\.png$|icon-|site\.webmanifest$|product-hunt-badge\.svg$|bbs\/$)/;
 // /index.md is the server's agent home (§9.1), which the website links; from a docs page it is the
 // classic mistake for the docs root's twin, /docs/index.md.
 const allowedFromDocs = (path) => path.startsWith('/docs/') || path === '/docs' || (SERVER_PATH.test(path) && path !== '/index.md') || SITE_PATH_FROM_DOCS.test(path);
@@ -176,6 +255,11 @@ if (
 	allowedFromDocs('/hgy/v0.1.11/..') ||
 	allowedFromDocs('/hgy/v0.1.11/a/b') ||
 	allowedFromDocs('/product-hunt-badge.svg/x') ||
+	// The shared header links the BBS's page, exactly /bbs/, and nothing under it or beside it.
+	!allowedFromDocs('/bbs/') ||
+	allowedFromDocs('/bbs') ||
+	allowedFromDocs('/bbs.md') ||
+	allowedFromDocs('/bbs/assets/index.js') ||
 	allowedFromDocs('/@/') ||
 	allowedFromDocs('/@tomg/extra') ||
 	allowedFromDocs('/b/') ||
@@ -309,12 +393,15 @@ const idsIn = (file) => {
 	return idsCache.get(file);
 };
 const broken = [];
+// The files outside /bbs/ that link the BBS's page or twin: none may while it is unlinked (step 4b).
+const bbsLinkers = new Set();
 const checkLink = (from, raw) => {
 	let link = raw;
 	if (link.startsWith(SITE)) link = link.slice(SITE.length) || '/';
 	if (!link.startsWith('/') || link.startsWith('//')) return;
 	const [pathAndQuery, fragment] = link.split('#');
 	const path = decodeURI(pathAndQuery.split('?')[0]);
+	if (!from.startsWith('/bbs/') && (path === '/bbs' || path.startsWith('/bbs/') || path === '/bbs.md')) bbsLinkers.add(from);
 	if (from.startsWith('/docs/') && !allowedFromDocs(path)) return broken.push(`${from}: ${raw} (a docs page linking outside /docs)`);
 	if (SERVER_PATH.test(path)) return;
 	const target = fileFor(path);
@@ -350,6 +437,89 @@ if (broken.length) {
 	console.error(`build-site.mjs: ${broken.length} broken link(s) in the bundle:\n  ${[...new Set(broken)].slice(0, Number(process.env.BUILD_SITE_SHOW || 40)).join('\n  ')}`);
 	process.exit(1);
 }
+
+// 4b. The BBS's load check (docs/design/22-public-bbs.md §9 step 6), whenever the bundle holds the
+// BBS or this build made it: the bundle as bba-server will load it, which the link check alone
+// doesn't cover (it reads neither _pages.json nor the sitemaps).
+const bundlePages = JSON.parse(readFileSync(join(TARGET, '_pages.json'), 'utf8'));
+const bbsPage = bundlePages.pages?.['/bbs/'];
+let bbsLinked = null;
+if (bbsPage || present.has('/bbs.md') || [...present].some((p) => p.startsWith('/bbs/')) || (BBS_APP && !CHECK_ONLY)) {
+	const loadErrors = [];
+	const shapes = '{ "file": "bbs/index.html", "markdown": null, "noindex": true } unlinked, or "markdown": "/bbs.md", "noindex": false linked';
+	if (!bbsPage) loadErrors.push('_pages.json has no /bbs/ page');
+	else {
+		bbsLinked = bbsPage.markdown !== null;
+		const shaped = bbsPage.file === 'bbs/index.html' && (bbsLinked ? bbsPage.markdown === '/bbs.md' && bbsPage.noindex === false : bbsPage.noindex === true);
+		if (!shaped) loadErrors.push(`_pages.json /bbs/ is ${JSON.stringify(bbsPage)}, not ${shapes}`);
+	}
+	if (logicalFiles.get('/bbs/index.html')?.diskFile !== '/bbs/index.html.br') loadErrors.push('/bbs/ maps to bbs/index.html, but bbs/index.html.br is not in the bundle');
+	if (!csp['/bbs/']) loadErrors.push('_csp.json has no /bbs/ key');
+	// Unlinked, no bbs.md anywhere; linked, the twin only at the root (a docs page may have its own).
+	for (const p of present) {
+		if (basename(p) !== 'bbs.md' || (bbsLinked && (p === '/bbs.md' || !p.startsWith('/bbs/')))) continue;
+		loadErrors.push(`${p}: ${bbsLinked ? "the BBS's twin ships only at /bbs.md" : 'the BBS is unlinked, so no bbs.md ships'}`);
+	}
+	const sitemapPath = present.has('/sitemap-site.xml') ? '/sitemap-site.xml' : '/sitemap.xml';
+	const sitemaps = ['/sitemap.xml', '/sitemap-site.xml'].filter((p) => present.has(p));
+	if (bbsLinked === true) {
+		if (logicalFiles.get('/bbs.md')?.diskFile !== '/bbs.md.br') loadErrors.push('the BBS is linked, but /bbs.md has no bbs.md.br at the root');
+		if (!present.has(sitemapPath) || !readLogicalUtf8(sitemapPath).includes(`<loc>${SITE}/bbs/</loc>`)) loadErrors.push(`the BBS is linked, but ${sitemapPath} doesn't list ${SITE}/bbs/`);
+		if (!present.has('/llms.txt') || !readLogicalUtf8('/llms.txt').includes(`(${SITE}/bbs.md)`)) loadErrors.push(`the BBS is linked, but /llms.txt doesn't list ${SITE}/bbs.md`);
+	} else if (bbsLinked === false) {
+		for (const from of bbsLinkers) loadErrors.push(`${from}: links the BBS, which is unlinked`);
+		for (const p of sitemaps) if (readLogicalUtf8(p).includes(`${SITE}/bbs`)) loadErrors.push(`${p}: names the BBS, which is unlinked`);
+	}
+	if (present.has('/bbs/index.html')) {
+		const html = readLogicalUtf8('/bbs/index.html');
+		const attr = (attrs, name) => {
+			const m = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, 'i').exec(attrs);
+			return m ? (m[1] ?? m[2] ?? m[3]) : null;
+		};
+		// Every inline script runs only if the page's CSP lists its hash (step 3 builds it from scriptHashes).
+		const hashes = new Set(bundlePages.scriptHashes ?? []);
+		for (const [, attrs, body] of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+			if (attr(attrs, 'src') !== null) continue;
+			const type = (attr(attrs, 'type') ?? '').toLowerCase();
+			if (type && !['module', 'text/javascript', 'application/javascript'].includes(type)) continue; // a data block, such as JSON-LD, never runs
+			const sources = ['sha256', 'sha384', 'sha512'].map((alg) => `'${alg}-${createHash(alg).update(body, 'utf8').digest('base64')}'`);
+			if (!sources.some((s) => hashes.has(s))) loadErrors.push(`/bbs/index.html: an inline script (${sources[0]}) that _pages.json's scriptHashes doesn't list, so the CSP blocks it`);
+		}
+		// Every asset the page names: the app's under /bbs/, the shared chrome at the root.
+		const ASSET_RELS = new Set(['stylesheet', 'modulepreload', 'preload', 'prefetch', 'icon', 'apple-touch-icon', 'mask-icon', 'manifest']);
+		const siteOrigin = new URL(SITE).origin;
+		let assets = 0;
+		for (const [, tag, attrs] of html.matchAll(/<(script|link|img|source|video|audio)\b([^>]*)>/gi)) {
+			const refs =
+				tag.toLowerCase() === 'link'
+					? (attr(attrs, 'rel') ?? '').toLowerCase().split(/\s+/).some((r) => ASSET_RELS.has(r))
+						? [attr(attrs, 'href')]
+						: []
+					: [attr(attrs, 'src'), attr(attrs, 'poster')];
+			for (const ref of refs) {
+				if (ref === null) continue;
+				let url;
+				try {
+					url = new URL(ref, `${SITE}/bbs/`);
+				} catch {
+					loadErrors.push(`/bbs/index.html: names ${ref}, which is not a URL`);
+					continue;
+				}
+				if (url.protocol === 'data:') continue;
+				assets += 1;
+				if (url.origin !== siteOrigin) loadErrors.push(`/bbs/index.html: names ${ref}, which the bundle doesn't serve`);
+				else if (!present.has(decodeURI(url.pathname))) loadErrors.push(`/bbs/index.html: names ${ref}, but ${decodeURI(url.pathname)} is not in the bundle`);
+			}
+		}
+		if (!assets) loadErrors.push('/bbs/index.html names no asset (no script, stylesheet or icon)');
+	}
+	if (loadErrors.length) {
+		cleanupStage();
+		console.error(`build-site.mjs: the BBS fails its load check (${loadErrors.length}):\n  ${loadErrors.slice(0, Number(process.env.BUILD_SITE_SHOW || 40)).join('\n  ')}`);
+		process.exit(1);
+	}
+}
+
 // 5. Publish the fully verified `.br`-only bundle atomically into `OUT`.
 if (!CHECK_ONLY) {
 	const prev = join(OUT_PARENT, `${OUT_NAME}.prev-${process.pid}`);
@@ -366,4 +536,4 @@ if (!CHECK_ONLY) {
 	if (hadOut) rmSync(prev, { recursive: true, force: true });
 }
 const totalMiB = (totalDiskBytes / (1024 * 1024)).toFixed(1);
-console.log(`build-site.mjs: site-dist/ holds ${diskFiles.length} files (${brCount} .br-only text, ${diskFiles.length - brCount} media/manifests, ${totalMiB} MiB; website at /, docs at /docs/), ${Object.keys(csp).length} CSP entries, links OK`);
+console.log(`build-site.mjs: site-dist/ holds ${diskFiles.length} files (${brCount} .br-only text, ${diskFiles.length - brCount} media/manifests, ${totalMiB} MiB; website at /, docs at /docs/${bbsLinked === null ? '' : `, BBS at /bbs/ (${bbsLinked ? 'linked' : 'unlinked'})`}), ${Object.keys(csp).length} CSP entries, links OK`);
