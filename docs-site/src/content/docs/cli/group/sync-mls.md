@@ -16,7 +16,7 @@ Upload KeyPackages, adopt Welcomes, repair broken groups, and re-seal cached Liv
 ## Synopsis
 
 ```sh
-hgy group sync-mls [<grp_id>] [--group <grp_id>] [--upload-key-packages] [--skip-unread]
+hgy group sync-mls [<grp_id>] [--group <grp_id>] [--upload-key-packages] [--skip-unread] [--bookkeeping-only]
 ```
 
 Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
@@ -27,6 +27,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `--group <grp_id>` (optional) — Optional group ID to sync or bootstrap.
 - `--upload-key-packages` (optional) — Force uploading a fresh batch of single-use + last-resort PQ-MLS KeyPackages.
 - `--skip-unread` (optional) — Advance past pending forward MLS commits without first reading unread prior-epoch messages (discards prior-epoch keys under forward secrecy).
+- `--bookkeeping-only` (optional) — Publish already-durable staged KeyPackages and ACK already-durable deferred Welcome IDs without adopting new Welcomes or touching any group epoch (mutually exclusive with <grp_id>, --skip-unread, and --upload-key-packages).
 
 ## Calls
 

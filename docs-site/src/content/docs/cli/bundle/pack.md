@@ -1,0 +1,31 @@
+---
+title: "hgy bundle pack"
+description: "Pack local MLS state and allowlisted companion cursors under unified HGY_HOME into one passphrase-encrypted offline state bundle (zero network calls)."
+kind: cli-command
+status: stable
+since: "release 0.1.12"
+source: generated
+---
+
+Pack local MLS state and allowlisted companion cursors under unified HGY_HOME into one passphrase-encrypted offline state bundle (zero network calls).
+
+**Status:** stable · **Since:** release 0.1.12 or later · **Account:** keystore
+
+**Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+## Synopsis
+
+```sh
+hgy bundle pack --out <path> [--first]
+```
+
+Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
+
+## Arguments and flags
+
+- `--out <path>` (required) — Destination file path for the sealed 0600 HGSTBN01 state bundle (refuses symlinks and protected host files).
+- `--first` (optional) — Initialize bundle-claim.enc, empty index.enc, and staged initial PQ-MLS KeyPackages once on a fresh device (refused if bundle-claim.enc already exists).
+
+## Output and exit codes
+
+With `--json`, stdout is JSON; errors go to stderr as one JSON line in the [error envelope](/api/conventions/errors/). Exit codes `0`–`5` are listed on the [CLI overview](/cli/).

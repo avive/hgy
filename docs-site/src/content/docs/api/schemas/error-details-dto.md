@@ -21,6 +21,7 @@ As returned by the server. A `null`-able field is still always present.
 - `current_state` (string or null, may be omitted)
 - `current_terms` ([`ErrorCurrentTermsDto`](/api/schemas/error-current-terms-dto/) or null, may be omitted)
 - `current_version` (string or null, may be omitted)
+- `event_id` (string or null, may be omitted) — Rejected `evt_…` identifier on `unknown_target_event_id` rejections from `PUT /v1/inbox/markers`.
 - `held_until_ms` (integer or null, may be omitted)
 - `limit` (string or null, may be omitted)
 - `max` (integer or null, may be omitted)
@@ -32,6 +33,7 @@ As returned by the server. A `null`-able field is still always present.
 - `reason` (string or null, may be omitted)
 - `route` (string or null, may be omitted)
 - `size` (integer or null, may be omitted)
+- `target` (string or null, may be omitted) — Canonical unread marker target (`lane:…`, `following`, `dm:…`, `group:…`) on `unknown_target_event_id` rejections from `PUT /v1/inbox/markers`.
 - `tx_hash` (string or null, may be omitted)
 - `until_ms` (integer or null, may be omitted)
 

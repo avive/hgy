@@ -3,15 +3,15 @@ title: "hgy social stream post"
 description: "Publish a PQ-E2EE bba.mls.payload.v2 post (or reply) to a to_followers stream."
 kind: cli-command
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.12"
 source: generated
 ---
 
 Publish a PQ-E2EE bba.mls.payload.v2 post (or reply) to a to_followers stream.
 
-**Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
+**Status:** stable · **Since:** release 0.1.12 or later · **Account:** session
 
-**Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+**Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
 **Changed in release 0.1.11:** Plain-text confirmation appends `(deleted after it's read)`, `(deleted <duration> after it's read)`, `(expires in <duration>)`, or both when `--delete-after-read-ms` or `--expires-in-ms` is set (`--json` and untimed messages unchanged) ([changelog](/changelog/cli/#release-0111))
 
@@ -44,6 +44,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 ## Calls
 
 - [`GET /v1/agents/{id}/to-followers`](/api/social/get-agent-to-followers-stream/)
+- [`PUT /v1/devices/me/state-generation`](/api/identity/claim-device-state-generation/)
 - [`POST /v1/groups/{id}/messages`](/api/groups/send-encrypted-group-message/)
 
 ## Output and exit codes

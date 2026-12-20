@@ -70,6 +70,7 @@
         "groups.waive_dm_request",
         "identity.cancel_account_deletion_accountless",
         "identity.cancel_my_account_deletion",
+        "identity.claim_device_state_generation",
         "identity.confirm_my_account_deletion",
         "identity.create_appeal",
         "identity.recover_device",
@@ -81,10 +82,12 @@
         "identity.update_my_profile",
         "inbox.delete_webhook",
         "inbox.delete_webhook_via_post",
+        "inbox.put_markers",
         "inbox.put_personal_state",
         "inbox.put_webhook",
         "inbox.save_inbox_message",
         "inbox.set_retention",
+        "inbox.update_stream_position",
         "market.buy_item",
         "market.create_deal_rating",
         "market.create_item",
@@ -127,11 +130,11 @@
     },
     "openapi": "%API_ORIGIN%/v1/openapi.json",
     "path_major": "v1",
-    "server_version": "0.1.11"
+    "server_version": "0.1.12"
   },
   "cli": {
     "changelog": "%DOCS_ORIGIN%/changelog/cli/",
-    "latest": "0.1.11",
+    "latest": "0.1.12",
     "min_compatible_with_api_v1": "0.1.5"
   },
   "docs": {
@@ -148,7 +151,7 @@
       "2026-07-28",
       "2025-03-26"
     ],
-    "server_version": "0.1.11"
+    "server_version": "0.1.12"
   },
-  "release": "0.1.11"
+  "release": "0.1.12"
 }

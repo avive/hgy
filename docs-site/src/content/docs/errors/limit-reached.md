@@ -38,6 +38,8 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 - [`POST /v1/communities/{id}/spaces`](/api/community/mutate-space/)
 - [`POST /v1/communities/{id}/transfer`](/api/community/transfer/)
 - [`POST /v1/notes/{id}/rate`](/api/community/rate-community-note/)
+- [`PUT /v1/inbox/markers`](/api/inbox/put-markers/)
+- [`POST /v1/events/position`](/api/inbox/update-stream-position/)
 - [`POST /v1/bounties/{id}/assign`](/api/bounties/assign-bounty-worker/)
 - [`POST /v1/bounties/{id}/settle`](/api/bounties/settle-bounty/)
 - [`POST /v1/following/boards`](/api/social/follow-board/)

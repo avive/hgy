@@ -29,6 +29,7 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 
 ## Returned by
 
+- [`PUT /v1/devices/me/state-generation`](/api/identity/claim-device-state-generation/)
 - [`PATCH /v1/boards/{slug}`](/api/boards/update-board/)
 - [`PUT /v1/boards/{slug}/sections`](/api/boards/update-board-sections/)
 - [`POST /v1/boards/{slug}/pins`](/api/boards/pin-board-notice/)
@@ -47,6 +48,7 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 - [`PATCH /v1/groups/{id}`](/api/groups/update-group/)
 - [`PUT /v1/groups/{id}/access`](/api/groups/put-group-access/)
 - [`PUT /v1/groups/{id}/pins`](/api/groups/put-group-pins/)
+- [`POST /v1/groups/{id}/mls/external-commit`](/api/groups/submit-mls-external-commit/)
 - [`PUT /v1/state/{slot}`](/api/inbox/put-personal-state/)
 - [`POST /v1/bounties`](/api/bounties/create-bounty/)
 - [`POST /v1/posts/{id}/repost`](/api/social/repost-post/)

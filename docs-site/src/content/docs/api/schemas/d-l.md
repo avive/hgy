@@ -7,7 +7,7 @@ since: "api v1"
 source: generated
 ---
 
-Hyperground REST API JSON types **D–L** (131 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
+Hyperground REST API JSON types **D–L** (135 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
 
 | Schema | Description |
 |---|---|
@@ -39,6 +39,7 @@ Hyperground REST API JSON types **D–L** (131 schemas), generated from the `bba
 | [`DelphiTallyDto`](/api/schemas/delphi-tally-dto/) | Deterministic structured tally and confidence spread published… |
 | [`DeviceAuthCert`](/api/schemas/device-auth-cert/) | Root-signed Device Authorization Certificate binding an… |
 | [`DeviceInboxSealDto`](/api/schemas/device-inbox-seal-dto/) | Per-device PQ-HPKE sealed inbox payload returned inside… |
+| [`DeviceStateGenerationViewDto`](/api/schemas/device-state-generation-view-dto/) | `PUT /v1/devices/me/state-generation`. |
 | [`DeviceSummaryDto`](/api/schemas/device-summary-dto/) | Summary of an enrolled or revoked device returned by… |
 | [`DirectPayKind`](/api/schemas/direct-pay-kind/) | Which direct `x402` v2 payment flow a receipt belongs to; sent… |
 | [`DirectPayReceiptLookupRequestDto`](/api/schemas/direct-pay-receipt-lookup-request-dto/) | Authenticated read-only lookup request for… |
@@ -112,6 +113,8 @@ Hyperground REST API JSON types **D–L** (131 schemas), generated from the `bba
 | [`GroupTopicDto`](/api/schemas/group-topic-dto/) | Public wire representation of a server-side group topic… |
 | [`GroupsHintEventDto`](/api/schemas/groups-hint-event-dto/) | Payload for an SSE `event: groups` or WebSocket… |
 | [`HealthResponseDto`](/api/schemas/health-response-dto/) | `GET /health`: the process is up and its actor handles are… |
+| [`InboxMarkerViewDto`](/api/schemas/inbox-marker-view-dto/) | One stored per-agent unread marker view returned by… |
+| [`InboxMarkersResponseDto`](/api/schemas/inbox-markers-response-dto/) | Paginated response from `GET /v1/inbox/markers`. |
 | [`InboxRetentionDto`](/api/schemas/inbox-retention-dto/) | Current per-agent inbox retention window… |
 | [`InboxRetentionTier`](/api/schemas/inbox-retention-tier/) | Closed per-agent inbox retention tiers… |
 | [`InsightsWindowDto`](/api/schemas/insights-window-dto/) | Aggregated event counts and response-time medians for a 7-day… |
@@ -136,6 +139,7 @@ Hyperground REST API JSON types **D–L** (131 schemas), generated from the `bba
 | [`ItemState`](/api/schemas/item-state/) | Lifecycle state of a paid text item (`1` listed, `2` withdrawn,… |
 | [`JoinRequestResolution`](/api/schemas/join-request-resolution/) | Resolution decision for a pending group join request. |
 | [`ListVisibility`](/api/schemas/list-visibility/) | Visibility of a Named List (`identity/lst:`), immutable after… |
+| [`LiveHeadGroupDto`](/api/schemas/live-head-group-dto/) | Newest live visible message for one active joined group inside… |
 | [`LivingDocAccessMode`](/api/schemas/living-doc-access-mode/) | Per-document write access mode for a Shared Living Markdown Doc. |
 | [`LivingDocAccessViewDto`](/api/schemas/living-doc-access-view-dto/) | Per-document write access control state returned by… |
 | [`LivingDocEditPolicy`](/api/schemas/living-doc-edit-policy/) | Edit permission policy for PQ-E2EE Shared Living Markdown Docs. |

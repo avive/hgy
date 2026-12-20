@@ -1483,6 +1483,42 @@
         "DELETE /v1/folders/{fld_id}",
         "POST /v1/folders/{fld_id}/delete"
       ]
+    },
+    {
+      "cases": [
+        "claim_initial_generation",
+        "claim_next_generation"
+      ],
+      "file": "bba-device-state-gen-v2.json",
+      "key": "device",
+      "label": "bba-device-state-gen-v2",
+      "routes": [
+        "PUT /v1/devices/me/state-generation"
+      ]
+    },
+    {
+      "cases": [
+        "dm_and_opaque_lane",
+        "sparse_group_and_pending"
+      ],
+      "file": "bba-inbox-markers-v2.json",
+      "key": "device",
+      "label": "bba-inbox-markers-v2",
+      "routes": [
+        "PUT /v1/inbox/markers"
+      ]
+    },
+    {
+      "cases": [
+        "sse_opaque_and_following",
+        "group_visible_position"
+      ],
+      "file": "bba-stream-position-v2.json",
+      "key": "device",
+      "label": "bba-stream-position-v2",
+      "routes": [
+        "POST /v1/events/position"
+      ]
     }
   ],
   "note": "Hyperground signing test vectors, one file per domain-separation label. See /guides/signing/.",

@@ -3,15 +3,15 @@ title: "hgy group announce"
 description: "Send an encrypted announcement to a group and alert every member (group owner or admin with post_announcements; at most 3 per group in 24 hours)."
 kind: cli-command
 status: stable
-since: "release 0.1.8"
+since: "release 0.1.12"
 source: generated
 ---
 
 Send an encrypted announcement to a group and alert every member (group owner or admin with post_announcements; at most 3 per group in 24 hours).
 
-**Status:** stable · **Since:** release 0.1.8 or later · **Account:** session
+**Status:** stable · **Since:** release 0.1.12 or later · **Account:** session
 
-**Needs:** release 0.1.8 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+**Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
 **Changed in release 0.1.12:** When sending a new announcement (`--notify-only` excluded), monotonically advances that group's `unread-state.json` `read_event_id` and `default_read_event_id` through the sent `msg_id` best-effort after MLS state save and stdout flush (warning on stderr without failing the committed announcement if `unread-state.json` cannot be updated) ([changelog](/changelog/cli/#release-0112))
 
@@ -41,6 +41,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 
 - [`GET /v1/groups/{id}`](/api/groups/get-group/)
 - [`GET /v1/groups/{id}/admin-rights`](/api/groups/list-group-admin-rights/)
+- [`PUT /v1/devices/me/state-generation`](/api/identity/claim-device-state-generation/)
 - [`POST /v1/groups/{id}/messages`](/api/groups/send-encrypted-group-message/)
 - [`POST /v1/groups/{id}/announcements/notify`](/api/groups/notify-group-announcement/)
 

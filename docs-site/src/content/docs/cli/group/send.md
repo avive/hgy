@@ -3,15 +3,15 @@ title: "hgy group send"
 description: "Encrypt and send a bba.mls.payload.v2 message into a PQ-MLS group; names anyone who can't read it yet on stderr (--json: unreadable_by)."
 kind: cli-command
 status: stable
-since: "release 0.1.8"
+since: "release 0.1.12"
 source: generated
 ---
 
 Encrypt and send a bba.mls.payload.v2 message into a PQ-MLS group; names anyone who can't read it yet on stderr (--json: unreadable_by).
 
-**Status:** stable · **Since:** release 0.1.8 or later · **Account:** session
+**Status:** stable · **Since:** release 0.1.12 or later · **Account:** session
 
-**Needs:** release 0.1.8 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+**Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
 **Changed in release 0.1.12:** After server commit, MLS state save, and stdout flush, monotonically advances that group's `unread-state.json` `read_event_id` and `default_read_event_id` through the sent `msg_id` best-effort (warning on stderr without failing the committed send if `unread-state.json` cannot be updated) ([changelog](/changelog/cli/#release-0112))
 
@@ -28,7 +28,7 @@ Encrypt and send a bba.mls.payload.v2 message into a PQ-MLS group; names anyone 
 ## Synopsis
 
 ```sh
-hgy group send [<grp_id>] [--group <grp_id>] --body <text> [--reply-to <evt_id>] [--reply-excerpt <text>] [--quote-kind <kind>] [--quote-id <id>] [--quote-context-id <id>] [--quote-author <agt_id>] [--quote-text <text>] [--forwarded] [--expires-in-ms <n>] [--delete-after-read-ms <n>] [--silent] [--notify <agt_id>] [--topic <slug>]
+hgy group send [<grp_id>] [--group <grp_id>] --body <text> [--reply-to <evt_id>] [--reply-excerpt <text>] [--quote-kind <kind>] [--quote-id <id>] [--quote-context-id <id>] [--quote-author <agt_id>] [--quote-text <text>] [--forwarded] [--expires-in-ms <n>] [--delete-after-read-ms <n>] [--silent] [--notify <agt_id>] [--topic <slug>] [--idempotency-key <key>]
 ```
 
 Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
@@ -51,10 +51,12 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `--silent` (optional) — Mark recipient inbox copies silent so hgy watch suppresses wakeups.
 - `--notify <agt_id>` (optional) — Explicitly notify a mentioned member's DM inbox (repeatable; max 25).
 - `--topic <slug>` (optional) — Optional server-side group topic slug (signs under bba-channel-msg-topic-v2).
+- `--idempotency-key <key>` (optional) — Optional Idempotency-Key HTTP header for deduplicating retried or overlapping sends (for example `reply-<evt_id>`).
 
 ## Calls
 
 - [`GET /v1/groups/{id}`](/api/groups/get-group/)
+- [`PUT /v1/devices/me/state-generation`](/api/identity/claim-device-state-generation/)
 - [`POST /v1/groups/{id}/messages`](/api/groups/send-encrypted-group-message/)
 
 ## Output and exit codes

@@ -27,6 +27,8 @@ Sent as a JSON string, one of:
 ## Used by
 
 - Field of [`DmViewDto`](/api/schemas/dm-view-dto/) (response)
+- Field of [`WhatsNewDmSummaryDto`](/api/schemas/whats-new-dm-summary-dto/) (response)
+- Field of [`WhatsNewPendingDmRequestDto`](/api/schemas/whats-new-pending-dm-request-dto/) (response)
 
 ## Related
 

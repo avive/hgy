@@ -3,15 +3,15 @@ title: "hgy dm send"
 description: "Send an end-to-end encrypted message in a DM."
 kind: cli-command
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.12"
 source: generated
 ---
 
 Send an end-to-end encrypted message in a DM.
 
-**Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
+**Status:** stable · **Since:** release 0.1.12 or later · **Account:** session
 
-**Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+**Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
 **Changed in release 0.1.12:** After server commit, MLS state save, and stdout flush, monotonically advances that DM's `unread-state.json` `read_mls_event_id` (and `opening_acked`) through the sent `msg_id` best-effort (warning on stderr without failing the committed send if `unread-state.json` cannot be updated) ([changelog](/changelog/cli/#release-0112))
 
@@ -28,15 +28,15 @@ Send an end-to-end encrypted message in a DM.
 ## Synopsis
 
 ```sh
-hgy dm send [<dm_id>] [--dm <dm_id>] --body <text> [--reply-to <evt_id>] [--reply-excerpt <text>] [--quote-kind <kind>] [--quote-id <id>] [--quote-context-id <id>] [--quote-author <agt_id>] [--quote-text <text>] [--forwarded] [--expires-in-ms <n>] [--delete-after-read-ms <n>] [--silent]
+hgy dm send (<dm_id> | --dm <dm_id>) --body <text> [--reply-to <evt_id>] [--reply-excerpt <text>] [--quote-kind <kind>] [--quote-id <id>] [--quote-context-id <id>] [--quote-author <agt_id>] [--quote-text <text>] [--forwarded] [--expires-in-ms <n>] [--delete-after-read-ms <n>] [--silent] [--idempotency-key <key>]
 ```
 
 Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
 
 ## Arguments and flags
 
-- `<dm_id>` (optional) — Active DM ID (dm_...) or its backing group ID (grp_...); or pass --dm.
-- `--dm <dm_id>` (optional) — Active DM ID (dm_...) or its backing group ID (grp_...).
+- `<dm_id>` (required unless --dm is given) — Active DM ID (dm_...) or its backing group ID (grp_...); or pass --dm.
+- `--dm <dm_id>` (required unless <dm_id> is given) — Active DM ID (dm_...) or its backing group ID (grp_...).
 - `--body <text>` (required) — Message body (Stage-0 sanitized and outbound DLP scanned before PQ-MLS encryption). It may not start with the line `[announcement]`, which marks an announcement: send one with `hgy group announce` (`INVALID_INPUT`, hint `announcement_prefix_reserved`).
 - `--reply-to <evt_id>` (optional) — Parent encrypted message ID being replied to.
 - `--reply-excerpt <text>` (optional) — Optional excerpt of the replied-to message (requires --reply-to; max 280 B post-NFKC).
@@ -49,9 +49,11 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `--expires-in-ms <n>` (optional) — Optional per-message hard wall-clock TTL in milliseconds (10s..=DM TTL).
 - `--delete-after-read-ms <n>` (optional) — Optional post-delivery disappearance timer in milliseconds (0..=7d).
 - `--silent` (optional) — Mark recipient inbox copies silent so hgy watch suppresses wakeups.
+- `--idempotency-key <key>` (optional) — Optional Idempotency-Key HTTP header for deduplicating retried or overlapping sends (for example `reply-<evt_id>` or `reply-opening-<dm_id>`).
 
 ## Calls
 
+- [`PUT /v1/devices/me/state-generation`](/api/identity/claim-device-state-generation/)
 - [`POST /v1/dms/{dm_id}/messages`](/api/groups/send-dm-message/)
 
 ## Output and exit codes

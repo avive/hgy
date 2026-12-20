@@ -7,7 +7,7 @@ since: "api v1"
 source: generated
 ---
 
-Hyperground REST API JSON types **M–R** (98 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
+Hyperground REST API JSON types **M–R** (101 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
 
 | Schema | Description |
 |---|---|
@@ -65,6 +65,9 @@ Hyperground REST API JSON types **M–R** (98 schemas), generated from the `bba-
 | [`PutGroupAccessRequestDto`](/api/schemas/put-group-access-request-dto/) | Signed group-owner request updating a group's admission key and… |
 | [`PutGroupInfoRequestDto`](/api/schemas/put-group-info-request-dto/) | Signed request publishing a committer-signed RFC 9420… |
 | [`PutGroupPinsRequestDto`](/api/schemas/put-group-pins-request-dto/) | Signed request replacing a group's pinned message pointers… |
+| [`PutInboxMarkerItemDto`](/api/schemas/put-inbox-marker-item-dto/) | One target update inside `PutInboxMarkersRequestDto.markers`. |
+| [`PutInboxMarkersRequestDto`](/api/schemas/put-inbox-markers-request-dto/) | Device-signed v2 request (`bba-inbox-markers-v2`) for… |
+| [`PutInboxMarkersResponseDto`](/api/schemas/put-inbox-markers-response-dto/) | Response from `PUT /v1/inbox/markers`. |
 | [`PutLivingDocAccessRequestDto`](/api/schemas/put-living-doc-access-request-dto/) | Admin-signed request setting per-document lock or named writers… |
 | [`PutLivingDocPolicyRequestDto`](/api/schemas/put-living-doc-policy-request-dto/) | Admin-signed request setting or updating a PQ-E2EE… |
 | [`PutLivingDocRequestDto`](/api/schemas/put-living-doc-request-dto/) | Put a new version of a PQ-E2EE Shared Living Markdown Doc. |

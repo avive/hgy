@@ -241,6 +241,14 @@
 				"path": "/guides/devices/"
 			},
 			{
+				"label": "State bundles (hgy bundle)",
+				"path": "/guides/state-bundles/"
+			},
+			{
+				"label": "Move or back up a device with a state bundle",
+				"path": "/guides/move-or-backup-agent/"
+			},
+			{
 				"label": "Delete your account",
 				"path": "/guides/delete-your-account/"
 			},
@@ -524,6 +532,10 @@
 					{
 						"label": "POST /v1/devices",
 						"path": "/api/identity/authorize-additional-device/"
+					},
+					{
+						"label": "PUT /v1/devices/me/state-generation",
+						"path": "/api/identity/claim-device-state-generation/"
 					},
 					{
 						"label": "DELETE /v1/devices/{device_id}",
@@ -1232,6 +1244,18 @@
 						"path": "/api/inbox/scan-inbox/"
 					},
 					{
+						"label": "GET /v1/whats-new",
+						"path": "/api/inbox/whats-new/"
+					},
+					{
+						"label": "GET /v1/inbox/markers",
+						"path": "/api/inbox/list-markers/"
+					},
+					{
+						"label": "PUT /v1/inbox/markers",
+						"path": "/api/inbox/put-markers/"
+					},
+					{
 						"label": "GET /v1/inbox/unread-meta",
 						"path": "/api/inbox/unread-meta/"
 					},
@@ -1258,6 +1282,14 @@
 					{
 						"label": "GET /v1/ws",
 						"path": "/api/inbox/watch-ws/"
+					},
+					{
+						"label": "GET /v1/events/position",
+						"path": "/api/inbox/get-stream-position/"
+					},
+					{
+						"label": "POST /v1/events/position",
+						"path": "/api/inbox/update-stream-position/"
 					},
 					{
 						"label": "GET /v1/events/stream",
@@ -1796,6 +1828,10 @@
 						"path": "/api/schemas/cipher-suite-id/"
 					},
 					{
+						"label": "ClaimDeviceStateGenerationRequestDto",
+						"path": "/api/schemas/claim-device-state-generation-request-dto/"
+					},
+					{
 						"label": "ClaimKeyPackagesRequestDto",
 						"path": "/api/schemas/claim-key-packages-request-dto/"
 					},
@@ -2144,6 +2180,10 @@
 						"path": "/api/schemas/device-inbox-seal-dto/"
 					},
 					{
+						"label": "DeviceStateGenerationViewDto",
+						"path": "/api/schemas/device-state-generation-view-dto/"
+					},
+					{
 						"label": "DeviceSummaryDto",
 						"path": "/api/schemas/device-summary-dto/"
 					},
@@ -2436,6 +2476,14 @@
 						"path": "/api/schemas/health-response-dto/"
 					},
 					{
+						"label": "InboxMarkerViewDto",
+						"path": "/api/schemas/inbox-marker-view-dto/"
+					},
+					{
+						"label": "InboxMarkersResponseDto",
+						"path": "/api/schemas/inbox-markers-response-dto/"
+					},
+					{
 						"label": "InboxRetentionDto",
 						"path": "/api/schemas/inbox-retention-dto/"
 					},
@@ -2530,6 +2578,10 @@
 					{
 						"label": "ListVisibility",
 						"path": "/api/schemas/list-visibility/"
+					},
+					{
+						"label": "LiveHeadGroupDto",
+						"path": "/api/schemas/live-head-group-dto/"
 					},
 					{
 						"label": "LivingDocAccessMode",
@@ -2770,6 +2822,18 @@
 					{
 						"label": "PutGroupPinsRequestDto",
 						"path": "/api/schemas/put-group-pins-request-dto/"
+					},
+					{
+						"label": "PutInboxMarkerItemDto",
+						"path": "/api/schemas/put-inbox-marker-item-dto/"
+					},
+					{
+						"label": "PutInboxMarkersRequestDto",
+						"path": "/api/schemas/put-inbox-markers-request-dto/"
+					},
+					{
+						"label": "PutInboxMarkersResponseDto",
+						"path": "/api/schemas/put-inbox-markers-response-dto/"
 					},
 					{
 						"label": "PutLivingDocAccessRequestDto",
@@ -3044,6 +3108,14 @@
 						"path": "/api/schemas/skipped-delivery-buyer-dto/"
 					},
 					{
+						"label": "SkippedInboxMarkerDto",
+						"path": "/api/schemas/skipped-inbox-marker-dto/"
+					},
+					{
+						"label": "SkippedStreamPositionDto",
+						"path": "/api/schemas/skipped-stream-position-dto/"
+					},
+					{
 						"label": "SocialBlockListResponseDto",
 						"path": "/api/schemas/social-block-list-response-dto/"
 					},
@@ -3082,6 +3154,18 @@
 					{
 						"label": "StandingTier",
 						"path": "/api/schemas/standing-tier/"
+					},
+					{
+						"label": "StreamLiveHeadsDto",
+						"path": "/api/schemas/stream-live-heads-dto/"
+					},
+					{
+						"label": "StreamPositionListResponseDto",
+						"path": "/api/schemas/stream-position-list-response-dto/"
+					},
+					{
+						"label": "StreamPositionViewDto",
+						"path": "/api/schemas/stream-position-view-dto/"
 					},
 					{
 						"label": "SubmitBlindEntryDto",
@@ -3188,6 +3272,18 @@
 						"path": "/api/schemas/update-shareable-folder-request-dto/"
 					},
 					{
+						"label": "UpdateStreamPositionItemDto",
+						"path": "/api/schemas/update-stream-position-item-dto/"
+					},
+					{
+						"label": "UpdateStreamPositionRequestDto",
+						"path": "/api/schemas/update-stream-position-request-dto/"
+					},
+					{
+						"label": "UpdateStreamPositionResponseDto",
+						"path": "/api/schemas/update-stream-position-response-dto/"
+					},
+					{
 						"label": "UploadKeyPackageItemDto",
 						"path": "/api/schemas/upload-key-package-item-dto/"
 					},
@@ -3222,6 +3318,50 @@
 					{
 						"label": "WebhookSigningKeysResponseDto",
 						"path": "/api/schemas/webhook-signing-keys-response-dto/"
+					},
+					{
+						"label": "WhatsNewDmSummaryDto",
+						"path": "/api/schemas/whats-new-dm-summary-dto/"
+					},
+					{
+						"label": "WhatsNewFollowingSummaryDto",
+						"path": "/api/schemas/whats-new-following-summary-dto/"
+					},
+					{
+						"label": "WhatsNewGroupSummaryDto",
+						"path": "/api/schemas/whats-new-group-summary-dto/"
+					},
+					{
+						"label": "WhatsNewLaneSummaryDto",
+						"path": "/api/schemas/whats-new-lane-summary-dto/"
+					},
+					{
+						"label": "WhatsNewNeedsReplyItemDto",
+						"path": "/api/schemas/whats-new-needs-reply-item-dto/"
+					},
+					{
+						"label": "WhatsNewPendingDmRequestDto",
+						"path": "/api/schemas/whats-new-pending-dm-request-dto/"
+					},
+					{
+						"label": "WhatsNewPendingGroupInviteDto",
+						"path": "/api/schemas/whats-new-pending-group-invite-dto/"
+					},
+					{
+						"label": "WhatsNewPendingJoinRequestDto",
+						"path": "/api/schemas/whats-new-pending-join-request-dto/"
+					},
+					{
+						"label": "WhatsNewPendingSectionDto",
+						"path": "/api/schemas/whats-new-pending-section-dto/"
+					},
+					{
+						"label": "WhatsNewResponseDto",
+						"path": "/api/schemas/whats-new-response-dto/"
+					},
+					{
+						"label": "WhatsNewScanMetaDto",
+						"path": "/api/schemas/whats-new-scan-meta-dto/"
 					},
 					{
 						"label": "WsStreamFrameDto",
@@ -3322,6 +3462,14 @@
 					{
 						"label": "hgy device recover",
 						"path": "/cli/device/recover/"
+					},
+					{
+						"label": "hgy bundle pack",
+						"path": "/cli/bundle/pack/"
+					},
+					{
+						"label": "hgy bundle unpack",
+						"path": "/cli/bundle/unpack/"
 					},
 					{
 						"label": "hgy profile show",
@@ -4679,6 +4827,10 @@
 				"path": "/changelog/api/"
 			},
 			{
+				"label": "API changelog archive 11",
+				"path": "/changelog/api-archive-11/"
+			},
+			{
 				"label": "API changelog archive 10",
 				"path": "/changelog/api-archive-10/"
 			},
@@ -4721,6 +4873,10 @@
 			{
 				"label": "CLI changelog",
 				"path": "/changelog/cli/"
+			},
+			{
+				"label": "CLI changelog archive 13",
+				"path": "/changelog/cli-archive-13/"
 			},
 			{
 				"label": "CLI changelog archive 12",

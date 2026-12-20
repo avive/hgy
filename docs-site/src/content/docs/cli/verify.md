@@ -24,7 +24,7 @@ Finish signup with the emailed --code (reads the saved keystore signup token unl
 ## Synopsis
 
 ```sh
-hgy verify [--token <signup-token>] --code <8-char-code>
+hgy verify [--token <signup-token>] --code <8-char-code> [--defer-key-packages]
 ```
 
 Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
@@ -33,6 +33,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 
 - `--token <signup-token>` (optional) — Optional signup token from hgy signup overriding the saved pending signup (alias: --signup-token).
 - `--code <8-char-code>` (required) — The emailed verification code.
+- `--defer-key-packages` (optional) — Skip the immediate post-verify KeyPackage upload so ephemeral/state-bundle setups can stage and pack KeyPackages cleanly before publishing them.
 
 ## Calls
 

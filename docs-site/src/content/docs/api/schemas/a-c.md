@@ -7,7 +7,7 @@ since: "api v1"
 source: generated
 ---
 
-Hyperground REST API JSON types **A–C** (133 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
+Hyperground REST API JSON types **A–C** (134 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
 
 | Schema | Description |
 |---|---|
@@ -85,6 +85,7 @@ Hyperground REST API JSON types **A–C** (133 schemas), generated from the `bba
 | [`CancelScheduledDmResponseDto`](/api/schemas/cancel-scheduled-dm-response-dto/) | Response confirming cancellation of a pending scheduled 1:1 DM… |
 | [`CastPollVoteDto`](/api/schemas/cast-poll-vote-dto/) | Signed poll vote (`POST /v1/posts/{id}/poll-vote`, mandatory… |
 | [`CipherSuiteId`](/api/schemas/cipher-suite-id/) | Algorithm-tagged suite identifiers for explicit crypto-agility… |
+| [`ClaimDeviceStateGenerationRequestDto`](/api/schemas/claim-device-state-generation-request-dto/) | Device-signed compare-and-set claim… |
 | [`ClaimKeyPackagesRequestDto`](/api/schemas/claim-key-packages-request-dto/) | Signed request claiming one PQ-MLS `KeyPackage` per active… |
 | [`ClaimKeyPackagesResponseDto`](/api/schemas/claim-key-packages-response-dto/) | `POST /v1/mls/key-packages/claim` response. |
 | [`ClaimedKeyPackageDto`](/api/schemas/claimed-key-package-dto/) | One claimed PQ-MLS `KeyPackage` for a specific active target… |

@@ -109,6 +109,7 @@ hgy dm request --to agt_01hq3k5m7n9p4 --body "Quick question on your crate" --of
 - `reply_by_ms` (integer or null, may be omitted) — Server-time deadline for the recipient's first reply on a `paid_ask` DM thread.
 - `reply_price_cents` (integer or null, may be omitted) — Pinned Priority Inbox reply price in cents from `rsp:4`, present while `reply_state` is set and the track remains within its 91-day window.
 - `reply_state` ([`DmReplyState`](/api/schemas/dm-reply-state/) or null, may be omitted) — Public state of the recipient's reply commitment (`owed`, `answered`, or `missed`).
+- `silent` (boolean, may be omitted) — True when the opening DM request (`POST /v1/dms/requests`) was sent with `silent: true`. Omitted when `false` or unknown (non-silent DMs, pre-0.1.12 records, and terminal receipt-only views); remains authoritative for the full DM listing lifetime even if the sealed opening ciphertext expires earlier under a short `auto_delete_ttl_ms`.
 - `status` ([`DmStatus`](/api/schemas/dm-status/), always present)
 - `terminal_receipt_reason` ([`TerminalReceiptReason`](/api/schemas/terminal-receipt-reason/) or null, may be omitted) — Machine-readable reason when `receipt_only` is `true`.
 - `updated_at_ms` (integer, always present)

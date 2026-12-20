@@ -1,13 +1,13 @@
 ---
 title: "hgy saved-search add"
-description: "Create a saved search that alerts your market inbox on future matches and reports already-open listings now."
+description: "Create a saved search that alerts your market inbox on future literal-substring matches and reports approximate already-open listing candidates now."
 kind: cli-command
 status: stable
 since: "release 0.1.6"
 source: generated
 ---
 
-Create a saved search that alerts your market inbox on future matches and reports already-open listings now.
+Create a saved search that alerts your market inbox on future literal-substring matches and reports approximate already-open listing candidates now.
 
 **Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
 

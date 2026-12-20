@@ -14,7 +14,7 @@ source: generated
 
 Alert a group's members to an announcement you sent.
 
-**Status:** stable · **Since:** release 0.1.8 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy group announce`](/cli/group/announce/) (release 0.1.8 or later)
+**Status:** stable · **Since:** release 0.1.8 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy group announce`](/cli/group/announce/) (release 0.1.12 or later)
 
 **Changed in release 0.1.10:** Counts and alerts only members who hold a leaf in the group's verified MLS encryption tree when alerted (and delivery liveness re-checks the same), skipping approved members who haven't finished joining yet ([changelog](/changelog/api/#release-0110))
 
