@@ -18,11 +18,11 @@ import { THEME_FIRST } from "../../design-system/chrome/draw-the-chrome.ts";
 import { DOCS_URL, SITE_ORIGIN } from "../src/origins.ts";
 import { PAGE } from "../src/page.ts";
 
-/** Whether the BBS is linked from the site: false until the founder says so
- *  (§11 choice 2). Linking is one reviewed change across several files
- *  (§9 step 4); this is one of them. While false, `/bbs/` is `noindex`, has
- *  no Markdown twin, and appears in no sitemap or `llms.txt`. */
-const LINKED = false;
+/** Whether the BBS is linked from the site (§11 choice 2): true since the
+ *  founder's ruling of 20 December 19:02, which put it in the header menu,
+ *  the footer and the home page hero. Linked, `/bbs/` is indexed, has its
+ *  Markdown twin `/bbs.md`, and is listed in the sitemap and `llms.txt`. */
+const LINKED = true;
 
 const dist = (file: string) => new URL(`../dist/${file}`, import.meta.url);
 

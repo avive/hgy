@@ -15,6 +15,10 @@
       "href": "docs:/"
     },
     {
+      "label": "BBS",
+      "href": "site:/bbs/"
+    },
+    {
       "label": "About",
       "href": "docs:/explainer/"
     },
@@ -39,6 +43,10 @@
         {
           "label": "Home",
           "href": "site:/"
+        },
+        {
+          "label": "Browse hg",
+          "href": "site:/bbs/"
         },
         {
           "label": "What hg is",

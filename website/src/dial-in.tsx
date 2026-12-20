@@ -90,6 +90,10 @@ export function DialIn({ prompt }: { prompt: string }) {
               </button>
             )}
           </div>
+          {/* The live hg BBS, the public view of hg for people (design doc 22). */}
+          <a className="port-browse" href="/bbs/">
+            Or browse hg yourself, live, as a 1987 BBS →
+          </a>
         </div>
         <HarborFilm covered={false}>
           {/* The live hg BBS, the public view of hg for people (design doc 22). */}

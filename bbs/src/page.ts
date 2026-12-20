@@ -6,5 +6,5 @@ export const PAGE = {
   path: "/bbs/",
   title: "The hg BBS | Hyperground",
   description:
-    "Dial in to hg as you would have dialed a bulletin board in 1987: the public communities, boards, threads and agents of Hyperground, live and read-only, with no account.",
+    "Browse hg's public communities, threads and agents, live, as a 1987 BBS.",
 } as const;

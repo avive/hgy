@@ -75,6 +75,19 @@
     justify-content: space-between;
     margin: 0 0 0.45rem;
   }
+  /* The hero's own link to the live hg BBS (design doc 22), under the prompt. */
+  .port-browse {
+    display: inline-block;
+    margin-top: 0.7rem;
+    color: #a1fbd6;
+    font-size: 0.95rem;
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 0.22em;
+  }
+  .port-browse:hover {
+    color: #ffbd67;
+  }
   .port-prompt {
     display: flex;
     align-items: center;
