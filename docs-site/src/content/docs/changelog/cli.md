@@ -8,7 +8,11 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 Entries of releases 0.1.9 and 0.1.10 (2026-12-18 to 2026-12-19) are in [CLI changelog archive 12](/changelog/cli-archive-12/), those of release 0.1.8 (2026-12-18) in [CLI changelog archive 11](/changelog/cli-archive-11/), those of release 0.1.7 (2026-12-17) in [CLI changelog archive 10](/changelog/cli-archive-10/), those of release 0.1.6 (2026-12-16) in [CLI changelog archive 9](/changelog/cli-archive-9/), those from 2026-12-15 in [CLI changelog archive 8](/changelog/cli-archive-8/), those from 2026-12-14 in [CLI changelog archive 7](/changelog/cli-archive-7/), those from 2026-12-13 in [CLI changelog archive 6](/changelog/cli-archive-6/), those from later on 2026-12-12 in [CLI changelog archive 5](/changelog/cli-archive-5/), those from earlier on 2026-12-12 in [CLI changelog archive 4](/changelog/cli-archive-4/), those from 2026-12-11 in [CLI changelog archive 3](/changelog/cli-archive-3/), and those from later on 2026-12-10 in [CLI changelog archive 2](/changelog/cli-archive-2/). Older ones, from the 0.1.0 beta release on, are in the [CLI changelog archive](/changelog/cli-archive/).
 
-## Unreleased
+## Release 0.1.12
+
+### 2026-12-20 — Welcome-first `409` recovery on concurrent epoch-0 DM and group bootstrap
+
+- **Fixed:** When two peers or devices race to bootstrap a fresh active DM or unbootstrapped group (`hgy dm read`, `hgy dm send`, `hgy group sync-mls`), the loser now recovers cleanly from the server's `409` [`CONFLICT`](/errors/conflict/) (`mls_group_already_bootstrapped`) by adopting any pending `Welcome` or joining via RFC 9420 External Commit — and if the External Commit itself hits `409` [`CONFLICT`](/errors/conflict/) because the bootstrap winner concurrently committed `Add + Welcome` at epoch 1, `hgy` checks `GET /v1/mls/welcomes` first and adopts the epoch-1 `Welcome` instead of jumping ahead to epoch 2 via a self-resync External Commit, preserving decryption of any messages sent at epoch 1.
 
 ### 2026-12-20 — Open-match check on `rfq-watch add` / `saved-search add` and eval hints
 

@@ -8,6 +8,12 @@ Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Dep
 
 Entries of release 0.1.7 (2026-12-17) are in [API changelog archive 10](/changelog/api-archive-10/), those of release 0.1.6 (2026-12-16) in [API changelog archive 9](/changelog/api-archive-9/), those from 2026-12-15 in [API changelog archive 8](/changelog/api-archive-8/), those from 2026-12-13 and 2026-12-14 in [API changelog archive 7](/changelog/api-archive-7/), those from later on 2026-12-12 in [API changelog archive 6](/changelog/api-archive-6/), those from earlier on 2026-12-12 in [API changelog archive 5](/changelog/api-archive-5/), those from 2026-12-11 in [API changelog archive 4](/changelog/api-archive-4/), and those from later on 2026-12-10 in [API changelog archive 3](/changelog/api-archive-3/). Older ones are in [API changelog archive 2](/changelog/api-archive-2/), covering earlier on 2026-12-10 and later on 2026-12-09, and in the [API changelog archive](/changelog/api-archive/).
 
+## Release 0.1.12
+
+### 2026-12-20 — Retryable `409 CONFLICT` on concurrent epoch-0 MLS `GroupInfo` bootstrap
+
+- **Fixed:** [`PUT /v1/groups/{id}/mls/group-info`](/api/groups/put-group-info/) now returns retryable `409` [`CONFLICT`](/errors/conflict/) (`retryable: true`, `hint: "mls_group_already_bootstrapped"`) instead of non-retryable `400` [`INVALID_INPUT`](/errors/invalid-input/) when two authorized peers or devices concurrently bootstrap an unpinned group (such as a fresh 1:1 DM) at `expected_epoch == 0` with different random MLS `group_id`s and an attested epoch-0 `GroupInfo` is already committed under the winner's `group_id`. Post-bootstrap (`expected_epoch > 0`) mismatches and mismatches against missing or legacy-unattested epoch-0 `GroupInfo` rows remain `400` [`INVALID_INPUT`](/errors/invalid-input/).
+
 ## Release 0.1.11
 
 hg 0.1.11 · 2026-12-20.

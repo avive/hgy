@@ -59,6 +59,12 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Route("groups.put_group_info"),
+        version: "0.1.12",
+        release: "0.1.12",
+        line: "At epoch 0, if another peer or device already pinned a different MLS `group_id` with an attested epoch-0 `GroupInfo`, returns retryable `409 CONFLICT` (`hint: \"mls_group_already_bootstrapped\"`) instead of `400 INVALID_INPUT` so racing clients fetch `GET /v1/groups/{id}/mls/group-info` and join; post-bootstrap (`expected_epoch > 0`) and unattested/missing `GroupInfo` mismatches stay `400 INVALID_INPUT`.",
+    },
+    Change {
         item: Item::Command("dm list"),
         version: "0.1.11",
         release: "0.1.11",

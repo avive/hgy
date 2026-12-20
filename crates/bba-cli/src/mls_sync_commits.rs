@@ -36,6 +36,17 @@ use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 /// automatically into sequential commits of at most this many devices.
 const MAX_DEVICES_PER_ADD_COMMIT: usize = 64;
 
+/// Outcome of [`MlsSession::join_via_external_commit_or_adopt_welcome`].
+pub(crate) enum ExternalJoinOutcome {
+    /// Joined the group by committing an RFC 9420 External Commit.
+    ExternalCommit(Box<MlsGroup>),
+    /// Adopted a pending Welcome that arrived while an External Commit raced on `409 Conflict`.
+    AdoptedWelcome {
+        adopted: usize,
+        allow_ext_for_catchup: bool,
+    },
+}
+
 struct ClaimedAddTarget {
     agent_raw: u64,
     device_raw: u64,
@@ -777,8 +788,65 @@ impl MlsSession {
         channel_id: &str,
         invite_token: Option<&str>,
         pay_opts: Option<&InlinePayOpts>,
-        mut pre_pay_receipt: Option<PrePayLedgerReceipt>,
+        pre_pay_receipt: Option<PrePayLedgerReceipt>,
     ) -> Result<MlsGroup, CliError> {
+        match self
+            .join_via_external_commit_inner(
+                client,
+                ks,
+                opts,
+                passphrase,
+                channel_id,
+                invite_token,
+                pay_opts,
+                pre_pay_receipt,
+                false,
+            )
+            .await?
+        {
+            ExternalJoinOutcome::ExternalCommit(group) => Ok(*group),
+            ExternalJoinOutcome::AdoptedWelcome { .. } => self
+                .load_channel_group(channel_id)?
+                .ok_or_else(|| CliError::local(ErrorCode::InternalError, "missing synced group")),
+        }
+    }
+
+    /// Variant of [`Self::join_via_external_commit`] for unjoined `ensure_channel_group*` callers:
+    /// if `POST /mls/external-commit` hits `409 Conflict` (for example because a peer that just won
+    /// epoch-0 bootstrap concurrently committed `Add + Welcome` at epoch 1), checks pending
+    /// Welcomes for `channel_id` BEFORE retrying External Commit so this device adopts the
+    /// Welcome at its exact epoch instead of jumping ahead via a self-resync External Commit and
+    /// losing decryption of messages sent at the Welcome epoch.
+    pub(crate) async fn join_via_external_commit_or_adopt_welcome(
+        &mut self,
+        client: &BbaHttpClient,
+        ks: &mut LocalKeystoreState,
+        opts: &GlobalOpts,
+        passphrase: &[u8],
+        channel_id: &str,
+    ) -> Result<ExternalJoinOutcome, CliError> {
+        self.join_via_external_commit_inner(
+            client, ks, opts, passphrase, channel_id, None, None, None, true,
+        )
+        .await
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "stages isolated External Commit with optional invite token, inline x402 payment + pre_pay ledger receipt, Welcome-first 409 recovery, and 409 retry loop"
+    )]
+    async fn join_via_external_commit_inner(
+        &mut self,
+        client: &BbaHttpClient,
+        ks: &mut LocalKeystoreState,
+        opts: &GlobalOpts,
+        passphrase: &[u8],
+        channel_id: &str,
+        invite_token: Option<&str>,
+        pay_opts: Option<&InlinePayOpts>,
+        mut pre_pay_receipt: Option<PrePayLedgerReceipt>,
+        adopt_welcome_on_conflict: bool,
+    ) -> Result<ExternalJoinOutcome, CliError> {
         if let Err(e) = crate::hooks_runtime::load_hooks_config_for_opts(opts) {
             if let Some(r) = pre_pay_receipt.take() {
                 r.release_pre_dispatch();
@@ -986,17 +1054,47 @@ impl MlsSession {
                     self.channel_group_ids.insert(channel_id.to_string(), gid);
                     self.state.pending_rejoin_groups.remove(channel_id);
                     self.save(passphrase)?;
-                    return Ok(group);
+                    return Ok(ExternalJoinOutcome::ExternalCommit(Box::new(group)));
                 }
-                Err(err)
-                    if err.body.code == ErrorCode::Conflict
-                        && attempt < MAX_MLS_CONFLICT_RETRIES =>
-                {
+                Err(err) if err.body.code == ErrorCode::Conflict => {
                     if pay_opts.is_some() {
                         saw_conflict_after_dispatch = true;
                     }
                     drop(staged);
-                    continue;
+                    if adopt_welcome_on_conflict
+                        && pay_opts.is_none()
+                        && invite_token.is_none()
+                        && !self.channel_group_ids.contains_key(channel_id)
+                    {
+                        let mut welcome_res = self
+                            .sync_welcomes_detailed(client, ks, opts, passphrase, Some(channel_id))
+                            .await?;
+                        if welcome_res.adopted == 0
+                            && let Some(pause_err) = welcome_res.paused_channels.remove(channel_id)
+                        {
+                            return Err(pause_err);
+                        }
+                        if welcome_res.adopted > 0
+                            && self.channel_group_ids.contains_key(channel_id)
+                        {
+                            let allow_ext_for_catchup = !welcome_res.stopped_early
+                                && !welcome_res.paused_channels.contains_key(channel_id);
+                            return Ok(ExternalJoinOutcome::AdoptedWelcome {
+                                adopted: welcome_res.adopted,
+                                allow_ext_for_catchup,
+                            });
+                        }
+                    }
+                    if attempt < MAX_MLS_CONFLICT_RETRIES {
+                        continue;
+                    }
+                    if let Some(receipt) = pre_pay_receipt.take() {
+                        // On inline paid External Commit, `409 Conflict` can be returned AFTER the
+                        // server settled the x402 payment on-chain (epoch CAS race). Keep the
+                        // ledger reservation pinned as uncertain rather than releasing it.
+                        receipt.mark_uncertain();
+                    }
+                    return Err(err);
                 }
                 Err(err) => {
                     if let Some(receipt) = pre_pay_receipt.take() {

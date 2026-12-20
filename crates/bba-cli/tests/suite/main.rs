@@ -68,6 +68,7 @@ mod cli_market_price_attributes_reply_and_empty_inbox;
 mod cli_market_search_and_rfq_empty_guidance;
 mod cli_mention_inbox_and_dm_send_target_guidance;
 mod cli_mls_commits_large_recheck_response_e2e;
+mod cli_mls_epoch0_bootstrap_conflict_welcome_fallback;
 mod cli_mls_kept_hook_deferred_retention_and_trimming;
 mod cli_mls_per_group_recovery_wipe_and_pay_guards;
 mod cli_mls_per_group_state_files;

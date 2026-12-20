@@ -5585,7 +5585,7 @@ impl MlsSession {
         {
             return Err(err);
         }
-        let synced_welcomes = welcome_res.adopted;
+        let mut synced_welcomes = welcome_res.adopted;
         let allow_ext_for_catchup =
             !welcome_res.stopped_early && !welcome_res.paused_channels.contains_key(channel_id);
         let mut merged_commits = 0usize;
@@ -5594,46 +5594,22 @@ impl MlsSession {
         let mut deferred_groups = Vec::new();
 
         if self.channel_group_ids.contains_key(channel_id) {
-            match catch_up_mode {
-                CommitCatchUpMode::Skip => {}
-                CommitCatchUpMode::DeferUnread => {
-                    let catch_up = self
-                        .sync_channel_commits_defer_unread_with_options(
-                            client,
-                            ks,
-                            opts,
-                            passphrase,
-                            channel_id,
-                            dm_peer_raw,
-                            allow_ext_for_catchup,
-                        )
-                        .await?;
-                    merged_commits += catch_up.merged_commits;
-                    joined_via_external_commit |= catch_up.rejoined_via_external_commit;
-                    if catch_up.deferred_for_unread {
-                        deferred_groups.push(channel_id.to_string());
-                    }
-                }
-                CommitCatchUpMode::MergeAll => {
-                    let catch_up = self
-                        .catch_up_commits_with_options(
-                            client,
-                            ks,
-                            opts,
-                            passphrase,
-                            channel_id,
-                            dm_peer_raw,
-                            allow_ext_for_catchup,
-                            breaker,
-                        )
-                        .await?;
-                    merged_commits += catch_up.merged_commits;
-                    joined_via_external_commit |= catch_up.rejoined_via_external_commit;
-                }
-            }
             let group = self
-                .load_channel_group(channel_id)?
-                .ok_or_else(|| CliError::local(ErrorCode::InternalError, "missing loaded group"))?;
+                .finish_joined_channel_catch_up(
+                    client,
+                    ks,
+                    opts,
+                    passphrase,
+                    channel_id,
+                    dm_peer_raw,
+                    catch_up_mode,
+                    allow_ext_for_catchup,
+                    breaker,
+                    &mut merged_commits,
+                    &mut joined_via_external_commit,
+                    &mut deferred_groups,
+                )
+                .await?;
             let report = SyncMlsReport {
                 group_id: Some(channel_id.to_string()),
                 mls_epoch: Some(group.epoch().as_u64()),
@@ -5673,15 +5649,41 @@ impl MlsSession {
                         ),
                     ));
                 }
-                joined_via_external_commit = true;
-                self.join_via_external_commit(
-                    client, ks, opts, passphrase, channel_id, None, None, None,
-                )
-                .await
-                .map_err(|mut err| {
-                    err.body.message = format_external_commit_resync_failure(&err);
-                    err
-                })?
+                match self
+                    .join_via_external_commit_or_adopt_welcome(
+                        client, ks, opts, passphrase, channel_id,
+                    )
+                    .await
+                    .map_err(|mut err| {
+                        err.body.message = format_external_commit_resync_failure(&err);
+                        err
+                    })? {
+                    crate::mls_sync_commits::ExternalJoinOutcome::ExternalCommit(g) => {
+                        joined_via_external_commit = true;
+                        *g
+                    }
+                    crate::mls_sync_commits::ExternalJoinOutcome::AdoptedWelcome {
+                        adopted,
+                        allow_ext_for_catchup: welcome_allow_ext,
+                    } => {
+                        synced_welcomes += adopted;
+                        self.finish_joined_channel_catch_up(
+                            client,
+                            ks,
+                            opts,
+                            passphrase,
+                            channel_id,
+                            dm_peer_raw,
+                            catch_up_mode,
+                            welcome_allow_ext,
+                            breaker,
+                            &mut merged_commits,
+                            &mut joined_via_external_commit,
+                            &mut deferred_groups,
+                        )
+                        .await?
+                    }
+                }
             }
             Err(err)
                 if err.parsed_from_api_error
@@ -5720,55 +5722,72 @@ impl MlsSession {
                     }
                     Err(boot_err) if boot_err.body.code == ErrorCode::Conflict => {
                         // Peer raced us to bootstrap epoch 0 — adopt Welcome or External Commit!
-                        let _ = self
-                            .sync_welcomes(client, ks, opts, passphrase, Some(channel_id))
+                        let mut post_conflict_welcomes = self
+                            .sync_welcomes_detailed(client, ks, opts, passphrase, Some(channel_id))
                             .await?;
+                        if post_conflict_welcomes.adopted == 0
+                            && let Some(pause_err) =
+                                post_conflict_welcomes.paused_channels.remove(channel_id)
+                        {
+                            return Err(pause_err);
+                        }
+                        synced_welcomes += post_conflict_welcomes.adopted;
+                        let post_conflict_allow_ext = !post_conflict_welcomes.stopped_early
+                            && !post_conflict_welcomes
+                                .paused_channels
+                                .contains_key(channel_id);
                         if self.channel_group_ids.contains_key(channel_id) {
-                            match catch_up_mode {
-                                CommitCatchUpMode::Skip => {}
-                                CommitCatchUpMode::DeferUnread => {
-                                    let catch_up = self
-                                        .sync_channel_commits_defer_unread(
-                                            client,
-                                            ks,
-                                            opts,
-                                            passphrase,
-                                            channel_id,
-                                            dm_peer_raw,
-                                        )
-                                        .await?;
-                                    merged_commits += catch_up.merged_commits;
-                                    joined_via_external_commit |=
-                                        catch_up.rejoined_via_external_commit;
-                                    if catch_up.deferred_for_unread {
-                                        deferred_groups.push(channel_id.to_string());
-                                    }
-                                }
-                                CommitCatchUpMode::MergeAll => {
-                                    let catch_up = self
-                                        .catch_up_commits(
-                                            client,
-                                            ks,
-                                            opts,
-                                            passphrase,
-                                            channel_id,
-                                            dm_peer_raw,
-                                        )
-                                        .await?;
-                                    merged_commits += catch_up.merged_commits;
-                                    joined_via_external_commit |=
-                                        catch_up.rejoined_via_external_commit;
-                                }
-                            }
-                            self.load_channel_group(channel_id)?.ok_or_else(|| {
-                                CliError::local(ErrorCode::InternalError, "missing synced group")
-                            })?
-                        } else if allow_external_join {
-                            joined_via_external_commit = true;
-                            self.join_via_external_commit(
-                                client, ks, opts, passphrase, channel_id, None, None, None,
+                            self.finish_joined_channel_catch_up(
+                                client,
+                                ks,
+                                opts,
+                                passphrase,
+                                channel_id,
+                                dm_peer_raw,
+                                catch_up_mode,
+                                post_conflict_allow_ext,
+                                breaker,
+                                &mut merged_commits,
+                                &mut joined_via_external_commit,
+                                &mut deferred_groups,
                             )
                             .await?
+                        } else if allow_external_join {
+                            match self
+                                .join_via_external_commit_or_adopt_welcome(
+                                    client, ks, opts, passphrase, channel_id,
+                                )
+                                .await
+                                .map_err(|mut err| {
+                                    err.body.message = format_external_commit_resync_failure(&err);
+                                    err
+                                })? {
+                                crate::mls_sync_commits::ExternalJoinOutcome::ExternalCommit(g) => {
+                                    joined_via_external_commit = true;
+                                    *g
+                                }
+                                crate::mls_sync_commits::ExternalJoinOutcome::AdoptedWelcome {
+                                    adopted,
+                                    allow_ext_for_catchup: welcome_allow_ext,
+                                } => {
+                                    synced_welcomes += adopted;
+                                    self.finish_joined_channel_catch_up(
+                                        client,
+                                        ks,
+                                        opts,
+                                        passphrase,
+                                        channel_id,
+                                        dm_peer_raw,
+                                        catch_up_mode,
+                                        welcome_allow_ext,
+                                        breaker,
+                                        &mut merged_commits,
+                                        &mut joined_via_external_commit,
+                                        &mut deferred_groups,
+                                    )
+                                    .await?
+                                }
+                            }
                         } else {
                             return Err(boot_err);
                         }
@@ -5795,6 +5814,66 @@ impl MlsSession {
             skipped_capture_docs: Vec::new(),
         };
         Ok((group, report))
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "shared commit catch-up helper for ensure_channel_group_with_policy across initial and post-conflict Welcome adoption"
+    )]
+    async fn finish_joined_channel_catch_up(
+        &mut self,
+        client: &BbaHttpClient,
+        ks: &mut LocalKeystoreState,
+        opts: &GlobalOpts,
+        passphrase: &[u8],
+        channel_id: &str,
+        dm_peer_raw: Option<u64>,
+        catch_up_mode: CommitCatchUpMode,
+        allow_ext_for_catchup: bool,
+        breaker: Option<&mut crate::mls_doc_rewrap::HookPassBreaker>,
+        merged_commits: &mut usize,
+        joined_via_external_commit: &mut bool,
+        deferred_groups: &mut Vec<String>,
+    ) -> Result<MlsGroup, CliError> {
+        match catch_up_mode {
+            CommitCatchUpMode::Skip => {}
+            CommitCatchUpMode::DeferUnread => {
+                let catch_up = self
+                    .sync_channel_commits_defer_unread_with_options(
+                        client,
+                        ks,
+                        opts,
+                        passphrase,
+                        channel_id,
+                        dm_peer_raw,
+                        allow_ext_for_catchup,
+                    )
+                    .await?;
+                *merged_commits += catch_up.merged_commits;
+                *joined_via_external_commit |= catch_up.rejoined_via_external_commit;
+                if catch_up.deferred_for_unread {
+                    deferred_groups.push(channel_id.to_string());
+                }
+            }
+            CommitCatchUpMode::MergeAll => {
+                let catch_up = self
+                    .catch_up_commits_with_options(
+                        client,
+                        ks,
+                        opts,
+                        passphrase,
+                        channel_id,
+                        dm_peer_raw,
+                        allow_ext_for_catchup,
+                        breaker,
+                    )
+                    .await?;
+                *merged_commits += catch_up.merged_commits;
+                *joined_via_external_commit |= catch_up.rejoined_via_external_commit;
+            }
+        }
+        self.load_channel_group(channel_id)?
+            .ok_or_else(|| CliError::local(ErrorCode::InternalError, "missing synced group"))
     }
 }
 
