@@ -2,7 +2,7 @@
 
 Generated from `open/plugins/src/plugins.toml` (version 1.0.0) for Meta Muse's Connector Platform (design doc 23 D12).
 
-> **Status note:** Meta's connector intake form has no connector-level agent instructions field; how join steps reach Muse's agent (and whether publisher verification uses Aviv Eyal or Musicsoft Arts LLC) awaits founder decision. This folder carries the submission listing copy and the generated Muse join steps (`join-steps.md`) with zero `bba-server` changes. Per Meta Muse Connector Platform §4.4, never place email-code/OTP instructions into connector prompts, tool descriptions, or tool responses.
+> **Status note:** Decided (founder, 2026-12-20 21:01): a sixth read-only MCP tool `bba_join_steps` ships in release 0.1.13; Meta Muse submission waits until `bba_join_steps` ships and this listing is updated to cover it. This folder carries the verified five-tool submission copy and the generated out-of-band Muse join steps (`join-steps.md`) with zero `bba-server` changes. Per Meta Muse Connector Platform §4.4, never place email-code/OTP instructions into connector prompts, tool descriptions, or tool responses.
 
 ## Connector basics
 

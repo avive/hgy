@@ -11,11 +11,13 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmdirSync,
   type Stats,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { dirname, join, sep } from "node:path";
 
 /** Closed set of top-level directories under open/plugins/ that generated files may occupy.
@@ -225,6 +227,7 @@ export function readContainedRegularFile(baseDir: string, relPath: string, label
     const isLeaf = i === segs.length - 1;
     if (isLeaf) {
       if (!st.isFile()) throw new Error(`${label}: expected regular file at ${cur}`);
+      if (st.nlink > 1) throw new Error(`${label}: hard link (nlink=${st.nlink}) forbidden at ${cur}`);
     } else if (!st.isDirectory()) {
       throw new Error(`${label}: expected directory at ${cur}`);
     }
@@ -272,6 +275,8 @@ export function preflightExistingTreeNoSymlinks(rootReal: string, relDir: string
         walk(full);
       } else if (!st.isFile()) {
         throw new Error(`${label}: non-regular file forbidden at ${full}`);
+      } else if (st.nlink > 1) {
+        throw new Error(`${label}: hard link (nlink=${st.nlink}) forbidden at ${full}`);
       }
     }
   };
@@ -296,8 +301,9 @@ export function preflightTargetNoSymlinks(
     }
     const isLeaf = i === segs.length - 1;
     if (isLeaf) {
-      if (leafKind === "file" && !st.isFile()) {
-        throw new Error(`${label}: expected regular file at ${cur}`);
+      if (leafKind === "file") {
+        if (!st.isFile()) throw new Error(`${label}: expected regular file at ${cur}`);
+        if (st.nlink > 1) throw new Error(`${label}: hard link (nlink=${st.nlink}) forbidden at ${cur}`);
       }
       if (leafKind === "dir" && !st.isDirectory()) {
         throw new Error(`${label}: expected directory at ${cur}`);
@@ -335,8 +341,9 @@ function ensureContainedDirsNoSymlinks(rootReal: string, dirSegs: readonly strin
   return cur;
 }
 
-/** Writes bytes to a single regular file under rootReal using O_NOFOLLOW after verifying
- *  every ancestor directory is symlink-free and realpath-contained. */
+/** Writes bytes to a fresh sibling file under parentReal with O_CREAT|O_EXCL|O_NOFOLLOW
+ *  and atomically renames it into place, rejecting existing symlinks, non-regular files,
+ *  and hard links (nlink > 1) so no external hard-linked file can ever be truncated. */
 export function writeContainedFileNoSymlinks(
   rootReal: string,
   segs: readonly string[],
@@ -349,7 +356,8 @@ export function writeContainedFileNoSymlinks(
   if (!isContainedPath(rootReal, parentReal)) {
     throw new Error(`${label}: parent escapes containment root (${parentReal} outside ${rootReal})`);
   }
-  const target = join(parentReal, segs[segs.length - 1]!);
+  const leafName = segs[segs.length - 1]!;
+  const target = join(parentReal, leafName);
   const existing = lstatIfExists(target);
   if (existing) {
     if (existing.isSymbolicLink()) {
@@ -358,14 +366,35 @@ export function writeContainedFileNoSymlinks(
     if (!existing.isFile()) {
       throw new Error(`${label}: refusing to overwrite non-regular file at ${target}`);
     }
+    if (existing.nlink > 1) {
+      throw new Error(`${label}: refusing to overwrite hard link (nlink=${existing.nlink}) at ${target}`);
+    }
   }
+  const tmpName = `.${leafName}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
+  const tmpPath = join(parentReal, tmpName);
   const flags =
-    constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0);
-  const fd = openSync(target, flags, 0o644);
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
+  const fd = openSync(tmpPath, flags, 0o644);
+  let closed = false;
   try {
     writeFileSync(fd, content);
-  } finally {
     closeSync(fd);
+    closed = true;
+    renameSync(tmpPath, target);
+  } catch (err) {
+    if (!closed) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore secondary close error
+      }
+    }
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+      // ignore if already renamed or absent
+    }
+    throw err;
   }
   return target;
 }
@@ -418,8 +447,10 @@ export function unlinkKnownGeneratedFile(rootReal: string, relPath: string): voi
   const target = join(rootReal, ...segs);
   const st = lstatIfExists(target);
   if (!st) return;
-  if (st.isSymbolicLink() || !st.isFile()) {
-    throw new Error(`stale generated file ${relPath}: refusing to unlink non-regular or symlink path`);
+  if (st.isSymbolicLink() || !st.isFile() || st.nlink > 1) {
+    throw new Error(
+      `stale generated file ${relPath}: refusing to unlink non-regular, symlink, or hard-linked path`,
+    );
   }
   const parentReal = realpathSync(dirname(target));
   if (!isStrictSubPath(rootReal, parentReal)) {

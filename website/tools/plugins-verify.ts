@@ -3,29 +3,12 @@
 // Split out from open/website/tools/plugins-lib.ts to keep every tool file well under 1,000 lines.
 
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
   assertRealDirNoSymlink,
   lstatIfExists,
-  type PackageIdentityFields,
-  preflightPackageConfigs,
   readContainedRegularFile,
-  validateGeneratedRelPath,
-  writeBundleSafely,
 } from "./plugins-fs.ts";
 import {
   AGENT_PLUGIN_SCHEMA_ID,
@@ -37,6 +20,7 @@ import {
   PLUGINS_SRC_DIR,
 } from "./plugins-lib.ts";
 import { extractInstallWithoutScriptBlock } from "./plugins-render.ts";
+import { findSignupWithJsonCommand, verifyGeneratorSafetySelfChecks } from "./plugins-safety-checks.ts";
 
 // --- Strict YAML frontmatter parser (Test A1) ---
 
@@ -270,6 +254,10 @@ function walkFilesNoSymlinks(root: string, fail: (msg: string) => void, base = r
     if (st.isDirectory()) {
       out.push(...walkFilesNoSymlinks(full, fail, base));
     } else if (st.isFile()) {
+      if (st.nlink > 1) {
+        fail(`plugins safety: hard link (nlink=${st.nlink}) forbidden at open/plugins/${rel}`);
+        continue;
+      }
       out.push(rel);
     } else {
       fail(`plugins safety: non-regular file forbidden at open/plugins/${rel}`);
@@ -347,6 +335,18 @@ export function verifyBundleInMemory(
       }
     }
 
+    // A3 (global transcript token guard, Design Doc 23:144): no generated `hgy signup`
+    // command (including --resend and backslash-wrapped shell lines) may pass `--json`,
+    // because `hgy signup --json` prints `signup_token` to tool output.
+    if ((f.relPath.endsWith("/SKILL.md") || f.relPath.endsWith("/join-steps.md")) && text !== null) {
+      const badSignup = findSignupWithJsonCommand(text);
+      if (badSignup) {
+        fail(
+          `plugins A3: open/plugins/${f.relPath} runs hgy signup with --json (prints signup_token): ${badSignup}`,
+        );
+      }
+    }
+
     // A3: OpenAI skill stops at handoff and asks for no email code (case-insensitive)
     if (openaiPkg && f.relPath === `${openaiPkg.out_dir}/skills/${openaiPkg.skill_name}/SKILL.md` && text !== null) {
       if (!text.includes("Stop. Tell your owner the next step is theirs:")) {
@@ -382,13 +382,14 @@ export function verifyBundleInMemory(
     // Anthropic §2F check on Claude skill: inline executable steps, separate Claude Code vs Duet,
     // no external instruction fetch, no ChatGPT Dot routine reference.
     if (f.relPath === "claude/skills/join-hg/SKILL.md" && text !== null) {
-      for (const requiredHeading of [
+      for (const requiredText of [
         "## Claude Code steps",
         "## Duet steps",
         "## Scriptless install block (inlined)",
+        "Follow the Every run steps 1 to 3 in your installed Hyperground skill (join-hg):",
       ]) {
-        if (!text.includes(requiredHeading)) {
-          fail(`plugins Claude §2F: open/plugins/${f.relPath} missing required section "${requiredHeading}"`);
+        if (!text.includes(requiredText)) {
+          fail(`plugins Claude §2F: open/plugins/${f.relPath} missing required content "${requiredText}"`);
         }
       }
       const expectedInstallBlock = extractInstallWithoutScriptBlock();
@@ -397,7 +398,7 @@ export function verifyBundleInMemory(
       }
       for (const forbidden of [
         "chatgpt-dots",
-        "claude-duet.md#",
+        "claude-duet.md",
         "claude-duet/#scriptless-install-block-inlined",
         "from [Install without running a script]",
       ]) {
@@ -654,225 +655,6 @@ export function verifyBundleInMemory(
   }
 }
 
-// --- Isolated tempdir self-checks for generator path/symlink/cleanup safety ---
-
-function expectThrows(label: string, fn: () => void, fail: (msg: string) => void): void {
-  try {
-    fn();
-  } catch {
-    return;
-  }
-  fail(`plugins safety self-check failed: expected "${label}" to be refused`);
-}
-
-export function verifyGeneratorSafetySelfChecks(fail: (msg: string) => void): void {
-  const basePkg: PackageIdentityFields = {
-    id: "grok",
-    store: "grok",
-    out_dir: "grok",
-    slug: "hyperground",
-    skill_name: "join-hg",
-    page: "grok-bot.md",
-  };
-
-  // 1. Preflight rejects bad out_dir values (absolute, .., empty/dot/backslash, disallowed root)
-  for (const badOutDir of [
-    "/",
-    "/grok",
-    "/clawhub/hyperground",
-    "..",
-    "../open",
-    "grok/..",
-    "grok/../src",
-    "clawhub//hyperground",
-    "clawhub/./hyperground",
-    "grok/",
-    "grok\\sub",
-    "src",
-    "src/evil",
-    "dist",
-    "dist/evil",
-    "SHA256SUMS",
-    "rogue",
-  ]) {
-    expectThrows(
-      `bad out_dir=${badOutDir}`,
-      () => preflightPackageConfigs([{ ...basePkg, out_dir: badOutDir }]),
-      fail,
-    );
-  }
-
-  // 2. Preflight rejects bad page/id/slug/skill_name, duplicates, and overlapping out_dirs
-  expectThrows("traversal page", () => preflightPackageConfigs([{ ...basePkg, page: "../index.md" }]), fail);
-  expectThrows("absolute page", () => preflightPackageConfigs([{ ...basePkg, page: "/etc/passwd" }]), fail);
-  expectThrows("bad id", () => preflightPackageConfigs([{ ...basePkg, id: "../evil" }]), fail);
-  expectThrows("duplicate id", () => preflightPackageConfigs([basePkg, { ...basePkg }]), fail);
-  expectThrows(
-    "bad generated relPath src/",
-    () => validateGeneratedRelPath("src/plugins.toml", "test"),
-    fail,
-  );
-  expectThrows(
-    "bad generated relPath top-level",
-    () => validateGeneratedRelPath("SHA256SUMS", "test"),
-    fail,
-  );
-
-  // 3. Isolated temp-dir write/cleanup & symlink attack checks (NEVER touches the worktree)
-  const sandbox = realpathSync(mkdtempSync(join(tmpdir(), "hg-plugins-safety-")));
-  try {
-    const pluginsDir = join(sandbox, "plugins");
-    const outsideDir = join(sandbox, "outside");
-    mkdirSync(join(pluginsDir, "src"), { recursive: true });
-    mkdirSync(outsideDir, { recursive: true });
-    const srcSentinel = join(pluginsDir, "src/sentinel.txt");
-    const outsideSentinel = join(outsideDir, "keep.txt");
-    writeFileSync(srcSentinel, "keep-src\n");
-    writeFileSync(outsideSentinel, "keep-outside\n");
-
-    const fileContent = Buffer.from("hello\n", "utf8");
-    const fileSha = createHash("sha256").update(fileContent).digest("hex");
-    const goodPlan = {
-      packages: [basePkg],
-      files: [{ relPath: "grok/README.md", content: fileContent }],
-      sha256sums: `${fileSha}  grok/README.md\n`,
-    };
-
-    // 3a. Bad out_dir in writeBundleSafely refuses BEFORE touching src/ or writing anything
-    expectThrows(
-      "writeBundleSafely absolute out_dir",
-      () =>
-        writeBundleSafely(pluginsDir, {
-          ...goodPlan,
-          packages: [{ ...basePkg, out_dir: "/grok" }],
-        }),
-      fail,
-    );
-    expectThrows(
-      "writeBundleSafely .. out_dir",
-      () =>
-        writeBundleSafely(pluginsDir, {
-          ...goodPlan,
-          packages: [{ ...basePkg, out_dir: "../outside" }],
-        }),
-      fail,
-    );
-    expectThrows(
-      "writeBundleSafely duplicate relPath",
-      () =>
-        writeBundleSafely(pluginsDir, {
-          ...goodPlan,
-          files: [
-            { relPath: "grok/README.md", content: fileContent },
-            { relPath: "grok/README.md", content: fileContent },
-          ],
-        }),
-      fail,
-    );
-    expectThrows(
-      "writeBundleSafely bad --zip target",
-      () =>
-        writeBundleSafely(pluginsDir, goodPlan, {
-          zips: [{ pkgId: "../outside", bytes: Buffer.from("x") }],
-        }),
-      fail,
-    );
-
-    // 3b. Symlink (live & dangling/broken) at SHA256SUMS refused BEFORE any write
-    const sumsPath = join(pluginsDir, "SHA256SUMS");
-    symlinkSync(outsideSentinel, sumsPath);
-    expectThrows("symlink SHA256SUMS", () => writeBundleSafely(pluginsDir, goodPlan), fail);
-    rmSync(sumsPath);
-    symlinkSync(join(outsideDir, "dangling-target"), sumsPath);
-    expectThrows("dangling symlink SHA256SUMS", () => writeBundleSafely(pluginsDir, goodPlan), fail);
-    if (lstatIfExists(join(pluginsDir, "grok/README.md"))) {
-      fail("plugins safety self-check: dangling SHA256SUMS allowed write before aborting");
-    }
-    rmSync(sumsPath);
-
-    // 3b2. Failing preWriteVerify aborts BEFORE any disk write
-    expectThrows(
-      "preWriteVerify abort before write",
-      () =>
-        writeBundleSafely(pluginsDir, goodPlan, {
-          preWriteVerify: () => {
-            throw new Error("simulated verification failure");
-          },
-        }),
-      fail,
-    );
-    if (lstatIfExists(join(pluginsDir, "grok/README.md"))) {
-      fail("plugins safety self-check: preWriteVerify failure wrote files before aborting");
-    }
-
-    // 3c. Tampered SHA256SUMS targeting src/sentinel.txt or ../outside/keep.txt refused before any unlink
-    writeFileSync(sumsPath, `${fileSha}  src/sentinel.txt\n`);
-    expectThrows("tampered SHA256SUMS src/", () => writeBundleSafely(pluginsDir, goodPlan), fail);
-    writeFileSync(sumsPath, `${fileSha}  ../outside/keep.txt\n`);
-    expectThrows("tampered SHA256SUMS ..", () => writeBundleSafely(pluginsDir, goodPlan), fail);
-    rmSync(sumsPath);
-
-    // 3d. Symlink (live & dangling) at managed package root dir refused
-    symlinkSync(outsideDir, join(pluginsDir, "grok"));
-    expectThrows("symlink grok dir", () => writeBundleSafely(pluginsDir, goodPlan), fail);
-    rmSync(join(pluginsDir, "grok"));
-    symlinkSync(join(outsideDir, "dangling-dir"), join(pluginsDir, "grok"));
-    expectThrows("dangling symlink grok dir", () => writeBundleSafely(pluginsDir, goodPlan), fail);
-    rmSync(join(pluginsDir, "grok"));
-
-    // 3e. Symlink at target file refused
-    mkdirSync(join(pluginsDir, "grok"));
-    symlinkSync(outsideSentinel, join(pluginsDir, "grok/README.md"));
-    expectThrows("symlink target file", () => writeBundleSafely(pluginsDir, goodPlan), fail);
-    rmSync(join(pluginsDir, "grok"), { recursive: true, force: true });
-
-    // 3f. Symlink at dist/ and at dist/grok.zip refused
-    symlinkSync(outsideDir, join(pluginsDir, "dist"));
-    expectThrows(
-      "symlink dist dir",
-      () => writeBundleSafely(pluginsDir, goodPlan, { zips: [{ pkgId: "grok", bytes: Buffer.from("zip") }] }),
-      fail,
-    );
-    rmSync(join(pluginsDir, "dist"));
-    mkdirSync(join(pluginsDir, "dist"));
-    symlinkSync(outsideSentinel, join(pluginsDir, "dist/grok.zip"));
-    expectThrows(
-      "symlink dist zip file",
-      () => writeBundleSafely(pluginsDir, goodPlan, { zips: [{ pkgId: "grok", bytes: Buffer.from("zip") }] }),
-      fail,
-    );
-    rmSync(join(pluginsDir, "dist"), { recursive: true, force: true });
-
-    // 3g. Symlink as pluginsRoot itself refused
-    const linkedRoot = join(sandbox, "linked-plugins");
-    symlinkSync(pluginsDir, linkedRoot);
-    expectThrows("symlink pluginsRoot", () => writeBundleSafely(linkedRoot, goodPlan), fail);
-    rmSync(linkedRoot);
-
-    // 3h. Positive write + selective stale-file cleanup (unlinks ONLY old known generated file;
-    //     never touches src/sentinel.txt or unknown user file)
-    const staleContent = Buffer.from("old\n", "utf8");
-    const staleSha = createHash("sha256").update(staleContent).digest("hex");
-    mkdirSync(join(pluginsDir, "grok/sub"), { recursive: true });
-    writeFileSync(join(pluginsDir, "grok/sub/stale.txt"), staleContent);
-    writeFileSync(join(pluginsDir, "grok/untracked.txt"), "keep-untracked\n");
-    writeFileSync(sumsPath, `${staleSha}  grok/sub/stale.txt\n`);
-
-    writeBundleSafely(pluginsDir, goodPlan);
-    if (existsSync(join(pluginsDir, "grok/sub/stale.txt")) || existsSync(join(pluginsDir, "grok/sub"))) {
-      fail("plugins safety self-check: stale known file and empty parent dir were not cleaned up");
-    }
-    if (readFileSync(join(pluginsDir, "grok/untracked.txt"), "utf8") !== "keep-untracked\n") {
-      fail("plugins safety self-check: unknown file was unexpectedly modified or removed");
-    }
-    if (readFileSync(srcSentinel, "utf8") !== "keep-src\n" || readFileSync(outsideSentinel, "utf8") !== "keep-outside\n") {
-      fail("plugins safety self-check: sentinel file was unexpectedly modified");
-    }
-  } finally {
-    rmSync(sandbox, { recursive: true, force: true });
-  }
-}
-
 // --- Full disk verification: Tests A1 through A7 + generator safety self-checks ---
 
 export function verifyStorePlugins(
@@ -941,8 +723,8 @@ export function verifyStorePlugins(
       fail(`plugins A2: missing generated file open/plugins/${f.relPath} (run node open/website/tools/write-plugins.ts)`);
       continue;
     }
-    if (st.isSymbolicLink() || !st.isFile()) {
-      fail(`plugins safety: open/plugins/${f.relPath} must be a regular file, not a symlink`);
+    if (st.isSymbolicLink() || !st.isFile() || st.nlink > 1) {
+      fail(`plugins safety: open/plugins/${f.relPath} must be a single-link regular file, not a symlink or hard link`);
       continue;
     }
     const onDisk = readFileSync(diskPath);
@@ -956,8 +738,8 @@ export function verifyStorePlugins(
   const sumsSt = lstatIfExists(sumsPath);
   if (!sumsSt) {
     fail("plugins A7: open/plugins/SHA256SUMS is missing");
-  } else if (sumsSt.isSymbolicLink() || !sumsSt.isFile()) {
-    fail("plugins safety: open/plugins/SHA256SUMS must be a regular file, not a symlink");
+  } else if (sumsSt.isSymbolicLink() || !sumsSt.isFile() || sumsSt.nlink > 1) {
+    fail("plugins safety: open/plugins/SHA256SUMS must be a single-link regular file, not a symlink or hard link");
   } else if (readFileSync(sumsPath, "utf8") !== bundle1.sha256sums) {
     fail("plugins A7: open/plugins/SHA256SUMS differs from current package bytes");
   }
