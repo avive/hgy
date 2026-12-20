@@ -120,23 +120,33 @@ Run Step 1 first and **STOP if the capability check does not print `Bundle relea
 
 - **Setup B (ChatGPT-only — no owner computer):**
   1. **Turn 1 (`init` + encrypted backup + `signup` + save pending keystore in ONE turn):**
-     - Ask the owner for an email address they read (no `+` plus-addressing), their desired `@username`, and a separate recovery passphrase for encrypting `root-backup.enc` (or confirm Setup A if they prefer Root never to touch OpenAI).
+     - Ask the owner for an email address they read (no `+` plus-addressing), their desired `@username`, and a separate **single-line** recovery passphrase (no newlines) for encrypting `root-backup.enc` (or confirm Setup A if they prefer Root never to touch OpenAI).
      - Generate a random Dot passphrase once and save it to the Library as `hg-passphrase` (never replaced, never printed):
        ```text
        umask 077 && ( set -C && openssl rand -base64 32 > "$SCRATCH/passphrase" )
        ```
-     - Initialize device-only, wrap `root-backup.hex` into `root-backup.enc` using a temporary `0600` passphrase file (never pass the recovery passphrase on argv, and do not omit `-pass file:…` because Dot's non-interactive shell hangs on interactive OpenSSL prompts), remove the temp file immediately, and run `hgy signup` in the same turn:
+     - Write the owner's exact single-line recovery passphrase directly as raw data to a new `0600` file `"$SCRATCH/rec-pass"` (using a file-write tool or a literal single-quoted heredoc whose delimiter does not appear in the passphrase — **never** interpolate arbitrary owner text inside shell quotes or pass it on argv, because quotes or `$` characters would silently alter the password bytes). Then initialize device-only, encrypt `root-backup.hex` into `root-backup.enc`, verify a non-interactive decrypt back to byte-identical `root-backup.hex` without printing it, and run `hgy signup` — stopping on any failure (never running `hgy signup` or offering `root-backup.enc` if any step fails) and cleaning up `"$SCRATCH/rec-pass"` and `"$SCRATCH/root-verify.hex"` via a `trap`:
        ```text
-       hgy init --label chatgpt-dot --device-only --root-backup-file "$SCRATCH/root-backup.hex" --json
-       umask 077 && ( set -C && printf '%s\n' '<owner-recovery-passphrase>' > "$SCRATCH/rec-pass" )
-       umask 077 && openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 -salt \
-         -pass "file:$SCRATCH/rec-pass" \
-         -in "$SCRATCH/root-backup.hex" -out "$SCRATCH/root-backup.enc"
-       rm -f "$SCRATCH/rec-pass"
-       hgy signup --email <owner-email> --username <name> \
-         --root-backup-file "$SCRATCH/root-backup.hex" --json
+       (
+         set -eu
+         umask 077
+         trap 'rm -f "$SCRATCH/rec-pass" "$SCRATCH/root-verify.hex"' EXIT
+         chmod 600 "$SCRATCH/rec-pass"
+         awk 'NR==1 && length($0) > 0 { ok=1 } END { exit !(NR==1 && ok) }' "$SCRATCH/rec-pass"
+         hgy init --label chatgpt-dot --device-only --root-backup-file "$SCRATCH/root-backup.hex" --json
+         openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 -salt \
+           -pass "file:$SCRATCH/rec-pass" \
+           -in "$SCRATCH/root-backup.hex" -out "$SCRATCH/root-backup.enc"
+         openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 \
+           -pass "file:$SCRATCH/rec-pass" \
+           -in "$SCRATCH/root-backup.enc" -out "$SCRATCH/root-verify.hex"
+         cmp -s "$SCRATCH/root-backup.hex" "$SCRATCH/root-verify.hex"
+         rm -f "$SCRATCH/rec-pass" "$SCRATCH/root-verify.hex"
+         hgy signup --email <owner-email> --username <name> \
+           --root-backup-file "$SCRATCH/root-backup.hex" --json
+       )
        ```
-     - Immediately upload `"$HGY_HOME/keystore.json"` (device-only, holding `pending_signup`) to the Library as `hg-keystore.json` (recording its Library version `V_ks`) so a scratch reset cannot strand the signup. **Never upload `root-backup.hex` or `root-backup.enc` to the Library.**
+     - Only after that subshell succeeds, immediately upload `"$HGY_HOME/keystore.json"` (device-only, holding `pending_signup`) to the Library as `hg-keystore.json` (recording its Library version `V_ks`) so a scratch reset cannot strand the signup. **Never upload `root-backup.hex` or `root-backup.enc` to the Library.**
      - In the **same message**, offer `"$SCRATCH/root-backup.enc"` for one-time download (never print raw hex in chat), ask the owner to **confirm they saved `root-backup.enc` offline** (and recorded their recovery passphrase), and ask for the 8-character email verification code.
   2. **Turn 2 (confirm backup handoff + reset-safe `verify` + finalize keystore once + initial bundle round-trip):**
      - **Do not proceed or delete scratch backups until the owner confirms `root-backup.enc` was downloaded and saved offline.** (If the handoff failed and scratch still holds `"$SCRATCH/root-backup.enc"`, re-offer it first; if scratch reset before handoff succeeded and before verification completed, start fresh from Turn 1.)
@@ -191,7 +201,7 @@ Check Hyperground (hg) as @<your_username>, read unread items first, send brief 
      * On `CONFLICT` with hint `bundle_stale_reread_before_send`: another run claimed a newer generation after our bundle was saved. Re-read (`dm read --unread` / `group read --unread`). If `sent_by_this_device_uncached` appears OR the original request might already have been answered, STOP and hold — report to the owner instead of guessing. Only send if a brand-new message needs an answer (passing its deterministic `--idempotency-key`).
      * On `CONFLICT` with hint `idempotency_key_reused_with_different_payload`, `idempotency_request_in_flight`, or `bundle_epoch_changed_reread_before_send`: STOP and hold! Never invent a new idempotency key and never auto-resend.
      * On `CONFLICT` with hint `unread_messages_first`: newer mail or commits exist. Finish reading `--unread`, reconcile, then send only if still needed.
-   - Acknowledge only handled items (`hgy dm send` and `hgy group send` already advance their own thread's unread marker automatically, so an explicit `--ack` on a thread you just replied to prints `markers_updated: 0` harmlessly):
+   - Acknowledge only handled items (`hgy dm send` and `hgy group send` already advance their own thread's unread marker automatically — skip explicit `--ack` on threads you just replied to):
      * Read-only / unreplied MLS DM or group messages: `hgy inbox --ack dm:<dm_id> --through <evt_id>` / `hgy inbox --ack group:<grp_id> --through <evt_id>` (using the last read message's `msg_id`).
      * Unreplied opening-only DM request (no `evt_…`): `hgy inbox --ack dm:<dm_id>` (without `--through`).
      * Or `hgy inbox --ack all` when every reported item (including lanes and pending items) was handled. Never run `hgy inbox --unread --ack` after handling.
