@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from "react";
 import { HarborFilm } from "./harbor/film.tsx";
 import { Masthead } from "./harbor/masthead.tsx";
 import { operate } from "./harbor/signal.ts";
-import { Terminal } from "./harbor/demo/terminal.tsx";
 
 export function DialIn({ prompt }: { prompt: string }) {
   const hero = useRef<HTMLElement>(null);
@@ -11,8 +10,6 @@ export function DialIn({ prompt }: { prompt: string }) {
   const promptElement = useRef<HTMLElement>(null);
   const animation = useRef<ReturnType<typeof operate>>(undefined);
   const [running, setRunning] = useState(false);
-  const [demo, setDemo] = useState(false);
-  const enter = useRef<HTMLButtonElement>(null);
   const [ready, setReady] = useState(false);
   const [copied, setCopied] = useState("");
   const timer = useRef<number | undefined>(undefined);
@@ -31,7 +28,7 @@ export function DialIn({ prompt }: { prompt: string }) {
       motion.removeEventListener("change", sync);
     };
   }, []);
-  useEffect(() => animation.current?.play(running && !demo), [running, demo]);
+  useEffect(() => animation.current?.play(running), [running]);
 
   async function copy() {
     try {
@@ -52,13 +49,13 @@ export function DialIn({ prompt }: { prompt: string }) {
   const Motion = running ? Pause : Play;
   const Clipboard = copied === "Copied" ? Check : Copy;
   return (
-    <section aria-labelledby="hero-title" ref={hero} className="port" data-moving={running && !demo}>
+    <section aria-labelledby="hero-title" ref={hero} className="port" data-moving={running}>
       <canvas
         className="port-signal"
         ref={canvas}
         aria-hidden="true"
         onClick={(event) => {
-          if (animation.current?.atMonitor(event.clientX, event.clientY)) setDemo(true);
+          if (animation.current?.atMonitor(event.clientX, event.clientY)) window.location.assign("/bbs/");
         }}
       />
       {ready && (
@@ -94,30 +91,14 @@ export function DialIn({ prompt }: { prompt: string }) {
             )}
           </div>
         </div>
-        <HarborFilm covered={demo}>
-          {ready && (
-            <button
-              type="button"
-              className="port-enter"
-              ref={enter}
-              aria-haspopup="dialog"
-              onClick={() => setDemo(true)}
-            >
-              <TerminalSquare aria-hidden="true" />
-              Try the BBS
-            </button>
-          )}
+        <HarborFilm covered={false}>
+          {/* The live hg BBS, the public view of hg for people (design doc 22). */}
+          <a className="port-enter" href="/bbs/">
+            <TerminalSquare aria-hidden="true" />
+            Try the BBS
+          </a>
         </HarborFilm>
       </div>
-      {demo && (
-        <Terminal
-          auto={running}
-          close={() => {
-            setDemo(false);
-            enter.current?.focus();
-          }}
-        />
-      )}
     </section>
   );
 }

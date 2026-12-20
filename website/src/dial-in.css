@@ -210,6 +210,7 @@
     flex: none;
     min-width: 40px;
   }
+  .port-film .port-enter:hover,
   .port-film figcaption button:hover {
     color: #ffbd67;
   }
@@ -234,7 +235,14 @@
     font: 0.8rem var(--font-mono);
     color: #b6cdc9;
   }
+  /* A link now (it opens /bbs/), laid out as the bar's buttons are. */
   .port-film .port-enter {
+    display: inline-flex;
+    align-items: center;
+    align-self: stretch;
+    flex: none;
+    min-width: 40px;
+    text-decoration: none;
     color: #a1fbd6;
     gap: 0.4rem;
     padding-inline: 0.65rem;
