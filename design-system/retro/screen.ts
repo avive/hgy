@@ -1,4 +1,4 @@
-import { dots } from "../pixels.ts";
+import { dots } from "./font.ts";
 // 40 columns. The Apple display interleaves each group of eight rows
 // across its 1 KiB screen page. A byte gives two vertical colour samples.
 export const colors = [

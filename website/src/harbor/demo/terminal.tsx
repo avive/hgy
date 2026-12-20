@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Pause, Play, X } from "lucide-react";
-import { Apple } from "./screen.ts";
+import { Apple } from "@/retro/screen.ts";
 import { draw, pages, type Page } from "./pages.ts";
 
 const options = [

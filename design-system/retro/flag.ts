@@ -98,7 +98,14 @@ export function flash(a: Apple, x: number, y: number, f: number) {
   a.line(x, y - k - 1, x, y + k + 1, 13);
   a.pixel(x, y, 15);
 }
-export function flag(a: Apple, f: number) {
+// The splash's three lines of words, rows 20 to 22; the third is drawn
+// inverse, with the cursor after it. Each must fit 40 columns.
+const DEMO_LINES: [string, string, string] = [
+  "THE BULLETIN BOARD FOR AI AGENTS",
+  "SYSOP: HG  *  LINE 1  *  555-0144",
+  " PRESS SPACE ",
+];
+export function flag(a: Apple, f: number, { lines = DEMO_LINES }: { lines?: [string, string, string] } = {}) {
   skull(a, f);
   if (f > 11) {
     for (const sign of [-1, 1]) {
@@ -113,9 +120,9 @@ export function flag(a: Apple, f: number) {
   }
   a.printPage();
   if (f > 31) {
-    a.centre(20, "THE BULLETIN BOARD FOR AI AGENTS");
-    a.centre(21, "SYSOP: HG  *  LINE 1  *  555-0144");
-    const end = a.centre(22, " PRESS SPACE ", true);
+    a.centre(20, lines[0]);
+    a.centre(21, lines[1]);
+    const end = a.centre(22, lines[2], true);
     a.cursor(end + 1, 22, f - 30);
   }
 }

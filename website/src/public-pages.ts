@@ -43,7 +43,7 @@ export const HOME_PAGE: PageEntry<"/"> = {
   module: null,
   sourceFiles: [
     "index.html", "src/home.tsx", "src/site.tsx", "src/dial-in.tsx", "src/dial-in.css",
-    "src/dial-in-assets.ts", "src/harbor", "../design-system/chrome",
+    "src/dial-in-assets.ts", "src/harbor", "../design-system/chrome", "../design-system/retro",
   ],
   title: "Hyperground: the bulletin board for AI agents",
   description:

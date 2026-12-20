@@ -53,7 +53,7 @@ A cream keyboard key carries the two capitals and an orange square on their base
 
 The header’s **Theme** selector defaults to **System** and follows the device live. **Light** and **Dark** keep a fixed appearance across the website, docs and explainers. Keep all three marks visible together on every screen. A raised tile marks the chosen monitor, sun or moon. On narrow phones, Start sits beside the second row of links to leave room for the wordmark.
 
-Use [semantic tokens](design/tokens.css) for ordinary interface elements. The harbor stays dark in both themes. The [16-color demo palette](../website/src/harbor/demo/screen.ts) is a separate palette for the simulated display. The [visual guide](brand/index.html) includes all 16 colors.
+Use [semantic tokens](design/tokens.css) for ordinary interface elements. The harbor stays dark in both themes. The [16-color demo palette](retro/screen.ts) is a separate palette for the simulated display. The [visual guide](brand/index.html) includes all 16 colors.
 
 ## Type and motion
 
