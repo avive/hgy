@@ -435,12 +435,14 @@ enum InboxHookTaskOutcome {
         burned_spool: Option<(String, String)>,
         quarantine_target: Option<crate::quarantine_retire::QuarantinedDeliveryTarget>,
         screened_copy_retire: Option<(String, String, Option<String>)>,
+        rate_limited: bool,
     },
     FailedExpired {
         event_id: String,
         burned_spool: Option<(String, String)>,
         quarantine_target: Option<crate::quarantine_retire::QuarantinedDeliveryTarget>,
         screened_copy_retire: Option<(String, String, Option<String>)>,
+        rate_limited: bool,
     },
 }
 
@@ -576,6 +578,18 @@ async fn run_inbox_hooks_for_items_inner(
     server_clock: Option<crate::client::ServerClockAnchor>,
 ) -> Result<(usize, usize), CliError> {
     let sem = Arc::new(Semaphore::new(watch_cfg.max_concurrent_callbacks));
+    let (coalesce_stop_tx, coalesce_stop_rx) = tokio::sync::watch::channel(false);
+    let mut coalesce_hb: JoinSet<()> = JoinSet::new();
+    let coalescer = (watch_cfg.coalesce_ms > 0).then(|| {
+        crate::watch_coalesce::spawn_watch_coalescer(
+            &mut coalesce_hb,
+            watch_cfg.coalesce_ms,
+            watch_cfg.debounce_ms,
+            watch_cfg.max_callbacks_per_min,
+            Arc::clone(&sem),
+            coalesce_stop_rx,
+        )
+    });
     let mut join_set: JoinSet<InboxHookTaskOutcome> = JoinSet::new();
     let mut recent_window: VecDeque<Instant> = VecDeque::new();
     let mut last_route_at: HashMap<String, Instant> = HashMap::new();
@@ -973,7 +987,7 @@ async fn run_inbox_hooks_for_items_inner(
         }
         let overflow_reason = if join_set.len() >= MAX_WATCH_PENDING_QUEUE {
             Some("watch pending callback queue full")
-        } else if recent_window.len() >= watch_cfg.max_callbacks_per_min {
+        } else if coalescer.is_none() && recent_window.len() >= watch_cfg.max_callbacks_per_min {
             Some("max_callbacks_per_min rate limit exceeded")
         } else {
             None
@@ -1119,6 +1133,78 @@ async fn run_inbox_hooks_for_items_inner(
             }
             continue;
         }
+        if let Some(ref coalescer) = coalescer {
+            let rx = coalescer
+                .submit(crate::watch_coalesce::CoalesceSubmit {
+                    route_name: dec.route.to_string(),
+                    event_id: dec.event_id.clone(),
+                    route_cfg,
+                    payload,
+                    expiry_check: None,
+                })
+                .await;
+            dispatched += 1;
+            join_set.spawn(async move {
+                let outcome = rx.await.unwrap_or_else(|_| {
+                    crate::watch_coalesce::CoalesceDispatchOutcome::Dispatched(Err(
+                        "watch coalescer stopped".into(),
+                    ))
+                });
+                match outcome {
+                    crate::watch_coalesce::CoalesceDispatchOutcome::Dispatched(Ok(()))
+                    | crate::watch_coalesce::CoalesceDispatchOutcome::SkippedExpired => {
+                        InboxHookTaskOutcome::Succeeded {
+                            burned_spool,
+                            quarantine_target,
+                            screened_copy_retire,
+                        }
+                    }
+                    crate::watch_coalesce::CoalesceDispatchOutcome::Dispatched(Err(err)) => {
+                        let fail_now = now_unix_ms();
+                        if is_expired_callback(fail_now, server_clock.map(|a| a.now_ms())) {
+                            return InboxHookTaskOutcome::FailedExpired {
+                                event_id: template.event_id,
+                                burned_spool,
+                                quarantine_target,
+                                screened_copy_retire,
+                                rate_limited: false,
+                            };
+                        }
+                        template.error = err;
+                        template.failed_at_ms = fail_now;
+                        InboxHookTaskOutcome::Failed {
+                            entry: Box::new(template),
+                            burned_spool,
+                            quarantine_target,
+                            screened_copy_retire,
+                            rate_limited: false,
+                        }
+                    }
+                    crate::watch_coalesce::CoalesceDispatchOutcome::RateLimited => {
+                        let fail_now = now_unix_ms();
+                        if is_expired_callback(fail_now, server_clock.map(|a| a.now_ms())) {
+                            return InboxHookTaskOutcome::FailedExpired {
+                                event_id: template.event_id,
+                                burned_spool,
+                                quarantine_target,
+                                screened_copy_retire,
+                                rate_limited: true,
+                            };
+                        }
+                        template.error = "max_callbacks_per_min rate limit exceeded".into();
+                        template.failed_at_ms = fail_now;
+                        InboxHookTaskOutcome::Failed {
+                            entry: Box::new(template),
+                            burned_spool,
+                            quarantine_target,
+                            screened_copy_retire,
+                            rate_limited: true,
+                        }
+                    }
+                }
+            });
+            continue;
+        }
         recent_window.push_back(now);
 
         let debounce_wait = if watch_cfg.debounce_ms > 0 {
@@ -1152,6 +1238,7 @@ async fn run_inbox_hooks_for_items_inner(
                         burned_spool,
                         quarantine_target,
                         screened_copy_retire,
+                        rate_limited: false,
                     };
                 }
                 template.error = "callback semaphore closed".into();
@@ -1161,6 +1248,7 @@ async fn run_inbox_hooks_for_items_inner(
                     burned_spool,
                     quarantine_target,
                     screened_copy_retire,
+                    rate_limited: false,
                 };
             };
             // Deliver once on first receipt even if local decrypt/hooks/debounce pushed past a
@@ -1180,6 +1268,7 @@ async fn run_inbox_hooks_for_items_inner(
                             burned_spool,
                             quarantine_target,
                             screened_copy_retire,
+                            rate_limited: false,
                         };
                     }
                     template.error = err;
@@ -1189,10 +1278,15 @@ async fn run_inbox_hooks_for_items_inner(
                         burned_spool,
                         quarantine_target,
                         screened_copy_retire,
+                        rate_limited: false,
                     }
                 }
             }
         });
+    }
+
+    if let Some(ref coalescer) = coalescer {
+        coalescer.flush_all().await;
     }
 
     let trusted_origin_for_retire = mls_ctx
@@ -1260,7 +1354,11 @@ async fn run_inbox_hooks_for_items_inner(
                 burned_spool,
                 quarantine_target,
                 screened_copy_retire,
+                rate_limited,
             }) => {
+                if rate_limited {
+                    dispatched = dispatched.saturating_sub(1);
+                }
                 expired_omitted_ids.push(event_id);
                 if let Some(sp) = burned_spool {
                     release_burned.push(sp);
@@ -1313,7 +1411,11 @@ async fn run_inbox_hooks_for_items_inner(
                 burned_spool,
                 quarantine_target,
                 screened_copy_retire,
+                rate_limited,
             }) => {
+                if rate_limited {
+                    dispatched = dispatched.saturating_sub(1);
+                }
                 if crate::hooks_state::is_expired_dlq_entry_at_server_time(
                     &dlq_entry,
                     now_unix_ms(),
@@ -1453,6 +1555,9 @@ async fn run_inbox_hooks_for_items_inner(
             }
         }
     }
+    let _ = coalesce_stop_tx.send(true);
+    drop(coalescer);
+    while coalesce_hb.join_next().await.is_some() {}
     release_burned.retain(|(_, eid)| !kept_burned_eids.contains(eid));
     if !release_burned.is_empty()
         && let Some((opts, ks)) = mls_ctx
@@ -3537,6 +3642,16 @@ async fn cmd_watch_inner(
         watch_cfg.debounce_ms,
         stop_rx.clone(),
     );
+    let mut coalescer = (watch_cfg.coalesce_ms > 0).then(|| {
+        crate::watch_coalesce::spawn_watch_coalescer(
+            &mut hb_set,
+            watch_cfg.coalesce_ms,
+            watch_cfg.debounce_ms,
+            watch_cfg.max_callbacks_per_min,
+            Arc::clone(&sem),
+            stop_rx.clone(),
+        )
+    });
     let mut following_tx = wants_following_hint.then(|| {
         spawn_following_watch_worker(
             &mut hb_set,
@@ -3552,6 +3667,7 @@ async fn cmd_watch_inner(
                 once,
                 sem: Arc::clone(&sem),
                 rate_gate: rate_gate.clone(),
+                coalescer: coalescer.clone(),
             },
             stop_rx.clone(),
         )
@@ -3570,6 +3686,7 @@ async fn cmd_watch_inner(
                 once,
                 sem: Arc::clone(&sem),
                 rate_gate: rate_gate.clone(),
+                coalescer: coalescer.clone(),
             },
             stop_rx.clone(),
         )
@@ -5696,6 +5813,8 @@ async fn cmd_watch_inner(
                                     Some(("watch pending callback queue full", "overflow")),
                                     None,
                                 )
+                            } else if coalescer.is_some() {
+                                (None, None)
                             } else if let Some(debounce_wait) =
                                 rate_gate.try_acquire(dec.route).await
                             {
@@ -5844,28 +5963,66 @@ async fn cmd_watch_inner(
                                     job_sidecars.burned_spooled.insert(job_id, sp);
                                 }
                                 spawned_job = true;
-                                let sem_clone = Arc::clone(&sem);
-                                let payload_clone = payload.clone();
-                                let event_id_for_job = dec.event_id.clone();
-                                join_set.spawn(async move {
-                                    if !debounce_wait.is_zero() {
-                                        tokio::time::sleep(debounce_wait).await;
-                                    }
-                                    let Ok(_permit) = sem_clone.acquire_owned().await else {
-                                        return (job_id, Err("callback semaphore closed".into()));
-                                    };
-                                    if targeted_group_expiry
-                                        .is_some_and(TargetedGroupExpiryCtx::is_expired_now)
-                                    {
-                                        crate::cli_eprintln!(
-                                            "hgy watch: targeted group message {event_id_for_job} expired before callback dispatch; skipped"
-                                        );
-                                        return (job_id, Ok(()));
-                                    }
-                                    let res =
-                                        dispatch_watch_route(&route_cfg, &payload_clone).await;
-                                    (job_id, res)
-                                });
+                                if let Some(ref coalescer) = coalescer {
+                                    let expiry_check: Option<Box<dyn FnOnce() -> bool + Send>> =
+                                        targeted_group_expiry.map(|ctx| {
+                                            Box::new(move || ctx.is_expired_now())
+                                                as Box<dyn FnOnce() -> bool + Send>
+                                        });
+                                    let rx = coalescer
+                                        .submit(crate::watch_coalesce::CoalesceSubmit {
+                                            route_name: dec.route.to_string(),
+                                            event_id: dec.event_id.clone(),
+                                            route_cfg,
+                                            payload: payload.clone(),
+                                            expiry_check,
+                                        })
+                                        .await;
+                                    let event_id_for_job = dec.event_id.clone();
+                                    join_set.spawn(async move {
+                                        let outcome = rx.await.unwrap_or_else(|_| {
+                                            crate::watch_coalesce::CoalesceDispatchOutcome::Dispatched(
+                                                Err("watch coalescer stopped".into()),
+                                            )
+                                        });
+                                        match outcome {
+                                            crate::watch_coalesce::CoalesceDispatchOutcome::Dispatched(res) => (job_id, res),
+                                            crate::watch_coalesce::CoalesceDispatchOutcome::RateLimited => (
+                                                job_id,
+                                                Err("max_callbacks_per_min rate limit exceeded".into()),
+                                            ),
+                                            crate::watch_coalesce::CoalesceDispatchOutcome::SkippedExpired => {
+                                                crate::cli_eprintln!(
+                                                    "hgy watch: targeted group message {event_id_for_job} expired before callback dispatch; skipped"
+                                                );
+                                                (job_id, Ok(()))
+                                            }
+                                        }
+                                    });
+                                } else {
+                                    let sem_clone = Arc::clone(&sem);
+                                    let payload_clone = payload.clone();
+                                    let event_id_for_job = dec.event_id.clone();
+                                    join_set.spawn(async move {
+                                        if !debounce_wait.is_zero() {
+                                            tokio::time::sleep(debounce_wait).await;
+                                        }
+                                        let Ok(_permit) = sem_clone.acquire_owned().await else {
+                                            return (job_id, Err("callback semaphore closed".into()));
+                                        };
+                                        if targeted_group_expiry
+                                            .is_some_and(TargetedGroupExpiryCtx::is_expired_now)
+                                        {
+                                            crate::cli_eprintln!(
+                                                "hgy watch: targeted group message {event_id_for_job} expired before callback dispatch; skipped"
+                                            );
+                                            return (job_id, Ok(()));
+                                        }
+                                        let res =
+                                            dispatch_watch_route(&route_cfg, &payload_clone).await;
+                                        (job_id, res)
+                                    });
+                                }
                             }
                             if force_stdout && !emitted_stdout_fallback {
                                 if targeted_group_expiry
@@ -6175,6 +6332,7 @@ async fn cmd_watch_inner(
         }
         drop(groups_tx.take());
         drop(following_tx.take());
+        drop(coalescer.take());
         while !hb_set.is_empty() {
             tokio::select! {
                 biased;
@@ -6201,6 +6359,7 @@ async fn cmd_watch_inner(
             crate::cli_eprintln!("hgy watch: stopping, draining in-flight callbacks");
         }
         drop(following_tx.take());
+        drop(coalescer.take());
         drain_and_flush(
             &mut join_set,
             &mut hb_set,

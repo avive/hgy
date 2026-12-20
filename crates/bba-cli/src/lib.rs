@@ -102,6 +102,7 @@ mod text_fence;
 mod untrusted_fields;
 pub(crate) mod version_skew;
 mod watch;
+pub(crate) mod watch_coalesce;
 pub mod watch_dlq_copy;
 mod watch_hints;
 mod watch_stream;

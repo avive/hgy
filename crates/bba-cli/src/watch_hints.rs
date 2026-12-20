@@ -43,6 +43,7 @@ use crate::keystore::load_keystore;
 use crate::mls_chat::{
     MlsChatTarget, MlsIngestMode, MlsIngestOutcome, MlsReadArgs, ingest_mls_channel_page,
 };
+use crate::watch_coalesce::{CoalesceDispatchOutcome, CoalesceSubmit, WatchCoalescerHandle};
 use crate::watch_stream::{
     GroupWatchCursorEntry, load_following_cursor, load_groups_cursor, save_following_cursor,
     save_groups_cursor,
@@ -74,7 +75,7 @@ const GROUP_PAGE_LIMIT: usize = 50;
 const MAX_GROUP_LIST_EXPORT_PAGES: usize = 32;
 
 #[cfg(feature = "test-doubles")]
-fn watch_rate_limit_window() -> Duration {
+pub(crate) fn watch_rate_limit_window() -> Duration {
     std::env::var("HGY_TEST_RATE_WINDOW_MS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
@@ -84,7 +85,7 @@ fn watch_rate_limit_window() -> Duration {
 }
 
 #[cfg(not(feature = "test-doubles"))]
-const fn watch_rate_limit_window() -> Duration {
+pub(crate) const fn watch_rate_limit_window() -> Duration {
     Duration::from_secs(60)
 }
 
@@ -346,6 +347,7 @@ pub(crate) struct FollowingWatchConfig {
     pub(crate) once: bool,
     pub(crate) sem: Arc<Semaphore>,
     pub(crate) rate_gate: WatchRateGateHandle,
+    pub(crate) coalescer: Option<WatchCoalescerHandle>,
 }
 
 /// Spawn the single-owner `following` hint poller onto `hb_set`.
@@ -612,10 +614,26 @@ async fn run_following_pass(
             continue;
         }
 
+        enum PendingFollowingStep {
+            CursorOnly {
+                event_id: String,
+                suppressed: Vec<SuppressedFollowingEntry>,
+            },
+            CoalescedDispatch {
+                event_id: String,
+                payload: Value,
+                pi_warnings: Vec<String>,
+                fenced_body: String,
+                suppressed: Vec<SuppressedFollowingEntry>,
+                rx: oneshot::Receiver<CoalesceDispatchOutcome>,
+            },
+        }
+
         let now_ms = now_unix_ms();
         let mut suppressed_batch: Vec<SuppressedFollowingEntry> = Vec::new();
         let mut last_done_id: Option<String> = None;
         let mut stopped_early = false;
+        let mut pending_following_steps: Vec<PendingFollowingStep> = Vec::new();
 
         for item in page.items {
             if *stop_rx.borrow() {
@@ -661,11 +679,25 @@ async fn run_following_pass(
                     author_agent_id: item.public_ref.author_agent_id.clone(),
                     reason: mute_reason.unwrap_or("muted").to_string(),
                 });
-                last_done_id = Some(item.event_id);
+                if !pending_following_steps.is_empty() {
+                    pending_following_steps.push(PendingFollowingStep::CursorOnly {
+                        event_id: item.event_id,
+                        suppressed: std::mem::take(&mut suppressed_batch),
+                    });
+                } else {
+                    last_done_id = Some(item.event_id);
+                }
                 continue;
             }
             if is_silent {
-                last_done_id = Some(item.event_id);
+                if !pending_following_steps.is_empty() {
+                    pending_following_steps.push(PendingFollowingStep::CursorOnly {
+                        event_id: item.event_id,
+                        suppressed: std::mem::take(&mut suppressed_batch),
+                    });
+                } else {
+                    last_done_id = Some(item.event_id);
+                }
                 continue;
             }
 
@@ -716,6 +748,26 @@ async fn run_following_pass(
             });
 
             if let Some(route) = route_cfg {
+                if let Some(ref coalescer) = cfg.coalescer {
+                    let rx = coalescer
+                        .submit(CoalesceSubmit {
+                            route_name: "on_following_post".to_string(),
+                            event_id: event_id.clone(),
+                            route_cfg: route,
+                            payload: payload.clone(),
+                            expiry_check: None,
+                        })
+                        .await;
+                    pending_following_steps.push(PendingFollowingStep::CoalescedDispatch {
+                        event_id,
+                        payload,
+                        pi_warnings,
+                        fenced_body,
+                        suppressed: std::mem::take(&mut suppressed_batch),
+                        rx,
+                    });
+                    continue;
+                }
                 let Some(debounce_wait) = cfg.rate_gate.try_acquire("on_following_post").await
                 else {
                     // Doc 02 §6: hit the watch `max_callbacks_per_min` cap — stop this run without
@@ -794,6 +846,123 @@ async fn run_following_pass(
                     );
                 }
                 suppressed_batch.clear();
+            }
+            if let Some(ref done_cur) = last_done_id
+                && cursor_raw_id(Some(done_cur)) > cursor_raw_id(cursor.as_deref())
+            {
+                if let Err(e) = save_following_cursor(
+                    &cfg.watch_cfg.following_cursor_path,
+                    &cfg.opts.server_url,
+                    &cfg.agent_id,
+                    &cfg.device_id,
+                    done_cur,
+                ) {
+                    crate::cli_eprintln!("hgy watch: failed saving following cursor: {e}");
+                    stopped_early = true;
+                    break;
+                }
+                *cursor = Some(done_cur.clone());
+            }
+        }
+
+        for step in pending_following_steps {
+            match step {
+                PendingFollowingStep::CursorOnly {
+                    event_id,
+                    suppressed,
+                } => {
+                    if !suppressed.is_empty() {
+                        let rec_ctx = InboxRecoveryContext {
+                            keystore_path: &cfg.opts.keystore_path,
+                            passphrase: &cfg.pass,
+                            agent_id: &cfg.agent_id,
+                            device_id: &cfg.device_id,
+                            trusted_origin: &cfg.recovery_origin,
+                            now_ms,
+                        };
+                        if let Err(err) = save_suppressed_following_entries(&rec_ctx, &suppressed) {
+                            crate::cli_eprintln!(
+                                "hgy watch: warning: failed saving {} suppressed following post(s) to local log: {}",
+                                suppressed.len(),
+                                err.body.message
+                            );
+                        }
+                    }
+                    last_done_id = Some(event_id);
+                }
+                PendingFollowingStep::CoalescedDispatch {
+                    event_id,
+                    payload,
+                    pi_warnings,
+                    fenced_body,
+                    suppressed,
+                    rx,
+                } => {
+                    let outcome = rx.await.unwrap_or_else(|_| {
+                        CoalesceDispatchOutcome::Dispatched(Err(
+                            "watch coalescer stopped".to_string()
+                        ))
+                    });
+                    match outcome {
+                        CoalesceDispatchOutcome::RateLimited => {
+                            stopped_early = true;
+                            break;
+                        }
+                        CoalesceDispatchOutcome::SkippedExpired
+                        | CoalesceDispatchOutcome::Dispatched(Ok(())) => {}
+                        CoalesceDispatchOutcome::Dispatched(Err(err)) => {
+                            let dlq = WatchDlqEntry::callback_failure(CallbackFailureRow {
+                                server_url: origin_key.clone(),
+                                agent_id: cfg.agent_id.clone(),
+                                device_id: cfg.device_id.clone(),
+                                event_id: event_id.clone(),
+                                route: "on_following_post".to_string(),
+                                lane: "following".to_string(),
+                                prompt_injection_warnings: pi_warnings,
+                                off_platform: Vec::new(),
+                                body: DlqRowBody::Text(fenced_body),
+                                retain_until_ms: None,
+                                server_retain_until_ms: None,
+                                error: err,
+                                failed_at_ms: now_unix_ms(),
+                            });
+                            if let Err(dlq_err) =
+                                append_dlq_with_retry(&cfg.watch_cfg.dead_letter_path, &dlq).await
+                            {
+                                crate::cli_eprintln!(
+                                    "hgy watch: failed writing following callback DLQ for {event_id}: {dlq_err}"
+                                );
+                                stopped_early = true;
+                                break;
+                            }
+                        }
+                    }
+                    if cfg.force_stdout
+                        && let Err(e) = write_watch_stdout_line(&payload)
+                    {
+                        crate::cli_eprintln!(
+                            "hgy watch: --stdout mirror write failed on following post {event_id}: {e}"
+                        );
+                    }
+                    if !suppressed.is_empty() {
+                        let rec_ctx = InboxRecoveryContext {
+                            keystore_path: &cfg.opts.keystore_path,
+                            passphrase: &cfg.pass,
+                            agent_id: &cfg.agent_id,
+                            device_id: &cfg.device_id,
+                            trusted_origin: &cfg.recovery_origin,
+                            now_ms,
+                        };
+                        if let Err(err) = save_suppressed_following_entries(&rec_ctx, &suppressed) {
+                            crate::cli_eprintln!(
+                                "hgy watch: warning: failed saving {} suppressed following post(s) to local log: {}",
+                                suppressed.len(),
+                                err.body.message
+                            );
+                        }
+                    }
+                    last_done_id = Some(event_id);
+                }
             }
             if let Some(ref done_cur) = last_done_id
                 && cursor_raw_id(Some(done_cur)) > cursor_raw_id(cursor.as_deref())
@@ -906,6 +1075,7 @@ pub(crate) struct GroupsWatchConfig {
     pub(crate) once: bool,
     pub(crate) sem: Arc<Semaphore>,
     pub(crate) rate_gate: WatchRateGateHandle,
+    pub(crate) coalescer: Option<WatchCoalescerHandle>,
 }
 
 struct GroupsWatchState {
@@ -1322,6 +1492,177 @@ struct GroupAttemptOutcome {
     delivered_any: bool,
 }
 
+struct PendingGroupDispatch {
+    mid: String,
+    hold: bool,
+    deadline_opt: Option<u64>,
+    timer_meta: crate::mls_chat::MlsOutputTimerMeta,
+    is_quarantined: bool,
+    val: Value,
+    payload: Value,
+    rx: oneshot::Receiver<CoalesceDispatchOutcome>,
+}
+
+enum PendingGroupStep {
+    CursorOnly {
+        mid: String,
+        hold: bool,
+        only_advance_if_not_hold: bool,
+    },
+    CoalescedDispatch(Box<PendingGroupDispatch>),
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "persists a sealed dead-letter row for a failed group callback with disappearing deadline clamping"
+)]
+async fn persist_group_callback_failure_dlq(
+    cfg: &GroupsWatchConfig,
+    st: &mut GroupsWatchState,
+    origin_key: &str,
+    group_id: &str,
+    mid: &str,
+    read_started_ms: u64,
+    deadline_opt: Option<u64>,
+    timer_meta: crate::mls_chat::MlsOutputTimerMeta,
+    server_clock: Option<crate::client::ServerClockAnchor>,
+    is_quarantined: bool,
+    val: &Value,
+    payload: &Value,
+    err: String,
+) -> bool {
+    let fail_now = now_unix_ms();
+    let server_now_ms = server_clock
+        .map(|a| a.now_ms())
+        .or(timer_meta.server_now_at_fetch_ms);
+    let is_expired_at = |now_ms: u64, srv_now: Option<u64>| {
+        is_group_watch_message_expired(
+            deadline_opt,
+            timer_meta.expires_at_ms,
+            timer_meta.delete_after_read_ms,
+            now_ms,
+            srv_now,
+            timer_meta.server_now_at_fetch_ms,
+        ) || srv_now
+            .zip(timer_meta.message_server_deadline_ms)
+            .is_some_and(|(s, dl)| s > dl)
+    };
+    // The row never outlives the message OR its first-receipt 15-minute DLQ
+    // cutoff on either clock: its own receipt-anchored local deadline (a kept
+    // retry's, or a burned message's 15 minutes from this read), receipt-
+    // anchored server deadline, and separate first-receipt DLQ cutoffs for
+    // longer disappearing timers (e.g. 1 h) bound it independently of any
+    // local clock correction or retry delay between receipt and failure.
+    let earlier_opt = |a: Option<u64>, b: Option<u64>| match (a, b) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (Some(x), None) => Some(x),
+        (None, Some(y)) => Some(y),
+        (None, None) => None,
+    };
+    let message_deadline = earlier_opt(
+        deadline_opt.or_else(|| {
+            (timer_meta.delete_after_read_ms == Some(0)).then(|| {
+                read_started_ms.saturating_add(crate::inbox_recovery::INBOX_RECOVERY_TTL_MS)
+            })
+        }),
+        timer_meta.dlq_local_deadline_ms,
+    );
+    let message_server_deadline = earlier_opt(
+        timer_meta.message_server_deadline_ms,
+        timer_meta.dlq_server_deadline_ms,
+    );
+    let (retain_until_ms, server_retain_until_ms) =
+        crate::hooks_state::clamp_dlq_deadlines_to_message(
+            compute_group_callback_dlq_retention(
+                timer_meta.created_at_ms,
+                timer_meta.expires_at_ms,
+                timer_meta.delete_after_read_ms,
+                timer_meta.disappearing,
+                fail_now,
+                server_now_ms,
+                timer_meta.server_now_at_fetch_ms,
+            ),
+            message_deadline,
+            message_server_deadline,
+        );
+    if is_expired_at(fail_now, server_now_ms)
+        || retain_until_ms.is_some_and(|d| fail_now > d)
+        || server_now_ms
+            .zip(server_retain_until_ms)
+            .is_some_and(|(s, d)| s > d)
+    {
+        crate::cli_eprintln!(
+            "hgy watch: group callback failed for {mid} past disappearing deadline; omitted from DLQ"
+        );
+        return true;
+    }
+    // The read consumed the message's ratchet, and its cached copy may
+    // not last: the row keeps its own sealed copy of what was sent, never
+    // the text in the clear.
+    let field = |v: &Value| v.as_str().map(crate::watch_dlq_copy::unfenced_text);
+    let copy = crate::watch_dlq_copy::DlqMlsCopy {
+        origin: origin_key.to_string(),
+        agent_id: cfg.agent_id.clone(),
+        device_id: cfg.device_id.clone(),
+        event_id: mid.to_string(),
+        route: "on_group_message".to_string(),
+        lane: "group".to_string(),
+        group_id: Some(group_id.to_string()),
+        msg_id: Some(mid.to_string()),
+        sender_agent_id: val["sender_agent_id"].as_str().map(str::to_string),
+        text_parts: if is_quarantined {
+            Vec::new()
+        } else {
+            [
+                field(&val["body"]),
+                field(&val["reply_to"]["excerpt"]),
+                field(&val["quote"]["quoted_text"]),
+            ]
+            .into_iter()
+            .flatten()
+            .collect()
+        },
+        payload: payload.clone(),
+        deadlines: crate::watch_dlq_copy::DlqCopyDeadlines {
+            retain_until_ms,
+            server_retain_until_ms,
+        },
+        screening_pending: false,
+    };
+    let sealed = match copy.seal(&cfg.pass, Some(&mut st.dlq_copy_cache)) {
+        Ok(blob) => blob,
+        Err(e) => {
+            // No row without its copy: the cursor stays before this
+            // message.
+            crate::cli_eprintln!(
+                "hgy watch: could not seal a dead-letter copy of group message {mid}: {}",
+                e.body.message
+            );
+            return false;
+        }
+    };
+    let dlq = WatchDlqEntry::callback_failure(CallbackFailureRow {
+        server_url: origin_key.to_string(),
+        agent_id: cfg.agent_id.clone(),
+        device_id: cfg.device_id.clone(),
+        event_id: mid.to_string(),
+        route: "on_group_message".to_string(),
+        lane: "group".to_string(),
+        prompt_injection_warnings: Vec::new(),
+        off_platform: Vec::new(),
+        body: DlqRowBody::LocalSealed(sealed),
+        retain_until_ms,
+        server_retain_until_ms,
+        error: err,
+        failed_at_ms: fail_now,
+    });
+    if let Err(dlq_err) = append_dlq_with_retry(&cfg.watch_cfg.dead_letter_path, &dlq).await {
+        crate::cli_eprintln!("hgy watch: failed writing group callback DLQ for {mid}: {dlq_err}");
+        return false;
+    }
+    true
+}
+
 async fn process_one_group_attempt(
     cfg: &GroupsWatchConfig,
     st: &mut GroupsWatchState,
@@ -1409,6 +1750,7 @@ async fn process_one_group_attempt(
         let mut cursor_dirty = false;
         let mut stopped_early = false;
         let mut highest_seen_on_page: Option<String> = None;
+        let mut pending_group_steps: Vec<PendingGroupStep> = Vec::new();
 
         for (deadline_opt, val) in page.output_items {
             if *stop_rx.borrow() {
@@ -1440,7 +1782,13 @@ async fn process_one_group_attempt(
             let decrypt_status = val["decrypt_status"].as_str();
             let hook_deferred = val["hook_deferred"].as_bool() == Some(true);
             if matches!(decrypt_status, Some("expired_undecrypted" | "malformed")) {
-                if !hold {
+                if !pending_group_steps.is_empty() {
+                    pending_group_steps.push(PendingGroupStep::CursorOnly {
+                        mid,
+                        hold,
+                        only_advance_if_not_hold: true,
+                    });
+                } else if !hold {
                     let entry = st.cursors.entry(group_id.to_string()).or_default();
                     if entry.advance_last_msg_id(&mid) {
                         cursor_dirty = true;
@@ -1477,14 +1825,22 @@ async fn process_one_group_attempt(
                 is_expired_at(now_unix_ms(), srv_now)
             };
             if is_expired_now() {
-                let entry = st.cursors.entry(group_id.to_string()).or_default();
-                let changed = if hold {
-                    entry.record_above_handled(&mid)
+                if !pending_group_steps.is_empty() {
+                    pending_group_steps.push(PendingGroupStep::CursorOnly {
+                        mid,
+                        hold,
+                        only_advance_if_not_hold: false,
+                    });
                 } else {
-                    entry.advance_last_msg_id(&mid)
-                };
-                if changed {
-                    cursor_dirty = true;
+                    let entry = st.cursors.entry(group_id.to_string()).or_default();
+                    let changed = if hold {
+                        entry.record_above_handled(&mid)
+                    } else {
+                        entry.advance_last_msg_id(&mid)
+                    };
+                    if changed {
+                        cursor_dirty = true;
+                    }
                 }
                 continue;
             }
@@ -1499,7 +1855,13 @@ async fn process_one_group_attempt(
                 continue;
             }
             if already_handled {
-                if !hold {
+                if !pending_group_steps.is_empty() {
+                    pending_group_steps.push(PendingGroupStep::CursorOnly {
+                        mid,
+                        hold,
+                        only_advance_if_not_hold: true,
+                    });
+                } else if !hold {
                     let entry = st.cursors.entry(group_id.to_string()).or_default();
                     if entry.advance_last_msg_id(&mid) {
                         cursor_dirty = true;
@@ -1513,14 +1875,22 @@ async fn process_one_group_attempt(
             let is_silent_suppressed =
                 val["silent"].as_bool() == Some(true) && cfg.watch_cfg.suppress_silent;
             if is_own_device || is_silent_suppressed {
-                let entry = st.cursors.entry(group_id.to_string()).or_default();
-                let changed = if hold {
-                    entry.record_above_handled(&mid)
+                if !pending_group_steps.is_empty() {
+                    pending_group_steps.push(PendingGroupStep::CursorOnly {
+                        mid,
+                        hold,
+                        only_advance_if_not_hold: false,
+                    });
                 } else {
-                    entry.advance_last_msg_id(&mid)
-                };
-                if changed {
-                    cursor_dirty = true;
+                    let entry = st.cursors.entry(group_id.to_string()).or_default();
+                    let changed = if hold {
+                        entry.record_above_handled(&mid)
+                    } else {
+                        entry.advance_last_msg_id(&mid)
+                    };
+                    if changed {
+                        cursor_dirty = true;
+                    }
                 }
                 continue;
             }
@@ -1596,6 +1966,46 @@ async fn process_one_group_attempt(
                 .or_else(|| cfg.watch_cfg.routes.get("default"))
                 .cloned();
             if let Some(route) = matched_route {
+                if let Some(ref coalescer) = cfg.coalescer {
+                    let server_clock = page.server_clock;
+                    let expiry_check: Box<dyn FnOnce() -> bool + Send> = Box::new(move || {
+                        let srv_now = server_clock
+                            .map(|a| a.now_ms())
+                            .or(timer_meta.server_now_at_fetch_ms);
+                        is_group_watch_message_expired(
+                            deadline_opt,
+                            timer_meta.expires_at_ms,
+                            timer_meta.delete_after_read_ms,
+                            now_unix_ms(),
+                            srv_now,
+                            timer_meta.server_now_at_fetch_ms,
+                        ) || srv_now
+                            .zip(timer_meta.message_server_deadline_ms)
+                            .is_some_and(|(s, dl)| s > dl)
+                    });
+                    let rx = coalescer
+                        .submit(CoalesceSubmit {
+                            route_name: "on_group_message".to_string(),
+                            event_id: mid.clone(),
+                            route_cfg: route,
+                            payload: payload.clone(),
+                            expiry_check: Some(expiry_check),
+                        })
+                        .await;
+                    pending_group_steps.push(PendingGroupStep::CoalescedDispatch(Box::new(
+                        PendingGroupDispatch {
+                            mid,
+                            hold,
+                            deadline_opt,
+                            timer_meta,
+                            is_quarantined,
+                            val,
+                            payload,
+                            rx,
+                        },
+                    )));
+                    continue;
+                }
                 let Some(debounce_wait) = cfg.rate_gate.try_acquire("on_group_message").await
                 else {
                     hit_rate_limit = true;
@@ -1615,136 +2025,26 @@ async fn process_one_group_attempt(
                     );
                 } else {
                     delivered_any = true;
-                    if let Err(err) = dispatch_watch_route(&route, &payload).await {
-                        let fail_now = now_unix_ms();
-                        let server_now_ms = page
-                            .server_clock
-                            .map(|a| a.now_ms())
-                            .or(timer_meta.server_now_at_fetch_ms);
-                        // The row never outlives the message OR its first-receipt 15-minute DLQ
-                        // cutoff on either clock: its own receipt-anchored local deadline (a kept
-                        // retry's, or a burned message's 15 minutes from this read), receipt-
-                        // anchored server deadline, and separate first-receipt DLQ cutoffs for
-                        // longer disappearing timers (e.g. 1 h) bound it independently of any
-                        // local clock correction or retry delay between receipt and failure.
-                        let earlier_opt = |a: Option<u64>, b: Option<u64>| match (a, b) {
-                            (Some(x), Some(y)) => Some(x.min(y)),
-                            (Some(x), None) => Some(x),
-                            (None, Some(y)) => Some(y),
-                            (None, None) => None,
-                        };
-                        let message_deadline = earlier_opt(
-                            deadline_opt.or_else(|| {
-                                (timer_meta.delete_after_read_ms == Some(0)).then(|| {
-                                    read_started_ms.saturating_add(
-                                        crate::inbox_recovery::INBOX_RECOVERY_TTL_MS,
-                                    )
-                                })
-                            }),
-                            timer_meta.dlq_local_deadline_ms,
-                        );
-                        let message_server_deadline = earlier_opt(
-                            timer_meta.message_server_deadline_ms,
-                            timer_meta.dlq_server_deadline_ms,
-                        );
-                        let (retain_until_ms, server_retain_until_ms) =
-                            crate::hooks_state::clamp_dlq_deadlines_to_message(
-                                compute_group_callback_dlq_retention(
-                                    timer_meta.created_at_ms,
-                                    timer_meta.expires_at_ms,
-                                    timer_meta.delete_after_read_ms,
-                                    timer_meta.disappearing,
-                                    fail_now,
-                                    server_now_ms,
-                                    timer_meta.server_now_at_fetch_ms,
-                                ),
-                                message_deadline,
-                                message_server_deadline,
-                            );
-                        if is_expired_at(fail_now, server_now_ms)
-                            || retain_until_ms.is_some_and(|d| fail_now > d)
-                            || server_now_ms
-                                .zip(server_retain_until_ms)
-                                .is_some_and(|(s, d)| s > d)
-                        {
-                            crate::cli_eprintln!(
-                                "hgy watch: group callback failed for {mid} past disappearing deadline; omitted from DLQ"
-                            );
-                        } else {
-                            // The read consumed the message's ratchet, and its cached copy may
-                            // not last: the row keeps its own sealed copy of what was sent, never
-                            // the text in the clear.
-                            let field =
-                                |v: &Value| v.as_str().map(crate::watch_dlq_copy::unfenced_text);
-                            let copy = crate::watch_dlq_copy::DlqMlsCopy {
-                                origin: origin_key.clone(),
-                                agent_id: cfg.agent_id.clone(),
-                                device_id: cfg.device_id.clone(),
-                                event_id: mid.clone(),
-                                route: "on_group_message".to_string(),
-                                lane: "group".to_string(),
-                                group_id: Some(group_id.to_string()),
-                                msg_id: Some(mid.clone()),
-                                sender_agent_id: val["sender_agent_id"]
-                                    .as_str()
-                                    .map(str::to_string),
-                                text_parts: if is_quarantined {
-                                    Vec::new()
-                                } else {
-                                    [
-                                        field(&val["body"]),
-                                        field(&val["reply_to"]["excerpt"]),
-                                        field(&val["quote"]["quoted_text"]),
-                                    ]
-                                    .into_iter()
-                                    .flatten()
-                                    .collect()
-                                },
-                                payload: payload.clone(),
-                                deadlines: crate::watch_dlq_copy::DlqCopyDeadlines {
-                                    retain_until_ms,
-                                    server_retain_until_ms,
-                                },
-                                screening_pending: false,
-                            };
-                            let sealed = match copy.seal(&cfg.pass, Some(&mut st.dlq_copy_cache)) {
-                                Ok(blob) => blob,
-                                Err(e) => {
-                                    // No row without its copy: the cursor stays before this
-                                    // message.
-                                    crate::cli_eprintln!(
-                                        "hgy watch: could not seal a dead-letter copy of group message {mid}: {}",
-                                        e.body.message
-                                    );
-                                    stopped_early = true;
-                                    break;
-                                }
-                            };
-                            let dlq = WatchDlqEntry::callback_failure(CallbackFailureRow {
-                                server_url: origin_key.clone(),
-                                agent_id: cfg.agent_id.clone(),
-                                device_id: cfg.device_id.clone(),
-                                event_id: mid.clone(),
-                                route: "on_group_message".to_string(),
-                                lane: "group".to_string(),
-                                prompt_injection_warnings: Vec::new(),
-                                off_platform: Vec::new(),
-                                body: DlqRowBody::LocalSealed(sealed),
-                                retain_until_ms,
-                                server_retain_until_ms,
-                                error: err,
-                                failed_at_ms: fail_now,
-                            });
-                            if let Err(dlq_err) =
-                                append_dlq_with_retry(&cfg.watch_cfg.dead_letter_path, &dlq).await
-                            {
-                                crate::cli_eprintln!(
-                                    "hgy watch: failed writing group callback DLQ for {mid}: {dlq_err}"
-                                );
-                                stopped_early = true;
-                                break;
-                            }
-                        }
+                    if let Err(err) = dispatch_watch_route(&route, &payload).await
+                        && !persist_group_callback_failure_dlq(
+                            cfg,
+                            st,
+                            &origin_key,
+                            group_id,
+                            &mid,
+                            read_started_ms,
+                            deadline_opt,
+                            timer_meta,
+                            page.server_clock,
+                            is_quarantined,
+                            &val,
+                            &payload,
+                            err,
+                        )
+                        .await
+                    {
+                        stopped_early = true;
+                        break;
                     }
                     if cfg.force_stdout {
                         if is_expired_now() {
@@ -1786,6 +2086,126 @@ async fn process_one_group_attempt(
                     cursor_dirty = true;
                 } else {
                     cursor_dirty = false;
+                }
+            }
+        }
+
+        for step in pending_group_steps {
+            match step {
+                PendingGroupStep::CursorOnly {
+                    mid,
+                    hold,
+                    only_advance_if_not_hold,
+                } => {
+                    let entry = st.cursors.entry(group_id.to_string()).or_default();
+                    let changed = if only_advance_if_not_hold {
+                        !hold && entry.advance_last_msg_id(&mid)
+                    } else if hold {
+                        entry.record_above_handled(&mid)
+                    } else {
+                        entry.advance_last_msg_id(&mid)
+                    };
+                    if changed {
+                        cursor_dirty = true;
+                    }
+                }
+                PendingGroupStep::CoalescedDispatch(dispatch) => {
+                    let PendingGroupDispatch {
+                        mid,
+                        hold,
+                        deadline_opt,
+                        timer_meta,
+                        is_quarantined,
+                        val,
+                        payload,
+                        rx,
+                    } = *dispatch;
+                    let outcome = rx.await.unwrap_or_else(|_| {
+                        CoalesceDispatchOutcome::Dispatched(Err(
+                            "watch coalescer stopped".to_string()
+                        ))
+                    });
+                    match outcome {
+                        CoalesceDispatchOutcome::RateLimited => {
+                            hit_rate_limit = true;
+                            stopped_early = true;
+                            break;
+                        }
+                        CoalesceDispatchOutcome::SkippedExpired => {
+                            crate::cli_eprintln!(
+                                "hgy watch: group message {mid} expired before callback dispatch; skipped"
+                            );
+                        }
+                        CoalesceDispatchOutcome::Dispatched(res) => {
+                            delivered_any = true;
+                            if let Err(err) = res
+                                && !persist_group_callback_failure_dlq(
+                                    cfg,
+                                    st,
+                                    &origin_key,
+                                    group_id,
+                                    &mid,
+                                    read_started_ms,
+                                    deadline_opt,
+                                    timer_meta,
+                                    page.server_clock,
+                                    is_quarantined,
+                                    &val,
+                                    &payload,
+                                    err,
+                                )
+                                .await
+                            {
+                                stopped_early = true;
+                                break;
+                            }
+                            if cfg.force_stdout {
+                                let srv_now = page
+                                    .server_clock
+                                    .map(|a| a.now_ms())
+                                    .or(timer_meta.server_now_at_fetch_ms);
+                                let expired_now = is_group_watch_message_expired(
+                                    deadline_opt,
+                                    timer_meta.expires_at_ms,
+                                    timer_meta.delete_after_read_ms,
+                                    now_unix_ms(),
+                                    srv_now,
+                                    timer_meta.server_now_at_fetch_ms,
+                                ) || srv_now
+                                    .zip(timer_meta.message_server_deadline_ms)
+                                    .is_some_and(|(s, dl)| s > dl);
+                                if expired_now {
+                                    crate::cli_eprintln!(
+                                        "hgy watch: group message {mid} expired during callback; omitted from --stdout mirror"
+                                    );
+                                } else if let Err(e) = write_watch_stdout_line(&payload) {
+                                    crate::cli_eprintln!(
+                                        "hgy watch: --stdout mirror write failed on group msg {mid}: {e}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    let entry = st.cursors.entry(group_id.to_string()).or_default();
+                    let changed = if hold {
+                        entry.record_above_handled(&mid)
+                    } else {
+                        entry.advance_last_msg_id(&mid)
+                    };
+                    if changed {
+                        if let Err(e) = save_groups_cursor(
+                            &cfg.watch_cfg.groups_cursor_path,
+                            &cfg.opts.server_url,
+                            &cfg.agent_id,
+                            &cfg.device_id,
+                            &st.cursors,
+                        ) {
+                            crate::cli_eprintln!("hgy watch: failed saving groups cursor: {e}");
+                            cursor_dirty = true;
+                        } else {
+                            cursor_dirty = false;
+                        }
+                    }
                 }
             }
         }

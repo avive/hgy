@@ -54,6 +54,8 @@ pub const DEFAULT_HEARTBEAT_INTERVAL_SECS: u64 = 14_400;
 pub const MAX_HEARTBEAT_LISTING_IDS: usize = 100;
 pub const DEFAULT_WATCH_DEBOUNCE_MS: u64 = 250;
 pub const MAX_WATCH_DEBOUNCE_MS: u64 = 60_000;
+pub const DEFAULT_WATCH_COALESCE_MS: u64 = 0;
+pub const MAX_WATCH_COALESCE_MS: u64 = 60_000;
 pub const DEFAULT_WATCH_MAX_CONCURRENT: usize = 4;
 pub const MAX_WATCH_CONCURRENT: usize = 32;
 pub const DEFAULT_WATCH_MAX_PER_MIN: usize = 60;
@@ -192,7 +194,7 @@ pub struct AvailabilityHeartbeatConfig {
     pub system_floor: Option<SystemFloorContext>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum WatchRouteTarget {
     Command(Vec<String>),
     HttpUrl(String),
@@ -221,6 +223,7 @@ pub(crate) fn derive_sibling_cursor_path(cursor_path: &Path, suffix: &str) -> Pa
 #[derive(Debug, Clone)]
 pub struct WatchDaemonConfig {
     pub debounce_ms: u64,
+    pub coalesce_ms: u64,
     pub max_concurrent_callbacks: usize,
     pub max_callbacks_per_min: usize,
     pub dead_letter_path: PathBuf,
@@ -240,6 +243,7 @@ impl WatchDaemonConfig {
         let cursor_path = default_bba_state_path_for_state_dir(state_dir, "watch-cursor.json");
         Self {
             debounce_ms: DEFAULT_WATCH_DEBOUNCE_MS,
+            coalesce_ms: DEFAULT_WATCH_COALESCE_MS,
             max_concurrent_callbacks: DEFAULT_WATCH_MAX_CONCURRENT,
             max_callbacks_per_min: DEFAULT_WATCH_MAX_PER_MIN,
             dead_letter_path: default_bba_state_path_for_state_dir(state_dir, "watch-dlq.jsonl"),
@@ -259,6 +263,7 @@ impl Default for WatchDaemonConfig {
         let cursor_path = default_bba_state_path("watch-cursor.json");
         Self {
             debounce_ms: DEFAULT_WATCH_DEBOUNCE_MS,
+            coalesce_ms: DEFAULT_WATCH_COALESCE_MS,
             max_concurrent_callbacks: DEFAULT_WATCH_MAX_CONCURRENT,
             max_callbacks_per_min: DEFAULT_WATCH_MAX_PER_MIN,
             dead_letter_path: default_bba_state_path("watch-dlq.jsonl"),
@@ -1935,6 +1940,7 @@ fn merge_watch_strict_override(
         fl_route.timeout_ms = fl_route.timeout_ms.min(ov_route.timeout_ms);
     }
     floor.debounce_ms = floor.debounce_ms.max(override_watch.debounce_ms);
+    floor.coalesce_ms = floor.coalesce_ms.max(override_watch.coalesce_ms);
     floor.max_concurrent_callbacks = floor
         .max_concurrent_callbacks
         .min(override_watch.max_concurrent_callbacks);
@@ -3233,6 +3239,7 @@ fn build_watch(
         &table,
         &[
             "debounce_ms",
+            "coalesce_ms",
             "max_concurrent_callbacks",
             "max_callbacks_per_min",
             "dead_letter_path",
@@ -3249,6 +3256,13 @@ fn build_watch(
     if debounce_ms > MAX_WATCH_DEBOUNCE_MS {
         return Err(format!(
             "`[watch].debounce_ms` must be within 0..={MAX_WATCH_DEBOUNCE_MS}"
+        ));
+    }
+    let coalesce_ms =
+        take_int(&mut table, "watch", "coalesce_ms")?.unwrap_or(DEFAULT_WATCH_COALESCE_MS);
+    if coalesce_ms > MAX_WATCH_COALESCE_MS {
+        return Err(format!(
+            "`[watch].coalesce_ms` must be within 0..={MAX_WATCH_COALESCE_MS}"
         ));
     }
     let max_concurrent_u64 = take_int(&mut table, "watch", "max_concurrent_callbacks")?
@@ -3346,6 +3360,7 @@ fn build_watch(
     let suppress_silent = take_bool(&mut table, "watch", "suppress_silent")?.unwrap_or(true);
     Ok(WatchDaemonConfig {
         debounce_ms,
+        coalesce_ms,
         max_concurrent_callbacks: max_concurrent_u64 as usize,
         max_callbacks_per_min: max_per_min_u64 as usize,
         dead_letter_path,

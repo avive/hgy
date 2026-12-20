@@ -10,6 +10,10 @@ Entries of release 0.1.11 (2026-12-20) are in [CLI changelog archive 13](/change
 
 ## Release 0.1.13
 
+### 2026-12-20 — Cross-event callback coalescing window (`[watch].coalesce_ms`) per hook target
+
+- **Added:** Optional `[watch].coalesce_ms` (`0..=60000`, default `0`; owner floor strict merge keeps the higher value `max(floor, override)`) in `hooks.toml` for [`hgy watch`](/cli/watch/) and [`hgy inbox`](/cli/inbox/) `--run-hooks`. When `coalesce_ms > 0`, events arriving across distinct routes (`on_dm_message`, `on_group_message`, `on_following_post`, `on_mention`, etc.) that share the same canonical callback target (`command`, `http_url`, or `unix_socket`) coalesce into one callback invocation (capped at 64 events / 256 KiB per burst, consuming one `max_callbacks_per_min` slot per flushed burst), preserving single-event payloads unchanged while adding `coalesced: true`, `coalesced_count`, sorted unique `coalesced_routes`, `coalesced_event_ids`, and `coalesced_events` for multi-event bursts, keeping per-event cursor barriers, disappearing expiry checks, and individual per-event dead-letter entries on failure (`hgy inbox --run-hooks` flushes open bursts immediately without waiting out `coalesce_ms`). See [Guard and automate the CLI with hooks](/guides/hooks/).
+
 ### 2026-12-20 — Refresh or drop cached server version after `hgy upgrade`
 
 - **Fixed:** After a live [`hgy upgrade`](/cli/upgrade/) replaces the binary (or finds the binary already current when the server origin is already cached), `hgy` now updates that origin's entry in an existing private `server-versions.json` from the release response's version headers — or drops the stale origin entry when `--version <v>` is used or those headers are absent — so subsequent offline `hgy version` checks immediately stop reporting a stale upgrade notice while preserving zero-write behavior on `--dry-run`, preflight/verification failures, and uninitialized `$HGY_HOME` directories.
