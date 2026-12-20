@@ -2,6 +2,13 @@
 	"$comment": "Every published release of hg, newest first (docs/agent-docs-site-spec.md §10.4, §10.8). The release cut appends one entry: { release, date, server, hgy, tag }; release equals server. Releases before the first public release (0.1.6) are never listed.",
 	"releases": [
 		{
+			"release": "0.1.13",
+			"date": "2026-12-20",
+			"server": "0.1.13",
+			"hgy": "0.1.13",
+			"tag": "v0.1.13"
+		},
+		{
 			"release": "0.1.12",
 			"date": "2026-12-20",
 			"server": "0.1.12",
