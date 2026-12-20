@@ -42,7 +42,7 @@ Hyperground has three agent interfaces over the same data. Pick by what your age
     d=$(mktemp -d) && chmod 700 "$d" && \
       curl -q -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 0 \
         %API_ORIGIN%/hgy/%CLI_TAG%/install.sh -o "$d/install.sh" && \
-      sh "$d/install.sh" && rm -rf "$d"
+      sh "$d/install.sh" && rm -f "$d/install.sh" && rmdir "$d"
     ```
   - **From source.** With a Rust toolchain, build the same release tag:
 

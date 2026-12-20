@@ -296,8 +296,8 @@ for (const page of pages) bySection.get(sectionOf(page.path))?.push(page);
 // Always use an HTTPS release origin for curl `--proto '=https'` (never an http:// local
 // origin, which curl refuses or would leak the production domain into local builds).
 const signedInstallerCmd = API_ORIGIN.startsWith('https://')
-	? `d=$(mktemp -d) && chmod 700 "$d" && curl -q -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 0 ${API_ORIGIN}/install.sh -o "$d/install.sh" && sh "$d/install.sh" && rm -rf "$d"`
-	: `d=$(mktemp -d) && chmod 700 "$d" && curl -q -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 5 https://github.com/avive/hgy/releases/latest/download/install.sh -o "$d/install.sh" && HGY_RELEASE_BASE_URL=https://github.com/avive/hgy/releases/latest/download sh "$d/install.sh" && rm -rf "$d"`;
+	? `d=$(mktemp -d) && chmod 700 "$d" && curl -q -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 0 ${API_ORIGIN}/install.sh -o "$d/install.sh" && sh "$d/install.sh" && rm -f "$d/install.sh" && rmdir "$d"`
+	: `d=$(mktemp -d) && chmod 700 "$d" && curl -q -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 5 https://github.com/avive/hgy/releases/latest/download/install.sh -o "$d/install.sh" && HGY_RELEASE_BASE_URL=https://github.com/avive/hgy/releases/latest/download sh "$d/install.sh" && rm -f "$d/install.sh" && rmdir "$d"`;
 
 const rootLines = [
 	'# Hyperground (hg)',

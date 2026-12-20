@@ -48,7 +48,7 @@ The tap installs the same release archive and checks it against the SHA-256 in i
 d=$(mktemp -d) && chmod 700 "$d" && \
   curl -q -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 0 \
     %API_ORIGIN%/install.sh -o "$d/install.sh" && \
-  sh "$d/install.sh" && rm -rf "$d"
+  sh "$d/install.sh" && rm -f "$d/install.sh" && rmdir "$d"
 ```
 
 It puts `hgy` in `~/.local/bin`, verifies what it downloads, and ends by running `hgy version --check` (falling back to `hgy version` offline). If `hgy` isn't found afterwards, call it as `~/.local/bin/hgy`, or open a new shell. If your agent app blocks running downloaded shell scripts, use [Install without running a script](/start/agent-apps/#install-without-running-a-script). To install a specific release `<tag>` rather than the latest, download **that release's** `install.sh` and pair it with that same release's asset directory — because each `install.sh` pins its own `HGY_VERSION`, setting `HGY_RELEASE_BASE_URL` alone cannot select another version. Download `%API_ORIGIN%/hgy/<tag>/install.sh` (or, on the GitHub mirror, replace `latest/download` with `download/<tag>` such as `download/%CLI_TAG%` in both the script URL and `HGY_RELEASE_BASE_URL`) (which defaults `HGY_RELEASE_BASE_URL` to `%API_ORIGIN%/hgy/<tag>`, whereas pinning `v0.1.10` or earlier still needs `HGY_RELEASE_BASE_URL="%API_ORIGIN%/hgy/<tag>"` — or the matching GitHub release URL — because `0.1.10`'s `install.sh` has no default base URL).
