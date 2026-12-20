@@ -1,2 +1,10 @@
 node_modules
 dist
+# Only the six approved clips (named in open/.gitignore) are tracked here.
+/public/sounds/*
+!/public/sounds/dial.mp4
+!/public/sounds/connect.mp4
+!/public/sounds/key.mp4
+!/public/sounds/ticker.mp4
+!/public/sounds/busy.mp4
+!/public/sounds/goodbye.mp4

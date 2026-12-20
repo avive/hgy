@@ -6,8 +6,8 @@
 //
 //   node tools/check-sounds.ts          checks public/sounds/
 //
-// The clips are media, outside git; a deploy stages them from
-// `HG_SITE_MEDIA_DIR` before it builds.
+// The clips are tracked in Git (the founder's exception for these small
+// clips, design doc 22 §6.8), so a clone has them.
 
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
@@ -40,7 +40,7 @@ export function checkSounds(manifest: SoundManifest, dir: string): string[] {
     }
     const path = join(dir, clip.file);
     if (!existsSync(path) || !statSync(path).isFile()) {
-      problems.push(`${event}: public/sounds/${clip.file} is missing (stage it from HG_SITE_MEDIA_DIR)`);
+      problems.push(`${event}: public/sounds/${clip.file} is missing (the clips are tracked in Git: restore it from the repository)`);
       continue;
     }
     const bytes = readFileSync(path);
