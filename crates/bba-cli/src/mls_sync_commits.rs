@@ -40,7 +40,8 @@ const MAX_DEVICES_PER_ADD_COMMIT: usize = 64;
 pub(crate) enum ExternalJoinOutcome {
     /// Joined the group by committing an RFC 9420 External Commit.
     ExternalCommit(Box<MlsGroup>),
-    /// Adopted a pending Welcome that arrived while an External Commit raced on `409 Conflict`.
+    /// Adopted a pending Welcome discovered after fetching the parent `GroupInfo` (before staging)
+    /// or after an External Commit raced on `409 Conflict`.
     AdoptedWelcome {
         adopted: usize,
         allow_ext_for_catchup: bool,
@@ -812,11 +813,14 @@ impl MlsSession {
     }
 
     /// Variant of [`Self::join_via_external_commit`] for unjoined `ensure_channel_group*` callers:
-    /// if `POST /mls/external-commit` hits `409 Conflict` (for example because a peer that just won
-    /// epoch-0 bootstrap concurrently committed `Add + Welcome` at epoch 1), checks pending
-    /// Welcomes for `channel_id` BEFORE retrying External Commit so this device adopts the
-    /// Welcome at its exact epoch instead of jumping ahead via a self-resync External Commit and
-    /// losing decryption of messages sent at the Welcome epoch.
+    /// rechecks pending Welcomes for `channel_id` BOTH strictly AFTER fetching the exact parent
+    /// `GroupInfo` (before staging/posting, covering `Add + Welcome` commits that landed between
+    /// the caller's initial empty Welcome scan and `GET /mls/group-info` — since the server writes
+    /// `grp:` and `wlc:` atomically in one transaction) AND on any `POST /mls/external-commit`
+    /// `409 Conflict` (covering `Add + Welcome` commits that landed after the parent GET and broke
+    /// `expected_epoch` CAS). This ensures this device adopts the Welcome at its exact epoch
+    /// instead of jumping ahead via a self-resync External Commit and losing decryption of messages
+    /// sent at the Welcome epoch.
     pub(crate) async fn join_via_external_commit_or_adopt_welcome(
         &mut self,
         client: &BbaHttpClient,
@@ -831,9 +835,39 @@ impl MlsSession {
         .await
     }
 
+    /// Check for and adopt any pending targeted Welcome for `channel_id` for an unjoined
+    /// non-invite/non-paid External Commit caller, propagating transient Welcome verification
+    /// pauses so callers never skip Welcome-epoch unread history via External Commit.
+    async fn try_adopt_welcome_for_external_join(
+        &mut self,
+        client: &BbaHttpClient,
+        ks: &mut LocalKeystoreState,
+        opts: &GlobalOpts,
+        passphrase: &[u8],
+        channel_id: &str,
+    ) -> Result<Option<ExternalJoinOutcome>, CliError> {
+        let mut welcome_res = self
+            .sync_welcomes_detailed(client, ks, opts, passphrase, Some(channel_id))
+            .await?;
+        if welcome_res.adopted == 0
+            && let Some(pause_err) = welcome_res.paused_channels.remove(channel_id)
+        {
+            return Err(pause_err);
+        }
+        if welcome_res.adopted > 0 && self.channel_group_ids.contains_key(channel_id) {
+            let allow_ext_for_catchup =
+                !welcome_res.stopped_early && !welcome_res.paused_channels.contains_key(channel_id);
+            return Ok(Some(ExternalJoinOutcome::AdoptedWelcome {
+                adopted: welcome_res.adopted,
+                allow_ext_for_catchup,
+            }));
+        }
+        Ok(None)
+    }
+
     #[allow(
         clippy::too_many_arguments,
-        reason = "stages isolated External Commit with optional invite token, inline x402 payment + pre_pay ledger receipt, Welcome-first 409 recovery, and 409 retry loop"
+        reason = "stages isolated External Commit with optional invite token, inline x402 payment + pre_pay ledger receipt, Welcome-first pre-stage and 409 recovery, and 409 retry loop"
     )]
     async fn join_via_external_commit_inner(
         &mut self,
@@ -845,7 +879,7 @@ impl MlsSession {
         invite_token: Option<&str>,
         pay_opts: Option<&InlinePayOpts>,
         mut pre_pay_receipt: Option<PrePayLedgerReceipt>,
-        adopt_welcome_on_conflict: bool,
+        adopt_welcome_if_available: bool,
     ) -> Result<ExternalJoinOutcome, CliError> {
         if let Err(e) = crate::hooks_runtime::load_hooks_config_for_opts(opts) {
             if let Some(r) = pre_pay_receipt.take() {
@@ -897,6 +931,32 @@ impl MlsSession {
             {
                 finalize_non_dispatch_err(&mut pre_pay_receipt, saw_conflict_after_dispatch);
                 return Err(e);
+            }
+            // Linearizable pre-stage Welcome check: the server publishes `grp:` and `wlc:`
+            // atomically in one transaction. Rechecking targeted Welcomes strictly AFTER fetching
+            // the parent `GroupInfo` and BEFORE staging guarantees that any `Add + Welcome`
+            // committed before the parent GET is adopted with zero External Commit POSTs, while
+            // keeping the exact same `expected_epoch` parent for staging/POST guarantees any later
+            // `Add + Welcome` triggers `409 Conflict` CAS and hits the post-409 Welcome check.
+            if adopt_welcome_if_available
+                && pay_opts.is_none()
+                && invite_token.is_none()
+                && !self.channel_group_ids.contains_key(channel_id)
+            {
+                match self
+                    .try_adopt_welcome_for_external_join(client, ks, opts, passphrase, channel_id)
+                    .await
+                {
+                    Ok(Some(adopted_outcome)) => return Ok(adopted_outcome),
+                    Ok(None) => {}
+                    Err(e) => {
+                        finalize_non_dispatch_err(
+                            &mut pre_pay_receipt,
+                            saw_conflict_after_dispatch,
+                        );
+                        return Err(e);
+                    }
+                }
             }
             let keys_snapshot = self.device_keys_snapshot();
             let staged = match self.mls.stage_external_commit_bytes(
@@ -1061,29 +1121,17 @@ impl MlsSession {
                         saw_conflict_after_dispatch = true;
                     }
                     drop(staged);
-                    if adopt_welcome_on_conflict
+                    if adopt_welcome_if_available
                         && pay_opts.is_none()
                         && invite_token.is_none()
                         && !self.channel_group_ids.contains_key(channel_id)
+                        && let Some(adopted_outcome) = self
+                            .try_adopt_welcome_for_external_join(
+                                client, ks, opts, passphrase, channel_id,
+                            )
+                            .await?
                     {
-                        let mut welcome_res = self
-                            .sync_welcomes_detailed(client, ks, opts, passphrase, Some(channel_id))
-                            .await?;
-                        if welcome_res.adopted == 0
-                            && let Some(pause_err) = welcome_res.paused_channels.remove(channel_id)
-                        {
-                            return Err(pause_err);
-                        }
-                        if welcome_res.adopted > 0
-                            && self.channel_group_ids.contains_key(channel_id)
-                        {
-                            let allow_ext_for_catchup = !welcome_res.stopped_early
-                                && !welcome_res.paused_channels.contains_key(channel_id);
-                            return Ok(ExternalJoinOutcome::AdoptedWelcome {
-                                adopted: welcome_res.adopted,
-                                allow_ext_for_catchup,
-                            });
-                        }
+                        return Ok(adopted_outcome);
                     }
                     if attempt < MAX_MLS_CONFLICT_RETRIES {
                         continue;
