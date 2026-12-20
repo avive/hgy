@@ -195,6 +195,41 @@ fn doc19_response_dtos_and_unknown_target_error_details_roundtrip() {
     let details = decoded.details.expect("details present");
     assert_eq!(details.target.as_deref(), Some("group:grp_0000000000002"));
     assert_eq!(details.event_id.as_deref(), Some("evt_0000000000009"));
+
+    // Explicit JSON `null` on optional pending-target fields (including `acked_event_ids: null`)
+    // must deserialize cleanly as empty/absent.
+    let pending_with_nulls = r#"{
+        "protocol_version": 2,
+        "markers": [
+            {
+                "target": "pending_dm_request:dm_0000000000009",
+                "through_event_id": null,
+                "through_cursor": null,
+                "acked_event_ids": null,
+                "opening_acked": null,
+                "acked_timestamp_ms": null,
+                "ack_token": null
+            },
+            {
+                "target": "pending_group_invite:grp_0000000000008",
+                "acked_event_ids": null,
+                "acked_timestamp_ms": 1797740000000
+            }
+        ],
+        "signature_suite": "MlDsa87",
+        "signed_at_ms": 1797750000000,
+        "client_nonce_b64": "AAAAAAAAAAAAAAAAAAAAAA==",
+        "signature_b64": "AAAA"
+    }"#;
+    let parsed_pending: PutInboxMarkersRequestDto =
+        serde_json::from_str(pending_with_nulls).expect("pending target with explicit nulls");
+    assert_eq!(parsed_pending.markers.len(), 2);
+    assert!(parsed_pending.markers[0].acked_event_ids.is_empty());
+    assert!(parsed_pending.markers[1].acked_event_ids.is_empty());
+    assert_eq!(
+        parsed_pending.markers[1].acked_timestamp_ms,
+        Some(1_797_740_000_000)
+    );
 }
 
 #[test]

@@ -59,6 +59,12 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Route("inbox.watch_sse"),
+        version: "0.1.12",
+        release: "0.1.12",
+        line: "`?since=stored` resumes from this device's server-held `identity/dsp:` position (merging via `max` with `Last-Event-ID` and reporting `X-BBA-Stored-Position`), and one-shot `?since=now` skips backlog replay and returns an opaque same-scope `X-BBA-Stream-Start` cursor (refusing `Last-Event-ID` with `400 INVALID_INPUT`).",
+    },
+    Change {
         item: Item::Command("watch"),
         version: "0.1.12",
         release: "0.1.12",

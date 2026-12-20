@@ -67,9 +67,16 @@ fn validate(
     }
 }
 
+/// JSON schema field names that happen to start with a typed ID prefix + `_` and have no second
+/// underscore (so `check_ids` does not mistake them for malformed typed IDs).
+const NON_ID_FIELD_WORDS: &[&str] = &["dm_requests"];
+
 /// Every word that looks like a typed ID must parse as one.
 fn check_ids(ctx: &str, text: &str, problems: &mut Vec<String>) {
     for word in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+        if NON_ID_FIELD_WORDS.contains(&word) {
+            continue;
+        }
         let Some((prefix, rest)) = word.split_once('_') else {
             continue;
         };

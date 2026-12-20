@@ -556,6 +556,13 @@ pub struct InboxMarkersResponseDto {
     pub has_more: bool,
 }
 
+fn deserialize_null_vec<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<Vec<String>>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 /// One target update inside [`PutInboxMarkersRequestDto::markers`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
@@ -565,7 +572,12 @@ pub struct PutInboxMarkerItemDto {
     pub through_event_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub through_cursor: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    #[cfg_attr(feature = "json-schema", schemars(with = "Option<Vec<String>>"))]
     pub acked_event_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opening_acked: Option<bool>,
