@@ -892,11 +892,13 @@ async fn execute_mls_payload_send_inner(
                 .pending_undecrypted_messages
                 .get(&canon_channel)
                 .is_some_and(|rows| {
-                    rows.iter().any(|r| {
-                        r.mls_epoch <= cur_epoch
-                            && !crate::mls_state::is_past_gen_unreadable_pending_entry(r)
-                    })
+                    rows.iter()
+                        .any(|r| !crate::mls_state::is_past_gen_unreadable_pending_entry(r))
                 });
+            let has_kept_decrypted = !session
+                .state
+                .kept_decrypted_messages_for_channel(&canon_channel, now_gate3, None)
+                .is_empty();
             let has_unabsorbed_burned = crate::mls_state::count_unabsorbed_burned_usage_by_channel(
                 session.state_path(),
                 session.keystore_path(),
@@ -909,10 +911,10 @@ async fn execute_mls_payload_send_inner(
             )
             .get(&canon_channel)
             .is_some_and(|(count, _)| *count > 0);
-            if has_recoverable_pending || has_unabsorbed_burned {
+            if has_recoverable_pending || has_kept_decrypted || has_unabsorbed_burned {
                 return Err(bundle_send_conflict(
                     format!(
-                        "recoverable pending or burned messages still exist at or below epoch {cur_epoch} on {canon_channel}; finish reading with `{next_read_cmd}` before resyncing"
+                        "recoverable pending, kept, or burned messages still exist on {canon_channel} (current epoch {cur_epoch}); finish reading with `{next_read_cmd}` before resyncing"
                     ),
                     "unread_messages_first",
                 ));
@@ -2983,9 +2985,19 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
         }
     }
 
-    // `unfiltered_wm` is advanced strictly AFTER decryption & commit catch-up so it can never
-    // leap past deferred or undecrypted messages (future epochs, scheduled DMs, key-lookup
-    // failures, sync errors, or forward-distance deferrals).
+    if !topic_filtered_pre
+        && !drain_local_pending_only
+        && page_is_contiguous
+        && !server_page_empty
+        && let Some(last_raw) = server_page_last_raw
+        && session.state.record_unfiltered_read_watermark(
+            channel_id,
+            server_page_max_epoch.unwrap_or(0),
+            last_raw,
+        )
+    {
+        state_mutated = true;
+    }
     let unfiltered_wm = session.state.unfiltered_read_watermark(channel_id);
     let local_epoch_for_merge = session
         .load_channel_group(channel_id)?
@@ -3978,53 +3990,21 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
         .map(|g| g.epoch().as_u64())
         .unwrap_or(local_epoch_before_sync);
 
-    // Advance the contiguous unfiltered read watermark strictly AFTER decryption & catch-up,
-    // never leaping past any deferred/undecrypted message (future epoch, scheduled DM, key-lookup
-    // failure, sync error, or forward-distance deferral).
-    if !topic_filtered && !drain_local_pending_only && page_is_contiguous {
-        let min_deferred_raw: Option<u64> = wire_msgs
-            .iter()
-            .enumerate()
-            .filter(|(idx, m)| {
-                decrypted_by_idx[*idx].is_none()
-                    && (m.mls_epoch > group_epoch_after
-                        || unresolved_scheduled_dm_indices.contains(idx)
-                        || key_lookup_errors.contains_key(idx)
-                        || ratchet_distance_deferred.contains(idx)
-                        || (sync_error.is_some() && m.mls_epoch >= group_epoch_after))
-            })
-            .filter_map(|(_, m)| parse_typed_id(IdKind::Event, &m.msg_id).ok())
-            .min();
-        let max_resolved_raw = wire_msgs
+    if server_page_at_stream_end && !topic_filtered && sync_error.is_none() {
+        let max_merged_raw = wire_msgs
             .iter()
             .filter_map(|m| parse_typed_id(IdKind::Event, &m.msg_id).ok())
-            .filter(|raw| min_deferred_raw.is_none_or(|d| *raw < d))
-            .filter(|raw| {
-                server_page_at_stream_end || server_page_last_raw.is_none_or(|last| *raw <= last)
-            })
             .max()
             .unwrap_or(0);
-        let max_resolved_epoch =
-            if server_page_at_stream_end && sync_error.is_none() && min_deferred_raw.is_none() {
-                group_epoch_after
-            } else {
-                wire_msgs
-                    .iter()
-                    .filter(|m| {
-                        parse_typed_id(IdKind::Event, &m.msg_id)
-                            .ok()
-                            .is_some_and(|raw| raw <= max_resolved_raw)
-                    })
-                    .map(|m| m.mls_epoch)
-                    .max()
-                    .unwrap_or(0)
-                    .min(group_epoch_after)
-            };
-        if (max_resolved_epoch > 0 || max_resolved_raw > 0)
+        if (group_epoch_after > 0 || max_merged_raw > 0)
             && session.state.record_unfiltered_read_watermark(
                 channel_id,
-                max_resolved_epoch,
-                max_resolved_raw,
+                group_epoch_after,
+                if page_is_contiguous {
+                    max_merged_raw
+                } else {
+                    0
+                },
             )
         {
             state_mutated = true;
