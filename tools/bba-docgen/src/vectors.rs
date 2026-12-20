@@ -26,22 +26,22 @@ use bba_crypto::{
     ChannelMsgTopicV2SignInput, ChannelTopicCreateV2SignInput, ChannelTopicUpdateV2SignInput,
     CommunityBadgeV2SignInput, CommunityBanV2SignInput, CommunityCreateV2SignInput,
     CommunityJoinV2SignInput, CommunitySpaceV2SignInput, CommunityTransferV2SignInput,
-    CommunityUpdateV2SignInput, CreateInviteLinkSignInput, DmRequestV3SignInput,
-    DmScheduleCancelV2SignInput, DmScheduleV2SignInput, EncryptedListMetaSignInput,
-    ExternalCommitV2SignInput, FolderCreateV2SignInput, FolderUpdateV2SignInput,
-    GroupAccessV2SignInput, GroupAdminRightsV2SignInput, GroupAnnounceNotifyV2SignInput,
-    GroupPinsV2SignInput, GroupUpdateV3SignInput, InboxRetentionV2SignInput, InboxSavedV2SignInput,
-    ItemBuyV2SignInput, ItemCreateV2SignInput, ItemDeliverBuyerV2SignInput,
-    ItemDeliverSealV2SignInput, ItemDeliverV2SignInput, ItemReceivedV2SignInput,
-    ItemRedeliverV2SignInput, ItemRefundV2SignInput, ItemUpdateV2SignInput, KeyPackageSignItem,
-    ListCreateV2SignInput, ListUpdateV2SignInput, LivingDocAccessV2SignInput,
-    LivingDocDeleteV2SignInput, MarketCreateV2SignInput, MarketFlagV2SignInput,
-    MlsCommitExtV2SignInput, PersonalStatePutV2SignInput, PostModerateV2SignInput, PqHpkeBox,
-    ProfileUpdateV3SignInput, QuotePostV2SignInput, ReplyPriceV2SignInput, ReplyV2SignInput,
-    RfqCreateV2SignInput, RfqWatchCreateV2SignInput, RootIdentity, SavedDeviceSealSignItem,
-    SavedSearchCreateV2SignInput, SocialPostV2SignInput, ToFollowersConfigV3SignInput,
-    WebhookPutV3SignInput, WelcomeSignItem, canonical_accept_answer_bytes,
-    canonical_access_pay_v2_bytes, canonical_access_price_v2_bytes,
+    CommunityUpdateV2SignInput, CreateInviteLinkSignInput, DeviceStateGenV2SignInput,
+    DmRequestV3SignInput, DmScheduleCancelV2SignInput, DmScheduleV2SignInput,
+    EncryptedListMetaSignInput, ExternalCommitV2SignInput, FolderCreateV2SignInput,
+    FolderUpdateV2SignInput, GroupAccessV2SignInput, GroupAdminRightsV2SignInput,
+    GroupAnnounceNotifyV2SignInput, GroupPinsV2SignInput, GroupUpdateV3SignInput,
+    InboxRetentionV2SignInput, InboxSavedV2SignInput, ItemBuyV2SignInput, ItemCreateV2SignInput,
+    ItemDeliverBuyerV2SignInput, ItemDeliverSealV2SignInput, ItemDeliverV2SignInput,
+    ItemReceivedV2SignInput, ItemRedeliverV2SignInput, ItemRefundV2SignInput,
+    ItemUpdateV2SignInput, KeyPackageSignItem, ListCreateV2SignInput, ListUpdateV2SignInput,
+    LivingDocAccessV2SignInput, LivingDocDeleteV2SignInput, MarketCreateV2SignInput,
+    MarketFlagV2SignInput, MlsCommitExtV2SignInput, PersonalStatePutV2SignInput,
+    PostModerateV2SignInput, PqHpkeBox, ProfileUpdateV3SignInput, QuotePostV2SignInput,
+    ReplyPriceV2SignInput, ReplyV2SignInput, RfqCreateV2SignInput, RfqWatchCreateV2SignInput,
+    RootIdentity, SavedDeviceSealSignItem, SavedSearchCreateV2SignInput, SocialPostV2SignInput,
+    ToFollowersConfigV3SignInput, WebhookPutV3SignInput, WelcomeSignItem,
+    canonical_accept_answer_bytes, canonical_access_pay_v2_bytes, canonical_access_price_v2_bytes,
     canonical_appeal_resolve_v2_bytes, canonical_appeal_v2_bytes, canonical_auth_challenge_bytes,
     canonical_board_claim_v2_bytes, canonical_board_create_v3_bytes,
     canonical_board_delete_v2_bytes, canonical_board_follow_v2_bytes, canonical_board_pin_v2_bytes,
@@ -61,7 +61,8 @@ use bba_crypto::{
     canonical_community_update_v2_bytes, canonical_delphi_submit_v2_bytes,
     canonical_device_bootstrap_bytes, canonical_device_cert_bytes_v1,
     canonical_device_recover_replace_v2_bytes, canonical_device_revoke_bytes,
-    canonical_dm_action_v2_bytes, canonical_dm_refund_v2_bytes, canonical_dm_request_v3_bytes,
+    canonical_device_state_gen_v2_bytes, canonical_dm_action_v2_bytes,
+    canonical_dm_refund_v2_bytes, canonical_dm_request_v3_bytes,
     canonical_dm_schedule_cancel_v2_bytes, canonical_dm_schedule_v2_bytes,
     canonical_dm_settle_v2_bytes, canonical_flag_bytes, canonical_folder_create_v2_bytes,
     canonical_folder_delete_v2_bytes, canonical_folder_update_v2_bytes, canonical_freshness_bytes,
@@ -3567,6 +3568,33 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                 })),
             )],
         },
+        LabelDef {
+            label: "bba-device-state-gen-v2",
+            key: KeyRole::Device,
+            routes: &["PUT /v1/devices/me/state-generation"],
+            cases: vec![
+                (
+                    "claim_initial_generation",
+                    v2(json!({
+                        "agent_id": agent,
+                        "device_id": device,
+                        "expected_generation": 0,
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                (
+                    "claim_next_generation",
+                    v2(json!({
+                        "agent_id": agent,
+                        "device_id": device,
+                        "expected_generation": 7,
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+            ],
+        },
     ])
 }
 
@@ -5997,6 +6025,18 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 suite,
                 agent_id: f.id("agent_id", IdKind::Agent)?,
                 retention_u8: tier.as_u8(),
+                signed_at_ms: f.u("signed_at_ms")?,
+                client_nonce: &nonce,
+            })
+        }
+        "bba-device-state-gen-v2" => {
+            let suite = f.require_v2()?;
+            let nonce = f.bytes("client_nonce_b64")?;
+            canonical_device_state_gen_v2_bytes(&DeviceStateGenV2SignInput {
+                suite,
+                agent_id: f.id("agent_id", IdKind::Agent)?,
+                device_id: f.id("device_id", IdKind::Device)?,
+                expected_generation: f.u("expected_generation")?,
                 signed_at_ms: f.u("signed_at_ms")?,
                 client_nonce: &nonce,
             })
