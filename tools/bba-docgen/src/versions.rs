@@ -59,6 +59,66 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("dm schedule"),
+        version: "0.1.13",
+        release: "0.1.13",
+        line: "Bundle-managed devices carrying `bundle-claim.enc` now enforce the full four-gate pre-send safety sequence (`unconfirmed_epoch_groups` / pending-commit / read-only commit checks -> lazy `PUT /v1/devices/me/state-generation` claim -> frontier-guarded External Commit resync pause -> non-retrying `bundle_epoch_changed_reread_before_send` on `409 Conflict`) before scheduling an encrypted DM, never running `CommitCatchUpMode::MergeAll`.",
+    },
+    Change {
+        item: Item::Command("doc put"),
+        version: "0.1.13",
+        release: "0.1.13",
+        line: "Bundle-managed devices carrying `bundle-claim.enc` now enforce the full four-gate pre-send safety sequence (Gates 1-4 and final claim check, never running `CommitCatchUpMode::MergeAll`) before deriving MLS-Exporter keys and encrypting a Living Document write.",
+    },
+    Change {
+        item: Item::Command("doc policy-put"),
+        version: "0.1.13",
+        release: "0.1.13",
+        line: "Bundle-managed devices carrying `bundle-claim.enc` now enforce the full four-gate pre-send safety sequence (Gates 1-4 and final claim check, never running `CommitCatchUpMode::MergeAll`) before deriving MLS-Exporter keys and updating a Living Document policy.",
+    },
+    Change {
+        item: Item::Command("doc rollback"),
+        version: "0.1.13",
+        release: "0.1.13",
+        line: "Bundle-managed devices carrying `bundle-claim.enc` now enforce the full four-gate pre-send safety sequence (Gates 1-4 and final claim check, never running `CommitCatchUpMode::MergeAll`) before re-sealing a Living Document rollback.",
+    },
+    Change {
+        item: Item::Command("group add-member"),
+        version: "0.1.13",
+        release: "0.1.13",
+        line: "Bundle-managed devices carrying `bundle-claim.enc` now enforce pre-send Gates 1-4 before claiming KeyPackages or committing an MLS Add (never running `CommitCatchUpMode::MergeAll` on entry or `409 Conflict` retry).",
+    },
+    Change {
+        item: Item::Command("group remove-member"),
+        version: "0.1.13",
+        release: "0.1.13",
+        line: "Bundle-managed devices carrying `bundle-claim.enc` now enforce pre-send Gates 1-4 before staging or committing an MLS Remove (skipping pre-Gate-1 pending-commit reconciliation and never running `CommitCatchUpMode::MergeAll` on entry or `409 Conflict` retry).",
+    },
+    Change {
+        item: Item::Command("group rename"),
+        version: "0.1.13",
+        release: "0.1.13",
+        line: "Bundle-managed devices carrying `bundle-claim.enc` now enforce the four-gate pre-send safety sequence before encrypting `.hg/group-name`, refusing stale restorations (`bundle_stale_reread_before_send`), resync epochs before write (`bundle_pack_before_send_new_epoch`), and `409` epoch races (`bundle_epoch_changed_reread_before_send`) without `MergeAll` retries.",
+    },
+    Change {
+        item: Item::Command("social stream enable"),
+        version: "0.1.13",
+        release: "0.1.13",
+        line: "When bootstrapping epoch-0 MLS on a bundle-managed device (`bundle-claim.enc` present), enforces pre-send Gates 1-3a and records the new epoch in `unconfirmed_epoch_groups` without running `CommitCatchUpMode::MergeAll`.",
+    },
+    Change {
+        item: Item::Command("social stream evict-pending"),
+        version: "0.1.13",
+        release: "0.1.13",
+        line: "Bundle-managed devices carrying `bundle-claim.enc` now enforce pre-send Gates 1-4 before committing an MLS Remove for queued stream evictions, never running `CommitCatchUpMode::MergeAll` on entry or `409 Conflict` retry.",
+    },
+    Change {
+        item: Item::Command("community ban"),
+        version: "0.1.13",
+        release: "0.1.13",
+        line: "Automatic follow-up MLS removals across administered community groups on bundle-managed devices now enforce pre-send Gates 1-4 and never run `CommitCatchUpMode::MergeAll`, leaving paused groups in `groups_pending_removal` for follow-up `hgy group remove-member`.",
+    },
+    Change {
         item: Item::Command("dm send"),
         version: "0.1.13",
         release: "0.1.13",

@@ -130,6 +130,7 @@ mod group_sync_mls_non_owner_404_no_bootstrap_put;
 mod group_sync_mls_owner_bootstrap_on_404;
 mod help_footer_docs_command_and_stderr_errors_carry_docs_urls;
 mod help_json_matches_committed_docs_cli_table;
+mod hgy_bundle_all_mls_writes_pre_send_gates;
 mod hgy_home_default_state_files_live_under_hgy_home;
 mod hgy_home_does_not_autoload_hooks_toml;
 mod hgy_home_explicit_flags_and_variables_win;

@@ -741,6 +741,11 @@ pub(crate) async fn cmd_doc(
                 ciphertext_b64: b64_encode(&ct),
                 author_signature_b64: b64_encode(&sig),
             };
+            let bundle_managed = resolved
+                .session
+                .as_ref()
+                .and_then(|s| s.is_bundle_managed().ok())
+                .unwrap_or(false);
             let view: LivingDocViewDto = client
                 .authed_put_json(
                     &format!(
@@ -755,6 +760,9 @@ pub(crate) async fn cmd_doc(
                 )
                 .await
                 .map_err(|mut err| {
+                    if bundle_managed && crate::mls_sync::is_mls_epoch_conflict(&err) {
+                        return crate::mls_sync::bundle_epoch_conflict_error(err);
+                    }
                     if err.parsed_from_api_error
                         && err.body.code == ErrorCode::Forbidden
                         && err.body.hint.as_deref().is_none_or(|h| h.trim().is_empty())
@@ -1356,6 +1364,11 @@ pub(crate) async fn cmd_doc(
                 ciphertext_b64: b64_encode(&ct),
                 admin_signature_b64: b64_encode(&sig),
             };
+            let bundle_managed = resolved
+                .session
+                .as_ref()
+                .and_then(|s| s.is_bundle_managed().ok())
+                .unwrap_or(false);
             let view: LivingDocPolicyViewDto = client
                 .authed_put_json(
                     &format!(
@@ -1368,7 +1381,14 @@ pub(crate) async fn cmd_doc(
                     &opts.keystore_path,
                     pass,
                 )
-                .await?;
+                .await
+                .map_err(|err| {
+                    if bundle_managed && crate::mls_sync::is_mls_epoch_conflict(&err) {
+                        crate::mls_sync::bundle_epoch_conflict_error(err)
+                    } else {
+                        err
+                    }
+                })?;
             if let Some(ref mut session) = resolved.session {
                 let digest = living_doc_envelope_b64_sha384(&view.nonce_b64, &view.ciphertext_b64)
                     .or_else(|| Some(living_doc_envelope_sha384(&nonce, &ct)));

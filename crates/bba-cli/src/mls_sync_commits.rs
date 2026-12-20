@@ -1617,6 +1617,9 @@ impl MlsSession {
                             rewrap_error: rewrap_error.map(Box::new),
                         });
                     }
+                    if self.is_bundle_managed()? {
+                        return Err(crate::mls_sync::bundle_epoch_conflict_error(err));
+                    }
                     if self.has_pending_commit(channel_id) {
                         return Err(err);
                     }
@@ -2304,8 +2307,9 @@ impl MlsSession {
     /// `remove_agents`, promoting ONLY after `200 OK` (with up to 3 `409 Conflict` catch-up
     /// retries), and automatically re-wrapping verified live Living Doc heads & `edit_instructions`
     /// policies into the successor epoch `E+1` with CAS pins, reusing a caller-created
-    /// [`HookPassBreaker`] already shared with pre-remove `ensure_channel_group_with_breaker`
-    /// catch-up so total hook time and hang budget span the entire removal command.
+    /// [`HookPassBreaker`] already shared with pre-remove `prepare_channel_group_for_write` /
+    /// `ensure_channel_group_with_policy` catch-up so total hook time and hang budget span the
+    /// entire removal command.
     ///
     /// Once the `Remove` commit has been accepted by the server and merged locally, any post-commit
     /// doc re-seal failure is returned in `RemoveCommitOutcome::rewrap_error` (never as `Err`) so
@@ -2329,37 +2333,76 @@ impl MlsSession {
         crate::hooks_runtime::load_hooks_config_for_opts(opts)?;
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)
             .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let bundle_managed = self.is_bundle_managed()?;
         let prior_promoted = self.take_last_promoted_pending_commit(channel_id);
         let pending_removed_agents: Option<Vec<String>> = self
             .load_pending_commit_payload(channel_id)
             .map(|p| p.remove_agent_ids)
             .or_else(|| prior_promoted.as_ref().map(|p| p.remove_agent_ids.clone()));
-        let replayed_pending = self
-            .reconcile_pending_commit_for_removal(
-                client,
-                ks,
-                opts,
-                passphrase,
-                channel_id,
-                remove_strs,
-            )
-            .await
-            .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?
-            || prior_promoted.is_some();
-        let _ = self.take_last_promoted_pending_commit(channel_id);
-        let _ = self
-            .catch_up_commits_with_options(
-                client,
-                ks,
-                opts,
-                passphrase,
-                channel_id,
-                None,
-                true,
-                Some(hook_breaker),
-            )
-            .await
-            .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
+        let replayed_pending = if bundle_managed {
+            let next_read_cmd = format!("hgy group read {channel_id} --unread");
+            self.verify_bundle_claim_ready_to_write(channel_id, &next_read_cmd)
+                .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
+            if self.has_pending_commit(channel_id) {
+                return Err(hook_breaker.attach_skipped_capture_hint(
+                    crate::mls_sync::bundle_send_conflict(
+                        format!(
+                            "group {channel_id} has an unsettled local pending MLS commit; finish reading with `{next_read_cmd}` before removing members"
+                        ),
+                        "unread_messages_first",
+                    ),
+                ));
+            }
+            match self
+                .probe_channel_commits_readonly_for_bundle_send(
+                    client, ks, opts, passphrase, channel_id,
+                )
+                .await
+                .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?
+            {
+                crate::mls_sync::JoinCommitProbeOutcome::UpToDate { .. } => {}
+                crate::mls_sync::JoinCommitProbeOutcome::DeferredForUnread { .. }
+                | crate::mls_sync::JoinCommitProbeOutcome::NeedsExternalResync(_) => {
+                    return Err(hook_breaker.attach_skipped_capture_hint(
+                        crate::mls_sync::bundle_send_conflict(
+                            format!(
+                                "newer MLS commits exist on {channel_id}; finish reading with `{next_read_cmd}` before removing members"
+                            ),
+                            "unread_messages_first",
+                        ),
+                    ));
+                }
+            }
+            false
+        } else {
+            let replayed = self
+                .reconcile_pending_commit_for_removal(
+                    client,
+                    ks,
+                    opts,
+                    passphrase,
+                    channel_id,
+                    remove_strs,
+                )
+                .await
+                .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?
+                || prior_promoted.is_some();
+            let _ = self.take_last_promoted_pending_commit(channel_id);
+            let _ = self
+                .catch_up_commits_with_options(
+                    client,
+                    ks,
+                    opts,
+                    passphrase,
+                    channel_id,
+                    None,
+                    true,
+                    Some(hook_breaker),
+                )
+                .await
+                .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
+            replayed
+        };
         let mut group = self.load_channel_group(channel_id)?.ok_or_else(|| {
             hook_breaker.attach_skipped_capture_hint(CliError::local(
                 ErrorCode::NotFound,
@@ -2606,6 +2649,11 @@ impl MlsSession {
                             skipped_docs: all_skipped.into_iter().collect(),
                             rewrap_error: rewrap_err,
                         });
+                    }
+                    if bundle_managed {
+                        return Err(hook_breaker.attach_skipped_capture_hint(
+                            crate::mls_sync::bundle_epoch_conflict_error(err),
+                        ));
                     }
                     if self.has_pending_commit(channel_id) {
                         return Err(hook_breaker.attach_skipped_capture_hint(err));

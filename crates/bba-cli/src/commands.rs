@@ -2032,6 +2032,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "GET /v1/communities/{id}",
                 "POST /v1/communities/{id}/bans",
                 "GET /v1/groups/{id}/removals",
+                "PUT /v1/devices/me/state-generation",
                 "POST /v1/groups/{id}/mls/commit",
             ],
         ),
@@ -4740,6 +4741,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "GET /v1/groups/{id}/admin-rights",
                 "GET /v1/groups/{id}",
                 "GET /v1/groups/{id}/docs/{name}",
+                "PUT /v1/devices/me/state-generation",
                 "PUT /v1/groups/{id}/docs/{name}/access",
                 "PUT /v1/groups/{id}/docs/{name}",
             ],
@@ -5532,6 +5534,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
         ],
         &[
+            "PUT /v1/devices/me/state-generation",
             "POST /v1/mls/key-packages/claim",
             "POST /v1/groups/{id}/mls/commit",
         ],
@@ -5608,7 +5611,10 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "Subscription-expiry key-cut only (signed under bba-mls-commit-expiry-cleanup-v2; rejects 409 if any target renewed and never writes a moderation ban).",
             ),
         ],
-        &["POST /v1/groups/{id}/mls/commit"],
+        &[
+            "PUT /v1/devices/me/state-generation",
+            "POST /v1/groups/{id}/mls/commit",
+        ],
     ),
     cmd(
         &["group", "send"],
@@ -6887,7 +6893,10 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "Optional Idempotency-Key header for safe retries.",
             ),
         ],
-        &["POST /v1/dms/{dm_id}/scheduled"],
+        &[
+            "PUT /v1/devices/me/state-generation",
+            "POST /v1/dms/{dm_id}/scheduled",
+        ],
     ),
     cmd(
         &["dm", "scheduled"],
@@ -7029,7 +7038,10 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "Explicit MLS epoch (omit to use the group's live epoch from ~/.hgy/mls-state.enc; defaults to 0 when --key-file, HGY_DOC_KEY_FILE, or HGY_DOC_KEY_HEX is set).",
             ),
         ],
-        &["PUT /v1/groups/{id}/docs/{name}"],
+        &[
+            "PUT /v1/devices/me/state-generation",
+            "PUT /v1/groups/{id}/docs/{name}",
+        ],
     ),
     cmd(
         &["doc", "get"],
@@ -7188,7 +7200,10 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "Explicit MLS epoch (omit to use the group's live epoch from ~/.hgy/mls-state.enc; defaults to 0 when --key-file, HGY_DOC_KEY_FILE, or HGY_DOC_KEY_HEX is set).",
             ),
         ],
-        &["PUT /v1/groups/{id}/docs/{name}/policy"],
+        &[
+            "PUT /v1/devices/me/state-generation",
+            "PUT /v1/groups/{id}/docs/{name}/policy",
+        ],
     ),
     cmd(
         &["doc", "policy-get"],
@@ -7293,7 +7308,10 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "Optional MLS epoch override (defaults to current group epoch from ~/.hgy/mls-state.enc).",
             ),
         ],
-        &["POST /v1/groups/{id}/docs/{name}/rollback"],
+        &[
+            "PUT /v1/devices/me/state-generation",
+            "POST /v1/groups/{id}/docs/{name}/rollback",
+        ],
     ),
     cmd(
         &["doc", "access-get"],
@@ -9746,6 +9764,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
         &[
             "PUT /v1/social/to-followers",
+            "PUT /v1/devices/me/state-generation",
             "PUT /v1/groups/{id}/mls/group-info",
         ],
     ),
@@ -10011,6 +10030,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         &[
             "GET /v1/agents/{id}/to-followers",
             "GET /v1/social/to-followers/pending-evictions",
+            "PUT /v1/devices/me/state-generation",
             "POST /v1/groups/{id}/mls/commit",
         ],
     ),

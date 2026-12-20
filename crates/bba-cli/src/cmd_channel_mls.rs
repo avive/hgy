@@ -10,9 +10,9 @@ use crate::mls_chat::{
     run_mls_read_with_unread, run_mls_send,
 };
 use crate::mls_sync::{
-    BootstrapPolicy, CommitCatchUpMode, InlinePayOpts, JoinCommitProbeOutcome, MlsSession,
-    PendingCommitReconcileMode, SyncChannelFailure, SyncMlsReport,
-    format_external_commit_resync_failure,
+    BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, InlinePayOpts,
+    JoinCommitProbeOutcome, MlsSession, PendingCommitReconcileMode, SyncChannelFailure,
+    SyncMlsReport, format_external_commit_resync_failure,
 };
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
@@ -1446,9 +1446,31 @@ pub(crate) async fn cmd_channel_add_member(
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
     let client = BbaHttpClient::from_opts(opts);
     let mut session = MlsSession::open(opts, &ks, pass)?;
-    let (group, _) = session
-        .ensure_channel_group(&client, &mut ks, opts, pass, &channel_id, None, true, false)
+    let next_read_cmd = format!("hgy group read {channel_id} --unread");
+    let preflight = BundleWritePreflight {
+        next_read_cmd: next_read_cmd.clone(),
+        since_read_cmd_prefix: format!("hgy group read {channel_id} --since"),
+        is_dm: false,
+        dm_peer_agent_id: None,
+        bootstrap_policy: BootstrapPolicy::Allow,
+        allow_external_join: false,
+        pause_after_new_epoch_bootstrap: true,
+        non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
+    };
+    let (group, bundle_managed) = session
+        .prepare_channel_group_for_write(
+            &client,
+            &mut ks,
+            opts,
+            pass,
+            &channel_id,
+            &preflight,
+            None,
+        )
         .await?;
+    if bundle_managed {
+        session.verify_bundle_claim_ready_to_write(&channel_id, &next_read_cmd)?;
+    }
     // `commit_add_agents` decides per device: a device already in the tree is skipped, and a
     // device with no KeyPackage keeps its agent pending. When every claimed device is already in
     // the tree (since 0.1.8 an invitee joins at `accept-invite`), nothing is committed and the
@@ -1636,28 +1658,54 @@ pub(crate) async fn execute_stateful_channel_remove_member(
     let client = BbaHttpClient::from_opts(opts);
     let mut session = MlsSession::open(opts, &ks, pass)?;
     let mut hook_breaker = crate::mls_doc_rewrap::HookPassBreaker::new();
-    // Reconcile any staged commit for this channel BEFORE `ensure_channel_group_with_breaker` so:
-    // 1) a prior staged removal targeting these same agents that lost to a rival commit warns,
-    //    clears, catches up, and re-stages in one shot; and
-    // 2) a lost-response staged removal that already landed promotes cleanly before member lookup.
+    let bundle_managed = session.is_bundle_managed()?;
+    if !bundle_managed {
+        // Reconcile any staged commit for this channel BEFORE `prepare_channel_group_for_write`
+        // (on non-bundle devices) so:
+        // 1) a prior staged removal targeting these same agents that lost to a rival commit warns,
+        //    clears, catches up, and re-stages in one shot; and
+        // 2) a lost-response staged removal that already landed promotes cleanly before member
+        //    lookup.
+        let _ = session
+            .reconcile_pending_commit_for_removal(
+                &client,
+                &mut ks,
+                opts,
+                pass,
+                channel_id,
+                remove_strs,
+            )
+            .await
+            .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
+    }
+    let next_read_cmd = format!("hgy group read {channel_id} --unread");
+    let preflight = BundleWritePreflight {
+        next_read_cmd: next_read_cmd.clone(),
+        since_read_cmd_prefix: format!("hgy group read {channel_id} --since"),
+        is_dm: false,
+        dm_peer_agent_id: None,
+        bootstrap_policy: BootstrapPolicy::Deny,
+        allow_external_join: false,
+        pause_after_new_epoch_bootstrap: true,
+        non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
+    };
     let _ = session
-        .reconcile_pending_commit_for_removal(&client, &mut ks, opts, pass, channel_id, remove_strs)
-        .await
-        .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
-    let _ = session
-        .ensure_channel_group_with_breaker(
+        .prepare_channel_group_for_write(
             &client,
             &mut ks,
             opts,
             pass,
             channel_id,
-            None,
-            false,
-            false,
+            &preflight,
             Some(&mut hook_breaker),
         )
         .await
         .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
+    if bundle_managed {
+        session
+            .verify_bundle_claim_ready_to_write(channel_id, &next_read_cmd)
+            .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
+    }
     session
         .commit_remove_agents_with_breaker(
             &client,

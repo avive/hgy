@@ -10,7 +10,10 @@ use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::mls_chat::{MlsChatTarget, MlsSendArgs};
 use crate::mls_payload_codec::mls_payload_pre_send_hook_fields;
 use crate::mls_state::{CachedMlsMessage, PENDING_SCHEDULED_DM_TTL_MS, PendingScheduledDmRequest};
-use crate::mls_sync::{MAX_MLS_CONFLICT_RETRIES, MlsSession, fresh_v2_nonce};
+use crate::mls_sync::{
+    BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, MAX_MLS_CONFLICT_RETRIES, MlsSession,
+    bundle_epoch_conflict_error, fresh_v2_nonce, is_mls_epoch_conflict,
+};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
     next_str, parse_arg_err, require_passphrase,
@@ -54,15 +57,6 @@ async fn lookup_active_dm_channel_id(
         .into_iter()
         .find(|d| d.dm_id == dm_id)
         .and_then(|d| d.group_id))
-}
-
-fn is_mls_epoch_conflict(err: &CliError) -> bool {
-    err.body.code == ErrorCode::Conflict
-        && err
-            .body
-            .hint
-            .as_deref()
-            .is_some_and(|h| h.starts_with("actual_mls_epoch="))
 }
 
 fn should_retain_pending_scheduled_dm_request(err: &CliError) -> bool {
@@ -485,16 +479,26 @@ pub(crate) async fn cmd_dm_schedule(
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
     session.register_dm_channel_mapping(&channel_id, &dm_id);
-    let (mut group, _sync_rep) = session
-        .ensure_channel_group(
+    let next_read_cmd = format!("hgy dm read {dm_id} --unread");
+    let preflight = BundleWritePreflight {
+        next_read_cmd: next_read_cmd.clone(),
+        since_read_cmd_prefix: format!("hgy dm read {dm_id} --since"),
+        is_dm: true,
+        dm_peer_agent_id: Some(peer_agent_id.clone()),
+        bootstrap_policy: BootstrapPolicy::Allow,
+        allow_external_join: true,
+        pause_after_new_epoch_bootstrap: true,
+        non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
+    };
+    let (mut group, bundle_managed) = session
+        .prepare_channel_group_for_write(
             &client,
             &mut ks,
             opts,
             pass,
             &channel_id,
-            Some(&peer_agent_id),
-            true,
-            true,
+            &preflight,
+            None,
         )
         .await?;
     session.refuse_if_unsettled_removal_commit(&channel_id, "dm schedule")?;
@@ -520,6 +524,9 @@ pub(crate) async fn cmd_dm_schedule(
                 "cannot schedule encrypted DM without a verified counterparty device leaf in the MLS group",
             ));
         }
+    }
+    if bundle_managed {
+        session.verify_bundle_claim_ready_to_write(&channel_id, &next_read_cmd)?;
     }
 
     let extra_headers: Vec<(&str, String)> = match &idempotency_key {
@@ -708,7 +715,27 @@ pub(crate) async fn cmd_dm_schedule(
                 print_scheduled_dm_confirmation(opts, &resp);
                 return Ok(());
             }
-            Err(err) if is_mls_epoch_conflict(&err) && attempt < MAX_MLS_CONFLICT_RETRIES => {
+            Err(err) if bundle_managed && err.body.code == ErrorCode::Conflict => {
+                if let Some(ref idem_key) = idempotency_key
+                    && !should_retain_pending_scheduled_dm_request(&err)
+                {
+                    let _ = session
+                        .state
+                        .remove_pending_scheduled_dm_request(&dm_id, idem_key);
+                    let _ = session.save(pass);
+                }
+                if is_mls_epoch_conflict(&err) {
+                    return Err(bundle_epoch_conflict_error(err));
+                }
+                let mut stop = err;
+                stop.body.retryable = false;
+                return Err(stop);
+            }
+            Err(err)
+                if !bundle_managed
+                    && is_mls_epoch_conflict(&err)
+                    && attempt < MAX_MLS_CONFLICT_RETRIES =>
+            {
                 let _ = session
                     .catch_up_commits(&client, &mut ks, opts, pass, &channel_id, Some(peer_raw))
                     .await?;

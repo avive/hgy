@@ -4,7 +4,9 @@
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::keystore::{LocalKeystoreState, decode_hex_32_zeroizing, read_key_hex_file};
 use crate::mls_state::{living_doc_envelope_b64_sha384, living_doc_envelope_sha384};
-use crate::mls_sync::{CommitCatchUpMode, MlsSession, now_unix_ms};
+use crate::mls_sync::{
+    BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, MlsSession, now_unix_ms,
+};
 use crate::{GlobalOpts, bad_input, keystore_err};
 use bba_crypto::{
     PROTOCOL_VERSION, aes256_gcm_open, aes256_gcm_seal, canonical_living_doc_rollback_bytes,
@@ -80,22 +82,47 @@ pub(crate) async fn resolve_doc_key_and_session(
 
     // No explicit key file/env provided: derive via `MLS-Exporter` from `~/.hgy/mls-state.enc`!
     let mut session = MlsSession::open(opts, ks, passphrase)?;
-    let (group, _rep) = session
-        .ensure_channel_group_with_options(
-            client,
-            ks,
-            opts,
-            passphrase,
-            channel,
-            None,
-            allow_bootstrap,
-            true,
-            catch_up_mode,
-        )
-        .await?;
-    if catch_up_mode == CommitCatchUpMode::MergeAll {
+    let group = if catch_up_mode == CommitCatchUpMode::MergeAll {
+        let preflight = BundleWritePreflight {
+            next_read_cmd: format!("hgy group read {channel} --unread"),
+            since_read_cmd_prefix: format!("hgy group read {channel} --since"),
+            is_dm: false,
+            dm_peer_agent_id: None,
+            bootstrap_policy: if allow_bootstrap {
+                BootstrapPolicy::Allow
+            } else {
+                BootstrapPolicy::Deny
+            },
+            allow_external_join: true,
+            pause_after_new_epoch_bootstrap: true,
+            non_bundle_catch_up_mode: catch_up_mode,
+        };
+        let (group, bundle_managed) = session
+            .prepare_channel_group_for_write(
+                client, ks, opts, passphrase, channel, &preflight, None,
+            )
+            .await?;
+        if bundle_managed {
+            session.verify_bundle_claim_ready_to_write(channel, &preflight.next_read_cmd)?;
+        }
         session.refuse_if_unsettled_removal_commit(channel, "living doc write")?;
-    }
+        group
+    } else {
+        let (group, _rep) = session
+            .ensure_channel_group_with_options(
+                client,
+                ks,
+                opts,
+                passphrase,
+                channel,
+                None,
+                allow_bootstrap,
+                true,
+                catch_up_mode,
+            )
+            .await?;
+        group
+    };
     let derived = session
         .mls
         .derive_living_doc_key(&group, channel_raw, doc_name)
@@ -364,6 +391,11 @@ pub(crate) async fn execute_doc_rollback(
         re_sealed_ciphertext_b64: b64_encode(&ct),
         author_signature_b64: b64_encode(&sig),
     };
+    let bundle_managed = resolved
+        .session
+        .as_ref()
+        .and_then(|s| s.is_bundle_managed().ok())
+        .unwrap_or(false);
     let view: LivingDocViewDto = client
         .authed_post_json(
             &format!(
@@ -376,7 +408,14 @@ pub(crate) async fn execute_doc_rollback(
             &opts.keystore_path,
             passphrase,
         )
-        .await?;
+        .await
+        .map_err(|err| {
+            if bundle_managed && crate::mls_sync::is_mls_epoch_conflict(&err) {
+                crate::mls_sync::bundle_epoch_conflict_error(err)
+            } else {
+                err
+            }
+        })?;
 
     if let Some(ref mut session) = resolved.session {
         let digest = living_doc_envelope_b64_sha384(&view.nonce_b64, &view.ciphertext_b64)

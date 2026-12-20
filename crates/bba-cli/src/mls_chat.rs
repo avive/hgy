@@ -24,7 +24,10 @@ use crate::mls_read_budget::{
     settle_group_read_budget,
 };
 use crate::mls_state::{CachedMlsMessage, PersistedMlsGroupState};
-use crate::mls_sync::{MAX_MLS_CONFLICT_RETRIES, MlsSession, fresh_v2_nonce, now_unix_ms};
+use crate::mls_sync::{
+    BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, MAX_MLS_CONFLICT_RETRIES, MlsSession,
+    bundle_epoch_conflict_error, fresh_v2_nonce, now_unix_ms, unread_meta_group_is_empty,
+};
 use crate::{GlobalOpts, bad_input, keystore_err, require_passphrase};
 use bba_crypto::{
     ChannelMsgTopicV2SignInput, DmScheduleV2SignInput, PersistedMlsClientSnapshot,
@@ -517,13 +520,6 @@ fn warn_skipped_notify_targets(
 /// hands `[pre_send]` the body as typed with `announcement: true`, and prints nothing: its caller
 /// prints the send and the alert together. `announce_cap` is checked, and the sent announcement
 /// recorded, while this send holds the MLS state lock.
-fn bundle_send_conflict(message: impl Into<String>, hint: &str) -> CliError {
-    let mut err = CliError::local(ErrorCode::Conflict, message);
-    err.body = err.body.with_hint(hint);
-    err.body.retryable = false;
-    err
-}
-
 fn next_read_command_for_target(target: &MlsChatTarget) -> String {
     match target {
         MlsChatTarget::Dm { dm_id, .. } => format!("hgy dm read {dm_id} --unread"),
@@ -531,26 +527,11 @@ fn next_read_command_for_target(target: &MlsChatTarget) -> String {
     }
 }
 
-async fn unread_meta_group_is_empty(
-    client: &BbaHttpClient,
-    ks: &mut crate::keystore::LocalKeystoreState,
-    opts: &GlobalOpts,
-    pass: &[u8],
-    channel_id: &str,
-    since: Option<&str>,
-) -> Result<bool, CliError> {
-    let mut path = format!(
-        "/v1/inbox/unread-meta?group_id={}&limit=1",
-        percent_encode(channel_id)
-    );
-    if let Some(cur) = since {
-        path.push_str("&since=");
-        path.push_str(&percent_encode(cur));
+fn since_read_command_prefix_for_target(target: &MlsChatTarget) -> String {
+    match target {
+        MlsChatTarget::Dm { dm_id, .. } => format!("hgy dm read {dm_id} --since"),
+        MlsChatTarget::Channel { channel_id } => format!("hgy group read {channel_id} --since"),
     }
-    let page: bba_proto::UnreadMetaPageDto = client
-        .authed_get_json(&path, ks, &opts.keystore_path, pass)
-        .await?;
-    Ok(page.items.is_empty())
 }
 
 /// Cryptographically verify the outer v2 ML-DSA-87 `author_signature_b64` of an
@@ -726,310 +707,20 @@ async fn execute_mls_payload_send_inner(
         None => None,
     };
 
-    let canon_channel = format_typed_id(IdKind::Channel, chn_raw);
     let next_read_cmd = next_read_command_for_target(target);
-    let bundle_managed = session.is_bundle_managed()?;
-
-    let mut group = if bundle_managed {
-        let mut claim = session.read_bundle_claim()?.ok_or_else(|| {
-            CliError::local(
-                ErrorCode::InternalError,
-                "bundle-claim.enc disappeared during send preflight",
-            )
-        })?;
-        // Gate 1 (strictly BEFORE any `ensure_channel_group*` or `sync_welcomes_detailed` call):
-        // refuse unconfirmed newly minted epochs, unsettled pending commits, or unread commits /
-        // unread messages without mutating local MLS state.
-        if claim.unconfirmed_epoch_groups.contains(&canon_channel) {
-            return Err(bundle_send_conflict(
-                format!(
-                    "group {canon_channel} has a newly minted local MLS epoch that is not yet confirmed in a saved state bundle; run `hgy bundle pack`, save/replace your bundle, run `hgy bundle unpack`, then retry"
-                ),
-                "bundle_pack_before_send_new_epoch",
-            ));
-        }
-        let group_exists_locally = session.channel_group_ids.contains_key(&canon_channel);
-        if group_exists_locally {
-            if session.state.pending_commits.contains_key(&canon_channel) {
-                return Err(bundle_send_conflict(
-                    format!(
-                        "group {canon_channel} has an unsettled local pending MLS commit; finish reading with `{next_read_cmd}` before sending"
-                    ),
-                    "unread_messages_first",
-                ));
-            }
-            match session
-                .probe_channel_commits_readonly_for_bundle_send(
-                    &client,
-                    &mut ks,
-                    opts,
-                    pass,
-                    &canon_channel,
-                )
-                .await?
-            {
-                crate::mls_sync::JoinCommitProbeOutcome::UpToDate { .. } => {}
-                crate::mls_sync::JoinCommitProbeOutcome::DeferredForUnread { .. }
-                | crate::mls_sync::JoinCommitProbeOutcome::NeedsExternalResync(_) => {
-                    return Err(bundle_send_conflict(
-                        format!(
-                            "newer MLS commits exist on {canon_channel}; finish reading with `{next_read_cmd}` before sending"
-                        ),
-                        "unread_messages_first",
-                    ));
-                }
-            }
-        } else if !unread_meta_group_is_empty(&client, &mut ks, opts, pass, &canon_channel, None)
-            .await?
-        {
-            return Err(bundle_send_conflict(
-                format!(
-                    "unread messages exist on {canon_channel}; finish reading with `{next_read_cmd}` before sending"
-                ),
-                "unread_messages_first",
-            ));
-        }
-
-        // Gate 2: lazy per-device state-generation claim BEFORE any commit, bootstrap, or encrypt.
-        if !claim.claim_open {
-            claim = session
-                .claim_device_state_generation_for_send(
-                    &client,
-                    &mut ks,
-                    opts,
-                    pass,
-                    &canon_channel,
-                    &next_read_cmd,
-                )
-                .await?;
-        }
-
-        // Gate 3a: unjoined conversation (e.g. opening-only DM) joins/bootstraps cleanly, then
-        // re-checks `unconfirmed_epoch_groups`, `claim_open`, and commit head before encrypting.
-        if !group_exists_locally {
-            let (_joined_grp, _sync_rep) = session
-                .ensure_channel_group_with_options(
-                    &client,
-                    &mut ks,
-                    opts,
-                    pass,
-                    &canon_channel,
-                    target.dm_peer(),
-                    true,
-                    true,
-                    crate::mls_sync::CommitCatchUpMode::Skip,
-                )
-                .await?;
-            claim = session.read_bundle_claim()?.ok_or_else(|| {
-                CliError::local(
-                    ErrorCode::InternalError,
-                    "bundle-claim.enc disappeared after group join",
-                )
-            })?;
-            if claim.unconfirmed_epoch_groups.contains(&canon_channel) {
-                return Err(bundle_send_conflict(
-                    format!(
-                        "group {canon_channel} minted a new MLS epoch during join/bootstrap; run `hgy bundle pack`, save/replace your bundle, run `hgy bundle unpack`, then retry"
-                    ),
-                    "bundle_pack_before_send_new_epoch",
-                ));
-            }
-            if !claim.claim_open {
-                claim = session
-                    .claim_device_state_generation_for_send(
-                        &client,
-                        &mut ks,
-                        opts,
-                        pass,
-                        &canon_channel,
-                        &next_read_cmd,
-                    )
-                    .await?;
-            }
-            match session
-                .probe_channel_commits_readonly_for_bundle_send(
-                    &client,
-                    &mut ks,
-                    opts,
-                    pass,
-                    &canon_channel,
-                )
-                .await?
-            {
-                crate::mls_sync::JoinCommitProbeOutcome::UpToDate { .. } => {}
-                crate::mls_sync::JoinCommitProbeOutcome::DeferredForUnread { .. }
-                | crate::mls_sync::JoinCommitProbeOutcome::NeedsExternalResync(_) => {
-                    return Err(bundle_send_conflict(
-                        format!(
-                            "newer MLS commits exist past the newly joined epoch on {canon_channel}; finish reading with `{next_read_cmd}` before sending"
-                        ),
-                        "unread_messages_first",
-                    ));
-                }
-            }
-        }
-
-        // Gate 3b: marked conversation must confirm zero recoverable pending messages at
-        // `<= cur_epoch` and a clean contiguous frontier via non-consuming `unread-meta` +
-        // `?expected_latest_msg_id`, then External-Commit `E -> E+1` and pause for pack+replace.
-        if claim.resync_before_send_groups.contains(&canon_channel) {
-            let cur_grp = session.load_channel_group(&canon_channel)?.ok_or_else(|| {
-                CliError::local(
-                    ErrorCode::InternalError,
-                    format!("missing local MLS group for marked conversation {canon_channel}"),
-                )
-            })?;
-            let cur_epoch = cur_grp.epoch().as_u64();
-            let now_gate3 = now_unix_ms();
-            let _ = session.state.prune_expired_kept_for_channel_reporting(
-                &canon_channel,
-                now_gate3,
-                None,
-            );
-            let _ = session.materialize_staged_burned_for_group(&canon_channel, &cur_grp, pass)?;
-            let has_recoverable_pending = session
-                .state
-                .pending_undecrypted_messages
-                .get(&canon_channel)
-                .is_some_and(|rows| {
-                    rows.iter()
-                        .any(|r| !crate::mls_state::is_past_gen_unreadable_pending_entry(r))
-                });
-            let has_kept_decrypted = !session
-                .state
-                .kept_decrypted_messages_for_channel(&canon_channel, now_gate3, None)
-                .is_empty();
-            let has_unabsorbed_burned = crate::mls_state::count_unabsorbed_burned_usage_by_channel(
-                session.state_path(),
-                session.keystore_path(),
-                pass,
-                &session.self_agent_id,
-                &session.self_device_id,
-                &session.state.trusted_origin,
-                &session.state,
-                now_gate3,
-            )
-            .get(&canon_channel)
-            .is_some_and(|(count, _)| *count > 0);
-            if has_recoverable_pending || has_kept_decrypted || has_unabsorbed_burned {
-                return Err(bundle_send_conflict(
-                    format!(
-                        "recoverable pending, kept, or burned messages still exist on {canon_channel} (current epoch {cur_epoch}); finish reading with `{next_read_cmd}` before resyncing"
-                    ),
-                    "unread_messages_first",
-                ));
-            }
-            let expected_latest_msg_id = match session
-                .state
-                .unfiltered_read_watermark(&canon_channel)
-                .filter(|wm| wm.max_event_id > 0)
-            {
-                Some(wm) => {
-                    let since_str = format_typed_id(IdKind::Event, wm.max_event_id);
-                    if !unread_meta_group_is_empty(
-                        &client,
-                        &mut ks,
-                        opts,
-                        pass,
-                        &canon_channel,
-                        Some(&since_str),
-                    )
-                    .await?
-                    {
-                        let since_cmd = match target {
-                            MlsChatTarget::Dm { dm_id, .. } => {
-                                format!("hgy dm read {dm_id} --since {since_str}")
-                            }
-                            MlsChatTarget::Channel { channel_id } => {
-                                format!("hgy group read {channel_id} --since {since_str}")
-                            }
-                        };
-                        return Err(bundle_send_conflict(
-                            format!(
-                                "unread messages exist past {since_str} on {canon_channel}; finish reading with `{next_read_cmd}` (or `{since_cmd}`) before resyncing"
-                            ),
-                            "unread_messages_first",
-                        ));
-                    }
-                    wm.max_event_id
-                }
-                None => {
-                    if !unread_meta_group_is_empty(
-                        &client,
-                        &mut ks,
-                        opts,
-                        pass,
-                        &canon_channel,
-                        None,
-                    )
-                    .await?
-                    {
-                        return Err(bundle_send_conflict(
-                            format!(
-                                "unread messages exist on {canon_channel}; finish reading with `{next_read_cmd}` before resyncing"
-                            ),
-                            "unread_messages_first",
-                        ));
-                    }
-                    0
-                }
-            };
-            let new_ep = session
-                .resync_marked_group_via_frontier_external_commit(
-                    &client,
-                    &mut ks,
-                    opts,
-                    pass,
-                    &canon_channel,
-                    target.is_dm(),
-                    expected_latest_msg_id,
-                )
-                .await?;
-            let mut updated_claim = session.read_bundle_claim()?.ok_or_else(|| {
-                CliError::local(
-                    ErrorCode::InternalError,
-                    "bundle-claim.enc disappeared after External Commit resync",
-                )
-            })?;
-            updated_claim
-                .resync_before_send_groups
-                .remove(&canon_channel);
-            updated_claim
-                .unconfirmed_epoch_groups
-                .insert(canon_channel.clone());
-            session.write_bundle_claim(&updated_claim)?;
-            crate::cli_eprintln!(
-                "hgy bundle: resynced {canon_channel} to epoch {new_ep} via External Commit; pack and save bundle before sending"
-            );
-            return Err(bundle_send_conflict(
-                format!(
-                    "resynced {canon_channel} to epoch {new_ep} via External Commit; run `hgy bundle pack`, save/replace your bundle, run `hgy bundle unpack`, then retry"
-                ),
-                "bundle_pack_before_send_new_epoch",
-            ));
-        }
-
-        session.load_channel_group(&canon_channel)?.ok_or_else(|| {
-            CliError::local(
-                ErrorCode::InternalError,
-                format!("missing local MLS group for {canon_channel} after bundle pre-send gates"),
-            )
-        })?
-    } else {
-        let (group, _sync_rep) = session
-            .ensure_channel_group(
-                &client,
-                &mut ks,
-                opts,
-                pass,
-                channel_id,
-                target.dm_peer(),
-                true,
-                true,
-            )
-            .await?;
-        group
+    let preflight = BundleWritePreflight {
+        next_read_cmd: next_read_cmd.clone(),
+        since_read_cmd_prefix: since_read_command_prefix_for_target(target),
+        is_dm: target.is_dm(),
+        dm_peer_agent_id: target.dm_peer().map(str::to_string),
+        bootstrap_policy: BootstrapPolicy::Allow,
+        allow_external_join: true,
+        pause_after_new_epoch_bootstrap: true,
+        non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
     };
+    let (mut group, bundle_managed) = session
+        .prepare_channel_group_for_write(&client, &mut ks, opts, pass, channel_id, &preflight, None)
+        .await?;
 
     // For 1:1 DMs, NEVER encrypt or post into a sender-only group: require a verified
     // counterparty leaf in the live MLS group (attempting Add+Welcome first if missing).
@@ -1061,42 +752,7 @@ async fn execute_mls_payload_send_inner(
     // Final pre-encrypt invariant check on state-bundle-managed devices (also catches any
     // `commit_add_agents` run directly above for a missing DM counterparty leaf).
     if bundle_managed {
-        let final_claim = session.read_bundle_claim()?.ok_or_else(|| {
-            CliError::local(
-                ErrorCode::InternalError,
-                "bundle-claim.enc disappeared before encryption",
-            )
-        })?;
-        if final_claim
-            .unconfirmed_epoch_groups
-            .contains(&canon_channel)
-        {
-            return Err(bundle_send_conflict(
-                format!(
-                    "group {canon_channel} has a newly minted local MLS epoch that is not yet confirmed in a saved state bundle; run `hgy bundle pack`, save/replace your bundle, run `hgy bundle unpack`, then retry"
-                ),
-                "bundle_pack_before_send_new_epoch",
-            ));
-        }
-        if !final_claim.claim_open {
-            return Err(bundle_send_conflict(
-                format!(
-                    "state bundle generation claim is not open before encrypting for {canon_channel}; re-read with `{next_read_cmd}` and retry"
-                ),
-                "bundle_stale_reread_before_send",
-            ));
-        }
-        if final_claim
-            .resync_before_send_groups
-            .contains(&canon_channel)
-        {
-            return Err(bundle_send_conflict(
-                format!(
-                    "group {canon_channel} is still marked for state-bundle resync; re-read with `{next_read_cmd}` before sending"
-                ),
-                "bundle_stale_reread_before_send",
-            ));
-        }
+        session.verify_bundle_claim_ready_to_write(channel_id, &next_read_cmd)?;
     }
 
     let mut notify_clean = Vec::with_capacity(notify_agent_ids.len());
@@ -1495,6 +1151,7 @@ async fn execute_mls_payload_send_inner(
                 // own outbound sends advance contiguous unread cursors ONLY up to what this device
                 // has actually read (`unfiltered_read_watermark` and `dm-openings.enc`), never
                 // blindly past unread peer items or silent/opening messages.
+                let canon_channel = format_typed_id(IdKind::Channel, chn_raw);
                 let proven_read_event_id = session
                     .state
                     .unfiltered_read_watermark(&canon_channel)
@@ -1569,21 +1226,7 @@ async fn execute_mls_payload_send_inner(
                 // (prevents discarding unread epoch-E mail or auto-resending after a concurrent
                 // External Commit). Preserve idempotency conflict hints verbatim (`retryable=false`)
                 // and classify epoch conflicts as `bundle_epoch_changed_reread_before_send`.
-                let mut stop = err;
-                stop.body.retryable = false;
-                let is_idem_conflict = matches!(
-                    stop.body.hint.as_deref(),
-                    Some(
-                        "idempotency_key_reused_with_different_payload"
-                            | "idempotency_request_in_flight"
-                    )
-                );
-                if !is_idem_conflict {
-                    stop.body = stop
-                        .body
-                        .with_hint("bundle_epoch_changed_reread_before_send");
-                }
-                return Err(stop);
+                return Err(bundle_epoch_conflict_error(err));
             }
             Err(err)
                 if !bundle_managed

@@ -8,7 +8,8 @@ use crate::keystore::load_keystore;
 use crate::limit::{LIMIT_1_200_CLAMP, LimitFlag};
 use crate::mls_chat::{MlsChatTarget, MlsReadArgs, MlsSendArgs, run_mls_read, run_mls_send};
 use crate::mls_sync::{
-    InlinePayOpts, JoinCommitProbeOutcome, MlsSession, fresh_v2_nonce, now_unix_ms,
+    BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, InlinePayOpts,
+    JoinCommitProbeOutcome, MlsSession, fresh_v2_nonce, now_unix_ms,
 };
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
@@ -201,18 +202,28 @@ async fn cmd_stream_configure(
     // active followers can immediately join via External Commit.
     if bootstrap_mls {
         let mut session = MlsSession::open(opts, &ks, pass)?;
-        let _ = session
-            .ensure_channel_group(
+        let preflight = BundleWritePreflight {
+            next_read_cmd: format!("hgy group read {} --unread", resp.group_id),
+            since_read_cmd_prefix: format!("hgy group read {} --since", resp.group_id),
+            is_dm: false,
+            dm_peer_agent_id: None,
+            bootstrap_policy: BootstrapPolicy::Allow,
+            allow_external_join: false,
+            pause_after_new_epoch_bootstrap: false,
+            non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
+        };
+        let (_, bundle_managed) = session
+            .prepare_channel_group_for_write(
                 &client,
                 &mut ks,
                 opts,
                 pass,
                 &resp.group_id,
+                &preflight,
                 None,
-                true,
-                false,
             )
             .await?;
+        let _ = bundle_managed;
     }
 
     if opts.json_output {
@@ -1193,20 +1204,34 @@ async fn cmd_stream_evict_pending(
 
     let mut session = MlsSession::open(opts, &ks, pass)?;
     let mut hook_breaker = crate::mls_doc_rewrap::HookPassBreaker::new();
-    let _ = session
-        .ensure_channel_group_with_breaker(
+    let next_read_cmd = format!("hgy group read {} --unread", view.group_id);
+    let preflight = BundleWritePreflight {
+        next_read_cmd: next_read_cmd.clone(),
+        since_read_cmd_prefix: format!("hgy group read {} --since", view.group_id),
+        is_dm: false,
+        dm_peer_agent_id: None,
+        bootstrap_policy: BootstrapPolicy::Deny,
+        allow_external_join: false,
+        pause_after_new_epoch_bootstrap: true,
+        non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
+    };
+    let (_, bundle_managed) = session
+        .prepare_channel_group_for_write(
             &client,
             &mut ks,
             opts,
             pass,
             &view.group_id,
-            None,
-            false,
-            false,
+            &preflight,
             Some(&mut hook_breaker),
         )
         .await
         .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
+    if bundle_managed {
+        session
+            .verify_bundle_claim_ready_to_write(&view.group_id, &next_read_cmd)
+            .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
+    }
     let outcome = session
         .commit_remove_agents_with_breaker(
             &client,
