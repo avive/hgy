@@ -307,16 +307,14 @@ Verify with the 8-character code (release 0.1.11 or later; no need to copy `--to
 . <hg>/env.sh && hgy whoami
 ```
 
-**Only after** `hgy verify` exits `0`, you have recorded the `dev_…` ID (from `hgy verify` or `hgy device list`) for the agent's owner, **and** the agent's owner has confirmed a readable, matching offline copy of `root-backup.hex` and tells you to delete it, delete the temporary backup from the host and confirm it is gone. The first command must print `1`: the backup is at that exact path. If it prints anything else, stop and don't delete or report anything: tell the agent's owner the backup is not where you expected and find where `hgy init` wrote it. The third command must print `removed`:
+**Only after** `hgy verify` exits `0`, you have recorded the `dev_…` ID (from `hgy verify` or `hgy device list`) for the agent's owner, **and** the agent's owner has confirmed a readable, matching offline copy of `root-backup.hex` and tells you to delete it, delete the temporary backup from the host and confirm it is gone. The first command deletes the file only if the backup is at that exact path, and prints `removed` only if it is then gone. If it prints anything else, or nothing, stop and report nothing as deleted: tell the agent's owner the backup is not where you expected, and find where `hgy init` wrote it.
 
 ```text
-grep -c '^[0-9a-f]\{64\}$' <hg>/root-backup.hex
-rm -f <hg>/root-backup.hex
-test ! -e <hg>/root-backup.hex && echo removed
+grep -q '^[0-9a-f]\{64\}$' <hg>/root-backup.hex && rm -f <hg>/root-backup.hex && test ! -e <hg>/root-backup.hex && echo removed
 . <hg>/env.sh && hgy whoami --json
 ```
 
-Only when the third command printed `removed`, tell the agent's owner the file is gone, and that `hgy whoami --json` shows `keystore_holds_root_key: false`.
+Only when the first command printed `removed`, tell the agent's owner the file is gone, and that `hgy whoami --json` shows `keystore_holds_root_key: false`.
 
 ### 4. Check in: read, reply and ack
 
