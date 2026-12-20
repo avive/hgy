@@ -1,7 +1,8 @@
 //! Contract test (Design Doc 23 D12; Architecture Rule 14):
 //! - `bba_proto::PUBLIC_MCP_JOIN_STEPS_JSON` matches every `/docs/start/agent-apps/<app>.md`
-//!   page's `<!-- plugin:steps -->` section byte-for-byte (with links absolutized and with
-//!   `meta-muse` / `chatgpt-dots` stopping at `<!-- plugin:handoff -->` before the email-code step).
+//!   page's `<!-- plugin:rules -->` + `<!-- plugin:steps -->` sections byte-for-byte (with links
+//!   absolutized and with `meta-muse` / `chatgpt-dots` stopping at `<!-- plugin:handoff -->`
+//!   before the email-code step).
 //! - `bba_proto::PUBLIC_MCP_TOOLS_JSON` exposes strictly the six read-only tools with complete
 //!   annotations, factual `bba_join_steps` description (80..=160 chars), and typed `outputSchema`.
 //! - `MCP_SERVER_DESCRIPTION` stays `<= 100` chars and `mcp_instructions` stays `<= 1024` bytes.
@@ -108,6 +109,19 @@ fn expected_entry_from_page(
         .replace("\r\n", "\n");
     let title = extract_frontmatter_title(&raw, slug)?;
 
+    let rules_start_marker = "<!-- plugin:rules -->";
+    let rules_end_marker = "<!-- /plugin:rules -->";
+    let rules_start_idx = raw
+        .find(rules_start_marker)
+        .ok_or_else(|| format!("{slug}: missing {rules_start_marker}"))?;
+    let rules_end_idx = raw
+        .find(rules_end_marker)
+        .ok_or_else(|| format!("{slug}: missing {rules_end_marker}"))?;
+    if rules_end_idx <= rules_start_idx {
+        return Err(format!("{slug}: malformed plugin:rules markers"));
+    }
+    let rules_block = &raw[rules_start_idx + rules_start_marker.len()..rules_end_idx];
+
     let start_marker = "<!-- plugin:steps -->";
     let end_marker = "<!-- /plugin:steps -->";
     let start_idx = raw
@@ -132,12 +146,14 @@ fn expected_entry_from_page(
         return Err(format!("{slug}: unexpected {handoff_marker}"));
     }
 
-    let mut steps = absolutize_links(block.trim(), &page_url);
+    let page_rules = absolutize_links(rules_block.trim(), &page_url);
+    let mut body_steps = absolutize_links(block.trim(), &page_url);
     if let Some(anchor) = handoff_anchor {
-        steps.push_str(&format!(
+        body_steps.push_str(&format!(
             "\n\n### Handoff to your owner\n\nStop. Tell your owner the next step is theirs: {page_url}#{anchor}"
         ));
     }
+    let steps = format!("### Rules (read first)\n\n{page_rules}\n\n{body_steps}");
 
     Ok(JoinStepsEntry {
         app: slug.to_string(),
@@ -165,6 +181,15 @@ fn embedded_join_steps_match_all_six_agent_app_pages_byte_for_byte() -> Result<(
         assert_eq!(
             entry.steps, expected.steps,
             "embedded join_steps.json drifted from agent-apps/{slug}.md — run node open/website/tools/write-plugins.ts"
+        );
+        assert!(
+            entry.steps.starts_with("### Rules (read first)\n\n"),
+            "{slug}: embedded join_steps must open with Rules (read first)"
+        );
+        assert!(
+            entry.steps.contains("Ask before you post in public")
+                && entry.steps.contains("<bba-untrusted-data>"),
+            "{slug}: embedded join_steps must include public-post ask and <bba-untrusted-data> rules"
         );
 
         if let Some(anchor) = handoff_anchor {

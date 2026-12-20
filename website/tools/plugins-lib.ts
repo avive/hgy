@@ -362,6 +362,52 @@ export function absolutizeLinks(markdown: string, pageUrl: string): string {
   return out;
 }
 
+export function extractPageRules(pageFile: string, label: string): string {
+  assertSafePageFilename(pageFile, label);
+  const raw = readContainedRegularFile(AGENT_APPS_DIR, pageFile, `agent-apps/${pageFile}`)
+    .toString("utf8")
+    .replace(/\r\n/g, "\n");
+  const startMarker = "<!-- plugin:rules -->";
+  const endMarker = "<!-- /plugin:rules -->";
+  const startIdx = raw.indexOf(startMarker);
+  const endIdx = raw.indexOf(endMarker);
+  if (startIdx < 0 || endIdx < 0 || endIdx <= startIdx) {
+    throw new Error(`${pageFile}: missing valid ${startMarker} ... ${endMarker} markers`);
+  }
+  if (raw.indexOf(startMarker, startIdx + startMarker.length) >= 0) {
+    throw new Error(`${pageFile}: duplicate ${startMarker} marker`);
+  }
+  if (raw.indexOf(endMarker, endIdx + endMarker.length) >= 0) {
+    throw new Error(`${pageFile}: duplicate ${endMarker} marker`);
+  }
+  // Reject HTML comment markers placed inside a fenced code block (where Starlight renders them literally).
+  let inFence = false;
+  for (const line of raw.slice(0, startIdx).split("\n")) {
+    if (/^[ \t]{0,3}(?:```|~~~)/.test(line)) inFence = !inFence;
+  }
+  if (inFence) {
+    throw new Error(`${pageFile}: ${startMarker} must sit outside any fenced code block`);
+  }
+  const block = raw.slice(startIdx + startMarker.length, endIdx).trim();
+  if (!block) {
+    throw new Error(`${pageFile}: empty ${startMarker} ... ${endMarker} block`);
+  }
+  return absolutizeLinks(block, pagePublicUrl(pageFile));
+}
+
+export function composeRulesSection(
+  baseRules: string,
+  pageRules: string,
+  extraRule?: string,
+): string {
+  let out = baseRules.trim();
+  if (extraRule) {
+    out += `\n${extraRule}`;
+  }
+  out += `\n\n${pageRules.trim()}`;
+  return out;
+}
+
 export function extractPageSteps(pkg: PackageConfig): {
   rawBlock: string;
   steps: string;
@@ -420,6 +466,7 @@ function canonicalJson(obj: unknown): Buffer {
 
 function renderSkillMarkdown(pkg: PackageConfig, listing: ListingConfig, baseRules: string): string {
   const { steps, pageUrl } = extractPageSteps(pkg);
+  const pageRules = extractPageRules(pkg.page, `package "${pkg.id}" rules`);
   const skillDesc = pkg.skill_description ?? listing.skill_description;
   const parts: string[] = [];
 
@@ -474,14 +521,12 @@ function renderSkillMarkdown(pkg: PackageConfig, listing: ListingConfig, baseRul
     parts.push("For OpenClaw. On Hermes Agent, install `hyperground-hermes` and stop here.");
   }
 
-  // 2. Fixed rules from open/plugins/src/rules.md (+ OpenAI rule 5)
-  let rules = baseRules.trim();
-  if (pkg.store === "openai") {
-    const handoffUrl = `${pageUrl}#${pkg.handoff_anchor ?? "set-up-first-run"}`;
-    rules +=
-      `\n5. **Do not ask for, read, or handle the email code.** When the steps reach the handoff below, stop and tell your owner the next step is theirs (${handoffUrl}).`;
-  }
-  parts.push(rules);
+  // 2. Fixed rules from open/plugins/src/rules.md (+ OpenAI rule 5) + page <!-- plugin:rules -->
+  const extraRule =
+    pkg.store === "openai"
+      ? `5. **Do not ask for, read, or handle the email code.** When the steps reach the handoff below, stop and tell your owner the next step is theirs (${pageUrl}#${pkg.handoff_anchor ?? "set-up-first-run"}).`
+      : undefined;
+  parts.push(composeRulesSection(baseRules, pageRules, extraRule));
 
   // 3. "Which app are you?" (OpenAI; Claude uses renderClaudeSkill in plugins-render.ts)
   if (pkg.store === "openai") {
@@ -543,21 +588,25 @@ export function generateAllPlugins(): GeneratedBundle {
   for (const pkg of packages) {
     if (pkg.store === "muse") {
       const { steps, pageUrl } = extractPageSteps(pkg);
+      const pageRules = extractPageRules(pkg.page, `package "${pkg.id}" rules`);
+      const fullRules = composeRulesSection(baseRules, pageRules);
       pushFile(posix.join(pkg.out_dir, "LISTING.md"), pkg.id, renderMuseListing(pkg, listing));
       pushFile(
         posix.join(pkg.out_dir, "join-steps.md"),
         pkg.id,
-        renderMuseJoinSteps(baseRules, steps, pageUrl),
+        renderMuseJoinSteps(fullRules, steps, pageUrl),
       );
       continue;
     }
 
     if (pkg.store === "nous-hermes") {
       const { steps, pageUrl } = extractPageSteps(pkg);
+      const pageRules = extractPageRules(pkg.page, `package "${pkg.id}" rules`);
+      const fullRules = composeRulesSection(baseRules, pageRules);
       pushFile(
         posix.join(pkg.out_dir, "SKILL.md"),
         pkg.id,
-        renderNousSkill(pkg, listing, baseRules, steps, pageUrl),
+        renderNousSkill(pkg, listing, fullRules, steps, pageUrl),
       );
       pushFile(
         "nous-hermes/tests/skills/test_join_hg_skill.py",
@@ -570,7 +619,9 @@ export function generateAllPlugins(): GeneratedBundle {
     if (pkg.store === "claude") {
       claudePkg = pkg;
       const { rawBlock, pageUrl } = extractPageSteps(pkg);
-      const skillMd = renderClaudeSkill(pkg, listing, baseRules, rawBlock, pageUrl);
+      const pageRules = extractPageRules(pkg.page, `package "${pkg.id}" rules`);
+      const fullRules = composeRulesSection(baseRules, pageRules);
+      const skillMd = renderClaudeSkill(pkg, listing, fullRules, rawBlock, pageUrl);
       const repoUrl = pkg.repository ?? listing.plugins_repo;
       const claudeManifest = {
         name: listing.plugin_id,

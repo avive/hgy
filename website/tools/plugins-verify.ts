@@ -26,7 +26,11 @@ import {
   MCP_JOIN_STEPS_APPS,
   type McpJoinStepsEntry,
 } from "./plugins-render.ts";
-import { findSignupWithJsonCommand, verifyGeneratorSafetySelfChecks } from "./plugins-safety-checks.ts";
+import {
+  findSignupWithJsonCommand,
+  verifyGeneratorSafetySelfChecks,
+  verifyRequiredOwnerRules,
+} from "./plugins-safety-checks.ts";
 
 // --- Strict YAML frontmatter parser (Test A1) ---
 
@@ -373,6 +377,7 @@ export function verifyMcpJoinStepsInMemory(
     if (entry.steps.includes("<!-- TODO(")) {
       fail(`bba_join_steps: ${label} must not embed internal TODO HTML comments`);
     }
+    verifyRequiredOwnerRules(entry.steps, label, fail);
     const badSignup = findSignupWithJsonCommand(entry.steps);
     if (badSignup) {
       fail(`bba_join_steps A3: ${label} runs hgy signup with --json: ${badSignup}`);
@@ -474,10 +479,12 @@ export function verifyBundleInMemory(
       }
     }
 
-    // A3 (global transcript token guard, Design Doc 23:144): no generated `hgy signup`
-    // command (including --resend and backslash-wrapped shell lines) may pass `--json`,
-    // because `hgy signup --json` prints `signup_token` to tool output.
+    // A3 (global transcript token guard, Design Doc 23:144) + mandatory owner rules guard:
+    // no generated `hgy signup` command may pass `--json`, and every package skill/join-steps
+    // file must carry the "Rules (read first)" section with both the public-post ask and
+    // `<bba-untrusted-data>` untrusted-data rule.
     if ((f.relPath.endsWith("/SKILL.md") || f.relPath.endsWith("/join-steps.md")) && text !== null) {
+      verifyRequiredOwnerRules(text, `open/plugins/${f.relPath}`, fail);
       const badSignup = findSignupWithJsonCommand(text);
       if (badSignup) {
         fail(
