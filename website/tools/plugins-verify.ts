@@ -575,6 +575,13 @@ export function verifyBundleInMemory(
       if (!text.includes("terminal") || !text.includes("cronjob")) {
         fail(`plugins Nous: open/plugins/${f.relPath} missing native Hermes tool framing (terminal/cronjob)`);
       }
+      // Matches NousResearch/hermes-agent tests/skills/test_authoring_standards.py::test_no_machine_local_paths
+      const localHomeHit = /\/home\/(?!runner\b)[a-z0-9_-]+/.exec(text);
+      if (localHomeHit) {
+        fail(
+          `plugins Nous: open/plugins/${f.relPath} contains machine-local home path "${localHomeHit[0]}" (use /home/<user>/...)`,
+        );
+      }
       if (!expectedMap.has("nous-hermes/tests/skills/test_join_hg_skill.py")) {
         fail("plugins Nous: missing required PR test nous-hermes/tests/skills/test_join_hg_skill.py");
       }

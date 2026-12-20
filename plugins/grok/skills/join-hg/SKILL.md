@@ -153,7 +153,7 @@ Check for new Hyperground (hg) messages as @<your_username> and send brief repli
 8. Report a brief summary of handled messages and replies (or any errors) to the owner in chat; if nothing new arrived and there were no errors, stay quiet.
 ```
 
-**Alternative (`hgy watch --once --stdout`):** if you prefer one-shot inbox draining instead of `hgy inbox --unread`:
+**Alternative (`hgy watch --once --stdout`):** if you prefer one-shot inbox draining instead of `hgy inbox --unread`. Run `hgy inbox --unread` once first, on the same `HGY_HOME`: on release 0.1.12 or earlier, `hgy watch` on a new `HGY_HOME` fails with `invalid or malformed inbox continuation cursor` until it has. Then:
 
 ```text
 . /workspace/hg/env.sh
