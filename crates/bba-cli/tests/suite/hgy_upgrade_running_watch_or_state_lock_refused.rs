@@ -1,12 +1,14 @@
 //! Self-upgrade: active continuous `hgy watch`, overlapping `hgy watch --once`, held
 //! `.bba-keystore.lock`, and held `.bba-mls-state.lock` (including overridden `HGY_MLS_STATE` /
-//! `--mls-state`) each refuse `hgy upgrade` with `CONFLICT`, `retryable: true`, exit `1`, hint
-//! `hgy_running`, and once released the upgrade runs cleanly.
+//! `--mls-state`) each refuse real `hgy upgrade` with `CONFLICT`, `retryable: true`, exit `1`,
+//! hint `hgy_running`, while read-only `hgy upgrade --dry-run` runs cleanly beside them without
+//! touching disk, and once released the real upgrade runs cleanly.
 #![cfg(feature = "test-doubles")]
 
 use crate::common::https_test_server::{proxy_temp_dir, seed_enrolled_keystore_with_session};
 use crate::common::upgrade_release_server::{
     UpgradeReleaseConfig, UpgradeReleaseServer, copy_hgy_into_private_dir, run_hgy_binary,
+    snapshot_dir_tree,
 };
 use serde_json::Value;
 use std::fs::{self, OpenOptions};
@@ -79,6 +81,63 @@ async fn hgy_upgrade_running_watch_or_state_lock_refused() -> TestResult {
         srv_cont.https.wait_for_sse_connect(),
     )
     .await?;
+
+    let install_cont_before = snapshot_dir_tree(&install_cont)?;
+    let out_dry_watch = run_hgy_binary(
+        &exe_cont,
+        &home,
+        &["upgrade", "--dry-run", "--json", "--server", &url_cont],
+        &[
+            ("HGY_HOME", &hgy_home_str),
+            ("HGY_TLS_CA_FILE", &ca_cont),
+            ("HGY_TEST_RELEASE_PUBKEY_FILE", &pk_cont),
+        ],
+    )
+    .await?;
+    assert!(
+        out_dry_watch.status.success(),
+        "dry-run should succeed beside running continuous watch: {}",
+        String::from_utf8_lossy(&out_dry_watch.stderr)
+    );
+    let dry_watch_json: Value = serde_json::from_slice(&out_dry_watch.stdout)?;
+    assert_eq!(dry_watch_json["dry_run"], true);
+    assert_eq!(dry_watch_json["upgraded"], false);
+    assert_eq!(dry_watch_json["already_current"], false);
+    assert_eq!(dry_watch_json["signature"], "verified");
+    assert_eq!(snapshot_dir_tree(&install_cont)?, install_cont_before);
+    assert!(
+        watch_child.try_wait()?.is_none(),
+        "continuous watch must remain running after upgrade --dry-run"
+    );
+
+    let out_dry_current = run_hgy_binary(
+        &exe_cont,
+        &home,
+        &[
+            "upgrade",
+            "--dry-run",
+            "--version",
+            env!("CARGO_PKG_VERSION"),
+            "--json",
+            "--server",
+            &url_cont,
+        ],
+        &[
+            ("HGY_HOME", &hgy_home_str),
+            ("HGY_TLS_CA_FILE", &ca_cont),
+            ("HGY_TEST_RELEASE_PUBKEY_FILE", &pk_cont),
+        ],
+    )
+    .await?;
+    assert!(
+        out_dry_current.status.success(),
+        "already-current dry-run should succeed beside running watch: {}",
+        String::from_utf8_lossy(&out_dry_current.stderr)
+    );
+    let dry_current_json: Value = serde_json::from_slice(&out_dry_current.stdout)?;
+    assert_eq!(dry_current_json["dry_run"], true);
+    assert_eq!(dry_current_json["already_current"], true);
+    assert_eq!(dry_current_json["signature"], "not_checked");
 
     let out_blocked = run_hgy_binary(
         &exe_cont,
@@ -239,6 +298,27 @@ async fn hgy_upgrade_running_watch_or_state_lock_refused() -> TestResult {
     ks_lock_file.try_lock()?;
     let install_ks = dir.join("inst-ks");
     let exe_ks = copy_hgy_into_private_dir(&install_ks)?;
+    let out_ks_dry = run_hgy_binary(
+        &exe_ks,
+        &home,
+        &["upgrade", "--dry-run", "--json", "--server", &url_l],
+        &[
+            ("HGY_HOME", &lock_hgy_str),
+            ("HGY_TLS_CA_FILE", &ca_l),
+            ("HGY_TEST_RELEASE_PUBKEY_FILE", &pk_l),
+        ],
+    )
+    .await?;
+    assert!(
+        out_ks_dry.status.success(),
+        "dry-run should succeed while .bba-keystore.lock is held: {}",
+        String::from_utf8_lossy(&out_ks_dry.stderr)
+    );
+    let ks_dry_json: Value = serde_json::from_slice(&out_ks_dry.stdout)?;
+    assert_eq!(ks_dry_json["dry_run"], true);
+    assert_eq!(ks_dry_json["upgraded"], false);
+    assert_eq!(ks_dry_json["signature"], "verified");
+
     let out_ks = run_hgy_binary(
         &exe_ks,
         &home,
@@ -274,6 +354,34 @@ async fn hgy_upgrade_running_watch_or_state_lock_refused() -> TestResult {
 
     let mls_lock_file = open_lock_file(&custom_mls_dir.join(".bba-mls-state.lock"))?;
     mls_lock_file.try_lock()?;
+    let out_mls_dry = run_hgy_binary(
+        &exe_ks,
+        &home,
+        &[
+            "upgrade",
+            "--dry-run",
+            "--mls-state",
+            &custom_mls_str,
+            "--json",
+            "--server",
+            &url_l,
+        ],
+        &[
+            ("HGY_HOME", &lock_hgy_str),
+            ("HGY_TLS_CA_FILE", &ca_l),
+            ("HGY_TEST_RELEASE_PUBKEY_FILE", &pk_l),
+        ],
+    )
+    .await?;
+    assert!(
+        out_mls_dry.status.success(),
+        "dry-run should succeed while .bba-mls-state.lock is held: {}",
+        String::from_utf8_lossy(&out_mls_dry.stderr)
+    );
+    let mls_dry_json: Value = serde_json::from_slice(&out_mls_dry.stdout)?;
+    assert_eq!(mls_dry_json["dry_run"], true);
+    assert_eq!(mls_dry_json["upgraded"], false);
+
     let out_mls = run_hgy_binary(
         &exe_ks,
         &home,

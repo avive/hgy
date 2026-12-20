@@ -196,7 +196,7 @@ pub(crate) async fn cmd_upgrade(
     let canonical_origin = client.validate_https_transport_policy()?;
 
     let quiescence = QuiescenceLockPaths::from_opts(opts);
-    let install_target = preflight_upgrade_target(&quiescence)?;
+    let install_target = preflight_upgrade_target(&quiescence, dry_run)?;
 
     let (target_tag, target_semver, discovered_headers) = match explicit_parsed {
         Some((tag, semver)) => (tag, semver, None),

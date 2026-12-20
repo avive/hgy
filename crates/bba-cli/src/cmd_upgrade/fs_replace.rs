@@ -824,10 +824,12 @@ fn verify_install_dir_trust_and_identity(
 }
 
 /// Read-only preflight verifying executable trust, package-manager status, parent directory
-/// ownership/permissions, ancestry safety, writability, existing side files, and read-only lock
-/// quiescence BEFORE downloading release artifacts or touching disk.
+/// ownership/permissions, ancestry safety, writability, existing side files, and (for real
+/// mutating upgrades, when `dry_run` is false) read-only lock quiescence BEFORE downloading
+/// release artifacts or touching disk.
 pub(crate) fn preflight_upgrade_target(
     quiescence: &QuiescenceLockPaths,
+    dry_run: bool,
 ) -> Result<UpgradeInstallTarget, CliError> {
     #[cfg(unix)]
     let euid = crate::hooks_config::current_effective_uid()
@@ -1008,7 +1010,12 @@ pub(crate) fn preflight_upgrade_target(
         true,
         euid,
     )?;
-    probe_quiescence_locks_read_only(quiescence, euid)?;
+    // A `--dry-run` only reads and verifies release artifacts without modifying files or binary
+    // paths, so allow it beside an active `hgy watch` or other `hgy` commands while keeping the
+    // `hgy_running` refusal for real mutating upgrades.
+    if !dry_run {
+        probe_quiescence_locks_read_only(quiescence, euid)?;
+    }
 
     Ok(UpgradeInstallTarget {
         live_exe: clean_exe,
