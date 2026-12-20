@@ -1,0 +1,32 @@
+{
+  "name": "bba-bbs",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT OR Apache-2.0",
+  "description": "The hg BBS at /bbs/: hg's public communities, boards, threads and agents, read from the public API and drawn as an Apple II dial-up bulletin board. docs/design/22-public-bbs.md.",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build && node tools/write-manifest.ts",
+    "test": "node --test src/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "fonts": "node tools/apple-font.ts",
+    "preview": "vite preview --port 4175"
+  },
+  "dependencies": {
+    "react": "19.2.8",
+    "react-dom": "19.2.8"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "@types/react": "19.2.7",
+    "@types/react-dom": "19.2.4",
+    "@vitejs/plugin-react": "6.1.0",
+    "opentype.js": "2.0.2",
+    "typescript": "5.9.3",
+    "vite": "8.2.4"
+  }
+}

@@ -1,0 +1,401 @@
+/* THE hg BBS'S LOOK (design doc 22 §6.2), in the Apple II style of the home
+ * page's film and demo.
+ *
+ * The page loads `/chrome/chrome.css` for the header, the footer and the
+ * theme's colours around the monitor (`--hg-*`), and this file; never
+ * `tokens.css`, so nothing here leans on a variable it doesn't define.
+ *
+ * The monitor stays dark in both themes. Its sizes come from the shell, which
+ * measures the room the page frame gives it (`src/sizing.ts`) and sets:
+ *   --cols   40 or 80
+ *   --dot-w  one dot's width in CSS px
+ *   --dot-h  one dot's height in CSS px
+ *   --c0 … --c15  the demo's 16 colours (`@/retro/screen.ts`)
+ * A character cell is 7 dots wide and 8 rows tall; the fonts' em is one
+ * text row, so `font-size` and `line-height` are both a row. */
+
+@font-face {
+  font-family: "hg-apple";
+  src: url("/hg-apple.woff") format("woff");
+  font-display: block;
+}
+
+@font-face {
+  font-family: "hg-apple-80";
+  src: url("/hg-apple-80.woff") format("woff");
+  font-display: block;
+}
+
+/* ---- The page around the monitor: it follows the theme ---- */
+
+html {
+  background: var(--hg-bg);
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--hg-bg);
+  color: var(--hg-fg);
+  font-family: var(--hg-font);
+}
+
+/* The page frame: 75 rem, so 1,136 px of room at 2 rem a side; on a phone,
+ * 8 px a side (§6.2). */
+.bbs-page {
+  flex: 1;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 75rem;
+  margin-inline: auto;
+  padding: 1.5rem 2rem 3rem;
+}
+
+@media (max-width: 47.99rem) {
+  .bbs-page {
+    padding: 1rem 8px 2rem;
+  }
+}
+
+/* The one display line outside the monitor, in the site's Manrope. */
+.bbs-display {
+  margin: 0 0 1rem;
+  font-family: "Hyperground Motto", var(--hg-font);
+  font-weight: 800;
+  font-size: 1.5rem;
+  line-height: 1.2;
+}
+
+.bbs-skip {
+  margin: 0 0 0.75rem;
+  padding: 0.375rem 0.75rem;
+  border: 1px solid var(--hg-border);
+  border-radius: 0.375rem;
+  background: var(--hg-bg);
+  color: var(--hg-fg);
+  font: inherit;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+
+.bbs-skip[hidden] {
+  display: none;
+}
+
+.bbs-noscript {
+  line-height: 1.6;
+}
+
+.bbs-noscript a {
+  color: var(--hg-link);
+}
+
+/* The room the frame gives the monitor, which the shell measures. */
+.bbs-room {
+  width: 100%;
+}
+
+/* ---- The monitor ---- */
+
+.bbs-monitor {
+  --row: calc(8 * var(--dot-h));
+  --col: calc(7 * var(--dot-w));
+  position: relative;
+  box-sizing: content-box;
+  display: flex;
+  flex-direction: column;
+  width: calc(var(--cols) * var(--col));
+  min-height: calc(24 * var(--row));
+  margin-inline: auto;
+  padding-block: var(--row) 0;
+  border-radius: calc(3 * var(--dot-w));
+  background: var(--c0);
+  color: var(--c15);
+  box-shadow:
+    0 0 0 calc(3 * var(--dot-w)) color-mix(in srgb, var(--c5) 30%, var(--c0)),
+    0 calc(4 * var(--dot-h)) calc(16 * var(--dot-w)) rgb(0 0 0 / 0.35);
+  font-family: "hg-apple", ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+  font-size: var(--row);
+  line-height: var(--row);
+  font-kerning: none;
+  font-variant-ligatures: none;
+  letter-spacing: 0;
+  text-align: start;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 80 columns: the same table, with dots 1.5 times as tall as wide. */
+.bbs-monitor.cols-80 {
+  font-family: "hg-apple-80", ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+}
+
+.bbs-monitor ::selection {
+  background: var(--c12);
+  color: var(--c0);
+}
+
+.bbs-monitor :where(p, h1, h2, h3, ol, ul, li, dl, dt, dd, section, nav) {
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  list-style: none;
+}
+
+.bbs-monitor :where(a, button) {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  text-align: inherit;
+  text-decoration: none;
+  white-space: inherit;
+  cursor: pointer;
+}
+
+/* ---- The one cursor: the focused link is the highlight (§7) ---- */
+
+.bbs-monitor :where(a, button):focus {
+  outline: none;
+  background: var(--c12);
+  color: var(--c0);
+  text-shadow: none;
+}
+
+.bbs-monitor :where(a, button):focus .bbs-key {
+  color: inherit;
+}
+
+/* A list item or menu line stands on two rows, tapped anywhere along its
+ * row, with `>` beside the bar when it is highlighted, as the demo draws it. */
+.bbs-item {
+  position: relative;
+  display: block;
+  min-height: max(24px, var(--row));
+  margin-inline-start: calc(2 * var(--col));
+}
+
+.bbs-item::before {
+  content: ">";
+  position: absolute;
+  inset-inline-start: calc(-2 * var(--col));
+  color: var(--c15);
+  visibility: hidden;
+}
+
+.bbs-item:focus::before {
+  visibility: visible;
+}
+
+/* A command as a link or a button: its text on the row's top line either
+ * way, since a button would otherwise centre it in the 24 px target. */
+.bbs-cmd {
+  display: inline-flex;
+  align-items: flex-start;
+  min-height: max(24px, var(--row));
+}
+
+.bbs-list > li + li,
+.bbs-menu > p + p {
+  margin-top: var(--row);
+}
+
+.bbs-menu {
+  margin-top: var(--row);
+}
+
+/* ---- Colours: white text, gold headings, orange keys (§6.2) ---- */
+
+.bbs-key {
+  color: var(--c9);
+}
+
+.bbs-heading {
+  color: var(--c13);
+  margin-bottom: var(--row);
+}
+
+.bbs-body .bbs-heading:not(:first-child) {
+  margin-top: var(--row);
+}
+
+.bbs-meta {
+  color: var(--c10);
+  margin-inline-start: calc(2 * var(--col));
+}
+
+.bbs-preview {
+  margin-inline-start: calc(2 * var(--col));
+}
+
+.bbs-message > p + p {
+  margin-top: var(--row);
+}
+
+/* ---- The frame ---- */
+
+/* The demo's ruled line: a row of colons, drawn as a mask over white so a
+ * fallback font never breaks it. */
+.bbs-rule {
+  height: var(--row);
+  width: calc((var(--cols) - 8) * var(--col));
+  margin-inline: auto;
+  background: var(--c15);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 7 8' preserveAspectRatio='none'%3E%3Cpath d='M2 1h2v2H2zM2 4h2v2H2z'/%3E%3C/svg%3E") 0 0 / var(--col) var(--row) repeat-x;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 7 8' preserveAspectRatio='none'%3E%3Cpath d='M2 1h2v2H2zM2 4h2v2H2z'/%3E%3C/svg%3E") 0 0 / var(--col) var(--row) repeat-x;
+}
+
+/* The panel title, inverse white, between two rules. */
+.bbs-title {
+  display: table;
+  max-width: calc((var(--cols) - 2) * var(--col));
+  margin-inline: auto;
+  background: var(--c15);
+  color: var(--c0);
+  text-shadow: none;
+}
+
+.bbs-title:focus {
+  outline: none;
+}
+
+.bbs-caller {
+  text-align: center;
+}
+
+.bbs-body {
+  flex: 1;
+  padding: var(--row) var(--col);
+}
+
+/* The rule, the send-your-agent bar and the footer stay in view at the
+ * monitor's bottom while a long screen scrolls (§6.5). */
+.bbs-bottom {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  padding-bottom: var(--row);
+  background: var(--c0);
+  border-end-start-radius: inherit;
+  border-end-end-radius: inherit;
+}
+
+.bbs-agent {
+  padding-inline: var(--col);
+}
+
+/* Row one: the label, and `(Y) COPY` at its end; below it, the line across
+ * the full width (one or two rows at 80 columns, up to four at 40). */
+.bbs-agent-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  column-gap: calc(2 * var(--col));
+}
+
+.bbs-agent-label {
+  color: var(--c13);
+}
+
+.bbs-agent-line {
+  cursor: copy;
+}
+
+.bbs-footer {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: calc(2 * var(--col));
+  margin-top: var(--row);
+  padding-inline: var(--col);
+}
+
+.bbs-status {
+  flex: 1 1 auto;
+}
+
+/* The demo's blinking white block: 6 dots by 5, a dot down in its cell. */
+.bbs-cursor {
+  display: inline-block;
+  width: calc(6 * var(--dot-w));
+  height: calc(5 * var(--dot-h));
+  vertical-align: top;
+  transform: translateY(var(--dot-h));
+  background: var(--c15);
+  animation: bbs-blink 1.06s steps(1, end) infinite;
+}
+
+@keyframes bbs-blink {
+  50% {
+    visibility: hidden;
+  }
+}
+
+.bbs-keys > div {
+  display: flex;
+  column-gap: calc(2 * var(--col));
+}
+
+.bbs-keys dt {
+  flex: 0 0 calc(12 * var(--col));
+  color: var(--c9);
+}
+
+.cols-40 .bbs-keys > div {
+  flex-direction: column;
+}
+
+.cols-40 .bbs-keys dt {
+  flex-basis: auto;
+}
+
+.bbs-keys > div + div {
+  margin-top: var(--row);
+}
+
+/* Visually hidden, read aloud. */
+.bbs-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---- The CRT: a soft glow and faint scanlines, no flicker (§6.2) ----
+ * `(X)` on the help screen turns them off for the visit. */
+
+.bbs-monitor.crt {
+  text-shadow: 0 0 calc(1.5 * var(--dot-w)) color-mix(in srgb, currentColor 45%, transparent);
+}
+
+.bbs-monitor.crt::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  border-radius: inherit;
+  background: repeating-linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent calc(0.6 * var(--dot-h)),
+    rgb(0 0 0 / 0.2) calc(0.6 * var(--dot-h)),
+    rgb(0 0 0 / 0.2) var(--dot-h)
+  );
+  box-shadow: inset 0 0 calc(24 * var(--dot-w)) rgb(0 0 0 / 0.45);
+}
+
+/* ---- Reduced motion: nothing moves (§6.6) ---- */
+
+@media (prefers-reduced-motion: reduce) {
+  .bbs-cursor {
+    animation: none;
+  }
+}

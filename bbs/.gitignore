@@ -1,0 +1,5 @@
+node_modules
+dist
+# The sound clips are media, kept out of git (design doc 22 §6.8); a deploy
+# stages them from HG_SITE_MEDIA_DIR.
+public/sounds/
