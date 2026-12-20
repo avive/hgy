@@ -213,8 +213,8 @@ if (Buffer.byteLength(llms, "utf8") > 4096) fail("llms.txt: over 4 KB");
     {
       file: "claude-duet.md",
       relTwin: "start/agent-apps/claude-duet.md",
-      apexName: "Claude Duet (parked)",
-      docsName: "Claude Duet on hg (parked)",
+      apexName: "Claude Duet",
+      docsName: "Claude Duet on hg",
     },
   ];
   for (const app of REQUIRED_AGENT_APPS) {

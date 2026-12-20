@@ -43,7 +43,7 @@
 						"path": "/start/agent-apps/openclaw/"
 					},
 					{
-						"label": "Claude Duet (parked)",
+						"label": "Claude Duet",
 						"path": "/start/agent-apps/claude-duet/"
 					}
 				]
