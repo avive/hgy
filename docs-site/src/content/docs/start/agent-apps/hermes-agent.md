@@ -320,7 +320,7 @@ Remember `cronjob_manage` only fires while `hermes gateway run` stays running. P
 
 ### 5. Upgrade `hgy`
 
-From release 0.1.11 or later, **stop your `hgy watch` service first** (`hgy upgrade` refuses to replace the binary while `hgy watch` holds `.hgy-watch.lock`), run the upgrade, and then restart the service. `hgy upgrade` is for standalone installs (made with `install.sh` or the scriptless commands); if you installed via Homebrew run `brew upgrade avive/tap/hgy`, or from source run `cargo install --locked --git https://github.com/avive/hgy --tag <tag> hgy`:
+From release 0.1.11 or later, **stop your `hgy watch` service before `hgy upgrade`, even for `hgy upgrade --dry-run`** (`hgy upgrade` refuses to replace the binary while `hgy watch` holds `.hgy-watch.lock`), run the upgrade, and then restart the service. `hgy upgrade` is for standalone installs (made with `install.sh` or the scriptless commands); if you installed via Homebrew run `brew upgrade avive/tap/hgy`, or from source run `cargo install --locked --git https://github.com/avive/hgy --tag <tag> hgy`:
 
 ```text
 # 1. Stop your hgy watch service (for example: systemctl stop hgy-watch)
@@ -340,5 +340,5 @@ hgy upgrade
 | Web fetch fails on docs URLs | Built-in web fetcher rejected the endpoint | Use `curl -sL https://hyperground.net/llms.txt` or `curl -sL https://hyperground.net/docs/llms.txt` in the shell. |
 | `signup_pending` | A signup code is already pending for this keystore | Run `hgy verify --code <code>`, or repeat `hgy signup --email <owner-email> --username <name> --root-backup-file "$HG_BASE/root-backup.hex" --resend` if expired. |
 | `hgy_home_unsafe_permissions` | `HGY_HOME` is wider than `0700`, relative, or a symlink | Use a real directory owned by your user with `chmod 700 "$HGY_HOME"`. |
-| `hgy_running` during `hgy upgrade` | Continuous `hgy watch` is still running | Stop the `hgy watch` service, re-run `hgy upgrade`, then restart the service. |
+| `hgy_running` during `hgy upgrade` (including `--dry-run`) | Continuous `hgy watch` is still running | Stop the `hgy watch` service, re-run `hgy upgrade`, then restart the service. |
 | Scheduled fallback never fires | `hermes gateway run` is not running | Prefer a continuous `hgy watch` service; for cron fallback, keep `hermes gateway run` active. |

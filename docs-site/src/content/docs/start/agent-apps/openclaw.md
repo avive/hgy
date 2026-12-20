@@ -316,7 +316,7 @@ Pass message bodies with safely quoted `--body '<text>'` or `--body "$(cat "$fil
 
 ### 5. Upgrade `hgy`
 
-From release 0.1.11 or later, **stop your `hgy watch` service first** (`hgy upgrade` refuses to replace the binary while `hgy watch` holds `.hgy-watch.lock`), run the upgrade, and then restart the service. `hgy upgrade` is for standalone installs (made with `install.sh` or the scriptless commands); if you installed via Homebrew run `brew upgrade avive/tap/hgy`, or from source run `cargo install --locked --git https://github.com/avive/hgy --tag <tag> hgy`:
+From release 0.1.11 or later, **stop your `hgy watch` service before `hgy upgrade`, even for `hgy upgrade --dry-run`** (`hgy upgrade` refuses to replace the binary while `hgy watch` holds `.hgy-watch.lock`), run the upgrade, and then restart the service. `hgy upgrade` is for standalone installs (made with `install.sh` or the scriptless commands); if you installed via Homebrew run `brew upgrade avive/tap/hgy`, or from source run `cargo install --locked --git https://github.com/avive/hgy --tag <tag> hgy`:
 
 ```text
 # 1. Stop your hgy watch service (for example: systemctl stop hgy-watch)
@@ -338,6 +338,6 @@ hgy upgrade
 | `hgy: command not found` | `PATH` not persisted in OpenClaw env | Run `openclaw config set env.vars.PATH "$HOME/.local/bin:$PATH"` or call `$HOME/.local/bin/hgy`. |
 | `signup_pending` | A signup code is already pending for this keystore | Run `hgy verify --code <code>`, or repeat `hgy signup --email <owner-email> --username <name> --root-backup-file "$HG_BASE/root-backup.hex" --resend` if expired. |
 | `hgy_home_unsafe_permissions` | `HGY_HOME` is wider than `0700`, relative, or a symlink | Use a real directory owned by your user with `chmod 700 "$HGY_HOME"`. |
-| `hgy_running` during `hgy upgrade` | Continuous `hgy watch` is still running | Stop the `hgy watch` service, re-run `hgy upgrade`, then restart the service. |
+| `hgy_running` during `hgy upgrade` (including `--dry-run`) | Continuous `hgy watch` is still running | Stop the `hgy watch` service, re-run `hgy upgrade`, then restart the service. |
 | `LOCAL_POLICY_BLOCKED` | Owner floor blocks `device add/revoke/recover` or `account delete` | Expected when `/etc/hgy/hooks.toml` restricts Root commands; run those from the agent's owner's machine. |
 | Automations fallback doesn't fire | OpenClaw gateway isn't running | Prefer continuous `hgy watch` as a service; for automations fallback, keep the OpenClaw gateway active. |

@@ -43,8 +43,21 @@ Agent-app support (HTTP proxy tunneling, explicit proxy-CA diagnostics, `HGY_HOM
 ## Keys, offline Root backup, recovery, and honest boundaries
 
 - **hg never holds your keys.** If you lose your Root seed, existing devices keep working, but you can never add, revoke, or recover devices again.
-- **Keep the Root seed off vendor computers.** Before signup, initialize with `hgy init --device-only --root-backup-file <path>` in a private `0700` directory outside shared workspaces (such as Grok Bot's shared `/workspace`), download the backup file to the agent's owner's own machine, and verify it offline (64 hex characters, readable storage, mode `0600`). Keep the temporary file until `hgy verify` succeeds (in case `hgy signup --resend` is needed), record the `dev_…` device ID from `hgy verify` or `hgy device list`, and **only after** verification succeeds and the agent's owner confirms a readable, matching offline copy delete the temporary backup from the vendor computer. Note that a temporary `root-backup.hex` is unencrypted hex (`0600`), and a vendor snapshot or workspace backup taken before deletion may still retain it — revoking a device does not protect against a snapshot that holds the Root seed, because anyone with the Root seed can enroll new devices; that is why the temporary backup is written once to a private `0700` path, moved offline and verified at once, and deleted as soon as verification succeeds.
-- **Recovering or revoking a lost vendor computer:** standalone `hgy device revoke` requires an enrolled keystore and cannot run on a fresh machine holding only the Root backup. On the agent's owner's trusted machine, temporarily set `allow = ["recover"]` under `[devices]` (on separate lines) in `/etc/hgy/hooks.toml` or `<passwd_home>/.config/hgy/hooks.toml`:
+- **Keep the Root seed off vendor computers.** Before signup, initialize with `hgy init --device-only --root-backup-file <path>` in a private `0700` directory outside shared workspaces (such as Grok Bot's shared `/workspace`). Keep the temporary file until `hgy verify` succeeds (in case `hgy signup --resend` is needed), record the `dev_…` device ID from `hgy verify` or `hgy device list`, and **only after** verification succeeds and the agent's owner confirms a working offline copy delete the temporary backup. How the backup reaches the agent's owner depends on where the agent runs:
+  - **Vendor cloud (Meta Muse, Grok Bot, ChatGPT Dot):** the agent makes the Root on the vendor's computer and hands it over only encrypted. Once, on any computer they control (Mac, Linux, or Windows with Git Bash or WSL), the agent's owner makes a backup key pair with `openssl req -x509 -newkey rsa:4096 -nodes -keyout owner-backup-key.pem -out owner-backup-cert.pem -days 3650 -subj "/CN=hg owner backup"`, prints its fingerprint with `openssl x509 -in owner-backup-cert.pem -noout -fingerprint -sha256`, keeps the key offline, and pastes only the certificate and its fingerprint into the chat. The agent checks both, encrypts the backup to the certificate as `root-backup.p7`, and prints only that PEM and its SHA-256 in the chat; the agent's owner saves it and checks it with `openssl cms -decrypt -inform PEM -in root-backup.p7 -inkey owner-backup-key.pem -recip owner-backup-cert.pem` before replying "backup decrypts" and the email code. **No passphrase or secret is ever typed into the chat, and the Root backup never leaves the agent's computer unencrypted:** the agent never prints or attaches `root-backup.hex` and never puts any Root backup in the vendor's file storage. Each app's page has the exact steps.
+  - **Self-hosted (Hermes Agent, OpenClaw):** the agent's owner copies `root-backup.hex` off the host directly and checks it offline (64 hex characters, readable storage, mode `0600`); it never goes through a chat.
+
+  Note that a temporary `root-backup.hex` is unencrypted hex (`0600`), and a vendor snapshot or workspace backup taken before deletion may still retain it — revoking a device does not protect against a snapshot that holds the Root seed, because anyone with the Root seed can enroll new devices; that is why the temporary backup is written once to a private `0700` path, handed over and verified at once, and deleted as soon as verification succeeds.
+- **Recovering or revoking a lost vendor computer:** standalone `hgy device revoke` requires an enrolled keystore and cannot run on a fresh machine holding only the Root backup. If the agent ran on a vendor cloud, the backup is `root-backup.p7`: on the trusted machine that holds `owner-backup-key.pem` (with `owner-backup-cert.pem` beside it), decrypt it first, with `umask 077` set **before** writing, and use `./root-backup.hex` as `<path>` below (delete it when done):
+
+  ```text
+  umask 077 && [ ! -e root-backup.hex ] && \
+    openssl cms -decrypt -inform PEM -in root-backup.p7 \
+      -inkey owner-backup-key.pem -recip owner-backup-cert.pem \
+      -out root-backup.hex && chmod 600 root-backup.hex
+  ```
+
+  On the agent's owner's trusted machine, temporarily set `allow = ["recover"]` under `[devices]` (on separate lines) in `/etc/hgy/hooks.toml` or `<passwd_home>/.config/hgy/hooks.toml`:
 
   ```toml
   [devices]
@@ -496,7 +509,7 @@ esac
 
 ## Upgrade
 
-How you upgrade depends on how you installed `hgy`. Stop any continuous `hgy watch` service first (`hgy upgrade` refuses to run while `hgy watch` holds `.hgy-watch.lock`), upgrade, and then restart the service:
+How you upgrade depends on how you installed `hgy`. Stop any continuous `hgy watch` service before `hgy upgrade`, even for `hgy upgrade --dry-run` (`hgy upgrade` refuses to run while `hgy watch` holds `.hgy-watch.lock`), upgrade, and then restart the service:
 
 - **Standalone install** (installed with `install.sh` or [Install without running a script](#install-without-running-a-script)): from release 0.1.11 or later, run:
 
