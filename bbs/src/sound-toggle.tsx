@@ -1,24 +1,16 @@
-// THE SPEAKER TOGGLE (design doc 22 §6.8), beside the monitor: `(V)` or a
-// click turns sound on or off for this and later visits. While no clip is
-// named in `sound-assets.ts` it isn't drawn, so `(V)` does nothing.
+// THE SPEAKER TOGGLE (design doc 22 §6.8), in the monitor's footer beside
+// `(?) HELP`: `(V) SOUND OFF`, which `(V)` or a click turns on or off for
+// this and later visits. It stands in the frame rather than under the
+// monitor, so the monitor has that height (the page never scrolls, §6.2).
+// While no clip is named in `sound-assets.ts` it isn't drawn, so `(V)` does
+// nothing.
 
 import { useSyncExternalStore } from "react";
+import { Cmd } from "./shell.tsx";
 import { sound } from "./sound.ts";
 
 export function SoundToggle() {
   const on = useSyncExternalStore(sound.onChange, sound.isOn, sound.isOn);
   if (!sound.available) return null;
-  return (
-    <button
-      type="button"
-      className="bbs-sound"
-      data-bbs-key="v"
-      data-bbs-sound=""
-      aria-keyshortcuts="V"
-      aria-pressed={on}
-      onClick={() => sound.toggle()}
-    >
-      <span aria-hidden="true">(V)</span> Sound {on ? "on" : "off"}
-    </button>
-  );
+  return <Cmd k="V" label={on ? "SOUND ON" : "SOUND OFF"} onRun={() => sound.toggle()} />;
 }

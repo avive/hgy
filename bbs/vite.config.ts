@@ -6,7 +6,6 @@ import {
   ICON_TAGS,
   THEME_FIRST,
   drawPublicHeadTags,
-  drawTheFooter,
   drawTheHeader,
   type SiteNav,
 } from "../design-system/chrome/draw-the-chrome.ts";
@@ -20,12 +19,15 @@ import { PAGE } from "./src/page.ts";
 //
 // It wears the website's own chrome, drawn here by the shared renderer
 // (`draw-the-chrome.ts`) exactly as `open/website/src/site.tsx` draws it:
-// the header, with no menu button, and the footer from `site-nav.json` and
-// the build's two origins. The step runs after Vite has written its own
-// tags (`order: "post"`), so `base: "/bbs/"` never rewrites the chrome's
-// root paths, `/chrome/chrome.css` and `/chrome/chrome.js`, which the
-// website's build puts at the root. Its only inline script is the shared
-// theme script, `THEME_FIRST`, whose CSP hash the website already lists.
+// the header, with no menu button, from `site-nav.json` and the build's two
+// origins. The BBS draws no site footer (founder, 20 December 16:37: "We
+// can have no footer in the BBS page"): the page is exactly the window, the
+// header and the monitor, and never scrolls. The step runs after Vite has
+// written its own tags (`order: "post"`), so `base: "/bbs/"` never rewrites
+// the chrome's root paths, `/chrome/chrome.css` and `/chrome/chrome.js`,
+// which the website's build puts at the root. Its only inline script is the
+// shared theme script, `THEME_FIRST`, whose CSP hash the website already
+// lists.
 
 const CHROME_DIR = new URL("../design-system/chrome/", import.meta.url);
 const NAV = JSON.parse(readFileSync(new URL("site-nav.json", CHROME_DIR), "utf8")) as SiteNav;
@@ -42,36 +44,39 @@ function replaceTheOne(html: string, pattern: RegExp, by: string, what: string):
   return html.replace(pattern, () => by);
 }
 
+const HEAD = [
+  `<title>${escapeHtml(PAGE.title)}</title>`,
+  `<meta name="description" content="${escapeHtml(PAGE.description)}" />`,
+  `<link rel="canonical" href="${escapeHtml(`${SITE_ORIGIN}${PAGE.path}`)}" />`,
+  '<meta property="og:type" content="website" />',
+  '<meta property="og:site_name" content="Hyperground" />',
+  '<meta property="og:locale" content="en_US" />',
+  `<meta property="og:title" content="${escapeHtml(PAGE.title)}" />`,
+  `<meta property="og:description" content="${escapeHtml(PAGE.description)}" />`,
+  `<meta property="og:url" content="${escapeHtml(`${SITE_ORIGIN}${PAGE.path}`)}" />`,
+  '<meta name="twitter:card" content="summary_large_image" />',
+  drawPublicHeadTags(ORIGINS, { title: PAGE.title, description: PAGE.description }),
+  ICON_TAGS,
+  '<link rel="stylesheet" href="/chrome/chrome.css" />',
+  '<script src="/chrome/chrome.js" defer></script>',
+].join("\n    ");
+
+/** The chrome step over `index.html`, which `node --test` runs too: the
+ *  theme script first after the charset, as the website's pages carry it
+ *  (`tools/write-the-public-pages.ts`), the head tags, and the shared header;
+ *  no site footer. */
+export function drawThePage(html: string): string {
+  let page = replaceTheOne(html, /<meta charset="utf-8" \/>/, `<meta charset="utf-8" />\n    <script>${THEME_FIRST}</script>`, "charsets");
+  page = replaceTheOne(page, /<!--hg-head-->/, HEAD, "head markers");
+  return replaceTheOne(page, /<!--hg-header-->/, drawTheHeader(NAV, ORIGINS, "site", { menu: "none" }), "header markers");
+}
+
 function theSharedChrome(): Plugin {
-  const head = [
-    `<title>${escapeHtml(PAGE.title)}</title>`,
-    `<meta name="description" content="${escapeHtml(PAGE.description)}" />`,
-    `<link rel="canonical" href="${escapeHtml(`${SITE_ORIGIN}${PAGE.path}`)}" />`,
-    '<meta property="og:type" content="website" />',
-    '<meta property="og:site_name" content="Hyperground" />',
-    '<meta property="og:locale" content="en_US" />',
-    `<meta property="og:title" content="${escapeHtml(PAGE.title)}" />`,
-    `<meta property="og:description" content="${escapeHtml(PAGE.description)}" />`,
-    `<meta property="og:url" content="${escapeHtml(`${SITE_ORIGIN}${PAGE.path}`)}" />`,
-    '<meta name="twitter:card" content="summary_large_image" />',
-    drawPublicHeadTags(ORIGINS, { title: PAGE.title, description: PAGE.description }),
-    ICON_TAGS,
-    '<link rel="stylesheet" href="/chrome/chrome.css" />',
-    '<script src="/chrome/chrome.js" defer></script>',
-  ].join("\n    ");
   return {
     name: "the-shared-chrome",
     transformIndexHtml: {
       order: "post",
-      handler: (html) => {
-        // The theme before the first paint, first after the charset, as the
-        // website's pages carry it (`tools/write-the-public-pages.ts`).
-        let page = replaceTheOne(html, /<meta charset="utf-8" \/>/, `<meta charset="utf-8" />\n    <script>${THEME_FIRST}</script>`, "charsets");
-        page = replaceTheOne(page, /<!--hg-head-->/, head, "head markers");
-        page = replaceTheOne(page, /<!--hg-header-->/, drawTheHeader(NAV, ORIGINS, "site", { menu: "none" }), "header markers");
-        page = replaceTheOne(page, /<!--hg-footer-->/, drawTheFooter(NAV, ORIGINS, "site"), "footer markers");
-        return page;
-      },
+      handler: drawThePage,
     },
     // Locally, the dev server serves the shared chrome from the design
     // system, as the website's does; a build links the website's copies.

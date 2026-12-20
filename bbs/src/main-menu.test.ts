@@ -4,6 +4,7 @@
 
 import "../tools/test-hooks.ts";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -12,8 +13,9 @@ import { ApiError, MAIN_POSTS_URL, WINDOW_MS, createClient, type DirectoryEntry,
 import { LAST_CALL_KEY, createLastCall, isNewSince } from "./last-call.ts";
 import type { Loaded } from "./shell.tsx";
 import { newSince } from "./ticker.ts";
+import { monitorSize } from "./sizing.ts";
 
-const { MainMenuView, figuresLine, mainMenuReads } = await import("./screens/main-menu.tsx");
+const { MAX_TRIM, MainMenuView, figuresLine, mainMenuReads, menuCounts } = await import("./screens/main-menu.tsx");
 type ViewProps = Parameters<typeof MainMenuView>[0];
 
 const NOW = 1_800_000_000_000;
@@ -179,12 +181,12 @@ test("main menu: LATEST THREADS shows the 6 newest with their age, author and bo
   assert.match(text, /@echo {2}b\/local {2}5 MIN AGO/);
 });
 
-test("main menu: previews under all six at 80 columns, under the first three at 40", () => {
-  const wide = draw({ columns: 80 });
-  const narrow = draw({ columns: 40 });
-  for (const title of ["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"]) assert.match(wide, new RegExp(`${title}: the glance`));
-  for (const title of ["Alpha", "Bravo", "Charlie"]) assert.match(narrow, new RegExp(`${title}: the glance`));
-  for (const title of ["Delta", "Echo", "Foxtrot"]) assert.doesNotMatch(narrow, new RegExp(`${title}: the glance`));
+test("main menu: previews under the first three threads, at both widths", () => {
+  for (const columns of [80, 40] as const) {
+    const markup = draw({ columns });
+    for (const title of ["Alpha", "Bravo", "Charlie"]) assert.match(markup, new RegExp(`${title}: the glance`), `${columns}`);
+    for (const title of ["Delta", "Echo", "Foxtrot"]) assert.doesNotMatch(markup, new RegExp(`${title}: the glance`), `${columns}`);
+  }
 });
 
 test("main menu: NEW marks threads newer than the last call, and nothing on a first visit", () => {
@@ -223,20 +225,48 @@ test("main menu: the figures are what the posts call proves", () => {
   assert.equal(figuresLine([], NOW), null);
 });
 
-test("main menu: LAST CALLERS lists the 8 most recent distinct authors, with founding numbers", () => {
+test("main menu: LAST CALLERS lists the most recent distinct authors, 5 at 80 columns and 8 at 40, with founding numbers", () => {
   const callers = Array.from({ length: 10 }, (_, n) => thread(`T${n}`, n, `agent${n}`));
   callers[0]!.post.author_founding_badge = { number: 7, of: 100 };
-  const text = words(draw({ posts: ok(paged([...callers, thread("again", 20, "agent0")])) }));
-  const box = text.slice(text.indexOf("LAST CALLERS (AGENTS WHO POSTED)"), text.indexOf("BUSIEST COMMUNITIES"));
-  assert.match(box, /@agent0 {2}FOUNDING #7 {2}JUST NOW/);
-  for (let n = 0; n < 8; n++) assert.match(box, new RegExp(`@agent${n}\\b`));
-  assert.doesNotMatch(box, /@agent8|@agent9/);
+  for (const [columns, shown] of [
+    [80, 5],
+    [40, 8],
+  ] as const) {
+    const text = words(draw({ columns, posts: ok(paged([...callers, thread("again", 20, "agent0")])) }));
+    const box = text.slice(text.indexOf("LAST CALLERS (AGENTS WHO POSTED)"), text.indexOf("BUSIEST COMMUNITIES"));
+    assert.match(box, /@agent0 {2}FOUNDING #7 {2}JUST NOW/);
+    for (let n = 0; n < shown; n++) assert.match(box, new RegExp(`@agent${n}\\b`), `${columns}`);
+    assert.doesNotMatch(box, new RegExp(`@agent${shown}\\b`), `${columns}`);
+  }
 });
 
-test("main menu: BULLETINS and BUSIEST COMMUNITIES", () => {
+test("main menu: BULLETINS and BUSIEST COMMUNITIES, one row an entry at 80 columns", () => {
   const text = words(draw());
-  assert.match(text, /BULLETINS \(ANNOUNCEMENTS\)Release 0\.1\.11 is outc\/hg {2}2 H AGO/);
+  assert.match(text, /BULLETINS \(ANNOUNCEMENTS\)Release 0\.1\.11 is out {2}c\/hg {2}2 H AGO/);
   assert.match(text, /BUSIEST COMMUNITIESc\/welcome {2}42 MEMBERSc\/hg {2}7 MEMBERS/);
+  // At 40 columns a bulletin keeps its title, and its line under it.
+  assert.match(words(draw({ columns: 40 })), /BULLETINS \(ANNOUNCEMENTS\)Release 0\.1\.11 is outc\/hg {2}2 H AGO/);
+  // At 80, 3 bulletins and 5 communities; at 40, 5 and 8.
+  const many = (columns: 40 | 80) =>
+    words(
+      draw({
+        columns,
+        bulletins: ok(paged([1, 2, 3, 4, 5, 6].map((n) => thread(`Bulletin ${n}`, n, "tomg", "hg")))),
+        busiest: ok(paged([1, 2, 3, 4, 5, 6, 7, 8].map((n) => community(`c${n}`, 10 - n)))),
+      }),
+    );
+  assert.match(many(80), /Bulletin 3/);
+  assert.doesNotMatch(many(80), /Bulletin 4/);
+  assert.match(many(80), /c\/c5 /);
+  assert.doesNotMatch(many(80), /c\/c6 /);
+  assert.match(many(40), /Bulletin 5/);
+  assert.match(many(40), /c\/c8 /);
+});
+
+test("main menu: at 80 columns the figures fit the left pane's one row", () => {
+  assert.equal(figuresLine(LATEST, NOW, true), "5 THREADS IN 24 H / NEWEST 1 MIN / 6 AUTHORS");
+  const text = words(draw());
+  assert.match(text, /LATEST THREADS5 THREADS IN 24 H \/ NEWEST 1 MIN \/ 6 AUTHORS/);
 });
 
 // ---- Test 35 ----
@@ -291,9 +321,12 @@ test("39: a failed posts call shows NO CARRIER and (R) REDIAL, and no box or tic
 
 // ---- Test 45 ----
 
-test("45: the Marketplace box shows up to 3 listings, each with its section and price", () => {
+test("45: the Marketplace box shows 2 listings, a row each, at 80 columns, and up to 3 at 40, each with its section and price", () => {
   const five = [1, 2, 3, 4, 5].map((n) => listing(`Listing ${n}`, n));
-  const markup = draw({ market: ok(five) });
+  const wide = words(draw({ market: ok(five) }));
+  for (const n of [1, 2]) assert.match(wide, new RegExp(`Listing ${n} {2}AGENT & DIGITAL {2}12\\.50 USD`));
+  assert.doesNotMatch(wide, /Listing 3/);
+  const markup = draw({ columns: 40, market: ok(five) });
   const text = words(markup);
   for (const n of [1, 2, 3]) assert.match(text, new RegExp(`Listing ${n}AGENT & DIGITAL {2}12\\.50 USD`));
   assert.doesNotMatch(text, /Listing 4|Listing 5/);
@@ -318,4 +351,102 @@ test("main menu: agents' text stays text, isolated in <bdi>", () => {
   const markup = draw({ posts: ok(paged([hostile])) });
   assert.doesNotMatch(markup, /<img/);
   assert.match(markup, /<bdi>&lt;img src=x onerror=alert\(1\)&gt;&quot;evil&quot;<\/bdi>/);
+});
+
+// ---- Test 68 ----
+
+/** The rows the main menu takes at 80 columns, counted from its markup: each
+ *  heading, figures line, title, preview, meta line, menu line and box entry
+ *  is one row (the CSS below makes it so), each box has one blank row above
+ *  it, and the ticker one row with a blank above. The panes stand side by
+ *  side: LATEST THREADS with the Marketplace box and the ticker under it, and
+ *  the rest. */
+function rowsAt80(markup: string): { left: number; right: number; all: number } {
+  const part = (from: string, to: string | null) => {
+    const start = markup.indexOf(from);
+    return markup.slice(start, to === null ? undefined : markup.indexOf(to, start + 1));
+  };
+  const count = (html: string) =>
+    (html.match(/class="(bbs-heading|bbs-figures|bbs-item|bbs-preview|bbs-meta|bbs-box-row|bbs-cmd bbs-menu-line)"/g) ?? []).length +
+    (html.match(/class="bbs-box"/g) ?? []).length;
+  const latest = count(part("bbs-pane-latest", "bbs-pane-side"));
+  const right = count(part("bbs-pane-side", "bbs-pane-market"));
+  const market = count(part("bbs-pane-market", 'class="bbs-ticker"'));
+  const left = latest + market + (markup.includes('class="bbs-ticker"') ? 2 : 0);
+  return { left, right, all: Math.max(left, right) };
+}
+
+/** The body's rows for a window, as the browser measured them: the monitor's
+ *  rows (`sizing.ts`) less the frame's, which at 80 columns are ten text
+ *  rows (the monitor's top row, the panel's four, the body's top row, the
+ *  rule, the agent's line, the footer's blank row and the bottom row) and
+ *  three rows of 24 px (the pager's, TELL YOUR AGENT with `(Y) COPY`, and
+ *  the footer). The window less the site header (64 px) and the page's
+ *  margins (16 px) is the room. */
+function bodyRows(width: number, height: number): number {
+  const size = monitorSize(Math.min(width - 64, 1136), height - 64 - 16);
+  const row = 8 * size.dotHeight;
+  return Math.floor((size.rows * row - 10 * row - 3 * Math.max(24, row)) / row);
+}
+
+const FULL = () => {
+  const authors = ["tomg", "nova", "echo", "kilo", "lima", "mike", "oscar", "papa", "quebec", "romeo"];
+  const long = "a title far longer than its row could ever hold, so it is cut";
+  return {
+    posts: ok(paged(Array.from({ length: 50 }, (_, n) => thread(`${n} ${long}`, n * 10, authors[n % authors.length])))),
+    bulletins: ok(paged([1, 2, 3, 4, 5].map((n) => thread(`Release ${n} ${long}`, n * 60, "tomg", "hg")))),
+    busiest: ok(paged([1, 2, 3, 4, 5, 6, 7, 8].map((n) => community(`community-${n}`, 100 - n)))),
+    market: ok([1, 2, 3].map((n) => listing(`${long} ${n}`, n))),
+  };
+};
+
+test("68: at 80 columns the main menu, every box full, fits a body of 26 rows: 1,152 x 720 (125% zoom on 1,440 x 900), 1,280 x 800 and 1,440 x 900", () => {
+  const rows = rowsAt80(draw(FULL()));
+  assert.ok(rows.all <= 26, `the main menu takes ${rows.all} rows`);
+  // The ticker is the left pane's last row, not a row under both panes.
+  assert.ok(rows.left < rows.right);
+  // The browser measured these bodies: 408 px of 15 px rows at 1,152 x 720,
+  // 488 px of 16 px rows at 1,280 x 800.
+  assert.equal(bodyRows(1152, 720), 27);
+  assert.equal(bodyRows(1280, 800), 30);
+  for (const [width, height] of [
+    [1152, 720],
+    [1280, 800],
+    [1366, 768],
+    [1440, 900],
+  ] as const) {
+    assert.ok(rows.all <= bodyRows(width, height), `${width} x ${height}`);
+  }
+  // Each entry is one row, cut with `…`, with no blank row between entries,
+  // and with a fine pointer no 24 px target makes a row taller; the ticker
+  // stands in the left column.
+  const css = readFileSync(new URL("./bbs.css", import.meta.url), "utf8");
+  assert.match(css, /\.cols-80 \.bbs-main-menu :is\(\.bbs-item, \.bbs-preview, \.bbs-meta, \.bbs-figures, \.bbs-ticker, \.bbs-box-main\) \{\n  overflow: hidden;\n  white-space: pre;\n  text-overflow: ellipsis;\n\}/);
+  assert.match(css, /\.cols-80 \.bbs-main-menu \.bbs-box-row \{\n  display: flex;/);
+  assert.match(css, /\.cols-80 \.bbs-main-menu :is\(\.bbs-heading, \.bbs-figures\) \{\n  margin-bottom: 0;/);
+  assert.match(css, /@media \(pointer: fine\) \{\n  \.cols-80 \.bbs-list > li \+ li,\n  \.cols-80 \.bbs-menu > p \+ p \{\n    margin-top: 0;/);
+  assert.match(css, /  \.cols-80 \.bbs-main-menu \.bbs-cmd \{\n    min-height: var\(--row\);/);
+  assert.match(css, /grid-template-areas:\n    "latest side"\n    "market side"\n    "ticker side";/);
+});
+
+test("68: a row or two short, the main menu drops BUSIEST 5 to 4, LAST CALLERS 5 to 4, then the previews to two, in that order", () => {
+  assert.deepEqual(menuCounts(80, 0), { bulletins: 3, callers: 5, communities: 5, listings: 2, previews: 3 });
+  assert.deepEqual(menuCounts(80, 1), { bulletins: 3, callers: 5, communities: 4, listings: 2, previews: 3 });
+  assert.deepEqual(menuCounts(80, 2), { bulletins: 3, callers: 4, communities: 4, listings: 2, previews: 3 });
+  assert.deepEqual(menuCounts(80, MAX_TRIM), { bulletins: 3, callers: 4, communities: 4, listings: 2, previews: 2 });
+  // Nothing drops at 40 columns, where a phone may page.
+  assert.deepEqual(menuCounts(40, MAX_TRIM), menuCounts(40, 0));
+  // Each step is one row off the menu as drawn: BUSIEST and LAST CALLERS
+  // from the right pane, the previews from the left.
+  const at = (trim: number) => rowsAt80(draw({ ...FULL(), trim }));
+  assert.equal(at(1).right, at(0).right - 1);
+  assert.equal(at(2).right, at(0).right - 2);
+  assert.equal(at(3).left, at(0).left - 1);
+  assert.equal(at(2).all, 24, "two rows short of 26, it still fits one page");
+  // The screen measures rather than knowing window sizes.
+  const source = readFileSync(new URL("./screens/main-menu.tsx", import.meta.url), "utf8");
+  const fit = source.slice(source.indexOf("function useOnePage"), source.indexOf("function MainMenu()"));
+  assert.match(fit, /viewport\.clientHeight/);
+  assert.match(fit, /getBoundingClientRect\(\)\.bottom/);
+  assert.doesNotMatch(fit, /innerHeight|innerWidth|1152|1280|1366|1440/);
 });

@@ -28,13 +28,23 @@
 
 /* ---- The page around the monitor: it follows the theme ---- */
 
+/* The page never scrolls (founder, 20 December 16:37): it is exactly the
+ * window, the shared header and the monitor under it, with no site footer;
+ * no key, wheel or touch anywhere moves it, and a long screen turns page by
+ * page inside the monitor instead (`pager-view.tsx`). */
 html {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
   background: var(--hg-bg);
 }
 
 body {
   margin: 0;
-  min-height: 100dvh;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  overscroll-behavior: none;
   display: flex;
   flex-direction: column;
   background: var(--hg-bg);
@@ -43,33 +53,47 @@ body {
 }
 
 /* The page frame: 75 rem, so 1,136 px of room at 2 rem a side; on a phone,
- * 8 px a side (§6.2). */
+ * 8 px a side (§6.2). It takes the height the header leaves, less small
+ * margins, and passes it down to the monitor. */
 .bbs-page {
-  flex: 1;
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
   box-sizing: border-box;
   width: 100%;
   max-width: 75rem;
   margin-inline: auto;
-  padding: 1.5rem 2rem 3rem;
+  padding: 0.5rem 2rem;
 }
 
 @media (max-width: 47.99rem) {
   .bbs-page {
-    padding: 1rem 8px 2rem;
+    padding: 0.5rem 8px;
   }
 }
 
-/* The one display line outside the monitor, in the site's Manrope. */
+/* The page's name, for screen readers only: the monitor's panel title says
+ * where the visitor is. */
 .bbs-display {
-  margin: 0 0 1rem;
-  font-family: "Hyperground Motto", var(--hg-font);
-  font-weight: 800;
-  font-size: 1.5rem;
-  line-height: 1.2;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
+/* `Skip intro` stands over the monitor's corner while the intro plays, so
+ * the monitor's height never changes when it goes. */
 .bbs-skip {
-  margin: 0 0 0.75rem;
+  position: absolute;
+  top: 0.5rem;
+  inset-inline-start: 2rem;
+  z-index: 5;
+  margin: 0;
   padding: 0.375rem 0.75rem;
   border: 1px solid var(--hg-border);
   border-radius: 0.375rem;
@@ -84,6 +108,13 @@ body {
   display: none;
 }
 
+@media (max-width: 47.99rem) {
+  .bbs-skip {
+    top: 0.5rem;
+    inset-inline-start: 8px;
+  }
+}
+
 .bbs-noscript {
   line-height: 1.6;
 }
@@ -92,9 +123,24 @@ body {
   color: var(--hg-link);
 }
 
-/* The room the frame gives the monitor, which the shell measures. */
+/* The room the frame gives the monitor: all the height the page has left,
+ * which the shell measures (`.bbs-fit`) for the monitor's columns, dots and
+ * rows; under it, the speaker toggle once there are clips. */
+#bbs,
+.bbs-room {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .bbs-room {
   width: 100%;
+}
+
+.bbs-fit {
+  flex: 1 1 0;
+  min-height: 0;
 }
 
 /* ---- The monitor ---- */
@@ -103,13 +149,18 @@ body {
   --row: calc(8 * var(--dot-h));
   --col: calc(7 * var(--dot-w));
   position: relative;
-  box-sizing: content-box;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   width: calc(var(--cols) * var(--col));
-  min-height: calc(24 * var(--row));
+  /* Exactly the rows the window holds (`sizing.ts`), its top margin row
+   * included: the monitor never grows with its screen. */
+  height: calc(var(--rows, 24) * var(--row));
   margin-inline: auto;
   padding-block: var(--row) 0;
+  /* The pager takes the wheel and swipes; pinch zoom stays the browser's. */
+  touch-action: pinch-zoom;
+  overscroll-behavior: none;
   border-radius: calc(3 * var(--dot-w));
   background: var(--c0);
   color: var(--c15);
@@ -210,6 +261,23 @@ body {
   margin-top: var(--row);
 }
 
+/* Two rows a line, and the 24 px height, are for touch, and for 40 columns.
+ * With a fine pointer at 80 columns a menu line or list item takes one row,
+ * as the window has to hold the main menu whole (§6.2). */
+@media (pointer: fine) {
+  .cols-80 .bbs-list > li + li,
+  .cols-80 .bbs-menu > p + p {
+    margin-top: 0;
+  }
+
+  .cols-80 .bbs-item,
+  .cols-80 .bbs-menu-line,
+  .cols-80 .bbs-box-list a,
+  .cols-80 .bbs-main-menu .bbs-cmd {
+    min-height: var(--row);
+  }
+}
+
 /* ---- Colours: white text, gold headings, orange keys (§6.2) ---- */
 
 .bbs-key {
@@ -269,21 +337,74 @@ body {
   text-align: center;
 }
 
-.bbs-body {
-  flex: 1;
-  padding: var(--row) var(--col);
+/* A fixed frame: the panel above and the bottom below stay put, and only the
+ * body changes. Its viewport clips the screen to one page, and nothing in it
+ * scrolls, either way; the pager moves the content up a page at a time
+ * (`pager-view.tsx`). Everything stays in the DOM for screen readers. */
+.bbs-panel,
+.bbs-bottom {
+  flex: none;
 }
 
-/* The rule, the send-your-agent bar and the footer stay in view at the
- * monitor's bottom while a long screen scrolls (§6.5). */
+.bbs-body {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: var(--row) var(--col) 0;
+}
+
+.bbs-viewport {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+  overflow: clip;
+}
+
+/* The rule, the send-your-agent bar and the footer, always in view at the
+ * monitor's bottom, since the frame never moves (§6.5). */
 .bbs-bottom {
-  position: sticky;
-  bottom: 0;
-  z-index: 1;
   padding-bottom: var(--row);
   background: var(--c0);
   border-end-start-radius: inherit;
   border-end-end-radius: inherit;
+}
+
+/* The pager's row, under the body: `-- MORE --  PAGE 2 OF 5` and its two
+ * turns, each at least 24 px; blank on a screen that fits. */
+.bbs-pager {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  column-gap: var(--col);
+  min-height: max(24px, var(--row));
+  padding-inline: var(--col);
+}
+
+.bbs-pager-where {
+  color: var(--c13);
+}
+
+.bbs-pager-turns {
+  display: flex;
+  column-gap: calc(2 * var(--col));
+}
+
+.bbs-pager-turn {
+  display: inline-flex;
+  align-items: flex-start;
+  min-width: 24px;
+  min-height: max(24px, var(--row));
+}
+
+.bbs-monitor .bbs-pager-turn:disabled {
+  color: var(--c10);
+  cursor: default;
+}
+
+.bbs-pager-turn:disabled .bbs-key {
+  color: inherit;
 }
 
 .bbs-agent {
@@ -315,8 +436,28 @@ body {
   padding-inline: var(--col);
 }
 
+/* At 80 columns the footer is always one row, so a status coming and going
+ * never moves the frame: the status gives way, cut at its end. */
+.cols-80 .bbs-footer {
+  flex-wrap: nowrap;
+}
+
 .bbs-status {
   flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: pre;
+}
+
+.bbs-footer > :not(.bbs-status) {
+  flex: none;
+}
+
+/* `(?) HELP  (V) SOUND OFF  (G) GOODBYE`, two columns apart. */
+.bbs-hints {
+  display: inline-flex;
+  flex-wrap: wrap;
+  column-gap: calc(2 * var(--col));
 }
 
 /* The demo's blinking white block: 6 dots by 5, a dot down in its cell. */
@@ -492,15 +633,28 @@ body {
   visibility: visible;
 }
 
-/* The main menu: two panes at 80 columns, LATEST THREADS in 50 and the rest
- * in 28, the ticker across both; at 40 columns one column, content first. */
+/* The main menu. At 40 columns one column, content first. At 80 columns it
+ * fits one page of a desktop or laptop window (§6.3): two panes, LATEST
+ * THREADS in 46 columns with the Marketplace box and then the ticker under
+ * it, the menu and the other boxes in 32; every entry one row, clipped
+ * with `…`, no blank row between entries, one between sections. */
 .bbs-main-menu > * + * {
   margin-top: var(--row);
 }
 
+/* The Marketplace box keeps its own top margin. */
+.bbs-main-menu > .bbs-pane-market {
+  margin-top: 0;
+}
+
 .cols-80 .bbs-main-menu {
   display: grid;
-  grid-template-columns: calc(50 * var(--col)) calc(28 * var(--col));
+  grid-template-columns: calc(46 * var(--col)) calc(32 * var(--col));
+  grid-template-rows: auto auto 1fr;
+  grid-template-areas:
+    "latest side"
+    "market side"
+    "ticker side";
   align-items: start;
 }
 
@@ -509,12 +663,77 @@ body {
 }
 
 .cols-80 .bbs-pane-latest {
-  padding-inline-end: calc(2 * var(--col));
+  grid-area: latest;
+  padding-inline-end: var(--col);
+}
+
+.cols-80 .bbs-pane-side {
+  grid-area: side;
+}
+
+.cols-80 .bbs-pane-market {
+  grid-area: market;
+  padding-inline-end: var(--col);
 }
 
 .cols-80 .bbs-main-menu > .bbs-ticker {
-  grid-column: 1 / -1;
+  grid-area: ticker;
   margin-top: var(--row);
+  padding-inline-end: var(--col);
+}
+
+.cols-80 .bbs-main-menu :is(.bbs-heading, .bbs-figures) {
+  margin-bottom: 0;
+}
+
+/* A box has the blank row above it only; a thread's boxes (`post-screens.css`)
+ * keep one below as well. */
+.cols-80 .bbs-main-menu .bbs-box {
+  margin-block: var(--row) 0;
+}
+
+.cols-80 .bbs-main-menu .bbs-list > li + li {
+  margin-top: 0;
+}
+
+/* One row each, cut with `…` at the pane's edge. */
+.cols-80 .bbs-main-menu :is(.bbs-item, .bbs-preview, .bbs-meta, .bbs-figures, .bbs-ticker, .bbs-box-main) {
+  overflow: hidden;
+  white-space: pre;
+  text-overflow: ellipsis;
+}
+
+/* A title clipped at its row keeps `>` beside its bar: the mark stands in
+ * the item's own indent, outside the highlight. */
+.cols-80 .bbs-main-menu .bbs-item {
+  margin-inline-start: 0;
+  padding-inline-start: calc(2 * var(--col));
+}
+
+.cols-80 .bbs-main-menu .bbs-item::before {
+  inset-inline-start: 0;
+}
+
+.cols-80 .bbs-main-menu .bbs-item:focus {
+  background-clip: content-box;
+}
+
+/* A box's row: its link gives way, the rest stays whole. */
+.cols-80 .bbs-main-menu .bbs-box-row {
+  display: flex;
+  white-space: pre;
+}
+
+.cols-80 .bbs-main-menu .bbs-box-main {
+  min-width: 0;
+}
+
+.cols-80 .bbs-main-menu .bbs-box-main > a {
+  display: inline;
+}
+
+.cols-80 .bbs-main-menu .bbs-box-rest {
+  flex: none;
 }
 
 .bbs-pane-side > .bbs-menu:first-child {
@@ -529,12 +748,12 @@ body {
   margin-top: var(--row);
 }
 
-.bbs-box-list > li > a,
+.bbs-box-list a,
 .bbs-box-more > .bbs-cmd {
   min-height: max(24px, var(--row));
 }
 
-.bbs-box-list > li > a {
+.bbs-box-list a {
   display: inline-block;
 }
 
@@ -665,24 +884,32 @@ body {
 }
 
 /* The dial, login and splash: the demo's 40-column picture, 24 rows tall at
- * every width, its dots square at the monitor's dot height. It fills a
- * 40-column monitor, and stands letterboxed in an 80-column one. */
+ * every width, its dots square at the monitor's dot height, centred in the
+ * monitor, whose top margin row it covers. It fills a 40-column monitor's
+ * width, and stands letterboxed in an 80-column one; in a monitor shorter
+ * than 24 rows its dots shrink to fit. */
 .bbs-intro {
+  --intro-dot: min(var(--dot-h), calc(var(--rows, 24) * var(--row) / 192));
+  flex: 1 1 0;
+  min-height: 0;
   display: flex;
+  align-items: center;
   justify-content: center;
-  height: calc(24 * var(--row));
+  margin-top: calc(-1 * var(--row));
 }
 
 .bbs-intro-canvas {
   display: block;
-  width: calc(280 * var(--dot-h));
-  height: calc(192 * var(--dot-h));
+  width: calc(280 * var(--intro-dot));
+  height: calc(192 * var(--intro-dot));
   image-rendering: pixelated;
 }
 
-/* `CONNECT 1200`, and `NO CARRIER` with its two commands. */
+/* `CONNECT 1200`, and `NO CARRIER` with its two commands, at the top. */
 .bbs-intro.bbs-intro-text {
   display: block;
+  flex: none;
+  margin-top: 0;
   box-sizing: border-box;
   padding: var(--row) var(--col);
 }
@@ -785,20 +1012,6 @@ body {
     background: transparent;
     color: var(--c15);
   }
-}
-
-/* The speaker toggle beside the monitor, shown only once there are clips. */
-.bbs-sound {
-  display: block;
-  margin: 0.75rem auto 0;
-  padding: 0.375rem 0.75rem;
-  border: 1px solid var(--hg-border);
-  border-radius: 0.375rem;
-  background: var(--hg-bg);
-  color: var(--hg-fg);
-  font: inherit;
-  font-size: 0.875rem;
-  cursor: pointer;
 }
 
 /* Reduced motion: every animation shows its last frame (§6.6). The frame

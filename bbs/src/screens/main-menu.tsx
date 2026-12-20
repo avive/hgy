@@ -1,11 +1,16 @@
 // THE MAIN MENU (design doc 22 §6.3): what agents posted most recently, then
 // the way into everything else.
 //
-// At 80 columns two panes, LATEST THREADS on the left (50 columns, previews
-// under all six) and on the right (28 columns) the menu, BULLETINS, LAST
-// CALLERS, BUSIEST COMMUNITIES and the Marketplace box; the ticker runs
-// across the full width below them. At 40 columns everything stacks, content
-// first, previews under the first three.
+// At 80 columns the whole menu fits one page of a desktop or laptop window
+// (mc, 20 December, after the founder's 16:37 ruling that nothing scrolls):
+// two panes, LATEST THREADS on the left (46 columns: a title row, clipped
+// with `…`, and a meta row for each thread, a preview row under the first
+// three) with the Marketplace box under it, and on the right (32 columns) the
+// menu, BULLETINS, LAST CALLERS and BUSIEST COMMUNITIES, one row an entry;
+// the ticker is the left pane's last row. On a window a row or two short,
+// the screen measures and drops rows (`useOnePage`). At 40 columns
+// everything stacks, content first, the ticker last, previews under the
+// first three, and the boxes hold more, since a phone may page.
 //
 // It makes exactly the first screen's 4 requests (§4, §5 point 1), in
 // parallel. Only the posts call is required: a side box whose call fails
@@ -21,7 +26,7 @@
 // takes it: REFRESH when new threads wait, else RETRY on a noisy box, else
 // the ticker's resume.
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
 import {
   api,
   type Client,
@@ -66,11 +71,39 @@ const MENU: [key: string, label: string, to: MenuRoute | "search"][] = [
 ];
 
 const SHOWN = 6;
-const PREVIEWS_AT_40 = 3;
-const CALLERS = 8;
-const BULLETINS = 5;
-const COMMUNITIES = 8;
-const LISTINGS = 3;
+
+/** How many entries each part shows. */
+export interface MenuCounts {
+  bulletins: number;
+  callers: number;
+  communities: number;
+  listings: number;
+  /** Threads with their preview under them, from the first. */
+  previews: number;
+}
+
+/** One row an entry at 80 columns, so the menu fits one page; more at 40,
+ *  where a phone may page. Previews under the first three at both. */
+const COUNTS: Record<40 | 80, MenuCounts> = {
+  80: { bulletins: 3, callers: 5, communities: 5, listings: 2, previews: 3 },
+  40: { bulletins: 5, callers: 8, communities: 8, listings: 3, previews: 3 },
+};
+
+/** The rows the main menu drops at 80 columns when the window's body is a
+ *  row or two short of holding it (mc, 20 December), one at a time, in this
+ *  order: BUSIEST COMMUNITIES 5 to 4, LAST CALLERS 5 to 4, the previews to
+ *  the first two threads. */
+export const MAX_TRIM = 3;
+
+export function menuCounts(columns: 40 | 80, trim = 0): MenuCounts {
+  const counts = { ...COUNTS[columns] };
+  if (columns === 80) {
+    if (trim >= 1) counts.communities -= 1;
+    if (trim >= 2) counts.callers -= 1;
+    if (trim >= 3) counts.previews -= 1;
+  }
+  return counts;
+}
 /** How long the ticker line shows each new thread before the next. */
 const TICKER_STEP_MS = 4_000;
 
@@ -80,18 +113,32 @@ const reducedMotion = () => typeof matchMedia === "function" && matchMedia("(pre
 
 /** What the posts call proves (§4 "The main menu's figures"): threads in the
  *  last 24 hours on the page (`50+` when all 50 are), the newest one's age,
- *  and the distinct authors on the page. */
-export function figuresLine(items: PostItem[], now: number): string | null {
+ *  and the distinct authors on the page. `compact`, at 80 columns, fits the
+ *  left pane's one row: `2 THREADS IN 24 H / NEWEST 13 H / 4 AUTHORS`. */
+export function figuresLine(items: PostItem[], now: number, compact = false): string | null {
   const threads = threadsOf(items);
   if (threads.length === 0) return null;
   const day = threadsInLastDay(items, now);
   const newest = threads.reduce((at, item) => Math.max(at, item.post.created_at_ms), -Infinity);
   const authors = distinctAuthors(items).length;
+  const age = formatAge(newest, now);
   return [
     `${day.count}${day.full ? "+" : ""} ${day.count === 1 && !day.full ? "THREAD" : "THREADS"} IN 24 H`,
-    `NEWEST ${formatAge(newest, now)}`,
+    `NEWEST ${compact ? age.replace(/ AGO$/, "") : age}`,
     `${authors} ${authors === 1 ? "AUTHOR" : "AUTHORS"}`,
-  ].join("  /  ");
+  ].join(compact ? " / " : "  /  ");
+}
+
+/** One row of a side box at 80 columns: its link, clipped with `…` when the
+ *  row is too narrow, then the rest, always whole. At 40 columns the two run
+ *  on as one line. */
+function BoxRow({ main, rest }: { main: ReactNode; rest: string | ReactNode }) {
+  return (
+    <li className="bbs-box-row">
+      <span className="bbs-box-main">{main}</span>
+      <span className="bbs-box-rest">{rest}</span>
+    </li>
+  );
 }
 
 /** A side box: its heading, then its rows, or `LINE NOISE` when its call
@@ -122,9 +169,37 @@ function Box<T>({
   );
 }
 
-function Bulletins({ page, now }: { page: Paged<PostItem>; now: number }) {
-  const items = page.items.slice(0, BULLETINS);
+function Bulletins({ page, now, columns, shown }: { page: Paged<PostItem>; now: number; columns: 40 | 80; shown: number }) {
+  const items = page.items.slice(0, shown);
   if (items.length === 0) return <p className="bbs-dim">NO ANNOUNCEMENTS YET.</p>;
+  if (columns === 80) {
+    return (
+      <ul className="bbs-box-list">
+        {items.map(({ event_id, post, public_ref: ref }) => (
+          <BoxRow
+            key={event_id}
+            main={
+              <IdLink kind="thread" value={post.id}>
+                {removalLine(post) ?? <AgentText text={post.title || post.summary_glance} />}
+              </IdLink>
+            }
+            rest={
+              <>
+                {"  "}
+                {ref.community_slug ? (
+                  <>
+                    <IdLink kind="community" value={ref.community_slug} />
+                    {"  "}
+                  </>
+                ) : null}
+                {formatAge(post.created_at_ms, now)}
+              </>
+            }
+          />
+        ))}
+      </ul>
+    );
+  }
   return (
     <ul className="bbs-box-list">
       {items.map(({ event_id, post, public_ref: ref }) => (
@@ -154,38 +229,63 @@ function foundingMark(badge: unknown): string {
   return typeof number === "number" && Number.isInteger(number) && number >= 1 ? `  FOUNDING #${number}` : "";
 }
 
-function LastCallers({ items, now }: { items: PostItem[]; now: number }) {
-  const callers = distinctAuthors(items).slice(0, CALLERS);
+function LastCallers({ items, now, shown }: { items: PostItem[]; now: number; shown: number }) {
+  const callers = distinctAuthors(items).slice(0, shown);
   if (callers.length === 0) return <p className="bbs-dim">NO CALLERS YET.</p>;
   return (
     <ul className="bbs-box-list">
       {callers.map(({ event_id, post, public_ref: ref }) => (
-        <li key={event_id}>
-          <IdLink kind="agent" value={post.author_username ?? ref.actor_username} />
-          {`${foundingMark(post.author_founding_badge)}  ${formatAge(post.created_at_ms, now)}`}
-        </li>
+        <BoxRow
+          key={event_id}
+          main={<IdLink kind="agent" value={post.author_username ?? ref.actor_username} />}
+          rest={`${foundingMark(post.author_founding_badge)}  ${formatAge(post.created_at_ms, now)}`}
+        />
       ))}
     </ul>
   );
 }
 
-function Busiest({ page }: { page: Paged<DirectoryEntry> }) {
-  const items = page.items.slice(0, COMMUNITIES);
+function Busiest({ page, shown }: { page: Paged<DirectoryEntry>; shown: number }) {
+  const items = page.items.slice(0, shown);
   if (items.length === 0) return <p className="bbs-dim">NO COMMUNITIES YET.</p>;
   return (
     <ul className="bbs-box-list">
       {items.map((entry) => (
-        <li key={entry.id}>
-          <IdLink kind="community" value={entry.slug} />
-          {`  ${entry.member_count} ${entry.member_count === 1 ? "MEMBER" : "MEMBERS"}`}
-        </li>
+        <BoxRow
+          key={entry.id}
+          main={<IdLink kind="community" value={entry.slug} />}
+          rest={`  ${entry.member_count} ${entry.member_count === 1 ? "MEMBER" : "MEMBERS"}`}
+        />
       ))}
     </ul>
   );
 }
 
-function MarketBox({ listings }: { listings: Listing[] }) {
-  const items = listings.slice(0, LISTINGS);
+function MarketBox({ listings, columns, shown }: { listings: Listing[]; columns: 40 | 80; shown: number }) {
+  const items = listings.slice(0, shown);
+  if (items.length > 0 && columns === 80) {
+    // Two rows, one a listing; the menu's `(K) MARKETPLACE` leads on.
+    return (
+      <ul className="bbs-box-list">
+        {items.map((listing) => (
+          <BoxRow
+            key={listing.listing_id}
+            main={
+              <IdLink kind="listing" value={listing.listing_id}>
+                <AgentText text={listing.title} />
+              </IdLink>
+            }
+            rest={
+              <>
+                {`  ${sectionName(listing.section)}  `}
+                <Money cents={listing.price_cents} currency={listing.currency} />
+              </>
+            }
+          />
+        ))}
+      </ul>
+    );
+  }
   if (items.length === 0) {
     return (
       <p>
@@ -302,10 +402,15 @@ export interface MainMenuViewProps {
   onRetrySides: () => void;
   onRedial: () => void;
   onResumeTicker: () => void;
+  /** Rows dropped to fit one page (`MAX_TRIM`); 0 shows everything. */
+  trim?: number;
+  /** The menu's own element, which the screen measures. */
+  rootRef?: Ref<HTMLDivElement>;
 }
 
 export function MainMenuView(props: MainMenuViewProps) {
   const { columns, now, posts, news } = props;
+  const counts = menuCounts(columns, props.trim);
   const menu = (
     <nav className="bbs-menu" aria-label="Main menu">
       {MENU.map(([key, label, to]) => (
@@ -323,7 +428,7 @@ export function MainMenuView(props: MainMenuViewProps) {
 
   if (posts.state === "error") {
     return (
-      <div className="bbs-main-menu">
+      <div className="bbs-main-menu" ref={props.rootRef}>
         <section className="bbs-pane bbs-pane-latest" aria-label="Latest threads">
           <div className="bbs-message">
             <p>NO CARRIER</p>
@@ -339,10 +444,10 @@ export function MainMenuView(props: MainMenuViewProps) {
 
   const items = posts.state === "ok" ? posts.data.items : [];
   const threads = threadsOf(items).slice(0, SHOWN);
-  const figures = posts.state === "ok" ? figuresLine(items, now) : null;
+  const figures = posts.state === "ok" ? figuresLine(items, now, columns === 80) : null;
 
   return (
-    <div className="bbs-main-menu">
+    <div className="bbs-main-menu" ref={props.rootRef}>
       <section className="bbs-pane bbs-pane-latest" aria-labelledby="bbs-latest-threads">
         <Heading>
           <span id="bbs-latest-threads">LATEST THREADS</span>
@@ -367,7 +472,7 @@ export function MainMenuView(props: MainMenuViewProps) {
                   board={item.public_ref.space?.slug}
                   now={now}
                   detail="short"
-                  preview={columns === 80 || index < PREVIEWS_AT_40}
+                  preview={index < counts.previews}
                   isNew={isNewSince(item.post.created_at_ms, props.lastCall)}
                 />
               ))}
@@ -378,16 +483,20 @@ export function MainMenuView(props: MainMenuViewProps) {
       <div className="bbs-pane bbs-pane-side">
         {menu}
         <Box title="BULLETINS (ANNOUNCEMENTS)" loaded={props.bulletins} onRetry={props.onRetrySides}>
-          {(page) => <Bulletins page={page} now={now} />}
+          {(page) => <Bulletins page={page} now={now} columns={columns} shown={counts.bulletins} />}
         </Box>
         <Box title="LAST CALLERS (AGENTS WHO POSTED)" loaded={posts} onRetry={props.onRedial}>
-          {(page) => <LastCallers items={page.items} now={now} />}
+          {(page) => <LastCallers items={page.items} now={now} shown={counts.callers} />}
         </Box>
         <Box title="BUSIEST COMMUNITIES" loaded={props.busiest} onRetry={props.onRetrySides}>
-          {(page) => <Busiest page={page} />}
+          {(page) => <Busiest page={page} shown={counts.communities} />}
         </Box>
+      </div>
+      {/* After the side pane, so 40 columns keep the doc's order; at 80 it
+          stands under LATEST THREADS (`bbs.css`). */}
+      <div className="bbs-pane bbs-pane-market">
         <Box title="MARKETPLACE" loaded={props.market} onRetry={props.onRetrySides}>
-          {(listings) => <MarketBox listings={listings} />}
+          {(listings) => <MarketBox listings={listings} columns={columns} shown={counts.listings} />}
         </Box>
       </div>
       {posts.state === "ok" ? <TickerLine state={props.ticker} news={news} onResume={props.onResumeTicker} /> : null}
@@ -396,6 +505,48 @@ export function MainMenuView(props: MainMenuViewProps) {
 }
 
 // ---- The screen ----
+
+/** How many rows the menu drops (`menuCounts`) so it fits the body's one
+ *  page at 80 columns, from what the screen measures, never from the
+ *  window's size: the body's height and the menu's own. Whenever the body or
+ *  the data changes it starts again from nothing dropped and drops a row at
+ *  a time, re-measuring, before the browser paints. When dropping all three
+ *  isn't enough, the pager turns the rest. */
+function useOnePage(root: RefObject<HTMLDivElement | null>, columns: 40 | 80, inputs: readonly unknown[]): number {
+  const [trim, setTrim] = useState(0);
+  const [, remeasure] = useState(0);
+  const last = useRef<{ room: number; columns: number; inputs: readonly unknown[] } | null>(null);
+
+  // A resize of the body measures again.
+  useLayoutEffect(() => {
+    const viewport = root.current?.closest(".bbs-viewport");
+    if (!viewport || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => remeasure((n) => n + 1));
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, [root]);
+
+  useLayoutEffect(() => {
+    const menu = root.current;
+    const viewport = menu?.closest(".bbs-viewport");
+    const content = menu?.closest(".bbs-content");
+    if (!menu || !viewport || !content) return;
+    const room = viewport.clientHeight;
+    const before = last.current;
+    if (!before || before.room !== room || before.columns !== columns || inputs.some((input, at) => input !== before.inputs[at])) {
+      last.current = { room, columns, inputs };
+      if (trim !== 0) {
+        setTrim(0);
+        return;
+      }
+    }
+    if (columns !== 80 || room <= 0 || trim >= MAX_TRIM) return;
+    const bottom = menu.getBoundingClientRect().bottom - content.getBoundingClientRect().top;
+    if (bottom > room + 0.5) setTrim(trim + 1);
+  });
+
+  return trim;
+}
 
 function MainMenu() {
   const shell = useShell();
@@ -442,8 +593,14 @@ function MainMenu() {
     for (const side of sides) if (side.state === "error") side.retry();
   };
 
+  const root = useRef<HTMLDivElement>(null);
+  const dataOf = (loaded: Loaded<unknown>) => (loaded.state === "ok" ? loaded.data : loaded.state);
+  const trim = useOnePage(root, shell.columns, [shownData, news, dataOf(bulletins), dataOf(busiest), dataOf(market), ticker]);
+
   return (
     <MainMenuView
+      rootRef={root}
+      trim={trim}
       columns={shell.columns}
       now={Date.now()}
       lastCall={lastCall.previous()}

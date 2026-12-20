@@ -2,13 +2,22 @@
 // shell only carries the action out:
 // - commands are letters, `/` and `?`, and the digits open the first nine
 //   items of the screen's main list; none of them repeats while held;
+// - the screen pager (founder, 20 December 16:37: nothing scrolls) turns on
+//   `Space` (unless the focus is on a button, which it presses) and
+//   `PageDown` (the next page), `Shift`+`Space` and `PageUp`
+//   (the previous), `Home` and `End` (the first and last); they repeat, and
+//   they work with single-key commands off, since they are not commands;
 // - `↑` `↓` move the highlight on a list or menu, and repeat; on a reading
-//   screen they scroll, as `PageUp`, `PageDown` and `Space` always do;
+//   screen they turn the page;
 // - `Esc`, `Backspace` and `←` go back;
 // - nothing acts with `Ctrl`, `Meta` or `Alt`, nothing in the site header or
 //   footer, and in an input only `Esc`;
-// - with single-key commands off (`(Z)`), only `Tab`, `Enter`, the arrows
-//   and `Esc` work (WCAG 2.1.4).
+// - with single-key commands off (`(Z)`), only `Tab`, `Enter`, the arrows,
+//   the pager's keys and `Esc` work (WCAG 2.1.4).
+// `(N)EXT` and `(P)REV` page a list's data, 20 items at a time: a different
+// thing from the screen's pages, and they stay letters.
+
+import type { Turn } from "./pager.ts";
 
 /** Where the focus is: the BBS (its body included), the site's header or
  *  footer, or an input. */
@@ -20,9 +29,13 @@ export interface KeyInput {
   ctrlKey: boolean;
   metaKey: boolean;
   altKey: boolean;
+  /** Only `Shift`+`Space` reads it: the previous page. */
+  shiftKey?: boolean;
+  /** The focus is on a button: `Space` presses it, as on any page. */
+  onButton?: boolean;
   zone: Zone;
   commandsOn: boolean;
-  /** A list or menu moves the highlight; a reading screen scrolls. */
+  /** A list or menu moves the highlight; a reading screen turns the page. */
   screenKind: "list" | "reading";
 }
 
@@ -30,12 +43,20 @@ export type KeyAction =
   | { kind: "none" }
   | { kind: "back" }
   | { kind: "move"; step: 1 | -1 }
+  | { kind: "page"; to: Turn }
   | { kind: "go"; to: "main" | "search" | "help" }
   | { kind: "copy" }
   | { kind: "item"; n: number }
   | { kind: "command"; key: string };
 
 const NONE: KeyAction = { kind: "none" };
+
+const PAGE_KEYS = new Map<string, Turn>([
+  ["PageDown", "next"],
+  ["PageUp", "prev"],
+  ["Home", "first"],
+  ["End", "last"],
+]);
 
 export function decideKey(input: KeyInput): KeyAction {
   if (input.ctrlKey || input.metaKey || input.altKey) return NONE;
@@ -44,9 +65,12 @@ export function decideKey(input: KeyInput): KeyAction {
   if (input.zone === "input") return NONE;
   if (input.key === "ArrowLeft") return { kind: "back" };
   if (input.key === "ArrowUp" || input.key === "ArrowDown") {
-    if (input.screenKind !== "list") return NONE;
-    return { kind: "move", step: input.key === "ArrowUp" ? -1 : 1 };
+    if (input.screenKind === "list") return { kind: "move", step: input.key === "ArrowUp" ? -1 : 1 };
+    return { kind: "page", to: input.key === "ArrowUp" ? "prev" : "next" };
   }
+  const turn = PAGE_KEYS.get(input.key);
+  if (turn) return { kind: "page", to: turn };
+  if (input.key === " ") return input.onButton ? NONE : { kind: "page", to: input.shiftKey ? "prev" : "next" };
   if (!input.commandsOn || input.repeat) return NONE;
   if (input.key === "Backspace") return { kind: "back" };
   if (input.key === "/") return { kind: "go", to: "search" };

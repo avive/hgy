@@ -3,9 +3,13 @@
 // from buffers. No `<audio>` element plays them, so the page needs no
 // `media-src`, and the clips come from `connect-src 'self'`.
 //
-// - Off by default: the page starts silent and loads no audio. `(V)`, or the
-//   speaker toggle beside the monitor, turns sound on, fetches the clips once
-//   and remembers the choice in `localStorage` (`hg-bbs-sound`).
+// - On by default (founder, 20 December 17:15: "we should have sound on by
+//   default"). `(V) SOUND ON` in the monitor's footer turns it off, and the
+//   choice is remembered in `localStorage` (`hg-bbs-sound`); a visitor who
+//   turned it off stays silent and loads no audio.
+// - The clips are fetched once, on the first load, but only after the first
+//   screen's API calls have started (at their first answer), so the data is
+//   never held back; or at the first key, click or tap if that comes first.
 // - The screen never waits for sound. Browsers keep audio locked until a key,
 //   click or tap, so with sound on, the first one only unlocks it: whatever
 //   the key or click does, it does as with sound off. The dial's sound plays
@@ -75,7 +79,8 @@ export function createSound(env: SoundEnv) {
       return null;
     }
   })();
-  let on = available && stored === "on";
+  // On unless the visitor turned it off.
+  let on = available && stored !== "off";
   let context: AudioContextLike | null = null;
   let output: AudioNodeLike | null = null;
   let fetched: Promise<Map<SoundEvent, ArrayBuffer>> | null = null;
@@ -155,7 +160,12 @@ export function createSound(env: SoundEnv) {
     isOn: () => on,
     /** True once a gesture unlocked the audio and the clips are decoded. */
     isReady: () => on && context !== null && buffers.size === events.length,
-    /** `(V)` and the speaker toggle. Itself a gesture, so it unlocks. */
+    /** Fetches the clips ahead of the first gesture, while sound is on, so
+     *  they are in hand when it unlocks the audio. Nothing plays. */
+    prefetch(): void {
+      if (on) void fetchAll();
+    },
+    /** `(V)` in the footer. Itself a gesture, so it unlocks. */
     toggle(): void {
       if (!available) return;
       on = !on;
@@ -246,15 +256,22 @@ export const sound: Sound = createSound({
   hidden: () => typeof document !== "undefined" && document.visibilityState === "hidden",
 });
 
-/** Wires the page's player: the first key, click or tap unlocks it (and is
- *  left to do what it does), a hidden tab silences it, and `LINE BUSY` plays
- *  its busy signal. Does nothing while there are no clips. */
+/** Wires the page's player: the clips are fetched once the first screen's
+ *  calls have an answer, the first key, click or tap unlocks it (and is left
+ *  to do what it does), a hidden tab silences it, and `LINE BUSY` plays its
+ *  busy signal. Does nothing while there are no clips. */
 export function startSound(target: Pick<EventTarget, "addEventListener"> = window): void {
   if (!sound.available) return;
   const unlock = () => sound.unlock();
   target.addEventListener("keydown", unlock, { capture: true });
   target.addEventListener("pointerdown", unlock, { capture: true });
   if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => sound.visibility());
+  // The clips come once the first screen's calls are under way: at their
+  // first answer, so no clip ever goes ahead of the data.
+  const stopWaiting = api.onAnswer(() => {
+    stopWaiting();
+    sound.prefetch();
+  });
   let busy = false;
   api.onLine((line) => {
     if (line.busy && !busy) sound.play("busy");

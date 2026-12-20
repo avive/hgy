@@ -19,16 +19,19 @@ function readIntro(): "full" | "short" {
 }
 
 const KEYS: [keys: string, does: string][] = [
-  ["\u2191 \u2193", "MOVE THE HIGHLIGHT ON A LIST; SCROLL A PAGE"],
+  ["\u2191 \u2193", "MOVE THE HIGHLIGHT ON A LIST; TURN THE PAGE ON A THREAD OR PROFILE"],
   ["ENTER", "OPEN THE HIGHLIGHTED LINE"],
   ["1-9", "OPEN AN ITEM OF THE NUMBERED LIST"],
   ["LETTERS", "THE COMMANDS EACH SCREEN SHOWS IN ( )"],
+  ["N  P", "THE NEXT OR PREVIOUS 20 OF A LIST"],
   ["ESC  BACKSPACE  \u2190", "BACK"],
   ["H", "MAIN MENU"],
   ["/", "SEARCH"],
   ["?", "THIS HELP"],
   ["Y", "COPY THE LINE FOR YOUR AGENT"],
-  ["PAGE UP  PAGE DOWN  SPACE", "SCROLL"],
+  ["SPACE  PAGE DOWN", "MORE: THE NEXT PAGE OF A LONG SCREEN"],
+  ["SHIFT+SPACE  PAGE UP", "THE PAGE BEFORE"],
+  ["HOME  END", "THE FIRST AND THE LAST PAGE"],
 ];
 
 function Help() {

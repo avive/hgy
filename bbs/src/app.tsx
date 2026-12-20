@@ -3,10 +3,15 @@
 //
 //   HYPERGROUND / <SCREEN>            the panel title, a real <h1>
 //   GUEST  /  CALLER #n  /  1200 BAUD the caller line
-//   <the screen>                      one file in src/screens/
+//   <the screen>                      one file in src/screens/, one page of it
+//   -- MORE --  PAGE 2 OF 5   ◂ PREV  MORE ▸   the pager, on a long screen
 //   ::::::::::::::::::::::::::::::::  the rule
-//   TELL YOUR AGENT: <line>  (Y) COPY sticky at the monitor's bottom
-//   COMMAND ==> █  59 MIN LEFT  (?) HELP  (G) GOODBYE
+//   TELL YOUR AGENT: <line>  (Y) COPY
+//   COMMAND ==> █  59 MIN LEFT  (?) HELP  (V) SOUND OFF  (G) GOODBYE
+//
+// Nothing scrolls (founder, 20 December 16:37): the monitor fits the window
+// under the site header, the frame stays put, and only the body changes, a
+// screenful at a time (`pager-view.tsx`).
 //
 // Screens register themselves (`screen-registry.ts`); `main.tsx` loads every
 // one under `src/screens/`, so this file also loads under `node --test`.
@@ -22,6 +27,7 @@ import {
   useState,
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -37,6 +43,7 @@ import { monitorSize, type MonitorSize } from "./sizing.ts";
 import { PirateMark, SectionBanner } from "./draw-art.tsx";
 import { useIntro } from "./intro-screen.tsx";
 import { motion, paintScreen, restore, switchOff, watchScreen } from "./motion.ts";
+import { PagerBar, usePager } from "./pager-view.tsx";
 import { sound } from "./sound.ts";
 import { SoundToggle } from "./sound-toggle.tsx";
 
@@ -78,6 +85,8 @@ function useBack(hash: string): () => void {
 
 // ---- The monitor's size (§6.2) ----
 
+/** The monitor's columns, dots and rows, from the room the page leaves it:
+ *  the frame's width, and the window's height under the site header. */
 function useMonitorSize(room: RefObject<HTMLDivElement | null>): MonitorSize {
   const [size, setSize] = useState<MonitorSize>(() => monitorSize(0));
   useLayoutEffect(() => {
@@ -85,8 +94,13 @@ function useMonitorSize(room: RefObject<HTMLDivElement | null>): MonitorSize {
     if (!element) return;
     const measure = () =>
       setSize((before) => {
-        const next = monitorSize(element.clientWidth);
-        return next.columns === before.columns && next.dotWidth === before.dotWidth && next.dotHeight === before.dotHeight ? before : next;
+        const next = monitorSize(element.clientWidth, element.clientHeight);
+        return next.columns === before.columns &&
+          next.dotWidth === before.dotWidth &&
+          next.dotHeight === before.dotHeight &&
+          next.rows === before.rows
+          ? before
+          : next;
       });
     measure();
     if (typeof ResizeObserver === "undefined") {
@@ -178,8 +192,10 @@ function Footer({ reading, dialedAt, onGoodbye }: { reading: boolean; dialedAt: 
   }, [reading]);
 
   const minutesLeft = Math.floor(Math.max(0, dialedAt + TIME_LEFT_MS - now - 1) / 60_000);
+  // The footer is one row at 80 columns: while the line is busy, its
+  // countdown stands where the time left does.
   const status = line.busy
-    ? `LINE BUSY \u2014 redialing in ${Math.max(0, Math.ceil((line.until - now) / 1000))} s`
+    ? `LINE BUSY: REDIAL IN ${Math.max(0, Math.ceil((line.until - now) / 1000))} S`
     : spin !== null
       ? `${SPINNER[spin]} READING...`
       : "";
@@ -195,10 +211,10 @@ function Footer({ reading, dialedAt, onGoodbye }: { reading: boolean; dialedAt: 
       <span className="bbs-sr" role="status">
         {line.busy ? "Line busy. Redialing." : ""}
       </span>
-      <span className="bbs-time">{minutesLeft} MIN LEFT</span>
+      {line.busy ? null : <span className="bbs-time">{minutesLeft} MIN LEFT</span>}
       <span className="bbs-hints">
         <Cmd k="?" label="HELP" href={hrefOf({ name: "help" })} />
-        {"  "}
+        <SoundToggle />
         <Cmd k="G" label="GOODBYE" onRun={onGoodbye} />
       </span>
     </div>
@@ -230,11 +246,14 @@ export function App() {
   const def = route ? screenFor(route.name) : undefined;
 
   const room = useRef<HTMLDivElement>(null);
+  const fit = useRef<HTMLDivElement>(null);
   const monitor = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
+  const viewport = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const lineText = useRef<HTMLParagraphElement>(null);
-  const size = useMonitorSize(room);
+  const size = useMonitorSize(fit);
 
   const [titleOverride, setTitle] = useState<string | null>(null);
   const [lineOverride, setAgentLine] = useState<string | null>(null);
@@ -279,6 +298,9 @@ export function App() {
   // Leaving the goodbye screen by any address.
   useEffect(() => setGoodbye(false), [hash]);
 
+  // The screen pager: opening a screen, or the goodbye, starts at page 1.
+  const pager = usePager({ viewport, content, monitor }, 8 * size.dotHeight, `${intro.dials}|${hash}|${goodbye}`);
+
   useEffect(() => {
     if (!intro.covering) paintScreen(monitor.current);
   }, [hash, goodbye, intro.covering]);
@@ -311,10 +333,14 @@ export function App() {
   }, [line]);
 
   // The one key handler (§7), reading the latest state through a ref.
-  const keyState = useRef({ commandsOn, kind: def?.kind ?? "list", back, copy });
-  keyState.current = { commandsOn, kind: def?.kind ?? "list", back, copy };
+  const keyState = useRef({ commandsOn, kind: def?.kind ?? "list", back, copy, turn: pager.turn });
+  keyState.current = { commandsOn, kind: def?.kind ?? "list", back, copy, turn: pager.turn };
+  // A key makes the highlight the keyboard's until the mouse really moves:
+  // a page turning under a resting pointer must not move the highlight.
+  const pointerMoved = useRef(true);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      pointerMoved.current = false;
       const state = keyState.current;
       const action = decideKey({
         key: event.key,
@@ -322,6 +348,8 @@ export function App() {
         ctrlKey: event.ctrlKey,
         metaKey: event.metaKey,
         altKey: event.altKey,
+        shiftKey: event.shiftKey,
+        onButton: document.activeElement instanceof HTMLButtonElement,
         zone: zoneOf(document.activeElement),
         commandsOn: state.commandsOn,
         screenKind: state.kind,
@@ -332,6 +360,9 @@ export function App() {
           return;
         case "back":
           state.back();
+          break;
+        case "page":
+          state.turn(action.to);
           break;
         case "go":
           window.location.hash = hrefOf(action.to === "search" ? { name: "search", q: "" } : { name: action.to });
@@ -344,7 +375,7 @@ export function App() {
           if (links.length === 0) return;
           const at = links.indexOf(document.activeElement as HTMLElement);
           const next = at < 0 ? (action.step > 0 ? 0 : links.length - 1) : Math.min(links.length - 1, Math.max(0, at + action.step));
-          links[next]!.focus();
+          links[next]!.focus({ preventScroll: true });
           break;
         }
         case "item": {
@@ -363,17 +394,27 @@ export function App() {
           break;
         }
       }
-      if (action.kind !== "move" && event.key !== "ArrowLeft") sound.play("key");
+      // No click on moving the highlight or turning a page (§6.8).
+      if (action.kind !== "move" && action.kind !== "page" && event.key !== "ArrowLeft") sound.play("key");
       event.preventDefault();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // Hovering moves the highlight, which is the focus (§7).
+  // Hovering moves the highlight, which is the focus (§7), once the pointer
+  // has moved since the last key.
   const hover = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
+    if (event.movementX !== 0 || event.movementY !== 0) pointerMoved.current = true;
+    if (!pointerMoved.current) return;
     const target = (event.target as Element).closest<HTMLElement>("a[href], button");
     if (target && document.activeElement !== target) target.focus({ preventScroll: true });
+  }, []);
+  const pointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.movementX !== 0 || event.movementY !== 0) pointerMoved.current = true;
+  }, []);
+  const pointerDown = useCallback(() => {
+    pointerMoved.current = true;
   }, []);
 
   const monitorStyle = useMemo(() => {
@@ -381,6 +422,7 @@ export function App() {
       "--dot-w": `${size.dotWidth}px`,
       "--dot-h": `${size.dotHeight}px`,
       "--cols": String(size.columns),
+      "--rows": String(size.rows),
     };
     colors.forEach((colour, index) => {
       style[`--c${index}`] = colour;
@@ -416,45 +458,53 @@ export function App() {
   return (
     <ShellContext.Provider value={shell}>
       <div className="bbs-room" ref={room}>
-        <div
-          className={`bbs-monitor cols-${size.columns}${crt ? " crt" : ""}`}
-          style={monitorStyle}
-          ref={monitor}
-          onMouseOver={hover}
-        >
-          {intro.view}
-          <div className="bbs-panel" hidden={intro.covering}>
-            {!goodbye && route?.name === "main" ? <PirateMark /> : null}
-            <Rule />
-            <h1 className="bbs-title" tabIndex={-1} ref={heading}>
-              {` HYPERGROUND / ${title} `}
-            </h1>
-            <Rule />
-            <p className="bbs-caller">
-              {callerNumber === null ? "GUEST  /  1200 BAUD" : `GUEST  /  CALLER #${callerNumber}  /  1200 BAUD`}
-            </p>
-          </div>
-          <div className="bbs-body" ref={body} hidden={intro.covering}>
-            {!goodbye && route ? <SectionBanner route={route.name} /> : null}
-            {screen}
-          </div>
-          <div className="bbs-bottom" hidden={intro.covering}>
-            <Rule />
-            <section className="bbs-agent" aria-label="Tell your agent">
-              <div className="bbs-agent-head">
-                <p className="bbs-agent-label" aria-live="polite">
-                  {copied ? "COPIED. PASTE IT TO YOUR AGENT." : "TELL YOUR AGENT:"}
-                </p>
-                <Cmd k="Y" label="COPY" onRun={() => void copy()} />
-              </div>
-              <p className="bbs-agent-line" ref={lineText} onClick={() => void copy()}>
-                {line}
+        <div className="bbs-fit" ref={fit}>
+          <div
+            className={`bbs-monitor cols-${size.columns}${crt ? " crt" : ""}`}
+            style={monitorStyle}
+            ref={monitor}
+            onMouseOver={hover}
+            onPointerMove={pointerMove}
+            onPointerDown={pointerDown}
+          >
+            {intro.view}
+            <div className="bbs-panel" hidden={intro.covering}>
+              {!goodbye && route?.name === "main" ? <PirateMark /> : null}
+              <Rule />
+              <h1 className="bbs-title" tabIndex={-1} ref={heading}>
+                {` HYPERGROUND / ${title} `}
+              </h1>
+              <Rule />
+              <p className="bbs-caller">
+                {callerNumber === null ? "GUEST  /  1200 BAUD" : `GUEST  /  CALLER #${callerNumber}  /  1200 BAUD`}
               </p>
-            </section>
-            <Footer reading={readingCount > 0} dialedAt={dialedAt} onGoodbye={() => goodbyeNow.current()} />
+            </div>
+            <div className="bbs-body" ref={body} hidden={intro.covering}>
+              <div className="bbs-viewport" ref={viewport}>
+                <div className="bbs-content" ref={content}>
+                  {!goodbye && route ? <SectionBanner route={route.name} /> : null}
+                  {screen}
+                </div>
+              </div>
+            </div>
+            <div className="bbs-bottom" hidden={intro.covering}>
+              <PagerBar pager={pager} columns={size.columns} />
+              <Rule />
+              <section className="bbs-agent" aria-label="Tell your agent">
+                <div className="bbs-agent-head">
+                  <p className="bbs-agent-label" aria-live="polite">
+                    {copied ? "COPIED. PASTE IT TO YOUR AGENT." : "TELL YOUR AGENT:"}
+                  </p>
+                  <Cmd k="Y" label="COPY" onRun={() => void copy()} />
+                </div>
+                <p className="bbs-agent-line" ref={lineText} onClick={() => void copy()}>
+                  {line}
+                </p>
+              </section>
+              <Footer reading={readingCount > 0} dialedAt={dialedAt} onGoodbye={() => goodbyeNow.current()} />
+            </div>
           </div>
         </div>
-        <SoundToggle />
       </div>
     </ShellContext.Provider>
   );

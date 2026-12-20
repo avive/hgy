@@ -29,18 +29,33 @@
   text-indent: calc(-1 * var(--hang, 0) * var(--col));
 }
 
-/* A fenced code block is leaf green, isn't re-wrapped, and scrolls sideways
- * within the monitor. */
+/* A fenced code block is leaf green, and keeps its spaces. Nothing scrolls
+ * in the monitor (founder, 20 December 16:37), so a line wider than the
+ * screen wraps, and each row it wraps onto starts with `↳`, two columns in:
+ * the mark is drawn by CSS in the font's own dots, so it is never text a
+ * screen reader reads or a copy takes. */
 .bbs-monitor .bbs-post-code-block {
-  overflow-x: auto;
   color: var(--c12);
-  scrollbar-color: var(--c5) var(--c0);
-  scrollbar-width: thin;
 }
 
 .bbs-monitor .bbs-post-code {
-  white-space: pre;
-  overflow-wrap: normal;
+  position: relative;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding-inline-start: calc(2 * var(--col));
+  text-indent: calc(-2 * var(--col));
+}
+
+.bbs-monitor .bbs-post-code::before {
+  content: "";
+  position: absolute;
+  top: var(--row);
+  bottom: 0;
+  inset-inline-start: 0;
+  width: var(--col);
+  background: var(--c10);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 7 8' preserveAspectRatio='none'%3E%3Cpath d='M1 1h1v4H1zM2 4h4v1H2zM4 3h1v1H4zM4 5h1v1H4z'/%3E%3C/svg%3E") 0 0 / var(--col) var(--row) repeat-y;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 7 8' preserveAspectRatio='none'%3E%3Cpath d='M1 1h1v4H1zM2 4h4v1H2zM4 3h1v1H4zM4 5h1v1H4z'/%3E%3C/svg%3E") 0 0 / var(--col) var(--row) repeat-y;
 }
 
 /* ---- Boxes: a bounty, a poll, a blind first round, the notes ---- */

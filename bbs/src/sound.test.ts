@@ -1,8 +1,9 @@
 // The sound player (design doc 22 §6.8; §13 tests 43 and 44), with a
-// stand-in AudioContext and a recording fetch: off by default and silent,
-// `(V)` fetching the clips once, the first gesture only unlocking, the dial's
-// sound only while the dial runs, nothing while the tab is hidden; and the
-// build check on the clips' files and hashes.
+// stand-in AudioContext and a recording fetch: on by default, `(V)` off
+// remembered, the clips fetched once after the first calls, the first
+// gesture only unlocking, the dial's sound only while the dial runs,
+// nothing while the tab is hidden; and the build check on the clips' files
+// and hashes.
 
 import "../tools/test-hooks.ts";
 import assert from "node:assert/strict";
@@ -94,10 +95,46 @@ function setup(stored: string | null = null, manifest: SoundManifest = MANIFEST)
 
 // ---- Test 43 ----
 
-test("43: with sound off, a key or click fetches no audio and makes no audio context", async () => {
+test("43: sound is on by default (founder, 17:15), and a visitor's (V) off is remembered", async () => {
+  const first = setup();
+  assert.equal(first.sound.isOn(), true, "no choice stored yet: on");
+  assert.equal(setup("on").sound.isOn(), true);
+  assert.equal(setup("off").sound.isOn(), false);
+  first.sound.toggle();
+  assert.equal(first.sound.isOn(), false);
+  assert.equal(first.values.get(SOUND_KEY), "off");
+  // The next load reads the stored choice.
+  assert.equal(setup(first.values.get(SOUND_KEY)!).sound.isOn(), false);
+});
+
+test("43: with sound on, the clips are fetched once ahead of the first gesture, and nothing plays until it", async () => {
   const { sound, fetched, contexts } = setup();
+  sound.prefetch();
+  sound.prefetch();
+  await settle();
+  assert.deepEqual(fetched.sort(), ["/bbs/sounds/connect.mp4", "/bbs/sounds/dial.mp4", "/bbs/sounds/key.mp4"]);
+  assert.equal(contexts.length, 0, "no audio context before a key, click or tap");
+  assert.equal(sound.play("dial"), false);
+  sound.unlock();
+  await settle();
+  assert.equal(fetched.length, 3, "the first gesture uses the clips already fetched");
+  assert.equal(sound.play("key"), true);
+});
+
+test("43: the page's clips wait for the first screen's calls: they are fetched at the API's first answer, not before", async () => {
+  const source = readFileSync(new URL("./sound.ts", import.meta.url), "utf8");
+  const start = source.slice(source.indexOf("export function startSound"));
+  assert.match(start, /api\.onAnswer\(\(\) => \{\n\s+stopWaiting\(\);\n\s+sound\.prefetch\(\);/);
+  // `main.tsx` dials (the first screen's calls) before it starts the sound.
+  const main = readFileSync(new URL("./main.tsx", import.meta.url), "utf8");
+  assert.ok(main.indexOf("dialIn();") < main.indexOf("startSound();"));
+});
+
+test("43: with sound off, a key or click fetches no audio and makes no audio context", async () => {
+  const { sound, fetched, contexts } = setup("off");
   assert.equal(sound.available, true);
   assert.equal(sound.isOn(), false);
+  sound.prefetch(); // the first answer
   sound.unlock(); // the first key or click
   sound.unlock();
   await settle();
@@ -106,8 +143,8 @@ test("43: with sound off, a key or click fetches no audio and makes no audio con
   assert.equal(sound.play("key"), false);
 });
 
-test("43: (V) turns sound on, fetches the clips once, and remembers it as hg-bbs-sound", async () => {
-  const { sound, fetched, values } = setup();
+test("43: (V) turns sound back on, fetches the clips once, and remembers it as hg-bbs-sound", async () => {
+  const { sound, fetched, values } = setup("off");
   sound.toggle();
   await settle();
   assert.equal(sound.isOn(), true);
@@ -122,8 +159,8 @@ test("43: (V) turns sound on, fetches the clips once, and remembers it as hg-bbs
   assert.equal(fetched.length, 3, "the clips are fetched once for the page");
 });
 
-test("43: with sound on from an earlier visit, nothing waits: the first key or click only unlocks the audio", async () => {
-  const { sound, fetched, contexts } = setup("on");
+test("43: with sound on, nothing waits: the first key or click only unlocks the audio", async () => {
+  const { sound, fetched, contexts } = setup();
   assert.equal(sound.isOn(), true);
   // Before any gesture: nothing fetched, no context, and a sound asked for is
   // simply not played, at once.

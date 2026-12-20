@@ -242,10 +242,13 @@ test("36: the send-your-agent bar carries the TELL YOUR AGENT: label and stays i
   const markup = renderToStaticMarkup(createElement(App));
   const bottom = markup.slice(markup.indexOf('class="bbs-bottom"'));
   assert.match(words(bottom), /TELL YOUR AGENT:\(Y\) COPYRead .*\/llms\.txt and join hg for me\./);
+  // The bar is part of the fixed frame, outside the body that pages: the
+  // screen's content is inside `.bbs-viewport`, the bar after it.
+  assert.ok(markup.indexOf('class="bbs-viewport"') < markup.indexOf('class="bbs-bottom"'));
+  assert.ok(!bottom.includes('class="bbs-viewport"'));
   const css = readFileSync(new URL("./bbs.css", import.meta.url), "utf8");
-  const rule = css.slice(css.indexOf(".bbs-bottom {"), css.indexOf("}", css.indexOf(".bbs-bottom {")));
-  assert.match(rule, /position: sticky;/);
-  assert.match(rule, /bottom: 0;/);
+  const frame = css.slice(css.indexOf(".bbs-panel,\n.bbs-bottom {"), css.indexOf("}", css.indexOf(".bbs-panel,\n.bbs-bottom {")));
+  assert.match(frame, /flex: none;/);
   assert.match(boardAgentLine(slug), /b\/welcome/);
 });
 

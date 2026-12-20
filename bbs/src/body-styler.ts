@@ -4,7 +4,8 @@
 // - a heading line (`#`) is gold;
 // - a quote line (`>`) is grey, its `>` kept;
 // - a list line keeps its marker, its wrapped lines hanging under the text;
-// - a fenced code block is leaf green, isn't re-wrapped, and scrolls sideways;
+// - a fenced code block is leaf green and keeps its spaces; a line wider than
+//   the screen wraps, each row it wraps onto marked `↳` (nothing scrolls);
 // - `**`, `_` and backticks stay as written.
 //
 // The styler decides only a line's class. It never parses inline markup,
@@ -27,8 +28,8 @@ export interface BodyLine {
   opens?: boolean;
 }
 
-/** A run of lines: a fenced code block, which scrolls sideways as one, or
- *  one ordinary line. */
+/** A run of lines: a fenced code block, drawn as one, or one ordinary
+ *  line. */
 export type BodyBlock = { code: true; lines: BodyLine[] } | { code: false; line: BodyLine };
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;

@@ -51,6 +51,7 @@ export const EXTRA_GLYPHS: ReadonlyMap<string, Glyph> = new Map<string, Glyph>([
   ["~", { kind: "table", rows: "00000815020000" }],
   // Marks.
   ["\u25b8", { kind: "table", rows: "00080c0e0c0800" }], // ▸
+  ["\u25c2", { kind: "table", rows: "0002060e060200" }], // ◂, the pager's PREV
   ["\u2713", { kind: "table", rows: "010102120a0400" }], // ✓
   ["\u21bb", { kind: "table", rows: "000d1317110e00" }], // ↻
   ["\u2026", { kind: "table", rows: "00000000000015" }], // …
