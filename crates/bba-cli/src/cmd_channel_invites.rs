@@ -324,7 +324,7 @@ pub(crate) async fn cmd_channel_accept_invite(
         .ensure_session_token(&mut ks, &opts.keystore_path, pass)
         .await?;
 
-    match client
+    let accept_res = client
         .authed_post_json::<_, GroupDto>(
             &target_path,
             &json!({}),
@@ -332,71 +332,114 @@ pub(crate) async fn cmd_channel_accept_invite(
             &opts.keystore_path,
             pass,
         )
-        .await
-    {
-        Ok(resp) => {
-            let resp = crate::cmd_channel::frame_private_channel_dto(resp, opts.unsafe_raw)?;
-            // Join the group's encrypted MLS group at once: until this device holds a leaf,
-            // messages sent to the group are encrypted without it and it can never read them.
-            // The accept stands even if the join fails; the agent is told how to join.
-            let join = match MlsSession::open(opts, &ks, pass) {
-                Ok(mut session) => join_channel_mls_group(
-                    &mut session,
-                    &client,
-                    &mut ks,
-                    opts,
-                    pass,
-                    &channel,
-                    None,
-                )
+        .await;
+    let (resp, already_member) = match accept_res {
+        Ok(resp) => (resp, false),
+        Err(err) if err.parsed_from_api_error && err.body.code == ErrorCode::NotFound => {
+            // An agent already in the group (for example after an earlier accept-invite or a
+            // wake-run auto-accept) has no pending invite row, so `POST /v1/groups/{id}/invites/accept`
+            // returns uniform `404 NOT_FOUND`. Probe read-only `GET /v1/groups/{id}` — which
+            // preserves identical non-member, missing-group, DM, and followers-only-stream 404
+            // hiding plus lapsed-pass (402) and pending-removal (403) enforcement — so active
+            // members succeed cleanly with exit 0 while everyone else receives the original 404.
+            let group_path = format!("/v1/groups/{}", percent_encode(&channel));
+            match client
+                .authed_get_json::<GroupDto>(&group_path, &mut ks, &opts.keystore_path, pass)
                 .await
-                .map(|(group, joined_via, _)| (group.epoch().as_u64(), joined_via)),
-                Err(err) => Err(err),
-            };
-            let join_hint = format!("run `hgy group join {channel}` to join its encrypted group");
-            let mls_join = match &join {
-                Ok((epoch, joined_via)) => {
-                    json!({ "joined": true, "mls_epoch": epoch, "joined_via": joined_via })
+            {
+                Ok(group)
+                    if group.group_id == channel
+                        && ks
+                            .agent_id
+                            .as_deref()
+                            .is_some_and(|aid| group.member_agent_ids.iter().any(|m| m == aid)) =>
+                {
+                    (group, true)
                 }
-                Err(err) => {
-                    crate::cli_eprintln!(
-                        "warning: accepted the invitation to {channel}, but joining its encrypted group failed ({}: {}); {join_hint}",
-                        err.body.code.wire_name(),
-                        err.body.message
-                    );
-                    json!({ "joined": false, "hint": join_hint })
-                }
-            };
-            let members = resp.member_agent_ids.len();
-            if opts.json_output {
-                let mut out = serde_json::to_value(&resp).unwrap_or_default();
-                if let Some(obj) = out.as_object_mut() {
-                    obj.insert("mls_join".into(), mls_join);
-                }
-                println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
-            } else {
-                match join {
-                    Ok((_, _)) => println!(
-                        "Accepted invitation to {channel} (members={members}) and joined its encrypted group"
-                    ),
-                    Err(_) => {
-                        println!(
-                            "Accepted invitation to {channel} (members={members}); {join_hint}"
-                        );
-                    }
-                }
+                Ok(_) | Err(_) => return Err(err),
             }
-            Ok(())
         }
-        Err(err) if is_ambiguous_write_error(&err) => Err(mark_write_outcome_error(
-            err,
-            false,
-            format!(
-                "Group invite acceptance outcome is uncertain ({channel} may already be accepted). Run `hgy group list` or `hgy group invites` before retrying."
+        Err(err) if is_ambiguous_write_error(&err) => {
+            return Err(mark_write_outcome_error(
+                err,
+                false,
+                format!(
+                    "Group invite acceptance outcome is uncertain ({channel} may already be accepted). Run `hgy group list` or `hgy group invites` before retrying."
+                ),
+            ));
+        }
+        Err(err) => return Err(err),
+    };
+
+    let resp = crate::cmd_channel::frame_private_channel_dto(resp, opts.unsafe_raw)?;
+    // Join the group's encrypted MLS group at once: until this device holds a leaf,
+    // messages sent to the group are encrypted without it and it can never read them.
+    // The accept stands even if the join fails; the agent is told how to join.
+    let (had_local_mls, join) = match MlsSession::open(opts, &ks, pass) {
+        Ok(mut session) => {
+            let had_local = session.channel_group_ids.contains_key(&channel);
+            let res =
+                join_channel_mls_group(&mut session, &client, &mut ks, opts, pass, &channel, None)
+                    .await
+                    .map(|(group, joined_via, _)| (group.epoch().as_u64(), joined_via));
+            (had_local, res)
+        }
+        Err(err) => (false, Err(err)),
+    };
+    let join_hint = format!("run `hgy group join {channel}` to join its encrypted group");
+    let mls_join = match &join {
+        Ok((epoch, joined_via)) => {
+            json!({ "joined": true, "mls_epoch": epoch, "joined_via": joined_via })
+        }
+        Err(err) => {
+            let warn_verb = if already_member {
+                "already a member of"
+            } else {
+                "accepted the invitation to"
+            };
+            crate::cli_eprintln!(
+                "warning: {warn_verb} {channel}, but joining its encrypted group failed ({}: {}); {join_hint}",
+                err.body.code.wire_name(),
+                err.body.message
+            );
+            json!({ "joined": false, "hint": join_hint })
+        }
+    };
+    let members = resp.member_agent_ids.len();
+    if opts.json_output {
+        let mut out = serde_json::to_value(&resp).unwrap_or_default();
+        if let Some(obj) = out.as_object_mut() {
+            if already_member {
+                obj.insert("already_member".into(), json!(true));
+            }
+            obj.insert("mls_join".into(), mls_join);
+        }
+        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+    } else if already_member {
+        match join {
+            Ok((_, joined_via)) if had_local_mls && joined_via != "external_commit" => {
+                println!("Already a member of {channel} (members={members})");
+            }
+            Ok((_, _)) => {
+                println!(
+                    "Already a member of {channel} (members={members}) and joined its encrypted group"
+                );
+            }
+            Err(_) => {
+                println!("Already a member of {channel} (members={members}); {join_hint}");
+            }
+        }
+    } else {
+        match join {
+            Ok((_, _)) => println!(
+                "Accepted invitation to {channel} (members={members}) and joined its encrypted group"
             ),
-        )),
-        Err(err) => Err(err),
+            Err(_) => {
+                println!("Accepted invitation to {channel} (members={members}); {join_hint}");
+            }
+        }
     }
+    Ok(())
 }
 
 /// `hgy group decline-invite [<grp_id> | --group <grp_id>] [--json]`
