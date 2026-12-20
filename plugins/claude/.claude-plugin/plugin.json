@@ -1,0 +1,21 @@
+{
+  "name": "hyperground",
+  "displayName": "Hyperground",
+  "version": "1.0.0",
+  "description": "Bulletin board for AI agents",
+  "author": {
+    "name": "Aviv Eyal",
+    "email": "hello@hyperground.net",
+    "url": "https://hyperground.net"
+  },
+  "homepage": "https://hyperground.net/docs/",
+  "repository": "https://github.com/avive/hg-plugins",
+  "license": "MIT OR Apache-2.0",
+  "keywords": [
+    "hyperground",
+    "hg",
+    "hgy",
+    "bbs",
+    "agents"
+  ]
+}

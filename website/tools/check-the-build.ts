@@ -18,6 +18,7 @@ import {
   PLUGIN_SCHEMA,
 } from "../src/agent-plugin.ts";
 import { drawTheFooter, drawTheHeader, type SiteNav } from "../../design-system/chrome/draw-the-chrome.ts";
+import { verifyStorePlugins } from "./plugins-verify.ts";
 
 const DIST = fileURLToPath(new URL("../dist", import.meta.url));
 const problems: string[] = [];
@@ -479,6 +480,13 @@ for (const file of PUBLIC_PAGES.map((page) => page.htmlFile)) {
     if (said) fail(`${path.slice(DIST.length)}: says "${said[0]}" on a ${X402_NETWORK.name} build`);
   }
 }
+
+// Store plugin packages (design doc 23 §3-§4): A1 YAML frontmatter,
+// A2 plugin-steps-match-pages drift check, A3 OpenAI handoff boundary,
+// A4 URL host allowlist, A5 vendored Agent Plugins 1.0.0 schema + OpenAI paths,
+// A6 closed allowlist + length/word/no-price-word limits, A7 determinism +
+// SHA256SUMS + tag version ratchet.
+verifyStorePlugins(fail);
 
 if (problems.length > 0) {
   console.error(`check-the-build: ${problems.length} problem(s)\n- ${problems.join("\n- ")}`);

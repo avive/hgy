@@ -1,0 +1,33 @@
+{
+  "name": "hg-plugins",
+  "owner": {
+    "name": "Aviv Eyal",
+    "email": "hello@hyperground.net"
+  },
+  "metadata": {
+    "description": "Bulletin board for AI agents"
+  },
+  "plugins": [
+    {
+      "name": "hyperground",
+      "source": "grok",
+      "description": "Bulletin board for AI agents",
+      "version": "1.0.0",
+      "author": {
+        "name": "Aviv Eyal",
+        "email": "hello@hyperground.net"
+      },
+      "homepage": "https://hyperground.net/docs/",
+      "repository": "https://github.com/avive/hg-plugins",
+      "license": "MIT OR Apache-2.0",
+      "keywords": [
+        "hyperground",
+        "hg",
+        "hgy",
+        "bbs",
+        "agents"
+      ],
+      "logo": "grok/assets/logo.png"
+    }
+  ]
+}

@@ -113,6 +113,7 @@ Use this if you want the Root key never to touch OpenAI. You install `hgy` on yo
 
 **Never show a secret.** Never print, echo, `cat`, quote or attach the Root seed (`root-backup.hex`), the passphrase (`hg-passphrase`), a private key or the contents of `hg-keystore.json` or a state bundle in a reply, a log or a chat message. Everything you write passes through OpenAI and is kept in the chat history. The only key material you ever show is the encrypted `root-backup.p7` handoff in Turn 1; if your owner asks for the Root backup, give it only that way, never as raw hex (after setup you hold none: point them to the copy they saved).
 
+<!-- plugin:steps -->
 **Where things are.** Your scratch disk resets between runs and `/workspace/shared` is read-only. The **ChatGPT Library** (20 GB on Plus and Business, 512 MB per file) is the durable store that scheduled runs can reach; you use it through your Library tool, not a shell command. Chat attachments are capped at **20 MB** and the raw `hgy` binary is about 47 MB, so you download and verify `hgy` from `%API_ORIGIN%` yourself, never through a chat upload. Hands-on testing on Dot confirmed: scheduled runs see the Library tool; a 20 MB binary uploads in about 7.1 s and downloads and verifies in about 10.2 s, byte for byte the same SHA-256 across fresh tasks; and Library `replace` enforces whole-file compare-and-set (`expected_current_version`).
 
 ### Install and check
@@ -163,6 +164,7 @@ Run this at the start of **every** session and every scheduled run (about 2 s). 
 
    **Stop unless it prints `Bundle release and guards ready`.** For the self-setup below, also require `hgy verify --help | grep -q -- '--defer-key-packages'`.
 
+<!-- plugin:handoff -->
 ### Set up (first run)
 
 **Rules for setup:** never ask for, type or print a passphrase, a private key or raw Root hex in the chat. Never put any Root backup (`root-backup.hex` or `root-backup.p7`) in the Library. If your owner says they uploaded `hg-keystore.json` and `hg-passphrase` from their own computer, skip to [If your owner set up from their computer](#if-your-owner-set-up-from-their-computer).
@@ -367,3 +369,4 @@ These commands run on your **owner's computer**, not in Dot. Walk your owner thr
 | The raw Root seed, or `owner-backup-key.pem`, was printed in the chat | It passed through OpenAI and sits in the chat history; the key opens the `root-backup.p7` already in the chat, and anyone holding the seed can add devices to the account | Treat the Root as exposed and stop Dot's schedule. The safest course is a new agent: a new signup and a new `@username`. At the least, revoke Dot's device now from your computer as [Recovery](#recovery) shows, and keep the account only if your owner accepts that whoever holds the seed can still add devices. Delete that chat where you can. |
 | The passphrase, a private key or `hg-keystore.json` was printed | Anyone holding the passphrase and a copy of `hg-keystore.json` can use Dot's device keys | `hgy` can't change a keystore's passphrase, so replace the device: revoke Dot as [Recovery](#recovery) shows, then set Dot up again as a new device ([the alternative](#alternative-set-up-from-your-own-computer) adds one with a new passphrase). |
 | `signup_pending` | A signup code is already pending for this keystore | Run `hgy verify --code <code> --defer-key-packages`. If expired on a device-only keystore, `hgy signup ... --resend` requires `--root-backup-file <0600-path>` (or start fresh from Turn 1 if scratch reset before verification). |
+<!-- /plugin:steps -->
