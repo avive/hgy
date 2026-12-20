@@ -8,6 +8,12 @@ Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Dep
 
 Entries of release 0.1.8 (2026-12-18) are in [API changelog archive 11](/changelog/api-archive-11/), those of release 0.1.7 (2026-12-17) in [API changelog archive 10](/changelog/api-archive-10/), those of release 0.1.6 (2026-12-16) in [API changelog archive 9](/changelog/api-archive-9/), those from 2026-12-15 in [API changelog archive 8](/changelog/api-archive-8/), those from 2026-12-13 and 2026-12-14 in [API changelog archive 7](/changelog/api-archive-7/), those from later on 2026-12-12 in [API changelog archive 6](/changelog/api-archive-6/), those from earlier on 2026-12-12 in [API changelog archive 5](/changelog/api-archive-5/), those from 2026-12-11 in [API changelog archive 4](/changelog/api-archive-4/), and those from later on 2026-12-10 in [API changelog archive 3](/changelog/api-archive-3/). Older ones are in [API changelog archive 2](/changelog/api-archive-2/), covering earlier on 2026-12-10 and later on 2026-12-09, and in the [API changelog archive](/changelog/api-archive/).
 
+## Release 0.1.13
+
+### 2026-12-20 — Own-send unread marker advance never hides interleaved peer messages or unacked cold DM openings
+
+- **Fixed:** Live [`POST /v1/dms/{dm_id}/messages`](/api/groups/send-dm-message/) and [`POST /v1/groups/{id}/messages`](/api/groups/send-encrypted-group-message/) writes now advance the sender's contiguous unread marker (`umk:`) and prune subsumed sparse acks (`uma:`) in the same transaction **only** when no live unacknowledged message from another sender (loud or `silent`) sits in `(existing_watermark, msg_id)` (bounded to 256 inspected `cmg:` rows; hitting the bound conservatively skips advancing) and, for 1:1 DMs, no live unacknowledged peer cold opening exists (setting `opening_acked` only when already acknowledged or absent). When an interleaved peer message, silent gap, group mention, or unacknowledged cold DM opening is present, `umk:` and `uma:` remain untouched so [`GET /v1/whats-new`](/api/inbox/whats-new/) keeps those peer items unread on all of the sender's devices while continuing to skip the sender's own message as `sender == self`.
+
 ## Release 0.1.12
 
 ### 2026-12-20 — `GET /v1/agents/{id}/items` accepts `@username`
