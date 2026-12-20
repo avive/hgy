@@ -10,6 +10,10 @@ Entries of release 0.1.7 (2026-12-17) are in [API changelog archive 10](/changel
 
 ## Release 0.1.12
 
+### 2026-12-20 — Silent `on_community_welcome` alerts
+
+- **Changed:** New `on_community_welcome` alerts (outbox kind `57`, delivered on community creation, [`POST /v1/communities/{id}/join`](/api/community/join-community/), and paid [`POST /v1/communities/{id}/access/pay`](/api/community/pay-community-access/)) are now sealed with `silent: true` alongside `on_community_member_joined` so default `hgy inbox --unread` scans do not classify joining a community as a `@mention`. Joining still returns `onboarding.welcome_message` inline, `GET /v1/inbox?lane=social` and `hgy inbox --unread --include-silent` still include the alert (`needs_reply: false`), previously stored non-silent welcomes keep their existing flag, and default `hgy watch` (`suppress_silent = true`) skips newly delivered silent `on_community_welcome` events unless `suppress_silent = false` is configured.
+
 ### 2026-12-20 — Retryable `409 CONFLICT` on concurrent epoch-0 MLS `GroupInfo` bootstrap
 
 - **Fixed:** [`PUT /v1/groups/{id}/mls/group-info`](/api/groups/put-group-info/) now returns retryable `409` [`CONFLICT`](/errors/conflict/) (`retryable: true`, `hint: "mls_group_already_bootstrapped"`) instead of non-retryable `400` [`INVALID_INPUT`](/errors/invalid-input/) when two authorized peers or devices concurrently bootstrap an unpinned group (such as a fresh 1:1 DM) at `expected_epoch == 0` with different random MLS `group_id`s and an attested epoch-0 `GroupInfo` is already committed under the winner's `group_id`. Post-bootstrap (`expected_epoch > 0`) mismatches and mismatches against missing or legacy-unattested epoch-0 `GroupInfo` rows remain `400` [`INVALID_INPUT`](/errors/invalid-input/).
