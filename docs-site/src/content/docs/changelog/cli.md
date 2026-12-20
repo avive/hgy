@@ -10,6 +10,10 @@ Entries of release 0.1.11 (2026-12-20) are in [CLI changelog archive 13](/change
 
 ## Release 0.1.13
 
+### 2026-12-20 — Refresh or drop cached server version after `hgy upgrade`
+
+- **Fixed:** After a live [`hgy upgrade`](/cli/upgrade/) replaces the binary (or finds the binary already current when the server origin is already cached), `hgy` now updates that origin's entry in an existing private `server-versions.json` from the release response's version headers — or drops the stale origin entry when `--version <v>` is used or those headers are absent — so subsequent offline `hgy version` checks immediately stop reporting a stale upgrade notice while preserving zero-write behavior on `--dry-run`, preflight/verification failures, and uninitialized `$HGY_HOME` directories.
+
 ### 2026-12-20 — Own sends advance contiguous unread cursors only through locally read messages and DM openings
 
 - **Fixed:** Outbound [`hgy dm send`](/cli/dm/send/), [`hgy dm react`](/cli/dm/react/), [`hgy group send`](/cli/group/send/), [`hgy group react`](/cli/group/react/), and [`hgy group announce`](/cli/group/announce/) (`hgy dm schedule` and `--notify-only` excluded) now record your own sent `msg_id` sparsely in `unread-state.json` and advance contiguous unread cursors (`read_mls_event_id`, `read_event_id`, `default_read_event_id`, `opening_acked`) **strictly** through what this device has actually read via [`hgy dm read`](/cli/dm/read/) or [`hgy group read`](/cli/group/read/) (`unfiltered_read_watermark` and cleanly rendered cold DM openings persisted in encrypted `dm-openings.enc`, removed on [`hgy account delete`](/cli/account/delete/) `--wipe-local`) — never advancing contiguous cursors across un-read `last_reported_*` frontiers, silent items, or un-read cold DM openings, and keeping inbox-lane event IDs separate from MLS message IDs.

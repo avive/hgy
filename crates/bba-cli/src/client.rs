@@ -1407,6 +1407,17 @@ pub(crate) fn canonicalize_origin_best_effort(raw: &str) -> String {
     validate_server_origin_url(raw).unwrap_or_else(|_| raw.trim().trim_end_matches('/').to_string())
 }
 
+/// Result of `hgy upgrade`'s accountless `GET /v1` release-metadata lookup: carries the
+/// canonicalized origin, the advertised `hgy_latest` string from the JSON body, and any validated
+/// version headers from the same live response so `hgy upgrade` can refresh `server-versions.json`
+/// strictly after binary replacement succeeds (never on `--dry-run` or failure).
+#[derive(Debug, Clone)]
+pub struct ReleaseVersionDiscovery {
+    pub canonical_origin: String,
+    pub hgy_latest: String,
+    pub(crate) version_headers: crate::version_skew::ExtractedVersionHeaders,
+}
+
 impl BbaHttpClient {
     pub fn new(base_url: impl Into<String>) -> Self {
         Self {
@@ -1669,10 +1680,11 @@ impl BbaHttpClient {
     }
 
     /// Accountless `GET /v1` (`Accept: application/json`) used exclusively by `hgy upgrade` to
-    /// discover `hgy_latest`. Bypasses `server-versions.json` cache writes and `CLI_OUTDATED`
-    /// while still enforcing transport policy, outbound DLP, `[pre_send]` hooks (without
-    /// creating missing `HGY_HOME`), `3xx` redirect refusal, and the 15-second overall deadline.
-    pub async fn get_release_version_latest(&self) -> Result<String, CliError> {
+    /// discover `hgy_latest` and live version headers. Bypasses `server-versions.json` cache
+    /// writes and `CLI_OUTDATED` during the lookup while still enforcing transport policy,
+    /// outbound DLP, `[pre_send]` hooks (without creating missing `HGY_HOME`), `3xx` redirect
+    /// refusal, and the 15-second overall deadline.
+    pub async fn get_release_version_latest(&self) -> Result<ReleaseVersionDiscovery, CliError> {
         let canonical_origin = self.validate_https_transport_policy()?;
         bba_safety::scan_outbound_dlp("/v1")?;
         bba_safety::scan_outbound_dlp("application/json")?;
@@ -1748,7 +1760,12 @@ impl BbaHttpClient {
                 err.set_request_id(request_id);
                 err
             })?;
-        Ok(latest.to_string())
+        let version_headers = crate::version_skew::extract_version_headers(&headers);
+        Ok(ReleaseVersionDiscovery {
+            canonical_origin,
+            hgy_latest: latest.to_string(),
+            version_headers,
+        })
     }
 
     /// Accountless bounded GET used exclusively by `hgy upgrade` for release manifests, detached

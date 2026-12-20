@@ -347,11 +347,8 @@ fn read_cache_from(path: &Path) -> ServerVersionsCacheFile {
         })
 }
 
-fn upsert_cache_entry(entry: ServerVersionEntry) {
-    let Some(path) = cache_path_no_create(true) else {
-        return;
-    };
-    let mut cache = read_cache_from(&path);
+fn upsert_cache_entry_at(path: &Path, entry: ServerVersionEntry) {
+    let mut cache = read_cache_from(path);
     cache.v = CACHE_SCHEMA_VERSION;
     cache.origins.insert(entry.origin.clone(), entry);
     let mut loopback_count = cache
@@ -396,7 +393,119 @@ fn upsert_cache_entry(entry: ServerVersionEntry) {
     }
     if let Ok(mut bytes) = serde_json::to_vec_pretty(&cache) {
         bytes.push(b'\n');
-        let _ = write_atomic_private_file(&path, &bytes);
+        let _ = write_atomic_private_file(path, &bytes);
+    }
+}
+
+fn upsert_cache_entry(entry: ServerVersionEntry) {
+    let Some(path) = cache_path_no_create(true) else {
+        return;
+    };
+    upsert_cache_entry_at(&path, entry);
+}
+
+fn existing_parent_dir_is_private(path: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    // `resolve_hgy_home_dir_no_create` already refuses symlinked `HGY_HOME`; using `fs::metadata`
+    // here permits symlinked `~/.hgy -> /persistent/dir` while still verifying the target is a
+    // private directory owned by the caller.
+    let Ok(meta) = fs::metadata(parent) else {
+        return false;
+    };
+    if !meta.is_dir() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        if meta.permissions().mode() & 0o022 != 0 {
+            return false;
+        }
+        let Ok(euid) = crate::hooks_config::current_effective_uid() else {
+            return false;
+        };
+        if meta.uid() != euid {
+            return false;
+        }
+    }
+    true
+}
+
+fn existing_cache_file_is_writable_regular(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() || meta.len() > MAX_CACHE_BYTES
+    {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if meta.permissions().mode() & 0o022 != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// After `hgy upgrade` commits a binary replacement (or confirms `already_current` without
+/// `--dry-run`), refresh `origin`'s cached entry in `server-versions.json` from the live `GET /v1`
+/// headers already fetched — or drop any stale entry for `origin` when `--version` skipped
+/// `GET /v1` or the response lacked complete version headers — so `hgy --version` immediately
+/// reflects the new latest version instead of stale pre-upgrade cache data.
+///
+/// Never creates a missing `HGY_HOME` or `~/.hgy` directory, never overwrites a symlinked or
+/// group/world-writable cache file, and never emits an outdated warning for the retiring binary.
+/// When `only_if_origin_cached` is `true` (the `already_current` path), leaves disk untouched
+/// unless `server-versions.json` already exists and holds an entry for `origin`.
+pub(crate) fn refresh_or_drop_cache_after_upgrade(
+    origin: &str,
+    headers: Option<&ExtractedVersionHeaders>,
+    only_if_origin_cached: bool,
+) {
+    let Some(path) = cache_path_no_create(true) else {
+        return;
+    };
+    if !existing_parent_dir_is_private(&path) {
+        return;
+    }
+    let file_exists = fs::symlink_metadata(&path).is_ok();
+    if file_exists && !existing_cache_file_is_writable_regular(&path) {
+        return;
+    }
+    if only_if_origin_cached {
+        if !file_exists {
+            return;
+        }
+        let cache = read_cache_from(&path);
+        if !cache.origins.contains_key(origin) {
+            return;
+        }
+    }
+    if let Some(extracted) = headers
+        && extracted.is_complete()
+    {
+        let entry = ServerVersionEntry {
+            origin: origin.to_string(),
+            server_version: extracted.server_version.clone(),
+            hgy_latest: extracted.hgy_latest.clone(),
+            hgy_min_compatible: extracted.hgy_min_compatible.clone(),
+            checked_at_ms: now_unix_ms(),
+        };
+        upsert_cache_entry_at(&path, entry);
+        return;
+    }
+    if file_exists {
+        let mut cache = read_cache_from(&path);
+        if cache.origins.remove(origin).is_some()
+            && let Ok(mut bytes) = serde_json::to_vec_pretty(&cache)
+        {
+            bytes.push(b'\n');
+            let _ = write_atomic_private_file(&path, &bytes);
+        }
     }
 }
 

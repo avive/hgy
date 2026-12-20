@@ -195,6 +195,7 @@ mod hgy_upgrade_loopback_http_refused;
 mod hgy_upgrade_outdated_client_downloads_full_size_archive;
 mod hgy_upgrade_package_manager_path_refused;
 mod hgy_upgrade_redirect_refused;
+mod hgy_upgrade_refreshes_or_drops_version_cache;
 mod hgy_upgrade_replaces_binary_and_keeps_previous;
 mod hgy_upgrade_running_watch_or_state_lock_refused;
 mod hgy_upgrade_through_proxy_and_ca_file;

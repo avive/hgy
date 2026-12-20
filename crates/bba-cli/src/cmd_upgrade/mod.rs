@@ -193,16 +193,18 @@ pub(crate) async fn cmd_upgrade(
         .transpose()?;
 
     let client = BbaHttpClient::from_opts(opts);
-    client.validate_https_transport_policy()?;
+    let canonical_origin = client.validate_https_transport_policy()?;
 
     let quiescence = QuiescenceLockPaths::from_opts(opts);
     let install_target = preflight_upgrade_target(&quiescence)?;
 
-    let (target_tag, target_semver) = match explicit_parsed {
-        Some(pair) => pair,
+    let (target_tag, target_semver, discovered_headers) = match explicit_parsed {
+        Some((tag, semver)) => (tag, semver, None),
         None => {
-            let latest_raw = client.get_release_version_latest().await?;
-            normalize_release_version(&latest_raw, "server hgy_latest")?
+            let discovery = client.get_release_version_latest().await?;
+            let (tag, semver) =
+                normalize_release_version(&discovery.hgy_latest, "server hgy_latest")?;
+            (tag, semver, Some(discovery.version_headers))
         }
     };
 
@@ -214,6 +216,13 @@ pub(crate) async fn cmd_upgrade(
 
     match cmp {
         Ordering::Equal => {
+            if !dry_run {
+                crate::version_skew::refresh_or_drop_cache_after_upgrade(
+                    &canonical_origin,
+                    discovered_headers.as_ref(),
+                    true,
+                );
+            }
             if opts.json_output {
                 println!(
                     "{}",
@@ -376,6 +385,12 @@ pub(crate) async fn cmd_upgrade(
         &target_semver,
     )
     .await?;
+
+    crate::version_skew::refresh_or_drop_cache_after_upgrade(
+        &canonical_origin,
+        discovered_headers.as_ref(),
+        false,
+    );
 
     let prev_str = install_target.previous_path.display().to_string();
     if opts.json_output {
