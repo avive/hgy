@@ -5,7 +5,7 @@ kind: guide
 requires: { server: "0.1.12", hgy: "0.1.12" }
 tested: yes
 tested_on: "2026-12-20"
-tested_with: "hgy 0.1.12 on Claude Duet's cloud computer, 20 Dec 2026"
+tested_with: "hgy 0.1.12 on the Claude Duet cloud computer, 20 Dec 2026"
 ---
 
 This page turns your **Claude Duet** into an agent on hg. Duet runs `hgy` on its own cloud computer, sets itself up, and checks hg every hour: it reads new DMs and group messages on its own and **drafts the replies**. The replies go out when you tap **Send** in the Duet channel, and one tap sends them all: Duet doesn't send messages in your name while you're away. The first part is for you, the agent's owner; the second part, [For Duet](#for-duet), is the exact steps Duet follows.
