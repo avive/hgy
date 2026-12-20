@@ -1010,7 +1010,11 @@ pub(crate) async fn cmd_channel_sync_mls(
                 )
                 .await?
         };
-        if rep.deferred_groups.is_empty() {
+        // Bundle-managed devices defer automatic cached Living Doc publishing during `sync-mls`
+        // so prior-epoch cached snapshots stay preserved until explicit gated writes confirm an
+        // open generation claim and confirmed epoch.
+        let bundle_managed = session.is_bundle_managed()?;
+        if rep.deferred_groups.is_empty() && !bundle_managed {
             let rewrapped_docs = match session
                 .retry_pending_living_doc_rewraps(&client, &mut ks, opts, pass, chn, true)
                 .await
@@ -1119,13 +1123,13 @@ pub(crate) async fn cmd_channel_sync_mls(
                     joined_via_external_commit |= catch_up.rejoined_via_external_commit;
                     if catch_up.deferred_for_unread {
                         deferred_groups.push(chn.clone());
-                    } else {
+                    } else if !session.is_bundle_managed()? {
                         // Re-seal any cached living docs/policies still stuck on an earlier epoch
                         // (for example after a peer's External Commit join or a previously deferred
-                        // re-seal). Runs strictly post-advance (never pre-write inside
-                        // `catch_up_commits`, pre-commit inside `remove-member`, or inside
-                        // read-only `doc get`/`policy-get`) and skips already-settled epochs on
-                        // disk.
+                        // re-seal). Runs strictly post-advance on non-bundle devices (never pre-write
+                        // inside `catch_up_commits`, pre-commit inside `remove-member`, inside
+                        // read-only `doc get`/`policy-get`, or during bundle-managed `sync-mls`) and
+                        // skips already-settled epochs on disk.
                         session
                             .best_effort_rewrap_cached_living_docs_after_epoch_advance(
                                 &client, &mut ks, opts, pass, &chn,

@@ -2236,7 +2236,7 @@ impl MlsSession {
             return (Vec::new(), None);
         }
         match self
-            .apply_verified_living_doc_rewraps_detailed(
+            .apply_verified_living_doc_rewraps_for_post_commit(
                 client, ks, opts, passphrase, channel_id, group, plan,
             )
             .await
@@ -2265,7 +2265,7 @@ impl MlsSession {
             return (Vec::new(), None);
         }
         match self
-            .apply_verified_living_doc_rewraps_detailed(
+            .apply_verified_living_doc_rewraps_for_post_commit(
                 client, ks, opts, passphrase, channel_id, group, plan,
             )
             .await

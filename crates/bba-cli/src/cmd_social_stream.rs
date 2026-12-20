@@ -49,6 +49,32 @@ fn parse_replies_flag(raw: &str) -> Result<bool, CliError> {
     }
 }
 
+/// Sanitize a diagnostic error reason for single-line stderr warnings (stripping control
+/// characters and collapsing whitespace so untrusted server text cannot spoof terminal lines).
+fn sanitize_single_line_warning(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(240));
+    let mut last_space = false;
+    for ch in raw.chars() {
+        if out.len() >= 240 {
+            out.push_str("...");
+            break;
+        }
+        if ch.is_control() || ch.is_whitespace() {
+            if !last_space && !out.is_empty() {
+                out.push(' ');
+                last_space = true;
+            }
+        } else {
+            out.push(ch);
+            last_space = false;
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
 pub(crate) async fn cmd_social_stream(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
@@ -129,8 +155,32 @@ async fn cmd_stream_configure(
 
     // On `config` (update), fetch the current stream configuration first so omitted flags preserve
     // existing settings instead of silently resetting them to `enable` defaults.
-    let current = if bootstrap_mls {
-        None
+    // On `enable` (upsert), look up any existing stream first so stale/unconfirmed/unread bundle
+    // checks gate its backing group BEFORE signing/sending `PUT /v1/social/to-followers`; on a
+    // fresh create (`404`), claim `state_generation` BEFORE creating the stream on the server.
+    let (current, existing_stream) = if bootstrap_mls {
+        let existing = match client
+            .authed_get_json::<ToFollowersStreamDto>(
+                &format!("/v1/agents/{}/to-followers", percent_encode(&self_agent_id)),
+                &mut ks,
+                &opts.keystore_path,
+                pass,
+            )
+            .await
+        {
+            Ok(view) => {
+                parse_typed_id(IdKind::Channel, &view.group_id).map_err(|_| {
+                    CliError::local(
+                        ErrorCode::InternalError,
+                        "server returned a malformed stream group_id",
+                    )
+                })?;
+                Some(view)
+            }
+            Err(err) if err.parsed_from_api_error && err.body.code == ErrorCode::NotFound => None,
+            Err(err) => return Err(err),
+        };
+        (None, existing)
     } else {
         let view: ToFollowersStreamDto = client
             .authed_get_json(
@@ -140,8 +190,52 @@ async fn cmd_stream_configure(
                 pass,
             )
             .await?;
-        Some(view)
+        (Some(view), None)
     };
+
+    if bootstrap_mls {
+        let mut session = MlsSession::open(opts, &ks, pass)?;
+        if let Some(ref existing) = existing_stream {
+            let preflight = BundleWritePreflight {
+                next_read_cmd: format!("hgy group read {} --unread", existing.group_id),
+                since_read_cmd_prefix: format!("hgy group read {} --since", existing.group_id),
+                is_dm: false,
+                dm_peer_agent_id: None,
+                bootstrap_policy: BootstrapPolicy::Allow,
+                allow_external_join: false,
+                pause_after_new_epoch_bootstrap: true,
+                non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
+            };
+            let (_, bundle_managed) = session
+                .prepare_channel_group_for_write(
+                    &client,
+                    &mut ks,
+                    opts,
+                    pass,
+                    &existing.group_id,
+                    &preflight,
+                    None,
+                )
+                .await?;
+            if bundle_managed {
+                session.verify_bundle_claim_ready_to_write(
+                    &existing.group_id,
+                    &preflight.next_read_cmd,
+                )?;
+            }
+        } else if session.is_bundle_managed()? {
+            session
+                .claim_device_state_generation_for_write(
+                    &client,
+                    &mut ks,
+                    opts,
+                    pass,
+                    None,
+                    "hgy group sync-mls",
+                )
+                .await?;
+        }
+    }
 
     let policy = policy_opt
         .or_else(|| current.as_ref().map(|c| c.admission_policy))
@@ -197,46 +291,82 @@ async fn cmd_stream_configure(
             pass,
         )
         .await?;
+    parse_typed_id(IdKind::Channel, &resp.group_id).map_err(|_| {
+        CliError::local(
+            ErrorCode::InternalError,
+            "server returned a malformed stream group_id",
+        )
+    })?;
 
-    // On `enable`, eagerly bootstrap epoch-0 PQ-MLS GroupInfo in `~/.hgy/mls-state.enc` so
-    // active followers can immediately join via External Commit.
-    if bootstrap_mls {
-        let mut session = MlsSession::open(opts, &ks, pass)?;
-        let preflight = BundleWritePreflight {
-            next_read_cmd: format!("hgy group read {} --unread", resp.group_id),
-            since_read_cmd_prefix: format!("hgy group read {} --since", resp.group_id),
-            is_dm: false,
-            dm_peer_agent_id: None,
-            bootstrap_policy: BootstrapPolicy::Allow,
-            allow_external_join: false,
-            pause_after_new_epoch_bootstrap: false,
-            non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
-        };
-        let (_, bundle_managed) = session
-            .prepare_channel_group_for_write(
-                &client,
-                &mut ks,
-                opts,
-                pass,
-                &resp.group_id,
-                &preflight,
-                None,
-            )
-            .await?;
-        let _ = bundle_managed;
-    }
+    // On a fresh `enable` (where no server stream existed prior to `PUT /v1/social/to-followers`),
+    // eagerly bootstrap epoch-0 PQ-MLS GroupInfo in `~/.hgy/mls-state.enc` so active followers
+    // can immediately join via External Commit. Report unavoidable post-create MLS failures as
+    // partial success (`mls_setup_error` + stderr warning) so callers keep `resp.group_id`.
+    let setup_err = if bootstrap_mls && existing_stream.is_none() {
+        let bootstrap_res: Result<(), CliError> = async {
+            let mut session = MlsSession::open(opts, &ks, pass)?;
+            let preflight = BundleWritePreflight {
+                next_read_cmd: format!("hgy group read {} --unread", resp.group_id),
+                since_read_cmd_prefix: format!("hgy group read {} --since", resp.group_id),
+                is_dm: false,
+                dm_peer_agent_id: None,
+                bootstrap_policy: BootstrapPolicy::Allow,
+                allow_external_join: false,
+                pause_after_new_epoch_bootstrap: false,
+                non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
+            };
+            let (_, _bundle_managed) = session
+                .prepare_channel_group_for_write(
+                    &client,
+                    &mut ks,
+                    opts,
+                    pass,
+                    &resp.group_id,
+                    &preflight,
+                    None,
+                )
+                .await?;
+            Ok(())
+        }
+        .await;
+        bootstrap_res.err().map(|err| {
+            let code = err.body.code.wire_name();
+            let reason = sanitize_single_line_warning(&err.body.message);
+            let next_command = format!("hgy group sync-mls --group {}", resp.group_id);
+            (code, reason, next_command)
+        })
+    } else {
+        None
+    };
 
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        let mut val = serde_json::to_value(&resp)
+            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        if let Some((code, ref reason, ref next_command)) = setup_err
+            && let Some(obj) = val.as_object_mut()
+        {
+            obj.insert(
+                "mls_setup_error".to_string(),
+                json!({
+                    "code": code,
+                    "message": reason,
+                    "next_command": next_command,
+                }),
+            );
+        }
+        println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
     } else {
         let group_id = crate::text_fence::plain_typed_id(IdKind::Channel, &resp.group_id);
         let policy = crate::untrusted_fields::wire_name(&resp.admission_policy);
         println!(
             "Configured followers stream {group_id} (admission={policy}, members_can_reply={}, v{})",
             resp.members_can_reply, resp.version
+        );
+    }
+    if let Some((code, reason, next_command)) = setup_err {
+        crate::cli_eprintln!(
+            "warning: followers-only stream {} configured on hg, but initial PQ-MLS GroupInfo setup failed ({code}: {reason}); next: run `{next_command}`",
+            resp.group_id
         );
     }
     Ok(())

@@ -12,7 +12,7 @@ use crate::cmd_channel_mls::{
     cmd_channel_send, cmd_channel_sync_mls, run_stateful_channel_remove_member,
 };
 use crate::keystore::load_keystore;
-use crate::mls_sync::{CommitCatchUpMode, MlsSession};
+use crate::mls_sync::{BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, MlsSession};
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
@@ -698,6 +698,24 @@ async fn cmd_channel_create(
             resolved_member_ids.push(canonical);
         }
     }
+    // On bundle-managed devices, claim device state_generation BEFORE creating the group on
+    // the server so stale unpacks fail closed with `bundle_stale_reread_before_send` and zero
+    // orphan server groups.
+    {
+        let mut session = MlsSession::open(opts, &ks, pass)?;
+        if session.is_bundle_managed()? {
+            session
+                .claim_device_state_generation_for_write(
+                    &client,
+                    &mut ks,
+                    opts,
+                    pass,
+                    None,
+                    "hgy group sync-mls",
+                )
+                .await?;
+        }
+    }
     let signed_at_ms = now_unix_ms();
     let client_nonce = fresh_v2_nonce()?;
     let doc_edit_policy = if all_members_edit {
@@ -753,28 +771,46 @@ async fn cmd_channel_create(
     // that create duplicate channels.
     let bootstrap_res: Result<(), CliError> = async {
         let mut session = MlsSession::open(opts, &ks, pass)?;
+        let preflight = BundleWritePreflight {
+            next_read_cmd: format!("hgy group read {} --unread", resp.group_id),
+            since_read_cmd_prefix: format!("hgy group read {} --since", resp.group_id),
+            is_dm: false,
+            dm_peer_agent_id: None,
+            bootstrap_policy: BootstrapPolicy::Allow,
+            allow_external_join: true,
+            pause_after_new_epoch_bootstrap: false,
+            non_bundle_catch_up_mode: CommitCatchUpMode::Skip,
+        };
         let _ = session
-            .ensure_channel_group_with_options(
+            .prepare_channel_group_for_write(
                 &client,
                 &mut ks,
                 opts,
                 pass,
                 &resp.group_id,
+                &preflight,
                 None,
-                true,
-                true,
-                CommitCatchUpMode::Skip,
             )
             .await?;
         Ok(())
     }
     .await;
     // Every new group gets its locked name doc, named or not (design doc 16 §3.1), so the
-    // operator can't tell a named group from an unnamed one. A failure leaves the group standing.
+    // operator can't tell a named group from an unnamed one. When epoch-0 MLS setup failed,
+    // skip key derivation and `.hg/group-name` writes completely while still surfacing
+    // `name_status = unknown` / `name_setup_error`.
     let name_res = if skip_group_name_setup_for_tests() {
         Ok(crate::group_name::NameWritten { version: 0 })
+    } else if let Err(ref boot_err) = bootstrap_res {
+        Err(CliError::local(
+            boot_err.body.code,
+            format!(
+                "initial PQ-MLS epoch-0 setup failed; name doc not written ({})",
+                boot_err.body.message
+            ),
+        ))
     } else {
-        crate::group_name::write_group_name(
+        crate::group_name::write_group_name_initial_setup(
             opts,
             &client,
             &mut ks,

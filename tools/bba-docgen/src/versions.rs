@@ -95,16 +95,28 @@ pub const CHANGED: &[Change] = &[
         line: "Bundle-managed devices carrying `bundle-claim.enc` now enforce pre-send Gates 1-4 before staging or committing an MLS Remove (skipping pre-Gate-1 pending-commit reconciliation and never running `CommitCatchUpMode::MergeAll` on entry or `409 Conflict` retry).",
     },
     Change {
+        item: Item::Command("group create"),
+        version: "0.1.13",
+        release: "0.1.13",
+        line: "On bundle-managed devices (`bundle-claim.enc` present), claims `PUT /v1/devices/me/state-generation` BEFORE creating the server group (failing closed on stale packs with `bundle_stale_reread_before_send`), skips key derivation and `.hg/group-name` writes when epoch-0 MLS setup fails, and keeps initial epoch-0 `.hg/group-name` creation gated on an open claim, clean pending-commit/resync state, and `actual_mls_epoch=` Gate 4 checks while leaving `unconfirmed_epoch_groups` set until `pack -> unpack`.",
+    },
+    Change {
         item: Item::Command("group rename"),
         version: "0.1.13",
         release: "0.1.13",
-        line: "Bundle-managed devices carrying `bundle-claim.enc` now enforce the four-gate pre-send safety sequence before encrypting `.hg/group-name`, refusing stale restorations (`bundle_stale_reread_before_send`), resync epochs before write (`bundle_pack_before_send_new_epoch`), and `409` epoch races (`bundle_epoch_changed_reread_before_send`) without `MergeAll` retries.",
+        line: "Bundle-managed devices carrying `bundle-claim.enc` now enforce the four-gate pre-send safety sequence before encrypting `.hg/group-name`, refusing stale restorations (`bundle_stale_reread_before_send`), resync epochs before write (`bundle_pack_before_send_new_epoch`), and `409` epoch races (`actual_mls_epoch=` -> `bundle_epoch_changed_reread_before_send`) without `MergeAll` retries while preserving same-epoch concurrent `group_name_changed` (`actual=<doc_ver>`) detection.",
+    },
+    Change {
+        item: Item::Command("group sync-mls"),
+        version: "0.1.13",
+        release: "0.1.13",
+        line: "On bundle-managed devices carrying `bundle-claim.enc`, both targeted `group sync-mls <grp_id>` and all-group `group sync-mls` defer automatic cached Living Doc re-sealing (keeping prior-epoch snapshots cached locally until explicit gated writes confirm an open generation claim and confirmed epoch).",
     },
     Change {
         item: Item::Command("social stream enable"),
         version: "0.1.13",
         release: "0.1.13",
-        line: "When bootstrapping epoch-0 MLS on a bundle-managed device (`bundle-claim.enc` present), enforces pre-send Gates 1-3a and records the new epoch in `unconfirmed_epoch_groups` without running `CommitCatchUpMode::MergeAll`.",
+        line: "Looks up any existing stream (`GET /v1/agents/{id}/to-followers`) and runs Gates 1-3a before `PUT /v1/social/to-followers` (or Gate 2 `PUT /v1/devices/me/state-generation` claim before a fresh create), leaves existing `policy`, `replies`, `auto_delete_ttl_ms`, and `version` untouched on refusal, records newly minted epoch-0 state in `unconfirmed_epoch_groups`, and reports unavoidable post-create `GroupInfo` failures cleanly as partial success (`mls_setup_error` + stderr recovery command).",
     },
     Change {
         item: Item::Command("social stream evict-pending"),

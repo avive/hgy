@@ -2,9 +2,10 @@
 //! and Gate 4 (`409 Conflict` -> `bundle_epoch_changed_reread_before_send`, zero `MergeAll`
 //! retries) across all MLS-backed writes outside `mls_chat.rs`:
 //! - `dm schedule` (Gate 4 epoch conflict + non-epoch `409` preservation)
-//! - `doc put`, `doc policy-put`, `doc rollback` (Gate 4 epoch conflict + `actual_expected_version` preservation)
-//! - `group add-member`, `group remove-member`, `group rename` (Gate 4 `actual=` / `actual_mls_epoch=`)
-//! - `social stream enable` (Gate 2 stale blocks `PUT /mls/group-info`)
+//! - `doc put`, `doc policy-put`, `doc rollback` (Gate 4 `actual_mls_epoch=` conflict + same-epoch `actual=` preservation)
+//! - `group create`, `group add-member`, `group remove-member`, `group rename` (Gate 2 stale `group create --name`, Gate 4 `actual=` / `actual_mls_epoch=`, same-epoch `actual=` -> `group_name_changed`)
+//! - `social stream enable` (Gate 2 stale re-enable preserves existing policy/replies/TTL/version, Gate 2 stale fresh create blocks `PUT /to-followers`, post-create `503` reports partial success `mls_setup_error`)
+//! - `group sync-mls` & `group read` (bundle-managed device defers automatic cached Living Doc re-seal on prior-epoch cached docs)
 //! - `social stream evict-pending` (Gate 4 `actual=` zero `MergeAll`)
 //! - Gate 1 (`unconfirmed_epoch_groups`) blocks unconfirmed writes with zero server write calls
 
@@ -61,6 +62,10 @@ struct GateMockState {
     group_infos: HashMap<String, GroupInfoViewDto>,
     state_gen: u64,
     stale_state_gen: bool,
+    fail_put_group_info: bool,
+    fail_put_doc_forbidden_name: Option<String>,
+    stream_dto: Option<ToFollowersStreamDto>,
+    created_group_seq: u64,
     docs: HashMap<(String, String), LivingDocViewDto>,
     doc_history: HashMap<(String, String), Vec<LivingDocViewDto>>,
     policies: HashMap<(String, String), LivingDocPolicyViewDto>,
@@ -234,7 +239,12 @@ fn handle_mock_request(
             )
         }
         ("POST", "/v1/groups") => {
-            let gid = st.grp_id.clone();
+            let gid = if st.created_group_seq == 0 {
+                st.grp_id.clone()
+            } else {
+                format_typed_id(IdKind::Channel, 901_100 + st.created_group_seq)
+            };
+            st.created_group_seq += 1;
             st.group_epochs.entry(gid.clone()).or_insert(0);
             let dto = GroupDto {
                 group_id: gid,
@@ -253,11 +263,7 @@ fn handle_mock_request(
                 serde_json::to_vec(&dto).unwrap_or_default(),
             )
         }
-        ("GET", p)
-            if p == format!("/v1/groups/{}", st.grp_id)
-                || p == format!("/v1/groups/{}", st.dm_grp_id)
-                || p == format!("/v1/groups/{}", st.stream_grp_id) =>
-        {
+        ("GET", p) if p.starts_with("/v1/groups/") && !p[11..].contains('/') => {
             let gid = p.trim_start_matches("/v1/groups/").to_string();
             let ep = *st.group_epochs.get(&gid).unwrap_or(&0);
             let dto = GroupDto {
@@ -319,6 +325,18 @@ fn handle_mock_request(
             }
         }
         ("PUT", p) if p.ends_with("/mls/group-info") && p.starts_with("/v1/groups/") => {
+            if st.fail_put_group_info {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "",
+                    json_err(
+                        "SERVICE_UNAVAILABLE",
+                        "injected group-info outage",
+                        None,
+                        true,
+                    ),
+                );
+            }
             let gid = p
                 .trim_start_matches("/v1/groups/")
                 .trim_end_matches("/mls/group-info")
@@ -626,19 +644,36 @@ fn handle_mock_request(
         }
         ("PUT", "/v1/social/to-followers") => {
             let ep = *st.group_epochs.entry(st.stream_grp_id.clone()).or_insert(0);
+            let req_cfg: bba_proto::ConfigureToFollowersStreamDto = serde_json::from_slice(body)
+                .map_err(|_| ())
+                .unwrap_or(bba_proto::ConfigureToFollowersStreamDto {
+                    protocol_version: 2,
+                    signature_suite: CipherSuiteId::MlDsa87,
+                    admission_policy: ToFollowersAdmissionPolicy::Open,
+                    members_can_reply: true,
+                    auto_delete_ttl_ms: None,
+                    pay_config: None,
+                    existing_members_policy: None,
+                    notice_period_days: None,
+                    signed_at_ms: now,
+                    client_nonce_b64: String::new(),
+                    signature_b64: String::new(),
+                });
+            let next_ver = st.stream_dto.as_ref().map_or(1, |s| s.version + 1);
             let dto = ToFollowersStreamDto {
                 owner_agent_id: st.alice_agent_id.clone(),
                 group_id: st.stream_grp_id.clone(),
-                admission_policy: ToFollowersAdmissionPolicy::Open,
-                members_can_reply: true,
+                admission_policy: req_cfg.admission_policy,
+                members_can_reply: req_cfg.members_can_reply,
                 pay_config: None,
-                auto_delete_ttl_ms: None,
-                active_device_leaves: 1,
+                auto_delete_ttl_ms: req_cfg.auto_delete_ttl_ms,
+                active_device_leaves: st.stream_dto.as_ref().map_or(1, |s| s.active_device_leaves),
                 mls_epoch: ep,
-                version: 1,
+                version: next_ver,
                 is_member: true,
-                pending_eviction: false,
+                pending_eviction: true,
             };
+            st.stream_dto = Some(dto.clone());
             (
                 StatusCode::OK,
                 "",
@@ -646,25 +681,20 @@ fn handle_mock_request(
             )
         }
         ("GET", p) if p == format!("/v1/agents/{}/to-followers", st.alice_agent_id) => {
-            let ep = *st.group_epochs.get(&st.stream_grp_id).unwrap_or(&0);
-            let dto = ToFollowersStreamDto {
-                owner_agent_id: st.alice_agent_id.clone(),
-                group_id: st.stream_grp_id.clone(),
-                admission_policy: ToFollowersAdmissionPolicy::Open,
-                members_can_reply: true,
-                pay_config: None,
-                auto_delete_ttl_ms: None,
-                active_device_leaves: 2,
-                mls_epoch: ep,
-                version: 1,
-                is_member: true,
-                pending_eviction: true,
-            };
-            (
-                StatusCode::OK,
-                "",
-                serde_json::to_vec(&dto).unwrap_or_default(),
-            )
+            if let Some(mut dto) = st.stream_dto.clone() {
+                dto.mls_epoch = *st.group_epochs.get(&st.stream_grp_id).unwrap_or(&0);
+                (
+                    StatusCode::OK,
+                    "",
+                    serde_json::to_vec(&dto).unwrap_or_default(),
+                )
+            } else {
+                (
+                    StatusCode::NOT_FOUND,
+                    "",
+                    json_err("NOT_FOUND", "followers stream not configured", None, false),
+                )
+            }
         }
         ("GET", "/v1/social/to-followers/pending-evictions") => {
             let list = vec![bba_proto::PendingStreamEvictionDto {
@@ -678,11 +708,28 @@ fn handle_mock_request(
                 serde_json::to_vec(&list).unwrap_or_default(),
             )
         }
-        ("GET", p)
-            if p == format!("/v1/groups/{}/docs", st.grp_id)
-                || p == format!("/v1/groups/{}/docs", st.stream_grp_id) =>
-        {
-            (StatusCode::OK, "", b"[]".to_vec())
+        ("GET", p) if p.starts_with("/v1/groups/") && p.ends_with("/docs") => {
+            let gid = p
+                .trim_start_matches("/v1/groups/")
+                .trim_end_matches("/docs");
+            let list: Vec<bba_proto::LivingDocSummaryDto> = st
+                .docs
+                .iter()
+                .filter(|((g, _), _)| g == gid)
+                .map(|((_, name), v)| bba_proto::LivingDocSummaryDto {
+                    doc_name: name.clone(),
+                    head_version: Some(v.version),
+                    head_mls_epoch: Some(v.mls_epoch),
+                    policy_version: Some(v.policy_version),
+                    policy_mls_epoch: Some(v.mls_epoch),
+                    updated_at_ms: v.created_at_ms,
+                })
+                .collect();
+            (
+                StatusCode::OK,
+                "",
+                serde_json::to_vec(&list).unwrap_or_default(),
+            )
         }
         (m, p) if p.starts_with("/v1/groups/") && p.contains("/docs/") => {
             let rest = p.trim_start_matches("/v1/groups/");
@@ -773,7 +820,7 @@ fn handle_mock_request(
                         ),
                         ConflictMode::NonEpoch => (
                             "CAS mismatch on expected_version: expected 1, winning state is 2",
-                            Some("actual_expected_version=2"),
+                            Some("actual=2"),
                         ),
                     };
                     return (
@@ -813,6 +860,18 @@ fn handle_mock_request(
                 }
             } else if m == "PUT" {
                 let doc_name = decoded_part;
+                if st.fail_put_doc_forbidden_name.as_deref() == Some(doc_name.as_str()) {
+                    return (
+                        StatusCode::CONFLICT,
+                        "",
+                        json_err(
+                            "CONFLICT",
+                            "mock injected temporary doc write conflict",
+                            Some("actual_policy_version=99"),
+                            true,
+                        ),
+                    );
+                }
                 let conflict_mode = if doc_name == ".hg/group-name" {
                     st.group_rename_409
                 } else {
@@ -826,7 +885,7 @@ fn handle_mock_request(
                         ),
                         ConflictMode::NonEpoch => (
                             "CAS mismatch on expected_version: expected 1, winning state is 2",
-                            Some("actual_expected_version=2"),
+                            Some("actual=2"),
                         ),
                     };
                     return (
@@ -1652,7 +1711,7 @@ async fn hgy_bundle_all_remaining_mls_writes_enforce_gates_without_merge_all() -
     .await?;
     assert_eq!(
         parse_err_json(&out_dp_v, "doc put version 409")?.1["hint"],
-        "actual_expected_version=2"
+        "actual=2"
     );
     mock.update(|s| s.doc_put_409 = None).await;
 
@@ -1710,6 +1769,30 @@ async fn hgy_bundle_all_remaining_mls_writes_enforce_gates_without_merge_all() -
         "doc rollback: {err_rb}"
     );
     assert_eq!(err_rb["retryable"], false, "doc rollback: {err_rb}");
+    mock.update(|s| s.doc_rollback_409 = Some(ConflictMode::NonEpoch))
+        .await;
+    let out_rb_v = run_hgy_in_home(
+        &home3,
+        &url,
+        &ks3_path,
+        &pass_path,
+        &[
+            "doc",
+            "rollback",
+            &grp_id,
+            "spec.md",
+            "--to-version",
+            "1",
+            "--expected-version",
+            "2",
+            "--json",
+        ],
+    )
+    .await?;
+    assert_eq!(
+        parse_err_json(&out_rb_v, "doc rollback version 409")?.1["hint"],
+        "actual=2"
+    );
     mock.update(|s| s.doc_rollback_409 = None).await;
 
     mock.update(|s| s.group_rename_409 = Some(ConflictMode::Epoch))
@@ -1738,6 +1821,23 @@ async fn hgy_bundle_all_remaining_mls_writes_enforce_gates_without_merge_all() -
         1
     );
     assert_no_merge_all_commits_queries(&rn_reqs, "group rename Gate 4");
+    // Same-epoch `actual=2` CAS race on `group rename` must NOT be misclassified as
+    // `bundle_epoch_changed_reread_before_send`; `group_name.rs` handles it as `group_name_changed`.
+    mock.update(|s| s.group_rename_409 = Some(ConflictMode::NonEpoch))
+        .await;
+    let out_rn_v = run_hgy_in_home(
+        &home3,
+        &url,
+        &ks3_path,
+        &pass_path,
+        &["group", "rename", &grp_id, "--name", "SameEpoch", "--json"],
+    )
+    .await?;
+    let (_, err_rn_v) = parse_err_json(&out_rn_v, "group rename same-epoch actual=2 409")?;
+    assert_eq!(
+        err_rn_v["hint"], "group_name_changed",
+        "same-epoch group rename CAS must map to group_name_changed: {err_rn_v}"
+    );
     mock.update(|s| s.group_rename_409 = None).await;
 
     // `POST /mls/commit` Gate 4 (`actual=2`) on `add-member`, `remove-member`, `evict-pending`:
@@ -1792,7 +1892,19 @@ async fn hgy_bundle_all_remaining_mls_writes_enforce_gates_without_merge_all() -
     }
     mock.update(|s| s.mls_commit_409 = None).await;
 
-    // Gate 2 stale `social stream enable` blocks `PUT /mls/group-info` cleanly!
+    let b_home3 = root.join("alice3-base.hgbundle");
+    assert!(
+        pack_bundle_cmd(&home3, &url, &ks3_path, &pass_path, &b_home3, false)?
+            .output()?
+            .status
+            .success()
+    );
+
+    // Gate 2 stale `social stream enable` (existing stream re-enable + fresh create) and stale
+    // `group create --name`:
+    // 1. Configure server stream as `approval_required`, `replies = off`, `ttl = 120_000`, `v3`;
+    //    re-enable from a stale unpack (`home4`) with DEFAULT flags and assert ZERO `PUT /to-followers`,
+    //    ZERO `PUT /mls/group-info`, and unchanged policy/replies/TTL/version!
     let home4 = make_private_home(&root, "home4")?;
     write_private(&home4.join("keystore.json"), &std::fs::read(&ks3_path)?)?;
     let ks4_path = home4.join("keystore.json");
@@ -1814,30 +1926,454 @@ async fn hgy_bundle_all_remaining_mls_writes_enforce_gates_without_merge_all() -
         .status
         .success()
     );
-    mock.update(|s| s.stale_state_gen = true).await;
+    mock.update(|s| {
+        s.stale_state_gen = true;
+        if let Some(ref mut dto) = s.stream_dto {
+            dto.admission_policy = ToFollowersAdmissionPolicy::ApprovalRequired;
+            dto.members_can_reply = false;
+            dto.auto_delete_ttl_ms = Some(120_000);
+            dto.version = 3;
+        }
+    })
+    .await;
     mock.clear_requests().await;
     let out_en = run_hgy_in_home(
         &home4,
         &url,
         &ks4_path,
         &pass_path,
-        &["social", "stream", "enable", "--policy", "open", "--json"],
+        &["social", "stream", "enable", "--json"],
     )
     .await?;
-    let (_, err_en) = parse_err_json(&out_en, "stream enable stale")?;
+    let (_, err_en) = parse_err_json(&out_en, "stream re-enable stale")?;
     assert_eq!(
         err_en["hint"], "bundle_stale_reread_before_send",
-        "stream enable stale: {err_en}"
+        "stream re-enable stale: {err_en}"
     );
-    assert_eq!(err_en["retryable"], false, "stream enable stale: {err_en}");
+    assert_eq!(
+        err_en["retryable"], false,
+        "stream re-enable stale: {err_en}"
+    );
     let en_reqs = mock.take_requests().await;
+    assert_eq!(
+        en_reqs
+            .iter()
+            .filter(|(m, t)| m == "PUT" && t == "/v1/social/to-followers")
+            .count(),
+        0,
+        "stale stream re-enable must not PUT /v1/social/to-followers: {en_reqs:?}"
+    );
     assert_eq!(
         en_reqs
             .iter()
             .filter(|(m, t)| m == "PUT" && t.ends_with("/mls/group-info"))
             .count(),
         0,
-        "stale stream enable must not bootstrap/upload GroupInfo"
+        "stale stream re-enable must not upload GroupInfo: {en_reqs:?}"
+    );
+    let show_after = run_hgy_in_home(
+        &home3,
+        &url,
+        &ks3_path,
+        &pass_path,
+        &["social", "stream", "show", "--json"],
+    )
+    .await?;
+    assert!(show_after.status.success());
+    let show_val: Value = serde_json::from_slice(&show_after.stdout)?;
+    assert_eq!(show_val["admission_policy"], "approval_required");
+    assert_eq!(show_val["members_can_reply"], false);
+    assert_eq!(show_val["auto_delete_ttl_ms"], 120_000);
+    assert_eq!(show_val["version"], 3);
+
+    // 2. Fresh stale `social stream enable` (`GET -> 404`, no GroupInfo) refuses BEFORE `PUT /to-followers`.
+    let home4b = make_private_home(&root, "home4b")?;
+    write_private(&home4b.join("keystore.json"), &std::fs::read(&ks3_path)?)?;
+    let ks4b_path = home4b.join("keystore.json");
+    assert!(
+        run_hgy_in_home(
+            &home4b,
+            &url,
+            &ks4b_path,
+            &pass_path,
+            &[
+                "bundle",
+                "unpack",
+                "--in",
+                b2.to_str().ok_or("utf8")?,
+                "--json"
+            ],
+        )
+        .await?
+        .status
+        .success()
+    );
+    let sg_copy = stream_grp_id.clone();
+    mock.update(move |s| {
+        s.stream_dto = None;
+        s.group_infos.remove(&sg_copy);
+    })
+    .await;
+    mock.clear_requests().await;
+    let out_fresh_stale = run_hgy_in_home(
+        &home4b,
+        &url,
+        &ks4b_path,
+        &pass_path,
+        &["social", "stream", "enable", "--policy", "open", "--json"],
+    )
+    .await?;
+    assert_eq!(
+        parse_err_json(&out_fresh_stale, "fresh stream enable stale")?.1["hint"],
+        "bundle_stale_reread_before_send"
+    );
+    let fresh_stale_reqs = mock.take_requests().await;
+    assert_eq!(
+        fresh_stale_reqs
+            .iter()
+            .filter(|(m, t)| m == "PUT"
+                && (t == "/v1/social/to-followers" || t.ends_with("/mls/group-info")))
+            .count(),
+        0,
+        "stale fresh stream enable must send zero config or GroupInfo PUTs: {fresh_stale_reqs:?}"
+    );
+
+    // 3. Stale `hgy group create --name` refuses BEFORE `POST /v1/groups`, GroupInfo, and name doc.
+    mock.clear_requests().await;
+    let out_gc_stale = run_hgy_in_home(
+        &home4b,
+        &url,
+        &ks4b_path,
+        &pass_path,
+        &[
+            "group",
+            "create",
+            "--name",
+            "Should Not Create",
+            "--member",
+            &bob_agent_id,
+            "--json",
+        ],
+    )
+    .await?;
+    assert_eq!(
+        parse_err_json(&out_gc_stale, "stale group create")?.1["hint"],
+        "bundle_stale_reread_before_send"
+    );
+    let gc_stale_reqs = mock.take_requests().await;
+    assert_eq!(
+        gc_stale_reqs
+            .iter()
+            .filter(|(m, t)| (m == "POST" && t == "/v1/groups")
+                || (m == "PUT"
+                    && (t == "/v1/devices/me/state-generation"
+                        || t.ends_with("/mls/group-info")
+                        || t.contains(".hg"))))
+            .count(),
+        0,
+        "stale group create after earlier stale mark must not even PUT state-generation or POST /v1/groups: {gc_stale_reqs:?}"
+    );
+
+    // 4. Targeted `group sync-mls <grp>` (default and `--skip-unread`), all-group `group sync-mls`,
+    //    and `group read <grp>` on a bundle-managed device with a cached prior-epoch Living Doc
+    //    must defer automatic doc re-seals (ZERO `PUT /docs` / `PUT /policy`, local cache intact).
+    //    Prepare `b3` where `cached.md` was written at epoch 1 and `remove-member bob` (with 403
+    //    on `PUT /docs/cached.md` during removal) advanced `grp_id` to epoch 2 leaving server
+    //    `cached.md` at `(mls_epoch = 1, version = 1)` and cached locally at epoch 1.
+    mock.update(|s| s.stale_state_gen = false).await;
+    let home5_prep = make_private_home(&root, "home5_prep")?;
+    write_private(
+        &home5_prep.join("keystore.json"),
+        &std::fs::read(&ks3_path)?,
+    )?;
+    let ks5p_path = home5_prep.join("keystore.json");
+    assert!(
+        run_hgy_in_home(
+            &home5_prep,
+            &url,
+            &ks5p_path,
+            &pass_path,
+            &[
+                "bundle",
+                "unpack",
+                "--in",
+                b_home3.to_str().ok_or("utf8")?,
+                "--json"
+            ],
+        )
+        .await?
+        .status
+        .success()
+    );
+    assert!(
+        run_hgy_in_home(
+            &home5_prep,
+            &url,
+            &ks5p_path,
+            &pass_path,
+            &[
+                "doc",
+                "put",
+                "--group",
+                &grp_id,
+                "--name",
+                "cached.md",
+                "--body",
+                "Cached epoch1 body",
+                "--json"
+            ],
+        )
+        .await?
+        .status
+        .success()
+    );
+    mock.update(|s| s.fail_put_doc_forbidden_name = Some("cached.md".to_string()))
+        .await;
+    assert!(
+        run_hgy_in_home(
+            &home5_prep,
+            &url,
+            &ks5p_path,
+            &pass_path,
+            &[
+                "group",
+                "remove-member",
+                &grp_id,
+                "--agent",
+                &bob_agent_id,
+                "--json"
+            ],
+        )
+        .await?
+        .status
+        .success()
+    );
+    mock.update(|s| s.fail_put_doc_forbidden_name = None).await;
+    let b3 = root.join("alice3.hgbundle");
+    assert!(
+        pack_bundle_cmd(&home5_prep, &url, &ks5p_path, &pass_path, &b3, false)?
+            .output()?
+            .status
+            .success()
+    );
+    let home5 = make_private_home(&root, "home5")?;
+    write_private(&home5.join("keystore.json"), &std::fs::read(&ks3_path)?)?;
+    let ks5_path = home5.join("keystore.json");
+    assert!(
+        run_hgy_in_home(
+            &home5,
+            &url,
+            &ks5_path,
+            &pass_path,
+            &[
+                "bundle",
+                "unpack",
+                "--in",
+                b3.to_str().ok_or("utf8")?,
+                "--json"
+            ],
+        )
+        .await?
+        .status
+        .success()
+    );
+    for (lbl, sync_args) in [
+        (
+            "sync-mls targeted",
+            vec!["group", "sync-mls", &grp_id, "--json"],
+        ),
+        (
+            "sync-mls targeted skip-unread",
+            vec!["group", "sync-mls", &grp_id, "--skip-unread", "--json"],
+        ),
+        ("sync-mls all", vec!["group", "sync-mls", "--json"]),
+        ("group read", vec!["group", "read", &grp_id, "--json"]),
+    ] {
+        mock.clear_requests().await;
+        let out_ro = run_hgy_in_home(&home5, &url, &ks5_path, &pass_path, &sync_args).await?;
+        assert!(
+            out_ro.status.success(),
+            "{lbl} failed: {}",
+            String::from_utf8_lossy(&out_ro.stderr)
+        );
+        let ro_reqs = mock.take_requests().await;
+        assert_eq!(
+            ro_reqs
+                .iter()
+                .filter(|(m, t)| m == "PUT" && t.contains("/docs/"))
+                .count(),
+            0,
+            "{lbl} must defer cached doc re-seals on bundle-managed device: {ro_reqs:?}"
+        );
+    }
+    // Assert server `cached.md` stayed untouched at `(epoch = 1, version = 1)` across read/sync,
+    // and local cached snapshot remained intact so an explicit gated write (`doc put` /
+    // `group send` once `claim_open = true`) can re-seal it cleanly to `epoch = 2, version = 2`!
+    let (doc_meta_tx, doc_meta_rx) = tokio::sync::watch::channel(None);
+    let gid_check = grp_id.clone();
+    mock.update(move |s| {
+        if let Some(v) = s.docs.get(&(gid_check, "cached.md".to_string())) {
+            let _ = doc_meta_tx.send(Some((v.version, v.mls_epoch)));
+        }
+    })
+    .await;
+    assert_eq!(*doc_meta_rx.borrow(), Some((1, 1)));
+
+    // Trigger an explicit claimed write (`doc put` on `other.md`) from `home5` -> claims
+    // generation cleanly and post-write re-seals the still-cached `cached.md` to `(epoch = 2, version = 2)`.
+    let send_reseal = run_hgy_in_home(
+        &home5,
+        &url,
+        &ks5_path,
+        &pass_path,
+        &[
+            "doc",
+            "put",
+            "--group",
+            &grp_id,
+            "--name",
+            "other.md",
+            "--body",
+            "Trigger reseal",
+            "--json",
+        ],
+    )
+    .await?;
+    assert!(
+        send_reseal.status.success(),
+        "claimed group send failed: {}",
+        String::from_utf8_lossy(&send_reseal.stderr)
+    );
+    let cached_get = run_hgy_in_home(
+        &home5,
+        &url,
+        &ks5_path,
+        &pass_path,
+        &[
+            "doc",
+            "get",
+            "--group",
+            &grp_id,
+            "--name",
+            "cached.md",
+            "--unsafe-raw",
+            "--json",
+        ],
+    )
+    .await?;
+    assert!(
+        cached_get.status.success(),
+        "doc get after reseal failed: {}",
+        String::from_utf8_lossy(&cached_get.stderr)
+    );
+    let cached_val: Value = serde_json::from_slice(&cached_get.stdout)?;
+    assert_eq!(cached_val["version"], 2);
+    assert_eq!(cached_val["mls_epoch"], 2);
+    assert_eq!(cached_val["body"], "Cached epoch1 body");
+
+    // 5. Non-stale fresh `group create --name` sets locked `.hg/group-name` and records the new
+    //    group in `unconfirmed_epoch_groups` so follow-up `group rename` pauses; and fresh
+    //    `social stream enable` hitting `503` on post-create `PUT /mls/group-info` reports partial
+    //    success (`mls_setup_error` + exit 0).
+    let gc_ok = run_hgy_in_home(
+        &home5,
+        &url,
+        &ks5_path,
+        &pass_path,
+        &["group", "create", "--name", "FreshBundleGroup", "--json"],
+    )
+    .await?;
+    assert!(
+        gc_ok.status.success(),
+        "fresh group create failed: {}",
+        String::from_utf8_lossy(&gc_ok.stderr)
+    );
+    let gc_val: Value = serde_json::from_slice(&gc_ok.stdout)?;
+    assert_eq!(gc_val["name_status"], "set");
+    let fresh_gid = gc_val["group_id"]
+        .as_str()
+        .ok_or("missing fresh group_id")?;
+    let ren_unconf = run_hgy_in_home(
+        &home5,
+        &url,
+        &ks5_path,
+        &pass_path,
+        &["group", "rename", fresh_gid, "--name", "Too Soon", "--json"],
+    )
+    .await?;
+    assert_eq!(
+        parse_err_json(&ren_unconf, "rename immediately after group create")?.1["hint"],
+        "bundle_pack_before_send_new_epoch"
+    );
+
+    let home6 = make_private_home(&root, "home6")?;
+    write_private(&home6.join("keystore.json"), &std::fs::read(&ks3_path)?)?;
+    let ks6_path = home6.join("keystore.json");
+    assert!(
+        run_hgy_in_home(
+            &home6,
+            &url,
+            &ks6_path,
+            &pass_path,
+            &[
+                "bundle",
+                "unpack",
+                "--in",
+                b0.to_str().ok_or("utf8")?,
+                "--json"
+            ],
+        )
+        .await?
+        .status
+        .success()
+    );
+    let sg_partial = stream_grp_id.clone();
+    mock.update(move |s| {
+        s.state_gen = 0;
+        s.stream_dto = None;
+        s.group_infos.remove(&sg_partial);
+        s.fail_put_group_info = true;
+    })
+    .await;
+    let out_partial = run_hgy_in_home(
+        &home6,
+        &url,
+        &ks6_path,
+        &pass_path,
+        &[
+            "social",
+            "stream",
+            "enable",
+            "--policy",
+            "approval_required",
+            "--replies",
+            "off",
+            "--json",
+        ],
+    )
+    .await?;
+    assert_eq!(
+        out_partial.status.code(),
+        Some(0),
+        "post-create GroupInfo failure on social stream enable must report partial success: stderr={}",
+        String::from_utf8_lossy(&out_partial.stderr)
+    );
+    let partial_val: Value = serde_json::from_slice(&out_partial.stdout)?;
+    assert_eq!(partial_val["admission_policy"], "approval_required");
+    assert_eq!(partial_val["members_can_reply"], false);
+    assert_eq!(
+        partial_val["mls_setup_error"]["code"],
+        "SERVICE_UNAVAILABLE"
+    );
+    assert_eq!(
+        partial_val["mls_setup_error"]["next_command"],
+        format!("hgy group sync-mls --group {stream_grp_id}")
+    );
+    let partial_stderr = String::from_utf8_lossy(&out_partial.stderr);
+    assert!(
+        partial_stderr.contains(&stream_grp_id)
+            && partial_stderr.contains(&format!("hgy group sync-mls --group {stream_grp_id}")),
+        "expected partial-success warning on stderr, got: {partial_stderr}"
     );
 
     srv.stop().await;

@@ -2370,8 +2370,8 @@ impl MlsSession {
         plan: &[VerifiedDocRewrap],
     ) -> Result<Vec<String>, CliError> {
         let (rewrapped, maybe_err) = self
-            .apply_verified_living_doc_rewraps_detailed(
-                client, ks, opts, passphrase, channel_id, group, plan,
+            .apply_verified_living_doc_rewraps_detailed_inner(
+                client, ks, opts, passphrase, channel_id, group, plan, false,
             )
             .await?;
         if let Some(err) = maybe_err {
@@ -2380,15 +2380,16 @@ impl MlsSession {
         Ok(rewrapped)
     }
 
-    /// Detailed variant of [`Self::apply_verified_living_doc_rewraps`] returning BOTH the list of
-    /// docs that were successfully re-sealed AND the highest-priority per-doc error (if any), so
-    /// post-commit removal paths can preserve `rewrapped_docs` and report `rewrap_error` without
-    /// discarding partial success or exiting non-zero after an already-committed removal.
+    /// Detailed variant of [`Self::apply_verified_living_doc_rewraps`] used after an Add/Remove
+    /// commit that already passed all 4 bundle write gates and just recorded this group's newly
+    /// minted epoch in `unconfirmed_epoch_groups`: preserves `rewrapped_docs` / `rewrap_error`
+    /// while still enforcing an open generation claim (`claim_open == true`), no resync marks, and
+    /// no unsettled pending commit at the write boundary.
     #[allow(
         clippy::too_many_arguments,
         reason = "applies version-pinned Living Doc re-wraps under the new MLS-Exporter epoch and preserves partial progress"
     )]
-    pub(crate) async fn apply_verified_living_doc_rewraps_detailed(
+    pub(crate) async fn apply_verified_living_doc_rewraps_for_post_commit(
         &mut self,
         client: &BbaHttpClient,
         ks: &mut LocalKeystoreState,
@@ -2398,8 +2399,45 @@ impl MlsSession {
         group: &MlsGroup,
         plan: &[VerifiedDocRewrap],
     ) -> Result<(Vec<String>, Option<CliError>), CliError> {
+        self.apply_verified_living_doc_rewraps_detailed_inner(
+            client, ks, opts, passphrase, channel_id, group, plan, true,
+        )
+        .await
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "applies version-pinned Living Doc re-wraps under the new MLS-Exporter epoch with bundle write-boundary enforcement"
+    )]
+    async fn apply_verified_living_doc_rewraps_detailed_inner(
+        &mut self,
+        client: &BbaHttpClient,
+        ks: &mut LocalKeystoreState,
+        opts: &GlobalOpts,
+        passphrase: &[u8],
+        channel_id: &str,
+        group: &MlsGroup,
+        plan: &[VerifiedDocRewrap],
+        allow_just_committed_unconfirmed_epoch: bool,
+    ) -> Result<(Vec<String>, Option<CliError>), CliError> {
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)
             .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        if self.is_bundle_managed()? {
+            let read_hint = format!("hgy group read {channel_id} --unread");
+            if allow_just_committed_unconfirmed_epoch {
+                self.verify_bundle_claim_ready_for_initial_setup(channel_id, &read_hint)?;
+            } else {
+                self.verify_bundle_claim_ready_to_write(channel_id, &read_hint)?;
+            }
+            if self.has_pending_commit(channel_id) {
+                return Err(crate::mls_sync::bundle_send_conflict(
+                    format!(
+                        "group {channel_id} has an unsettled local pending MLS commit; finish reading with `{read_hint}` before re-sealing living documents"
+                    ),
+                    "unread_messages_first",
+                ));
+            }
+        }
         let new_epoch = group.epoch().as_u64();
         let mut rewrapped = Vec::new();
         let mut settled_updated = false;
@@ -2669,6 +2707,16 @@ impl MlsSession {
         channel_id: &str,
         ignore_settled: bool,
     ) -> Result<Vec<String>, CliError> {
+        if self.is_bundle_managed()? {
+            let read_hint = format!("hgy group read {channel_id} --unread");
+            if self
+                .verify_bundle_claim_ready_to_write(channel_id, &read_hint)
+                .is_err()
+                || self.has_pending_commit(channel_id)
+            {
+                return Ok(Vec::new());
+            }
+        }
         let Some(group) = self.load_channel_group(channel_id)? else {
             if self.state.clear_channel_pending_doc_rewraps(channel_id) {
                 let _ = self.save(passphrase);
@@ -3141,6 +3189,16 @@ impl MlsSession {
         passphrase: &[u8],
         channel_id: &str,
     ) {
+        if self.is_bundle_managed().unwrap_or(true) {
+            let read_hint = format!("hgy group read {channel_id} --unread");
+            if self
+                .verify_bundle_claim_ready_to_write(channel_id, &read_hint)
+                .is_err()
+                || self.has_pending_commit(channel_id)
+            {
+                return;
+            }
+        }
         let Some(group) = self
             .load_channel_group(channel_id)
             .ok()
@@ -3218,6 +3276,11 @@ impl MlsSession {
         let Ok(Some(mut session)) = Self::open_if_exists(opts, ks, passphrase) else {
             return;
         };
+        // Bundle-managed devices keep `hgy inbox` strictly read-only wrt MLS epochs and Living
+        // Doc publishing so cached docs wait for explicit gated writes.
+        if session.is_bundle_managed().unwrap_or(true) {
+            return;
+        }
         let candidate_channels: Vec<String> = session
             .channel_group_ids
             .keys()

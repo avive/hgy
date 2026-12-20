@@ -1520,7 +1520,13 @@ impl MlsReadCommitHandle {
             let _ = settle_group_read_budget(self.session.state_path(), handle, &snap, settle_now);
         }
 
-        if output_flushed && !self.step1_failed && self.dm_peer_raw.is_none() {
+        // Bundle-managed devices defer automatic cached Living Doc re-sealing during reads so
+        // `group read` / `dm read` never publish Living Doc writes on unconfirmed/unclaimed state.
+        if output_flushed
+            && !self.step1_failed
+            && self.dm_peer_raw.is_none()
+            && !self.session.is_bundle_managed().unwrap_or(true)
+        {
             self.session
                 .best_effort_rewrap_cached_living_docs_after_epoch_advance(
                     &self.client,

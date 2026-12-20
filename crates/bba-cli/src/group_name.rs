@@ -1174,20 +1174,6 @@ fn name_changed_conflict(
     Ok(err)
 }
 
-/// Renaming now would advance this device past an epoch whose messages it may not have read,
-/// and forward secrecy would discard them (§2.2): read first.
-fn unread_messages_first(group_id: &str) -> CliError {
-    let mut err = CliError::local(
-        ErrorCode::Conflict,
-        format!(
-            "{group_id} has new messages this device hasn't read yet, and renaming now would lose them: read the new messages first with `hgy group read {group_id}` (repeat with `--since <next_since>` until none is returned), then rename"
-        ),
-    );
-    err.body = err.body.with_hint("unread_messages_first");
-    err.body.retryable = false;
-    err
-}
-
 /// Test builds only: stop after the first head read until the suite says go, so a race suite can
 /// land a competing write exactly between this write's read and its put
 /// (`HGY_TEST_GROUP_NAME_PAUSE_DIR`: `hgy` creates `<dir>/ready`, then waits up to 60 s for
@@ -1223,12 +1209,21 @@ pub(crate) struct NameWritten {
     pub version: u64,
 }
 
-/// Lock and write the name doc (§2.2): catch up without retiring unread messages (refused with
-/// `unread_messages_first` when it would), keep the head, lock, put; on one `409`, catch up and
-/// re-read, then retry once when the head is the same one, a member's squat, a re-seal of the
-/// same name, or already this write's name; refuse with `group_name_changed` when another trusted
-/// head carries a different name or one this device can't read. A second `409` is a `CONFLICT`.
-pub(crate) async fn write_group_name(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GroupNameWriteMode {
+    /// Standalone `hgy group rename`: enforces all 4 bundle write gates strictly.
+    Gated,
+    /// Intentional initial epoch-0 `.hg/group-name` setup right after `hgy group create`
+    /// bootstrapped epoch 0: skips only `unconfirmed_epoch_groups` while still enforcing
+    /// Gate 1 (`pending_commits` + read-only commit probe), Gate 2 (`claim_open == true`), Gate 3b
+    /// (`!resync_before_send_groups`), and Gate 4 (`actual_mls_epoch=`).
+    InitialGroupSetup,
+}
+
+/// Lock and write the initial `.hg/group-name` doc during `hgy group create` (§2.2 / §3.1),
+/// permitting only the freshly bootstrapped epoch-0 `unconfirmed_epoch_groups` entry while still
+/// enforcing bundle claim, pending-commit, resync, and epoch-CAS checks.
+pub(crate) async fn write_group_name_initial_setup(
     opts: &GlobalOpts,
     client: &BbaHttpClient,
     ks: &mut LocalKeystoreState,
@@ -1236,7 +1231,16 @@ pub(crate) async fn write_group_name(
     group_id: &str,
     name: Option<&str>,
 ) -> Result<NameWritten, CliError> {
-    write_group_name_inner(opts, client, ks, pass, group_id, name, false).await
+    write_group_name_inner(
+        opts,
+        client,
+        ks,
+        pass,
+        group_id,
+        name,
+        GroupNameWriteMode::InitialGroupSetup,
+    )
+    .await
 }
 
 async fn write_group_name_inner(
@@ -1246,7 +1250,7 @@ async fn write_group_name_inner(
     pass: &[u8],
     group_id: &str,
     name: Option<&str>,
-    enforce_bundle_write_gates: bool,
+    mode: GroupNameWriteMode,
 ) -> Result<NameWritten, CliError> {
     let group_raw = parse_typed_id(IdKind::Channel, group_id)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
@@ -1263,22 +1267,12 @@ async fn write_group_name_inner(
         false,
     )
     .await?;
-    let mut resolved = resolve_for_write(
-        opts,
-        client,
-        ks,
-        pass,
-        group_id,
-        group_raw,
-        enforce_bundle_write_gates,
-    )
-    .await?;
-    let bundle_managed = enforce_bundle_write_gates
-        && resolved
-            .session
-            .as_ref()
-            .and_then(|s| s.is_bundle_managed().ok())
-            .unwrap_or(false);
+    let mut resolved = resolve_for_write(opts, client, ks, pass, group_id, group_raw, mode).await?;
+    let bundle_managed = resolved
+        .session
+        .as_ref()
+        .and_then(|s| s.is_bundle_managed().ok())
+        .unwrap_or(false);
     let mut kept = read_kept_head(&resolved, client, ks, opts, pass, group_id, group_raw).await?;
     pause_after_head_read_for_tests().await;
     ensure_locked(
@@ -1305,16 +1299,8 @@ async fn write_group_name_inner(
             Err(err) if is_conflict(&err) && attempt == 0 => {
                 attempt += 1;
                 drop(resolved);
-                resolved = resolve_for_write(
-                    opts,
-                    client,
-                    ks,
-                    pass,
-                    group_id,
-                    group_raw,
-                    enforce_bundle_write_gates,
-                )
-                .await?;
+                resolved =
+                    resolve_for_write(opts, client, ks, pass, group_id, group_raw, mode).await?;
                 let fresh =
                     read_kept_head(&resolved, client, ks, opts, pass, group_id, group_raw).await?;
                 let same_head = fresh.version == kept.version
@@ -1397,45 +1383,43 @@ async fn resolve_for_write(
     pass: &[u8],
     group_id: &str,
     group_raw: u64,
-    enforce_bundle_write_gates: bool,
+    mode: GroupNameWriteMode,
 ) -> Result<ResolvedDocKey, CliError> {
     let mut session = MlsSession::open(opts, ks, pass)?;
-    let group = if enforce_bundle_write_gates {
-        let preflight = BundleWritePreflight {
-            next_read_cmd: format!("hgy group read {group_id} --unread"),
-            since_read_cmd_prefix: format!("hgy group read {group_id} --since"),
-            is_dm: false,
-            dm_peer_agent_id: None,
-            bootstrap_policy: BootstrapPolicy::Allow,
-            allow_external_join: true,
-            pause_after_new_epoch_bootstrap: true,
-            non_bundle_catch_up_mode: CommitCatchUpMode::DeferUnread,
-        };
-        let (group, bundle_managed) = session
-            .prepare_channel_group_for_write(client, ks, opts, pass, group_id, &preflight, None)
-            .await?;
-        if bundle_managed {
-            session.verify_bundle_claim_ready_to_write(group_id, &preflight.next_read_cmd)?;
+    let preflight = BundleWritePreflight {
+        next_read_cmd: format!("hgy group read {group_id} --unread"),
+        since_read_cmd_prefix: format!("hgy group read {group_id} --since"),
+        is_dm: false,
+        dm_peer_agent_id: None,
+        bootstrap_policy: BootstrapPolicy::Allow,
+        allow_external_join: true,
+        pause_after_new_epoch_bootstrap: true,
+        non_bundle_catch_up_mode: CommitCatchUpMode::DeferUnread,
+    };
+    let group = match mode {
+        GroupNameWriteMode::Gated => {
+            let (group, bundle_managed) = session
+                .prepare_channel_group_for_write(client, ks, opts, pass, group_id, &preflight, None)
+                .await?;
+            if bundle_managed {
+                session.verify_bundle_claim_ready_to_write(group_id, &preflight.next_read_cmd)?;
+            }
+            group
         }
-        group
-    } else {
-        let (group, report) = session
-            .ensure_channel_group_with_options(
-                client,
-                ks,
-                opts,
-                pass,
-                group_id,
-                None,
-                true,
-                true,
-                CommitCatchUpMode::DeferUnread,
-            )
-            .await?;
-        if report.deferred_groups.iter().any(|g| g == group_id) {
-            return Err(unread_messages_first(group_id));
+        GroupNameWriteMode::InitialGroupSetup => {
+            let (group, bundle_managed) = session
+                .prepare_channel_group_for_initial_setup(
+                    client, ks, opts, pass, group_id, &preflight, None,
+                )
+                .await?;
+            if bundle_managed {
+                session.verify_bundle_claim_ready_for_initial_setup(
+                    group_id,
+                    &preflight.next_read_cmd,
+                )?;
+            }
+            group
         }
-        group
     };
     session.refuse_if_unsettled_removal_commit(group_id, "living doc write")?;
     let key = session
@@ -1535,7 +1519,7 @@ pub(crate) async fn cmd_group_rename(
         pass,
         &group_id,
         new_name.as_deref(),
-        true,
+        GroupNameWriteMode::Gated,
     )
     .await?;
     let status = match new_name {

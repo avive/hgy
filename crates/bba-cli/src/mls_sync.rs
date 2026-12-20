@@ -281,6 +281,44 @@ pub(crate) fn bundle_send_conflict(message: impl Into<String>, hint: &str) -> Cl
     err
 }
 
+fn bundle_stale_conflict_error(
+    expected_generation: u64,
+    server_gen: u64,
+    canon_target: Option<&str>,
+    next_read_command: &str,
+    prior_stale_pending: bool,
+) -> CliError {
+    let message = match (prior_stale_pending, canon_target) {
+        (true, Some(target)) => format!(
+            "state bundle is still marked stale from an earlier conflict (generation={server_gen}, group_id={target}) and requires re-syncing before continuing — re-read with `{next_read_command}` and hold uncertain replies before retrying"
+        ),
+        (true, None) => format!(
+            "state bundle is still marked stale from an earlier conflict (generation={server_gen}) and requires re-syncing before creating new conversations — run `{next_read_command}` and hold uncertain replies before retrying"
+        ),
+        (false, Some(target)) => format!(
+            "restored state bundle is stale (local_generation={expected_generation}, server_generation={server_gen}, group_id={target}); marked all conversations for resync — re-read with `{next_read_command}` and hold uncertain replies before retrying"
+        ),
+        (false, None) => format!(
+            "restored state bundle is stale (local_generation={expected_generation}, server_generation={server_gen}); marked all conversations for resync — run `{next_read_command}` and hold uncertain replies before retrying"
+        ),
+    };
+    let mut stop = CliError::local(ErrorCode::Conflict, message);
+    stop.body = stop.body.with_hint("bundle_stale_reread_before_send");
+    stop.body.retryable = false;
+    stop.body.details = Some(Box::new(bba_proto::ErrorDetailsDto {
+        object: Some("device_state_generation".to_string()),
+        current_version: Some(server_gen.to_string()),
+        current_id: canon_target.map(str::to_string),
+        ..Default::default()
+    }));
+    stop.with_bundle_stale_context(crate::client::BundleStaleContext {
+        local_generation: expected_generation,
+        server_generation: server_gen,
+        group_id: canon_target.unwrap_or_default().to_string(),
+        next_command: next_read_command.to_string(),
+    })
+}
+
 /// Gate 4 conflict classifier for state-bundle-managed devices: on any HTTP `409 Conflict`
 /// from a write endpoint, mark `retryable = false`, preserve idempotency conflict hints verbatim,
 /// and classify epoch/version conflicts as `bundle_epoch_changed_reread_before_send` instead of
@@ -300,13 +338,20 @@ pub(crate) fn bundle_epoch_conflict_error(err: CliError) -> CliError {
     stop
 }
 
+/// Return `true` when `err` is a structured server `409 CONFLICT` MLS epoch mismatch (`NamedCasMismatch`
+/// with hint `actual_mls_epoch=<epoch>` from scheduled DM or Living Doc endpoints).
+///
+/// NOTE: Do NOT match bare `actual=` here — `PUT /v1/groups/{id}/docs/{name}`,
+/// `POST /v1/groups/{id}/docs/{name}/rollback`, and `group rename` return `actual=<doc_ver>`
+/// (`StoreError::CasMismatch`) on same-epoch document-version races (which `group rename` handles as
+/// `group_name_changed`). `POST /v1/groups/{id}/mls/commit` uses [`is_commit_cas_conflict`] instead.
 pub(crate) fn is_mls_epoch_conflict(err: &CliError) -> bool {
     err.body.code == ErrorCode::Conflict
         && err
             .body
             .hint
             .as_deref()
-            .is_some_and(|h| h.starts_with("actual_mls_epoch=") || h.starts_with("actual="))
+            .is_some_and(|h| h.starts_with("actual_mls_epoch="))
 }
 
 pub(crate) async fn unread_meta_group_is_empty(
@@ -333,7 +378,8 @@ pub(crate) async fn unread_meta_group_is_empty(
 
 /// Configuration for [`MlsSession::prepare_channel_group_for_write`] across all outbound MLS
 /// write commands (`dm send/react/schedule`, `group send/react/announce/add-member/remove-member/rename`,
-/// `doc put/policy-put/rollback`, `social stream enable/evict-pending`, and `community ban`).
+/// `doc put/policy-put/rollback`, `social stream enable/evict-pending`, and `community ban`), plus
+/// [`MlsSession::prepare_channel_group_for_initial_setup`] during initial `group create`.
 pub(crate) struct BundleWritePreflight {
     pub(crate) next_read_cmd: String,
     pub(crate) since_read_cmd_prefix: String,
@@ -342,9 +388,9 @@ pub(crate) struct BundleWritePreflight {
     pub(crate) bootstrap_policy: BootstrapPolicy,
     pub(crate) allow_external_join: bool,
     /// Set `true` on write commands that must pause with `bundle_pack_before_send_new_epoch` after
-    /// Gate 3a mints/joins a new epoch; initial setup commands whose server resource was already
-    /// created (`social stream enable`) pass `false` so they still record `unconfirmed_epoch_groups`
-    /// while returning the created resource metadata cleanly.
+    /// Gate 3a mints/joins a new epoch; post-create epoch-0 bootstrap inside `group create` and
+    /// fresh `social stream enable` passes `false` so it records `unconfirmed_epoch_groups` for
+    /// follow-up writes while returning the created resource metadata cleanly.
     pub(crate) pause_after_new_epoch_bootstrap: bool,
     pub(crate) non_bundle_catch_up_mode: CommitCatchUpMode,
 }
@@ -1538,21 +1584,28 @@ impl MlsSession {
     }
 
     /// Lazy per-device state-generation claim (`PUT /v1/devices/me/state-generation`) executed on
-    /// the first outbound send after `unpack`, `pack`, or Welcome adoption on bundle-managed
-    /// devices.
+    /// the first outbound write/create after `unpack`, `pack`, or Welcome adoption on
+    /// bundle-managed devices.
     ///
-    /// On `409 STALE_VERSION (object == "device_state_generation")`: marks every local group in
-    /// `group_index.groups` plus `channel_id` for frontier-guarded External Commit resync, sets
+    /// When `target_channel` is `Some(chn)`, marks both all local groups in `group_index.groups`
+    /// and `chn` for frontier-guarded External Commit resync on `409 STALE_VERSION`; when `None`
+    /// (fresh `group create` / `social stream enable` before any server channel exists), marks only
+    /// existing local groups in `group_index.groups` without synthesizing a placeholder group ID.
+    ///
+    /// On `409 STALE_VERSION (object == "device_state_generation")`: sets
     /// `resync_unadopted_welcomes_before_send = true`, updates `state_generation = server_gen` and
-    /// `claim_open = false`, persists `bundle-claim.enc`, and stops fail-closed with
-    /// `CONFLICT` (`retryable: false`, hint `bundle_stale_reread_before_send`).
-    pub(crate) async fn claim_device_state_generation_for_send(
+    /// `claim_open = false`, persists `bundle-claim.enc`, and stops fail-closed with `CONFLICT`
+    /// (`retryable: false`, hint `bundle_stale_reread_before_send`). While
+    /// `resync_unadopted_welcomes_before_send` remains `true`, calls with `target_channel == None`
+    /// (fresh `group create` / fresh `social stream enable`) also refuse fail-closed BEFORE calling
+    /// `PUT /v1/devices/me/state-generation` until an unfiltered `hgy group sync-mls` clears it.
+    pub(crate) async fn claim_device_state_generation_for_write(
         &mut self,
         client: &BbaHttpClient,
         ks: &mut LocalKeystoreState,
         opts: &GlobalOpts,
         passphrase: &[u8],
-        channel_id: &str,
+        target_channel: Option<&str>,
         next_read_command: &str,
     ) -> Result<BundleClaimStateV1, CliError> {
         let mut claim = self.read_bundle_claim()?.ok_or_else(|| {
@@ -1563,6 +1616,15 @@ impl MlsSession {
         })?;
         if claim.claim_open {
             return Ok(claim);
+        }
+        if target_channel.is_none() && claim.resync_unadopted_welcomes_before_send {
+            return Err(bundle_stale_conflict_error(
+                claim.state_generation,
+                claim.state_generation,
+                None,
+                next_read_command,
+                true,
+            ));
         }
         let expected_generation = claim.state_generation;
         if expected_generation == u64::MAX {
@@ -1613,7 +1675,11 @@ impl MlsSession {
             Err(err)
                 if err.parsed_from_api_error
                     && err.body.code == ErrorCode::StaleVersion
-                    && err.body.details.as_ref().and_then(|d| d.object.as_deref())
+                    && err
+                        .body
+                        .details
+                        .as_deref()
+                        .and_then(|d| d.object.as_deref())
                         == Some("device_state_generation") =>
             {
                 let Some(server_gen) = err
@@ -1625,40 +1691,27 @@ impl MlsSession {
                 else {
                     return Err(err);
                 };
-                let canon_target = Self::canonical_channel_key(channel_id);
+                let canon_target = target_channel.map(Self::canonical_channel_key);
                 for grp_key in self.group_index.groups.keys() {
                     claim
                         .resync_before_send_groups
                         .insert(Self::canonical_channel_key(grp_key));
                 }
-                claim.resync_before_send_groups.insert(canon_target.clone());
+                if let Some(ref target) = canon_target {
+                    claim.resync_before_send_groups.insert(target.clone());
+                }
                 claim.resync_unadopted_welcomes_before_send = true;
                 claim.state_generation = server_gen;
                 claim.claim_open = false;
                 self.write_bundle_claim(&claim)?;
 
-                let mut stop = CliError::local(
-                    ErrorCode::Conflict,
-                    format!(
-                        "restored state bundle is stale (local_generation={expected_generation}, server_generation={server_gen}, group_id={canon_target}); marked all conversations for resync — re-read with `{next_read_command}` and hold uncertain replies before retrying"
-                    ),
-                );
-                stop.body = stop.body.with_hint("bundle_stale_reread_before_send");
-                stop.body.retryable = false;
-                stop.body.details = Some(Box::new(bba_proto::ErrorDetailsDto {
-                    object: Some("device_state_generation".to_string()),
-                    current_version: Some(server_gen.to_string()),
-                    current_id: Some(canon_target.clone()),
-                    ..Default::default()
-                }));
-                Err(
-                    stop.with_bundle_stale_context(crate::client::BundleStaleContext {
-                        local_generation: expected_generation,
-                        server_generation: server_gen,
-                        group_id: canon_target,
-                        next_command: next_read_command.to_string(),
-                    }),
-                )
+                Err(bundle_stale_conflict_error(
+                    expected_generation,
+                    server_gen,
+                    canon_target.as_deref(),
+                    next_read_command,
+                    false,
+                ))
             }
             Err(err) => Err(err),
         }
@@ -1741,6 +1794,54 @@ impl MlsSession {
         preflight: &BundleWritePreflight,
         breaker: Option<&mut crate::mls_doc_rewrap::HookPassBreaker>,
     ) -> Result<(MlsGroup, bool), CliError> {
+        self.prepare_channel_group_for_write_inner(
+            client, ks, opts, passphrase, channel_id, preflight, breaker, false,
+        )
+        .await
+    }
+
+    /// Prepare a newly bootstrapped epoch-0 group specifically for initial `.hg/group-name`
+    /// creation immediately after `hgy group create` created the server group and epoch-0 MLS
+    /// state: still enforces Gate 1 (`pending_commits` + read-only commit probe), Gate 2
+    /// (`claim_open == true` via `PUT /v1/devices/me/state-generation`), Gate 3b
+    /// (`!resync_before_send_groups`), and Gate 4, while permitting the newly recorded
+    /// `unconfirmed_epoch_groups` entry solely for this initial setup step so follow-up writes
+    /// still pause until `pack -> unpack`.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "intentional initial epoch-0 group-name setup sharing bundle Gates 1-3b"
+    )]
+    pub(crate) async fn prepare_channel_group_for_initial_setup(
+        &mut self,
+        client: &BbaHttpClient,
+        ks: &mut LocalKeystoreState,
+        opts: &GlobalOpts,
+        passphrase: &[u8],
+        channel_id: &str,
+        preflight: &BundleWritePreflight,
+        breaker: Option<&mut crate::mls_doc_rewrap::HookPassBreaker>,
+    ) -> Result<(MlsGroup, bool), CliError> {
+        self.prepare_channel_group_for_write_inner(
+            client, ks, opts, passphrase, channel_id, preflight, breaker, true,
+        )
+        .await
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "shared implementation for prepare_channel_group_for_write and prepare_channel_group_for_initial_setup"
+    )]
+    async fn prepare_channel_group_for_write_inner(
+        &mut self,
+        client: &BbaHttpClient,
+        ks: &mut LocalKeystoreState,
+        opts: &GlobalOpts,
+        passphrase: &[u8],
+        channel_id: &str,
+        preflight: &BundleWritePreflight,
+        breaker: Option<&mut crate::mls_doc_rewrap::HookPassBreaker>,
+        allow_unconfirmed_epoch_for_initial_setup: bool,
+    ) -> Result<(MlsGroup, bool), CliError> {
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)
             .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
         let canon_channel = format_typed_id(IdKind::Channel, chn_raw);
@@ -1755,9 +1856,12 @@ impl MlsSession {
                 )
             })?;
             // Gate 1 (strictly BEFORE any `ensure_channel_group*` or `sync_welcomes_detailed` call):
-            // refuse unconfirmed newly minted epochs, unsettled pending commits, or unread commits /
+            // refuse unconfirmed newly minted epochs (unless this is the intentional initial epoch-0
+            // setup right after `group create`), unsettled pending commits, or unread commits /
             // unread messages without mutating local MLS state.
-            if claim.unconfirmed_epoch_groups.contains(&canon_channel) {
+            if !allow_unconfirmed_epoch_for_initial_setup
+                && claim.unconfirmed_epoch_groups.contains(&canon_channel)
+            {
                 return Err(bundle_send_conflict(
                     format!(
                         "group {canon_channel} has a newly minted local MLS epoch that is not yet confirmed in a saved state bundle; run `hgy bundle pack`, save/replace your bundle, run `hgy bundle unpack`, then retry"
@@ -1817,12 +1921,12 @@ impl MlsSession {
             // Gate 2: lazy per-device state-generation claim BEFORE any commit, bootstrap, or encrypt.
             if !claim.claim_open {
                 claim = self
-                    .claim_device_state_generation_for_send(
+                    .claim_device_state_generation_for_write(
                         client,
                         ks,
                         opts,
                         passphrase,
-                        &canon_channel,
+                        Some(&canon_channel),
                         next_read_cmd,
                     )
                     .await?;
@@ -1864,12 +1968,12 @@ impl MlsSession {
                 }
                 if !claim.claim_open {
                     claim = self
-                        .claim_device_state_generation_for_send(
+                        .claim_device_state_generation_for_write(
                             client,
                             ks,
                             opts,
                             passphrase,
-                            &canon_channel,
+                            Some(&canon_channel),
                             next_read_cmd,
                         )
                         .await?;
@@ -2043,7 +2147,7 @@ impl MlsSession {
             })?;
             Ok((group, true))
         } else {
-            let (group, _sync_rep) = self
+            let (group, sync_rep) = self
                 .ensure_channel_group_with_policy(
                     client,
                     ks,
@@ -2057,6 +2161,17 @@ impl MlsSession {
                     breaker,
                 )
                 .await?;
+            if preflight.non_bundle_catch_up_mode == CommitCatchUpMode::DeferUnread
+                && sync_rep.deferred_groups.iter().any(|g| g == &canon_channel)
+            {
+                return Err(bundle_send_conflict(
+                    format!(
+                        "{canon_channel} has new messages this device hasn't read yet, and writing now would advance past them: read the new messages first with `{next_read_cmd}` (or page with `{} <next_since>`), then retry",
+                        preflight.since_read_cmd_prefix
+                    ),
+                    "unread_messages_first",
+                ));
+            }
             Ok((group, false))
         }
     }
@@ -2069,13 +2184,35 @@ impl MlsSession {
         channel_id: &str,
         next_read_cmd: &str,
     ) -> Result<(), CliError> {
+        self.verify_bundle_claim_ready_inner(channel_id, next_read_cmd, false)
+    }
+
+    /// Variant of [`Self::verify_bundle_claim_ready_to_write`] used exclusively by initial epoch-0
+    /// `.hg/group-name` setup right after `hgy group create` bootstrapped epoch 0: still requires
+    /// `claim_open == true` and `!resync_before_send_groups` before key derivation and PUT, while
+    /// leaving `unconfirmed_epoch_groups` intact so subsequent writes pause until `pack -> unpack`.
+    pub(crate) fn verify_bundle_claim_ready_for_initial_setup(
+        &self,
+        channel_id: &str,
+        next_read_cmd: &str,
+    ) -> Result<(), CliError> {
+        self.verify_bundle_claim_ready_inner(channel_id, next_read_cmd, true)
+    }
+
+    fn verify_bundle_claim_ready_inner(
+        &self,
+        channel_id: &str,
+        next_read_cmd: &str,
+        allow_unconfirmed_epoch_for_initial_setup: bool,
+    ) -> Result<(), CliError> {
         let Some(final_claim) = self.read_bundle_claim()? else {
             return Ok(());
         };
         let canon_channel = Self::canonical_channel_key(channel_id);
-        if final_claim
-            .unconfirmed_epoch_groups
-            .contains(&canon_channel)
+        if !allow_unconfirmed_epoch_for_initial_setup
+            && final_claim
+                .unconfirmed_epoch_groups
+                .contains(&canon_channel)
         {
             return Err(bundle_send_conflict(
                 format!(
