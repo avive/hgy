@@ -113,6 +113,12 @@ pub const CHANGED: &[Change] = &[
         line: "When sending a new announcement (`--notify-only` excluded), monotonically advances that group's `unread-state.json` `read_event_id` and `default_read_event_id` through the sent `msg_id` best-effort after MLS state save and stdout flush (warning on stderr without failing the committed announcement if `unread-state.json` cannot be updated).",
     },
     Change {
+        item: Item::Route("groups.list_dms"),
+        version: "0.1.12",
+        release: "0.1.12",
+        line: "Each `DmViewDto` adds optional `silent: true` (omitted when `false` or unknown, including pre-0.1.12 records and terminal receipt-only views) whenever the opening DM request (`POST /v1/dms/requests`) was sent with `silent: true`; remains authoritative for the full DM listing lifetime even if the sealed opening ciphertext expires earlier under a short `auto_delete_ttl_ms`.",
+    },
+    Change {
         item: Item::Route("groups.put_group_info"),
         version: "0.1.12",
         release: "0.1.12",

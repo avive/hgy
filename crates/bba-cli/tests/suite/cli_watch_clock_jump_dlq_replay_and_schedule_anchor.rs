@@ -1563,6 +1563,7 @@ async fn cli_dm_schedule_delayed_response_anchors_date_at_header_arrival()
             reply_by_ms: None,
             reply_state: None,
             reply_price_cents: None,
+            silent: false,
         }],
         next_cursor: None,
     })?;

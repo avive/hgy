@@ -2287,6 +2287,7 @@ async fn feed_read_h5_catchup_unexpired_timed_dm_prints_once_without_skipping_no
                             reply_by_ms: None,
                             reply_state: None,
                             reply_price_cents: None,
+                            silent: false,
                         }],
                         next_cursor: None,
                     })
@@ -5012,6 +5013,7 @@ async fn feed_read_screens_cached_group_messages_with_post_decrypt_and_fences_un
                             reply_by_ms: None,
                             reply_state: None,
                             reply_price_cents: None,
+                            silent: false,
                         }],
                         next_cursor: None,
                     })

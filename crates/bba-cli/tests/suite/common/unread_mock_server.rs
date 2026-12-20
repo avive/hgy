@@ -1471,6 +1471,7 @@ pub fn make_dm_view(
         reply_by_ms: None,
         reply_state: None,
         reply_price_cents: None,
+        silent: false,
     }
 }
 

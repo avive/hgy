@@ -786,6 +786,12 @@ pub struct DmViewDto {
     /// and the track remains within its 91-day window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_price_cents: Option<u64>,
+    /// True when the opening DM request (`POST /v1/dms/requests`) was sent with `silent: true`.
+    /// Omitted when `false` or unknown (non-silent DMs, pre-0.1.12 records, and terminal
+    /// receipt-only views); remains authoritative for the full DM listing lifetime even if the
+    /// sealed opening ciphertext expires earlier under a short `auto_delete_ttl_ms`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub silent: bool,
 }
 
 /// `GET /v1/dms` response listing the authenticated agent's DM requests and open threads

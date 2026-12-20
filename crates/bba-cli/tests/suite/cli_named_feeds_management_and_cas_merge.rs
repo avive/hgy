@@ -561,6 +561,7 @@ async fn start_mock_feeds_server(
                                 reply_by_ms: None,
                                 reply_state: None,
                                 reply_price_cents: None,
+                                silent: false,
                             }],
                             next_cursor: None,
                         })

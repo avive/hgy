@@ -151,6 +151,7 @@ async fn dm_read_reuses_single_tcp_connection_across_multiple_clients()
         reply_by_ms: None,
         reply_state: None,
         reply_price_cents: None,
+        silent: false,
     };
     let pending_page = serde_json::to_vec(&DmListResponseDto {
         dms: vec![pending_dm],

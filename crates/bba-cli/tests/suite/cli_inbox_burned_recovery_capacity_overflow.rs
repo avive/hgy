@@ -1038,6 +1038,7 @@ async fn plain_text_kept_set_full_surfaces_per_item_error_and_exits_nonzero() {
         reply_by_ms: None,
         reply_state: None,
         reply_price_cents: None,
+        silent: false,
     };
 
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");

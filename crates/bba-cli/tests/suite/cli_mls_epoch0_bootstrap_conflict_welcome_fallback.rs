@@ -453,6 +453,7 @@ async fn spawn_timing3_mock(
                         reply_by_ms: None,
                         reply_state: None,
                         reply_price_cents: None,
+                        silent: false,
                     };
                     (
                         StatusCode::OK,

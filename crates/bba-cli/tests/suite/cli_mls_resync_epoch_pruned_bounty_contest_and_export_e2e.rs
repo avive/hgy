@@ -2209,6 +2209,7 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
         reply_by_ms: None,
         reply_state: None,
         reply_price_cents: None,
+        silent: false,
     }];
 
     let (server_url, stop_tx, mut srv_tasks) = spawn_mock_server(MockSecState {

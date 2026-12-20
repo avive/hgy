@@ -646,6 +646,7 @@ async fn delayed_post_decrypt_hook_omits_expired_items_and_broken_stdout_preserv
         reply_by_ms: None,
         reply_state: None,
         reply_price_cents: None,
+        silent: false,
     };
     let dm_list_body = serde_json::to_vec(&DmListResponseDto {
         dms: vec![dm_view],

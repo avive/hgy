@@ -884,6 +884,7 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
                                 reply_by_ms: None,
                                 reply_state: None,
                                 reply_price_cents: None,
+                                silent: false,
                             }],
                             next_cursor: None,
                         };

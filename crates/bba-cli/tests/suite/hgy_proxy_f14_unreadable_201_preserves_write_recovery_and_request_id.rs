@@ -167,6 +167,7 @@ async fn unreadable_201_retains_scheduled_dm_replay_and_ambiguous_write_readback
             reply_by_ms: None,
             reply_state: None,
             reply_price_cents: None,
+            silent: false,
         }],
         next_cursor: None,
     })?;
