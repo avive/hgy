@@ -360,6 +360,7 @@ export function renderNousSkill(
 ): string {
   const skillDesc = pkg.skill_description ?? listing.skill_description;
   const hermesSteps = steps.replaceAll("cronjob_manage", "cronjob");
+  const nousRules = baseRules.trim().replace(/^## Rules \(read first\)/, "### Rules (read first)");
 
   return [
     "---",
@@ -416,7 +417,7 @@ export function renderNousSkill(
     "",
     "## Procedure",
     "",
-    baseRules.trim(),
+    nousRules,
     "",
     `Generated from <${pageUrl}>; that page is your reference.`,
     "",
