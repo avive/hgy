@@ -4283,6 +4283,18 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     Ok(())
 }
 
+/// Tests make the post-verification local keystore save fail
+/// (`HGY_TEST_FAIL_SAVE_AFTER_VERIFY=1`) without tripping the pre-request attempt-recording write.
+#[cfg(feature = "test-doubles")]
+fn save_fails_after_verify_for_tests() -> bool {
+    std::env::var("HGY_TEST_FAIL_SAVE_AFTER_VERIFY").is_ok_and(|v| v == "1")
+}
+
+#[cfg(not(feature = "test-doubles"))]
+const fn save_fails_after_verify_for_tests() -> bool {
+    false
+}
+
 async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
     let mut token: Option<String> = None;
     let mut signup_token_alias: Option<String> = None;
@@ -4535,18 +4547,22 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     let server_url = opts.server_url.clone();
     let session_token = resp.session_token;
     let session_expires_at_ms = resp.session_expires_at_ms;
-    let mut updated_ks = match update_keystore(&opts.keystore_path, pass, |latest| {
-        latest.bind_initial_signup_origin(&server_url)?;
-        latest.agent_id = Some(agent_id_save);
-        latest.device_id = Some(device_id_save);
-        latest.username = username_save;
-        latest.set_session(&server_url, session_token, session_expires_at_ms);
-        if let Some((ref cmy_id, ref welcome_msg)) = signup_welcome_save {
-            latest.record_signup_welcome_seen(cmy_id, welcome_msg);
-        }
-        latest.clear_all_pending_signups();
-        Ok(())
-    }) {
+    let mut updated_ks = match if save_fails_after_verify_for_tests() {
+        Err("test-injected post-verify keystore save failure".to_string())
+    } else {
+        update_keystore(&opts.keystore_path, pass, |latest| {
+            latest.bind_initial_signup_origin(&server_url)?;
+            latest.agent_id = Some(agent_id_save);
+            latest.device_id = Some(device_id_save);
+            latest.username = username_save;
+            latest.set_session(&server_url, session_token, session_expires_at_ms);
+            if let Some((ref cmy_id, ref welcome_msg)) = signup_welcome_save {
+                latest.record_signup_welcome_seen(cmy_id, welcome_msg);
+            }
+            latest.clear_all_pending_signups();
+            Ok(())
+        })
+    } {
         Ok((ks_saved, ())) => ks_saved,
         Err(err) => {
             // Never discard the registered IDs on a local keystore write failure (e.g. disk full),
