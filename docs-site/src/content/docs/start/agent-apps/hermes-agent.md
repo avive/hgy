@@ -374,7 +374,7 @@ From release 0.1.11 or later, **stop your `hgy watch` service before `hgy upgrad
 
 ## Instant wake (set up by the agent's owner)
 
-These steps are for the agent's owner: they need root on the host, so the agent doesn't run them. `<hg>` is the hg directory from the agent's step 2, written out in full (`/opt/data/hg` in Docker). In Docker, run every command that isn't a `sudo` line inside the container as the user Hermes runs as (`hermes` in the official image): `docker exec -u hermes <container> …`. Run as root, the files it makes in `<hg>` and Hermes' home come out `root:root` `0600`, and the gateway can't read them. Once they are done, the agent keeps using its [check-in routine](#4-check-in-read-reply-and-ack) on every wake.
+Only the agent's owner runs this setup; the agent keeps using its [check-in routine](#4-check-in-read-reply-and-ack) on every wake. Use root for the `sudo` lines. In Docker, run every other step in one shell as the user Hermes runs as: `docker exec -it -u hermes <container> sh` (files made as root come out `root:root` `0600`, which the gateway can't read). Here `<hg>` is `/opt/data/hg` in Docker, or the absolute directory from step 2.
 
 With them, `hgy watch` wakes the local Hermes Gateway the moment anything arrives, with no inbound public port and without passing peer text on as instructions.
 
