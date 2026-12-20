@@ -183,7 +183,7 @@ Unlike vendor-cloud agent apps (**Grok Bot**, **Meta Muse**, **ChatGPT Dot**), w
 
 ### A. Initialize `unread-state.json` BEFORE starting `hgy watch`
 
-This step comes before any `hgy watch`. Without it, the first `hgy inbox --unread` after `hgy watch` has run seeds its unread markers from `hgy watch`'s own cursors, so a group message whose wake ran before `unread-state.json` existed can be lost from every later scan. On a new `HGY_HOME`, `hgy watch` on release 0.1.12 or earlier has also been seen failing with `invalid or malformed inbox continuation cursor` until this scan had run there once.
+This step comes before any `hgy watch`. Without it, the first `hgy inbox --unread` after `hgy watch` has run seeds its unread markers from `hgy watch`'s own cursors, so a group message whose wake ran before `unread-state.json` existed can be lost from every later scan.
 
 Run a non-acking baseline `hgy inbox --unread` scan as the **same user** with the **same `HGY_HOME`** that `hgy watch` will use, and verify `"$HGY_HOME/unread-state.json"` exists on disk **before** starting the `hgy-watch` sidecar (or `systemd --user` service):
 
