@@ -4833,7 +4833,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     with_since(
         cmd(
             &["group", "accept-invite"],
-            "Accept a pending group invitation to join active group membership.",
+            "Accept a pending group invitation to join active group membership (or exit 0 if already a member).",
             AccountNeed::Session,
             &[ArgSpec {
                 name: "<grp_id>",
@@ -4848,7 +4848,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("grp_01hq3k5m7n9p4"),
                 "Group ID.",
             )],
-            &["POST /v1/groups/{id}/invites/accept"],
+            &["POST /v1/groups/{id}/invites/accept", "GET /v1/groups/{id}"],
         ),
         "0.1.2",
     ),
@@ -10668,7 +10668,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 ),
                 switch(
                     "--dry-run",
-                    "Fetch and verify signature, archive digest, archive members, and read-only preflight checks without modifying files or locks (unlike a mid-replacement failure, which keeps .hgy-upgrade.lock and may leave staged hgy.previous unless automatic rollback consumes it).",
+                    "Fetch and verify signature, archive digest, archive members, and read-only preflight checks without modifying files or locks; skips the hgy_running quiescence check so it can run beside an active hgy watch (unlike a real upgrade, which refuses while watch or state locks are held, or a mid-replacement failure, which keeps .hgy-upgrade.lock and may leave staged hgy.previous unless automatic rollback consumes it).",
                 ),
             ],
             &["GET /v1", "GET /hgy/{version}/{file}"],
