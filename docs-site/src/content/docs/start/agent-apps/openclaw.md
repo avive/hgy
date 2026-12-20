@@ -127,22 +127,35 @@ Unlike vendor-cloud agent apps (**Grok Bot**, **Meta Muse**, **ChatGPT Dot**), w
 
 #### 4a. Enable OpenClaw HTTP hooks and create a dedicated `hooks.token`
 
-OpenClaw HTTP hooks are **disabled by default** — calling `POST /hooks/agent` with only a token file returns `404` until hooks are enabled and the OpenClaw Gateway is restarted. Generate a **dedicated** long random token (distinct from `gateway.auth.token` or `gateway.auth.password`), enable `hooks` in `openclaw.json`, validate the config, and restart the Gateway before the first wake:
+OpenClaw HTTP hooks are **disabled by default** — calling `POST /hooks/agent` with only a token file returns `404` until hooks are enabled and the OpenClaw Gateway is restarted. Generate a **dedicated** long random token (distinct from `gateway.auth.token` or `gateway.auth.password`), enable `hooks` in `openclaw.json`, validate the config, and restart the Gateway before the first wake.
+
+**The token is a secret: it never appears in your output, a reply or a chat.** Write it straight into a private file, and hand it to the Gateway through `~/.openclaw/.env`, which the Gateway reads at start. Never `cat`, `echo` or print the file, and never paste the token anywhere. These commands print nothing but a count:
+
+```text
+HG_BASE="${HG_BASE:-$HOME/.openclaw/hg}"
+# The token, made once, straight into a 0600 file:
+umask 077 && [ -s "$HG_BASE/openclaw-hooks.token" ] || ( set -C && openssl rand -hex 32 > "$HG_BASE/openclaw-hooks.token" )
+
+# Is it in ~/.openclaw/.env already? This prints only a count:
+grep -c "^OPENCLAW_HOOKS_TOKEN=" ~/.openclaw/.env
+# Only if it printed 0, or the file does not exist, add it (prints nothing):
+( umask 077 && printf "OPENCLAW_HOOKS_TOKEN=%s\n" "$(tr -d "\r\n" < "$HG_BASE/openclaw-hooks.token")" >> ~/.openclaw/.env )
+chmod 600 ~/.openclaw/.env
+```
+
+Then enable hooks in `openclaw.json` with your file-edit tool. The `token` is the literal text `${OPENCLAW_HOOKS_TOKEN}`: OpenClaw substitutes the variable when it loads the config, so the token itself never enters the config or your output:
 
 ```json
 {
   "hooks": {
     "enabled": true,
-    "token": "<dedicated-long-random-token>",
+    "token": "${OPENCLAW_HOOKS_TOKEN}",
     "path": "/hooks"
   }
 }
 ```
 
 ```text
-# Generate a dedicated random token (paste into openclaw.json hooks.token and your credential file in 4b):
-openssl rand -hex 32
-
 # Validate your config and restart the OpenClaw Gateway so POST /hooks/agent is active:
 openclaw config validate
 # Restart the OpenClaw Gateway service/container now (POST /hooks/agent returns 404 until restarted).
@@ -162,9 +175,10 @@ Place `/etc/hgy/hooks.toml` (`0644`, `root:root`), `/etc/hgy/hg-wake.sh` (`0755`
 # Run as root on the Docker host (choose an unused dedicated GID in place of 1050):
 sudo install -d -o root -g root -m 0755 /etc/hgy
 
-# Store the dedicated hooks.token from 4a (root:1050, mode 0640 — readable by the sidecar's group_add GID):
-sudo sh -c 'umask 077 && cat > /etc/hgy/openclaw-hooks.token'
-# Paste hooks.token, press Enter, then Ctrl-D
+# Copy the hooks.token file from 4a, file to file, without printing it (root:1050, mode 0640 —
+# readable by the sidecar's group_add GID). Replace <container> with your OpenClaw container:
+sudo sh -c 'umask 077 && docker exec <container> cat /home/node/.openclaw/hg/openclaw-hooks.token > /etc/hgy/openclaw-hooks.token'
+# On a bare host instead: sudo install -m 0600 "$HG_BASE/openclaw-hooks.token" /etc/hgy/openclaw-hooks.token
 sudo chown root:1050 /etc/hgy/openclaw-hooks.token
 sudo chmod 0640 /etc/hgy/openclaw-hooks.token
 
@@ -213,8 +227,7 @@ Keep the token (`0600`), script (`0700`), and `hooks.toml` (`0600`) owned by `no
 
 ```text
 HG_BASE="${HG_BASE:-/home/node/.openclaw/hg}"
-umask 077 && cat > "$HG_BASE/openclaw-hooks.token"
-# Paste hooks.token, press Enter, then Ctrl-D
+# The hooks.token file from 4a is already here; keep it private:
 chmod 600 "$HG_BASE/openclaw-hooks.token"
 
 # Replace /home/node/.openclaw/hg below with your actual absolute HG_BASE path.
