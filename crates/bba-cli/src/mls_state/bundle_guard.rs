@@ -207,6 +207,14 @@ fn verify_effective_home_file(
     Ok(())
 }
 
+fn dot_sibling_lock_path(path: &Path) -> PathBuf {
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("bba-state");
+    path.with_file_name(format!(".{file_name}.lock"))
+}
+
 fn sibling_lock_path(path: &Path) -> PathBuf {
     let mut os = path.as_os_str().to_os_string();
     os.push(".lock");
@@ -348,12 +356,15 @@ pub(crate) fn verify_unified_home_layout(
 
     let mls_id = PathIdentity::resolve(mls_state_path)?;
     let ks_id = PathIdentity::resolve(keystore_path)?;
+    let default_ks_in_home = home_dir.join("keystore.json");
+    let default_mls_in_home = home_dir.join("mls-state.enc");
+    let default_groups_in_home = groups_root_dir(&default_mls_in_home);
 
     // Collect every non-bundle protected host path (keystore, passphrase file, guardrails,
     // ledgers, journals, locks, `.groups`, DLQ) and verify `mls_state_path` and every companion
     // slot neither collide with them nor with one another.
     let mut protected_non_bundle: Vec<(&'static str, PathIdentity)> = vec![
-        ("keystore.json", ks_id),
+        ("keystore.json", ks_id.clone()),
         (
             ".bba-keystore.lock",
             PathIdentity::resolve(&home_dir.join(".bba-keystore.lock"))?,
@@ -396,6 +407,16 @@ pub(crate) fn verify_unified_home_layout(
             PathIdentity::resolve(&home_dir.join("server-versions.json"))?,
         ),
         (
+            "last-error sidecar",
+            PathIdentity::resolve(&crate::last_error::resolve_last_error_path(keystore_path))?,
+        ),
+        (
+            "default last-error sidecar",
+            PathIdentity::resolve(&crate::last_error::resolve_last_error_path(
+                &default_ks_in_home,
+            ))?,
+        ),
+        (
             ".hgy-last-error.json",
             PathIdentity::resolve(&home_dir.join(".hgy-last-error.json"))?,
         ),
@@ -404,6 +425,34 @@ pub(crate) fn verify_unified_home_layout(
             PathIdentity::resolve(&home_dir.join("watch-dlq.jsonl"))?,
         ),
     ];
+
+    // Also reserve default `keystore.json`, `mls-state.enc`, and `mls-state.enc.groups` when
+    // explicit `--keystore` / `--mls-state` flags select another same-home filename.
+    let default_ks_id = PathIdentity::resolve(&default_ks_in_home)?;
+    if !default_ks_id.collides_with(&ks_id) {
+        protected_non_bundle.push(("default keystore.json", default_ks_id));
+    }
+    let default_mls_id = PathIdentity::resolve(&default_mls_in_home)?;
+    if !default_mls_id.collides_with(&mls_id) {
+        protected_non_bundle.push(("default mls-state.enc", default_mls_id));
+    }
+    let default_groups_id = PathIdentity::resolve(&default_groups_in_home)?;
+    let groups_root_id = PathIdentity::resolve(&groups_root)?;
+    if !default_groups_id.collides_with(&groups_root_id) {
+        protected_non_bundle.push(("default mls groups directory", default_groups_id));
+    }
+    for (_slot, comp_path, needs_lock) in &companions {
+        if *needs_lock {
+            protected_non_bundle.push((
+                "companion lock file",
+                PathIdentity::resolve(&dot_sibling_lock_path(comp_path))?,
+            ));
+            protected_non_bundle.push((
+                "companion lock file",
+                PathIdentity::resolve(&sibling_lock_path(comp_path))?,
+            ));
+        }
+    }
 
     let mut extra_host_paths: Vec<(&'static str, PathBuf)> = Vec::new();
     if let Some(ref p) = opts.explicit_passphrase_file_arg {
@@ -458,7 +507,7 @@ pub(crate) fn verify_unified_home_layout(
     let mut seen_destinations: Vec<(&str, PathIdentity)> = vec![("mls-state.enc", mls_id.clone())];
     let mut protected_all = protected_non_bundle;
     protected_all.push(("mls-state.enc", mls_id));
-    for (_slot, comp_path, needs_lock) in &companions {
+    for (_slot, comp_path, _needs_lock) in &companions {
         let comp_id = PathIdentity::resolve(comp_path)?;
         for (prot_label, prot_id) in &protected_all {
             if comp_id.collides_with(prot_id) {
@@ -486,12 +535,6 @@ pub(crate) fn verify_unified_home_layout(
         }
         seen_destinations.push(("companion state file", comp_id.clone()));
         protected_all.push(("companion state file", comp_id));
-        if *needs_lock {
-            protected_all.push((
-                "companion lock file",
-                PathIdentity::resolve(&sibling_lock_path(comp_path))?,
-            ));
-        }
     }
 
     Ok(UnifiedHomeLayout {
@@ -537,17 +580,23 @@ pub(crate) fn verify_pack_out_path_safe(
         }
     }
     let out_id = PathIdentity::resolve(out_path)?;
-    if let Ok(groups_canon) = std::fs::canonicalize(&layout.groups_root)
-        && (out_id.canon_parent == groups_canon || out_id.canon_parent.starts_with(&groups_canon))
-    {
-        return Err(cli_err_with_hint(
-            ErrorCode::InvalidInput,
-            format!(
-                "refusing to write state bundle inside MLS group-store tree {}",
-                layout.groups_root.display()
-            ),
-            "bundle_path_collision",
-        ));
+    for groups_dir in [
+        layout.groups_root.clone(),
+        groups_root_dir(&layout.home_dir.join("mls-state.enc")),
+    ] {
+        if let Ok(groups_canon) = std::fs::canonicalize(&groups_dir)
+            && (out_id.canon_parent == groups_canon
+                || out_id.canon_parent.starts_with(&groups_canon))
+        {
+            return Err(cli_err_with_hint(
+                ErrorCode::InvalidInput,
+                format!(
+                    "refusing to write state bundle inside MLS group-store tree {}",
+                    groups_dir.display()
+                ),
+                "bundle_path_collision",
+            ));
+        }
     }
     for (label, prot_id) in &layout.protected_paths {
         if out_id.collides_with(prot_id) {
@@ -726,10 +775,13 @@ pub(crate) fn format_unpack_journal(
 }
 
 /// Inspect any existing `.bba-bundle-unpack.in-progress` journal on disk:
-/// - `Ok(false)` if absent,
-/// - `Ok(true)` if present and either carries the exact same `(agent_id, device_id, trusted_origin)`
-///   or carries only legacy `state_generation`/`pack_seq` lines (same-identity interrupted restore),
-/// - `Err(bundle_identity_mismatch)` if present and explicitly bound to a DIFFERENT identity.
+/// - `Ok(false)` if absent or if the journal is a legacy/incomplete file that does not carry all
+///   three owning identity fields (so the caller still enforces normal existing-core ownership
+///   verification rather than bypassing it),
+/// - `Ok(true)` strictly when all three `(agent_id, device_id, trusted_origin)` lines are present
+///   and match `enrolled`,
+/// - `Err(bundle_identity_mismatch)` if unreadable or if any present identity field names a
+///   different device or origin.
 fn inspect_existing_unpack_journal(
     journal_path: &Path,
     enrolled: &EnrolledIdentity,
@@ -761,20 +813,34 @@ fn inspect_existing_unpack_journal(
             j_origin = Some(v.trim());
         }
     }
-    if j_agent.is_some() || j_device.is_some() || j_origin.is_some() {
-        let same = j_agent == Some(enrolled.agent_id.as_str())
-            && j_device == Some(enrolled.device_id.as_str())
-            && j_origin.map(normalize_origin_key).as_deref()
-                == Some(enrolled.trusted_origin.as_str());
-        if !same {
-            return Err(cli_err_with_hint(
-                ErrorCode::InvalidInput,
-                "existing .bba-bundle-unpack.in-progress journal belongs to a different device or origin",
-                "bundle_identity_mismatch",
-            ));
-        }
+    if let Some(a) = j_agent
+        && a != enrolled.agent_id
+    {
+        return Err(cli_err_with_hint(
+            ErrorCode::InvalidInput,
+            "existing .bba-bundle-unpack.in-progress journal belongs to a different device or origin",
+            "bundle_identity_mismatch",
+        ));
     }
-    Ok(true)
+    if let Some(d) = j_device
+        && d != enrolled.device_id
+    {
+        return Err(cli_err_with_hint(
+            ErrorCode::InvalidInput,
+            "existing .bba-bundle-unpack.in-progress journal belongs to a different device or origin",
+            "bundle_identity_mismatch",
+        ));
+    }
+    if let Some(o) = j_origin
+        && normalize_origin_key(o) != enrolled.trusted_origin
+    {
+        return Err(cli_err_with_hint(
+            ErrorCode::InvalidInput,
+            "existing .bba-bundle-unpack.in-progress journal belongs to a different device or origin",
+            "bundle_identity_mismatch",
+        ));
+    }
+    Ok(j_agent.is_some() && j_device.is_some() && j_origin.is_some())
 }
 
 /// Preflight every existing destination file in `HGY_HOME` (`mls-state.enc` and all companion

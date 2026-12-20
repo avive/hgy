@@ -1573,14 +1573,34 @@ fn bundle_refuses_foreign_profile_destinations_while_allowing_same_identity_jour
     assert!(!bad_b_pack.exists());
     assert!(!dir_a.path().join("mls-state.enc").exists());
 
-    // 4. Same-identity interrupted restore journal allows Profile A to recover cleanly (even with
-    //    a damaged mid-write mls-state.enc), while refusing Profile B.
+    // 4. Legacy/incomplete unpack journal (missing identity fields) must NOT bypass existing
+    //    unreadable core ownership verification: Profile B (and even Profile A against a corrupted
+    //    core) fails closed with `bundle_identity_mismatch`.
     let journal_path = bundle_unpack_journal_path(&dir_a.path().join("mls-state.enc"));
+    write_0600(&journal_path, b"state_generation=0\npack_seq=1\n");
+    write_0600(&dir_a.path().join("mls-state.enc"), b"truncated-mid-write");
+    let out_legacy_journal = run_hgy(
+        dir_a.path(),
+        pass,
+        &[
+            "bundle",
+            "unpack",
+            "--in",
+            bundle_b.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert!(!out_legacy_journal.status.success());
+    let err_legacy: serde_json::Value = serde_json::from_slice(&out_legacy_journal.stderr).unwrap();
+    assert_eq!(err_legacy["hint"], "bundle_identity_mismatch");
+
+    // 5. Same-identity interrupted restore journal (carrying all 3 owning identity fields) allows
+    //    Profile A to recover cleanly (even with a damaged mid-write mls-state.enc), while
+    //    refusing Profile B.
     let journal_a = format!(
         "agent_id={agent_a}\ndevice_id={dev_a}\ntrusted_origin={origin}\nstate_generation=0\npack_seq=1\n"
     );
     write_0600(&journal_path, journal_a.as_bytes());
-    write_0600(&dir_a.path().join("mls-state.enc"), b"truncated-mid-write");
     // Profile B is still refused against Profile A's journal.
     let out_b_foreign_journal = run_hgy(
         dir_a.path(),
@@ -1617,4 +1637,79 @@ fn bundle_refuses_foreign_profile_destinations_while_allowing_same_identity_jour
         String::from_utf8_lossy(&out_a_resume.stderr)
     );
     assert!(!journal_path.exists());
+
+    // 6. Actual companion dot-lock (`.watch-cursor.json.lock`), actual keystore last-error sidecar
+    //    (`keystore.json.hgy-last-error.json`), and default `keystore.json` / `mls-state.enc` /
+    //    `mls-state.enc.groups` paths when using custom same-home `--keystore`/`--mls-state` are
+    //    all protected from `bundle pack --out`.
+    for target_name in [
+        ".watch-cursor.json.lock",
+        ".unread-state.json.lock",
+        "keystore.json.hgy-last-error.json",
+    ] {
+        let collision = dir_a.path().join(target_name);
+        let out_col = run_hgy(
+            dir_a.path(),
+            pass,
+            &[
+                "bundle",
+                "pack",
+                "--out",
+                collision.to_str().unwrap(),
+                "--json",
+            ],
+        );
+        assert!(
+            !out_col.status.success(),
+            "pack --out targeting {target_name} must fail closed"
+        );
+        let err_col: serde_json::Value = serde_json::from_slice(&out_col.stderr).unwrap();
+        assert_eq!(
+            err_col["hint"], "bundle_path_collision",
+            "wrong hint for {target_name}: {err_col}"
+        );
+    }
+
+    // Custom same-home `--keystore alt-keystore.json --mls-state alt-mls.enc` still reserves
+    // default `keystore.json`, `mls-state.enc`, and `mls-state.enc.groups/*` against `--out`.
+    let alt_ks = dir_a.path().join("alt-keystore.json");
+    let alt_mls = dir_a.path().join("alt-mls.enc");
+    write_0600(&alt_ks, &ks_a_bytes);
+    for default_protected in [
+        dir_a.path().join("keystore.json"),
+        dir_a.path().join("mls-state.enc"),
+        dir_a
+            .path()
+            .join("mls-state.enc.groups")
+            .join("bad.hgbundle"),
+    ] {
+        let out_def = run_hgy(
+            dir_a.path(),
+            pass,
+            &[
+                "--keystore",
+                alt_ks.to_str().unwrap(),
+                "--mls-state",
+                alt_mls.to_str().unwrap(),
+                "bundle",
+                "pack",
+                "--first",
+                "--out",
+                default_protected.to_str().unwrap(),
+                "--json",
+            ],
+        );
+        assert!(
+            !out_def.status.success(),
+            "custom same-home pack --out targeting {} must fail closed",
+            default_protected.display()
+        );
+        let err_def: serde_json::Value = serde_json::from_slice(&out_def.stderr).unwrap();
+        assert_eq!(
+            err_def["hint"],
+            "bundle_path_collision",
+            "wrong hint for {}: {err_def}",
+            default_protected.display()
+        );
+    }
 }

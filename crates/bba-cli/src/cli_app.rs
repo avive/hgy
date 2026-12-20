@@ -325,6 +325,7 @@ pub async fn run_from_env() -> ExitCode {
                 || err.confirmed_payment_ledger_error().is_some()
                 || err.partial_mls_add_progress().is_some()
                 || err.item_card_preview().is_some()
+                || err.bundle_stale_context().is_some()
             {
                 let mut val = serde_json::to_value(&err.body).unwrap_or_else(|_| {
                     json!({
@@ -469,6 +470,21 @@ pub async fn run_from_env() -> ExitCode {
                         obj.insert(
                             "hooks_floor_warning".into(),
                             Value::String(warn.to_string()),
+                        );
+                    }
+                    if let Some(stale) = err.bundle_stale_context() {
+                        obj.insert(
+                            "local_generation".into(),
+                            Value::from(stale.local_generation),
+                        );
+                        obj.insert(
+                            "server_generation".into(),
+                            Value::from(stale.server_generation),
+                        );
+                        obj.insert("channel_id".into(), Value::String(stale.channel_id.clone()));
+                        obj.insert(
+                            "next_command".into(),
+                            Value::String(stale.next_command.clone()),
                         );
                     }
                     if let Some(cmd) = wallet_next_command {
@@ -4339,6 +4355,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     let mut token: Option<String> = None;
     let mut signup_token_alias: Option<String> = None;
     let mut code: Option<String> = None;
+    let mut defer_key_packages = false;
     while let Some(arg) = parser.next().map_err(parse_arg_err)? {
         if let Some(gf) = detect_global_flag(&arg) {
             drop(arg);
@@ -4349,6 +4366,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             Long("token") => token = Some(next_str(parser)?),
             Long("signup-token") => signup_token_alias = Some(next_str(parser)?),
             Long("code") => code = Some(next_str(parser)?),
+            Long("defer-key-packages") => defer_key_packages = true,
             other => return Err(unexpected_arg_err("verify", other)),
         }
     }
@@ -4620,13 +4638,20 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     };
 
     // Publish initial PQ-MLS KeyPackages immediately after verification so peers can start a 1:1
-    // encrypted DM without requiring a separate manual sync step. Keep best-effort so a transient
-    // network error after verification never hides the already-persisted account credentials, and
-    // sanitize/frame the warning so untrusted server text never injects raw newlines or breaks the
-    // single-line JSON stderr contract under `--json`.
-    if let Err(kp_err) =
-        mls_sync::MlsSession::ensure_key_packages_best_effort(opts, &client, &mut updated_ks, pass)
-            .await
+    // encrypted DM without requiring a separate manual sync step — unless `--defer-key-packages`
+    // was requested so ephemeral state-bundle setups can stage KeyPackages in `hgy bundle pack
+    // --first` and publish them strictly after durable bundle storage accepts the bundle. Keep
+    // best-effort so a transient network error after verification never hides the already-persisted
+    // account credentials, and sanitize/frame the warning so untrusted server text never injects
+    // raw newlines or breaks the single-line JSON stderr contract under `--json`.
+    if !defer_key_packages
+        && let Err(kp_err) = mls_sync::MlsSession::ensure_key_packages_best_effort(
+            opts,
+            &client,
+            &mut updated_ks,
+            pass,
+        )
+        .await
     {
         let safe_code = kp_err.body.code.wire_name();
         let safe_detail: String = kp_err

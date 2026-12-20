@@ -1701,9 +1701,14 @@ pub(super) async fn read_private_feed_sources(
                                 // this read, even while catching up (Doc 07 §1.5.3), unless
                                 // already printed in an earlier catch-up pass on this device or
                                 // synced from another device.
-                                let is_past_gen_unreadable = val["decrypt_status"].as_str()
-                                    == Some("unavailable_past_generation_forward_secrecy");
-                                if timer_id_set.contains(mid) || is_past_gen_unreadable {
+                                let is_unreadable_or_uncached_own = matches!(
+                                    val["decrypt_status"].as_str(),
+                                    Some(
+                                        "unavailable_past_generation_forward_secrecy"
+                                            | "sent_by_this_device_uncached"
+                                    )
+                                );
+                                if timer_id_set.contains(mid) || is_unreadable_or_uncached_own {
                                     if prior_catchup_printed.contains(&evt_raw) {
                                         ctx.suppressed_shown_timers.insert(evt_raw);
                                         max_suppressed_catchup_timer =

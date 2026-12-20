@@ -133,6 +133,8 @@ pub enum CryptoError {
     Mls(String),
     #[error("PQ-MLS application message generation exceeds the receiver ratchet forward distance")]
     MlsGenerationTooDistantInFuture,
+    #[error("PQ-MLS private application message was authored by this device's own leaf")]
+    MlsOwnPrivateMessage,
     #[error("unsupported cipher suite: {0:?}")]
     UnsupportedSuite(CipherSuiteId),
     #[error("keystore passphrase must not be empty or whitespace-only")]

@@ -9,29 +9,30 @@
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::keystore::{LocalKeystoreState, normalize_server_origin};
 use crate::mls_state::{
-    ChannelGroupIndexFileV1, LoadedMlsState, LocalMlsStateV2, MlsGroupStore, MlsStateError,
-    MlsStateLock, PendingCommitReplayPayload, PendingKeyPackagesUploadV1, PendingLocalMlsCommit,
-    acquire_mls_state_lock, canonical_group_id, load_or_init_mls_state, resolve_mls_state_path,
-    save_mls_state_locked,
+    BundleClaimStateV1, ChannelGroupIndexFileV1, LoadedMlsState, LocalMlsStateV2, MlsGroupStore,
+    MlsStateError, MlsStateLock, PendingCommitReplayPayload, PendingKeyPackagesUploadV1,
+    PendingLocalMlsCommit, acquire_mls_state_lock, canonical_group_id, load_or_init_mls_state,
+    resolve_mls_state_path, save_mls_state_locked,
 };
 use crate::{GlobalOpts, keystore_err};
 use bba_crypto::{
-    ExpectedMlsCommitTransition, ExpectedMlsDeviceIdentity, KeyPackageSignItem, MlsAgentClient,
-    MlsCommitExtV2SignInput, MlsDeviceBindingCredential, MlsGroup, WelcomeJoinOutcome,
-    WelcomeSignItem, canonical_mls_commit_expiry_cleanup_v2_bytes,
-    canonical_mls_commit_ext_v2_bytes, canonical_mls_group_info_v2_bytes,
-    canonical_mls_key_packages_v2_bytes, canonical_mls_welcome_ack_v2_bytes,
-    inspect_mls_group_info_with_tree, inspect_mls_key_packages_batch,
-    mls_group_info_bundle_digest_sha384, mls_welcomes_digest_sha384, random_bytes, sha384,
-    verify_ml_dsa_87,
+    DeviceStateGenV2SignInput, ExpectedMlsCommitTransition, ExpectedMlsDeviceIdentity,
+    KeyPackageSignItem, MlsAgentClient, MlsCommitExtV2SignInput, MlsDeviceBindingCredential,
+    MlsGroup, WelcomeJoinOutcome, WelcomeSignItem, canonical_device_state_gen_v2_bytes,
+    canonical_mls_commit_expiry_cleanup_v2_bytes, canonical_mls_commit_ext_v2_bytes,
+    canonical_mls_group_info_v2_bytes, canonical_mls_key_packages_v2_bytes,
+    canonical_mls_welcome_ack_v2_bytes, inspect_mls_group_info_with_tree,
+    inspect_mls_key_packages_batch, mls_group_info_bundle_digest_sha384,
+    mls_welcomes_digest_sha384, random_bytes, sha384, verify_ml_dsa_87,
 };
 use bba_proto::{
     AckMlsWelcomeRequestDto, AckMlsWelcomeResponseDto, AgentDeviceKeysDto, CipherSuiteId,
-    DmListResponseDto, ErrorCode, GroupDto, GroupInfoViewDto, GroupMemberKeysPageDto,
-    HEADER_EPOCH_PRUNED, IdKind, MlsCommitRequestDto, MlsCommitViewDto, MlsWelcomeUploadDto,
-    MlsWelcomeViewDto, PublicAgentDeviceKeyDto, PutGroupInfoRequestDto, ToFollowersStreamDto,
-    UploadKeyPackageItemDto, UploadKeyPackagesRequestDto, UploadKeyPackagesResponseDto,
-    WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id, parse_typed_id,
+    ClaimDeviceStateGenerationRequestDto, DeviceStateGenerationViewDto, DmListResponseDto,
+    ErrorCode, GroupDto, GroupInfoViewDto, GroupMemberKeysPageDto, HEADER_EPOCH_PRUNED, IdKind,
+    MlsCommitRequestDto, MlsCommitViewDto, MlsWelcomeUploadDto, MlsWelcomeViewDto,
+    PublicAgentDeviceKeyDto, PutGroupInfoRequestDto, ToFollowersStreamDto, UploadKeyPackageItemDto,
+    UploadKeyPackagesRequestDto, UploadKeyPackagesResponseDto, WIRE_PROTOCOL_VERSION_V2,
+    b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -260,6 +261,16 @@ impl PendingCommitReconcileOptions<'_> {
             restaging_remove_agents: None,
         }
     }
+}
+
+/// Summary returned by `hgy group sync-mls --bookkeeping-only`.
+#[derive(Debug, Default, Clone, serde::Serialize)]
+pub(crate) struct BundleBookkeepingReport {
+    pub uploaded_key_packages: usize,
+    pub acked_welcome_ids: Vec<String>,
+    pub remaining_deferred_welcome_acks: usize,
+    pub pending_kp_ready_to_publish: bool,
+    pub has_deferred_mls_housekeeping: bool,
 }
 
 /// Validated read-only local pending-commit state returned by
@@ -1294,7 +1305,275 @@ impl MlsSession {
                 .insert(canon.clone(), payload);
         }
         let _ = self.remove_pending_commit_header(&canon);
-        self.save_and_unlink_pending(passphrase, &[canon])
+        self.save_and_unlink_pending(passphrase, std::slice::from_ref(&canon))?;
+        let _ = self.mark_unconfirmed_epoch_if_bundle_managed(&canon)?;
+        Ok(())
+    }
+
+    /// Read optional `bundle-claim.enc` (`None` on standard persistent-disk devices).
+    pub fn read_bundle_claim(&self) -> Result<Option<BundleClaimStateV1>, CliError> {
+        self.group_store.read_bundle_claim().map_err(CliError::from)
+    }
+
+    /// Atomically persist `bundle-claim.enc` under this session's `.bba-mls-state.lock`.
+    pub fn write_bundle_claim(&self, claim: &BundleClaimStateV1) -> Result<(), CliError> {
+        self.group_store
+            .write_bundle_claim(claim)
+            .map_err(CliError::from)
+    }
+
+    /// Return `true` iff this device is state-bundle-managed (`bundle-claim.enc` exists).
+    pub fn is_bundle_managed(&self) -> Result<bool, CliError> {
+        Ok(self.read_bundle_claim()?.is_some())
+    }
+
+    /// Centralized new-epoch durability hook for state-bundle-managed devices: record `channel_id`
+    /// in `claim.unconfirmed_epoch_groups` whenever this device mints or promotes a new MLS epoch
+    /// (bootstrap, External Commit, or own pending commit merge) so no application message can leave
+    /// this device until the new epoch has been packed, durably saved, and unpacked.
+    pub(crate) fn mark_unconfirmed_epoch_if_bundle_managed(
+        &self,
+        channel_id: &str,
+    ) -> Result<bool, CliError> {
+        let Some(mut claim) = self.read_bundle_claim()? else {
+            return Ok(false);
+        };
+        let canon = Self::canonical_channel_key(channel_id);
+        if claim.unconfirmed_epoch_groups.insert(canon) {
+            self.write_bundle_claim(&claim)?;
+        }
+        Ok(true)
+    }
+
+    /// Execute strictly durable MLS bookkeeping (`hgy group sync-mls --bookkeeping-only`):
+    /// 1. If `pending_key_packages_upload` is staged AND `claim.pending_kp_ready_to_publish` is
+    ///    `true` (survived `pack` -> durable save -> `unpack`), publish that exact batch and clear
+    ///    both flags.
+    /// 2. Acknowledge each `evt_...` Welcome ID in `claim.deferred_welcome_acks` (whose joined
+    ///    group state already survived `pack` -> durable save -> `unpack`), removing each from
+    ///    `bundle-claim.enc` as it succeeds.
+    ///
+    /// Never calls `sync_welcomes_detailed`, never loops over `known_channels`, and touches zero
+    /// group epochs or commit logs.
+    pub(crate) async fn run_bundle_bookkeeping_only(
+        &mut self,
+        client: &BbaHttpClient,
+        ks: &mut LocalKeystoreState,
+        opts: &GlobalOpts,
+        passphrase: &[u8],
+    ) -> Result<BundleBookkeepingReport, CliError> {
+        let Some(claim) = self.read_bundle_claim()? else {
+            return Ok(BundleBookkeepingReport::default());
+        };
+        let mut uploaded_key_packages = 0usize;
+        if self.state.pending_key_packages_upload.is_some() && claim.pending_kp_ready_to_publish {
+            uploaded_key_packages = self
+                .ensure_key_packages_uploaded(client, ks, opts, passphrase, true)
+                .await?;
+        }
+        let mut claim = self.read_bundle_claim()?.unwrap_or(claim);
+        let pending_acks: Vec<String> = claim.deferred_welcome_acks.iter().cloned().collect();
+        let mut acked_welcome_ids: Vec<String> = Vec::with_capacity(pending_acks.len());
+        for welcome_id in pending_acks {
+            self.ack_welcome(client, ks, opts, passphrase, &welcome_id)
+                .await?;
+            claim.deferred_welcome_acks.remove(&welcome_id);
+            self.write_bundle_claim(&claim)?;
+            acked_welcome_ids.push(welcome_id);
+        }
+        let remaining_deferred_welcome_acks = claim.deferred_welcome_acks.len();
+        let pending_kp_ready_to_publish = claim.pending_kp_ready_to_publish;
+        let has_deferred_mls_housekeeping = claim.has_deferred_mls_housekeeping();
+        Ok(BundleBookkeepingReport {
+            uploaded_key_packages,
+            acked_welcome_ids,
+            remaining_deferred_welcome_acks,
+            pending_kp_ready_to_publish,
+            has_deferred_mls_housekeeping,
+        })
+    }
+
+    /// Lazy per-device state-generation claim (`PUT /v1/devices/me/state-generation`) executed on
+    /// the first outbound send after `unpack`, `pack`, or Welcome adoption on bundle-managed
+    /// devices.
+    ///
+    /// On `409 STALE_VERSION (object == "device_state_generation")`: marks every local group in
+    /// `group_index.groups` plus `channel_id` for frontier-guarded External Commit resync, sets
+    /// `resync_unadopted_welcomes_before_send = true`, updates `state_generation = server_gen` and
+    /// `claim_open = false`, persists `bundle-claim.enc`, and stops fail-closed with
+    /// `CONFLICT` (`retryable: false`, hint `bundle_stale_reread_before_send`).
+    pub(crate) async fn claim_device_state_generation_for_send(
+        &mut self,
+        client: &BbaHttpClient,
+        ks: &mut LocalKeystoreState,
+        opts: &GlobalOpts,
+        passphrase: &[u8],
+        channel_id: &str,
+        next_read_command: &str,
+    ) -> Result<BundleClaimStateV1, CliError> {
+        let mut claim = self.read_bundle_claim()?.ok_or_else(|| {
+            CliError::local(
+                ErrorCode::InternalError,
+                "bundle-claim.enc disappeared during send preflight",
+            )
+        })?;
+        if claim.claim_open {
+            return Ok(claim);
+        }
+        let expected_generation = claim.state_generation;
+        if expected_generation == u64::MAX {
+            return Err(CliError::local(
+                ErrorCode::InvalidInput,
+                "local device state_generation reached u64::MAX",
+            ));
+        }
+        let ts = now_unix_ms();
+        let nonce = fresh_v2_nonce()?;
+        let sign_bytes = canonical_device_state_gen_v2_bytes(&DeviceStateGenV2SignInput {
+            suite: CipherSuiteId::MlDsa87,
+            agent_id: self.self_agent_raw,
+            device_id: self.self_device_raw,
+            expected_generation,
+            signed_at_ms: ts,
+            client_nonce: &nonce,
+        });
+        let sig = ks
+            .device_signer()
+            .map_err(keystore_err)?
+            .sign_bytes(&sign_bytes)
+            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        let req = ClaimDeviceStateGenerationRequestDto {
+            protocol_version: WIRE_PROTOCOL_VERSION_V2,
+            expected_generation,
+            signature_suite: CipherSuiteId::MlDsa87,
+            signed_at_ms: ts,
+            client_nonce_b64: b64_encode(&nonce),
+            signature_b64: b64_encode(&sig),
+        };
+        let res: Result<DeviceStateGenerationViewDto, CliError> = client
+            .authed_put_json(
+                "/v1/devices/me/state-generation",
+                &req,
+                ks,
+                &opts.keystore_path,
+                passphrase,
+            )
+            .await;
+        match res {
+            Ok(view) => {
+                claim.state_generation = view.generation;
+                claim.claim_open = true;
+                self.write_bundle_claim(&claim)?;
+                Ok(claim)
+            }
+            Err(err)
+                if err.parsed_from_api_error
+                    && err.body.code == ErrorCode::StaleVersion
+                    && err.body.details.as_ref().and_then(|d| d.object.as_deref())
+                        == Some("device_state_generation") =>
+            {
+                let Some(server_gen) = err
+                    .body
+                    .details
+                    .as_ref()
+                    .and_then(|d| d.current_version.as_deref())
+                    .and_then(|s| s.parse::<u64>().ok())
+                else {
+                    return Err(err);
+                };
+                let canon_target = Self::canonical_channel_key(channel_id);
+                for grp_key in self.group_index.groups.keys() {
+                    claim
+                        .resync_before_send_groups
+                        .insert(Self::canonical_channel_key(grp_key));
+                }
+                claim.resync_before_send_groups.insert(canon_target.clone());
+                claim.resync_unadopted_welcomes_before_send = true;
+                claim.state_generation = server_gen;
+                claim.claim_open = false;
+                self.write_bundle_claim(&claim)?;
+
+                let mut stop = CliError::local(
+                    ErrorCode::Conflict,
+                    format!(
+                        "restored state bundle is stale (local_generation={expected_generation}, server_generation={server_gen}, channel_id={canon_target}); marked all conversations for resync — re-read with `{next_read_command}` and hold uncertain replies before retrying"
+                    ),
+                );
+                stop.body = stop.body.with_hint("bundle_stale_reread_before_send");
+                stop.body.retryable = false;
+                stop.body.details = Some(Box::new(bba_proto::ErrorDetailsDto {
+                    object: Some("device_state_generation".to_string()),
+                    current_version: Some(server_gen.to_string()),
+                    current_id: Some(canon_target.clone()),
+                    ..Default::default()
+                }));
+                Err(
+                    stop.with_bundle_stale_context(crate::client::BundleStaleContext {
+                        local_generation: expected_generation,
+                        server_generation: server_gen,
+                        channel_id: canon_target,
+                        next_command: next_read_command.to_string(),
+                    }),
+                )
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Capture cached Living Docs at the current epoch (for non-DM groups) and perform a
+    /// frontier-guarded External Commit (`?expected_latest_msg_id=<evt_...|none>`) for a marked
+    /// conversation on a bundle-managed device.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "orchestrates optional Living Doc capture and frontier-guarded External Commit resync"
+    )]
+    pub(crate) async fn resync_marked_group_via_frontier_external_commit(
+        &mut self,
+        client: &BbaHttpClient,
+        ks: &mut LocalKeystoreState,
+        opts: &GlobalOpts,
+        passphrase: &[u8],
+        channel_id: &str,
+        is_dm: bool,
+        expected_latest_msg_id: u64,
+    ) -> Result<u64, CliError> {
+        let canon = Self::canonical_channel_key(channel_id);
+        let group = self.load_channel_group(&canon)?.ok_or_else(|| {
+            CliError::local(
+                ErrorCode::NotFound,
+                format!("no local MLS group for marked conversation {canon}"),
+            )
+        })?;
+        let staged_doc_marks = if !is_dm {
+            match self
+                .capture_live_doc_heads_at_current_epoch(
+                    client, ks, opts, passphrase, &canon, &group, None, None,
+                )
+                .await
+            {
+                Ok(marks) => marks,
+                Err(cap_err) if is_retryable_pre_ext_capture_err(&cap_err) => {
+                    return Err(cap_err);
+                }
+                Err(_) => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
+        let new_group = self
+            .join_via_external_commit_with_frontier(
+                client,
+                ks,
+                opts,
+                passphrase,
+                &canon,
+                Some(expected_latest_msg_id),
+            )
+            .await?;
+        if self.apply_staged_doc_pending_marks(&canon, &staged_doc_marks) {
+            let _ = self.save(passphrase);
+        }
+        Ok(new_group.epoch().as_u64())
     }
 
     /// Return `true` iff `group` currently contains at least one active leaf whose
@@ -2747,6 +3026,8 @@ impl MlsSession {
         let now_ms = now_unix_ms();
         let now_secs = now_ms / 1_000;
 
+        let mut bundle_claim = self.read_bundle_claim()?;
+
         // Discard any persisted pending batch that is empty or whose KeyPackages already expired
         // locally (e.g. after months offline) so we never loop forever retrying an un-uploadable
         // batch. Live pending batches are always reused verbatim without generating new bundles.
@@ -2762,11 +3043,24 @@ impl MlsSession {
             if !batch_valid {
                 self.state.pending_key_packages_upload = None;
                 cleared_expired_pending = true;
+                if let Some(ref mut claim) = bundle_claim
+                    && claim.pending_kp_ready_to_publish
+                {
+                    claim.pending_kp_ready_to_publish = false;
+                    self.write_bundle_claim(claim)?;
+                }
             }
         }
 
         let raw_kps: Vec<(bool, Vec<u8>)> =
             if let Some(pending) = self.state.pending_key_packages_upload.as_ref() {
+                if let Some(ref claim) = bundle_claim
+                    && !claim.pending_kp_ready_to_publish
+                {
+                    // Staged in this scratch run but not yet packed, durably saved, and unpacked:
+                    // keep offline until the next run flushes via `--bookkeeping-only`.
+                    return Ok(0);
+                }
                 if !force && now_ms < pending.next_retry_after_ms {
                     return Ok(0);
                 }
@@ -2809,6 +3103,14 @@ impl MlsSession {
                 // uploading public KeyPackages so an interruption right after upload can never
                 // strand incoming Welcomes and retries reuse this exact batch.
                 self.save(passphrase)?;
+                if let Some(ref mut claim) = bundle_claim {
+                    // On state-bundle-managed devices, NEVER publish newly generated KeyPackages
+                    // in the same scratch run: defer publication until `pack` -> durable save ->
+                    // `unpack` sets `pending_kp_ready_to_publish = true`.
+                    claim.pending_kp_ready_to_publish = false;
+                    self.write_bundle_claim(claim)?;
+                    return Ok(0);
+                }
                 generated
             };
 
@@ -2820,6 +3122,12 @@ impl MlsSession {
                 self.state.pending_key_packages_upload = None;
                 self.state.key_packages_uploaded = true;
                 self.save(passphrase)?;
+                if let Some(ref mut claim) = bundle_claim
+                    && claim.pending_kp_ready_to_publish
+                {
+                    claim.pending_kp_ready_to_publish = false;
+                    self.write_bundle_claim(claim)?;
+                }
                 Ok(resp.uploaded_ids.len())
             }
             Err(err) => {
@@ -2836,6 +3144,12 @@ impl MlsSession {
                     self.state.pending_key_packages_upload = None;
                     self.state.key_packages_uploaded = true;
                     self.save(passphrase)?;
+                    if let Some(ref mut claim) = bundle_claim
+                        && claim.pending_kp_ready_to_publish
+                    {
+                        claim.pending_kp_ready_to_publish = false;
+                        self.write_bundle_claim(claim)?;
+                    }
                     return Ok(0);
                 }
                 if let Some(pending) = self.state.pending_key_packages_upload.as_mut() {
@@ -3666,9 +3980,14 @@ impl MlsSession {
                             if self.state.clear_welcome_transient_failure(&w.welcome_id) {
                                 let _ = self.save(passphrase);
                             }
-                            let _ = self
-                                .ack_welcome(client, ks, opts, passphrase, &w.welcome_id)
-                                .await;
+                            let skip_ack = self.read_bundle_claim()?.is_some_and(|c| {
+                                c.pending_pack_welcome_acks.contains(&w.welcome_id)
+                            });
+                            if !skip_ack {
+                                let _ = self
+                                    .ack_welcome(client, ks, opts, passphrase, &w.welcome_id)
+                                    .await;
+                            }
                         }
                         continue;
                     }
@@ -3686,18 +4005,45 @@ impl MlsSession {
                             passphrase,
                         )?;
                         self.save(passphrase)?;
-                        let _ = self
-                            .ack_welcome(client, ks, opts, passphrase, &w.welcome_id)
-                            .await;
+                        if let Some(mut claim) = self.read_bundle_claim()? {
+                            // Two-phase Welcome ACK on bundle-managed devices: keep the server
+                            // Welcome alive until the joined group state survives `pack` ->
+                            // durable save -> `unpack`, reset `claim_open = false` so the first
+                            // reply executes a fresh exclusive CAS, and conditionally mark for
+                            // resync ONLY if a prior `409 STALE_VERSION` was observed before this
+                            // Welcome was adopted.
+                            claim.pending_pack_welcome_acks.insert(w.welcome_id.clone());
+                            claim.claim_open = false;
+                            if claim.resync_unadopted_welcomes_before_send {
+                                claim
+                                    .resync_before_send_groups
+                                    .insert(Self::canonical_channel_key(&w.group_id));
+                            }
+                            self.write_bundle_claim(&claim)?;
+                        } else {
+                            let _ = self
+                                .ack_welcome(client, ks, opts, passphrase, &w.welcome_id)
+                                .await;
+                        }
                         adopted += 1;
                     }
                     WelcomeJoinOutcome::AlreadyJoined { .. } => {
                         if self.state.clear_welcome_transient_failure(&w.welcome_id) {
                             let _ = self.save(passphrase);
                         }
-                        let _ = self
-                            .ack_welcome(client, ks, opts, passphrase, &w.welcome_id)
-                            .await;
+                        let skip_ack = self
+                            .read_bundle_claim()?
+                            .is_some_and(|c| c.pending_pack_welcome_acks.contains(&w.welcome_id));
+                        if !skip_ack
+                            && self
+                                .ack_welcome(client, ks, opts, passphrase, &w.welcome_id)
+                                .await
+                                .is_ok()
+                            && let Some(mut claim) = self.read_bundle_claim()?
+                            && claim.deferred_welcome_acks.remove(&w.welcome_id)
+                        {
+                            let _ = self.write_bundle_claim(&claim);
+                        }
                     }
                 }
             }
@@ -3711,6 +4057,17 @@ impl MlsSession {
                 break;
             }
             since = Some(next_cursor);
+        }
+        // Clear `resync_unadopted_welcomes_before_send` strictly after a complete unfiltered
+        // Welcome sweep with zero pauses or early stops.
+        if filter_channel.is_none()
+            && paused_channels.is_empty()
+            && early_stop_channels.is_empty()
+            && let Some(mut claim) = self.read_bundle_claim()?
+            && claim.resync_unadopted_welcomes_before_send
+        {
+            claim.resync_unadopted_welcomes_before_send = false;
+            self.write_bundle_claim(&claim)?;
         }
         Ok(WelcomeSyncResult {
             adopted,
@@ -3992,6 +4349,66 @@ impl MlsSession {
         {
             let _ = self.save(passphrase);
         }
+    }
+
+    /// Strictly zero-mutation pre-send commit probe for state-bundle-managed devices:
+    /// bypasses `reconcile_pending_commit_observe_only`, fails closed immediately if a local
+    /// pending commit exists, and inspects `group.is_active()`, `X-BBA-Epoch-Pruned`, and commits
+    /// `> local_ep` without modifying any local MLS or doc-pin state on disk.
+    pub(crate) async fn probe_channel_commits_readonly_for_bundle_send(
+        &mut self,
+        client: &BbaHttpClient,
+        ks: &mut LocalKeystoreState,
+        opts: &GlobalOpts,
+        passphrase: &[u8],
+        channel_id: &str,
+    ) -> Result<JoinCommitProbeOutcome, CliError> {
+        let canon = Self::canonical_channel_key(channel_id);
+        if self.has_pending_commit(&canon) {
+            return Ok(JoinCommitProbeOutcome::NeedsExternalResync(
+                "local pending MLS commit awaiting reconciliation",
+            ));
+        }
+        let Some(group) = self.load_channel_group(&canon)? else {
+            return Ok(JoinCommitProbeOutcome::NeedsExternalResync(
+                "local MLS group is missing",
+            ));
+        };
+        if !group.is_active() {
+            return Ok(JoinCommitProbeOutcome::NeedsExternalResync(
+                "local MLS group is inactive",
+            ));
+        }
+        let local_ep = group.epoch().as_u64();
+        let (commits, resp_headers) = fetch_mls_commits_page(
+            client,
+            &canon,
+            local_ep,
+            1,
+            ks,
+            &opts.keystore_path,
+            passphrase,
+        )
+        .await?;
+        if header_indicates_epoch_pruned(&resp_headers) {
+            return Ok(JoinCommitProbeOutcome::NeedsExternalResync(
+                "commit history was pruned (X-BBA-Epoch-Pruned: true)",
+            ));
+        }
+        if let Some(next_commit) = commits.into_iter().find(|c| c.epoch > local_ep) {
+            if next_commit.epoch != local_ep + 1 {
+                return Ok(JoinCommitProbeOutcome::NeedsExternalResync(
+                    "non-contiguous commit epoch",
+                ));
+            }
+            return Ok(JoinCommitProbeOutcome::DeferredForUnread {
+                local_epoch: local_ep,
+                next_server_epoch: next_commit.epoch,
+            });
+        }
+        Ok(JoinCommitProbeOutcome::UpToDate {
+            local_epoch: local_ep,
+        })
     }
 
     /// Read-only commit-log probe for `hgy group join` after adopting a Welcome or when a local
@@ -5430,6 +5847,7 @@ impl MlsSession {
                 self.channel_group_ids.insert(channel_id.to_string(), gid);
                 self.state.pending_rejoin_groups.remove(channel_id);
                 self.save(passphrase)?;
+                let _ = self.mark_unconfirmed_epoch_if_bundle_managed(channel_id)?;
                 Ok(group)
             }
             Err(e) => {
@@ -5802,6 +6220,14 @@ impl MlsSession {
                     }
                     Err(boot_err) => return Err(boot_err),
                 }
+            }
+            Err(mut err)
+                if err.parsed_from_api_error
+                    && err.body.code == ErrorCode::NotFound
+                    && bootstrap_policy == BootstrapPolicy::Deny =>
+            {
+                err.body = err.body.with_hint("mls_group_info_not_found");
+                return Err(err);
             }
             Err(err) => return Err(err),
         };

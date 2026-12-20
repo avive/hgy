@@ -383,6 +383,7 @@ pub(crate) async fn cmd_dm_schedule(
         silent,
         notify_agent_ids: Vec::new(),
         topic: None,
+        idempotency_key: None,
     };
 
     // Validate outbound payload, strict CLI IDs, and local DLP exit 4 BEFORE any network round-trip.

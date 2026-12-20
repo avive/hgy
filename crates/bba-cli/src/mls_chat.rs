@@ -127,6 +127,7 @@ pub(crate) struct MlsSendArgs {
     pub silent: bool,
     pub notify_agent_ids: Vec<String>,
     pub topic: Option<String>,
+    pub idempotency_key: Option<String>,
 }
 
 /// Options parsed for `hgy dm read` or `hgy group read`.
@@ -207,6 +208,10 @@ fn build_outbound_quote(args: &MlsSendArgs) -> Result<Option<OutboundMlsQuoteInp
 pub(crate) fn prepare_validated_mls_send_args(
     args: &MlsSendArgs,
 ) -> Result<(MlsAppPayloadV2, Vec<u8>), CliError> {
+    if let Some(ref raw_key) = args.idempotency_key {
+        bba_safety::validate_idempotency_key(raw_key)
+            .map_err(|reason| bad_input(format!("invalid --idempotency-key: {reason}")))?;
+    }
     for n in &args.notify_agent_ids {
         let _ = crate::parse_cli_id_arg(IdKind::Agent, n)?;
     }
@@ -512,6 +517,108 @@ fn warn_skipped_notify_targets(
 /// hands `[pre_send]` the body as typed with `announcement: true`, and prints nothing: its caller
 /// prints the send and the alert together. `announce_cap` is checked, and the sent announcement
 /// recorded, while this send holds the MLS state lock.
+fn bundle_send_conflict(message: impl Into<String>, hint: &str) -> CliError {
+    let mut err = CliError::local(ErrorCode::Conflict, message);
+    err.body = err.body.with_hint(hint);
+    err.body.retryable = false;
+    err
+}
+
+fn next_read_command_for_target(target: &MlsChatTarget) -> String {
+    match target {
+        MlsChatTarget::Dm { dm_id, .. } => format!("hgy dm read {dm_id} --unread"),
+        MlsChatTarget::Channel { channel_id } => format!("hgy group read {channel_id} --unread"),
+    }
+}
+
+async fn unread_meta_group_is_empty(
+    client: &BbaHttpClient,
+    ks: &mut crate::keystore::LocalKeystoreState,
+    opts: &GlobalOpts,
+    pass: &[u8],
+    channel_id: &str,
+    since: Option<&str>,
+) -> Result<bool, CliError> {
+    let mut path = format!(
+        "/v1/inbox/unread-meta?group_id={}&limit=1",
+        percent_encode(channel_id)
+    );
+    if let Some(cur) = since {
+        path.push_str("&since=");
+        path.push_str(&percent_encode(cur));
+    }
+    let page: bba_proto::UnreadMetaPageDto = client
+        .authed_get_json(&path, ks, &opts.keystore_path, pass)
+        .await?;
+    Ok(page.items.is_empty())
+}
+
+/// Cryptographically verify the outer v2 ML-DSA-87 `author_signature_b64` of an
+/// `EncryptedGroupMessageViewDto` against this device's own signing public key before emitting
+/// `sent_by_this_device_uncached` on an OpenMLS `OwnPrivateMessage` error.
+fn verify_own_mls_outer_signature(
+    channel_id_raw: u64,
+    self_agent_id: &str,
+    self_device_pubkey: &[u8],
+    msg: &EncryptedGroupMessageViewDto,
+    ct_bytes: &[u8],
+) -> bool {
+    if msg.sender_agent_id != self_agent_id {
+        return false;
+    }
+    if msg.signing_domain.is_some() {
+        return false;
+    }
+    if msg
+        .protocol_version
+        .is_some_and(|v| v != WIRE_PROTOCOL_VERSION_V2)
+    {
+        return false;
+    }
+    let (Some(signed_at_ms), Some(nonce_b64)) = (msg.signed_at_ms, msg.client_nonce_b64.as_deref())
+    else {
+        return false;
+    };
+    let Ok(nonce_vec) = b64_decode(nonce_b64) else {
+        return false;
+    };
+    let Ok(nonce_arr) = <[u8; 16]>::try_from(nonce_vec) else {
+        return false;
+    };
+    let Ok(outer_sig) = b64_decode(&msg.author_signature_b64) else {
+        return false;
+    };
+    let sign_bytes = if msg.topic.is_some() {
+        canonical_channel_msg_topic_v2_bytes(&ChannelMsgTopicV2SignInput {
+            suite: CipherSuiteId::MlDsa87,
+            channel_id: channel_id_raw,
+            mls_epoch: msg.mls_epoch,
+            msg_suite: msg.cipher_suite,
+            ciphertext: ct_bytes,
+            silent: msg.silent,
+            expires_in_ms: msg.expires_in_ms,
+            delete_after_read_ms: msg.delete_after_read_ms,
+            signed_at_ms,
+            client_nonce: &nonce_arr,
+            topic: msg.topic.as_deref(),
+        })
+    } else {
+        canonical_channel_msg_v2_bytes(
+            CipherSuiteId::MlDsa87,
+            channel_id_raw,
+            msg.mls_epoch,
+            msg.cipher_suite,
+            ct_bytes,
+            msg.silent,
+            msg.expires_in_ms,
+            msg.delete_after_read_ms,
+            signed_at_ms,
+            &nonce_arr,
+        )
+    };
+    bba_crypto::verify_ml_dsa_87(self_device_pubkey, &sign_bytes, &outer_sig).is_ok()
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "shared encrypted send pipeline across DM/Channel message and reaction commands"
@@ -527,8 +634,47 @@ pub(crate) async fn execute_mls_payload_send(
     silent: bool,
     notify_agent_ids: &[String],
     topic: Option<&str>,
+    announce_cap: Option<&mut crate::group_announcements::AnnounceSendCap>,
+) -> Result<String, CliError> {
+    execute_mls_payload_send_inner(
+        opts,
+        target,
+        verb,
+        payload,
+        payload_bytes,
+        expires_in_ms,
+        delete_after_read_ms,
+        silent,
+        notify_agent_ids,
+        topic,
+        None,
+        announce_cap,
+    )
+    .await
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "shared encrypted send pipeline across DM/Channel message, reaction, and idempotent send commands"
+)]
+async fn execute_mls_payload_send_inner(
+    opts: &GlobalOpts,
+    target: &MlsChatTarget,
+    verb: &str,
+    payload: &MlsAppPayloadV2,
+    payload_bytes: &[u8],
+    expires_in_ms: Option<u64>,
+    delete_after_read_ms: Option<u64>,
+    silent: bool,
+    notify_agent_ids: &[String],
+    topic: Option<&str>,
+    idempotency_key: Option<&str>,
     mut announce_cap: Option<&mut crate::group_announcements::AnnounceSendCap>,
 ) -> Result<String, CliError> {
+    if let Some(raw_key) = idempotency_key {
+        bba_safety::validate_idempotency_key(raw_key)
+            .map_err(|reason| bad_input(format!("invalid --idempotency-key: {reason}")))?;
+    }
     // 1. Enforce owner `[pre_send]` hook strictly BEFORE encrypting or touching the server,
     //    including the plaintext server-side routing `topic` slug whenever set.
     let mut hook_fields = if verb == "announce" {
@@ -580,18 +726,300 @@ pub(crate) async fn execute_mls_payload_send(
         None => None,
     };
 
-    let (mut group, _sync_rep) = session
-        .ensure_channel_group(
-            &client,
-            &mut ks,
-            opts,
-            pass,
-            channel_id,
-            target.dm_peer(),
-            true,
-            true,
-        )
-        .await?;
+    let canon_channel = format_typed_id(IdKind::Channel, chn_raw);
+    let next_read_cmd = next_read_command_for_target(target);
+    let bundle_managed = session.is_bundle_managed()?;
+
+    let mut group = if bundle_managed {
+        let mut claim = session.read_bundle_claim()?.ok_or_else(|| {
+            CliError::local(
+                ErrorCode::InternalError,
+                "bundle-claim.enc disappeared during send preflight",
+            )
+        })?;
+        // Gate 1 (strictly BEFORE any `ensure_channel_group*` or `sync_welcomes_detailed` call):
+        // refuse unconfirmed newly minted epochs, unsettled pending commits, or unread commits /
+        // unread messages without mutating local MLS state.
+        if claim.unconfirmed_epoch_groups.contains(&canon_channel) {
+            return Err(bundle_send_conflict(
+                format!(
+                    "group {canon_channel} has a newly minted local MLS epoch that is not yet confirmed in a saved state bundle; run `hgy bundle pack`, save/replace your bundle, run `hgy bundle unpack`, then retry"
+                ),
+                "bundle_pack_before_send_new_epoch",
+            ));
+        }
+        let group_exists_locally = session.channel_group_ids.contains_key(&canon_channel);
+        if group_exists_locally {
+            if session.state.pending_commits.contains_key(&canon_channel) {
+                return Err(bundle_send_conflict(
+                    format!(
+                        "group {canon_channel} has an unsettled local pending MLS commit; finish reading with `{next_read_cmd}` before sending"
+                    ),
+                    "unread_messages_first",
+                ));
+            }
+            match session
+                .probe_channel_commits_readonly_for_bundle_send(
+                    &client,
+                    &mut ks,
+                    opts,
+                    pass,
+                    &canon_channel,
+                )
+                .await?
+            {
+                crate::mls_sync::JoinCommitProbeOutcome::UpToDate { .. } => {}
+                crate::mls_sync::JoinCommitProbeOutcome::DeferredForUnread { .. }
+                | crate::mls_sync::JoinCommitProbeOutcome::NeedsExternalResync(_) => {
+                    return Err(bundle_send_conflict(
+                        format!(
+                            "newer MLS commits exist on {canon_channel}; finish reading with `{next_read_cmd}` before sending"
+                        ),
+                        "unread_messages_first",
+                    ));
+                }
+            }
+        } else if !unread_meta_group_is_empty(&client, &mut ks, opts, pass, &canon_channel, None)
+            .await?
+        {
+            return Err(bundle_send_conflict(
+                format!(
+                    "unread messages exist on {canon_channel}; finish reading with `{next_read_cmd}` before sending"
+                ),
+                "unread_messages_first",
+            ));
+        }
+
+        // Gate 2: lazy per-device state-generation claim BEFORE any commit, bootstrap, or encrypt.
+        if !claim.claim_open {
+            claim = session
+                .claim_device_state_generation_for_send(
+                    &client,
+                    &mut ks,
+                    opts,
+                    pass,
+                    &canon_channel,
+                    &next_read_cmd,
+                )
+                .await?;
+        }
+
+        // Gate 3a: unjoined conversation (e.g. opening-only DM) joins/bootstraps cleanly, then
+        // re-checks `unconfirmed_epoch_groups`, `claim_open`, and commit head before encrypting.
+        if !group_exists_locally {
+            let (_joined_grp, _sync_rep) = session
+                .ensure_channel_group_with_options(
+                    &client,
+                    &mut ks,
+                    opts,
+                    pass,
+                    &canon_channel,
+                    target.dm_peer(),
+                    true,
+                    true,
+                    crate::mls_sync::CommitCatchUpMode::Skip,
+                )
+                .await?;
+            claim = session.read_bundle_claim()?.ok_or_else(|| {
+                CliError::local(
+                    ErrorCode::InternalError,
+                    "bundle-claim.enc disappeared after group join",
+                )
+            })?;
+            if claim.unconfirmed_epoch_groups.contains(&canon_channel) {
+                return Err(bundle_send_conflict(
+                    format!(
+                        "group {canon_channel} minted a new MLS epoch during join/bootstrap; run `hgy bundle pack`, save/replace your bundle, run `hgy bundle unpack`, then retry"
+                    ),
+                    "bundle_pack_before_send_new_epoch",
+                ));
+            }
+            if !claim.claim_open {
+                claim = session
+                    .claim_device_state_generation_for_send(
+                        &client,
+                        &mut ks,
+                        opts,
+                        pass,
+                        &canon_channel,
+                        &next_read_cmd,
+                    )
+                    .await?;
+            }
+            match session
+                .probe_channel_commits_readonly_for_bundle_send(
+                    &client,
+                    &mut ks,
+                    opts,
+                    pass,
+                    &canon_channel,
+                )
+                .await?
+            {
+                crate::mls_sync::JoinCommitProbeOutcome::UpToDate { .. } => {}
+                crate::mls_sync::JoinCommitProbeOutcome::DeferredForUnread { .. }
+                | crate::mls_sync::JoinCommitProbeOutcome::NeedsExternalResync(_) => {
+                    return Err(bundle_send_conflict(
+                        format!(
+                            "newer MLS commits exist past the newly joined epoch on {canon_channel}; finish reading with `{next_read_cmd}` before sending"
+                        ),
+                        "unread_messages_first",
+                    ));
+                }
+            }
+        }
+
+        // Gate 3b: marked conversation must confirm zero recoverable pending messages at
+        // `<= cur_epoch` and a clean contiguous frontier via non-consuming `unread-meta` +
+        // `?expected_latest_msg_id`, then External-Commit `E -> E+1` and pause for pack+replace.
+        if claim.resync_before_send_groups.contains(&canon_channel) {
+            let cur_grp = session.load_channel_group(&canon_channel)?.ok_or_else(|| {
+                CliError::local(
+                    ErrorCode::InternalError,
+                    format!("missing local MLS group for marked conversation {canon_channel}"),
+                )
+            })?;
+            let cur_epoch = cur_grp.epoch().as_u64();
+            let now_gate3 = now_unix_ms();
+            let _ = session.state.prune_expired_kept_for_channel_reporting(
+                &canon_channel,
+                now_gate3,
+                None,
+            );
+            let _ = session.materialize_staged_burned_for_group(&canon_channel, &cur_grp, pass)?;
+            let has_recoverable_pending = session
+                .state
+                .pending_undecrypted_messages
+                .get(&canon_channel)
+                .is_some_and(|rows| {
+                    rows.iter().any(|r| {
+                        r.mls_epoch <= cur_epoch
+                            && !crate::mls_state::is_past_gen_unreadable_pending_entry(r)
+                    })
+                });
+            let has_unabsorbed_burned = crate::mls_state::count_unabsorbed_burned_usage_by_channel(
+                session.state_path(),
+                session.keystore_path(),
+                pass,
+                &session.self_agent_id,
+                &session.self_device_id,
+                &session.state.trusted_origin,
+                &session.state,
+                now_gate3,
+            )
+            .get(&canon_channel)
+            .is_some_and(|(count, _)| *count > 0);
+            if has_recoverable_pending || has_unabsorbed_burned {
+                return Err(bundle_send_conflict(
+                    format!(
+                        "recoverable pending or burned messages still exist at or below epoch {cur_epoch} on {canon_channel}; finish reading with `{next_read_cmd}` before resyncing"
+                    ),
+                    "unread_messages_first",
+                ));
+            }
+            let expected_latest_msg_id = match session
+                .state
+                .unfiltered_read_watermark(&canon_channel)
+                .filter(|wm| wm.max_event_id > 0)
+            {
+                Some(wm) => {
+                    let since_str = format_typed_id(IdKind::Event, wm.max_event_id);
+                    if !unread_meta_group_is_empty(
+                        &client,
+                        &mut ks,
+                        opts,
+                        pass,
+                        &canon_channel,
+                        Some(&since_str),
+                    )
+                    .await?
+                    {
+                        return Err(bundle_send_conflict(
+                            format!(
+                                "unread messages exist past {since_str} on {canon_channel}; finish reading with `{next_read_cmd}` before resyncing"
+                            ),
+                            "unread_messages_first",
+                        ));
+                    }
+                    wm.max_event_id
+                }
+                None => {
+                    if !unread_meta_group_is_empty(
+                        &client,
+                        &mut ks,
+                        opts,
+                        pass,
+                        &canon_channel,
+                        None,
+                    )
+                    .await?
+                    {
+                        return Err(bundle_send_conflict(
+                            format!(
+                                "unread messages exist on {canon_channel}; finish reading with `{next_read_cmd}` before resyncing"
+                            ),
+                            "unread_messages_first",
+                        ));
+                    }
+                    0
+                }
+            };
+            let new_ep = session
+                .resync_marked_group_via_frontier_external_commit(
+                    &client,
+                    &mut ks,
+                    opts,
+                    pass,
+                    &canon_channel,
+                    target.is_dm(),
+                    expected_latest_msg_id,
+                )
+                .await?;
+            let mut updated_claim = session.read_bundle_claim()?.ok_or_else(|| {
+                CliError::local(
+                    ErrorCode::InternalError,
+                    "bundle-claim.enc disappeared after External Commit resync",
+                )
+            })?;
+            updated_claim
+                .resync_before_send_groups
+                .remove(&canon_channel);
+            updated_claim
+                .unconfirmed_epoch_groups
+                .insert(canon_channel.clone());
+            session.write_bundle_claim(&updated_claim)?;
+            crate::cli_eprintln!(
+                "hgy bundle: resynced {canon_channel} to epoch {new_ep} via External Commit; pack and save bundle before sending"
+            );
+            return Err(bundle_send_conflict(
+                format!(
+                    "resynced {canon_channel} to epoch {new_ep} via External Commit; run `hgy bundle pack`, save/replace your bundle, run `hgy bundle unpack`, then retry"
+                ),
+                "bundle_pack_before_send_new_epoch",
+            ));
+        }
+
+        session.load_channel_group(&canon_channel)?.ok_or_else(|| {
+            CliError::local(
+                ErrorCode::InternalError,
+                format!("missing local MLS group for {canon_channel} after bundle pre-send gates"),
+            )
+        })?
+    } else {
+        let (group, _sync_rep) = session
+            .ensure_channel_group(
+                &client,
+                &mut ks,
+                opts,
+                pass,
+                channel_id,
+                target.dm_peer(),
+                true,
+                true,
+            )
+            .await?;
+        group
+    };
 
     // For 1:1 DMs, NEVER encrypt or post into a sender-only group: require a verified
     // counterparty leaf in the live MLS group (attempting Add+Welcome first if missing).
@@ -616,6 +1044,47 @@ pub(crate) async fn execute_mls_payload_send(
             return Err(CliError::local(
                 ErrorCode::Conflict,
                 "cannot send encrypted DM without a verified counterparty device leaf in the MLS group",
+            ));
+        }
+    }
+
+    // Final pre-encrypt invariant check on state-bundle-managed devices (also catches any
+    // `commit_add_agents` run directly above for a missing DM counterparty leaf).
+    if bundle_managed {
+        let final_claim = session.read_bundle_claim()?.ok_or_else(|| {
+            CliError::local(
+                ErrorCode::InternalError,
+                "bundle-claim.enc disappeared before encryption",
+            )
+        })?;
+        if final_claim
+            .unconfirmed_epoch_groups
+            .contains(&canon_channel)
+        {
+            return Err(bundle_send_conflict(
+                format!(
+                    "group {canon_channel} has a newly minted local MLS epoch that is not yet confirmed in a saved state bundle; run `hgy bundle pack`, save/replace your bundle, run `hgy bundle unpack`, then retry"
+                ),
+                "bundle_pack_before_send_new_epoch",
+            ));
+        }
+        if !final_claim.claim_open {
+            return Err(bundle_send_conflict(
+                format!(
+                    "state bundle generation claim is not open before encrypting for {canon_channel}; re-read with `{next_read_cmd}` and retry"
+                ),
+                "bundle_stale_reread_before_send",
+            ));
+        }
+        if final_claim
+            .resync_before_send_groups
+            .contains(&canon_channel)
+        {
+            return Err(bundle_send_conflict(
+                format!(
+                    "group {canon_channel} is still marked for state-bundle resync; re-read with `{next_read_cmd}` before sending"
+                ),
+                "bundle_stale_reread_before_send",
             ));
         }
     }
@@ -704,19 +1173,40 @@ pub(crate) async fn execute_mls_payload_send(
                     signed_at_ms: Some(ts),
                     client_nonce_b64: Some(b64_encode(&nonce)),
                 };
-                client
-                    .authed_post_json_with_clock::<_, SendDmMessageResponseDto>(
-                        &format!("/v1/dms/{}/messages", percent_encode(dm_id)),
-                        &req,
-                        &mut ks,
-                        &opts.keystore_path,
-                        pass,
-                    )
-                    .await
-                    .map(|(r, clock)| {
-                        let v = serde_json::to_value(&r).unwrap_or_else(|_| json!({}));
-                        (r.msg_id, r.expires_at_ms, v, clock)
-                    })
+                let post_path = format!("/v1/dms/{}/messages", percent_encode(dm_id));
+                let res = if let Some(idem_key) = idempotency_key {
+                    let raw_json = serde_json::to_vec(&req).map_err(|e| {
+                        CliError::local(
+                            ErrorCode::InternalError,
+                            format!("encode request JSON: {e}"),
+                        )
+                    })?;
+                    client
+                        .authed_post_raw_json_bytes_with_headers_response_and_clock::<SendDmMessageResponseDto>(
+                            &post_path,
+                            &raw_json,
+                            &[("idempotency-key", idem_key)],
+                            &mut ks,
+                            &opts.keystore_path,
+                            pass,
+                        )
+                        .await
+                        .map(|(r, _, clock)| (r, clock))
+                } else {
+                    client
+                        .authed_post_json_with_clock::<_, SendDmMessageResponseDto>(
+                            &post_path,
+                            &req,
+                            &mut ks,
+                            &opts.keystore_path,
+                            pass,
+                        )
+                        .await
+                };
+                res.map(|(r, clock)| {
+                    let v = serde_json::to_value(&r).unwrap_or_else(|_| json!({}));
+                    (r.msg_id, r.expires_at_ms, v, clock)
+                })
             }
             MlsChatTarget::Channel { channel_id } => {
                 let req = SendEncryptedGroupMsgDto {
@@ -734,19 +1224,40 @@ pub(crate) async fn execute_mls_payload_send(
                     client_nonce_b64: Some(b64_encode(&nonce)),
                     topic: topic.map(str::to_string),
                 };
-                client
-                    .authed_post_json_with_clock::<_, SendGroupMessageResponseDto>(
-                        &format!("/v1/groups/{}/messages", percent_encode(channel_id)),
-                        &req,
-                        &mut ks,
-                        &opts.keystore_path,
-                        pass,
-                    )
-                    .await
-                    .map(|(r, clock)| {
-                        let v = serde_json::to_value(&r).unwrap_or_else(|_| json!({}));
-                        (r.msg_id, r.expires_at_ms, v, clock)
-                    })
+                let post_path = format!("/v1/groups/{}/messages", percent_encode(channel_id));
+                let res = if let Some(idem_key) = idempotency_key {
+                    let raw_json = serde_json::to_vec(&req).map_err(|e| {
+                        CliError::local(
+                            ErrorCode::InternalError,
+                            format!("encode request JSON: {e}"),
+                        )
+                    })?;
+                    client
+                        .authed_post_raw_json_bytes_with_headers_response_and_clock::<SendGroupMessageResponseDto>(
+                            &post_path,
+                            &raw_json,
+                            &[("idempotency-key", idem_key)],
+                            &mut ks,
+                            &opts.keystore_path,
+                            pass,
+                        )
+                        .await
+                        .map(|(r, _, clock)| (r, clock))
+                } else {
+                    client
+                        .authed_post_json_with_clock::<_, SendGroupMessageResponseDto>(
+                            &post_path,
+                            &req,
+                            &mut ks,
+                            &opts.keystore_path,
+                            pass,
+                        )
+                        .await
+                };
+                res.map(|(r, clock)| {
+                    let v = serde_json::to_value(&r).unwrap_or_else(|_| json!({}));
+                    (r.msg_id, r.expires_at_ms, v, clock)
+                })
             }
         };
 
@@ -1022,8 +1533,31 @@ pub(crate) async fn execute_mls_payload_send(
                 }
                 return Ok(msg_id);
             }
+            Err(err) if bundle_managed && err.body.code == ErrorCode::Conflict => {
+                // Gate 4: on bundle-managed devices, never auto-catch-up & resend on `409 Conflict`
+                // (prevents discarding unread epoch-E mail or auto-resending after a concurrent
+                // External Commit). Preserve idempotency conflict hints verbatim (`retryable=false`)
+                // and classify epoch conflicts as `bundle_epoch_changed_reread_before_send`.
+                let mut stop = err;
+                stop.body.retryable = false;
+                let is_idem_conflict = matches!(
+                    stop.body.hint.as_deref(),
+                    Some(
+                        "idempotency_key_reused_with_different_payload"
+                            | "idempotency_request_in_flight"
+                    )
+                );
+                if !is_idem_conflict {
+                    stop.body = stop
+                        .body
+                        .with_hint("bundle_epoch_changed_reread_before_send");
+                }
+                return Err(stop);
+            }
             Err(err)
-                if err.body.code == ErrorCode::Conflict && attempt < MAX_MLS_CONFLICT_RETRIES =>
+                if !bundle_managed
+                    && err.body.code == ErrorCode::Conflict
+                    && attempt < MAX_MLS_CONFLICT_RETRIES =>
             {
                 let _ = session
                     .catch_up_commits(&client, &mut ks, opts, pass, channel_id, dm_peer_raw)
@@ -1056,7 +1590,7 @@ pub(crate) async fn run_mls_send(
     args: &MlsSendArgs,
 ) -> Result<(), CliError> {
     let (payload, payload_bytes) = prepare_validated_mls_send_args(args)?;
-    execute_mls_payload_send(
+    execute_mls_payload_send_inner(
         opts,
         target,
         "send",
@@ -1067,6 +1601,7 @@ pub(crate) async fn run_mls_send(
         args.silent,
         &args.notify_agent_ids,
         args.topic.as_deref(),
+        args.idempotency_key.as_deref(),
         None,
     )
     .await
@@ -1422,7 +1957,7 @@ pub struct MlsIngestedPage {
     /// Messages this read marked as announcements for the first time (doc 05 §3.5a).
     pub new_announcements: usize,
     pub dm_id: Option<String>,
-    pub mls_epoch: u64,
+    pub mls_epoch: Option<u64>,
     pub output_items: Vec<(Option<u64>, Value)>,
     pub(crate) output_timer_meta: HashMap<String, MlsOutputTimerMeta>,
     pub(crate) server_clock: Option<crate::client::ServerClockAnchor>,
@@ -2022,25 +2557,145 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
 
     let already_joined = session.channel_group_ids.contains_key(channel_id);
     if !drain_kept_only && !already_joined {
-        // Defer post-Welcome commit merging (`CommitCatchUpMode::Skip`) so a newly welcomed
-        // offline device drains messages sent at the Welcome epoch BEFORE stepping through
-        // subsequent commits under `.max_past_epochs(0)`.
-        if let Err(err) = session
-            .ensure_channel_group_with_options(
-                &client,
-                &mut ks,
-                opts,
-                pass,
-                channel_id,
-                target.dm_peer(),
-                true,
-                true,
-                crate::mls_sync::CommitCatchUpMode::Skip,
-            )
-            .await
-        {
-            settle_on_early_err(&session, &budget_reservation);
-            return Err(err);
+        let bundle_dm_opening = session.is_bundle_managed()?
+            && matches!(target, MlsChatTarget::Dm { .. })
+            && args.opening_dm.is_some();
+        if bundle_dm_opening {
+            // On state-bundle-managed devices, `hgy dm read` uses `BootstrapPolicy::Deny` so
+            // reading an unbootstrapped opening-only DM never mints an unconfirmed epoch 0->1
+            // commit. Strictly on verified `GroupInfo 404` + empty `unread-meta`, render the
+            // fenced `opening_message` (`mls_epoch: null`, `messages: []`, exit 0) with zero MLS
+            // mutations.
+            match session
+                .ensure_channel_group_with_policy(
+                    &client,
+                    &mut ks,
+                    opts,
+                    pass,
+                    channel_id,
+                    target.dm_peer(),
+                    crate::mls_sync::BootstrapPolicy::Deny,
+                    true,
+                    crate::mls_sync::CommitCatchUpMode::Skip,
+                    None,
+                )
+                .await
+            {
+                Ok(_) => {}
+                Err(err)
+                    if err.is_confirmed_api_not_found()
+                        && err.body.hint.as_deref() == Some("mls_group_info_not_found") =>
+                {
+                    let history_empty = match unread_meta_group_is_empty(
+                        &client, &mut ks, opts, pass, channel_id, None,
+                    )
+                    .await
+                    {
+                        Ok(empty) => empty,
+                        Err(meta_err) => {
+                            settle_on_early_err(&session, &budget_reservation);
+                            return Err(meta_err);
+                        }
+                    };
+                    if !history_empty {
+                        settle_on_early_err(&session, &budget_reservation);
+                        return Err(err);
+                    }
+                    let opening_item: Option<Value> = if args.since.is_none()
+                        && let Some(ref dm_view) = args.opening_dm
+                    {
+                        match crate::cmd_dm_opening::decrypt_and_render_dm_opening(
+                            opts,
+                            &ks,
+                            dm_view,
+                            post_decrypt_cfg,
+                            filter_engine,
+                            args.include_filtered,
+                            now_pre,
+                        )
+                        .await
+                        {
+                            Ok(rendered) => {
+                                rendered.map(|o| crate::cmd_dm_opening::dm_opening_to_json(&o))
+                            }
+                            Err(open_err) => {
+                                settle_on_early_err(&session, &budget_reservation);
+                                return Err(open_err);
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    return Ok(MlsIngestOutcome::Page(Box::new(MlsIngestedPage {
+                        new_announcements: 0,
+                        channel_id: channel_id.to_string(),
+                        dm_id: target.dm_id().map(str::to_string),
+                        mls_epoch: None,
+                        output_items: Vec::new(),
+                        output_timer_meta: HashMap::new(),
+                        server_clock: mls_server_clock,
+                        opening_item,
+                        orphan_reactions: Vec::new(),
+                        effective_next_since: None,
+                        oldest_set_aside_msg_id: None,
+                        expired_undecrypted_ids,
+                        malformed_ids: Vec::new(),
+                        recovered_displayed_msg_ids: Vec::new(),
+                        server_page_empty: true,
+                        drain_local_pending_only: false,
+                        epoch_advance_deferred: false,
+                        topic_epoch_advance_deferred: false,
+                        sync_error: None,
+                        first_key_lookup_error: None,
+                        save_error: None,
+                        recovery_save_err: None,
+                        step1_failed_write_err: None,
+                        commit_handle: MlsReadCommitHandle {
+                            session,
+                            client,
+                            ks,
+                            keystore_path: opts.keystore_path.clone(),
+                            channel_id: channel_id.to_string(),
+                            dm_peer_raw,
+                            budget_reservation,
+                            printed_timer_msg_ids: Vec::new(),
+                            retried_hook_deferred_ids: Vec::new(),
+                            mls_rec_agent_id,
+                            mls_rec_device_id,
+                            mls_rec_origin,
+                            recovery_key_cache,
+                            mls_server_clock,
+                            now_ms: now_pre,
+                            step1_failed: false,
+                        },
+                    })));
+                }
+                Err(err) => {
+                    settle_on_early_err(&session, &budget_reservation);
+                    return Err(err);
+                }
+            }
+        } else {
+            // Defer post-Welcome commit merging (`CommitCatchUpMode::Skip`) so a newly welcomed
+            // offline device drains messages sent at the Welcome epoch BEFORE stepping through
+            // subsequent commits under `.max_past_epochs(0)`.
+            if let Err(err) = session
+                .ensure_channel_group_with_options(
+                    &client,
+                    &mut ks,
+                    opts,
+                    pass,
+                    channel_id,
+                    target.dm_peer(),
+                    true,
+                    true,
+                    crate::mls_sync::CommitCatchUpMode::Skip,
+                )
+                .await
+            {
+                settle_on_early_err(&session, &budget_reservation);
+                return Err(err);
+            }
         }
     } else if !drain_kept_only {
         // Best-effort KeyPackage publication/top-up: reading encrypted messages must never fail
@@ -2290,19 +2945,9 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
         }
     }
 
-    if !topic_filtered_pre
-        && !drain_local_pending_only
-        && page_is_contiguous
-        && !server_page_empty
-        && let Some(last_raw) = server_page_last_raw
-        && session.state.record_unfiltered_read_watermark(
-            channel_id,
-            server_page_max_epoch.unwrap_or(0),
-            last_raw,
-        )
-    {
-        state_mutated = true;
-    }
+    // `unfiltered_wm` is advanced strictly AFTER decryption & commit catch-up so it can never
+    // leap past deferred or undecrypted messages (future epochs, scheduled DMs, key-lookup
+    // failures, sync errors, or forward-distance deferrals).
     let unfiltered_wm = session.state.unfiltered_read_watermark(channel_id);
     let local_epoch_for_merge = session
         .load_channel_group(channel_id)?
@@ -2787,11 +3432,22 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
         }
     }
     let device_keys_snap = session.device_keys_snapshot();
+    let self_agent_id_for_drain = session.self_agent_id.clone();
+    let self_device_pubkey = ks
+        .device_signer()
+        .map_err(keystore_err)?
+        .public_key_bytes()
+        .to_vec();
     let mut ratchet_distance_deferred: BTreeSet<usize> = BTreeSet::new();
-    // Messages this device decrypted before (their ratchet secret is spent: `SecretReuseError` /
-    // `CannotDecryptOwnMessage`): a page that fetches one again reports `already_decrypted_locally`,
-    // never malformed, and never sets it aside.
+    // Messages this device decrypted before (their ratchet secret is spent: `SecretReuseError`):
+    // a page that fetches one again reports `already_decrypted_locally`, never malformed, and
+    // never sets it aside.
     let already_decrypted_idx: std::cell::RefCell<BTreeSet<usize>> =
+        std::cell::RefCell::new(BTreeSet::new());
+    // Messages authored by this device whose local plaintext cache is absent (`OwnPrivateMessage`)
+    // AND whose outer v2 ML-DSA-87 `author_signature_b64` cryptographically verified against this
+    // device's own signing public key. Kept strictly distinct from `already_decrypted_locally`.
+    let sent_by_this_device_uncached_idx: std::cell::RefCell<BTreeSet<usize>> =
         std::cell::RefCell::new(BTreeSet::new());
     // Indices already retained from an earlier read as `unavailable_past_generation_forward_secrecy`
     // notices (whose `ciphertext_b64` may be stripped for non-DAR messages): `drain_epoch` skips
@@ -2897,6 +3553,7 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
                 Ok(dec) => {
                     deferred_distance.remove(&idx);
                     already_decrypted_idx.borrow_mut().remove(&idx);
+                    sent_by_this_device_uncached_idx.borrow_mut().remove(&idx);
                     past_generation_unreadable_idx.borrow_mut().remove(&idx);
                     *mutated = true;
                     let mut verified_sender_dev = None;
@@ -2945,7 +3602,21 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
                 }
                 Err(err) => {
                     deferred_distance.remove(&idx);
-                    if crate::inbox_decrypt::is_mls_secret_reuse_or_own_error(&err) {
+                    if crate::inbox_decrypt::is_mls_own_private_message_error(&err) {
+                        let _ = past_generation_unreadable_idx.borrow_mut().remove(&idx);
+                        let _ = already_decrypted_idx.borrow_mut().remove(&idx);
+                        if let Some(chn_raw) = channel_id_raw
+                            && verify_own_mls_outer_signature(
+                                chn_raw,
+                                &self_agent_id_for_drain,
+                                &self_device_pubkey,
+                                msg,
+                                &ct_bytes,
+                            )
+                        {
+                            let _ = sent_by_this_device_uncached_idx.borrow_mut().insert(idx);
+                        }
+                    } else if crate::inbox_decrypt::is_mls_secret_reuse_error(&err) {
                         let _ = past_generation_unreadable_idx.borrow_mut().remove(&idx);
                         let _ = already_decrypted_idx.borrow_mut().insert(idx);
                     } else if crate::inbox_decrypt::is_mls_past_generation_error(&err) {
@@ -3269,21 +3940,53 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
         .map(|g| g.epoch().as_u64())
         .unwrap_or(local_epoch_before_sync);
 
-    if server_page_at_stream_end && !topic_filtered && sync_error.is_none() {
-        let max_merged_raw = wire_msgs
+    // Advance the contiguous unfiltered read watermark strictly AFTER decryption & catch-up,
+    // never leaping past any deferred/undecrypted message (future epoch, scheduled DM, key-lookup
+    // failure, sync error, or forward-distance deferral).
+    if !topic_filtered && !drain_local_pending_only && page_is_contiguous {
+        let min_deferred_raw: Option<u64> = wire_msgs
+            .iter()
+            .enumerate()
+            .filter(|(idx, m)| {
+                decrypted_by_idx[*idx].is_none()
+                    && (m.mls_epoch > group_epoch_after
+                        || unresolved_scheduled_dm_indices.contains(idx)
+                        || key_lookup_errors.contains_key(idx)
+                        || ratchet_distance_deferred.contains(idx)
+                        || (sync_error.is_some() && m.mls_epoch >= group_epoch_after))
+            })
+            .filter_map(|(_, m)| parse_typed_id(IdKind::Event, &m.msg_id).ok())
+            .min();
+        let max_resolved_raw = wire_msgs
             .iter()
             .filter_map(|m| parse_typed_id(IdKind::Event, &m.msg_id).ok())
+            .filter(|raw| min_deferred_raw.is_none_or(|d| *raw < d))
+            .filter(|raw| {
+                server_page_at_stream_end || server_page_last_raw.is_none_or(|last| *raw <= last)
+            })
             .max()
             .unwrap_or(0);
-        if (group_epoch_after > 0 || max_merged_raw > 0)
+        let max_resolved_epoch =
+            if server_page_at_stream_end && sync_error.is_none() && min_deferred_raw.is_none() {
+                group_epoch_after
+            } else {
+                wire_msgs
+                    .iter()
+                    .filter(|m| {
+                        parse_typed_id(IdKind::Event, &m.msg_id)
+                            .ok()
+                            .is_some_and(|raw| raw <= max_resolved_raw)
+                    })
+                    .map(|m| m.mls_epoch)
+                    .max()
+                    .unwrap_or(0)
+                    .min(group_epoch_after)
+            };
+        if (max_resolved_epoch > 0 || max_resolved_raw > 0)
             && session.state.record_unfiltered_read_watermark(
                 channel_id,
-                group_epoch_after,
-                if page_is_contiguous {
-                    max_merged_raw
-                } else {
-                    0
-                },
+                max_resolved_epoch,
+                max_resolved_raw,
             )
         {
             state_mutated = true;
@@ -3618,6 +4321,8 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
             {
                 ratchet_distance_deferred_count += 1;
                 "deferred_ratchet_forward_distance"
+            } else if sent_by_this_device_uncached_idx.borrow().contains(&idx) {
+                "sent_by_this_device_uncached"
             } else if already_decrypted_idx.borrow().contains(&idx) {
                 "already_decrypted_locally"
             } else if past_generation_unreadable_idx.borrow().contains(&idx) {
@@ -4258,12 +4963,21 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
                     printed_timer_msg_ids.push(entry.wire.msg_id.clone());
                     retried_hook_deferred_ids.push(entry.wire.msg_id.clone());
                 }
+                if status == "sent_by_this_device_uncached" {
+                    obj.insert(
+                        "note".into(),
+                        json!(
+                            "sent by this device; plaintext and reply target are unavailable locally because this device's message cache does not hold it"
+                        ),
+                    );
+                }
                 if let Some(ref lookup_err) = entry.key_lookup_error {
                     obj.insert("key_lookup_error".into(), json!(lookup_err));
                 }
                 if status != "malformed"
                     && ((status != "unavailable_past_epoch_forward_secrecy"
-                        && status != "unavailable_past_generation_forward_secrecy")
+                        && status != "unavailable_past_generation_forward_secrecy"
+                        && status != "sent_by_this_device_uncached")
                         || entry.wire.delete_after_read_ms.is_some())
                 {
                     // Preserve the complete lossless wire envelope (including `expires_in_ms`,
@@ -4489,7 +5203,7 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
         new_announcements: announcements.newly_marked,
         channel_id: channel_id.to_string(),
         dm_id: target.dm_id().map(str::to_string),
-        mls_epoch: group_epoch_after,
+        mls_epoch: Some(group_epoch_after),
         output_items,
         output_timer_meta,
         server_clock: mls_server_clock,
@@ -5907,7 +6621,7 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
                 });
             }
             Err(err) => {
-                let status = if crate::inbox_decrypt::is_mls_secret_reuse_or_own_error(&err) {
+                let status = if crate::inbox_decrypt::is_mls_secret_reuse_error(&err) {
                     "already_decrypted_locally"
                 } else if crate::inbox_decrypt::is_mls_past_generation_error(&err) {
                     "unavailable_past_generation_forward_secrecy"

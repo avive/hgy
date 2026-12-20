@@ -802,6 +802,42 @@ impl MlsSession {
                 pay_opts,
                 pre_pay_receipt,
                 false,
+                None,
+            )
+            .await?
+        {
+            ExternalJoinOutcome::ExternalCommit(group) => Ok(*group),
+            ExternalJoinOutcome::AdoptedWelcome { .. } => self
+                .load_channel_group(channel_id)?
+                .ok_or_else(|| CliError::local(ErrorCode::InternalError, "missing synced group")),
+        }
+    }
+
+    /// Variant of [`Self::join_via_external_commit`] passing optional
+    /// `?expected_latest_msg_id=<evt_...|none>` to abort atomically (`CONFLICT`,
+    /// `retryable: false`, hint `unread_messages_first`) if any newer live message exists on the
+    /// server above the caller's verified read frontier.
+    pub(crate) async fn join_via_external_commit_with_frontier(
+        &mut self,
+        client: &BbaHttpClient,
+        ks: &mut LocalKeystoreState,
+        opts: &GlobalOpts,
+        passphrase: &[u8],
+        channel_id: &str,
+        expected_latest_msg_id: Option<u64>,
+    ) -> Result<MlsGroup, CliError> {
+        match self
+            .join_via_external_commit_inner(
+                client,
+                ks,
+                opts,
+                passphrase,
+                channel_id,
+                None,
+                None,
+                None,
+                false,
+                expected_latest_msg_id,
             )
             .await?
         {
@@ -830,7 +866,7 @@ impl MlsSession {
         channel_id: &str,
     ) -> Result<ExternalJoinOutcome, CliError> {
         self.join_via_external_commit_inner(
-            client, ks, opts, passphrase, channel_id, None, None, None, true,
+            client, ks, opts, passphrase, channel_id, None, None, None, true, None,
         )
         .await
     }
@@ -880,6 +916,7 @@ impl MlsSession {
         pay_opts: Option<&InlinePayOpts>,
         mut pre_pay_receipt: Option<PrePayLedgerReceipt>,
         adopt_welcome_if_available: bool,
+        expected_latest_msg_id: Option<u64>,
     ) -> Result<ExternalJoinOutcome, CliError> {
         if let Err(e) = crate::hooks_runtime::load_hooks_config_for_opts(opts) {
             if let Some(r) = pre_pay_receipt.take() {
@@ -931,6 +968,22 @@ impl MlsSession {
             {
                 finalize_non_dispatch_err(&mut pre_pay_receipt, saw_conflict_after_dispatch);
                 return Err(e);
+            }
+            if expected_latest_msg_id.is_some()
+                && let Some(local_grp) = self.load_channel_group(channel_id)?
+                && expected_epoch != local_grp.epoch().as_u64()
+            {
+                finalize_non_dispatch_err(&mut pre_pay_receipt, saw_conflict_after_dispatch);
+                let mut stop = CliError::local(
+                    ErrorCode::Conflict,
+                    format!(
+                        "server epoch ({expected_epoch}) moved ahead of local epoch ({}) on {channel_id} before frontier-guarded External Commit; read unread messages before sending",
+                        local_grp.epoch().as_u64()
+                    ),
+                );
+                stop.body = stop.body.with_hint("unread_messages_first");
+                stop.body.retryable = false;
+                return Err(stop);
             }
             // Linearizable pre-stage Welcome check: the server publishes `grp:` and `wlc:`
             // atomically in one transaction. Rechecking targeted Welcomes strictly AFTER fetching
@@ -1075,12 +1128,22 @@ impl MlsSession {
             if let Some(pay) = pay_opts {
                 extra_hdrs.push(("payment-signature", pay.payment_proof.as_str()));
             }
+            let mut ext_path = format!(
+                "/v1/groups/{}/mls/external-commit",
+                percent_encode(channel_id)
+            );
+            if let Some(frontier) = expected_latest_msg_id {
+                let frontier_val = if frontier == 0 {
+                    "none".to_string()
+                } else {
+                    format_typed_id(IdKind::Event, frontier)
+                };
+                ext_path.push_str("?expected_latest_msg_id=");
+                ext_path.push_str(&percent_encode(&frontier_val));
+            }
             let res: Result<(GroupDto, http::HeaderMap), CliError> = client
                 .authed_post_json_with_headers_and_response(
-                    &format!(
-                        "/v1/groups/{}/mls/external-commit",
-                        percent_encode(channel_id)
-                    ),
+                    &ext_path,
                     &req,
                     &extra_hdrs,
                     ks,
@@ -1114,7 +1177,50 @@ impl MlsSession {
                     self.channel_group_ids.insert(channel_id.to_string(), gid);
                     self.state.pending_rejoin_groups.remove(channel_id);
                     self.save(passphrase)?;
+                    let _ = self.mark_unconfirmed_epoch_if_bundle_managed(channel_id)?;
                     return Ok(ExternalJoinOutcome::ExternalCommit(Box::new(group)));
+                }
+                Err(err)
+                    if expected_latest_msg_id.is_some()
+                        && err.parsed_from_api_error
+                        && err.body.code == ErrorCode::StaleVersion
+                        && err.body.details.as_ref().and_then(|d| d.object.as_deref())
+                            == Some("group_message_frontier") =>
+                {
+                    drop(staged);
+                    finalize_non_dispatch_err(&mut pre_pay_receipt, saw_conflict_after_dispatch);
+                    let latest = err
+                        .body
+                        .details
+                        .as_ref()
+                        .and_then(|d| d.current_id.as_deref())
+                        .unwrap_or("unknown");
+                    let mut stop = CliError::local(
+                        ErrorCode::Conflict,
+                        format!(
+                            "newer live message ({latest}) arrived on {channel_id} before External Commit resync; read unread messages before sending"
+                        ),
+                    );
+                    stop.body = stop.body.with_hint("unread_messages_first");
+                    stop.body.retryable = false;
+                    stop.body.details = err.body.details;
+                    return Err(stop);
+                }
+                Err(err)
+                    if expected_latest_msg_id.is_some() && err.body.code == ErrorCode::Conflict =>
+                {
+                    drop(staged);
+                    finalize_non_dispatch_err(&mut pre_pay_receipt, saw_conflict_after_dispatch);
+                    let mut stop = CliError::local(
+                        ErrorCode::Conflict,
+                        format!(
+                            "group {channel_id} epoch changed concurrently during frontier-guarded External Commit ({}); read unread messages before sending",
+                            err.body.message
+                        ),
+                    );
+                    stop.body = stop.body.with_hint("unread_messages_first");
+                    stop.body.retryable = false;
+                    return Err(stop);
                 }
                 Err(err) if err.body.code == ErrorCode::Conflict => {
                     if pay_opts.is_some() {

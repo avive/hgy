@@ -1410,6 +1410,7 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     let mut expires_in_ms: Option<u64> = None;
     let mut delete_after_read_ms: Option<u64> = None;
     let mut silent = false;
+    let mut idempotency_key: Option<String> = None;
 
     while let Some(arg) = parser.next().map_err(parse_arg_err)? {
         if let Some(gf) = detect_global_flag(&arg) {
@@ -1431,6 +1432,7 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             Long("expires-in-ms") => expires_in_ms = Some(next_parse(parser)?),
             Long("delete-after-read-ms") => delete_after_read_ms = Some(next_parse(parser)?),
             Long("silent") => silent = true,
+            Long("idempotency-key") => idempotency_key = Some(next_str(parser)?),
             Value(v) if dm_id.is_none() => dm_id = Some(v.to_string_lossy().into_owned()),
             Value(v) if body.is_none() => {
                 let raw_lossy = v.to_string_lossy().into_owned();
@@ -1490,6 +1492,7 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             silent,
             notify_agent_ids: Vec::new(),
             topic: None,
+            idempotency_key,
         },
     )
     .await?;

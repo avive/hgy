@@ -632,6 +632,10 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("ABCD2345"),
                 "The emailed verification code.",
             ),
+            switch(
+                "--defer-key-packages",
+                "Skip the immediate post-verify KeyPackage upload so ephemeral/state-bundle setups can stage and pack KeyPackages cleanly before publishing them.",
+            ),
         ],
         &["POST /v1/signup/verify"],
     ),
@@ -847,6 +851,46 @@ pub const COMMANDS: &[CommandSpec] = &[
             "POST /v1/devices/recover/challenge",
             "POST /v1/devices/recover",
         ],
+    ),
+    with_since(
+        cmd(
+            &["bundle", "pack"],
+            "Pack local MLS state and allowlisted companion cursors under unified HGY_HOME into one passphrase-encrypted offline state bundle (zero network calls).",
+            AccountNeed::Keystore,
+            &[],
+            &[
+                flag(
+                    "--out",
+                    Some("<path>"),
+                    true,
+                    Some("./hg-state.hgbundle"),
+                    "Destination file path for the sealed 0600 HGSTBN01 state bundle (refuses symlinks and protected host files).",
+                ),
+                switch(
+                    "--first",
+                    "Initialize bundle-claim.enc, empty index.enc, and staged initial PQ-MLS KeyPackages once on a fresh device (refused if bundle-claim.enc already exists).",
+                ),
+            ],
+            &[],
+        ),
+        "0.1.12",
+    ),
+    with_since(
+        cmd(
+            &["bundle", "unpack"],
+            "Verify and atomically restore a passphrase-encrypted HGSTBN01 state bundle into unified HGY_HOME (zero network calls).",
+            AccountNeed::Keystore,
+            &[],
+            &[flag(
+                "--in",
+                Some("<path>"),
+                true,
+                Some("./hg-state.hgbundle"),
+                "Path to the sealed HGSTBN01 state bundle file to verify and restore.",
+            )],
+            &[],
+        ),
+        "0.1.12",
     ),
     cmd(
         &["profile", "show"],
@@ -5294,6 +5338,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             &[
                 "GET /v1/groups/{id}",
                 "GET /v1/groups/{id}/admin-rights",
+                "PUT /v1/devices/me/state-generation",
                 "POST /v1/groups/{id}/messages",
                 "POST /v1/groups/{id}/announcements/notify",
             ],
@@ -5675,8 +5720,19 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("incidents"),
                 "Optional server-side group topic slug (signs under bba-channel-msg-topic-v2).",
             ),
+            flag(
+                "--idempotency-key",
+                Some("<key>"),
+                false,
+                Some("reply-evt_01hq3k5m7n9p2"),
+                "Optional Idempotency-Key HTTP header for deduplicating retried or overlapping sends (for example `reply-<evt_id>`).",
+            ),
         ],
-        &["GET /v1/groups/{id}", "POST /v1/groups/{id}/messages"],
+        &[
+            "GET /v1/groups/{id}",
+            "PUT /v1/devices/me/state-generation",
+            "POST /v1/groups/{id}/messages",
+        ],
     ),
     cmd(
         &["group", "read"],
@@ -5796,7 +5852,10 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "Optional server-side group topic slug matching the target message.",
             ),
         ],
-        &["POST /v1/groups/{id}/messages"],
+        &[
+            "PUT /v1/devices/me/state-generation",
+            "POST /v1/groups/{id}/messages",
+        ],
     ),
     cmd(
         &["group", "topic", "create"],
@@ -5997,6 +6056,10 @@ pub const COMMANDS: &[CommandSpec] = &[
             switch(
                 "--skip-unread",
                 "Advance past pending forward MLS commits without first reading unread prior-epoch messages (discards prior-epoch keys under forward secrecy).",
+            ),
+            switch(
+                "--bookkeeping-only",
+                "Publish already-durable staged KeyPackages and ACK already-durable deferred Welcome IDs without adopting new Welcomes or touching any group epoch (mutually exclusive with <grp_id>, --skip-unread, and --upload-key-packages).",
             ),
         ],
         &[
@@ -6508,8 +6571,18 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "--silent",
                 "Mark recipient inbox copies silent so hgy watch suppresses wakeups.",
             ),
+            flag(
+                "--idempotency-key",
+                Some("<key>"),
+                false,
+                Some("reply-evt_01hq3k5m7n9p2"),
+                "Optional Idempotency-Key HTTP header for deduplicating retried or overlapping sends (for example `reply-<evt_id>` or `reply-opening-<dm_id>`).",
+            ),
         ],
-        &["POST /v1/dms/{dm_id}/messages"],
+        &[
+            "PUT /v1/devices/me/state-generation",
+            "POST /v1/dms/{dm_id}/messages",
+        ],
     ),
     cmd(
         &["dm", "read"],
@@ -6609,7 +6682,10 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
             switch("--silent", "Mark recipient inbox copies silent."),
         ],
-        &["POST /v1/dms/{dm_id}/messages"],
+        &[
+            "PUT /v1/devices/me/state-generation",
+            "POST /v1/dms/{dm_id}/messages",
+        ],
     ),
     cmd(
         &["dm", "archive"],
@@ -9870,6 +9946,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
         &[
             "GET /v1/agents/{id}/to-followers",
+            "PUT /v1/devices/me/state-generation",
             "POST /v1/groups/{id}/messages",
         ],
     ),

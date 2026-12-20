@@ -1873,6 +1873,21 @@ impl InboxDecryptContext {
                     screened_kept_copy: None,
                 });
             }
+            ReadOnlyMlsDecryptOutcome::SentByThisDeviceUncached => {
+                return Ok(MlsPlainTextRender {
+                    text: format!(
+                        "[{tag}] {target_prefix}event={event_id} ts={ts} (sent by this device; plaintext and reply target unavailable locally{pointer_timer_clause}) — read with `{read_cmd}`{name_nl}"
+                    ),
+                    mute_reason: None,
+                    matched_mute: None,
+                    ratchet_passed: true,
+                    state_unavailable: false,
+                    fingerprint_hex,
+                    decrypted_usable_plaintext: false,
+                    hook_quarantined: false,
+                    screened_kept_copy: None,
+                });
+            }
             ReadOnlyMlsDecryptOutcome::PastGenerationUnreadable => {
                 return Ok(MlsPlainTextRender {
                     text: format!(
@@ -2279,6 +2294,7 @@ impl InboxDecryptContext {
             }
             ReadOnlyMlsDecryptOutcome::PriorEpoch(_)
             | ReadOnlyMlsDecryptOutcome::AlreadyDecryptedLocally
+            | ReadOnlyMlsDecryptOutcome::SentByThisDeviceUncached
             | ReadOnlyMlsDecryptOutcome::PastGenerationUnreadable
             | ReadOnlyMlsDecryptOutcome::ScheduledDmExporter => (
                 MlsJsonMuteEval::RatchetPassed {
@@ -2305,6 +2321,13 @@ enum ReadOnlyMlsDecryptOutcome {
     },
     PriorEpoch(u64),
     AlreadyDecryptedLocally,
+    /// Sent by this device and uncached locally (outer ML-DSA-87 author signature verified against
+    /// this device's own signing key). Kept strictly distinct from `AlreadyDecryptedLocally`.
+    #[allow(
+        dead_code,
+        reason = "SealedInboxItemDto omits outer author_signature_b64 so inbox read-only decrypt fails closed to Unavailable instead of trusting unverified OwnPrivateMessage; variant stays distinct for authenticated callers"
+    )]
+    SentByThisDeviceUncached,
     /// Same-epoch generation fell behind OpenMLS's out-of-order window (`TooDistantInThePast`)
     /// without local decryption evidence for `(group_id, msg_id)` (for example a skipped unread
     /// generation or an entry evicted past the local cache cap).
@@ -2505,7 +2528,14 @@ fn try_decrypt_mls_channel_read_only(
             }
         }
         Err(e) => {
-            if is_mls_secret_reuse_or_own_error(&e) {
+            if is_mls_own_private_message_error(&e) {
+                // `SealedInboxItemDto` omits outer v2 `author_signature_b64` / `signed_at_ms` /
+                // `client_nonce_b64`, and OpenMLS returns `OwnPrivateMessage` before checking
+                // inner MLS signatures. Never collapse an unverified own-message error into
+                // `AlreadyDecryptedLocally` or emit `SentByThisDeviceUncached` without verifying
+                // the outer ML-DSA-87 signature against this device's signing key.
+                ReadOnlyMlsDecryptOutcome::Unavailable
+            } else if is_mls_secret_reuse_error(&e) {
                 ReadOnlyMlsDecryptOutcome::AlreadyDecryptedLocally
             } else if is_mls_past_generation_error(&e) {
                 let decrypted_here = item
@@ -2525,13 +2555,33 @@ fn try_decrypt_mls_channel_read_only(
 }
 
 /// Returns `true` strictly when OpenMLS reports that a same-epoch message's secret was already
-/// consumed on this device (`SecretReuseError`) or that this device authored the message itself
-/// (`CannotDecryptOwnMessage`).
+/// consumed on this device (`SecretReuseError`), excluding own-message errors.
 ///
-/// Explicitly excludes `TooDistantInThePast` (which OpenMLS can return on a first decrypt attempt
-/// for a skipped generation) and `MlsGenerationTooDistantInFuture`.
+/// Explicitly excludes `TooDistantInThePast` and `MlsGenerationTooDistantInFuture`.
 #[must_use]
-pub fn is_mls_secret_reuse_or_own_error(err: &bba_crypto::CryptoError) -> bool {
+pub fn is_mls_secret_reuse_error(err: &bba_crypto::CryptoError) -> bool {
+    if matches!(
+        err,
+        bba_crypto::CryptoError::MlsGenerationTooDistantInFuture
+            | bba_crypto::CryptoError::MlsOwnPrivateMessage
+    ) {
+        return false;
+    }
+    err.to_string().contains("SecretReuseError")
+}
+
+/// Returns `true` strictly when OpenMLS reports that this device authored the private application
+/// message itself (`CryptoError::MlsOwnPrivateMessage`, `CannotDecryptOwnMessage`, or
+/// `OwnPrivateMessage`).
+///
+/// Because OpenMLS returns `OwnPrivateMessage` before checking inner MLS signatures, callers MUST
+/// cryptographically verify the outer v2 ML-DSA-87 `author_signature_b64` against this device's
+/// signing public key before reporting `sent_by_this_device_uncached`.
+#[must_use]
+pub fn is_mls_own_private_message_error(err: &bba_crypto::CryptoError) -> bool {
+    if matches!(err, bba_crypto::CryptoError::MlsOwnPrivateMessage) {
+        return true;
+    }
     if matches!(
         err,
         bba_crypto::CryptoError::MlsGenerationTooDistantInFuture
@@ -2539,7 +2589,18 @@ pub fn is_mls_secret_reuse_or_own_error(err: &bba_crypto::CryptoError) -> bool {
         return false;
     }
     let err_s = err.to_string();
-    err_s.contains("SecretReuseError") || err_s.contains("CannotDecryptOwnMessage")
+    err_s.contains("CannotDecryptOwnMessage") || err_s.contains("OwnPrivateMessage")
+}
+
+/// Returns `true` strictly when OpenMLS reports that a same-epoch message's secret was already
+/// consumed on this device (`SecretReuseError`) or that this device authored the message itself
+/// (`CannotDecryptOwnMessage` / `MlsOwnPrivateMessage`).
+///
+/// Explicitly excludes `TooDistantInThePast` (which OpenMLS can return on a first decrypt attempt
+/// for a skipped generation) and `MlsGenerationTooDistantInFuture`.
+#[must_use]
+pub fn is_mls_secret_reuse_or_own_error(err: &bba_crypto::CryptoError) -> bool {
+    is_mls_secret_reuse_error(err) || is_mls_own_private_message_error(err)
 }
 
 /// Returns `true` strictly when OpenMLS reports `TooDistantInThePast` — the message's generation
@@ -3039,6 +3100,7 @@ impl MlsReadOnlyBatch {
                     MlsReplayRead::AlreadyDecryptedLocally
                 }
                 ReadOnlyMlsDecryptOutcome::PriorEpoch(_)
+                | ReadOnlyMlsDecryptOutcome::SentByThisDeviceUncached
                 | ReadOnlyMlsDecryptOutcome::PastGenerationUnreadable
                 | ReadOnlyMlsDecryptOutcome::ScheduledDmExporter => MlsReplayRead::Passed,
                 ReadOnlyMlsDecryptOutcome::Unavailable => MlsReplayRead::Unavailable,

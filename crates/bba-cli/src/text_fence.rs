@@ -1893,6 +1893,9 @@ fn unreadable_message_reason(decrypt_status: &str) -> Option<&'static str> {
         "expired_undecrypted" => "not readable: it expired before it could be decrypted",
         "malformed" => "not readable: malformed message",
         "already_decrypted_locally" => "not readable again: already decrypted on this device",
+        "sent_by_this_device_uncached" => {
+            "sent by this device (outer signature verified); plaintext and reply_to are absent because the sending scratch state was not saved"
+        }
         "deferred_future_epoch" => "not readable yet: it needs a newer group key; read again later",
         "deferred_scheduled_dm_epoch_advance" => {
             "not readable yet: it needs a scheduled message's group key; read again later"

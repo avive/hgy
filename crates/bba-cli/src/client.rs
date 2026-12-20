@@ -186,6 +186,17 @@ pub struct PartialMlsAddProgressContext {
     pub resume_command: Option<String>,
 }
 
+/// Structured stale-state-bundle context emitted on stderr JSON when
+/// `PUT /v1/devices/me/state-generation` returns `409 STALE_VERSION` and `hgy` stops before
+/// encrypting (`bundle_stale_reread_before_send`).
+#[derive(Debug, Clone)]
+pub struct BundleStaleContext {
+    pub local_generation: u64,
+    pub server_generation: u64,
+    pub channel_id: String,
+    pub next_command: String,
+}
+
 /// Rare auxiliary CLI error context boxed together on [`CliError`] to keep `size_of::<CliError>()`
 /// below clippy's `result_large_err` threshold.
 #[derive(Debug, Clone, Default)]
@@ -236,6 +247,8 @@ pub struct CliErrorExtra {
     /// Validated `X-Request-Id` response header (`req_<13 lowercase Crockford Base32 chars>`)
     /// returned by the server on the failed HTTP response, if present.
     pub request_id: Option<String>,
+    /// Structured stale-bundle generation mismatch details for `bundle_stale_reread_before_send`.
+    pub bundle_stale_context: Option<BundleStaleContext>,
 }
 
 /// Structured CLI error wrapping the single closed `ApiErrorBody` wire contract so
@@ -423,6 +436,19 @@ impl CliError {
         self.extra
             .get_or_insert_with(|| Box::new(CliErrorExtra::default()))
             .partial_mls_add_progress = Some(ctx);
+        self
+    }
+
+    pub fn bundle_stale_context(&self) -> Option<&BundleStaleContext> {
+        self.extra
+            .as_deref()
+            .and_then(|e| e.bundle_stale_context.as_ref())
+    }
+
+    pub fn with_bundle_stale_context(mut self, ctx: BundleStaleContext) -> Self {
+        self.extra
+            .get_or_insert_with(|| Box::new(CliErrorExtra::default()))
+            .bundle_stale_context = Some(ctx);
         self
     }
 

@@ -1009,6 +1009,7 @@ async fn cmd_stream_post(
         silent,
         notify_agent_ids,
         topic: None,
+        idempotency_key: None,
     };
     // Validate outbound typed IDs (`--reply-to`, quote IDs/author, `--notify`), Stage-0 text, and
     // local DLP BEFORE resolving stream metadata over the network.

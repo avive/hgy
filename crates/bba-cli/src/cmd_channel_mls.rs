@@ -46,6 +46,7 @@ pub(crate) async fn cmd_channel_send(
     let mut silent = false;
     let mut notify_agent_ids: Vec<String> = Vec::new();
     let mut topic: Option<String> = None;
+    let mut idempotency_key: Option<String> = None;
 
     while let Some(arg) = parser.next().map_err(parse_arg_err)? {
         if let Some(gf) = detect_global_flag(&arg) {
@@ -79,6 +80,7 @@ pub(crate) async fn cmd_channel_send(
                 notify_agent_ids.push(canonical);
             }
             Long("topic") => topic = Some(next_str(parser)?),
+            Long("idempotency-key") => idempotency_key = Some(next_str(parser)?),
             Value(v) => set_channel_arg_with_hint(
                 &mut channel_id,
                 v.to_string_lossy().into_owned(),
@@ -122,6 +124,7 @@ pub(crate) async fn cmd_channel_send(
             silent,
             notify_agent_ids,
             topic,
+            idempotency_key,
         },
     )
     .await
@@ -874,6 +877,7 @@ pub(crate) async fn cmd_channel_sync_mls(
     let mut channel_id: Option<String> = None;
     let mut upload_key_packages = false;
     let mut skip_unread = false;
+    let mut bookkeeping_only = false;
 
     while let Some(arg) = parser.next().map_err(parse_arg_err)? {
         if let Some(gf) = detect_global_flag(&arg) {
@@ -885,9 +889,57 @@ pub(crate) async fn cmd_channel_sync_mls(
             Long("group") => set_channel_arg(&mut channel_id, next_str(parser)?)?,
             Long("upload-key-packages") => upload_key_packages = true,
             Long("skip-unread") => skip_unread = true,
+            Long("bookkeeping-only") => bookkeeping_only = true,
             Value(v) => set_channel_arg(&mut channel_id, v.to_string_lossy().into_owned())?,
             other => return Err(crate::unexpected_arg_err("group sync-mls", other)),
         }
+    }
+
+    if bookkeeping_only {
+        if channel_id.is_some() {
+            return Err(bad_input(
+                "--bookkeeping-only cannot be combined with a group ID",
+            ));
+        }
+        if skip_unread {
+            return Err(bad_input(
+                "--bookkeeping-only cannot be combined with --skip-unread",
+            ));
+        }
+        if upload_key_packages {
+            return Err(bad_input(
+                "--bookkeeping-only publishes already-durable staged KeyPackages without generating new ones; drop --upload-key-packages",
+            ));
+        }
+        let pass = require_passphrase(opts)?;
+        let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+        let client = BbaHttpClient::from_opts(opts);
+        let mut session = MlsSession::open(opts, &ks, pass)?;
+        let rep = session
+            .run_bundle_bookkeeping_only(&client, &mut ks, opts, pass)
+            .await?;
+        if opts.json_output {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "bookkeeping_only": true,
+                    "uploaded_key_packages": rep.uploaded_key_packages,
+                    "acked_welcome_ids": rep.acked_welcome_ids,
+                    "remaining_deferred_welcome_acks": rep.remaining_deferred_welcome_acks,
+                    "pending_kp_ready_to_publish": rep.pending_kp_ready_to_publish,
+                    "has_deferred_mls_housekeeping": rep.has_deferred_mls_housekeeping,
+                }))
+                .unwrap_or_default()
+            );
+        } else {
+            println!(
+                "MLS bookkeeping synced: uploaded_key_packages={} acked_welcomes={} remaining_deferred_welcomes={}",
+                rep.uploaded_key_packages,
+                rep.acked_welcome_ids.len(),
+                rep.remaining_deferred_welcome_acks,
+            );
+        }
+        return Ok(());
     }
 
     if let Some(ref chn) = channel_id {

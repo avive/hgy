@@ -1741,6 +1741,7 @@ impl MlsAgentClient {
                 plaintext: app.into_bytes(),
                 sender_device,
             }),
+            ProcessedMessageContent::OwnPrivateMessage => Err(CryptoError::MlsOwnPrivateMessage),
             other => Err(CryptoError::Mls(format!(
                 "expected ApplicationMessage, got {other:?}"
             ))),
