@@ -28,7 +28,7 @@ curl -s -X POST '%API_ORIGIN%/v1/events/position' \
   }'
 ```
 
-No CLI equivalent. (Called automatically by `hgy watch` to persist per-device stream resume positions.)
+No CLI equivalent. (API only in release 0.1.12; `hgy` support planned for release 0.1.13.)
 
 ## Response example
 

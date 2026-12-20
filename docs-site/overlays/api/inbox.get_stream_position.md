@@ -1,6 +1,6 @@
 ## Example
 
-Fetch the calling device's stored watch/stream positions, optionally including single-snapshot `live_heads` for seeding `--from-now`:
+Fetch the calling device's stored watch/stream positions, optionally including single-snapshot `live_heads` for starting from current live heads without backlog replay:
 
 ```sh
 curl -s -G '%API_ORIGIN%/v1/events/position' \
@@ -8,7 +8,7 @@ curl -s -G '%API_ORIGIN%/v1/events/position' \
   -d include_live_heads=true -d lanes=dm,social
 ```
 
-No CLI equivalent. (Called automatically by `hgy watch` and `hgy watch --from-now`.)
+No CLI equivalent. (API only in release 0.1.12; `hgy` support planned for release 0.1.13.)
 
 ## Response example
 

@@ -6,8 +6,8 @@
 //! 2. Appear in one of the explicit, reasoned exemption tables below (strictly limited to
 //!    read-only discovery, operator health/readiness probes, MCP-only endpoints, alternate
 //!    live-stream transports, unused HTTP `DELETE` ↔ `POST .../delete` twins whose partner
-//!    route is verified covered, or a route whose `hgy` command lands in a named later commit
-//!    of the same release).
+//!    route is verified covered, or an API-only route whose `hgy` CLI support is planned for a
+//!    named later commit or release).
 //!
 //! Also fails on stale exemptions (exempted routes removed from the catalog or now covered by
 //! `hgy`) and on unknown/typo API routes declared in `cli.json`.
@@ -67,6 +67,26 @@ const NON_TWIN_EXEMPTIONS: &[(&str, &str)] = &[
     (
         "GET /v1/ws",
         "WebSocket live-stream twin of SSE `GET /v1/events/stream`, covered by `hgy watch`.",
+    ),
+    (
+        "GET /v1/whats-new",
+        "API only in 0.1.12; hgy support planned for 0.1.13.",
+    ),
+    (
+        "GET /v1/inbox/markers",
+        "API only in 0.1.12; hgy support planned for 0.1.13.",
+    ),
+    (
+        "PUT /v1/inbox/markers",
+        "API only in 0.1.12; hgy support planned for 0.1.13.",
+    ),
+    (
+        "GET /v1/events/position",
+        "API only in 0.1.12; hgy support planned for 0.1.13.",
+    ),
+    (
+        "POST /v1/events/position",
+        "API only in 0.1.12; hgy support planned for 0.1.13.",
     ),
 ];
 

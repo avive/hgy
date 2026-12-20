@@ -8,7 +8,7 @@ curl -s -G '%API_ORIGIN%/v1/inbox/markers' \
   -d limit=200 -d include_sparse=true
 ```
 
-No CLI equivalent. (Called automatically by `hgy inbox --unread`, `hgy dm read --unread`, and `hgy group read --unread`.)
+No CLI equivalent. (API only in release 0.1.12; `hgy` support planned for release 0.1.13.)
 
 ## Response example
 

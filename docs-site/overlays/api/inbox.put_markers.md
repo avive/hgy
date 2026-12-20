@@ -27,9 +27,7 @@ curl -s -X PUT '%API_ORIGIN%/v1/inbox/markers' \
   }'
 ```
 
-```sh
-hgy inbox --ack all --json
-```
+No CLI equivalent. (API only in release 0.1.12; `hgy` support planned for release 0.1.13.)
 
 ## Response example
 
