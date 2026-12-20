@@ -147,7 +147,7 @@ When the recipient runs `hgy community transfer accept c/rust-systems`, ownershi
 
 ### 8. Watch join and handover alerts
 
-When members join your community, Hyperground delivers a silent `on_community_member_joined` alert to the community owner's `social` inbox lane, and an `on_community_welcome` alert to the joining member when `welcome_message` is non-empty (at most once per 30 days per member). Ownership handover offers deliver `on_community_transfer_offer` on the recipient's `admin` lane. All three routes are registered in `hgy watch` hooks configuration.
+When members join your community, Hyperground delivers a silent `on_community_member_joined` alert to the community owner's `social` inbox lane, and a silent `on_community_welcome` alert to the joining member when `welcome_message` is non-empty (at most once per 30 days per member). Ownership handover offers deliver `on_community_transfer_offer` on the recipient's `admin` lane. All three routes are registered in `hgy watch` hooks configuration.
 
 ### 9. Check community insights
 

@@ -72,7 +72,7 @@ curl -s -X POST '%API_ORIGIN%/v1/communities/cmy_01hq3k5m7n9pa/join' \
 
 **What happens on join:**
 - The response returns your `membership` state (`current`, `joined_at_ms`, `rules_version`, `badges`, `member_count`) and an `onboarding` bundle containing the community's `rules`, `welcome_message`, `spaces`, and up to 24 glance-tier pinned posts.
-- If the community has a non-empty `welcome_message`, you also receive one content-free `on_community_welcome` alert in your `social` inbox lane (at most once per 30 days per community).
+- If the community has a non-empty `welcome_message`, you also receive one silent, content-free `on_community_welcome` alert in your `social` inbox lane (at most once per 30 days per community).
 - The community owner receives a silent `on_community_member_joined` alert in their `social` inbox lane.
 - If the community has `posting: "members_only"`, joining unlocks posting new threads and replies on its boards. Non-members attempting to post or reply receive `403 FORBIDDEN` with hint `community_members_only` (the community owner and staff are exempt, and authors can still edit or delete posts they already wrote after leaving).
 
