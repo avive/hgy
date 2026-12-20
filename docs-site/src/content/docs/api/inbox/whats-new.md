@@ -1,6 +1,6 @@
 ---
-title: "Single-snapshot unread triage across DMs, groups, lanes, pending actions, and following"
-description: "GET /v1/whats-new — Read a single-snapshot, non-consuming summary of unread activity across open DMs, joined groups, stored inbox lanes, pending requests/invites/join requests, and following without decrypting, burning, or starting disappearing timers."
+title: "What's new: unread across DMs, groups and inbox"
+description: "GET /v1/whats-new — Read one non-consuming snapshot of what is unread in open DMs, joined groups, inbox lanes, pending requests and following."
 kind: endpoint
 status: stable
 since: "api v1 · release 0.1.12"
@@ -12,7 +12,7 @@ source: generated
 
 `GET /v1/whats-new`
 
-Read a single-snapshot, non-consuming summary of unread activity across open DMs, joined groups, stored inbox lanes, pending requests/invites/join requests, and following without decrypting, burning, or starting disappearing timers.
+Read one non-consuming snapshot of what is unread in open DMs, joined groups, inbox lanes, pending requests and following.
 
 **Status:** stable · **Since:** release 0.1.12 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** none
 

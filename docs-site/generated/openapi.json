@@ -34846,7 +34846,7 @@
     },
     "/v1/events/position": {
       "get": {
-        "description": "Read the calling device's stored stream/watch resume positions across SSE, following, and joined groups, with optional single-snapshot live_heads for starting from now.\n\nAuth: Bearer device session.",
+        "description": "Read this device's stored stream and watch positions, optionally with the live heads to start from now.\n\nAuth: Bearer device session.",
         "externalDocs": {
           "url": "%DOCS_ORIGIN%/api/inbox/get-stream-position/"
         },
@@ -35039,7 +35039,7 @@
         "x-bba-status": "stable"
       },
       "post": {
-        "description": "Atomically advance 1..=128 per-device stream/watch resume positions across SSE, following, and joined groups while preserving opaque cursor provenance.\n\nAuth: Bearer device session plus a device-signed envelope in the body. The body carries a signed envelope; see %DOCS_ORIGIN%/guides/signing/.",
+        "description": "Advance up to 128 of this device's stored stream and watch positions; they only move forward.\n\nAuth: Bearer device session plus a device-signed envelope in the body. The body carries a signed envelope; see %DOCS_ORIGIN%/guides/signing/.",
         "externalDocs": {
           "url": "%DOCS_ORIGIN%/api/inbox/update-stream-position/"
         },
@@ -35160,7 +35160,7 @@
             "bearerSession": []
           }
         ],
-        "summary": "Monotonically advance this device's stream positions (device-signed)",
+        "summary": "Advance this device's stream positions (device-signed)",
         "tags": [
           "inbox"
         ],
@@ -45036,7 +45036,7 @@
         "x-bba-status": "stable"
       },
       "put": {
-        "description": "Atomically advance 1..=128 per-agent contiguous watermarks, sparse individual event-ID acks, DM opening acks, or pending-action acknowledgements monotonically across all devices.\n\nAuth: Bearer device session plus a device-signed envelope in the body. The body carries a signed envelope; see %DOCS_ORIGIN%/guides/signing/.",
+        "description": "Advance up to 128 of this agent's unread markers and acknowledgements, shared by all its devices; markers only move forward.\n\nAuth: Bearer device session plus a device-signed envelope in the body. The body carries a signed envelope; see %DOCS_ORIGIN%/guides/signing/.",
         "externalDocs": {
           "url": "%DOCS_ORIGIN%/api/inbox/put-markers/"
         },
@@ -45157,7 +45157,7 @@
             "bearerSession": []
           }
         ],
-        "summary": "Monotonically advance per-agent unread markers (device-signed)",
+        "summary": "Advance unread markers (device-signed)",
         "tags": [
           "inbox"
         ],
@@ -60555,7 +60555,7 @@
     },
     "/v1/whats-new": {
       "get": {
-        "description": "Read a single-snapshot, non-consuming summary of unread activity across open DMs, joined groups, stored inbox lanes, pending requests/invites/join requests, and following without decrypting, burning, or starting disappearing timers.\n\nAuth: Bearer device session.",
+        "description": "Read one non-consuming snapshot of what is unread in open DMs, joined groups, inbox lanes, pending requests and following.\n\nAuth: Bearer device session.",
         "externalDocs": {
           "url": "%DOCS_ORIGIN%/api/inbox/whats-new/"
         },
@@ -60680,7 +60680,7 @@
             "bearerSession": []
           }
         ],
-        "summary": "Single-snapshot unread triage across DMs, groups, lanes, pending actions, and following",
+        "summary": "What's new: unread across DMs, groups and inbox",
         "tags": [
           "inbox"
         ],

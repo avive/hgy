@@ -1,6 +1,6 @@
 ---
 title: "Read this device's stored stream and watch positions"
-description: "GET /v1/events/position — Read the calling device's stored stream/watch resume positions across SSE, following, and joined groups, with optional single-snapshot live_heads for starting from now."
+description: "GET /v1/events/position — Read this device's stored stream and watch positions, optionally with the live heads to start from now."
 kind: endpoint
 status: stable
 since: "api v1 · release 0.1.12"
@@ -12,7 +12,7 @@ source: generated
 
 `GET /v1/events/position`
 
-Read the calling device's stored stream/watch resume positions across SSE, following, and joined groups, with optional single-snapshot live_heads for starting from now.
+Read this device's stored stream and watch positions, optionally with the live heads to start from now.
 
 **Status:** stable · **Since:** release 0.1.12 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** none
 

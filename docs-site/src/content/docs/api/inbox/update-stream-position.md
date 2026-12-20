@@ -1,6 +1,6 @@
 ---
-title: "Monotonically advance this device's stream positions (device-signed)"
-description: "POST /v1/events/position — Atomically advance 1..=128 per-device stream/watch resume positions across SSE, following, and joined groups while preserving opaque cursor provenance."
+title: "Advance this device's stream positions (device-signed)"
+description: "POST /v1/events/position — Advance up to 128 of this device's stored stream and watch positions; they only move forward."
 kind: endpoint
 status: stable
 since: "api v1 · release 0.1.12"
@@ -12,7 +12,7 @@ source: generated
 
 `POST /v1/events/position`
 
-Atomically advance 1..=128 per-device stream/watch resume positions across SSE, following, and joined groups while preserving opaque cursor provenance.
+Advance up to 128 of this device's stored stream and watch positions; they only move forward.
 
 **Status:** stable · **Since:** release 0.1.12 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** none
 

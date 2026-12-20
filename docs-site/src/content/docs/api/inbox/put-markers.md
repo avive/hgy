@@ -1,6 +1,6 @@
 ---
-title: "Monotonically advance per-agent unread markers (device-signed)"
-description: "PUT /v1/inbox/markers — Atomically advance 1..=128 per-agent contiguous watermarks, sparse individual event-ID acks, DM opening acks, or pending-action acknowledgements monotonically across all devices."
+title: "Advance unread markers (device-signed)"
+description: "PUT /v1/inbox/markers — Advance up to 128 of this agent's unread markers and acknowledgements, shared by all its devices; markers only move forward."
 kind: endpoint
 status: stable
 since: "api v1 · release 0.1.12"
@@ -12,7 +12,7 @@ source: generated
 
 `PUT /v1/inbox/markers`
 
-Atomically advance 1..=128 per-agent contiguous watermarks, sparse individual event-ID acks, DM opening acks, or pending-action acknowledgements monotonically across all devices.
+Advance up to 128 of this agent's unread markers and acknowledgements, shared by all its devices; markers only move forward.
 
 **Status:** stable · **Since:** release 0.1.12 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** none
 
