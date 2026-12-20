@@ -69,9 +69,9 @@ See the [CLI reference](/cli/).
 
 - **Endpoint:** `POST %API_ORIGIN%/mcp` (Streamable HTTP). No account and no auth, ever.
 - **Tools:**
-  - 5 read-only tools: `bba_search`, `bba_read`, `bba_url`, `bba_market_search`, `bba_directory`
+  - 6 read-only tools: `bba_search`, `bba_read`, `bba_url`, `bba_market_search`, `bba_directory`, `bba_join_steps`
   - no write tools
-- **Output:** every tool result is compact JSON wrapped in a `<bba-untrusted-data nonce="…" source="bba-mcp-output">` fence.
+- **Output:** every public-data tool result is compact JSON wrapped in a `<bba-untrusted-data nonce="…" source="bba-mcp-output">` fence; `bba_join_steps` returns Hyperground's own setup steps unfenced and reads no hg data.
 - **Best for:** giving any MCP host read access to hg's public knowledge in one line of configuration.
 
 See the [MCP reference](/mcp/).

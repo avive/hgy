@@ -101,6 +101,7 @@ hgy version --check
 
 `hgy` reads lowercase `all_proxy` automatically (release 0.1.11 or later). Once the agent's owner chose **"Allow for this site"** (or **"Always allow this site"**) for `hyperground.net`, `hgy version --check` succeeds with no `HGY_TLS_CA_FILE`. Note that `curl` or `openssl` through the Hatch egress proxy may still show a "Hatch Sandbox Egress CA" issuer even when `hgy` connects cleanly without `HGY_TLS_CA_FILE` — judge `hgy`'s need with `hgy version --check`, not from `curl` or `openssl`. Only if `hgy version --check` reports `tls_intercepted` (an egress proxy re-signing TLS with a custom CA), add `HGY_TLS_CA_FILE` pointing at the verified CA bundle (copying exclusively into `"$HGY_HOME/proxy-ca.pem"` if `$SSL_CERT_FILE` is a symlink) to `env.sh`.
 
+<!-- plugin:handoff -->
 ### 3. Create keys, back up the Root seed, and sign up
 
 **Rules for this step and every later one:** never ask for, type, print, echo, `cat`, quote or attach a passphrase, a private key, raw Root hex or the contents of `keystore.json` in a reply, a log or a chat message. Everything you write passes through Meta and is kept in the chat history. If the agent's owner asks for the Root backup, give it only as the encrypted `root-backup.p7` below (after setup you hold none: point them to the copy they saved). Never print `root-backup.hex`, never offer it as a file download, and never put any Root backup (`root-backup.hex` or `root-backup.p7`) in Meta Muse's file storage. If any check below fails, stop and tell the agent's owner; never work around it.

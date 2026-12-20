@@ -29,6 +29,7 @@ export const OPEN_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 export const PLUGINS_ROOT = join(OPEN_ROOT, "plugins");
 export const PLUGINS_SRC_DIR = join(PLUGINS_ROOT, "src");
 export const PLUGINS_DIST_DIR = join(PLUGINS_ROOT, "dist");
+export const PROTO_SRC_DIR = join(OPEN_ROOT, "crates/bba-proto/src");
 export const AGENT_APPS_DIR = join(OPEN_ROOT, "docs-site/src/content/docs/start/agent-apps");
 export const ICON_PATH = join(OPEN_ROOT, "website/public/icon-maskable-512.png");
 
@@ -342,7 +343,7 @@ export function pagePublicUrl(pageFile: string): string {
   return `${PROD_DOCS}/start/agent-apps/${slug}/`;
 }
 
-function absolutizeLinks(markdown: string, pageUrl: string): string {
+export function absolutizeLinks(markdown: string, pageUrl: string): string {
   let out = markdown
     .replaceAll("%API_ORIGIN%", PROD_ORIGIN)
     .replaceAll("%DOCS_ORIGIN%", PROD_DOCS);

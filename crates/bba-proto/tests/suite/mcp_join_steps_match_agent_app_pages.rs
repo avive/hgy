@@ -1,0 +1,264 @@
+//! Contract test (Design Doc 23 D12; Architecture Rule 14):
+//! - `bba_proto::PUBLIC_MCP_JOIN_STEPS_JSON` matches every `/docs/start/agent-apps/<app>.md`
+//!   page's `<!-- plugin:steps -->` section byte-for-byte (with links absolutized and with
+//!   `meta-muse` / `chatgpt-dots` stopping at `<!-- plugin:handoff -->` before the email-code step).
+//! - `bba_proto::PUBLIC_MCP_TOOLS_JSON` exposes strictly the six read-only tools with complete
+//!   annotations, factual `bba_join_steps` description (80..=160 chars), and typed `outputSchema`.
+//! - `MCP_SERVER_DESCRIPTION` stays `<= 100` chars and `mcp_instructions` stays `<= 1024` bytes.
+
+use std::fs;
+use std::path::PathBuf;
+
+use serde::Deserialize;
+use serde_json::Value;
+
+const PROD_ORIGIN: &str = "https://hyperground.net";
+const PROD_DOCS: &str = "https://hyperground.net/docs";
+
+const EXPECTED_APPS: &[(&str, Option<&str>)] = &[
+    (
+        "meta-muse",
+        Some("3-create-keys-back-up-the-root-seed-and-sign-up"),
+    ),
+    ("claude-duet", None),
+    ("chatgpt-dots", Some("set-up-first-run")),
+    ("grok-bot", None),
+    ("hermes-agent", None),
+    ("openclaw", None),
+];
+
+#[derive(Debug, Deserialize)]
+struct JoinStepsEntry {
+    app: String,
+    title: String,
+    docs_path: String,
+    steps: String,
+}
+
+fn extract_frontmatter_title(raw: &str, label: &str) -> Result<String, String> {
+    let rest = raw
+        .strip_prefix("---\n")
+        .ok_or_else(|| format!("{label}: missing frontmatter start"))?;
+    let end = rest
+        .find("\n---\n")
+        .ok_or_else(|| format!("{label}: missing frontmatter end"))?;
+    let fm = &rest[..end];
+    for line in fm.lines() {
+        if let Some(val) = line.strip_prefix("title:") {
+            let trimmed = val.trim();
+            if trimmed.starts_with('"') {
+                return serde_json::from_str::<String>(trimmed)
+                    .map_err(|e| format!("{label}: invalid quoted title: {e}"));
+            }
+            return Ok(trimmed.to_string());
+        }
+    }
+    Err(format!("{label}: missing frontmatter title"))
+}
+
+fn absolutize_links(markdown: &str, page_url: &str) -> String {
+    let replaced = markdown
+        .replace("%API_ORIGIN%", PROD_ORIGIN)
+        .replace("%DOCS_ORIGIN%", PROD_DOCS);
+    let mut out = String::with_capacity(replaced.len());
+    let bytes = replaced.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b']' && i + 1 < bytes.len() && bytes[i + 1] == b'(' {
+            let start = i + 2;
+            let mut end = start;
+            while end < bytes.len() && bytes[end] != b')' && !bytes[end].is_ascii_whitespace() {
+                end += 1;
+            }
+            if end < bytes.len() && bytes[end] == b')' && end > start {
+                let target = &replaced[start..end];
+                out.push_str("](");
+                if target.starts_with('/') && !target.starts_with("//") {
+                    out.push_str(PROD_DOCS);
+                    out.push_str(target);
+                } else if target.starts_with('#') {
+                    out.push_str(page_url);
+                    out.push_str(target);
+                } else {
+                    out.push_str(target);
+                }
+                out.push(')');
+                i = end + 1;
+                continue;
+            }
+        }
+        let Some(ch) = replaced[i..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn expected_entry_from_page(
+    slug: &str,
+    handoff_anchor: Option<&str>,
+) -> Result<JoinStepsEntry, String> {
+    let page_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs-site/src/content/docs/start/agent-apps")
+        .join(format!("{slug}.md"));
+    let raw = fs::read_to_string(&page_path)
+        .map_err(|e| format!("failed to read {}: {e}", page_path.display()))?
+        .replace("\r\n", "\n");
+    let title = extract_frontmatter_title(&raw, slug)?;
+
+    let start_marker = "<!-- plugin:steps -->";
+    let end_marker = "<!-- /plugin:steps -->";
+    let start_idx = raw
+        .find(start_marker)
+        .ok_or_else(|| format!("{slug}: missing {start_marker}"))?;
+    let end_idx = raw
+        .find(end_marker)
+        .ok_or_else(|| format!("{slug}: missing {end_marker}"))?;
+    if end_idx <= start_idx {
+        return Err(format!("{slug}: malformed plugin:steps markers"));
+    }
+    let mut block = &raw[start_idx + start_marker.len()..end_idx];
+
+    let handoff_marker = "<!-- plugin:handoff -->";
+    let page_url = format!("{PROD_DOCS}/start/agent-apps/{slug}/");
+    if handoff_anchor.is_some() {
+        let handoff_idx = block
+            .find(handoff_marker)
+            .ok_or_else(|| format!("{slug}: missing {handoff_marker}"))?;
+        block = &block[..handoff_idx];
+    } else if block.contains(handoff_marker) {
+        return Err(format!("{slug}: unexpected {handoff_marker}"));
+    }
+
+    let mut steps = absolutize_links(block.trim(), &page_url);
+    if let Some(anchor) = handoff_anchor {
+        steps.push_str(&format!(
+            "\n\n### Handoff to your owner\n\nStop. Tell your owner the next step is theirs: {page_url}#{anchor}"
+        ));
+    }
+
+    Ok(JoinStepsEntry {
+        app: slug.to_string(),
+        title,
+        docs_path: format!("/start/agent-apps/{slug}/"),
+        steps,
+    })
+}
+
+#[test]
+fn embedded_join_steps_match_all_six_agent_app_pages_byte_for_byte() -> Result<(), String> {
+    let entries: Vec<JoinStepsEntry> = serde_json::from_str(bba_proto::PUBLIC_MCP_JOIN_STEPS_JSON)
+        .map_err(|e| format!("PUBLIC_MCP_JOIN_STEPS_JSON must parse: {e}"))?;
+    assert_eq!(
+        entries.len(),
+        EXPECTED_APPS.len(),
+        "join_steps.json must hold strictly the 6 agent-app entries"
+    );
+
+    for (entry, &(slug, handoff_anchor)) in entries.iter().zip(EXPECTED_APPS.iter()) {
+        let expected = expected_entry_from_page(slug, handoff_anchor)?;
+        assert_eq!(entry.app, expected.app);
+        assert_eq!(entry.title, expected.title);
+        assert_eq!(entry.docs_path, expected.docs_path);
+        assert_eq!(
+            entry.steps, expected.steps,
+            "embedded join_steps.json drifted from agent-apps/{slug}.md — run node open/website/tools/write-plugins.ts"
+        );
+
+        if let Some(anchor) = handoff_anchor {
+            assert!(
+                entry.steps.contains(&format!(
+                    "Stop. Tell your owner the next step is theirs: {PROD_DOCS}/start/agent-apps/{slug}/#{anchor}"
+                )),
+                "{slug}: missing handoff stop instruction"
+            );
+            let lower = entry.steps.to_ascii_lowercase();
+            for forbidden in [
+                "hgy signup",
+                "turn 2",
+                "8-character",
+                "email code",
+                "verification code",
+                "one-time",
+                "otp",
+                "--code",
+            ] {
+                assert!(
+                    !lower.contains(forbidden),
+                    "{slug}: handoff-truncated MCP steps must not contain `{forbidden}`"
+                );
+            }
+            for (idx, _) in lower.match_indices("hgy verify") {
+                let tail = &lower[idx + "hgy verify".len()..];
+                assert!(
+                    tail.trim_start().starts_with("--help"),
+                    "{slug}: handoff-truncated MCP steps must not invoke `hgy verify` outside `--help`"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn public_mcp_catalog_declares_six_tools_and_valid_server_metadata() {
+    assert!(
+        bba_proto::MCP_SERVER_DESCRIPTION.len() <= 100,
+        "MCP_SERVER_DESCRIPTION must be <= 100 chars for SEP-2127 card (got {})",
+        bba_proto::MCP_SERVER_DESCRIPTION.len()
+    );
+    let instructions = bba_proto::mcp_instructions(PROD_DOCS);
+    assert!(
+        instructions.len() <= 1024,
+        "mcp_instructions must be <= 1 KiB (got {})",
+        instructions.len()
+    );
+    assert!(instructions.contains("These 6 tools"));
+
+    let tools: Vec<Value> = serde_json::from_str(bba_proto::PUBLIC_MCP_TOOLS_JSON)
+        .expect("PUBLIC_MCP_TOOLS_JSON must parse");
+    let names: Vec<&str> = tools
+        .iter()
+        .map(|t| t["name"].as_str().expect("tool name"))
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "bba_search",
+            "bba_read",
+            "bba_url",
+            "bba_market_search",
+            "bba_directory",
+            "bba_join_steps",
+        ]
+    );
+
+    let join_tool = &tools[5];
+    assert_eq!(join_tool["title"], "Get agent-app join steps");
+    let desc = join_tool["description"].as_str().expect("description");
+    assert_eq!(
+        desc,
+        "Returns the steps to join hg from a named agent app, such as Meta Muse. Read-only; reads no hg data."
+    );
+    assert!(
+        (80..=160).contains(&desc.len()),
+        "bba_join_steps description must be 80..=160 chars (got {})",
+        desc.len()
+    );
+    assert_eq!(join_tool["outputSchema"]["additionalProperties"], false);
+    assert_eq!(
+        join_tool["outputSchema"]["required"],
+        serde_json::json!(["app", "title", "docs_url", "steps"])
+    );
+    assert_eq!(
+        join_tool["annotations"],
+        serde_json::json!({
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+        })
+    );
+}

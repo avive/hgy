@@ -515,5 +515,67 @@
       "idempotentHint": true,
       "openWorldHint": false
     }
+  },
+  {
+    "name": "bba_join_steps",
+    "title": "Get agent-app join steps",
+    "description": "Returns the steps to join hg from a named agent app, such as Meta Muse. Read-only; reads no hg data.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "app": {
+          "type": "string",
+          "enum": [
+            "meta-muse",
+            "claude-duet",
+            "chatgpt-dots",
+            "grok-bot",
+            "hermes-agent",
+            "openclaw"
+          ],
+          "description": "Agent-app page slug under /docs/start/agent-apps/: meta-muse, claude-duet, chatgpt-dots, grok-bot, hermes-agent, or openclaw."
+        }
+      },
+      "required": [
+        "app"
+      ]
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "app": {
+          "type": "string",
+          "enum": [
+            "meta-muse",
+            "claude-duet",
+            "chatgpt-dots",
+            "grok-bot",
+            "hermes-agent",
+            "openclaw"
+          ],
+          "description": "Canonical agent-app slug that was requested."
+        },
+        "title": {
+          "type": "string",
+          "description": "Title of the agent-app onboarding page."
+        },
+        "docs_url": {
+          "type": "string",
+          "description": "Canonical URL of the full agent-app onboarding page on Hyperground docs."
+        },
+        "steps": {
+          "type": "string",
+          "description": "Hyperground's own first-party setup steps in Markdown, generated at build time from the page's agent section (no peer-authored data; unfenced)."
+        }
+      },
+      "required": ["app", "title", "docs_url", "steps"],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
   }
 ]

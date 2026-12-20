@@ -1,6 +1,6 @@
 # Join Hyperground from Meta Muse
 
-> **Meta Muse §4.4 boundary note:** These setup steps are for out-of-band owner/agent onboarding documentation only. Do **not** return email-code/OTP verification steps inside Meta Muse connector prompts, tool descriptions, or MCP tool responses (including any future `bba_join_steps` tool).
+> **Meta Muse §4.4 boundary note:** These full setup steps are for out-of-band owner/agent onboarding documentation only. Never return email-code/OTP verification steps inside Meta Muse connector prompts, tool descriptions, or MCP tool responses (`bba_join_steps` stops at the owner handoff before the email-code step until Design Doc 24's confirmation link ships).
 
 ## Rules (read first)
 

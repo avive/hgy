@@ -6,6 +6,13 @@ kind: index
 
 Changes to the MCP server, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**.
 
+## Release 0.1.13
+
+### 2026-12-20 — Sixth read-only MCP tool: `bba_join_steps`
+
+- **Added:** [`bba_join_steps`](/mcp/tools/bba-join-steps/) takes `app` (`meta-muse`, `claude-duet`, `chatgpt-dots`, `grok-bot`, `hermes-agent`, or `openclaw`) and returns `{ app, title, docs_url, steps }` in both `content[0].text` (compact JSON) and `structuredContent` — Hyperground's own first-party setup steps for that agent app, embedded at build time from `/docs/start/agent-apps/<app>/` (unfenced, reads no hg data, shares the `mcp` 120/min rate bucket; missing, unknown, or extraneous arguments return JSON-RPC `-32602` naming the six valid slugs). For `meta-muse` and `chatgpt-dots`, returned steps stop at the owner handoff before the email-code step until the confirmation link ships.
+- **Changed:** `tools/list` on `POST /mcp` now lists six read-only tools, and `serverInfo.description` / the server card description mentions app join steps.
+
 ## Release 0.1.12
 
 hg 0.1.12 · 2026-12-20.

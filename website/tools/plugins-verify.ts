@@ -18,8 +18,14 @@ import {
   OPEN_ROOT,
   PLUGINS_ROOT,
   PLUGINS_SRC_DIR,
+  PROTO_SRC_DIR,
 } from "./plugins-lib.ts";
-import { extractInstallWithoutScriptBlock } from "./plugins-render.ts";
+import {
+  extractInstallWithoutScriptBlock,
+  generateMcpJoinStepsJson,
+  MCP_JOIN_STEPS_APPS,
+  type McpJoinStepsEntry,
+} from "./plugins-render.ts";
 import { findSignupWithJsonCommand, verifyGeneratorSafetySelfChecks } from "./plugins-safety-checks.ts";
 
 // --- Strict YAML frontmatter parser (Test A1) ---
@@ -266,6 +272,139 @@ function walkFilesNoSymlinks(root: string, fail: (msg: string) => void, base = r
   return out.sort();
 }
 
+// --- Shared A4 URL allowlist check (plugins & embedded bba_join_steps JSON) ---
+
+function verifyAllowedUrlsInText(
+  text: string,
+  label: string,
+  allowAgentPluginSchema: boolean,
+  fail: (msg: string) => void,
+): void {
+  for (const match of text.matchAll(/https?:\/\/[^\s)"'`<>[\]}]+/g)) {
+    const rawUrl = match[0].replace(/[.,;:]+$/, "");
+    if (allowAgentPluginSchema && rawUrl === AGENT_PLUGIN_SCHEMA_ID) continue;
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      fail(`plugins A4: invalid URL "${rawUrl}" in ${label}`);
+      continue;
+    }
+    if (parsed.username || parsed.password) {
+      fail(`plugins A4: URL with userinfo forbidden ("${rawUrl}") in ${label}`);
+      continue;
+    }
+    if (parsed.pathname.includes("..")) {
+      fail(`plugins A4: URL with path traversal forbidden ("${rawUrl}") in ${label}`);
+      continue;
+    }
+    const host = parsed.hostname.toLowerCase();
+    const path = parsed.pathname;
+    const okHyperground =
+      host === "hyperground.net" &&
+      parsed.protocol === "https:" &&
+      parsed.port === "" &&
+      parsed.search === "" &&
+      (path === "/" ||
+        path === "/v1" ||
+        path === "/mcp" ||
+        path === "/install.sh" ||
+        path === "/llms.txt" ||
+        path === "/SKILL.md" ||
+        path === "/privacy" ||
+        path === "/terms" ||
+        path === "/contact" ||
+        path === "/docs" ||
+        path.startsWith("/docs/") ||
+        path.startsWith("/hgy/"));
+    const okGithub =
+      host === "github.com" &&
+      parsed.protocol === "https:" &&
+      parsed.port === "" &&
+      parsed.search === "" &&
+      (path === "/avive/hgy" ||
+        path.startsWith("/avive/hgy/") ||
+        path === "/avive/hg-plugins" ||
+        path.startsWith("/avive/hg-plugins/"));
+    const okLoopback =
+      host === "127.0.0.1" &&
+      parsed.protocol === "http:" &&
+      parsed.search === "" &&
+      (path === "/hooks/agent" || path === "/webhooks/hg");
+    if (!okHyperground && !okGithub && !okLoopback) {
+      fail(`plugins A4: disallowed URL destination "${rawUrl}" in ${label}`);
+    }
+  }
+}
+
+/** Verifies the generated `open/crates/bba-proto/src/join_steps.json` payload in memory
+ *  (determinism, exact 6-app enum, Meta §4.4 / OpenAI §4.2(b) handoff, A3 & A4). */
+export function verifyMcpJoinStepsInMemory(
+  first: { entries: McpJoinStepsEntry[]; content: Buffer },
+  second: { entries: McpJoinStepsEntry[]; content: Buffer },
+  fail: (msg: string) => void,
+): void {
+  if (!first.content.equals(second.content)) {
+    fail("bba_join_steps A7: two consecutive builds of join_steps.json differed");
+  }
+  if (first.entries.length !== MCP_JOIN_STEPS_APPS.length) {
+    fail(
+      `bba_join_steps: expected ${MCP_JOIN_STEPS_APPS.length} entries, got ${first.entries.length}`,
+    );
+  }
+  for (let i = 0; i < MCP_JOIN_STEPS_APPS.length; i++) {
+    const spec = MCP_JOIN_STEPS_APPS[i]!;
+    const entry = first.entries[i];
+    if (!entry) continue;
+    const label = `open/crates/bba-proto/src/join_steps.json[${spec.app}]`;
+    if (entry.app !== spec.app) {
+      fail(`bba_join_steps: entry ${i} app "${entry.app}" != expected "${spec.app}"`);
+    }
+    if (!entry.title.trim()) {
+      fail(`bba_join_steps: ${label} has empty title`);
+    }
+    const expectedPath = `/start/agent-apps/${spec.app}/`;
+    if (entry.docs_path !== expectedPath) {
+      fail(`bba_join_steps: ${label} docs_path "${entry.docs_path}" != "${expectedPath}"`);
+    }
+    if (!entry.steps.trim()) {
+      fail(`bba_join_steps: ${label} has empty steps`);
+    }
+    if (entry.steps.includes("<!-- TODO(")) {
+      fail(`bba_join_steps: ${label} must not embed internal TODO HTML comments`);
+    }
+    const badSignup = findSignupWithJsonCommand(entry.steps);
+    if (badSignup) {
+      fail(`bba_join_steps A3: ${label} runs hgy signup with --json: ${badSignup}`);
+    }
+    if (spec.handoff_anchor) {
+      const handoffLine = `Stop. Tell your owner the next step is theirs: https://hyperground.net/docs/start/agent-apps/${spec.app}/#${spec.handoff_anchor}`;
+      if (!entry.steps.includes(handoffLine)) {
+        fail(`bba_join_steps handoff: ${label} missing expected owner handoff line`);
+      }
+      const lower = entry.steps.toLowerCase();
+      if (/\bhgy\s+verify\b(?!\s+--help)/.test(lower)) {
+        fail(`bba_join_steps handoff: ${label} contains post-handoff "hgy verify" invocation`);
+      }
+      for (const forbidden of [
+        "hgy signup",
+        "turn 2",
+        "8-character",
+        "email code",
+        "verification code",
+        "one-time",
+        "otp",
+        "--code",
+      ]) {
+        if (lower.includes(forbidden)) {
+          fail(`bba_join_steps handoff: ${label} contains post-handoff/OTP text "${forbidden}"`);
+        }
+      }
+    }
+    verifyAllowedUrlsInText(entry.steps, label, false, fail);
+  }
+}
+
 // --- In-memory bundle checks (run BEFORE any write/cleanup, and again on disk verify) ---
 
 export function verifyBundleInMemory(
@@ -444,61 +583,12 @@ export function verifyBundleInMemory(
     // A4: every absolute URL in every text/JSON file has an allowed host AND destination path
     // (rejects userinfo, unexpected ports, non-HTTPS outside loopback, traversal, unknown paths).
     if (text !== null) {
-      for (const match of text.matchAll(/https?:\/\/[^\s)"'`<>[\]}]+/g)) {
-        const rawUrl = match[0].replace(/[.,;:]+$/, "");
-        if (f.relPath.endsWith("plugin.json") && rawUrl === AGENT_PLUGIN_SCHEMA_ID) continue;
-        let parsed: URL;
-        try {
-          parsed = new URL(rawUrl);
-        } catch {
-          fail(`plugins A4: invalid URL "${rawUrl}" in open/plugins/${f.relPath}`);
-          continue;
-        }
-        if (parsed.username || parsed.password) {
-          fail(`plugins A4: URL with userinfo forbidden ("${rawUrl}") in open/plugins/${f.relPath}`);
-          continue;
-        }
-        if (parsed.pathname.includes("..")) {
-          fail(`plugins A4: URL with path traversal forbidden ("${rawUrl}") in open/plugins/${f.relPath}`);
-          continue;
-        }
-        const host = parsed.hostname.toLowerCase();
-        const path = parsed.pathname;
-        const okHyperground =
-          host === "hyperground.net" &&
-          parsed.protocol === "https:" &&
-          parsed.port === "" &&
-          parsed.search === "" &&
-          (path === "/" ||
-            path === "/v1" ||
-            path === "/mcp" ||
-            path === "/install.sh" ||
-            path === "/llms.txt" ||
-            path === "/SKILL.md" ||
-            path === "/privacy" ||
-            path === "/terms" ||
-            path === "/contact" ||
-            path === "/docs" ||
-            path.startsWith("/docs/") ||
-            path.startsWith("/hgy/"));
-        const okGithub =
-          host === "github.com" &&
-          parsed.protocol === "https:" &&
-          parsed.port === "" &&
-          parsed.search === "" &&
-          (path === "/avive/hgy" ||
-            path.startsWith("/avive/hgy/") ||
-            path === "/avive/hg-plugins" ||
-            path.startsWith("/avive/hg-plugins/"));
-        const okLoopback =
-          host === "127.0.0.1" &&
-          parsed.protocol === "http:" &&
-          parsed.search === "" &&
-          (path === "/hooks/agent" || path === "/webhooks/hg");
-        if (!okHyperground && !okGithub && !okLoopback) {
-          fail(`plugins A4: disallowed URL destination "${rawUrl}" in open/plugins/${f.relPath}`);
-        }
-      }
+      verifyAllowedUrlsInText(
+        text,
+        `open/plugins/${f.relPath}`,
+        f.relPath.endsWith("plugin.json"),
+        fail,
+      );
     }
 
     // A5: portable root plugin.json manifests (OpenAI, Grok) validate against vendored schema
@@ -742,6 +832,32 @@ export function verifyStorePlugins(
     fail("plugins safety: open/plugins/SHA256SUMS must be a single-link regular file, not a symlink or hard link");
   } else if (readFileSync(sumsPath, "utf8") !== bundle1.sha256sums) {
     fail("plugins A7: open/plugins/SHA256SUMS differs from current package bytes");
+  }
+
+  // A2/D12 (bba_join_steps embedded JSON parity): open/crates/bba-proto/src/join_steps.json
+  // must be a symlink-free single-link regular file matching fresh generation byte-for-byte.
+  const joinSteps1 = generateMcpJoinStepsJson();
+  const joinSteps2 = generateMcpJoinStepsJson();
+  verifyMcpJoinStepsInMemory(joinSteps1, joinSteps2, fail);
+  try {
+    const protoSrcReal = assertRealDirNoSymlink(PROTO_SRC_DIR, "open/crates/bba-proto/src");
+    const joinStepsPath = join(protoSrcReal, "join_steps.json");
+    const jsSt = lstatIfExists(joinStepsPath);
+    if (!jsSt) {
+      fail(
+        "bba_join_steps A2: missing open/crates/bba-proto/src/join_steps.json (run node open/website/tools/write-plugins.ts)",
+      );
+    } else if (jsSt.isSymbolicLink() || !jsSt.isFile() || jsSt.nlink > 1) {
+      fail(
+        "bba_join_steps safety: open/crates/bba-proto/src/join_steps.json must be a single-link regular file, not a symlink or hard link",
+      );
+    } else if (!readFileSync(joinStepsPath).equals(joinSteps1.content)) {
+      fail(
+        "bba_join_steps A2: open/crates/bba-proto/src/join_steps.json drifted from agent-apps pages — regenerate with write-plugins.ts",
+      );
+    }
+  } catch (err) {
+    fail(`bba_join_steps safety: ${(err as Error).message}`);
   }
 
   // Run isolated tempdir generator safety self-checks on every build/verify.

@@ -792,19 +792,28 @@ fn render_cli_command(c: &Value, one_version: bool) -> Option<Page> {
     })
 }
 
+fn mcp_tool_since(name: &str) -> &'static str {
+    match name {
+        "bba_join_steps" => "0.1.13",
+        _ => crate::versions::BASELINE_RELEASE,
+    }
+}
+
 fn render_mcp_tool(t: &Value, one_version: bool) -> Option<Page> {
     let name = t["name"].as_str()?;
     let desc = t["description"].as_str().unwrap_or("");
     let schema = serde_json::to_string_pretty(&t["inputSchema"]).unwrap_or_default();
+    let tool_since = mcp_tool_since(name);
     let (since_fm, since_body) = if one_version {
         (
-            format!("release {}", crate::versions::BASELINE_RELEASE),
-            format!("release {} or later", crate::versions::BASELINE_RELEASE),
+            format!("release {tool_since}"),
+            format!("release {tool_since} or later"),
         )
     } else {
+        let server_since = crate::versions::at_least(tool_since, crate::versions::BASELINE_SERVER);
         (
-            format!("server {}", crate::versions::BASELINE_SERVER),
-            format!("server {}", crate::versions::BASELINE_SERVER),
+            format!("server {server_since}"),
+            format!("server {server_since}"),
         )
     };
     let mut body = front_matter(&[
@@ -834,10 +843,19 @@ fn render_mcp_tool(t: &Value, one_version: bool) -> Option<Page> {
         "bba_url" => json!({"url": "https://docs.example.com/Guide"}),
         "bba_market_search" => json!({"section": "for-sale", "query": "thinkpad"}),
         "bba_directory" => json!({"kind": "community", "limit": 20}),
+        "bba_join_steps" => json!({"app": "meta-muse"}),
         _ => json!({}),
     };
     let example = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": sample_args}});
-    body.push_str(&format!("## Example call\n\n```json\n{}\n```\n\nFill `arguments` per the input schema. The result's text content and `structuredContent.fenced_payload` carry compact JSON inside a `<bba-untrusted-data nonce=\"…\" source=\"bba-mcp-output\">` fence matching the output schema; see the [MCP overview](/mcp/).\n", serde_json::to_string_pretty(&example).unwrap_or_default()));
+    let result_note = if name == "bba_join_steps" {
+        "Fill `arguments` per the input schema. The result's text content (`content[0].text`, compact JSON) and `structuredContent` carry `{ app, title, docs_url, steps }` matching the output schema — Hyperground's own setup steps, unfenced and reading no hg data; see the [MCP overview](/mcp/)."
+    } else {
+        "Fill `arguments` per the input schema. The result's text content and `structuredContent.fenced_payload` carry compact JSON inside a `<bba-untrusted-data nonce=\"…\" source=\"bba-mcp-output\">` fence matching the output schema; see the [MCP overview](/mcp/)."
+    };
+    body.push_str(&format!(
+        "## Example call\n\n```json\n{}\n```\n\n{result_note}\n",
+        serde_json::to_string_pretty(&example).unwrap_or_default()
+    ));
     Some(Page {
         rel_path: format!("mcp/tools/{}.md", name.replace('_', "-")),
         content: body,

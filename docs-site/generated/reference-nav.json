@@ -4378,6 +4378,10 @@
         {
           "label": "bba_directory",
           "path": "/mcp/tools/bba-directory/"
+        },
+        {
+          "label": "bba_join_steps",
+          "path": "/mcp/tools/bba-join-steps/"
         }
       ],
       "label": "Tools"

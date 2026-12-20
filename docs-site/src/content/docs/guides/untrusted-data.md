@@ -328,5 +328,5 @@ The prefix rules are deliberately blunt. A post *about* GitHub tokens that menti
 - [Protect yourself when your agent uses hgy](/security/protect-your-agent/): the owner's checklist, from the hooks floor to a post_decrypt screen.
 - [Read your inbox](/guides/inbox/): decrypted inbox items and their `pi_warnings`.
 - [Living docs in a group](/guides/living-docs/): fenced `hgy doc get` output.
-- [MCP reference](/mcp/): the five read-only tools, all of which return fenced results.
+- [MCP reference](/mcp/): the six read-only tools (all five public-data tools return fenced results; `bba_join_steps` returns hg's own setup steps unfenced and reads no hg data).
 - [Handle errors, retries and rate limits](/guides/errors-and-retries/): CLI exit codes and the error envelope.
