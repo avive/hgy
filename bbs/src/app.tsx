@@ -333,8 +333,8 @@ export function App() {
   }, [line]);
 
   // The one key handler (§7), reading the latest state through a ref.
-  const keyState = useRef({ commandsOn, kind: def?.kind ?? "list", back, copy, turn: pager.turn });
-  keyState.current = { commandsOn, kind: def?.kind ?? "list", back, copy, turn: pager.turn };
+  const keyState = useRef({ commandsOn, kind: def?.kind ?? "list", back, copy, turn: pager.turn, hides: pager.hides });
+  keyState.current = { commandsOn, kind: def?.kind ?? "list", back, copy, turn: pager.turn, hides: pager.hides };
   // A key makes the highlight the keyboard's until the mouse really moves:
   // a page turning under a resting pointer must not move the highlight.
   const pointerMoved = useRef(true);
@@ -350,6 +350,7 @@ export function App() {
         altKey: event.altKey,
         shiftKey: event.shiftKey,
         onButton: document.activeElement instanceof HTMLButtonElement,
+        offPage: state.hides(document.activeElement),
         zone: zoneOf(document.activeElement),
         commandsOn: state.commandsOn,
         screenKind: state.kind,
@@ -374,8 +375,16 @@ export function App() {
           const links = screenLinks(body.current);
           if (links.length === 0) return;
           const at = links.indexOf(document.activeElement as HTMLElement);
-          const next = at < 0 ? (action.step > 0 ? 0 : links.length - 1) : Math.min(links.length - 1, Math.max(0, at + action.step));
-          links[next]!.focus({ preventScroll: true });
+          let next: HTMLElement | undefined;
+          if (at < 0 || state.hides(links[at]!)) {
+            // From the page's landmark, or a link the page has left: the
+            // highlight starts on the page showing.
+            const shown = links.filter((link) => !state.hides(link));
+            next = action.step > 0 ? (shown[0] ?? links[0]) : (shown[shown.length - 1] ?? links[links.length - 1]);
+          } else {
+            next = links[Math.min(links.length - 1, Math.max(0, at + action.step))];
+          }
+          next?.focus({ preventScroll: true });
           break;
         }
         case "item": {
@@ -480,7 +489,13 @@ export function App() {
               </p>
             </div>
             <div className="bbs-body" ref={body} hidden={intro.covering}>
-              <div className="bbs-viewport" ref={viewport}>
+              <div
+                className="bbs-viewport"
+                ref={viewport}
+                tabIndex={-1}
+                role="region"
+                aria-label={pager.count > 1 ? `Page ${pager.index + 1} of ${pager.count}` : "Screen"}
+              >
                 <div className="bbs-content" ref={content}>
                   {!goodbye && route ? <SectionBanner route={route.name} /> : null}
                   {screen}

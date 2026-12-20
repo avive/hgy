@@ -3,7 +3,8 @@
 // - commands are letters, `/` and `?`, and the digits open the first nine
 //   items of the screen's main list; none of them repeats while held;
 // - the screen pager (founder, 20 December 16:37: nothing scrolls) turns on
-//   `Space` (unless the focus is on a button, which it presses) and
+//   `Space` (unless the focus is on a button on the page, which it presses;
+//   on anything clipped off the page, `Space` and `Enter` turn it) and
 //   `PageDown` (the next page), `Shift`+`Space` and `PageUp`
 //   (the previous), `Home` and `End` (the first and last); they repeat, and
 //   they work with single-key commands off, since they are not commands;
@@ -33,6 +34,9 @@ export interface KeyInput {
   shiftKey?: boolean;
   /** The focus is on a button: `Space` presses it, as on any page. */
   onButton?: boolean;
+  /** The focus is on a part of the screen clipped off the page showing:
+   *  `Space` and `Enter` turn the page rather than act on what no one sees. */
+  offPage?: boolean;
   zone: Zone;
   commandsOn: boolean;
   /** A list or menu moves the highlight; a reading screen turns the page. */
@@ -63,6 +67,9 @@ export function decideKey(input: KeyInput): KeyAction {
   if (input.zone === "header" || input.zone === "footer") return NONE;
   if (input.key === "Escape") return { kind: "back" };
   if (input.zone === "input") return NONE;
+  if (input.offPage && (input.key === " " || input.key === "Enter")) {
+    return { kind: "page", to: input.key === " " && input.shiftKey ? "prev" : "next" };
+  }
   if (input.key === "ArrowLeft") return { kind: "back" };
   if (input.key === "ArrowUp" || input.key === "ArrowDown") {
     if (input.screenKind === "list") return { kind: "move", step: input.key === "ArrowUp" ? -1 : 1 };

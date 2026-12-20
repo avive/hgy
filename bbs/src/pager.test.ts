@@ -77,6 +77,24 @@ class FakeElement {
   closest() {
     return null;
   }
+  /** A button, which `Space` presses natively. */
+  isButton = false;
+  /** Clicks, as a command or a native press would make them. */
+  clicks = 0;
+  click() {
+    this.clicks += 1;
+  }
+  focus() {
+    (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement = this;
+  }
+  /** For the content: the screen's elements inside it. */
+  inside: FakeElement[] = [];
+  contains(other: unknown) {
+    return other === this || this.inside.includes(other as FakeElement);
+  }
+  querySelector() {
+    return null;
+  }
 }
 
 /** The content's shift, from the `translateY` the pager sets. */
@@ -106,8 +124,10 @@ function screen(rows: Span[], height: number, options: { whole?: Span[]; now?: (
   });
   const texts = elements.map((element) => ({ nodeValue: "TEXT", parentElement: element }));
   (content as unknown as { querySelectorAll: () => FakeElement[] }).querySelectorAll = () => whole;
+  content.inside = [...elements, ...whole];
   Object.assign(globalThis, {
     document: {
+      activeElement: null as unknown,
       createTreeWalker: () => {
         let at = -1;
         return { nextNode: () => texts[++at] ?? null };
@@ -243,11 +263,11 @@ test("59: a screen that fits shows no prompt; a long one shows -- MORE -- with P
   // At 40 columns the words and both turns fit in 38 columns.
   assert.ok(`${pagerWords(10, 12, 40)}  \u25c2 PREV  MORE \u25b8`.length <= 38);
 
-  const one = renderToStaticMarkup(createElement(PagerBar, { pager: { index: 0, count: 1, turn: () => undefined }, columns: 80 }));
+  const one = renderToStaticMarkup(createElement(PagerBar, { pager: { index: 0, count: 1, turn: () => undefined, hides: () => false }, columns: 80 }));
   assert.doesNotMatch(one, /MORE|<button/);
   assert.match(one, /aria-live="polite"/);
 
-  const markup = renderToStaticMarkup(createElement(PagerBar, { pager: { index: 1, count: 5, turn: () => undefined }, columns: 80 }));
+  const markup = renderToStaticMarkup(createElement(PagerBar, { pager: { index: 1, count: 5, turn: () => undefined, hides: () => false }, columns: 80 }));
   assert.match(markup, /-- MORE --  PAGE 2 OF 5/);
   assert.match(markup, /<button type="button" class="bbs-pager-turn" aria-keyshortcuts="Shift\+Space PageUp">/);
   assert.match(markup, /<button type="button" class="bbs-pager-turn" aria-keyshortcuts="Space PageDown">/);
@@ -256,9 +276,9 @@ test("59: a screen that fits shows no prompt; a long one shows -- MORE -- with P
   assert.match(markup, /<span class="bbs-key" aria-hidden="true">\u25c2 <\/span>PREV/);
   assert.match(markup, /MORE<span class="bbs-key" aria-hidden="true"> \u25b8<\/span>/);
   // The first page can't go back, the last can't go on.
-  const first = renderToStaticMarkup(createElement(PagerBar, { pager: { index: 0, count: 5, turn: () => undefined }, columns: 80 }));
+  const first = renderToStaticMarkup(createElement(PagerBar, { pager: { index: 0, count: 5, turn: () => undefined, hides: () => false }, columns: 80 }));
   assert.match(first, /aria-keyshortcuts="Shift\+Space PageUp" disabled=""/);
-  const last = renderToStaticMarkup(createElement(PagerBar, { pager: { index: 4, count: 5, turn: () => undefined }, columns: 80 }));
+  const last = renderToStaticMarkup(createElement(PagerBar, { pager: { index: 4, count: 5, turn: () => undefined, hides: () => false }, columns: 80 }));
   assert.match(last, /aria-keyshortcuts="Space PageDown" disabled=""/);
   // Both marks are in the font.
   for (const mark of ["\u25c2", "\u25b8"]) assert.ok(coveredCharacters().has(mark), mark);
@@ -449,4 +469,106 @@ test("66: a turn wipes the body in row by row in 150 ms, a key finishes it at on
   const shown = page.end - page.start - 3;
   assert.equal(moving.viewport.style.clipPath, shown >= 240 ? "" : `inset(0 0 ${240 - shown}px 0)`);
   reduced = true;
+});
+
+// ---- Tests 69 and 70: a turn never leaves the keys on what no one sees ----
+
+/** A board's screen: 30 rows, 4 pages of 240 px. Its (O)RDER button on the
+ *  second row, a thread link on page 2, and its (N)EXT button, which reads
+ *  the next 20 threads, on the last row. */
+function board() {
+  const s = screen(textRows(30), 240, { whole: [{ top: 24, bottom: 48 }, { top: 264, bottom: 288 }, { top: 696, bottom: 720 }] });
+  const [order, link, next] = s.whole as [FakeElement, FakeElement, FakeElement];
+  order.isButton = true;
+  next.isButton = true;
+  return { ...s, order, link, next };
+}
+
+const active = () => (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement;
+
+/** What the shell does with a key (`app.tsx`): decides it from where the
+ *  focus is and whether the page shows it, then turns the pager or runs a
+ *  command; a key it leaves alone, the browser does, and the browser presses
+ *  a focused button on `Space` or `Enter`. */
+function press(s: ReturnType<typeof board>, key: string, shiftKey = false) {
+  const focused = active() as FakeElement | null;
+  const action = decideKey({
+    key,
+    shiftKey,
+    repeat: false,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    zone: "page",
+    commandsOn: true,
+    screenKind: "list",
+    onButton: focused?.isButton ?? false,
+    offPage: s.pager.hides(focused as unknown as Element),
+  });
+  if (action.kind === "page") s.pager.turn(action.to);
+  else if (action.kind === "command") (action.key === "n" ? s.next : s.order).click();
+  else if (action.kind === "none" && (key === " " || key === "Enter") && focused?.isButton) focused.click();
+  return action;
+}
+
+test("69: Tab to (N)EXT on the last screen, Home, then Space: the screen turns, and no data page is read", () => {
+  const s = board();
+  // Tab reaches (N)EXT, at the bottom: the pager turns to its page.
+  s.next.focus();
+  s.content.fire("focusin", { target: s.next });
+  assert.equal(s.last().index, 3);
+  // Home: the first screen. (N)EXT is off it, so the focus leaves it for the
+  // body, the page's landmark.
+  assert.deepEqual(press(s, "Home"), { kind: "page", to: "first" });
+  assert.equal(s.last().index, 0);
+  assert.equal(active(), s.viewport);
+  // Space turns the screen; (N)EXT is never pressed, so no next 20 is read
+  // and the data cursor stays where it was.
+  assert.deepEqual(press(s, " "), { kind: "page", to: "next" });
+  assert.equal(s.last().index, 1);
+  assert.equal(s.next.clicks, 0);
+  // The guard: a button left focused off the page (as a resize could leave
+  // it) takes neither Space nor Enter; they turn the screen.
+  s.next.focus();
+  assert.equal(s.pager.hides(s.next as unknown as Element), true);
+  assert.deepEqual(press(s, " "), { kind: "page", to: "next" });
+  s.next.focus();
+  assert.deepEqual(press(s, "Enter"), { kind: "page", to: "next" });
+  assert.equal(s.next.clicks, 0);
+  assert.deepEqual(decideKey({ key: " ", shiftKey: true, repeat: false, ctrlKey: false, metaKey: false, altKey: false, zone: "page", commandsOn: true, screenKind: "list", onButton: true, offPage: true }), { kind: "page", to: "prev" });
+  // On its own page, Space presses the button, as on any page.
+  assert.equal(s.last().index, 3);
+  s.next.focus();
+  assert.deepEqual(press(s, " "), { kind: "none" });
+  assert.equal(s.next.clicks, 1);
+});
+
+test("70: (O)RDER focused, PageDown, then Space: the order is unchanged and the screen turns; Tab from the page's landmark starts on the page", () => {
+  const s = board();
+  s.order.focus();
+  s.content.fire("focusin", { target: s.order });
+  assert.equal(s.last().index, 0, "(O)RDER is on the first page");
+  assert.deepEqual(press(s, "PageDown"), { kind: "page", to: "next" });
+  assert.equal(active(), s.viewport, "the turn hid (O)RDER, so the focus left it");
+  assert.deepEqual(press(s, " "), { kind: "page", to: "next" });
+  assert.equal(s.last().index, 2);
+  assert.equal(s.order.clicks, 0, "the sort never changed");
+  // A turn that leaves the focused control on the page keeps the focus.
+  s.pager.turn("first");
+  s.order.focus();
+  s.pager.turn("first");
+  assert.equal(active(), s.order);
+  // From the landmark, Tab goes to the first part of the screen the page
+  // shows, not back to one off it.
+  s.viewport.focus();
+  s.pager.turn("next");
+  assert.equal(s.last().index, 1);
+  const prevented = s.viewport.fire("keydown", { key: "Tab", target: s.viewport, shiftKey: false });
+  assert.equal(prevented, true);
+  assert.equal(active(), s.link);
+  // Focus in the frame (the pager's own buttons) stays where it is.
+  const more = new FakeElement();
+  more.focus();
+  s.pager.turn("next");
+  assert.equal(active(), more);
 });

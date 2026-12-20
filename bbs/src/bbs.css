@@ -362,6 +362,13 @@ body {
   overflow: clip;
 }
 
+/* The body is also the page's landmark, where the focus goes when a turn
+ * hides the control that had it (`pager-view.tsx`); like the panel title,
+ * it draws no ring: the page itself is what it names. */
+.bbs-viewport:focus {
+  outline: none;
+}
+
 /* The rule, the send-your-agent bar and the footer, always in view at the
  * monitor's bottom, since the frame never moves (§6.5). */
 .bbs-bottom {

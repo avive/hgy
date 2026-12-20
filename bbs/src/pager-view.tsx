@@ -44,11 +44,17 @@ export interface Pager {
   index: number;
   count: number;
   turn(to: Turn): void;
+  /** True when `element` is part of the screen but not whole on the page
+   *  showing; then `Space` and `Enter` on it turn the page (`keys.ts`). */
+  hides(element: Element | null): boolean;
 }
 
 /** The boxes a break never cuts. A link, a button or a list item stands
  *  whole on one page; so does a picture. */
 const WHOLE = "a[href], button, input, canvas, svg, img, .bbs-item, .bbs-rule, .bbs-art";
+
+/** What the keyboard reaches in a screen, as the shell's arrows find it. */
+const FOCUSABLE = "a[href], button:not([disabled]), input, [tabindex='0']";
 
 /** A finger moves this far before the page takes the move from the browser. */
 const TOUCH_SLOP_PX = 8;
@@ -155,10 +161,51 @@ export function createPagerController(
     show(false);
   }
 
+  /** True when `element` is part of the screen and not whole on the page
+   *  showing: clipped off it, or cut at its edge. */
+  function hides(element: Element | null): boolean {
+    if (!element || element === parts.content || !parts.content.contains(element)) return false;
+    const box = element.getBoundingClientRect();
+    if (box.width === 0 && box.height === 0) return false;
+    const page = pages[index];
+    if (!page) return false;
+    const top = contentTop();
+    return box.top - top < page.start - 0.5 || box.bottom - top > page.end + 0.5;
+  }
+
+  /** The screen's focusable parts that are whole on the page showing, in
+   *  order: where Tab and the arrows start from the page's landmark. */
+  function inView(): HTMLElement[] {
+    return [...parts.content.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
+      (element) => element.getClientRects().length > 0 && !hides(element),
+    );
+  }
+
+  /** A turn the visitor asked for (a key, the wheel, a swipe, PREV or MORE).
+   *  When it hides the focused part of the screen, the focus moves to the
+   *  body itself, a landmark that names the page and does nothing on Space
+   *  or Enter, so a key never acts on a control no one can see. Focus in
+   *  the frame, the pager's buttons included, stays where it is. */
   function turn(to: Turn): void {
     const next = turnTo(to, index, pages.length);
-    if (next !== index) goTo(next, true);
+    if (next === index) return;
+    goTo(next, true);
+    if (hides(document.activeElement)) parts.viewport.focus({ preventScroll: true });
   }
+
+  // From the landmark, Tab goes to the first part of the screen on the page
+  // showing (Shift+Tab to the last), not back to one off it; with none on
+  // the page, on to the frame's bottom.
+  const onLandmarkKey = (event: KeyboardEvent) => {
+    if (event.key !== "Tab" || event.target !== parts.viewport || event.ctrlKey || event.metaKey || event.altKey) return;
+    const visible = inView();
+    const target =
+      (event.shiftKey ? visible[visible.length - 1] : visible[0]) ??
+      (event.shiftKey ? null : parts.monitor.querySelector<HTMLElement>(`.bbs-bottom :is(${FOCUSABLE})`));
+    if (!target) return;
+    event.preventDefault();
+    target.focus({ preventScroll: true });
+  };
 
   // Focus moving off the page, as Tab, the arrows or a panel opening move
   // it, turns to the page that shows it whole. The pointer's own focus is
@@ -210,6 +257,7 @@ export function createPagerController(
   };
 
   parts.content.addEventListener("focusin", onFocus);
+  parts.viewport.addEventListener("keydown", onLandmarkKey);
   parts.monitor.addEventListener("wheel", onWheel, { passive: false });
   parts.monitor.addEventListener("touchstart", onTouchStart, { passive: true });
   parts.monitor.addEventListener("touchmove", onTouchMove, { passive: false });
@@ -228,6 +276,7 @@ export function createPagerController(
 
   return {
     turn,
+    hides,
     measure,
     setRow(next: number) {
       if (next > 0 && next !== row) {
@@ -248,6 +297,7 @@ export function createPagerController(
       resized?.disconnect();
       changed?.disconnect();
       parts.content.removeEventListener("focusin", onFocus);
+      parts.viewport.removeEventListener("keydown", onLandmarkKey);
       parts.monitor.removeEventListener("wheel", onWheel);
       parts.monitor.removeEventListener("touchstart", onTouchStart);
       parts.monitor.removeEventListener("touchmove", onTouchMove);
@@ -285,7 +335,8 @@ export function usePager(
   useLayoutEffect(() => controller.current?.reset(), [resetKey]);
 
   const turn = useCallback((to: Turn) => controller.current?.turn(to), []);
-  return useMemo(() => ({ ...view, turn }), [view, turn]);
+  const hides = useCallback((element: Element | null) => controller.current?.hides(element) ?? false, []);
+  return useMemo(() => ({ ...view, turn, hides }), [view, turn, hides]);
 }
 
 /** The pager's row in the frame, under the body: `-- MORE --  PAGE 2 OF 5`
