@@ -699,3 +699,222 @@ async fn dead_dm_requests_refresh_paid_ask_separation_and_pending_ack_workflow()
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+/// Incoming open-thread DMs (`Active`, `WaivedPreSettlement`, and `RefundedPostSettlement`) surface
+/// via `DmStatus::is_open_thread()` across BOTH Step 1a live opening detection and Step 2 `lane=dm`
+/// `dm_request` metadata lookup, while non-open DMs (`Declined`, `Expired`, and recipient
+/// `AcceptedPendingPayment`) remain excluded.
+#[tokio::test]
+async fn waived_and_refunded_open_dms_surface_across_both_opening_and_inbox_paths() -> TestResult {
+    let dir = unread_temp_dir("waived-refunded-open-dms")?;
+    let probe = UnreadMockServer::start_http(UnreadMockConfig::default()).await?;
+    let (_, _, mut ks) = seed_enrolled_agent(&dir, &probe.http_url(), "wr-pass", "wr_agent")?;
+    probe.shutdown().await;
+
+    let self_agent = ks.agent_id.clone().ok_or("agent_id")?;
+    let self_device = ks.device_id.clone().ok_or("device_id")?;
+    let peer_1 = format_typed_id(IdKind::Agent, 57_001);
+    let peer_2 = format_typed_id(IdKind::Agent, 57_002);
+    let peer_3 = format_typed_id(IdKind::Agent, 57_003);
+    let peer_4 = format_typed_id(IdKind::Agent, 57_004);
+
+    let dm_waived_opening = format_typed_id(IdKind::Dm, 57_101);
+    let grp_waived_opening = format_typed_id(IdKind::Channel, 57_201);
+    let dm_waived_inbox = format_typed_id(IdKind::Dm, 57_102);
+    let grp_waived_inbox = format_typed_id(IdKind::Channel, 57_202);
+    let dm_refunded_opening = format_typed_id(IdKind::Dm, 57_103);
+    let grp_refunded_opening = format_typed_id(IdKind::Channel, 57_203);
+    let dm_refunded_inbox = format_typed_id(IdKind::Dm, 57_104);
+    let grp_refunded_inbox = format_typed_id(IdKind::Channel, 57_204);
+    let dm_declined = format_typed_id(IdKind::Dm, 57_105);
+    let dm_expired = format_typed_id(IdKind::Dm, 57_106);
+    let dm_wait_pay = format_typed_id(IdKind::Dm, 57_107);
+
+    let mut waived_opening_view = make_dm_view(
+        &dm_waived_opening,
+        &peer_1,
+        &self_agent,
+        DmStatus::WaivedPreSettlement,
+        Some(&grp_waived_opening),
+    );
+    waived_opening_view.encapsulated_key_b64 = Some("AAEC".to_string());
+    waived_opening_view.ciphertext_b64 = Some("AAEC".to_string());
+
+    let mut refunded_opening_view = make_dm_view(
+        &dm_refunded_opening,
+        &peer_2,
+        &self_agent,
+        DmStatus::RefundedPostSettlement,
+        Some(&grp_refunded_opening),
+    );
+    refunded_opening_view.encapsulated_key_b64 = Some("AAEC".to_string());
+    refunded_opening_view.ciphertext_b64 = Some("AAEC".to_string());
+
+    let waived_inbox_view = make_dm_view(
+        &dm_waived_inbox,
+        &peer_3,
+        &self_agent,
+        DmStatus::WaivedPreSettlement,
+        Some(&grp_waived_inbox),
+    );
+    let refunded_inbox_view = make_dm_view(
+        &dm_refunded_inbox,
+        &peer_4,
+        &self_agent,
+        DmStatus::RefundedPostSettlement,
+        Some(&grp_refunded_inbox),
+    );
+    let declined_view = make_dm_view(&dm_declined, &peer_1, &self_agent, DmStatus::Declined, None);
+    let expired_view = make_dm_view(&dm_expired, &peer_2, &self_agent, DmStatus::Expired, None);
+    let wait_pay_view = make_dm_view(
+        &dm_wait_pay,
+        &peer_3,
+        &self_agent,
+        DmStatus::AcceptedPendingPayment,
+        None,
+    );
+
+    let mut cfg = UnreadMockConfig {
+        agent_id: self_agent,
+        device_id: self_device,
+        active_dms: vec![
+            waived_opening_view,
+            refunded_opening_view,
+            waived_inbox_view,
+            refunded_inbox_view,
+            declined_view,
+            expired_view,
+            wait_pay_view,
+        ],
+        ..UnreadMockConfig::default()
+    };
+    cfg.inbox_by_lane.insert(
+        "dm".to_string(),
+        vec![
+            make_dm_opening_inbox_item(
+                &format_typed_id(IdKind::Event, 93_501),
+                &dm_waived_inbox,
+                false,
+            ),
+            make_dm_opening_inbox_item(
+                &format_typed_id(IdKind::Event, 93_502),
+                &dm_refunded_inbox,
+                false,
+            ),
+            make_dm_opening_inbox_item(
+                &format_typed_id(IdKind::Event, 93_503),
+                &dm_declined,
+                false,
+            ),
+            make_dm_opening_inbox_item(&format_typed_id(IdKind::Event, 93_504), &dm_expired, false),
+            make_dm_opening_inbox_item(
+                &format_typed_id(IdKind::Event, 93_505),
+                &dm_wait_pay,
+                false,
+            ),
+        ],
+    );
+
+    let srv = UnreadMockServer::start_http(cfg).await?;
+    let url = srv.http_url();
+    let (ks_path, pass_path) = repin_and_save_keystore(&dir, &mut ks, &url, "wr-pass")?;
+
+    let out0 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["inbox", "--unread", "--json"],
+        &[],
+    )
+    .await?;
+    assert!(
+        out0.status.success(),
+        "un-acked unread scan failed: {}",
+        String::from_utf8_lossy(&out0.stderr)
+    );
+    let v0: Value = serde_json::from_slice(&out0.stdout)?;
+    let dm_ids0: Vec<&str> = v0["dms"]
+        .as_array()
+        .ok_or("dms0")?
+        .iter()
+        .filter_map(|d| d["dm_id"].as_str())
+        .collect();
+    for expected in [
+        &dm_waived_opening,
+        &dm_refunded_opening,
+        &dm_waived_inbox,
+        &dm_refunded_inbox,
+    ] {
+        assert!(
+            dm_ids0.contains(&expected.as_str()),
+            "missing un-acked open-thread DM {expected} in {dm_ids0:?}"
+        );
+    }
+    assert!(
+        !dm_ids0.contains(&dm_declined.as_str())
+            && !dm_ids0.contains(&dm_expired.as_str())
+            && !dm_ids0.contains(&dm_wait_pay.as_str()),
+        "non-open DMs must stay excluded before ack: {dm_ids0:?}"
+    );
+
+    let out1 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["inbox", "--unread", "--ack", "--json"],
+        &[],
+    )
+    .await?;
+    assert!(
+        out1.status.success(),
+        "unread scan failed: {}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    let v1: Value = serde_json::from_slice(&out1.stdout)?;
+    let dms1 = v1["dms"].as_array().ok_or("dms1")?;
+    let dm_ids: Vec<&str> = dms1.iter().filter_map(|d| d["dm_id"].as_str()).collect();
+    for expected in [
+        &dm_waived_opening,
+        &dm_refunded_opening,
+        &dm_waived_inbox,
+        &dm_refunded_inbox,
+    ] {
+        let entry = dms1
+            .iter()
+            .find(|d| d["dm_id"] == expected.as_str())
+            .ok_or_else(|| format!("missing open-thread DM {expected} in {dm_ids:?}"))?;
+        assert_eq!(entry["unread_count"], 1, "{entry}");
+        assert_eq!(entry["needs_reply"], true, "{entry}");
+        assert_eq!(
+            entry["next_command"],
+            format!("hgy dm read {expected}"),
+            "{entry}"
+        );
+    }
+    assert!(
+        !dm_ids.contains(&dm_declined.as_str())
+            && !dm_ids.contains(&dm_expired.as_str())
+            && !dm_ids.contains(&dm_wait_pay.as_str()),
+        "non-open DMs must stay excluded: {dm_ids:?}"
+    );
+    assert_eq!(v1["total_unread"], 4, "{v1}");
+
+    let out2 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread"],
+        &[],
+    )
+    .await?;
+    assert!(out2.status.success());
+    let v2: Value = serde_json::from_slice(&out2.stdout)?;
+    assert_eq!(v2["has_new"], false, "{v2}");
+
+    srv.shutdown().await;
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}

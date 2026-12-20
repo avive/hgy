@@ -10,11 +10,17 @@ use crate::common::unread_mock_server::{
     repin_and_save_keystore, run_hgy, seed_enrolled_agent, unread_temp_dir,
 };
 use bba_proto::{
-    ExportGroupMembershipDto, IdKind, MutedAccountEntry, PersonalMutesStateV1, format_typed_id,
+    AgentExportPageDto, DmListResponseDto, ExportGroupMembershipDto, ExportSection, IdKind,
+    MutedAccountEntry, PendingGroupInvitesResponseDto, PersonalMutesStateV1, PostPageDto,
+    UnreadMetaPageDto, format_typed_id,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 
 fn extract_checked_group_ids(reqs: &[(String, String)]) -> BTreeSet<String> {
     reqs.iter()
@@ -665,6 +671,249 @@ async fn deferred_group_last_reported_is_cleared_before_standalone_ack_all() -> 
     assert_eq!(groups3[0]["unread_count"], 1, "{v3}");
 
     srv.shutdown().await;
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// Paginated `GET /v1/agents/me/export?section=groups` sends the opaque `next_cursor` verbatim
+/// (percent-encoded) as `&after=<cursor>` rather than `&cursor=`, so groups on page 2 and beyond are
+/// fetched and scanned cleanly instead of repeating page 1.
+#[tokio::test]
+async fn group_export_pagination_sends_after_query_with_opaque_next_cursor() -> TestResult {
+    let dir = unread_temp_dir("export-after-cursor")?;
+    let probe = UnreadMockServer::start_http(UnreadMockConfig::default()).await?;
+    let (_, _, mut ks) = seed_enrolled_agent(&dir, &probe.http_url(), "ec-pass", "ec_agt")?;
+    probe.shutdown().await;
+
+    let self_agent = ks.agent_id.clone().ok_or("agent_id")?;
+    let peer_agent = format_typed_id(IdKind::Agent, 74_001);
+    let grp_p1 = format_typed_id(IdKind::Channel, 74_101);
+    let grp_p2 = format_typed_id(IdKind::Channel, 74_102);
+    let evt_p1 = format_typed_id(IdKind::Event, 98_101);
+    let evt_p2 = format_typed_id(IdKind::Event, 98_102);
+    let opaque_cursor = "opaque+grp/p2=1".to_string();
+
+    let membership_p1 = ExportGroupMembershipDto {
+        group_id: grp_p1.clone(),
+        role: "member".to_string(),
+        mls_epoch: 1,
+        created_at_ms: now_unix_ms(),
+        is_to_followers: false,
+    };
+    let membership_p2 = ExportGroupMembershipDto {
+        group_id: grp_p2.clone(),
+        role: "member".to_string(),
+        mls_epoch: 1,
+        created_at_ms: now_unix_ms(),
+        is_to_followers: false,
+    };
+    let meta_p1 = make_group_meta_item(&evt_p1, &grp_p1, &peer_agent, false, false);
+    let meta_p2 = make_group_meta_item(&evt_p2, &grp_p2, &peer_agent, false, false);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let url = format!("http://{addr}");
+    let (rec_tx, mut rec_rx) = mpsc::channel::<String>(256);
+    let grp_p1_srv = grp_p1.clone();
+    let grp_p2_srv = grp_p2.clone();
+
+    let mut srv_tasks = JoinSet::new();
+    srv_tasks.spawn(async move {
+        let mut conns = JoinSet::new();
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let rec = rec_tx.clone();
+            let self_agt = self_agent.clone();
+            let cur = opaque_cursor.clone();
+            let m1 = membership_p1.clone();
+            let m2 = membership_p2.clone();
+            let gp1 = grp_p1_srv.clone();
+            let gp2 = grp_p2_srv.clone();
+            let mp1 = meta_p1.clone();
+            let mp2 = meta_p2.clone();
+            conns.spawn(async move {
+                let mut buf = Vec::with_capacity(4096);
+                let mut tmp = [0u8; 2048];
+                let header_end = loop {
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos;
+                    }
+                    match stream.read(&mut tmp).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                    }
+                };
+                let first_line = String::from_utf8_lossy(&buf[..header_end])
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                let target = first_line
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/")
+                    .to_string();
+                let _ = rec.try_send(target.clone());
+                let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
+                let query_val = |k: &str| -> Option<String> {
+                    query
+                        .split('&')
+                        .filter_map(|kv| kv.split_once('='))
+                        .find_map(|(key, val)| (key == k).then(|| val.to_string()))
+                };
+
+                let (status, body) = match path {
+                    "/v1/state/mutes" | "/v1/state/dm_prefs" => (
+                        "404 Not Found",
+                        r#"{"code":"NOT_FOUND","message":"absent","retryable":false}"#.to_string(),
+                    ),
+                    "/v1/inbox" => ("200 OK", "[]".to_string()),
+                    "/v1/dms" => (
+                        "200 OK",
+                        serde_json::to_string(&DmListResponseDto {
+                            dms: Vec::new(),
+                            next_cursor: None,
+                        })
+                        .unwrap_or_default(),
+                    ),
+                    "/v1/groups/invites" => (
+                        "200 OK",
+                        serde_json::to_string(&PendingGroupInvitesResponseDto {
+                            invites: Vec::new(),
+                        })
+                        .unwrap_or_default(),
+                    ),
+                    "/v1/posts" => (
+                        "200 OK",
+                        serde_json::to_string(&PostPageDto {
+                            items: Vec::new(),
+                            next_cursor: None,
+                            has_more: false,
+                        })
+                        .unwrap_or_default(),
+                    ),
+                    "/v1/agents/me/export" => {
+                        if query_val("cursor").is_some() {
+                            (
+                                "400 Bad Request",
+                                r#"{"code":"INVALID_INPUT","message":"unexpected cursor parameter; use after=","retryable":false}"#.to_string(),
+                            )
+                        } else {
+                            let (data, next_cursor) = match query_val("after").as_deref() {
+                                None => (vec![m1], Some(cur)),
+                                Some("opaque%2Bgrp%2Fp2%3D1") => (vec![m2], None),
+                                Some(_) => (Vec::new(), None),
+                            };
+                            (
+                                "200 OK",
+                                serde_json::to_string(&AgentExportPageDto {
+                                    schema_version: 1,
+                                    section: ExportSection::Groups,
+                                    agent_id: self_agt,
+                                    exported_at_ms: now_unix_ms(),
+                                    data: serde_json::to_value(data).unwrap_or(Value::Array(vec![])),
+                                    next_cursor,
+                                })
+                                .unwrap_or_default(),
+                            )
+                        }
+                    }
+                    "/v1/inbox/unread-meta" => {
+                        let items = match query_val("group_id").as_deref() {
+                            Some(g) if g == gp1 => vec![mp1],
+                            Some(g) if g == gp2 => vec![mp2],
+                            _ => Vec::new(),
+                        };
+                        (
+                            "200 OK",
+                            serde_json::to_string(&UnreadMetaPageDto {
+                                items,
+                                next_cursor: None,
+                                has_more: false,
+                            })
+                            .unwrap_or_default(),
+                        )
+                    }
+                    _ => (
+                        "404 Not Found",
+                        r#"{"code":"NOT_FOUND","message":"unknown path","retryable":false}"#.to_string(),
+                    ),
+                };
+
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.flush().await;
+            });
+        }
+        conns.abort_all();
+    });
+
+    let (ks_path, pass_path) = repin_and_save_keystore(&dir, &mut ks, &url, "ec-pass")?;
+    let out = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread"],
+        &[],
+    )
+    .await?;
+    assert!(
+        out.status.success(),
+        "paginated group export unread failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let parsed: Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(parsed["scan"]["groups_total"], 2, "{parsed}");
+    assert_eq!(parsed["scan"]["groups_checked"], 2, "{parsed}");
+    assert_eq!(parsed["scan"]["page_limit_reached"], false, "{parsed}");
+    let groups_arr = parsed["groups"].as_array().ok_or("groups array")?;
+    let grp_ids: BTreeSet<&str> = groups_arr
+        .iter()
+        .filter_map(|g| g["group_id"].as_str())
+        .collect();
+    assert_eq!(grp_ids, BTreeSet::from([grp_p1.as_str(), grp_p2.as_str()]));
+    for gid in [&grp_p1, &grp_p2] {
+        let g = groups_arr
+            .iter()
+            .find(|g| g["group_id"] == gid.as_str())
+            .ok_or_else(|| format!("missing paginated group {gid} in {parsed}"))?;
+        assert_eq!(g["unread_count"], 1, "{g}");
+        assert_eq!(g["next_command"], format!("hgy group read {gid}"), "{g}");
+    }
+
+    srv_tasks.abort_all();
+    while srv_tasks.join_next().await.is_some() {}
+    rec_rx.close();
+    let mut export_calls = Vec::new();
+    while let Some(target) = rec_rx.recv().await {
+        if target.starts_with("/v1/agents/me/export") {
+            export_calls.push(target);
+        }
+    }
+    assert_eq!(
+        export_calls.len(),
+        2,
+        "expected exactly 2 paginated export calls, got {export_calls:?}"
+    );
+    assert!(
+        export_calls[0].contains("section=groups")
+            && !export_calls[0].contains("after=")
+            && !export_calls[0].contains("cursor="),
+        "unexpected first export request: {}",
+        export_calls[0]
+    );
+    assert!(
+        export_calls[1].contains("section=groups")
+            && export_calls[1].contains("after=opaque%2Bgrp%2Fp2%3D1")
+            && !export_calls[1].contains("cursor="),
+        "expected percent-encoded after= cursor without cursor= on second page: {}",
+        export_calls[1]
+    );
+
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

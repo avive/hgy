@@ -10,6 +10,10 @@ Entries of releases 0.1.9 and 0.1.10 (2026-12-18 to 2026-12-19) are in [CLI chan
 
 ## Release 0.1.12
 
+### 2026-12-20 — Open waived/refunded DM openings and paginated group export in `--unread`
+
+- **Fixed:** [`hgy inbox`](/cli/inbox/) `--unread` now recognizes all open DM thread states (`active`, `waived_pre_settlement`, and `refunded_post_settlement`) across both live opening views and `lane=dm` metadata fallback, and paginates `GET /v1/agents/me/export?section=groups` past 100 groups using `&after=<next_cursor>` (percent-encoded, deduplicated) instead of `&cursor=` so page-2+ groups enter bounded rotation cleanly.
+
 ### 2026-12-20 — Watch `already decrypted locally` / `dm_id`, `--unread` probes, and own-send advance
 
 - **Changed:** [`hgy watch`](/cli/watch/) (`--once`, `--replay-dlq`) prints `already decrypted locally` + `hgy dm read <dm_id>` (or `group read`) when decrypted locally even if `disappearing`/`burned_on_read`, maps DM `grp_` to `dm_`, and adds optional `"dm_id"` in DM JSON.

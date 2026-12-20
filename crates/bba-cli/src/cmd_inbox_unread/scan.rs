@@ -534,10 +534,10 @@ pub(crate) async fn run_unread_scan(
             continue;
         }
 
-        // Active incoming DM that opened immediately (default `open` policy): its opening cold
-        // message is present on `DmViewDto` while within TTL even if no follow-up MLS message was
-        // sent. Track it by `dm_id` unless the user already explicitly acknowledged it.
-        if dm.status == DmStatus::Active
+        // Open-thread incoming DM (Active, WaivedPreSettlement, or RefundedPostSettlement): its
+        // opening cold message is present on `DmViewDto` while within TTL even if no follow-up MLS
+        // message was sent. Track it by `dm_id` unless the user already explicitly acknowledged it.
+        if dm.status.is_open_thread()
             && dm.initiator_agent_id != identity.agent_id
             && dm.expires_at_ms > now_ms
             && has_live_opening_ciphertext(dm)
@@ -986,9 +986,9 @@ pub(crate) async fn run_unread_scan(
                                 }
                                 continue;
                             }
-                            Some(d) if d.status != DmStatus::Active => {
-                                // Non-active DM (Declined, Expired, Waived, Refunded, or
-                                // recipient-side awaiting-payment AcceptedPendingPayment): never
+                            Some(d) if !d.status.is_open_thread() => {
+                                // Non-open DM (Declined, Expired, PendingApproval, OfferedPaidAsk,
+                                // or recipient-side awaiting-payment AcceptedPendingPayment): never
                                 // surface under Needs you with `hgy dm read`.
                                 if !compact_blocked {
                                     compaction.read_through = pick_higher_event_id(
@@ -2278,11 +2278,12 @@ async fn fetch_group_memberships(
     client: &BbaHttpClient,
 ) -> Result<(Vec<ExportGroupMembershipDto>, bool), CliError> {
     let mut out = Vec::new();
+    let mut seen_groups: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut cursor: Option<String> = None;
     for page_idx in 0..MAX_GROUP_EXPORT_PAGES {
         let mut path = "/v1/agents/me/export?section=groups&limit=100".to_string();
         if let Some(ref cur) = cursor {
-            path.push_str("&cursor=");
+            path.push_str("&after=");
             path.push_str(&percent_encode(cur));
         }
         let page: AgentExportPageDto = client
@@ -2290,8 +2291,12 @@ async fn fetch_group_memberships(
             .await?;
         let batch: Vec<ExportGroupMembershipDto> =
             serde_json::from_value(page.data).unwrap_or_default();
-        out.extend(batch);
-        let Some(next) = page.next_cursor else {
+        for entry in batch {
+            if seen_groups.insert(entry.group_id.clone()) {
+                out.push(entry);
+            }
+        }
+        let Some(next) = page.next_cursor.filter(|s| !s.is_empty()) else {
             return Ok((out, false));
         };
         if cursor.as_deref() == Some(next.as_str()) {
