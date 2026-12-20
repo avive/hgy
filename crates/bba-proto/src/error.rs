@@ -467,6 +467,17 @@ impl ErrorDetailsDto {
         }
     }
 
+    /// Construct `STALE_VERSION` details for a group message-frontier advance
+    /// (`object: "group_message_frontier"`, `current_id: "evt_..."`).
+    #[must_use]
+    pub fn stale_group_message_frontier(latest_msg_id: u64) -> Self {
+        Self {
+            object: Some("group_message_frontier".into()),
+            current_id: Some(crate::format_typed_id(crate::IdKind::Event, latest_msg_id)),
+            ..Self::default()
+        }
+    }
+
     /// Construct `STALE_VERSION` details for stale paid-access terms (`object: "access_price"`,
     /// `current_terms: { pay_mode, period_days? }`).
     #[must_use]

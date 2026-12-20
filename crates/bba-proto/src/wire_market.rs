@@ -35,6 +35,22 @@ pub struct RootRevokeDeviceRequestDto {
     pub root_signature_b64: String,
 }
 
+/// Device-signed compare-and-set claim (`PUT /v1/devices/me/state-generation`) advancing a
+/// bundle-managed device's server-held generation number strictly from `expected_generation`
+/// to `expected_generation + 1`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct ClaimDeviceStateGenerationRequestDto {
+    #[serde(default = "default_protocol_version_v2")]
+    pub protocol_version: u16,
+    pub expected_generation: u64,
+    #[serde(default = "default_sig_suite")]
+    pub signature_suite: CipherSuiteId,
+    pub signed_at_ms: u64,
+    pub client_nonce_b64: String,
+    pub signature_b64: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct RecoverDeviceChallengeDto {

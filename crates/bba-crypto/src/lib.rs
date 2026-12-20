@@ -141,6 +141,8 @@ pub enum CryptoError {
     UnsupportedProtocolVersion(u16),
     #[error("post-quantum TLS 1.3 configuration failed: {0}")]
     Tls(String),
+    #[error("invalid state bundle container: {0}")]
+    InvalidStateBundle(&'static str),
 }
 
 /// Fill a byte buffer from the operating system CSPRNG (`getrandom`).
@@ -638,6 +640,112 @@ pub fn seal_mls_state(
 /// Open an Argon2id + AES-256-GCM sealed local `~/.bba/mls-state.enc` payload (`aad = b"bba-mls-state-v1"`).
 pub fn open_mls_state(passphrase: &[u8], sealed: &SealedKeystore) -> Result<Vec<u8>, CryptoError> {
     open_passphrase_blob(passphrase, b"bba-mls-state-v1", sealed)
+}
+
+/// 8-byte binary magic prefix for AEAD-sealed portable local state bundles (`HGSTBN01`).
+pub const STATE_BUNDLE_MAGIC: &[u8; 8] = b"HGSTBN01";
+
+/// Domain-separation prefix authenticated in AES-256-GCM AAD ahead of the length-prefixed public
+/// state-bundle header bytes.
+pub const STATE_BUNDLE_AAD_PREFIX: &[u8] = b"bba-state-bundle-v1\0";
+
+/// Hard upper bound on serialized public header bytes in an `HGSTBN01` state bundle container.
+pub const MAX_STATE_BUNDLE_HEADER_BYTES: usize = 1_024;
+
+/// Build the domain-separated AES-256-GCM AAD binding the `HGSTBN01` public header bytes.
+pub fn state_bundle_header_aad(header_bytes: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    if header_bytes.is_empty() || header_bytes.len() > MAX_STATE_BUNDLE_HEADER_BYTES {
+        return Err(CryptoError::InvalidStateBundle(
+            "header length must be between 1 and 1024 bytes",
+        ));
+    }
+    let mut aad = Vec::with_capacity(STATE_BUNDLE_AAD_PREFIX.len() + 4 + header_bytes.len());
+    aad.extend_from_slice(STATE_BUNDLE_AAD_PREFIX);
+    aad.extend_from_slice(&(header_bytes.len() as u32).to_be_bytes());
+    aad.extend_from_slice(header_bytes);
+    Ok(aad)
+}
+
+/// Seal a portable `HGSTBN01` state bundle under the keystore passphrase using Argon2id +
+/// AES-256-GCM, authenticating `header_bytes` in the AEAD AAD.
+///
+/// Binary layout (big-endian):
+/// `magic[8] || header_len[4] || header_bytes || salt[16] || nonce[12] || ciphertext[...]`.
+pub fn seal_state_bundle(
+    passphrase: &[u8],
+    header_bytes: &[u8],
+    plaintext_payload: &[u8],
+) -> Result<Vec<u8>, CryptoError> {
+    let aad = state_bundle_header_aad(header_bytes)?;
+    let sealed = seal_passphrase_blob(passphrase, &aad, plaintext_payload)?;
+    let total_len = STATE_BUNDLE_MAGIC
+        .len()
+        .saturating_add(4)
+        .saturating_add(header_bytes.len())
+        .saturating_add(sealed.salt.len())
+        .saturating_add(sealed.nonce.len())
+        .saturating_add(sealed.ciphertext.len());
+    let mut out = Vec::with_capacity(total_len);
+    out.extend_from_slice(STATE_BUNDLE_MAGIC);
+    out.extend_from_slice(&(header_bytes.len() as u32).to_be_bytes());
+    out.extend_from_slice(header_bytes);
+    out.extend_from_slice(&sealed.salt);
+    out.extend_from_slice(&sealed.nonce);
+    out.extend_from_slice(&sealed.ciphertext);
+    Ok(out)
+}
+
+/// Open and authenticate an `HGSTBN01` state bundle under the keystore passphrase, returning
+/// `(header_bytes, zeroizing_plaintext_payload)`. Fails closed on bad magic, out-of-range header
+/// length, truncation, tampered header, tampered ciphertext, or wrong passphrase.
+pub fn open_state_bundle(
+    passphrase: &[u8],
+    raw_bundle: &[u8],
+) -> Result<(Vec<u8>, Zeroizing<Vec<u8>>), CryptoError> {
+    if raw_bundle.len() < STATE_BUNDLE_MAGIC.len() + 4 {
+        return Err(CryptoError::InvalidStateBundle(
+            "bundle truncated before header length",
+        ));
+    }
+    if &raw_bundle[..8] != STATE_BUNDLE_MAGIC {
+        return Err(CryptoError::InvalidStateBundle(
+            "invalid state bundle magic",
+        ));
+    }
+    let header_len =
+        u32::from_be_bytes([raw_bundle[8], raw_bundle[9], raw_bundle[10], raw_bundle[11]]) as usize;
+    if header_len == 0 || header_len > MAX_STATE_BUNDLE_HEADER_BYTES {
+        return Err(CryptoError::InvalidStateBundle(
+            "header length must be between 1 and 1024 bytes",
+        ));
+    }
+    let header_end = 12usize
+        .checked_add(header_len)
+        .ok_or(CryptoError::InvalidStateBundle("header length overflow"))?;
+    // Minimum trailing bytes: 16 B Argon2id salt + 12 B AES-GCM nonce + 16 B GCM tag.
+    let min_end = header_end
+        .checked_add(16 + 12 + 16)
+        .ok_or(CryptoError::InvalidStateBundle("container length overflow"))?;
+    if raw_bundle.len() < min_end {
+        return Err(CryptoError::InvalidStateBundle(
+            "bundle truncated before AEAD ciphertext and tag",
+        ));
+    }
+    let header_bytes = raw_bundle[12..header_end].to_vec();
+    let aad = state_bundle_header_aad(&header_bytes)?;
+    let mut salt = [0u8; 16];
+    salt.copy_from_slice(&raw_bundle[header_end..header_end + 16]);
+    let mut nonce = [0u8; 12];
+    nonce.copy_from_slice(&raw_bundle[header_end + 16..header_end + 28]);
+    let ciphertext = raw_bundle[header_end + 28..].to_vec();
+    let sealed = SealedKeystore {
+        suite: CipherSuiteId::KeystoreArgon2idAes256Gcm,
+        salt,
+        nonce,
+        ciphertext,
+    };
+    let plain = open_passphrase_blob(passphrase, &aad, &sealed)?;
+    Ok((header_bytes, Zeroizing::new(plain)))
 }
 
 /// Byte length of the random per-device `external_store_key` stored inside `mls-state.enc` and

@@ -1,6 +1,7 @@
 mod account_deletion_canonical_signing_and_revocation_v2;
 mod backup_dek_and_revocation_proofs;
 mod bound_mls_credential_and_url_validation;
+mod device_state_generation_and_bundle_aead;
 mod directory_visibility_v2_canonical_signing;
 mod living_doc_delete_v2_canonical_signing;
 mod market_relay_to_v2_canonical_signing;

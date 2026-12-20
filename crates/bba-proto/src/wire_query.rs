@@ -376,3 +376,17 @@ pub struct PostTipsQuery {
     /// Maximum tips to return: default 50, clamped to 1–100.
     pub limit: Option<usize>,
 }
+
+/// `POST /v1/groups/{id}/mls/external-commit`: optional message-frontier guard preventing a stale
+/// External Commit resync from advancing past an unread message that arrived after the caller's
+/// last read page.
+#[derive(Debug, Deserialize, Default)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct ExternalCommitQuery {
+    /// Optional highest `evt_...` message ID already read by the caller, or `"none"` for zero
+    /// messages. When set, the server aborts with `409 STALE_VERSION`
+    /// (`object: "group_message_frontier"`, `current_id: "evt_..."`) if any live visible message
+    /// exists past this frontier.
+    #[serde(default)]
+    pub expected_latest_msg_id: Option<String>,
+}

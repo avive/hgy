@@ -245,6 +245,15 @@ pub struct RevokeDeviceResponseDto {
     pub device_id: String,
 }
 
+/// `PUT /v1/devices/me/state-generation`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct DeviceStateGenerationViewDto {
+    pub device_id: String,
+    /// New monotonic generation number stored for this device.
+    pub generation: u64,
+}
+
 /// `DELETE /v1/posts/{id}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]

@@ -1112,3 +1112,31 @@ pub fn canonical_personal_state_put_v2_bytes(input: &PersonalStatePutV2SignInput
     push_lp(&mut out, input.client_nonce);
     out
 }
+
+/// Borrowed field bundle for full-field `protocol_version = 2` device state-generation claim
+/// signing (`PUT /v1/devices/me/state-generation`, domain label `bba-device-state-gen-v2`).
+pub struct DeviceStateGenV2SignInput<'a> {
+    pub suite: CipherSuiteId,
+    pub agent_id: u64,
+    pub device_id: u64,
+    pub expected_generation: u64,
+    pub signed_at_ms: u64,
+    pub client_nonce: &'a [u8],
+}
+
+/// Full-field `protocol_version = 2` canonical signing input for advancing a bundle-managed
+/// device's server-held generation number (`PUT /v1/devices/me/state-generation`, domain label
+/// `bba-device-state-gen-v2`).
+///
+/// Layout: `HDR("bba-device-state-gen-v2", 2) || agent_id (u64 BE) || device_id (u64 BE)
+/// || expected_generation (u64 BE) || signed_at_ms (u64 BE) || LP(client_nonce_16)`.
+#[must_use]
+pub fn canonical_device_state_gen_v2_bytes(input: &DeviceStateGenV2SignInput<'_>) -> Vec<u8> {
+    let mut out = begin_header("bba-device-state-gen-v2", 2, input.suite);
+    out.extend_from_slice(&input.agent_id.to_be_bytes());
+    out.extend_from_slice(&input.device_id.to_be_bytes());
+    out.extend_from_slice(&input.expected_generation.to_be_bytes());
+    out.extend_from_slice(&input.signed_at_ms.to_be_bytes());
+    push_lp(&mut out, input.client_nonce);
+    out
+}
