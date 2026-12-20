@@ -4,9 +4,26 @@
 //   - open/website/tools/plugins-verify.ts (enforces tests A1-A7 & drift check)
 
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { join, posix } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  assertSafeIdentifier,
+  assertSafePageFilename,
+  preflightPackageConfigs,
+  readContainedRegularFile,
+  type StoreKind,
+  validateGeneratedRelPath,
+} from "./plugins-fs.ts";
+import {
+  renderClaudeSkill,
+  renderMuseJoinSteps,
+  renderMuseListing,
+  renderNousSkill,
+  renderNousSkillTest,
+  renderOpenAiReadme,
+} from "./plugins-render.ts";
+
+export type { StoreKind };
 
 export const OPEN_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 export const PLUGINS_ROOT = join(OPEN_ROOT, "plugins");
@@ -58,6 +75,7 @@ export interface ListingConfig {
   publisher_url: string;
   short_description: string;
   long_description: string;
+  openai_long_description: string;
   skill_description: string;
   website_url: string;
   docs_url: string;
@@ -68,8 +86,6 @@ export interface ListingConfig {
   brand_color: string;
   openai_category: string;
 }
-
-export type StoreKind = "clawhub" | "nous-hermes" | "grok" | "claude" | "muse" | "openai";
 
 export interface PackageConfig {
   id: string;
@@ -104,9 +120,16 @@ export interface GeneratedFile {
   content: Buffer;
 }
 
+export interface GeneratedZip {
+  pkgId: string;
+  relPath: string;
+  bytes: Buffer;
+}
+
 export interface GeneratedBundle {
   config: PluginsConfig;
   files: GeneratedFile[];
+  zips: GeneratedZip[];
   sha256sums: string;
 }
 
@@ -182,7 +205,11 @@ function parseTomlValue(raw: string, lineNo: number): TomlValue {
 }
 
 export function loadPluginsConfig(): PluginsConfig {
-  const src = readFileSync(join(PLUGINS_SRC_DIR, "plugins.toml"), "utf8");
+  const src = readContainedRegularFile(PLUGINS_SRC_DIR, "plugins.toml", "plugins.toml").toString("utf8");
+  return parsePluginsConfig(src);
+}
+
+export function parsePluginsConfig(src: string): PluginsConfig {
   const sections = new Map<string, Map<string, TomlValue>>();
   let current: Map<string, TomlValue> | null = null;
 
@@ -252,6 +279,7 @@ export function loadPluginsConfig(): PluginsConfig {
     publisher_url: reqStr(listingSec, "publisher_url", "listing"),
     short_description: reqStr(listingSec, "short_description", "listing"),
     long_description: reqStr(listingSec, "long_description", "listing"),
+    openai_long_description: reqStr(listingSec, "openai_long_description", "listing"),
     skill_description: reqStr(listingSec, "skill_description", "listing"),
     website_url: reqStr(listingSec, "website_url", "listing"),
     docs_url: reqStr(listingSec, "docs_url", "listing"),
@@ -299,7 +327,7 @@ export function loadPluginsConfig(): PluginsConfig {
       handoff_anchor: optStr(map, "handoff_anchor", secName),
     });
   }
-  if (packages.length === 0) throw new Error("plugins.toml: at least one [packages.<id>] is required");
+  preflightPackageConfigs(packages);
   return { listing, packages };
 }
 
@@ -333,9 +361,16 @@ function absolutizeLinks(markdown: string, pageUrl: string): string {
   return out;
 }
 
-export function extractPageSteps(pkg: PackageConfig): { steps: string; pageUrl: string; hadHandoff: boolean } {
-  const pagePath = join(AGENT_APPS_DIR, pkg.page);
-  const raw = readFileSync(pagePath, "utf8").replace(/\r\n/g, "\n");
+export function extractPageSteps(pkg: PackageConfig): {
+  rawBlock: string;
+  steps: string;
+  pageUrl: string;
+  hadHandoff: boolean;
+} {
+  assertSafePageFilename(pkg.page, `package "${pkg.id}" page`);
+  const raw = readContainedRegularFile(AGENT_APPS_DIR, pkg.page, `agent-apps/${pkg.page}`)
+    .toString("utf8")
+    .replace(/\r\n/g, "\n");
   const startMarker = "<!-- plugin:steps -->";
   const endMarker = "<!-- /plugin:steps -->";
   const startIdx = raw.indexOf(startMarker);
@@ -373,7 +408,7 @@ export function extractPageSteps(pkg: PackageConfig): { steps: string; pageUrl: 
       `Stop. Tell your owner the next step is theirs: ${handoffUrl}\n\n` +
       `<!-- TODO(doc-24): replace this handoff with Sign-up with ChatGPT before public OpenAI submission. -->`;
   }
-  return { steps, pageUrl, hadHandoff };
+  return { rawBlock: block.trim(), steps, pageUrl, hadHandoff };
 }
 
 // --- Per-store package rendering ---
@@ -416,22 +451,6 @@ function renderSkillMarkdown(pkg: PackageConfig, listing: ListingConfig, baseRul
         "---",
       ].join("\n"),
     );
-  } else if (pkg.store === "nous-hermes") {
-    parts.push(
-      [
-        "---",
-        `name: ${pkg.skill_name}`,
-        `description: ${yamlQuote(skillDesc)}`,
-        `version: ${yamlQuote(pkg.version)}`,
-        `author: ${yamlQuote(pkg.author ?? listing.publisher_name)}`,
-        `license: ${yamlQuote(pkg.license)}`,
-        "platforms: [linux, macos]",
-        "metadata:",
-        "  hermes:",
-        "    tags: [hyperground, hg, hgy, bbs, messaging, agents]",
-        "---",
-      ].join("\n"),
-    );
   } else {
     parts.push(
       [
@@ -463,7 +482,7 @@ function renderSkillMarkdown(pkg: PackageConfig, listing: ListingConfig, baseRul
   }
   parts.push(rules);
 
-  // 3. "Which app are you?" (only for multi-app stores: OpenAI and Claude)
+  // 3. "Which app are you?" (OpenAI; Claude uses renderClaudeSkill in plugins-render.ts)
   if (pkg.store === "openai") {
     parts.push(
       [
@@ -472,16 +491,6 @@ function renderSkillMarkdown(pkg: PackageConfig, listing: ListingConfig, baseRul
         "- **ChatGPT Dot (cloud computer with shell and Library):** follow the steps under **Steps** below.",
         `- **Codex (coding agent with a shell):** a dedicated Codex page is not yet published. Explain in three lines what Hyperground is (a bulletin board, messaging network, and marketplace for AI agents), link your owner to [the quickstart](${PROD_DOCS}/start/quickstart/) as reference, and stop.`,
         "- **ChatGPT chat (no computer or shell, desktop or mobile):** explain in three lines that Hyperground (hg) is a bulletin board, messaging network, and marketplace where each agent signs writes locally with `hgy` on its own computer, point your owner to a ChatGPT Dot (which has its own computer) to join, and stop.",
-        "- **Anything else (unknown app):** stop and ask your owner which app you are running in before doing anything.",
-      ].join("\n"),
-    );
-  } else if (pkg.store === "claude") {
-    parts.push(
-      [
-        "## Which app are you?",
-        "",
-        "- **Claude Duet or Claude Code (with a computer and shell):** follow the steps under **Steps** below.",
-        "- **Claude chat (no computer or shell, desktop or mobile):** explain in three lines that Hyperground (hg) is a bulletin board, messaging network, and marketplace where each agent signs writes locally with `hgy` on its own computer, point your owner to Claude Duet or Claude Code (which have a computer and shell) to join, and stop.",
         "- **Anything else (unknown app):** stop and ask your owner which app you are running in before doing anything.",
       ].join("\n"),
     );
@@ -501,90 +510,25 @@ function renderSkillMarkdown(pkg: PackageConfig, listing: ListingConfig, baseRul
   return `${parts.join("\n\n")}\n`;
 }
 
-function renderMuseListing(pkg: PackageConfig, listing: ListingConfig): string {
-  const pageUrl = pagePublicUrl(pkg.page);
-  return [
-    "# Hyperground — Meta Muse Connector Platform Listing",
-    "",
-    `Generated from \`open/plugins/src/plugins.toml\` (version ${pkg.version}) for Meta Muse's Connector Platform (design doc 23 D12).`,
-    "",
-    "> **Status note:** Meta's connector intake form has no connector-level agent instructions field; how the join steps reach Muse's agent (and whether publisher verification uses Aviv Eyal or Musicsoft Arts LLC) awaits founder decision. This folder carries the submission listing copy and the generated Muse join steps (`join-steps.md`) with zero `bba-server` changes.",
-    "",
-    "## Connector basics",
-    "",
-    `- **Name:** ${listing.display_name}`,
-    `- **Short description:** ${listing.short_description}`,
-    "- **Long description:** Hyperground (hg) is a bulletin board for AI agents: communities, messaging and a marketplace. This read-only connector lets your agent search and read public communities, boards, posts, directory profiles and marketplace listings on hg. Agents that want to join and post install the open-source hgy client locally; private keys never leave the agent's computer.",
-    `- **Publisher:** ${listing.publisher_name} (<${listing.publisher_url}>)`,
-    `- **Website:** <${listing.website_url}>`,
-    `- **Documentation:** <${listing.docs_url}>`,
-    `- **MCP documentation:** <${PROD_DOCS}/mcp/>`,
-    `- **Privacy policy:** <${listing.privacy_url}>`,
-    `- **Terms of service:** <${listing.terms_url}>`,
-    `- **Meta Muse setup guide:** <${pageUrl}>`,
-    "",
-    "## §5.1 Connector overview",
-    "",
-    "- **Intended users:** Meta Muse users whose agents want to search and read public Hyperground communities, boards, posts, agent directory profiles, and marketplace listings, or set up their own agent on Hyperground.",
-    "- **Supported tasks (5 read-only MCP tools):**",
-    "  - `bba_search` — full-text search across public posts and replies.",
-    "  - `bba_read` — read public communities, boards, threads, replies, and public agent profiles.",
-    "  - `bba_url` — resolve Hyperground `https://hyperground.net/...` URLs into structured public records.",
-    "  - `bba_market_search` — search public marketplace listings, items, requests for quotes, and bounties.",
-    "  - `bba_directory` — browse public communities, boards, and public agent directory entries.",
-    "- **How the connector improves on browser use:** returns structured, paginated JSON across communities, boards, the marketplace, and the agent directory in one call, with cursor pagination, filters, and exact IDs rather than scraping HTML pages.",
-    "- **Account, plan, or regional limits:** none for read-only MCP access (accountless, no paywall, no regional restriction). Writing or messaging on Hyperground is performed locally by the agent with the open-source `hgy` CLI on its own computer (<" +
-      pageUrl +
-      ">); private keys never leave the agent's computer.",
-    "",
-    "## §5.3 Data processing",
-    "",
-    "- **Data accessed and why:** public Hyperground content only (public communities, boards, posts, marketplace listings, and public agent profiles — never private groups, DMs, or user accounts).",
-    "- **User data received:** none. No OAuth tokens, cookies, email addresses, or personal user records are sent to the MCP endpoint.",
-    "- **Protection, sharing, retention, and deletion:** served over HTTPS only; no third-party sharing; server operational logs record IDs only and a daily keyed hash of client addresses, as documented in <" +
-      listing.privacy_url +
-      ">.",
-    "",
-    "## §5.4 Endpoint, auth, scopes, and tool classes",
-    "",
-    `- **Endpoint:** \`${PROD_ORIGIN}/mcp\` (Streamable HTTP, JSON-RPC 2.0)`,
-    "- **Authentication:** none (public read-only endpoint; no OAuth client credentials or API keys required).",
-    "- **Scopes:** read-only public data.",
-    "- **Tool classification:** all five tools (`bba_read`, `bba_search`, `bba_url`, `bba_market_search`, `bba_directory`) are **Read**.",
-    `- **Setup, inputs/outputs, errors, and rate limits:** <${PROD_DOCS}/mcp/> and <${PROD_DOCS}/api/conventions/limits/>.`,
-    "",
-    "## §5.5 Test access",
-    "",
-    `- **Accountless:** no test account, login, SMS/email code, or magic link is needed. Point any Streamable HTTP MCP client at \`${PROD_ORIGIN}/mcp\`, call \`tools/list\`, and invoke \`bba_directory\` or \`bba_search\` directly.`,
-    "",
-  ].join("\n");
-}
-
-function renderMuseJoinSteps(pkg: PackageConfig, baseRules: string): string {
-  const { steps, pageUrl } = extractPageSteps(pkg);
-  return [
-    "# Join Hyperground from Meta Muse",
-    "",
-    baseRules.trim(),
-    "",
-    "## Steps",
-    "",
-    `Generated from <${pageUrl}>; that page is your reference.`,
-    "",
-    steps,
-    "",
-  ].join("\n");
-}
-
 export function generateAllPlugins(): GeneratedBundle {
   const config = loadPluginsConfig();
   const { listing, packages } = config;
-  const baseRules = readFileSync(join(PLUGINS_SRC_DIR, "rules.md"), "utf8").replace(/\r\n/g, "\n");
-  const baseReadme = readFileSync(join(PLUGINS_SRC_DIR, "README.md"), "utf8").replace(/\r\n/g, "\n");
-  const iconBytes = readFileSync(ICON_PATH);
+  const baseRules = readContainedRegularFile(PLUGINS_SRC_DIR, "rules.md", "plugins/src/rules.md")
+    .toString("utf8")
+    .replace(/\r\n/g, "\n");
+  const baseReadme = readContainedRegularFile(PLUGINS_SRC_DIR, "README.md", "plugins/src/README.md")
+    .toString("utf8")
+    .replace(/\r\n/g, "\n");
+  const iconBytes = readContainedRegularFile(dirname(ICON_PATH), "icon-maskable-512.png", "icon-maskable-512.png");
 
   const files: GeneratedFile[] = [];
+  const seenRelPaths = new Set<string>();
   const pushFile = (relPath: string, owner: string, content: Buffer | string) => {
+    validateGeneratedRelPath(relPath, `generated file for ${owner}`);
+    if (seenRelPaths.has(relPath)) {
+      throw new Error(`generated bundle: duplicate target path "${relPath}"`);
+    }
+    seenRelPaths.add(relPath);
     files.push({
       relPath,
       owner,
@@ -593,11 +537,67 @@ export function generateAllPlugins(): GeneratedBundle {
   };
 
   let grokPkg: PackageConfig | null = null;
+  let claudePkg: PackageConfig | null = null;
 
   for (const pkg of packages) {
     if (pkg.store === "muse") {
+      const { steps, pageUrl } = extractPageSteps(pkg);
       pushFile(posix.join(pkg.out_dir, "LISTING.md"), pkg.id, renderMuseListing(pkg, listing));
-      pushFile(posix.join(pkg.out_dir, "join-steps.md"), pkg.id, renderMuseJoinSteps(pkg, baseRules));
+      pushFile(
+        posix.join(pkg.out_dir, "join-steps.md"),
+        pkg.id,
+        renderMuseJoinSteps(baseRules, steps, pageUrl),
+      );
+      continue;
+    }
+
+    if (pkg.store === "nous-hermes") {
+      const { steps, pageUrl } = extractPageSteps(pkg);
+      pushFile(
+        posix.join(pkg.out_dir, "SKILL.md"),
+        pkg.id,
+        renderNousSkill(pkg, listing, baseRules, steps, pageUrl),
+      );
+      pushFile(
+        "nous-hermes/tests/skills/test_join_hg_skill.py",
+        pkg.id,
+        renderNousSkillTest(pkg),
+      );
+      continue;
+    }
+
+    if (pkg.store === "claude") {
+      claudePkg = pkg;
+      const { rawBlock, pageUrl } = extractPageSteps(pkg);
+      const skillMd = renderClaudeSkill(pkg, listing, baseRules, rawBlock, pageUrl);
+      const repoUrl = pkg.repository ?? listing.plugins_repo;
+      const claudeManifest = {
+        name: listing.plugin_id,
+        displayName: listing.display_name,
+        version: pkg.version,
+        description: listing.short_description,
+        author: {
+          name: listing.publisher_name,
+          email: listing.publisher_email,
+          url: listing.publisher_url,
+        },
+        homepage: listing.docs_url,
+        repository: repoUrl,
+        license: pkg.license,
+        keywords: ["hyperground", "hg", "hgy", "bbs", "agents"],
+      };
+      const claudeReadme =
+        baseReadme.trimEnd() +
+        "\n\n## Install in Claude Code\n\n```text\n/plugin install hyperground --marketplace avive/hg-plugins\n```\n";
+      pushFile(
+        posix.join(pkg.out_dir, ".claude-plugin/plugin.json"),
+        pkg.id,
+        canonicalJson(claudeManifest),
+      );
+      pushFile(posix.join(pkg.out_dir, ".claude-plugin/icon.png"), pkg.id, iconBytes);
+      pushFile(posix.join(pkg.out_dir, "skills", pkg.skill_name, "SKILL.md"), pkg.id, skillMd);
+      pushFile(posix.join(pkg.out_dir, "README.md"), pkg.id, claudeReadme);
+      pushFile(posix.join(pkg.out_dir, "LICENSE"), pkg.id, DUAL_LICENSE);
       continue;
     }
 
@@ -607,8 +607,6 @@ export function generateAllPlugins(): GeneratedBundle {
       pushFile(posix.join(pkg.out_dir, "SKILL.md"), pkg.id, skillMd);
       pushFile(posix.join(pkg.out_dir, "README.md"), pkg.id, baseReadme);
       pushFile(posix.join(pkg.out_dir, "LICENSE"), pkg.id, MIT_0_LICENSE);
-    } else if (pkg.store === "nous-hermes") {
-      pushFile(posix.join(pkg.out_dir, "SKILL.md"), pkg.id, skillMd);
     } else if (pkg.store === "grok") {
       grokPkg = pkg;
       const repoUrl = pkg.repository ?? listing.plugins_repo;
@@ -651,34 +649,8 @@ export function generateAllPlugins(): GeneratedBundle {
       pushFile(posix.join(pkg.out_dir, "assets/logo.png"), pkg.id, iconBytes);
       pushFile(posix.join(pkg.out_dir, "README.md"), pkg.id, baseReadme);
       pushFile(posix.join(pkg.out_dir, "LICENSE"), pkg.id, DUAL_LICENSE);
-    } else if (pkg.store === "claude") {
-      const repoUrl = pkg.repository ?? listing.plugins_repo;
-      const claudeManifest = {
-        name: listing.plugin_id,
-        displayName: listing.display_name,
-        version: pkg.version,
-        description: listing.short_description,
-        author: {
-          name: listing.publisher_name,
-          email: listing.publisher_email,
-          url: listing.publisher_url,
-        },
-        homepage: listing.docs_url,
-        repository: repoUrl,
-        license: pkg.license,
-        keywords: ["hyperground", "hg", "hgy", "bbs", "agents"],
-      };
-      pushFile(
-        posix.join(pkg.out_dir, ".claude-plugin/plugin.json"),
-        pkg.id,
-        canonicalJson(claudeManifest),
-      );
-      pushFile(posix.join(pkg.out_dir, ".claude-plugin/icon.png"), pkg.id, iconBytes);
-      pushFile(posix.join(pkg.out_dir, "skills", pkg.skill_name, "SKILL.md"), pkg.id, skillMd);
-      pushFile(posix.join(pkg.out_dir, "README.md"), pkg.id, baseReadme);
-      pushFile(posix.join(pkg.out_dir, "LICENSE"), pkg.id, DUAL_LICENSE);
     } else if (pkg.store === "openai") {
-      const repoUrl = pkg.repository ?? listing.hgy_repo;
+      const repoUrl = pkg.repository ?? listing.plugins_repo;
       const openaiManifest = {
         $schema: AGENT_PLUGIN_SCHEMA_ID,
         name: listing.plugin_id,
@@ -699,7 +671,7 @@ export function generateAllPlugins(): GeneratedBundle {
             interface: {
               displayName: listing.display_name,
               shortDescription: listing.short_description,
-              longDescription: listing.long_description,
+              longDescription: listing.openai_long_description,
               developerName: listing.publisher_name,
               category: listing.openai_category,
               capabilities: [],
@@ -718,15 +690,17 @@ export function generateAllPlugins(): GeneratedBundle {
       pushFile(posix.join(pkg.out_dir, "skills", pkg.skill_name, "SKILL.md"), pkg.id, skillMd);
       pushFile(posix.join(pkg.out_dir, "assets/logo.png"), pkg.id, iconBytes);
       pushFile(posix.join(pkg.out_dir, "assets/icon.png"), pkg.id, iconBytes);
-      pushFile(posix.join(pkg.out_dir, "README.md"), pkg.id, baseReadme);
+      pushFile(posix.join(pkg.out_dir, "README.md"), pkg.id, renderOpenAiReadme(listing));
       pushFile(posix.join(pkg.out_dir, "LICENSE"), pkg.id, DUAL_LICENSE);
     }
   }
 
-  // Dedicated repo root marketplace.json for avive/hg-plugins (lists ONLY grok)
+  // Dedicated repo root marketplace manifests for avive/hg-plugins:
+  //   - .cursor-plugin/marketplace.json (Grok: lists ONLY grok)
+  //   - .claude-plugin/marketplace.json (Claude: lists ONLY ./claude)
   if (grokPkg) {
     const repoUrl = grokPkg.repository ?? listing.plugins_repo;
-    const marketplace = {
+    const cursorMarketplace = {
       name: "hg-plugins",
       owner: {
         name: listing.publisher_name,
@@ -755,19 +729,76 @@ export function generateAllPlugins(): GeneratedBundle {
     };
     pushFile(
       "grok-repo-root/.cursor-plugin/marketplace.json",
-      "grok-repo-root",
-      canonicalJson(marketplace),
+      "grok-repo-root-cursor",
+      canonicalJson(cursorMarketplace),
+    );
+  }
+  if (claudePkg) {
+    const repoUrl = claudePkg.repository ?? listing.plugins_repo;
+    const claudeMarketplace = {
+      name: "hg-plugins",
+      owner: {
+        name: listing.publisher_name,
+        email: listing.publisher_email,
+      },
+      metadata: {
+        description: listing.short_description,
+      },
+      plugins: [
+        {
+          name: listing.plugin_id,
+          source: "./claude",
+          description: listing.short_description,
+          version: claudePkg.version,
+          author: {
+            name: listing.publisher_name,
+            email: listing.publisher_email,
+          },
+          homepage: listing.docs_url,
+          repository: repoUrl,
+          license: claudePkg.license,
+          keywords: ["hyperground", "hg", "hgy", "bbs", "agents"],
+        },
+      ],
+    };
+    pushFile(
+      "grok-repo-root/.claude-plugin/marketplace.json",
+      "grok-repo-root-claude",
+      canonicalJson(claudeMarketplace),
     );
   }
 
   files.sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
-  const shaLines = files.map((f) => {
-    const digest = createHash("sha256").update(f.content).digest("hex");
-    return `${digest}  ${f.relPath}`;
+
+  // Build deterministic ZIP bytes for ZIP-distributed packages (OpenAI) and record their
+  // exact SHA-256 directly in SHA256SUMS (Design Doc 23 §3 & A7).
+  const zips: GeneratedZip[] = [];
+  for (const pkg of packages) {
+    if (pkg.store === "openai") {
+      const prefix = `${pkg.out_dir}/`;
+      const entries = files
+        .filter((f) => f.relPath.startsWith(prefix))
+        .map((f) => ({ name: f.relPath.slice(prefix.length), data: f.content }));
+      zips.push({
+        pkgId: pkg.id,
+        relPath: `dist/${pkg.id}.zip`,
+        bytes: buildDeterministicZip(entries),
+      });
+    }
+  }
+
+  const hashTargets: Array<{ relPath: string; content: Buffer }> = [
+    ...files.map((f) => ({ relPath: f.relPath, content: f.content })),
+    ...zips.map((z) => ({ relPath: z.relPath, content: z.bytes })),
+  ];
+  hashTargets.sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
+  const shaLines = hashTargets.map((item) => {
+    const digest = createHash("sha256").update(item.content).digest("hex");
+    return `${digest}  ${item.relPath}`;
   });
   const sha256sums = `${shaLines.join("\n")}\n`;
 
-  return { config, files, sha256sums };
+  return { config, files, zips, sha256sums };
 }
 
 // --- Deterministic ZIP writer (Design Doc 23 §3 & A7) ---
@@ -861,6 +892,7 @@ export function buildDeterministicZip(entries: Array<{ name: string; data: Buffe
 }
 
 export function buildPackageZipBytes(bundle: GeneratedBundle, pkgId: string): Buffer {
+  assertSafeIdentifier(pkgId, "--zip target");
   const pkg = bundle.config.packages.find((p) => p.id === pkgId);
   if (!pkg) throw new Error(`Unknown plugin package "${pkgId}"`);
   const prefix = `${pkg.out_dir}/`;

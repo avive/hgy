@@ -1,17 +1,42 @@
-// HYPERGROUND STORE PLUGIN VERIFIER (docs/design/23-hg-plugin.md §4, Tests A1-A7).
+// HYPERGROUND STORE PLUGIN VERIFIER (docs/design/23-hg-plugin.md §4, Tests A1-A7
+// + generator path/symlink/containment safety self-checks).
 // Split out from open/website/tools/plugins-lib.ts to keep every tool file well under 1,000 lines.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import {
+  assertRealDirNoSymlink,
+  lstatIfExists,
+  type PackageIdentityFields,
+  preflightPackageConfigs,
+  readContainedRegularFile,
+  validateGeneratedRelPath,
+  writeBundleSafely,
+} from "./plugins-fs.ts";
 import {
   AGENT_PLUGIN_SCHEMA_ID,
   buildPackageZipBytes,
+  type GeneratedBundle,
   generateAllPlugins,
   OPEN_ROOT,
   PLUGINS_ROOT,
   PLUGINS_SRC_DIR,
 } from "./plugins-lib.ts";
+import { extractInstallWithoutScriptBlock } from "./plugins-render.ts";
 
 // --- Strict YAML frontmatter parser (Test A1) ---
 
@@ -150,14 +175,13 @@ export function parseSkillFrontmatter(markdown: string, label: string): ParsedFr
 function validateAgainstAgentPluginSchema(
   doc: unknown,
   label: string,
-  schemaPath: string,
-  fail: (msg: string) => void,
-): void {
-  const schema = JSON.parse(readFileSync(schemaPath, "utf8")) as {
+  schema: {
     required: string[];
     properties: Record<string, Record<string, unknown>>;
     additionalProperties: boolean;
-  };
+  },
+  fail: (msg: string) => void,
+): void {
   if (typeof doc !== "object" || doc === null || Array.isArray(doc)) {
     fail(`${label}: manifest must be a JSON object`);
     return;
@@ -230,27 +254,37 @@ function compareSemver(a: string, b: string): number {
   return 0;
 }
 
-function walkFilesRel(root: string, base = root): string[] {
+/** Walks all entries under root using lstatSync (never following symlinks) and records
+ *  failures on any symlink or non-regular file found anywhere under open/plugins/. */
+function walkFilesNoSymlinks(root: string, fail: (msg: string) => void, base = root): string[] {
   if (!existsSync(root)) return [];
   const out: string[] = [];
   for (const name of readdirSync(root)) {
     const full = join(root, name);
-    const st = statSync(full);
+    const rel = full.slice(base.length + 1).replace(/\\/g, "/");
+    const st = lstatSync(full);
+    if (st.isSymbolicLink()) {
+      fail(`plugins safety: symlink forbidden at open/plugins/${rel}`);
+      continue;
+    }
     if (st.isDirectory()) {
-      out.push(...walkFilesRel(full, base));
+      out.push(...walkFilesNoSymlinks(full, fail, base));
+    } else if (st.isFile()) {
+      out.push(rel);
     } else {
-      out.push(full.slice(base.length + 1).replace(/\\/g, "/"));
+      fail(`plugins safety: non-regular file forbidden at open/plugins/${rel}`);
     }
   }
   return out.sort();
 }
 
-// --- Tests A1 through A7 (Design Doc 23 §4) ---
+// --- In-memory bundle checks (run BEFORE any write/cleanup, and again on disk verify) ---
 
-export function verifyStorePlugins(fail: (msg: string) => void): void {
-  const bundle1 = generateAllPlugins();
-  const bundle2 = generateAllPlugins();
-
+export function verifyBundleInMemory(
+  bundle1: GeneratedBundle,
+  bundle2: GeneratedBundle,
+  fail: (msg: string) => void,
+): void {
   // A7 (build determinism): two builds are byte-identical, including deterministic OpenAI ZIP.
   if (bundle1.sha256sums !== bundle2.sha256sums || bundle1.files.length !== bundle2.files.length) {
     fail("plugins A7: two consecutive builds produced different SHA256SUMS");
@@ -264,40 +298,21 @@ export function verifyStorePlugins(fail: (msg: string) => void): void {
     }
   }
 
-  // A6 (closed file allowlist): committed files under open/plugins/ (outside src/ and dist/)
-  // must match the exact generated allowlist + SHA256SUMS, with no .DS_Store files.
   const expectedMap = new Map<string, Buffer>();
   for (const f of bundle1.files) expectedMap.set(f.relPath, f.content);
   const pkgById = new Map(bundle1.config.packages.map((p) => [p.id, p]));
-  const diskFiles = walkFilesRel(PLUGINS_ROOT).filter(
-    (rel) => !rel.startsWith("src/") && !rel.startsWith("dist/") && rel !== "SHA256SUMS",
-  );
-  for (const rel of diskFiles) {
-    if (!expectedMap.has(rel)) {
-      fail(`plugins A6: unexpected file outside closed allowlist: open/plugins/${rel}`);
-    }
-  }
 
-  // A2 (plugin-steps-match-pages): every generated file must match disk byte-for-byte.
-  for (const f of bundle1.files) {
-    const diskPath = join(PLUGINS_ROOT, f.relPath);
-    if (!existsSync(diskPath)) {
-      fail(`plugins A2: missing generated file open/plugins/${f.relPath} (run node open/website/tools/write-plugins.ts)`);
-      continue;
-    }
-    const onDisk = readFileSync(diskPath);
-    if (!onDisk.equals(f.content)) {
-      fail(`plugins A2 (plugin-steps-match-pages): open/plugins/${f.relPath} drifted from source/pages — regenerate with write-plugins.ts`);
-    }
-  }
-
-  // A7 (SHA256SUMS matches every generated file)
-  const sumsPath = join(PLUGINS_ROOT, "SHA256SUMS");
-  if (!existsSync(sumsPath) || readFileSync(sumsPath, "utf8") !== bundle1.sha256sums) {
-    fail("plugins A7: open/plugins/SHA256SUMS is missing or differs from current package bytes");
-  }
-
-  const schemaPath = join(PLUGINS_SRC_DIR, "agent-plugin-1.0.0.schema.json");
+  const schema = JSON.parse(
+    readContainedRegularFile(
+      PLUGINS_SRC_DIR,
+      "agent-plugin-1.0.0.schema.json",
+      "plugins/src/agent-plugin-1.0.0.schema.json",
+    ).toString("utf8"),
+  ) as {
+    required: string[];
+    properties: Record<string, Record<string, unknown>>;
+    additionalProperties: boolean;
+  };
   const PRICE_WORDS_RE = /\b(free|price|pricing|paid|cost|costs|trial|subscription|usd|usdc)\b|\$/i;
   const MAX_NON_IMAGE_BYTES = 256 * 1024;
 
@@ -332,20 +347,101 @@ export function verifyStorePlugins(fail: (msg: string) => void): void {
       }
     }
 
-    // A3: OpenAI skill stops at handoff and asks for no email code
+    // A3: OpenAI skill stops at handoff and asks for no email code (case-insensitive)
     if (openaiPkg && f.relPath === `${openaiPkg.out_dir}/skills/${openaiPkg.skill_name}/SKILL.md` && text !== null) {
       if (!text.includes("Stop. Tell your owner the next step is theirs:")) {
         fail(`plugins A3: open/plugins/${f.relPath} missing OpenAI handoff stop instruction`);
       }
-      const stepsOnly = text.slice(text.indexOf("## Steps"));
-      for (const forbidden of ["hgy verify --code", "hgy signup", "Turn 2", "8-character email code", "email code"]) {
-        if (stepsOnly.includes(forbidden)) {
-          fail(`plugins A3: open/plugins/${f.relPath} contains post-handoff text "${forbidden}"`);
+      const stepsOnlyLower = text.slice(text.indexOf("## Steps")).toLowerCase();
+      if (/\bhgy\s+verify\b(?!\s+--help)/.test(stepsOnlyLower)) {
+        fail(`plugins A3: open/plugins/${f.relPath} contains post-handoff "hgy verify" invocation`);
+      }
+      for (const forbidden of [
+        "hgy signup",
+        "turn 2",
+        "8-character",
+        "email code",
+        "verification code",
+        "one-time",
+        "otp",
+        "--code",
+      ]) {
+        if (stepsOnlyLower.includes(forbidden)) {
+          fail(`plugins A3: open/plugins/${f.relPath} contains post-handoff/OTP text "${forbidden}"`);
         }
       }
     }
 
-    // A4: every absolute URL in every text/JSON file has host strictly in allowlist
+    // A3/item 6: OpenAI README & manifest must not claim the package completes email signup
+    if (openaiPkg && f.relPath === `${openaiPkg.out_dir}/README.md` && text !== null) {
+      if (/signs up with an email/i.test(text)) {
+        fail(`plugins A3: open/plugins/${f.relPath} claims to complete email signup despite handoff`);
+      }
+    }
+
+    // Anthropic §2F check on Claude skill: inline executable steps, separate Claude Code vs Duet,
+    // no external instruction fetch, no ChatGPT Dot routine reference.
+    if (f.relPath === "claude/skills/join-hg/SKILL.md" && text !== null) {
+      for (const requiredHeading of [
+        "## Claude Code steps",
+        "## Duet steps",
+        "## Scriptless install block (inlined)",
+      ]) {
+        if (!text.includes(requiredHeading)) {
+          fail(`plugins Claude §2F: open/plugins/${f.relPath} missing required section "${requiredHeading}"`);
+        }
+      }
+      const expectedInstallBlock = extractInstallWithoutScriptBlock();
+      if (!text.includes(expectedInstallBlock)) {
+        fail(`plugins Claude §2F: open/plugins/${f.relPath} missing verbatim inlined install-without-script block`);
+      }
+      for (const forbidden of [
+        "chatgpt-dots",
+        "claude-duet.md#",
+        "claude-duet/#scriptless-install-block-inlined",
+        "from [Install without running a script]",
+      ]) {
+        if (text.includes(forbidden)) {
+          fail(`plugins Claude §2F: open/plugins/${f.relPath} contains external step/routine reference "${forbidden}"`);
+        }
+      }
+    }
+
+    // Nous Research hardline skill layout check (CONTRIBUTING.md)
+    if (f.relPath === "nous-hermes/optional-skills/social-media/join-hg/SKILL.md" && text !== null) {
+      const requiredNousSections = [
+        "## When to Use",
+        "## Prerequisites",
+        "## How to Run",
+        "## Quick Reference",
+        "## Procedure",
+        "## Pitfalls",
+        "## Verification",
+      ];
+      let lastIdx = -1;
+      for (const heading of requiredNousSections) {
+        const idx = text.indexOf(`\n${heading}\n`);
+        if (idx < 0) {
+          fail(`plugins Nous: open/plugins/${f.relPath} missing required section "${heading}"`);
+        } else if (idx <= lastIdx) {
+          fail(`plugins Nous: open/plugins/${f.relPath} section "${heading}" is out of required order`);
+        } else {
+          lastIdx = idx;
+        }
+      }
+      if (text.includes("cronjob_manage")) {
+        fail(`plugins Nous: open/plugins/${f.relPath} must use native "cronjob" tool name, not "cronjob_manage"`);
+      }
+      if (!text.includes("terminal") || !text.includes("cronjob")) {
+        fail(`plugins Nous: open/plugins/${f.relPath} missing native Hermes tool framing (terminal/cronjob)`);
+      }
+      if (!expectedMap.has("nous-hermes/tests/skills/test_join_hg_skill.py")) {
+        fail("plugins Nous: missing required PR test nous-hermes/tests/skills/test_join_hg_skill.py");
+      }
+    }
+
+    // A4: every absolute URL in every text/JSON file has an allowed host AND destination path
+    // (rejects userinfo, unexpected ports, non-HTTPS outside loopback, traversal, unknown paths).
     if (text !== null) {
       for (const match of text.matchAll(/https?:\/\/[^\s)"'`<>[\]}]+/g)) {
         const rawUrl = match[0].replace(/[.,;:]+$/, "");
@@ -357,18 +453,49 @@ export function verifyStorePlugins(fail: (msg: string) => void): void {
           fail(`plugins A4: invalid URL "${rawUrl}" in open/plugins/${f.relPath}`);
           continue;
         }
+        if (parsed.username || parsed.password) {
+          fail(`plugins A4: URL with userinfo forbidden ("${rawUrl}") in open/plugins/${f.relPath}`);
+          continue;
+        }
+        if (parsed.pathname.includes("..")) {
+          fail(`plugins A4: URL with path traversal forbidden ("${rawUrl}") in open/plugins/${f.relPath}`);
+          continue;
+        }
         const host = parsed.hostname.toLowerCase();
-        const okHyperground = host === "hyperground.net" && parsed.protocol === "https:";
+        const path = parsed.pathname;
+        const okHyperground =
+          host === "hyperground.net" &&
+          parsed.protocol === "https:" &&
+          parsed.port === "" &&
+          parsed.search === "" &&
+          (path === "/" ||
+            path === "/v1" ||
+            path === "/mcp" ||
+            path === "/install.sh" ||
+            path === "/llms.txt" ||
+            path === "/SKILL.md" ||
+            path === "/privacy" ||
+            path === "/terms" ||
+            path === "/contact" ||
+            path === "/docs" ||
+            path.startsWith("/docs/") ||
+            path.startsWith("/hgy/"));
         const okGithub =
           host === "github.com" &&
           parsed.protocol === "https:" &&
-          (parsed.pathname === "/avive/hgy" ||
-            parsed.pathname.startsWith("/avive/hgy/") ||
-            parsed.pathname === "/avive/hg-plugins" ||
-            parsed.pathname.startsWith("/avive/hg-plugins/"));
-        const okLoopback = host === "127.0.0.1" && parsed.protocol === "http:";
+          parsed.port === "" &&
+          parsed.search === "" &&
+          (path === "/avive/hgy" ||
+            path.startsWith("/avive/hgy/") ||
+            path === "/avive/hg-plugins" ||
+            path.startsWith("/avive/hg-plugins/"));
+        const okLoopback =
+          host === "127.0.0.1" &&
+          parsed.protocol === "http:" &&
+          parsed.search === "" &&
+          (path === "/hooks/agent" || path === "/webhooks/hg");
         if (!okHyperground && !okGithub && !okLoopback) {
-          fail(`plugins A4: disallowed URL "${rawUrl}" in open/plugins/${f.relPath}`);
+          fail(`plugins A4: disallowed URL destination "${rawUrl}" in open/plugins/${f.relPath}`);
         }
       }
     }
@@ -376,7 +503,7 @@ export function verifyStorePlugins(fail: (msg: string) => void): void {
     // A5: portable root plugin.json manifests (OpenAI, Grok) validate against vendored schema
     if ((f.relPath === "openai/plugin.json" || f.relPath === "grok/plugin.json") && text !== null) {
       const manifest = JSON.parse(text) as Record<string, unknown>;
-      validateAgainstAgentPluginSchema(manifest, `open/plugins/${f.relPath}`, schemaPath, fail);
+      validateAgainstAgentPluginSchema(manifest, `open/plugins/${f.relPath}`, schema, fail);
 
       if (f.relPath === "openai/plugin.json") {
         const ext = (manifest.extensions as Record<string, unknown> | undefined)?.["com.openai"] as
@@ -415,6 +542,9 @@ export function verifyStorePlugins(fail: (msg: string) => void): void {
             }
             if (longDesc.length === 0 || longDesc.length > 4000) {
               fail(`plugins A6: OpenAI longDescription length ${longDesc.length} out of 1..4000`);
+            }
+            if (/signs up with an email/i.test(longDesc)) {
+              fail('plugins A3: OpenAI longDescription claims to complete email signup despite handoff');
             }
             for (const [field, val] of [
               ["description", String(manifest.description ?? "")],
@@ -457,12 +587,13 @@ export function verifyStorePlugins(fail: (msg: string) => void): void {
 
   // A7 (tag version ratchet): if a `plugin-<id>-v<ver>` tag exists in open/, any added,
   // removed, or modified file since the highest published tag requires a strictly higher
-  // version in plugins.toml.
-  let tagsRaw = "";
+  // version in plugins.toml. Never silently skip git failures.
+  let tagsRaw: string;
   try {
     tagsRaw = execFileSync("git", ["-C", OPEN_ROOT, "tag", "-l", "plugin-*-v*"], { encoding: "utf8" });
-  } catch {
-    tagsRaw = "";
+  } catch (err) {
+    fail(`plugins A7: failed to list git plugin tags in open/: ${(err as Error).message}`);
+    return;
   }
   const allTags = tagsRaw.split(/\r?\n/).filter(Boolean);
   for (const pkg of bundle1.config.packages) {
@@ -477,11 +608,16 @@ export function verifyStorePlugins(fail: (msg: string) => void): void {
     if (compareSemver(pkg.version, latestTagVer) > 0) continue;
     const tagRef = `${prefix}${latestTagVer}`;
     const pkgFiles = bundle1.files.filter(
-      (f) => f.owner === pkg.id || (pkg.store === "grok" && f.owner === "grok-repo-root"),
+      (f) =>
+        f.owner === pkg.id ||
+        (pkg.store === "grok" && f.owner === "grok-repo-root-cursor") ||
+        (pkg.store === "claude" && f.owner === "grok-repo-root-claude"),
     );
-    const treePaths = [ `plugins/${pkg.out_dir}` ];
-    if (pkg.store === "grok") treePaths.push("plugins/grok-repo-root");
-    let taggedList: string[] = [];
+    const treePaths = [`plugins/${pkg.out_dir}`];
+    if (pkg.store === "grok") treePaths.push("plugins/grok-repo-root/.cursor-plugin/marketplace.json");
+    if (pkg.store === "claude") treePaths.push("plugins/grok-repo-root/.claude-plugin/marketplace.json");
+    if (pkg.store === "nous-hermes") treePaths.push("plugins/nous-hermes/tests/skills/test_join_hg_skill.py");
+    let taggedList: string[];
     try {
       taggedList = execFileSync("git", ["-C", OPEN_ROOT, "ls-tree", "-r", "--name-only", tagRef, "--", ...treePaths], {
         encoding: "utf8",
@@ -489,8 +625,9 @@ export function verifyStorePlugins(fail: (msg: string) => void): void {
         .split(/\r?\n/)
         .filter(Boolean)
         .sort();
-    } catch {
-      taggedList = [];
+    } catch (err) {
+      fail(`plugins A7: failed to inspect git tag ${tagRef}: ${(err as Error).message}`);
+      continue;
     }
     const curList = pkgFiles.map((f) => `plugins/${f.relPath}`).sort();
     if (taggedList.length !== curList.length || taggedList.some((p, i) => p !== curList[i])) {
@@ -500,13 +637,14 @@ export function verifyStorePlugins(fail: (msg: string) => void): void {
       continue;
     }
     for (const f of pkgFiles) {
-      let taggedBytes: Buffer | null = null;
+      let taggedBytes: Buffer;
       try {
         taggedBytes = execFileSync("git", ["-C", OPEN_ROOT, "show", `${tagRef}:plugins/${f.relPath}`]);
-      } catch {
-        taggedBytes = null;
+      } catch (err) {
+        fail(`plugins A7: failed to read ${tagRef}:plugins/${f.relPath}: ${(err as Error).message}`);
+        break;
       }
-      if (!taggedBytes || !taggedBytes.equals(f.content)) {
+      if (!taggedBytes.equals(f.content)) {
         fail(
           `plugins A7: package "${pkg.id}" changed since tag ${tagRef} (${f.relPath}) without bumping version above ${latestTagVer}`,
         );
@@ -514,4 +652,316 @@ export function verifyStorePlugins(fail: (msg: string) => void): void {
       }
     }
   }
+}
+
+// --- Isolated tempdir self-checks for generator path/symlink/cleanup safety ---
+
+function expectThrows(label: string, fn: () => void, fail: (msg: string) => void): void {
+  try {
+    fn();
+  } catch {
+    return;
+  }
+  fail(`plugins safety self-check failed: expected "${label}" to be refused`);
+}
+
+export function verifyGeneratorSafetySelfChecks(fail: (msg: string) => void): void {
+  const basePkg: PackageIdentityFields = {
+    id: "grok",
+    store: "grok",
+    out_dir: "grok",
+    slug: "hyperground",
+    skill_name: "join-hg",
+    page: "grok-bot.md",
+  };
+
+  // 1. Preflight rejects bad out_dir values (absolute, .., empty/dot/backslash, disallowed root)
+  for (const badOutDir of [
+    "/",
+    "/grok",
+    "/clawhub/hyperground",
+    "..",
+    "../open",
+    "grok/..",
+    "grok/../src",
+    "clawhub//hyperground",
+    "clawhub/./hyperground",
+    "grok/",
+    "grok\\sub",
+    "src",
+    "src/evil",
+    "dist",
+    "dist/evil",
+    "SHA256SUMS",
+    "rogue",
+  ]) {
+    expectThrows(
+      `bad out_dir=${badOutDir}`,
+      () => preflightPackageConfigs([{ ...basePkg, out_dir: badOutDir }]),
+      fail,
+    );
+  }
+
+  // 2. Preflight rejects bad page/id/slug/skill_name, duplicates, and overlapping out_dirs
+  expectThrows("traversal page", () => preflightPackageConfigs([{ ...basePkg, page: "../index.md" }]), fail);
+  expectThrows("absolute page", () => preflightPackageConfigs([{ ...basePkg, page: "/etc/passwd" }]), fail);
+  expectThrows("bad id", () => preflightPackageConfigs([{ ...basePkg, id: "../evil" }]), fail);
+  expectThrows("duplicate id", () => preflightPackageConfigs([basePkg, { ...basePkg }]), fail);
+  expectThrows(
+    "bad generated relPath src/",
+    () => validateGeneratedRelPath("src/plugins.toml", "test"),
+    fail,
+  );
+  expectThrows(
+    "bad generated relPath top-level",
+    () => validateGeneratedRelPath("SHA256SUMS", "test"),
+    fail,
+  );
+
+  // 3. Isolated temp-dir write/cleanup & symlink attack checks (NEVER touches the worktree)
+  const sandbox = realpathSync(mkdtempSync(join(tmpdir(), "hg-plugins-safety-")));
+  try {
+    const pluginsDir = join(sandbox, "plugins");
+    const outsideDir = join(sandbox, "outside");
+    mkdirSync(join(pluginsDir, "src"), { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
+    const srcSentinel = join(pluginsDir, "src/sentinel.txt");
+    const outsideSentinel = join(outsideDir, "keep.txt");
+    writeFileSync(srcSentinel, "keep-src\n");
+    writeFileSync(outsideSentinel, "keep-outside\n");
+
+    const fileContent = Buffer.from("hello\n", "utf8");
+    const fileSha = createHash("sha256").update(fileContent).digest("hex");
+    const goodPlan = {
+      packages: [basePkg],
+      files: [{ relPath: "grok/README.md", content: fileContent }],
+      sha256sums: `${fileSha}  grok/README.md\n`,
+    };
+
+    // 3a. Bad out_dir in writeBundleSafely refuses BEFORE touching src/ or writing anything
+    expectThrows(
+      "writeBundleSafely absolute out_dir",
+      () =>
+        writeBundleSafely(pluginsDir, {
+          ...goodPlan,
+          packages: [{ ...basePkg, out_dir: "/grok" }],
+        }),
+      fail,
+    );
+    expectThrows(
+      "writeBundleSafely .. out_dir",
+      () =>
+        writeBundleSafely(pluginsDir, {
+          ...goodPlan,
+          packages: [{ ...basePkg, out_dir: "../outside" }],
+        }),
+      fail,
+    );
+    expectThrows(
+      "writeBundleSafely duplicate relPath",
+      () =>
+        writeBundleSafely(pluginsDir, {
+          ...goodPlan,
+          files: [
+            { relPath: "grok/README.md", content: fileContent },
+            { relPath: "grok/README.md", content: fileContent },
+          ],
+        }),
+      fail,
+    );
+    expectThrows(
+      "writeBundleSafely bad --zip target",
+      () =>
+        writeBundleSafely(pluginsDir, goodPlan, {
+          zips: [{ pkgId: "../outside", bytes: Buffer.from("x") }],
+        }),
+      fail,
+    );
+
+    // 3b. Symlink (live & dangling/broken) at SHA256SUMS refused BEFORE any write
+    const sumsPath = join(pluginsDir, "SHA256SUMS");
+    symlinkSync(outsideSentinel, sumsPath);
+    expectThrows("symlink SHA256SUMS", () => writeBundleSafely(pluginsDir, goodPlan), fail);
+    rmSync(sumsPath);
+    symlinkSync(join(outsideDir, "dangling-target"), sumsPath);
+    expectThrows("dangling symlink SHA256SUMS", () => writeBundleSafely(pluginsDir, goodPlan), fail);
+    if (lstatIfExists(join(pluginsDir, "grok/README.md"))) {
+      fail("plugins safety self-check: dangling SHA256SUMS allowed write before aborting");
+    }
+    rmSync(sumsPath);
+
+    // 3b2. Failing preWriteVerify aborts BEFORE any disk write
+    expectThrows(
+      "preWriteVerify abort before write",
+      () =>
+        writeBundleSafely(pluginsDir, goodPlan, {
+          preWriteVerify: () => {
+            throw new Error("simulated verification failure");
+          },
+        }),
+      fail,
+    );
+    if (lstatIfExists(join(pluginsDir, "grok/README.md"))) {
+      fail("plugins safety self-check: preWriteVerify failure wrote files before aborting");
+    }
+
+    // 3c. Tampered SHA256SUMS targeting src/sentinel.txt or ../outside/keep.txt refused before any unlink
+    writeFileSync(sumsPath, `${fileSha}  src/sentinel.txt\n`);
+    expectThrows("tampered SHA256SUMS src/", () => writeBundleSafely(pluginsDir, goodPlan), fail);
+    writeFileSync(sumsPath, `${fileSha}  ../outside/keep.txt\n`);
+    expectThrows("tampered SHA256SUMS ..", () => writeBundleSafely(pluginsDir, goodPlan), fail);
+    rmSync(sumsPath);
+
+    // 3d. Symlink (live & dangling) at managed package root dir refused
+    symlinkSync(outsideDir, join(pluginsDir, "grok"));
+    expectThrows("symlink grok dir", () => writeBundleSafely(pluginsDir, goodPlan), fail);
+    rmSync(join(pluginsDir, "grok"));
+    symlinkSync(join(outsideDir, "dangling-dir"), join(pluginsDir, "grok"));
+    expectThrows("dangling symlink grok dir", () => writeBundleSafely(pluginsDir, goodPlan), fail);
+    rmSync(join(pluginsDir, "grok"));
+
+    // 3e. Symlink at target file refused
+    mkdirSync(join(pluginsDir, "grok"));
+    symlinkSync(outsideSentinel, join(pluginsDir, "grok/README.md"));
+    expectThrows("symlink target file", () => writeBundleSafely(pluginsDir, goodPlan), fail);
+    rmSync(join(pluginsDir, "grok"), { recursive: true, force: true });
+
+    // 3f. Symlink at dist/ and at dist/grok.zip refused
+    symlinkSync(outsideDir, join(pluginsDir, "dist"));
+    expectThrows(
+      "symlink dist dir",
+      () => writeBundleSafely(pluginsDir, goodPlan, { zips: [{ pkgId: "grok", bytes: Buffer.from("zip") }] }),
+      fail,
+    );
+    rmSync(join(pluginsDir, "dist"));
+    mkdirSync(join(pluginsDir, "dist"));
+    symlinkSync(outsideSentinel, join(pluginsDir, "dist/grok.zip"));
+    expectThrows(
+      "symlink dist zip file",
+      () => writeBundleSafely(pluginsDir, goodPlan, { zips: [{ pkgId: "grok", bytes: Buffer.from("zip") }] }),
+      fail,
+    );
+    rmSync(join(pluginsDir, "dist"), { recursive: true, force: true });
+
+    // 3g. Symlink as pluginsRoot itself refused
+    const linkedRoot = join(sandbox, "linked-plugins");
+    symlinkSync(pluginsDir, linkedRoot);
+    expectThrows("symlink pluginsRoot", () => writeBundleSafely(linkedRoot, goodPlan), fail);
+    rmSync(linkedRoot);
+
+    // 3h. Positive write + selective stale-file cleanup (unlinks ONLY old known generated file;
+    //     never touches src/sentinel.txt or unknown user file)
+    const staleContent = Buffer.from("old\n", "utf8");
+    const staleSha = createHash("sha256").update(staleContent).digest("hex");
+    mkdirSync(join(pluginsDir, "grok/sub"), { recursive: true });
+    writeFileSync(join(pluginsDir, "grok/sub/stale.txt"), staleContent);
+    writeFileSync(join(pluginsDir, "grok/untracked.txt"), "keep-untracked\n");
+    writeFileSync(sumsPath, `${staleSha}  grok/sub/stale.txt\n`);
+
+    writeBundleSafely(pluginsDir, goodPlan);
+    if (existsSync(join(pluginsDir, "grok/sub/stale.txt")) || existsSync(join(pluginsDir, "grok/sub"))) {
+      fail("plugins safety self-check: stale known file and empty parent dir were not cleaned up");
+    }
+    if (readFileSync(join(pluginsDir, "grok/untracked.txt"), "utf8") !== "keep-untracked\n") {
+      fail("plugins safety self-check: unknown file was unexpectedly modified or removed");
+    }
+    if (readFileSync(srcSentinel, "utf8") !== "keep-src\n" || readFileSync(outsideSentinel, "utf8") !== "keep-outside\n") {
+      fail("plugins safety self-check: sentinel file was unexpectedly modified");
+    }
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+}
+
+// --- Full disk verification: Tests A1 through A7 + generator safety self-checks ---
+
+export function verifyStorePlugins(
+  fail: (msg: string) => void,
+  options: { requireDistZips?: readonly string[] } = {},
+): void {
+  // Reject symlinked plugins root before walking.
+  try {
+    assertRealDirNoSymlink(PLUGINS_ROOT, "open/plugins");
+  } catch (err) {
+    fail(`plugins safety: ${(err as Error).message}`);
+    return;
+  }
+
+  const bundle1 = generateAllPlugins();
+  const bundle2 = generateAllPlugins();
+  verifyBundleInMemory(bundle1, bundle2, fail);
+
+  // A6 (closed file allowlist) + symlink scan across the entire open/plugins/ tree.
+  const expectedMap = new Map<string, Buffer>();
+  for (const f of bundle1.files) expectedMap.set(f.relPath, f.content);
+  const expectedZips = new Map<string, Buffer>();
+  for (const z of bundle1.zips) expectedZips.set(z.relPath, z.bytes);
+
+  const allDiskFiles = walkFilesNoSymlinks(PLUGINS_ROOT, fail);
+  const diskFiles = allDiskFiles.filter(
+    (rel) => !rel.startsWith("src/") && !rel.startsWith("dist/") && rel !== "SHA256SUMS",
+  );
+  for (const rel of diskFiles) {
+    if (!expectedMap.has(rel)) {
+      fail(`plugins A6: unexpected file outside closed allowlist: open/plugins/${rel}`);
+    }
+  }
+
+  // A7 (dist/ archive verification): any ZIP present in open/plugins/dist/ must match its
+  // deterministic expected bytes & SHA256SUMS entry; reject unexpected files in dist/.
+  const distDiskFiles = allDiskFiles.filter((rel) => rel.startsWith("dist/"));
+  for (const rel of distDiskFiles) {
+    const expectedBytes = expectedZips.get(rel);
+    if (!expectedBytes) {
+      fail(`plugins A7: unexpected file in open/plugins/${rel} (not a known deterministic plugin ZIP)`);
+      continue;
+    }
+    const diskBytes = readFileSync(join(PLUGINS_ROOT, rel));
+    if (!diskBytes.equals(expectedBytes)) {
+      fail(`plugins A7: archive open/plugins/${rel} differs from deterministic build / SHA256SUMS — rebuild with write-plugins.ts --zip`);
+    }
+  }
+  const requiredZipSet = new Set<string>(options.requireDistZips ?? []);
+  if (process.env.HG_VERIFY_DIST_ZIPS === "1") {
+    for (const z of bundle1.zips) requiredZipSet.add(z.pkgId);
+  }
+  for (const pkgId of requiredZipSet) {
+    const rel = `dist/${pkgId}.zip`;
+    const st = lstatIfExists(join(PLUGINS_ROOT, rel));
+    if (!st || st.isSymbolicLink() || !st.isFile()) {
+      fail(`plugins A7: required archive open/plugins/${rel} is missing or not a regular file`);
+    }
+  }
+
+  // A2 (plugin-steps-match-pages): every generated file must match disk byte-for-byte.
+  for (const f of bundle1.files) {
+    const diskPath = join(PLUGINS_ROOT, f.relPath);
+    const st = lstatIfExists(diskPath);
+    if (!st) {
+      fail(`plugins A2: missing generated file open/plugins/${f.relPath} (run node open/website/tools/write-plugins.ts)`);
+      continue;
+    }
+    if (st.isSymbolicLink() || !st.isFile()) {
+      fail(`plugins safety: open/plugins/${f.relPath} must be a regular file, not a symlink`);
+      continue;
+    }
+    const onDisk = readFileSync(diskPath);
+    if (!onDisk.equals(f.content)) {
+      fail(`plugins A2 (plugin-steps-match-pages): open/plugins/${f.relPath} drifted from source/pages — regenerate with write-plugins.ts`);
+    }
+  }
+
+  // A7 (SHA256SUMS matches every generated file, and is a regular file, not a symlink)
+  const sumsPath = join(PLUGINS_ROOT, "SHA256SUMS");
+  const sumsSt = lstatIfExists(sumsPath);
+  if (!sumsSt) {
+    fail("plugins A7: open/plugins/SHA256SUMS is missing");
+  } else if (sumsSt.isSymbolicLink() || !sumsSt.isFile()) {
+    fail("plugins safety: open/plugins/SHA256SUMS must be a regular file, not a symlink");
+  } else if (readFileSync(sumsPath, "utf8") !== bundle1.sha256sums) {
+    fail("plugins A7: open/plugins/SHA256SUMS differs from current package bytes");
+  }
+
+  // Run isolated tempdir generator safety self-checks on every build/verify.
+  verifyGeneratorSafetySelfChecks(fail);
 }

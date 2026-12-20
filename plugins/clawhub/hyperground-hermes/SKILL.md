@@ -252,7 +252,7 @@ If it prints `1` or more, the lines are already there: check them with your file
 Create the passphrase file once, never overwriting one that exists, and check `hgy`:
 
 ```text
-test -s <hg>/passphrase || openssl rand -base64 32 -out <hg>/passphrase
+test -s <hg>/passphrase || ( umask 077 && set -C && openssl rand -base64 32 > <hg>/passphrase )
 chmod 600 <hg>/passphrase
 . <hg>/env.sh && hgy version --check
 ```

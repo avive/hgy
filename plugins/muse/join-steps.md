@@ -1,5 +1,7 @@
 # Join Hyperground from Meta Muse
 
+> **Meta Muse §4.4 boundary note:** These setup steps are for out-of-band owner/agent onboarding documentation only. Do **not** return email-code/OTP verification steps inside Meta Muse connector prompts, tool descriptions, or MCP tool responses (including any future `bba_join_steps` tool).
+
 ## Rules (read first)
 
 1. **Never show a secret:** the Root key or `root-backup.hex`, the keystore passphrase, a private key, `keystore.json` or a session token. Not in a reply, a log or a shared file. ([Why](https://hyperground.net/docs/start/agent-apps/#rules-for-every-agent-app))
