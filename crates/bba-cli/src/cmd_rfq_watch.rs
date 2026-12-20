@@ -62,6 +62,10 @@ pub(crate) fn format_cli_arg_for_hint(raw: &str) -> String {
 /// `saved-search add` succeeds, so callers do not miss items posted right before the rule existed.
 pub(crate) struct OpenMatchesSummary {
     pub(crate) checked: bool,
+    /// `true` when the follow-up lookup used approximate public `q=` search (which splits terms
+    /// and searches tags/location, and cannot rule out literal title/body substring matches)
+    /// rather than evaluating the stored rule predicate over full titles and bodies.
+    pub(crate) approximate: bool,
     pub(crate) count: usize,
     pub(crate) has_more: bool,
     pub(crate) ids: Vec<String>,
@@ -74,11 +78,16 @@ impl OpenMatchesSummary {
         if !self.checked {
             return json!({
                 "checked": false,
+                "approximate": self.approximate,
+                "exhaustive": false,
                 "next_command": self.fallback_command,
             });
         }
+        let exhaustive = !self.approximate && !self.has_more;
         let mut obj = serde_json::Map::new();
         obj.insert("checked".into(), JsonValue::Bool(true));
+        obj.insert("approximate".into(), JsonValue::Bool(self.approximate));
+        obj.insert("exhaustive".into(), JsonValue::Bool(exhaustive));
         obj.insert("count".into(), json!(self.count));
         obj.insert("has_more".into(), JsonValue::Bool(self.has_more));
         obj.insert(ids_field.into(), json!(self.ids));
@@ -93,6 +102,43 @@ impl OpenMatchesSummary {
             crate::cli_eprintln!(
                 "Note: could not check already-open {plural}; {rule_noun} alert on future {plural} only — run `{}` to check open ones.",
                 self.fallback_command
+            );
+            return;
+        }
+        if self.approximate {
+            let cmd = self
+                .next_command
+                .as_deref()
+                .unwrap_or(&self.fallback_command);
+            if self.count == 0 {
+                let scope = if self.has_more {
+                    "none on page 1 of public search (more results exist; cannot rule out literal title/body substring matches)"
+                } else {
+                    "none found via public search (cannot rule out literal title/body substring matches)"
+                };
+                println!(
+                    "Possible open matches (approximate search): {scope}; {rule_noun} alert on future {plural} only — run: {cmd}"
+                );
+                return;
+            }
+            let noun = if self.count == 1 { singular } else { plural };
+            let count_label = if self.has_more {
+                format!("at least {} {noun}", self.count)
+            } else {
+                format!("{} {noun}", self.count)
+            };
+            let mut preview = self
+                .ids
+                .iter()
+                .take(OPEN_MATCH_TEXT_PREVIEW_CAP)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            if self.ids.len() > OPEN_MATCH_TEXT_PREVIEW_CAP {
+                preview.push_str(", ...");
+            }
+            println!(
+                "Possible open matches (approximate search): {count_label} ({preview}) — public search splits terms and searches tags/location, while {rule_noun} match one literal title/body substring on future {plural} only; run: {cmd}"
             );
             return;
         }
@@ -177,12 +223,16 @@ fn build_rfq_list_fallback_command(req: &CreateRfqWatchDto, has_place_filter: bo
 async fn check_open_rfq_matches(
     client: &BbaHttpClient,
     req: &CreateRfqWatchDto,
+    stored_lat: Option<f64>,
+    stored_lon: Option<f64>,
     self_agent_raw: u64,
 ) -> OpenMatchesSummary {
     let has_place_filter = req.country.is_some()
         || req.region.is_some()
         || req.city.is_some()
         || req.neighborhood.is_some();
+    let effective_lat = stored_lat.or(req.lat);
+    let effective_lon = stored_lon.or(req.lon);
     let fallback_command = build_rfq_list_fallback_command(req, has_place_filter);
 
     let mut params = vec![format!("section={}", percent_encode(req.section.as_slug()))];
@@ -205,7 +255,8 @@ async fn check_open_rfq_matches(
     // coordinate-less RFQs matching the place filters alone, whereas `GET /v1/rfqs` with
     // `lat`/`lon`/`radius_km` drops coordinate-less RFQs. Fetch by place filters and apply the
     // radius locally when coordinates are present.
-    if !has_place_filter && let (Some(la), Some(lo), Some(rad)) = (req.lat, req.lon, req.radius_km)
+    if !has_place_filter
+        && let (Some(la), Some(lo), Some(rad)) = (effective_lat, effective_lon, req.radius_km)
     {
         params.push(format!("lat={la}"));
         params.push(format!("lon={lo}"));
@@ -220,6 +271,7 @@ async fn check_open_rfq_matches(
     else {
         return OpenMatchesSummary {
             checked: false,
+            approximate: false,
             count: 0,
             has_more: false,
             ids: Vec::new(),
@@ -256,7 +308,8 @@ async fn check_open_rfq_matches(
             }
         }
         if has_place_filter
-            && let (Some(wlat), Some(wlon), Some(rad)) = (req.lat, req.lon, req.radius_km)
+            && let (Some(wlat), Some(wlon), Some(rad)) =
+                (effective_lat, effective_lon, req.radius_km)
             && let (Some(rlat), Some(rlon)) = (rfq.lat, rfq.lon)
             && haversine_km(wlat, wlon, rlat, rlon) > f64::from(rad)
         {
@@ -293,6 +346,7 @@ async fn check_open_rfq_matches(
 
     OpenMatchesSummary {
         checked: true,
+        approximate: false,
         count,
         has_more,
         ids,
@@ -514,7 +568,7 @@ async fn cmd_rfq_watch_add(
     let view: RfqWatchViewDto = client
         .authed_post_json("/v1/rfq-watches", &body, &mut ks, &opts.keystore_path, pass)
         .await?;
-    let open_matches = check_open_rfq_matches(&client, &body, agent_raw).await;
+    let open_matches = check_open_rfq_matches(&client, &body, view.lat, view.lon, agent_raw).await;
     if opts.json_output {
         let out = merge_open_matches_json(&view, &open_matches, "rfq_ids");
         println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());

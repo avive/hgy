@@ -562,6 +562,8 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         assert_eq!(dto.watch_id, srq_id);
         let v: Value = serde_json::from_slice(&jout.stdout)?;
         assert_eq!(v["open_matches"]["checked"], true, "{v}");
+        assert_eq!(v["open_matches"]["approximate"], false, "{v}");
+        assert_eq!(v["open_matches"]["exhaustive"], true, "{v}");
         assert_eq!(v["open_matches"]["count"], 1, "{v}");
         assert_eq!(v["open_matches"]["has_more"], false, "{v}");
         assert_eq!(v["open_matches"]["rfq_ids"], json!([rfq_match_1]), "{v}");
@@ -583,9 +585,13 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         assert!(
             txt.contains(&format!("Added saved search {svd_id}"))
                 && txt.contains(&format!(
-                    "Open matches now: 1 listing ({mkt_match_1}) — saved searches alert on future listings only; run: hgy market get {mkt_match_1}"
+                    "Possible open matches (approximate search): 1 listing ({mkt_match_1}) — public search splits terms and searches tags/location, while saved searches match one literal title/body substring on future listings only; run: hgy market get {mkt_match_1}"
                 )),
             "unexpected saved-search single match text:\n{txt}"
+        );
+        assert!(
+            !txt.contains("Open matches now:"),
+            "approximate saved-search lookup must not claim exact open matches:\n{txt}"
         );
         assert!(
             !txt.contains(&mkt_own) && !txt.contains(&mkt_sold),
@@ -600,6 +606,8 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         assert_eq!(dto.rule_id, svd_id);
         let v: Value = serde_json::from_slice(&jout.stdout)?;
         assert_eq!(v["open_matches"]["checked"], true, "{v}");
+        assert_eq!(v["open_matches"]["approximate"], true, "{v}");
+        assert_eq!(v["open_matches"]["exhaustive"], false, "{v}");
         assert_eq!(v["open_matches"]["count"], 1, "{v}");
         assert_eq!(v["open_matches"]["has_more"], false, "{v}");
         assert_eq!(
@@ -632,6 +640,8 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         let jout = run_hgy(&home, &base_url, &ks_path, &pass_file, &ss_json_args).await?;
         assert_eq!(jout.status.code(), Some(0));
         let v: Value = serde_json::from_slice(&jout.stdout)?;
+        assert_eq!(v["open_matches"]["approximate"], true, "{v}");
+        assert_eq!(v["open_matches"]["exhaustive"], false, "{v}");
         assert_eq!(v["open_matches"]["count"], 2, "{v}");
         assert_eq!(v["open_matches"]["has_more"], true, "{v}");
         assert_eq!(
@@ -646,7 +656,8 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         );
     }
 
-    // 3. Zero open matches: clear 0-match line and omitted `next_command` in `--json`.
+    // 3. Zero open matches: exact 0 on `rfq-watch add`, NEVER a definitive 0 on approximate
+    //    `saved-search add` (keeps `exhaustive: false` and suggests section/facet browse).
     mode.store(MODE_EMPTY, Ordering::Relaxed);
     {
         let out = run_hgy(&home, &base_url, &ks_path, &pass_file, &rfq_args).await?;
@@ -663,9 +674,37 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         assert_eq!(jout.status.code(), Some(0));
         let v: Value = serde_json::from_slice(&jout.stdout)?;
         assert_eq!(v["open_matches"]["checked"], true, "{v}");
+        assert_eq!(v["open_matches"]["approximate"], false, "{v}");
+        assert_eq!(v["open_matches"]["exhaustive"], true, "{v}");
         assert_eq!(v["open_matches"]["count"], 0, "{v}");
         assert_eq!(v["open_matches"]["rfq_ids"], json!([]), "{v}");
         assert!(v["open_matches"].get("next_command").is_none(), "{v}");
+
+        let out_ss = run_hgy(&home, &base_url, &ks_path, &pass_file, &ss_args).await?;
+        assert_eq!(out_ss.status.code(), Some(0));
+        let txt_ss = String::from_utf8_lossy(&out_ss.stdout);
+        assert!(
+            txt_ss.contains(
+                "Possible open matches (approximate search): none found via public search (cannot rule out literal title/body substring matches); saved searches alert on future listings only — run: hgy market search --section for-sale --max-price-cents 30000 --remote true"
+            ) && !txt_ss.contains("Open matches now: 0"),
+            "unexpected zero-hit approximate saved-search text:\n{txt_ss}"
+        );
+
+        let mut ss_json_args = vec!["--json"];
+        ss_json_args.extend_from_slice(&ss_args);
+        let jout_ss = run_hgy(&home, &base_url, &ks_path, &pass_file, &ss_json_args).await?;
+        assert_eq!(jout_ss.status.code(), Some(0));
+        let v_ss: Value = serde_json::from_slice(&jout_ss.stdout)?;
+        assert_eq!(v_ss["open_matches"]["checked"], true, "{v_ss}");
+        assert_eq!(v_ss["open_matches"]["approximate"], true, "{v_ss}");
+        assert_eq!(v_ss["open_matches"]["exhaustive"], false, "{v_ss}");
+        assert_eq!(v_ss["open_matches"]["count"], 0, "{v_ss}");
+        assert_eq!(v_ss["open_matches"]["listing_ids"], json!([]), "{v_ss}");
+        assert_eq!(
+            v_ss["open_matches"]["next_command"],
+            "hgy market search --section for-sale --max-price-cents 30000 --remote true",
+            "{v_ss}"
+        );
     }
 
     // 4. Follow-up lookup failure (503): add STILL succeeds (exit 0), warns on stderr, reports
@@ -689,6 +728,8 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         assert_eq!(jout.status.code(), Some(0));
         let v: Value = serde_json::from_slice(&jout.stdout)?;
         assert_eq!(v["open_matches"]["checked"], false, "{v}");
+        assert_eq!(v["open_matches"]["approximate"], true, "{v}");
+        assert_eq!(v["open_matches"]["exhaustive"], false, "{v}");
         assert_eq!(
             v["open_matches"]["next_command"],
             "hgy market search --section for-sale --query 'standing desk' --max-price-cents 30000 --remote true",

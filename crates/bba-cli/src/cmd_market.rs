@@ -1921,12 +1921,13 @@ async fn cmd_saved_search_list(
 fn build_market_search_fallback_command(
     req: &CreateSavedSearchDto,
     has_place_filter: bool,
+    include_query: bool,
 ) -> String {
     let mut parts = vec![
         "hgy market search".to_string(),
         format!("--section {}", req.section.as_slug()),
     ];
-    if !req.keyword.trim().is_empty() {
+    if include_query && !req.keyword.trim().is_empty() {
         parts.push(format!(
             "--query {}",
             crate::cmd_rfq_watch::format_cli_arg_for_hint(req.keyword.trim())
@@ -1974,6 +1975,8 @@ fn build_market_search_fallback_command(
 async fn check_open_listing_matches(
     client: &BbaHttpClient,
     req: &CreateSavedSearchDto,
+    stored_lat: Option<f64>,
+    stored_lon: Option<f64>,
     self_agent_raw: u64,
 ) -> crate::cmd_rfq_watch::OpenMatchesSummary {
     const FETCH_LIMIT: usize = 100;
@@ -1981,7 +1984,12 @@ async fn check_open_listing_matches(
         || req.region.is_some()
         || req.city.is_some()
         || req.neighborhood.is_some();
-    let fallback_command = build_market_search_fallback_command(req, has_place_filter);
+    let effective_lat = stored_lat.or(req.lat);
+    let effective_lon = stored_lon.or(req.lon);
+    let fallback_command = build_market_search_fallback_command(req, has_place_filter, true);
+    // When public `q=` search finds zero hits, browsing the section/facets without `--query`
+    // avoids repeating the exact same tokenized query that can miss substring-inside-word matches.
+    let browse_command = build_market_search_fallback_command(req, has_place_filter, false);
 
     let mut path = format!(
         "/v1/market/listings?q={}&section={}",
@@ -2009,7 +2017,8 @@ async fn check_open_listing_matches(
     // Mirror the server's saved-search rule: when both place filters and a geo radius are set,
     // coordinate-less listings match on place filters alone, so fetch by place filters and apply
     // the radius locally when coordinates are present.
-    if !has_place_filter && let (Some(la), Some(lo), Some(rad)) = (req.lat, req.lon, req.radius_km)
+    if !has_place_filter
+        && let (Some(la), Some(lo), Some(rad)) = (effective_lat, effective_lon, req.radius_km)
     {
         path.push_str(&format!("&lat={la}&lon={lo}&radius_km={rad}"));
     }
@@ -2021,6 +2030,7 @@ async fn check_open_listing_matches(
     else {
         return crate::cmd_rfq_watch::OpenMatchesSummary {
             checked: false,
+            approximate: true,
             count: 0,
             has_more: false,
             ids: Vec::new(),
@@ -2051,7 +2061,8 @@ async fn check_open_listing_matches(
             continue;
         }
         if has_place_filter
-            && let (Some(rlat), Some(rlon), Some(rad)) = (req.lat, req.lon, req.radius_km)
+            && let (Some(rlat), Some(rlon), Some(rad)) =
+                (effective_lat, effective_lon, req.radius_km)
             && let (Some(llat), Some(llon)) = (listing.lat, listing.lon)
             && crate::cmd_rfq_watch::haversine_km(rlat, rlon, llat, llon) > f64::from(rad)
         {
@@ -2075,19 +2086,23 @@ async fn check_open_listing_matches(
     }
 
     let count = ids.len();
+    // Public `GET /v1/market/listings?q=...` is approximate (tokenized, stemmed, searches tags
+    // and location, and omits full `markdown_body`), so never omit `next_command` or present a
+    // definitive zero.
     let next_command = if count == 1 && !has_more {
         Some(match single_canonical_id {
             Some(canon) => format!("hgy market get {canon}"),
             None => fallback_command.clone(),
         })
-    } else if count > 0 || has_more {
+    } else if count > 0 {
         Some(fallback_command.clone())
     } else {
-        None
+        Some(browse_command)
     };
 
     crate::cmd_rfq_watch::OpenMatchesSummary {
         checked: true,
+        approximate: true,
         count,
         has_more,
         ids,
@@ -2232,7 +2247,8 @@ pub async fn cmd_saved_search(
                     pass,
                 )
                 .await?;
-            let open_matches = check_open_listing_matches(&client, &req, agent_id_raw).await;
+            let open_matches =
+                check_open_listing_matches(&client, &req, view.lat, view.lon, agent_id_raw).await;
             if opts.json_output {
                 let out = crate::cmd_rfq_watch::merge_open_matches_json(
                     &view,

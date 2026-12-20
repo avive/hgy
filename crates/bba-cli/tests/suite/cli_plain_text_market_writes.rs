@@ -698,7 +698,7 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
                 "true",
             ],
             format!(
-                "Added saved search {svd_id} (section=for-sale, expires={exp_iso})\nOpen matches now: 0 (saved searches alert on future listings only)."
+                "Added saved search {svd_id} (section=for-sale, expires={exp_iso})\nPossible open matches (approximate search): none found via public search (cannot rule out literal title/body substring matches); saved searches alert on future listings only — run: hgy market search --section for-sale --remote true"
             ),
         ),
         (
