@@ -31,16 +31,20 @@ import { threadsInLastDay } from "./figures.ts";
 import { decideKey, type Zone } from "./keys.ts";
 import { hrefOf, parseRoute, type Route } from "./routes.ts";
 import { screenFor } from "./screen-registry.ts";
+import { Goodbye } from "./screens/goodbye.tsx";
 import { BadCommand, Cmd, Rule, ShellContext, type Shell } from "./shell.tsx";
 import { monitorSize, type MonitorSize } from "./sizing.ts";
+import { PirateMark, SectionBanner } from "./draw-art.tsx";
+import { useIntro } from "./intro-screen.tsx";
+import { motion, paintScreen, restore, switchOff, watchScreen } from "./motion.ts";
+import { sound } from "./sound.ts";
+import { SoundToggle } from "./sound-toggle.tsx";
 
 /** The connection's Time left: 60 minutes from dialing (§5 point 4). */
 export const TIME_LEFT_MS = 60 * 60_000;
 const COPIED_MS = 2_000;
 const SPINNER_AFTER_MS = 150;
 const SPINNER = ["|", "/", "-", "\\"];
-
-const reducedMotion = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 // ---- Routing ----
 
@@ -162,14 +166,14 @@ function Footer({ reading, dialedAt, onGoodbye }: { reading: boolean; dialedAt: 
       setSpin(null);
       return;
     }
-    let turn: number | undefined;
+    let stopTurning = () => {};
     const start = window.setTimeout(() => {
       setSpin(0);
-      if (!reducedMotion()) turn = window.setInterval(() => setSpin((frame) => ((frame ?? 0) + 1) % SPINNER.length), 120);
+      stopTurning = motion().every(120, () => setSpin((frame) => ((frame ?? 0) + 1) % SPINNER.length));
     }, SPINNER_AFTER_MS);
     return () => {
       window.clearTimeout(start);
-      window.clearInterval(turn);
+      stopTurning();
     };
   }, [reading]);
 
@@ -215,18 +219,6 @@ function NotHereYet() {
   );
 }
 
-function Goodbye({ onRedial }: { onRedial: () => void }) {
-  return (
-    <div className="bbs-message">
-      <p>NO CARRIER</p>
-      <p>{agentLines.home()}</p>
-      <p>
-        <Cmd k="R" label="REDIAL" onRun={onRedial} />
-      </p>
-    </div>
-  );
-}
-
 const titleOfRouteName = (route: Route) => route.name.replace(/-/g, " ").toUpperCase();
 
 // ---- The app ----
@@ -255,6 +247,29 @@ export function App() {
   const callerNumber = useCallerNumber();
 
   const reading = useCallback((delta: 1 | -1) => setReadingCount((count) => Math.max(0, count + delta)), []);
+
+  // The dial, login and splash, or the short CONNECT line (§6.1), over the
+  // screen, which is mounted under it so its reads run meanwhile.
+  const goodbyeNow = useRef<() => void>(() => {});
+  const intro = useIntro({ reading: readingCount > 0, onGoodbye: () => goodbyeNow.current() });
+  const { finish: finishIntro, redial: redialIntro } = intro;
+  // Goodbye (§6.6): the picture collapses as a CRT switched off, then the
+  // goodbye screen; a key or click finishes it at once. A second (G) while
+  // it collapses, or on the goodbye screen, does nothing.
+  const switching = useRef(false);
+  goodbyeNow.current = () => {
+    if (switching.current || goodbye) return;
+    switching.current = true;
+    sound.play("goodbye");
+    void switchOff(monitor.current).done.then(() => {
+      switching.current = false;
+      finishIntro();
+      setGoodbye(true);
+    });
+  };
+  useLayoutEffect(() => {
+    if (goodbye) restore(monitor.current);
+  }, [goodbye]);
   const redial = useCallback(() => setDialedAt(Date.now()), []);
   const shell = useMemo<Shell>(
     () => ({ setTitle, setAgentLine, reading, commandsOn, setCommandsOn, crt, setCrt, columns: size.columns, dialedAt, redial }),
@@ -263,6 +278,11 @@ export function App() {
 
   // Leaving the goodbye screen by any address.
   useEffect(() => setGoodbye(false), [hash]);
+
+  useEffect(() => {
+    if (!intro.covering) paintScreen(monitor.current);
+  }, [hash, goodbye, intro.covering]);
+  useEffect(() => watchScreen(body.current, () => sound.play("ticker")), []);
 
   // Opening a screen moves focus to its heading, so a screen reader says it
   // (§7); the first screen leaves the focus on the page, as a load does.
@@ -336,12 +356,14 @@ export function App() {
         case "command": {
           const target =
             body.current?.querySelector<HTMLElement>(`[data-bbs-key="${action.key}"]`) ??
-            within?.querySelector<HTMLElement>(`[data-bbs-key="${action.key}"]`);
+            within?.querySelector<HTMLElement>(`[data-bbs-key="${action.key}"]`) ??
+            room.current?.querySelector<HTMLElement>(`[data-bbs-key="${action.key}"]`);
           if (!target) return;
           target.click();
           break;
         }
       }
+      if (action.kind !== "move" && event.key !== "ArrowLeft") sound.play("key");
       event.preventDefault();
     };
     window.addEventListener("keydown", onKey);
@@ -375,6 +397,7 @@ export function App() {
         onRedial={() => {
           setGoodbye(false);
           redial();
+          redialIntro();
           window.location.hash = hrefOf({ name: "main" });
         }}
       />
@@ -387,7 +410,7 @@ export function App() {
     screen = <NotHereYet />;
   } else {
     title = titleOverride ?? def.title(route);
-    screen = <def.Screen key={hash} route={route} />;
+    screen = <def.Screen key={`${intro.dials}${hash}`} route={route} />;
   }
 
   return (
@@ -399,7 +422,9 @@ export function App() {
           ref={monitor}
           onMouseOver={hover}
         >
-          <div className="bbs-panel">
+          {intro.view}
+          <div className="bbs-panel" hidden={intro.covering}>
+            {!goodbye && route?.name === "main" ? <PirateMark /> : null}
             <Rule />
             <h1 className="bbs-title" tabIndex={-1} ref={heading}>
               {` HYPERGROUND / ${title} `}
@@ -409,10 +434,11 @@ export function App() {
               {callerNumber === null ? "GUEST  /  1200 BAUD" : `GUEST  /  CALLER #${callerNumber}  /  1200 BAUD`}
             </p>
           </div>
-          <div className="bbs-body" ref={body}>
+          <div className="bbs-body" ref={body} hidden={intro.covering}>
+            {!goodbye && route ? <SectionBanner route={route.name} /> : null}
             {screen}
           </div>
-          <div className="bbs-bottom">
+          <div className="bbs-bottom" hidden={intro.covering}>
             <Rule />
             <section className="bbs-agent" aria-label="Tell your agent">
               <div className="bbs-agent-head">
@@ -425,9 +451,10 @@ export function App() {
                 {line}
               </p>
             </section>
-            <Footer reading={readingCount > 0} dialedAt={dialedAt} onGoodbye={() => setGoodbye(true)} />
+            <Footer reading={readingCount > 0} dialedAt={dialedAt} onGoodbye={() => goodbyeNow.current()} />
           </div>
         </div>
+        <SoundToggle />
       </div>
     </ShellContext.Provider>
   );

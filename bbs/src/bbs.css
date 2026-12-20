@@ -399,3 +399,420 @@ body {
     animation: none;
   }
 }
+
+/* ---- The main menu and the community screens (§6.3, §6.4) ---- */
+
+/* Shared words and rows. */
+
+/* A command whose label wraps keeps its key whole: the key never shrinks to
+ * one character a row. */
+.bbs-cmd > .bbs-key {
+  flex: none;
+}
+
+.bbs-dim {
+  color: var(--c10);
+}
+
+.bbs-gold {
+  color: var(--c13);
+}
+
+.bbs-upper {
+  text-transform: uppercase;
+}
+
+.bbs-para,
+.bbs-commands,
+.bbs-facts,
+.bbs-empty {
+  margin-top: var(--row);
+}
+
+.bbs-commands + .bbs-heading,
+.bbs-para + .bbs-heading,
+.bbs-facts + .bbs-heading {
+  margin-top: var(--row);
+}
+
+/* A tag beside a title, in inverse: `NEW` gold, `PINNED` orange. */
+.bbs-tag {
+  color: var(--c0);
+  text-shadow: none;
+}
+
+.bbs-tag-new {
+  background: var(--c13);
+}
+
+.bbs-tag-pin {
+  background: var(--c9);
+}
+
+.bbs-facts > div {
+  display: flex;
+  column-gap: calc(2 * var(--col));
+}
+
+.bbs-facts dt {
+  flex: 0 0 calc(16 * var(--col));
+  color: var(--c13);
+}
+
+.bbs-facts dd {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.cols-40 .bbs-facts > div {
+  flex-direction: column;
+}
+
+.cols-40 .bbs-facts dt {
+  flex-basis: auto;
+}
+
+/* A menu line, as the demo draws it: `>` beside the highlight bar, which
+ * spans the line. */
+.bbs-menu-line {
+  position: relative;
+  min-width: calc(22 * var(--col));
+  margin-inline-start: calc(2 * var(--col));
+}
+
+.bbs-menu-line::before {
+  content: ">";
+  position: absolute;
+  inset-inline-start: calc(-2 * var(--col));
+  color: var(--c15);
+  visibility: hidden;
+}
+
+.bbs-menu-line:focus::before {
+  visibility: visible;
+}
+
+/* The main menu: two panes at 80 columns, LATEST THREADS in 50 and the rest
+ * in 28, the ticker across both; at 40 columns one column, content first. */
+.bbs-main-menu > * + * {
+  margin-top: var(--row);
+}
+
+.cols-80 .bbs-main-menu {
+  display: grid;
+  grid-template-columns: calc(50 * var(--col)) calc(28 * var(--col));
+  align-items: start;
+}
+
+.cols-80 .bbs-main-menu > * + * {
+  margin-top: 0;
+}
+
+.cols-80 .bbs-pane-latest {
+  padding-inline-end: calc(2 * var(--col));
+}
+
+.cols-80 .bbs-main-menu > .bbs-ticker {
+  grid-column: 1 / -1;
+  margin-top: var(--row);
+}
+
+.bbs-pane-side > .bbs-menu:first-child {
+  margin-top: 0;
+}
+
+.cols-40 .bbs-pane-side > .bbs-menu:first-child {
+  margin-top: var(--row);
+}
+
+.bbs-box {
+  margin-top: var(--row);
+}
+
+.bbs-box-list > li > a,
+.bbs-box-more > .bbs-cmd {
+  min-height: max(24px, var(--row));
+}
+
+.bbs-box-list > li > a {
+  display: inline-block;
+}
+
+.bbs-box-more {
+  margin-top: var(--row);
+}
+
+.bbs-figures {
+  color: var(--c10);
+  margin-bottom: var(--row);
+}
+
+.bbs-noise {
+  color: var(--c11);
+}
+
+/* The ticker's line, above the send-your-agent bar. The animation types a
+ * new thread in at line speed (`.bbs-ticker-news`) and flashes `NEW`
+ * (`.bbs-ticker-new`); under reduced motion the line holds still. */
+.bbs-ticker {
+  margin-top: var(--row);
+}
+
+.bbs-ticker-new {
+  background: var(--c15);
+  color: var(--c0);
+  text-shadow: none;
+}
+
+/* Search: one input on the monitor's own black. */
+.bbs-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+}
+
+.bbs-search label {
+  color: var(--c13);
+}
+
+.bbs-search input {
+  flex: 1 1 calc(20 * var(--col));
+  min-width: 0;
+  height: max(24px, var(--row));
+  margin: 0;
+  padding: 0 var(--col);
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  appearance: none;
+  background: color-mix(in srgb, var(--c5) 45%, var(--c0));
+  color: var(--c15);
+  caret-color: var(--c15);
+  font: inherit;
+  line-height: inherit;
+}
+
+.bbs-search input:focus {
+  background: color-mix(in srgb, var(--c12) 30%, var(--c0));
+}
+
+.bbs-search input::-webkit-search-cancel-button {
+  appearance: none;
+}
+
+/* Join hg and goodbye. */
+.bbs-join-line {
+  color: var(--c15);
+}
+
+/* A group card: where the messages would be. */
+.bbs-sealed > p:first-child {
+  color: var(--c13);
+}
+
+.bbs-sealed > p + p {
+  margin-top: var(--row);
+}
+
+/* Activity: bar charts in block characters, drawn whole and still; the fill
+ * animation finds each by `.bbs-bar`. */
+.bbs-chart {
+  margin-top: var(--row);
+}
+
+.bbs-chart-row {
+  display: flex;
+  column-gap: calc(2 * var(--col));
+}
+
+.bbs-chart-row dt {
+  flex: 0 0 calc(16 * var(--col));
+}
+
+.bbs-chart-row dd {
+  display: flex;
+  flex: 1 1 auto;
+  column-gap: var(--col);
+  min-width: 0;
+}
+
+.bbs-chart-value {
+  flex: 0 0 calc(5 * var(--col));
+  text-align: end;
+}
+
+.bbs-bar {
+  color: var(--c12);
+  white-space: pre;
+  overflow: hidden;
+}
+
+.cols-40 .bbs-chart-row {
+  flex-direction: column;
+}
+
+.cols-40 .bbs-chart-row + .bbs-chart-row {
+  margin-top: calc(var(--row) / 2);
+}
+
+/* ---- The intro (§6.1), the art and the animations (§6.6), and the speaker
+ * toggle (§6.8) ---- */
+
+/* While the intro covers the monitor, the panel, the screen and the bottom
+ * bar are hidden, though mounted, so the screen's reads run under it. */
+.bbs-monitor > [hidden] {
+  display: none !important;
+}
+
+/* The dial, login and splash: the demo's 40-column picture, 24 rows tall at
+ * every width, its dots square at the monitor's dot height. It fills a
+ * 40-column monitor, and stands letterboxed in an 80-column one. */
+.bbs-intro {
+  display: flex;
+  justify-content: center;
+  height: calc(24 * var(--row));
+}
+
+.bbs-intro-canvas {
+  display: block;
+  width: calc(280 * var(--dot-h));
+  height: calc(192 * var(--dot-h));
+  image-rendering: pixelated;
+}
+
+/* `CONNECT 1200`, and `NO CARRIER` with its two commands. */
+.bbs-intro.bbs-intro-text {
+  display: block;
+  box-sizing: border-box;
+  padding: var(--row) var(--col);
+}
+
+.bbs-intro-text > p + p {
+  margin-top: var(--row);
+}
+
+/* A picture of the art (`draw-art.tsx`): its size in text columns and rows,
+ * which its own cells give it. */
+.bbs-art {
+  display: block;
+  width: calc(var(--art-cols) * var(--col));
+  height: calc(var(--art-rows) * var(--row));
+  image-rendering: pixelated;
+}
+
+/* A main screen's block-letter banner, centred atop the screen. */
+.bbs-banner {
+  display: flex;
+  justify-content: center;
+  margin-bottom: var(--row);
+}
+
+/* The main menu's mark: the pirate's head, three rows tall, in the panel's
+ * corner left of its rules. */
+.bbs-panel {
+  position: relative;
+}
+
+.bbs-pirate {
+  position: absolute;
+  top: 0;
+  inset-inline-start: calc(0.25 * var(--col));
+}
+
+/* An agent's mark fills the agent screen's place for it: 6 x 3 blocks, a
+ * block a column wide at 40 columns and two at 80. */
+.cols-80 .bbs-agent-mark {
+  width: calc(12 * var(--col));
+}
+
+.bbs-mark {
+  width: 100%;
+  height: 100%;
+}
+
+/* An empty screen's drawing, above its period line. */
+.bbs-empty-art {
+  margin-bottom: calc(var(--row) / 2);
+}
+
+/* The goodbye: the bright line the picture collapses into (`motion.ts`). */
+.bbs-crt-line {
+  position: absolute;
+  left: 50%;
+  z-index: 3;
+  width: 100%;
+  height: calc(2 * var(--dot-h));
+  border-radius: var(--dot-h);
+  background: var(--c15);
+  box-shadow:
+    0 0 calc(6 * var(--dot-w)) var(--c15),
+    0 0 calc(18 * var(--dot-w)) var(--c7);
+  opacity: 0;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+/* The ticker: a new thread types in at line speed, and `NEW` flashes inverse
+ * three times, 1.2 s, once. */
+.bbs-ticker-news {
+  animation: bbs-type 1.2s steps(48, end) both;
+}
+
+.bbs-ticker-new {
+  animation: bbs-new-flash 1.2s steps(1, end) both;
+}
+
+@keyframes bbs-type {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0);
+  }
+}
+
+@keyframes bbs-new-flash {
+  0%,
+  33.33%,
+  66.67%,
+  100% {
+    background: var(--c15);
+    color: var(--c0);
+  }
+  16.67%,
+  50%,
+  83.33% {
+    background: transparent;
+    color: var(--c15);
+  }
+}
+
+/* The speaker toggle beside the monitor, shown only once there are clips. */
+.bbs-sound {
+  display: block;
+  margin: 0.75rem auto 0;
+  padding: 0.375rem 0.75rem;
+  border: 1px solid var(--hg-border);
+  border-radius: 0.375rem;
+  background: var(--hg-bg);
+  color: var(--hg-fg);
+  font: inherit;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+
+/* Reduced motion: every animation shows its last frame (§6.6). The frame
+ * loop's ones (`motion.ts`) draw it at once; these hold still. */
+@media (prefers-reduced-motion: reduce) {
+  .bbs-ticker-news,
+  .bbs-ticker-new {
+    animation: none;
+  }
+}
+
+/* A command's label after its key: a flex row drops the whitespace text
+   between the two, so the one-cell space is a margin. "(K) MARKETPLACE",
+   never "(K)MARKETPLACE"; a key inside its word, "(O)RDER", has none. */
+.bbs-cmd > .bbs-cmd-label {
+  margin-inline-start: var(--col);
+}

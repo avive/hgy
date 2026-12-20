@@ -10,7 +10,7 @@
   },
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build && node tools/write-manifest.ts",
+    "build": "tsc --noEmit && node tools/check-sounds.ts && vite build && node tools/write-manifest.ts",
     "test": "node --test src/*.test.ts",
     "typecheck": "tsc --noEmit",
     "fonts": "node tools/apple-font.ts",

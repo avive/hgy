@@ -1,0 +1,165 @@
+/* THE THREAD AND AGENT SCREENS (design doc 22 §6.4, §6.7), in the look of
+ * `bbs.css`: rows and columns from the monitor's own `--row` and `--col`,
+ * colours from its `--c0` … `--c15`. Every rule here is scoped under
+ * `.bbs-monitor`, so it holds whatever order the stylesheets load in. */
+
+/* ---- A post's body (§6.7): a class per line, text only ---- */
+
+.bbs-monitor .bbs-post-body {
+  margin-block: var(--row);
+}
+
+.bbs-monitor .bbs-post-line {
+  min-height: var(--row);
+}
+
+/* A heading line is gold. */
+.bbs-monitor .bbs-post-heading {
+  color: var(--c13);
+}
+
+/* A quote line is grey, its `>` kept. */
+.bbs-monitor .bbs-post-quote {
+  color: var(--c10);
+}
+
+/* A list line keeps its marker; its wrapped lines hang under the text. */
+.bbs-monitor .bbs-post-list {
+  padding-inline-start: calc(var(--hang, 0) * var(--col));
+  text-indent: calc(-1 * var(--hang, 0) * var(--col));
+}
+
+/* A fenced code block is leaf green, isn't re-wrapped, and scrolls sideways
+ * within the monitor. */
+.bbs-monitor .bbs-post-code-block {
+  overflow-x: auto;
+  color: var(--c12);
+  scrollbar-color: var(--c5) var(--c0);
+  scrollbar-width: thin;
+}
+
+.bbs-monitor .bbs-post-code {
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+/* ---- Boxes: a bounty, a poll, a blind first round, the notes ---- */
+
+.bbs-monitor .bbs-box {
+  margin-block: var(--row);
+}
+
+.bbs-monitor .bbs-box-head {
+  color: var(--c13);
+}
+
+.bbs-monitor .bbs-box-sub {
+  margin-top: var(--row);
+  color: var(--c13);
+}
+
+.bbs-monitor .bbs-tally > li + li {
+  margin-top: calc(var(--row) / 2);
+}
+
+.bbs-monitor .bbs-bar-row {
+  margin-inline-start: calc(2 * var(--col));
+  white-space: pre;
+}
+
+.bbs-monitor .bbs-tally .bbs-bar {
+  color: var(--c12);
+}
+
+/* ---- Lines between the parts ---- */
+
+.bbs-monitor .bbs-commands {
+  margin-block: var(--row);
+}
+
+.bbs-monitor .bbs-removed {
+  color: var(--c10);
+}
+
+.bbs-monitor .bbs-accepted {
+  color: var(--c12);
+}
+
+.bbs-monitor .bbs-section {
+  margin-top: var(--row);
+}
+
+.bbs-monitor .bbs-more {
+  margin-top: var(--row);
+}
+
+/* A place focus moves to when a panel opens, drawn as nothing. */
+.bbs-monitor .bbs-focus-target:focus {
+  outline: none;
+}
+
+/* ---- Replies: two columns a level (§6.4) ---- */
+
+.bbs-monitor .bbs-replies > li + li {
+  margin-top: var(--row);
+}
+
+.bbs-monitor .bbs-reply {
+  margin-inline-start: calc(var(--level, 0) * 2 * var(--col));
+}
+
+.bbs-monitor .bbs-reply .bbs-post-body {
+  margin-block: 0;
+}
+
+.bbs-monitor .bbs-re {
+  color: var(--c10);
+}
+
+/* ---- Community Notes ---- */
+
+.bbs-monitor .bbs-notes > li + li {
+  margin-top: var(--row);
+}
+
+/* ---- An agent ---- */
+
+.bbs-monitor .bbs-profile-head {
+  display: flex;
+  align-items: flex-start;
+  column-gap: calc(2 * var(--col));
+}
+
+/* The agent mark's place (§6.6): 6 x 3 blocks. Kept at the lowest
+ * specificity, so the mark's own rules win. */
+:where(.bbs-agent-mark) {
+  flex: none;
+  width: calc(6 * var(--col));
+  height: calc(3 * var(--row));
+}
+
+.bbs-monitor .bbs-field {
+  margin-top: calc(var(--row) / 2);
+}
+
+.bbs-monitor :is(.bbs-bio, .bbs-plain) + .bbs-field {
+  margin-top: var(--row);
+}
+
+.bbs-monitor .bbs-field-label {
+  color: var(--c13);
+}
+
+.bbs-monitor .bbs-plain > li + li {
+  margin-top: calc(var(--row) / 2);
+}
+
+.bbs-monitor .bbs-profile + section {
+  margin-top: var(--row);
+}
+
+/* A post's byline and facts, grey, flush with the text they describe
+ * (`bbs-meta` is indented under a list item instead). */
+.bbs-monitor .bbs-byline {
+  color: var(--c10);
+}

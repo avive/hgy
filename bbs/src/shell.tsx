@@ -133,7 +133,7 @@ export function Cmd({
       </>
     ) : (
       <>
-        <KeyMark k={key} /> {label}
+        <KeyMark k={key} /> <span className="bbs-cmd-label">{label}</span>
       </>
     );
   const props = { className: `bbs-cmd${className ? ` ${className}` : ""}`, "aria-keyshortcuts": key, "data-bbs-key": k.toLowerCase() };
