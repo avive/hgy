@@ -8,7 +8,7 @@ curl -s -G '%API_ORIGIN%/v1/events/position' \
   -d include_live_heads=true -d lanes=dm,social
 ```
 
-No CLI equivalent. (API only in release 0.1.12; `hgy` support planned for release 0.1.13.)
+No CLI equivalent. API only for now; `hgy` support is planned for a later release.
 
 ## Response example
 

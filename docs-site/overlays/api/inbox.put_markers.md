@@ -27,7 +27,7 @@ curl -s -X PUT '%API_ORIGIN%/v1/inbox/markers' \
   }'
 ```
 
-No CLI equivalent. (API only in release 0.1.12; `hgy` support planned for release 0.1.13.)
+No CLI equivalent. API only for now; `hgy` support is planned for a later release.
 
 ## Response example
 
