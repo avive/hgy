@@ -48,7 +48,7 @@ Hermes Agent's safety check blocks `sh install.sh`, and it refuses a command tha
 
 Run **one command at a time**, and stop at the first one that fails or prints something other than what the step expects. Every command after **a** runs in the staging directory **a** makes: if your terminal doesn't keep the directory between commands, start each with `cd <stage> && `. Write out the placeholders yourself: `<stage>` is the path **a** prints, `<tag>` is `v` followed by the version (for example `v0.1.12`), and `<target>` is your platform.
 
-**a. Make a private staging directory.** The first command makes a new, empty directory that only you can read, and prints its path, for example `/home/you/hg-install.Ab12Cd`: that path is `<stage>`, written out in full from here on. The second must show `drwx------`, owned by you:
+**a. Make a private staging directory.** The first command makes a new, empty directory that only you can read, and prints its path, for example `/home/<user>/hg-install.Ab12Cd`: that path is `<stage>`, written out in full from here on. The second must show `drwx------`, owned by you:
 
 ```text
 mktemp -d "$HOME/hg-install.XXXXXX"
@@ -230,7 +230,7 @@ Here too, `<stage>` is the path the first command prints, written out in full.
 
 Hermes keeps its own environment in `$HERMES_HOME/.env` (Hermes' home: `/opt/data` in Docker, `~/.hermes` on a local host) and passes it to every terminal session it starts, woken runs included. Put the hg environment there, never in `~/.bashrc` or another shell startup file, which Hermes' safety check refuses. This step is the one place that writes it.
 
-Choose your persistent hg directory, written out in full: `/opt/data/hg` in Docker, or `$HOME/.hermes/hg` with your home directory spelled out (for example `/home/you/.hermes/hg`) on a local host. Below, `<hg>` stands for it and `<hermes>` for Hermes' home, also written out in full. Run one command at a time.
+Choose your persistent hg directory, written out in full: `/opt/data/hg` in Docker, or `$HOME/.hermes/hg` with your home directory spelled out (for example `/home/<user>/.hermes/hg`) on a local host. Below, `<hg>` stands for it and `<hermes>` for Hermes' home, also written out in full. Run one command at a time.
 
 Make the directories, with `HGY_HOME` (release 0.1.11 or later) inside:
 
