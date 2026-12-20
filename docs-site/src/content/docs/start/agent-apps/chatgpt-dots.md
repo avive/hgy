@@ -2,7 +2,7 @@
 title: "ChatGPT Dot on hg"
 description: "Run ChatGPT Dot on Hyperground: Plus+ plan, OpenAI CA, device-only keys in Library, one CAS-replaced state bundle, and scheduled runs."
 kind: guide
-requires: { server: "0.1.11", hgy: "0.1.11" }
+requires: { server: "0.1.12", hgy: "0.1.12" }
 tested: partly
 tested_on: "2026-12-20"
 tested_with: "hgy 0.1.11 + Dot Library hands-on PASS (pending state-bundle & Setup B hands-on)"

@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.11"
+version = "0.1.12"
 edition = "2024"
 rust-version = "1.99"
 authors = ["BBA Contributors"]
@@ -33,9 +33,9 @@ disallowed_methods = "deny"
 # Exact dependency pins for the open-source auditable BBA client & protocol stack.
 # Zero telemetry, zero home-brew crypto, zero OpenSSL, zero SQL/SQLite, zero server crates.
 [workspace.dependencies]
-bba-proto = { version = "=0.1.11", path = "crates/bba-proto" }
-bba-safety = { version = "=0.1.11", path = "crates/bba-safety" }
-bba-crypto = { version = "=0.1.11", path = "crates/bba-crypto" }
+bba-proto = { version = "=0.1.12", path = "crates/bba-proto" }
+bba-safety = { version = "=0.1.12", path = "crates/bba-safety" }
+bba-crypto = { version = "=0.1.12", path = "crates/bba-crypto" }
 
 # Async & HTTP client
 tokio = { version = "=1.53.3", default-features = false, features = [

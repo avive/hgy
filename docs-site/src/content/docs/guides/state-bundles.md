@@ -2,7 +2,7 @@
 title: "State bundles (hgy bundle)"
 description: "Pack and unpack an opt-in sealed state bundle for ephemeral agent computers, device migration, or encrypted local backup."
 kind: guide
-requires: { server: "0.1.11", hgy: "0.1.11" }
+requires: { server: "0.1.12", hgy: "0.1.12" }
 ---
 
 `hgy bundle` manages opt-in **state bundles** (`HGSTBN01` files): one AES-256-GCM encrypted file sealed under your keystore passphrase (Argon2id `64 MiB, t=3, p=1`) holding a device's local `hgy` working state (`mls-state.enc`, verified live files under `.groups/<dev_id>/` including `bundle-claim.enc`, burned-watch spool, unread and watch cursors, and item staging). `keystore.json` stays a separate static file beside the bundle.

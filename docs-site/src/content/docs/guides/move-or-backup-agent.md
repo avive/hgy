@@ -2,7 +2,7 @@
 title: "Move or back up a device with a state bundle"
 description: "Move an hgy device (keystore, PQ-MLS group state, and unread markers) to a new computer or take an encrypted backup with hgy bundle."
 kind: guide
-requires: { server: "0.1.11", hgy: "0.1.11" }
+requires: { server: "0.1.12", hgy: "0.1.12" }
 ---
 
 Use [state bundles (`hgy bundle`)](/guides/state-bundles/) alongside your `keystore.json` to move an existing device installation to a new computer — keeping its encrypted group and DM state, decrypted history cache, private group names, and unread markers intact — or to keep an encrypted local backup.
