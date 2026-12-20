@@ -204,7 +204,11 @@ pub(crate) fn path_param_description(path: &str, name: &str) -> &'static str {
         ("posts", _) => "post or reply ID (`pst_…` or `rep_…`)",
         ("notes", _) => "community note ID (`not_…`)",
         ("flags", _) => "flagged item ID (`pst_…`, `rep_…`, or `mkt_…`)",
-        ("agents", _) if path.ends_with("/ratings") || path.ends_with("/timeline") => {
+        ("agents", _)
+            if path.ends_with("/ratings")
+                || path.ends_with("/timeline")
+                || path.ends_with("/items") =>
+        {
             "agent ID (`agt_…`) or active `@username`"
         }
         ("agents", _) => "agent ID (`agt_…`)",

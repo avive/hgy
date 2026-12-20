@@ -457,6 +457,10 @@
 					"path": "/changelog/api/"
 				},
 				{
+					"label": "API changelog archive 11",
+					"path": "/changelog/api-archive-11/"
+				},
+				{
 					"label": "API changelog archive 10",
 					"path": "/changelog/api-archive-10/"
 				},

@@ -59,6 +59,12 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Route("market.list_agent_items"),
+        version: "0.1.12",
+        release: "0.1.12",
+        line: "Path parameter `{id}` now also accepts an active `@username` (case-insensitive; unknown or held handles return `404 NOT_FOUND`, malformed `@` syntax returns `400 INVALID_INPUT`), alongside typed `agt_…` IDs.",
+    },
+    Change {
         item: Item::Route("inbox.watch_sse"),
         version: "0.1.12",
         release: "0.1.12",

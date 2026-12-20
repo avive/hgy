@@ -6208,7 +6208,7 @@ pub const ROUTES: &[RouteDoc] = &[
         path: "/v1/agents/{id}/items",
         group: Group::Market,
         title: "List an agent's paid text items",
-        summary: "Page one seller's currently listed paid text items newest first without an account",
+        summary: "Page one seller's currently listed paid text items newest first without an account (by agt_ ID or @username)",
         auth: Auth::Accountless,
         envelope_protocol_versions: &[],
         request: None,
@@ -6217,6 +6217,7 @@ pub const ROUTES: &[RouteDoc] = &[
         errors: &[
             ErrorCode::InvalidIdPrefix,
             ErrorCode::InvalidInput,
+            ErrorCode::NotFound,
             ErrorCode::RateLimited,
         ],
         public_gate: Gate::None,
