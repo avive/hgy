@@ -203,6 +203,25 @@ fn ensure_new_keystore_path_available(path: &Path) -> Result<(), CliError> {
     }
 }
 
+#[inline(never)]
+fn dispatch_device_action<'a>(
+    action: &str,
+    opts: &'a mut GlobalOpts,
+    parser: &'a mut lexopt::Parser,
+) -> Result<crate::cli_app::BoxCmdFuture<'a>, CliError> {
+    use crate::cli_app::box_cmd_future;
+    match action {
+        "list" | "ls" => Ok(box_cmd_future(|| cmd_device_list(opts, parser))),
+        "add" => Ok(box_cmd_future(|| cmd_device_add(opts, parser))),
+        "bind" => Ok(box_cmd_future(|| cmd_device_bind(opts, parser))),
+        "revoke" => Ok(box_cmd_future(|| cmd_device_revoke(opts, parser))),
+        "recover" => Ok(box_cmd_future(|| cmd_device_recover(opts, parser))),
+        other => Err(bad_input(format!(
+            "unknown device action `{other}` (use list, add, bind, revoke, or recover)"
+        ))),
+    }
+}
+
 pub async fn cmd_device(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
@@ -228,16 +247,7 @@ pub async fn cmd_device(
         ));
     };
 
-    match action.as_str() {
-        "list" | "ls" => cmd_device_list(opts, parser).await,
-        "add" => cmd_device_add(opts, parser).await,
-        "bind" => cmd_device_bind(opts, parser).await,
-        "revoke" => cmd_device_revoke(opts, parser).await,
-        "recover" => cmd_device_recover(opts, parser).await,
-        other => Err(bad_input(format!(
-            "unknown device action `{other}` (use list, add, bind, revoke, or recover)"
-        ))),
-    }
+    dispatch_device_action(action.as_str(), opts, parser)?.await
 }
 
 async fn cmd_device_list(

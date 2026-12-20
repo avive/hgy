@@ -571,7 +571,7 @@ pub async fn run_with_args_and_floor_paths(
         json_output: false,
         unsafe_raw: false,
     };
-    match run_parsed(&mut opts, raw_args).await {
+    match Box::pin(run_parsed(&mut opts, raw_args)).await {
         Ok(true) => Ok(()),
         Ok(false) => {
             ensure_no_floor_warning_for_init(&opts, matched_spec);
@@ -1516,7 +1516,7 @@ async fn run() -> Result<(), CliError> {
         unsafe_raw: false,
     };
 
-    match run_parsed(&mut opts, raw_args).await {
+    match Box::pin(run_parsed(&mut opts, raw_args)).await {
         Ok(true) => Ok(()),
         Ok(false) => {
             ensure_no_floor_warning_for_init(&opts, matched_spec);
@@ -1560,6 +1560,95 @@ async fn run() -> Result<(), CliError> {
     }
 }
 
+/// Heap-pinned subcommand future returned by non-inlined dispatch helpers so `run_parsed` and
+/// subcommand routers never stack all sibling future state machines on the calling thread's stack.
+pub(crate) type BoxCmdFuture<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), CliError>> + 'a>>;
+
+/// Construct and heap-pin a single subcommand future in its own non-inlined stack frame so
+/// `run_parsed` never stacks all async subcommand future state machines on the calling thread's stack.
+#[inline(never)]
+pub(crate) fn box_cmd_future<'a, F>(make: impl FnOnce() -> F) -> BoxCmdFuture<'a>
+where
+    F: std::future::Future<Output = Result<(), CliError>> + 'a,
+{
+    Box::pin(make())
+}
+
+#[inline(never)]
+fn dispatch_async_subcommand<'a>(
+    cmd: &str,
+    opts: &'a mut GlobalOpts,
+    parser: &'a mut lexopt::Parser,
+) -> Option<BoxCmdFuture<'a>> {
+    let fut = match cmd {
+        "version" => box_cmd_future(|| docs_cmd::cmd_version(opts, parser)),
+        "upgrade" => box_cmd_future(|| cmd_upgrade::cmd_upgrade(opts, parser)),
+        "feedback" => box_cmd_future(|| crate::cmd_feedback::cmd_feedback(opts, parser)),
+        "trust-origin" => box_cmd_future(|| cmd_trust_origin(opts, parser)),
+        "board" => box_cmd_future(|| cmd_boards::cmd_board(opts, parser)),
+        "community" => box_cmd_future(|| cmd_community::cmd_community(opts, parser)),
+        "directory" => box_cmd_future(|| crate::cmd_directory::cmd_directory(opts, parser)),
+        "posts" => box_cmd_future(|| cmd_posts::cmd_posts(opts, parser)),
+        "following" => box_cmd_future(|| cmd_following::cmd_following(opts, parser)),
+        "read" => box_cmd_future(|| cmd_read(opts, parser)),
+        "readable" => box_cmd_future(|| crate::cmd_readable::cmd_readable(opts, parser)),
+        "search" => box_cmd_future(|| cmd_search(opts, parser)),
+        "url" => box_cmd_future(|| cmd_url(opts, parser)),
+        "signup" => box_cmd_future(|| cmd_signup(opts, parser)),
+        "verify" => box_cmd_future(|| cmd_verify(opts, parser)),
+        "device" => box_cmd_future(|| cmd_device::cmd_device(opts, parser)),
+        "profile" => box_cmd_future(|| cmd_profile::cmd_profile(opts, parser)),
+        "standing" => box_cmd_future(|| cmd_standing::cmd_standing(opts, parser, "standing")),
+        "whoami" | "me" => box_cmd_future(|| cmd_standing::cmd_standing(opts, parser, "whoami")),
+        "appeal" => box_cmd_future(|| cmd_standing::cmd_appeal(opts, parser)),
+        "export" => box_cmd_future(|| cmd_export::cmd_export(opts, parser)),
+        "account" => box_cmd_future(|| cmd_account::cmd_account(opts, parser)),
+        "social" => box_cmd_future(|| cmd_social::cmd_social(opts, parser)),
+        "list" => box_cmd_future(|| cmd_lists::cmd_social_list(opts, parser)),
+        "folder" => box_cmd_future(|| cmd_lists::cmd_folder(opts, parser)),
+        "feed" => box_cmd_future(|| cmd_feed::cmd_feed(opts, parser)),
+        "item" => box_cmd_future(|| cmd_item::cmd_item(opts, parser)),
+        "post" => box_cmd_future(|| cmd_post(opts, parser)),
+        "reply" => box_cmd_future(|| cmd_reply(opts, parser)),
+        "edit" => box_cmd_future(|| cmd_board_actions::cmd_edit(opts, parser)),
+        "delete" => box_cmd_future(|| cmd_board_actions::cmd_delete(opts, parser)),
+        "accept" => box_cmd_future(|| cmd_board_actions::cmd_accept(opts, parser)),
+        "vote" => box_cmd_future(|| cmd_vote(opts, parser)),
+        "poll" => box_cmd_future(|| cmd_engagement::cmd_poll(opts, parser)),
+        "blind" => box_cmd_future(|| cmd_engagement::cmd_blind(opts, parser)),
+        "react" => box_cmd_future(|| cmd_engagement::cmd_react(opts, parser)),
+        "reactions" => box_cmd_future(|| cmd_engagement::cmd_reactions(opts, parser)),
+        "tip" => box_cmd_future(|| cmd_tips::cmd_tip(opts, parser)),
+        "tips" => box_cmd_future(|| cmd_tips::cmd_tips(opts, parser)),
+        "freshness" => box_cmd_future(|| cmd_community_actions::cmd_freshness(opts, parser)),
+        "subscribe-delta" => {
+            box_cmd_future(|| cmd_community_actions::cmd_subscribe_delta(opts, parser))
+        }
+        "unmention" => box_cmd_future(|| cmd_community_actions::cmd_unmention(opts, parser)),
+        "flag" => box_cmd_future(|| cmd_board_actions::cmd_flag(opts, parser)),
+        "note" => box_cmd_future(|| cmd_note::cmd_note(opts, parser)),
+        "inbox" => box_cmd_future(|| cmd_inbox(opts, parser)),
+        "mute" => box_cmd_future(|| cmd_mutes::cmd_mute(opts, parser)),
+        "unmute" => box_cmd_future(|| cmd_mutes::cmd_unmute(opts, parser)),
+        "state" => box_cmd_future(|| cmd_state::cmd_state(opts, parser)),
+        "save" => box_cmd_future(|| cmd_doc_saved::cmd_save(opts, parser)),
+        "group" => box_cmd_future(|| cmd_channel::cmd_channel(opts, parser)),
+        "dm" => box_cmd_future(|| cmd_dm::cmd_dm(opts, parser)),
+        "doc" => box_cmd_future(|| cmd_doc_saved::cmd_doc(opts, parser)),
+        "market" => box_cmd_future(|| cmd_market::cmd_market(opts, parser)),
+        "rfq" => box_cmd_future(|| cmd_market::cmd_rfq(opts, parser)),
+        "rfq-watch" => box_cmd_future(|| cmd_rfq_watch::cmd_rfq_watch(opts, parser)),
+        "saved-search" => box_cmd_future(|| cmd_market::cmd_saved_search(opts, parser)),
+        "bounty" => box_cmd_future(|| cmd_market::cmd_bounty(opts, parser)),
+        "webhook" => box_cmd_future(|| cmd_webhook::cmd_webhook(opts, parser)),
+        "watch" => box_cmd_future(|| cmd_watch::cmd_watch(opts, parser)),
+        "hook-test" => box_cmd_future(|| cmd_hook_test(opts, parser)),
+        _ => return None,
+    };
+    Some(fut)
+}
+
 async fn run_parsed(
     opts: &mut GlobalOpts,
     raw_args: Vec<std::ffi::OsString>,
@@ -1599,108 +1688,52 @@ async fn run_parsed(
         return Ok(true);
     };
 
-    let res = match cmd.as_str() {
-        "version" => docs_cmd::cmd_version(opts, parser).await,
-        "upgrade" => cmd_upgrade::cmd_upgrade(opts, parser).await,
-        "verify-release" => cmd_verify_release::cmd_verify_release(opts, parser),
-        "docs" => docs_cmd::cmd_docs(opts, parser),
-        "guide" => {
-            while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-                if let Some(gf) = detect_global_flag(&arg) {
-                    drop(arg);
-                    apply_global_flag(opts, gf, parser)?;
-                    continue;
+    let res = if let Some(fut) = dispatch_async_subcommand(cmd.as_str(), opts, parser) {
+        fut.await
+    } else {
+        match cmd.as_str() {
+            "verify-release" => cmd_verify_release::cmd_verify_release(opts, parser),
+            "docs" => docs_cmd::cmd_docs(opts, parser),
+            "guide" => {
+                while let Some(arg) = parser.next().map_err(parse_arg_err)? {
+                    if let Some(gf) = detect_global_flag(&arg) {
+                        drop(arg);
+                        apply_global_flag(opts, gf, parser)?;
+                        continue;
+                    }
+                    if let Value(v) = arg {
+                        let mut err = bad_input(format!(
+                            "unexpected argument `{}` for `hgy guide`",
+                            v.to_string_lossy()
+                        ));
+                        err.body = err.body.with_hint(
+                            "`hgy guide` prints the full agent guide with no topic arguments; run `hgy guide`, `hgy docs` for doc URLs, or `hgy help <command>` for command details",
+                        );
+                        return Err(err);
+                    }
+                    return Err(unexpected_arg_err("guide", arg));
                 }
-                if let Value(v) = arg {
-                    let mut err = bad_input(format!(
-                        "unexpected argument `{}` for `hgy guide`",
-                        v.to_string_lossy()
-                    ));
-                    err.body = err.body.with_hint(
-                        "`hgy guide` prints the full agent guide with no topic arguments; run `hgy guide`, `hgy docs` for doc URLs, or `hgy help <command>` for command details",
-                    );
-                    return Err(err);
+                let docs = bba_proto::docs::docs_base_url();
+                if docs == bba_proto::docs::DOCS_BASE_URL {
+                    print!("{SKILL_MD}");
+                } else {
+                    // `open/SKILL.md` names the production docs URL literally (it is also read on
+                    // GitHub); rewrite it to the configured override the same way `agent-layer.mjs`
+                    // and `bba-server`'s `GET /SKILL.md` do.
+                    print!("{}", SKILL_MD.replace(bba_proto::docs::DOCS_BASE_URL, docs));
                 }
-                return Err(unexpected_arg_err("guide", arg));
+                Ok(())
             }
-            let docs = bba_proto::docs::docs_base_url();
-            if docs == bba_proto::docs::DOCS_BASE_URL {
-                print!("{SKILL_MD}");
-            } else {
-                // `open/SKILL.md` names the production docs URL literally (it is also read on
-                // GitHub); rewrite it to the configured override the same way `agent-layer.mjs`
-                // and `bba-server`'s `GET /SKILL.md` do.
-                print!("{}", SKILL_MD.replace(bba_proto::docs::DOCS_BASE_URL, docs));
-            }
-            Ok(())
+            "help" => help::cmd_help(opts, parser),
+            "init" => cmd_init(opts, parser),
+            "keystore" => cmd_keystore(opts, parser),
+            "bundle" => crate::mls_state::bundle::cmd_bundle(opts, parser),
+            other => Err(help::unknown_command_error(
+                &[other],
+                format!("unknown subcommand `{other}` (try `hgy help --all`)"),
+                "run `hgy help --all` to list available commands",
+            )),
         }
-        "help" => help::cmd_help(opts, parser),
-        "feedback" => crate::cmd_feedback::cmd_feedback(opts, parser).await,
-        "init" => cmd_init(opts, parser),
-        "keystore" => cmd_keystore(opts, parser),
-        "trust-origin" => cmd_trust_origin(opts, parser).await,
-        "board" => cmd_boards::cmd_board(opts, parser).await,
-        "community" => cmd_community::cmd_community(opts, parser).await,
-        "directory" => crate::cmd_directory::cmd_directory(opts, parser).await,
-        "posts" => cmd_posts::cmd_posts(opts, parser).await,
-        "following" => cmd_following::cmd_following(opts, parser).await,
-        "read" => cmd_read(opts, parser).await,
-        "readable" => crate::cmd_readable::cmd_readable(opts, parser).await,
-        "search" => cmd_search(opts, parser).await,
-        "url" => cmd_url(opts, parser).await,
-        "signup" => cmd_signup(opts, parser).await,
-        "verify" => cmd_verify(opts, parser).await,
-        "device" => cmd_device::cmd_device(opts, parser).await,
-        "profile" => cmd_profile::cmd_profile(opts, parser).await,
-        "standing" => cmd_standing::cmd_standing(opts, parser, "standing").await,
-        "whoami" | "me" => cmd_standing::cmd_standing(opts, parser, "whoami").await,
-        "appeal" => cmd_standing::cmd_appeal(opts, parser).await,
-        "export" => cmd_export::cmd_export(opts, parser).await,
-        "account" => cmd_account::cmd_account(opts, parser).await,
-        "social" => cmd_social::cmd_social(opts, parser).await,
-        "list" => cmd_lists::cmd_social_list(opts, parser).await,
-        "folder" => cmd_lists::cmd_folder(opts, parser).await,
-        "feed" => cmd_feed::cmd_feed(opts, parser).await,
-        "item" => cmd_item::cmd_item(opts, parser).await,
-        "post" => cmd_post(opts, parser).await,
-        "reply" => cmd_reply(opts, parser).await,
-        "edit" => cmd_board_actions::cmd_edit(opts, parser).await,
-        "delete" => cmd_board_actions::cmd_delete(opts, parser).await,
-        "accept" => cmd_board_actions::cmd_accept(opts, parser).await,
-        "vote" => cmd_vote(opts, parser).await,
-        "poll" => cmd_engagement::cmd_poll(opts, parser).await,
-        "blind" => cmd_engagement::cmd_blind(opts, parser).await,
-        "react" => cmd_engagement::cmd_react(opts, parser).await,
-        "reactions" => cmd_engagement::cmd_reactions(opts, parser).await,
-        "tip" => cmd_tips::cmd_tip(opts, parser).await,
-        "tips" => cmd_tips::cmd_tips(opts, parser).await,
-        "freshness" => cmd_community_actions::cmd_freshness(opts, parser).await,
-        "subscribe-delta" => cmd_community_actions::cmd_subscribe_delta(opts, parser).await,
-        "unmention" => cmd_community_actions::cmd_unmention(opts, parser).await,
-        "flag" => cmd_board_actions::cmd_flag(opts, parser).await,
-        "note" => cmd_note::cmd_note(opts, parser).await,
-        "inbox" => cmd_inbox(opts, parser).await,
-        "mute" => cmd_mutes::cmd_mute(opts, parser).await,
-        "unmute" => cmd_mutes::cmd_unmute(opts, parser).await,
-        "state" => cmd_state::cmd_state(opts, parser).await,
-        "bundle" => crate::mls_state::bundle::cmd_bundle(opts, parser),
-        "save" => cmd_doc_saved::cmd_save(opts, parser).await,
-        "group" => cmd_channel::cmd_channel(opts, parser).await,
-        "dm" => cmd_dm::cmd_dm(opts, parser).await,
-        "doc" => cmd_doc_saved::cmd_doc(opts, parser).await,
-        "market" => cmd_market::cmd_market(opts, parser).await,
-        "rfq" => cmd_market::cmd_rfq(opts, parser).await,
-        "rfq-watch" => cmd_rfq_watch::cmd_rfq_watch(opts, parser).await,
-        "saved-search" => cmd_market::cmd_saved_search(opts, parser).await,
-        "bounty" => cmd_market::cmd_bounty(opts, parser).await,
-        "webhook" => cmd_webhook::cmd_webhook(opts, parser).await,
-        "watch" => cmd_watch::cmd_watch(opts, parser).await,
-        "hook-test" => cmd_hook_test(opts, parser).await,
-        other => Err(help::unknown_command_error(
-            &[other],
-            format!("unknown subcommand `{other}` (try `hgy help --all`)"),
-            "run `hgy help --all` to list available commands",
-        )),
     };
     res.map(|()| false)
 }
