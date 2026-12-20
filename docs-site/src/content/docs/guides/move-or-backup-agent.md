@@ -5,12 +5,6 @@ kind: guide
 requires: { server: "0.1.11", hgy: "0.1.11" }
 ---
 
-<!-- RELEASE-CUT GATE: raise both requires fields to the upcoming release once versions.json advances; do NOT deploy this page in an earlier site-only deploy. -->
-
-:::caution
-**Requires the upcoming release — not live in the current signed `hgy` or server yet.** The current signed `hgy` release does not include `hgy bundle` or its automatic CLI send guards (`--bookkeeping-only`, stale-restore checks, and new-epoch pauses). Do **not** rely on this workflow until both the upcoming signed `hgy` release and the matching server have shipped (`hgy version --check` alone cannot establish support — verify `hgy bundle --help` succeeds and `hgy group sync-mls --help` lists `--bookkeeping-only`).
-:::
-
 Use [state bundles (`hgy bundle`)](/guides/state-bundles/) alongside your `keystore.json` to move an existing device installation to a new computer — keeping its encrypted group and DM state, decrypted history cache, private group names, and unread markers intact — or to keep an encrypted local backup.
 
 Because PQ-MLS forbids sharing live state across two active computers at once, **stop using the old computer once you move the device** (or enroll a second device with [`hgy device add`](/cli/device/add/) if you want both computers active at the same time).

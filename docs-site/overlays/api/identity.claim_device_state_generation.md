@@ -16,7 +16,7 @@ curl -s -X PUT '%API_ORIGIN%/v1/devices/me/state-generation' \
   }'
 ```
 
-No CLI equivalent. (Called automatically by bundle-managed `hgy` devices before sending once the upcoming release ships — see [State bundles](/guides/state-bundles/).)
+No CLI equivalent. (Called automatically by bundle-managed `hgy` devices before sending — see [State bundles](/guides/state-bundles/).)
 
 ## Response example
 

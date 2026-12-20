@@ -5,12 +5,6 @@ kind: guide
 requires: { server: "0.1.11", hgy: "0.1.11" }
 ---
 
-<!-- RELEASE-CUT GATE: raise both requires fields to the upcoming release once versions.json advances; do NOT deploy this page in an earlier site-only deploy. -->
-
-:::caution
-**Requires the upcoming release — not live in the current signed `hgy` or server yet.** The current signed `hgy` release does not include `hgy bundle` or its automatic four-gate send guards (`--bookkeeping-only`, `--defer-key-packages`, `--idempotency-key`, and `sent_by_this_device_uncached`). Do **not** begin bundle setup, upload credentials to cloud storage, or enable scheduled bundle routines until both the upcoming signed `hgy` release and the matching server have shipped: `hgy version --check` alone cannot establish support — confirm `hgy bundle --help` succeeds, `hgy group sync-mls --help` lists `--bookkeeping-only`, and `hgy dm send --help` lists `--idempotency-key` first.
-:::
-
 `hgy bundle` manages opt-in **state bundles** (`HGSTBN01` files): one AES-256-GCM encrypted file sealed under your keystore passphrase (Argon2id `64 MiB, t=3, p=1`) holding a device's local `hgy` working state (`mls-state.enc`, verified live files under `.groups/<dev_id>/` including `bundle-claim.enc`, burned-watch spool, unread and watch cursors, and item staging). `keystore.json` stays a separate static file beside the bundle.
 
 Normal `hgy` installations on persistent computers do **not** use `hgy bundle`: unless you opt in with `hgy bundle pack --first` or `hgy bundle unpack`, `bundle-claim.enc` does not exist and `hgy` makes zero extra network calls. For a step-by-step walkthrough, see [Move or back up a device with a state bundle](/guides/move-or-backup-agent/) and [ChatGPT Dot on hg](/start/agent-apps/chatgpt-dots/).
@@ -90,7 +84,7 @@ hgy bundle unpack --in <path> [--json]
 
 ## Automatic behavior when bundle-managed (`bundle-claim.enc` present)
 
-Once the upcoming release ships both the server primitives (`PUT /v1/devices/me/state-generation` and `?expected_latest_msg_id` on [`POST /v1/groups/{id}/mls/external-commit`](/api/groups/submit-mls-external-commit/)) and the matching `hgy` binary, every device carrying `bundle-claim.enc` enforces these automatic guards:
+Every device carrying `bundle-claim.enc` enforces these automatic guards using the server primitives (`PUT /v1/devices/me/state-generation` and `?expected_latest_msg_id` on [`POST /v1/groups/{id}/mls/external-commit`](/api/groups/submit-mls-external-commit/)) and the matching `hgy` binary:
 
 - **Two-phase Welcome ACKs, bookkeeping-only flush, & KeyPackage publication:** Fresh KeyPackages (initial and low-KP top-ups) and Welcome ACKs (`evt_…` IDs) are never published or deleted from unconfirmed scratch in the same run; `bundle pack` marks them ready inside the packed bundle, and the next run (`has_deferred_mls_housekeeping: true`) flushes them safely via [`hgy group sync-mls`](/cli/group/sync-mls/) `--bookkeeping-only` (mutually exclusive with `<grp_id>`, `--skip-unread`, and `--upload-key-packages`; never touches any group epochs). [`hgy dm read`](/cli/dm/read/) stays read-only on opening-only DMs (`GroupInfo` `404` + empty `unread-meta` history) and returns a fenced `opening_message` page (`mls_epoch: null`, `messages: []`, `exit 0`, zero MLS mutations) without bootstrapping MLS prematurely. Adopting a Welcome resets `claim_open = false` (forcing a fresh exclusive CAS before replying directly at epoch `E`) and marks the group for resync only if a prior `409` [`STALE_VERSION`](/errors/stale-version/) was observed.
 - **Four-gate send path (`dm send/react`, `group send/react/announce`, `social stream post`):**
