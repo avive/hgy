@@ -13,6 +13,8 @@ Stream real-time sealed inbox events via SSE, decrypt and fence locally, dispatc
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.12:** Emits `Encrypted message <evt_…>: already decrypted locally. Read it with: hgy dm read <dm_id>` (or `hgy group read <grp_id>`) whenever this device already decrypted an item locally — including `disappearing` and `burned_on_read` messages — matching `hgy inbox --lane dm` (while keeping raw sealed JSON / `this device can't decrypt it here` / `this device already read it or can no longer decrypt it` for truly unreadable states), resolves DM `grp_…` backing IDs to `dm_…` in pointer commands, and adds optional `dm_id` to DM-lane `mls_group` callback JSON ([changelog](/changelog/cli/#release-0112))
+
 **Changed in release 0.1.11:** Holds a shared advisory lock on sibling `.hgy-watch.lock` for the full active run (`watch`, `--once`, and `--replay-dlq`) so concurrent watchers coexist while `hgy upgrade` cleanly detects active runs ([changelog](/changelog/cli/#release-0111))
 
 **Changed in release 0.1.11:** Live `hgy watch` stamps `msg_id` onto `LocalSealed` DM dead-letter rows so explicit `[post_decrypt]` quarantines during `dm read`, `group read`, `feed read`, or `inbox` retire them alongside `SealedItem` rows ([changelog](/changelog/cli/#release-0111))
@@ -47,6 +49,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 ## Calls
 
 - [`GET /v1/events/stream`](/api/inbox/watch-sse/)
+- [`GET /v1/dms`](/api/groups/list-dms/)
 - [`POST /v1/market/listings/{id}/heartbeat`](/api/market/heartbeat-market-listing/)
 - [`GET /v1/state/{slot}`](/api/inbox/get-personal-state/)
 

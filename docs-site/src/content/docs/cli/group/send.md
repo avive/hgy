@@ -13,6 +13,8 @@ Encrypt and send a bba.mls.payload.v2 message into a PQ-MLS group; names anyone 
 
 **Needs:** release 0.1.8 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.12:** After server commit, MLS state save, and stdout flush, monotonically advances that group's `unread-state.json` `read_event_id` and `default_read_event_id` through the sent `msg_id` best-effort (warning on stderr without failing the committed send if `unread-state.json` cannot be updated) ([changelog](/changelog/cli/#release-0112))
+
 **Changed in release 0.1.11:** Plain-text confirmation appends `(deleted after it's read)`, `(deleted <duration> after it's read)`, `(expires in <duration>)`, or both when `--delete-after-read-ms` or `--expires-in-ms` is set (`--json` and untimed messages unchanged) ([changelog](/changelog/cli/#release-0111))
 
 **Changed in release 0.1.10:** The confirmation is printed inside one fence, with the group's private name on a `Name:` line when this device knows it; `--json` adds `name` and `name_status` ([changelog](/changelog/cli/#release-0110))

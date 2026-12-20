@@ -6,8 +6,8 @@ use crate::cmd_channel::{set_channel_arg, set_channel_arg_with_hint};
 use crate::keystore::load_keystore;
 use crate::limit::{LIMIT_1_200_CLAMP, LimitFlag};
 use crate::mls_chat::{
-    MlsChatTarget, MlsReadArgs, MlsSendArgs, parse_mls_reaction_arg, run_mls_react, run_mls_read,
-    run_mls_send,
+    MlsChatTarget, MlsReadArgs, MlsSendArgs, parse_mls_reaction_arg, run_mls_react,
+    run_mls_read_with_unread, run_mls_send,
 };
 use crate::mls_sync::{
     BootstrapPolicy, CommitCatchUpMode, InlinePayOpts, JoinCommitProbeOutcome, MlsSession,
@@ -173,6 +173,7 @@ pub(crate) async fn cmd_channel_read(
         }
         None => None,
     };
+    let mut unread_verified_since = false;
     if unread && since.is_some() {
         return Err(bad_input("--unread and --since are mutually exclusive"));
     }
@@ -197,9 +198,17 @@ pub(crate) async fn cmd_channel_read(
             .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
     } else if unread {
         let pass = require_passphrase(opts)?;
-        let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-        since =
-            crate::cmd_inbox_unread::state::read_group_unread_marker(opts, &ks, pass, &channel_id)?;
+        let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+        let client = BbaHttpClient::from_opts(opts);
+        since = crate::cmd_inbox_unread::state::read_group_unread_marker(
+            opts,
+            &mut ks,
+            pass,
+            &client,
+            &channel_id,
+        )
+        .await?;
+        unread_verified_since = since.is_some();
     }
     let limit = limit.resolve(LIMIT_1_200_CLAMP)?;
     let target = MlsChatTarget::Channel {
@@ -223,7 +232,7 @@ pub(crate) async fn cmd_channel_read(
         )
         .await;
     }
-    run_mls_read(opts, &target, &read_args).await
+    run_mls_read_with_unread(opts, &target, &read_args, unread_verified_since).await
 }
 
 pub(crate) async fn cmd_channel_react(

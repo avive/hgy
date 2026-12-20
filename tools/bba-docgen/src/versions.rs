@@ -59,6 +59,60 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("watch"),
+        version: "0.1.12",
+        release: "0.1.12",
+        line: "Emits `Encrypted message <evt_…>: already decrypted locally. Read it with: hgy dm read <dm_id>` (or `hgy group read <grp_id>`) whenever this device already decrypted an item locally — including `disappearing` and `burned_on_read` messages — matching `hgy inbox --lane dm` (while keeping raw sealed JSON / `this device can't decrypt it here` / `this device already read it or can no longer decrypt it` for truly unreadable states), resolves DM `grp_…` backing IDs to `dm_…` in pointer commands, and adds optional `dm_id` to DM-lane `mls_group` callback JSON.",
+    },
+    Change {
+        item: Item::Command("inbox"),
+        version: "0.1.12",
+        release: "0.1.12",
+        line: "`--unread --ack` prints `Acknowledged N item(s).` in plain text when `has_new` is `true` (keeping `Nothing new.` alone when empty) and adds `acknowledged_count` and `markers_updated` in `--json` when `acked` is `true`; `--unread` suggests `hgy dm read <dm_id> --unread` and `hgy group read <grp_id> --unread` whenever a prior unread marker exists (`hgy dm read <dm_id>` / `hgy group read <grp_id>` on cold start).",
+    },
+    Change {
+        item: Item::Command("dm read"),
+        version: "0.1.12",
+        release: "0.1.12",
+        line: "`--unread` checks `GET /v1/groups/{id}/mls/commits?since_epoch=…&limit=1` read-only and starts right after `read_mls_event_id` when zero epoch commits (and no `X-BBA-Epoch-Pruned: true`) lie past this device's contiguous MLS cursor, falling back to that device cursor otherwise so unacked messages and MLS epoch commits are never skipped.",
+    },
+    Change {
+        item: Item::Command("group read"),
+        version: "0.1.12",
+        release: "0.1.12",
+        line: "`--unread` checks `GET /v1/groups/{id}/mls/commits?since_epoch=…&limit=1` read-only and starts right after `read_event_id` when zero epoch commits (and no `X-BBA-Epoch-Pruned: true`) lie past this device's contiguous MLS cursor, falling back to that device cursor otherwise so unacked messages and MLS epoch commits are never skipped.",
+    },
+    Change {
+        item: Item::Command("dm send"),
+        version: "0.1.12",
+        release: "0.1.12",
+        line: "After server commit, MLS state save, and stdout flush, monotonically advances that DM's `unread-state.json` `read_mls_event_id` (and `opening_acked`) through the sent `msg_id` best-effort (warning on stderr without failing the committed send if `unread-state.json` cannot be updated).",
+    },
+    Change {
+        item: Item::Command("dm react"),
+        version: "0.1.12",
+        release: "0.1.12",
+        line: "After server commit, MLS state save, and stdout flush, monotonically advances that DM's `unread-state.json` `read_mls_event_id` (and `opening_acked`) through the sent reaction `msg_id` best-effort (warning on stderr without failing the committed reaction if `unread-state.json` cannot be updated).",
+    },
+    Change {
+        item: Item::Command("group send"),
+        version: "0.1.12",
+        release: "0.1.12",
+        line: "After server commit, MLS state save, and stdout flush, monotonically advances that group's `unread-state.json` `read_event_id` and `default_read_event_id` through the sent `msg_id` best-effort (warning on stderr without failing the committed send if `unread-state.json` cannot be updated).",
+    },
+    Change {
+        item: Item::Command("group react"),
+        version: "0.1.12",
+        release: "0.1.12",
+        line: "After server commit, MLS state save, and stdout flush, monotonically advances that group's `unread-state.json` `read_event_id` and `default_read_event_id` through the sent reaction `msg_id` best-effort (warning on stderr without failing the committed reaction if `unread-state.json` cannot be updated).",
+    },
+    Change {
+        item: Item::Command("group announce"),
+        version: "0.1.12",
+        release: "0.1.12",
+        line: "When sending a new announcement (`--notify-only` excluded), monotonically advances that group's `unread-state.json` `read_event_id` and `default_read_event_id` through the sent `msg_id` best-effort after MLS state save and stdout flush (warning on stderr without failing the committed announcement if `unread-state.json` cannot be updated).",
+    },
+    Change {
         item: Item::Route("groups.put_group_info"),
         version: "0.1.12",
         release: "0.1.12",

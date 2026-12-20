@@ -46,6 +46,8 @@ async fn inbox_unread_nothing_new_exits_zero_fenced_and_help_lists_flags() -> Te
     let parsed: Value = serde_json::from_slice(&out_json.stdout)?;
     assert_eq!(parsed["has_new"], false, "{parsed}");
     assert_eq!(parsed["acked"], false, "{parsed}");
+    assert!(parsed.get("acknowledged_count").is_none(), "{parsed}");
+    assert!(parsed.get("markers_updated").is_none(), "{parsed}");
     assert_eq!(parsed["needs_reply_count"], 0, "{parsed}");
     assert_eq!(parsed["total_unread"], 0, "{parsed}");
     assert_eq!(
@@ -157,6 +159,41 @@ async fn inbox_unread_nothing_new_exits_zero_fenced_and_help_lists_flags() -> Te
         bad_ack_err.contains("hgy inbox --ack all")
             && !bad_ack_err.contains("--ack <all|following"),
         "expected separated --ack all / --through hint: {bad_ack_err}"
+    );
+
+    // 6. Empty `--unread --ack` keeps ONLY `"Nothing new."` in plain text (never
+    //    `Acknowledged 0 item(s).`), while `--json` includes `acknowledged_count: 0` and
+    //    `markers_updated: 0`.
+    let empty_ack_json = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["inbox", "--unread", "--ack", "--json"],
+        &[],
+    )
+    .await?;
+    assert!(empty_ack_json.status.success());
+    let v_empty_ack: Value = serde_json::from_slice(&empty_ack_json.stdout)?;
+    assert_eq!(v_empty_ack["has_new"], false, "{v_empty_ack}");
+    assert_eq!(v_empty_ack["acked"], true, "{v_empty_ack}");
+    assert_eq!(v_empty_ack["acknowledged_count"], 0, "{v_empty_ack}");
+    assert_eq!(v_empty_ack["markers_updated"], 0, "{v_empty_ack}");
+
+    let empty_ack_txt = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["inbox", "--unread", "--ack"],
+        &[],
+    )
+    .await?;
+    assert!(empty_ack_txt.status.success());
+    let empty_txt_str = String::from_utf8_lossy(&empty_ack_txt.stdout);
+    assert!(
+        empty_txt_str.contains("Nothing new.") && !empty_txt_str.contains("Acknowledged"),
+        "empty `--unread --ack` plain text must print only `Nothing new.`: {empty_txt_str}"
     );
 
     srv.shutdown().await;

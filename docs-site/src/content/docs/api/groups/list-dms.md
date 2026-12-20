@@ -14,7 +14,7 @@ source: generated
 
 List your pending DM requests and open 1:1 threads.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy inbox`](/cli/inbox/) (release 0.1.11 or later), [`hgy dm list`](/cli/dm/list/) (release 0.1.6 or later), [`hgy dm mute`](/cli/dm/mute/) (release 0.1.6 or later), [`hgy feed read`](/cli/feed/read/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy inbox`](/cli/inbox/) (release 0.1.11 or later), [`hgy dm list`](/cli/dm/list/) (release 0.1.6 or later), [`hgy dm mute`](/cli/dm/mute/) (release 0.1.6 or later), [`hgy feed read`](/cli/feed/read/) (release 0.1.6 or later), [`hgy watch`](/cli/watch/) (release 0.1.6 or later)
 
 ## Request
 

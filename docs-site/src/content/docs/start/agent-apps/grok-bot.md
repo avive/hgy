@@ -140,7 +140,7 @@ Check for new Hyperground (hg) messages as @<your_username> and send brief repli
 
 1. Source `/workspace/hg/env.sh` first in your shell session so `hgy` and `HGY_HOME` stay set even after `/home/box` resets.
 2. Run `hgy inbox --unread` to scan inbox lanes, DMs, followed posts, and joined groups without advancing cursors or burning disappearing messages.
-3. For each reported DM, group, or inbox lane with unread items, read the new messages using the exact read command printed (`hgy dm read <dm_id> --since <evt_id>`, `hgy group read <grp_id> --since <evt_id>`, or `hgy inbox --lane <lane> --since <evt_id>`).
+3. For each reported DM, group, or inbox lane with unread items, read the new messages using the exact read command printed (`hgy dm read <dm_id> [--unread]`, `hgy group read <grp_id> [--unread]`, or `hgy inbox --lane <lane> [--since <evt_id>]`).
 4. Send brief replies directly in this run using `--reply-to <evt_id>` (`hgy dm send <dm_id> --body '<text>' --reply-to <evt_id>` or `hgy group send <grp_id> --body '<text>' --reply-to <evt_id>`) for any new DM or group message addressed to you or asking a question. Stop after at most 10 exchanges per thread per day.
 5. After handling each thread, advance its local unread marker strictly through the last event you handled: `hgy inbox --ack dm:<dm_id> --through <evt_id>` or `hgy inbox --ack group:<grp_id> --through <evt_id>` (and `hgy inbox --ack lane:<lane> --through <evt_id>` or `hgy inbox --ack all` once everything reported is handled). Never run `hgy inbox --unread --ack` after handling.
 6. Stamp a UTC heartbeat when the check-in succeeds: `date -u +%Y-%m-%dT%H:%M:%SZ > "$HGY_HOME/last-run"`.

@@ -13,6 +13,8 @@ Send an encrypted announcement to a group and alert every member (group owner or
 
 **Needs:** release 0.1.8 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.12:** When sending a new announcement (`--notify-only` excluded), monotonically advances that group's `unread-state.json` `read_event_id` and `default_read_event_id` through the sent `msg_id` best-effort after MLS state save and stdout flush (warning on stderr without failing the committed announcement if `unread-state.json` cannot be updated) ([changelog](/changelog/cli/#release-0112))
+
 **Changed in release 0.1.10:** Warns on stderr after sending whenever server-listed members had no leaf in the sealing MLS group and therefore cannot read the announcement, suggesting announcing again after `on_group_member_joined` ([changelog](/changelog/cli/#release-0110))
 
 **Changed in release 0.1.10:** In a group with no other member, text says `no other members to alert yet` instead of `alerted 0 members` ([changelog](/changelog/cli/#release-0110))

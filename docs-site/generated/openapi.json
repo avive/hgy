@@ -31347,7 +31347,8 @@
           "hgy inbox",
           "hgy dm list",
           "hgy dm mute",
-          "hgy feed read"
+          "hgy feed read",
+          "hgy watch"
         ],
         "x-bba-envelope-protocol-versions": [],
         "x-bba-errors": [
@@ -40968,7 +40969,9 @@
         ],
         "x-bba-auth": "bearer",
         "x-bba-cli": [
-          "hgy group sync-mls"
+          "hgy group read",
+          "hgy group sync-mls",
+          "hgy dm read"
         ],
         "x-bba-envelope-protocol-versions": [],
         "x-bba-errors": [

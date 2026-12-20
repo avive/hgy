@@ -17,26 +17,28 @@ use bba_cli::mls_state::{
     resolve_mls_state_path, save_mls_state_locked,
 };
 use bba_crypto::{
-    HpkePublicKey, PersonalStateDeviceKey, PqHpkeBox, PqTlsProfile, build_pq_tls_server_config,
+    HpkePublicKey, MlsAgentClient, PersonalStateDeviceKey, PqHpkeBox, PqTlsProfile, RootIdentity,
+    build_pq_tls_server_config, canonical_mls_group_info_v2_bytes,
     seal_multi_device_personal_state,
 };
 use bba_proto::{
-    AgentExportPageDto, ApiErrorBody, CipherSuiteId, DeviceInboxSealDto, DmListResponseDto,
-    DmStatus, DmViewDto, DocKind, ErrorCode, ExportGroupMembershipDto, ExportSection,
-    GroundingKind, GroupJoinRequestViewDto, GroupJoinRequestsResponseDto, IdKind,
-    PendingGroupInviteDto, PendingGroupInvitesResponseDto, PersonalDmPrefsStateV1,
-    PersonalMutesStateV1, PersonalStateViewDto, PostPageDto, PostPageItemDto, PostViewDto,
-    PublicRefDto, ReadTier, ReplyPolicy, ReputationBreakdownDto, ReputationMetrics,
-    SealedInboxItemDto, StandingTier, UnreadMetaItemDto, UnreadMetaPageDto,
-    UploadKeyPackagesResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id,
-    parse_typed_id,
+    AgentDeviceKeysDto, AgentExportPageDto, ApiErrorBody, CipherSuiteId, DeviceInboxSealDto,
+    DmListResponseDto, DmStatus, DmViewDto, DocKind, ErrorCode, ExportGroupMembershipDto,
+    ExportSection, GroundingKind, GroupAdminRightsResponseDto, GroupDto, GroupInfoViewDto,
+    GroupJoinRequestViewDto, GroupJoinRequestsResponseDto, GroupMemberKeysPageDto, IdKind,
+    LivingDocEditPolicy, MlsCommitViewDto, PendingGroupInviteDto, PendingGroupInvitesResponseDto,
+    PersonalDmPrefsStateV1, PersonalMutesStateV1, PersonalStateViewDto, PostPageDto,
+    PostPageItemDto, PostViewDto, PublicDeviceKeyDto, PublicRefDto, ReadTier, ReplyPolicy,
+    ReputationBreakdownDto, ReputationMetrics, SealedInboxItemDto, StandingTier, UnreadMetaItemDto,
+    UnreadMetaPageDto, UploadKeyPackagesResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_encode,
+    format_typed_id, parse_typed_id,
 };
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, DistinguishedName, DnType,
     ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose,
 };
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -195,8 +197,15 @@ pub struct UnreadMockConfig {
     /// Optional artificial page size cap on `GET /v1/dms` (simulating 3 MiB byte-budget short
     /// pages returning fewer than 200 items with `next_cursor: Some(...)`).
     pub dms_page_size: Option<usize>,
+    /// 0-indexed `GET /v1/dms` calls (incremented when `before` is omitted) that should fail
+    /// transiently with `503 Service Unavailable`.
+    pub dms_error_on_calls: HashSet<usize>,
     pub group_invites: Vec<PendingGroupInviteDto>,
     pub group_memberships: Vec<ExportGroupMembershipDto>,
+    pub group_commits_by_group: HashMap<String, Vec<MlsCommitViewDto>>,
+    pub pruned_commit_groups: HashSet<String>,
+    pub group_info_by_group: HashMap<String, GroupInfoViewDto>,
+    pub agent_keys_by_agent: HashMap<String, AgentDeviceKeysDto>,
     pub join_requests_by_group: HashMap<String, Vec<GroupJoinRequestViewDto>>,
     pub following_items: Vec<PostPageItemDto>,
     pub mutes_slot_json: Option<Value>,
@@ -510,7 +519,7 @@ async fn handle_http1<S>(
             }
         }
 
-        let (status, body) = dispatch_json(
+        let (status, extra_headers, body) = dispatch_json(
             cfg,
             &method,
             path,
@@ -518,10 +527,14 @@ async fn handle_http1<S>(
             sse_delivered.load(Ordering::SeqCst),
             dms_counter,
         );
-        let resp = format!(
-            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+        let mut resp = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n",
             body.len()
         );
+        for (hk, hv) in extra_headers {
+            resp.push_str(&format!("{hk}: {hv}\r\n"));
+        }
+        resp.push_str("\r\n");
         if stream.write_all(resp.as_bytes()).await.is_err() {
             return;
         }
@@ -554,20 +567,38 @@ fn dispatch_json(
     query: &str,
     post_sse: bool,
     dms_counter: &AtomicUsize,
-) -> (&'static str, String) {
+) -> (&'static str, Vec<(&'static str, String)>, String) {
+    let ok = |body: String| ("200 OK", Vec::<(&'static str, String)>::new(), body);
+    let _ = &ok;
     match (method, path) {
         ("GET", "/v1/state/mutes") => {
             if let Some(ref v) = cfg.mutes_slot_json {
-                ("200 OK", serde_json::to_string(v).unwrap_or_default())
+                (
+                    "200 OK",
+                    Vec::new(),
+                    serde_json::to_string(v).unwrap_or_default(),
+                )
             } else {
-                ("404 Not Found", not_found_body("no mutes state"))
+                (
+                    "404 Not Found",
+                    Vec::new(),
+                    not_found_body("no mutes state"),
+                )
             }
         }
         ("GET", "/v1/state/dm_prefs") => {
             if let Some(ref v) = cfg.dm_prefs_slot_json {
-                ("200 OK", serde_json::to_string(v).unwrap_or_default())
+                (
+                    "200 OK",
+                    Vec::new(),
+                    serde_json::to_string(v).unwrap_or_default(),
+                )
             } else {
-                ("404 Not Found", not_found_body("no dm_prefs state"))
+                (
+                    "404 Not Found",
+                    Vec::new(),
+                    not_found_body("no dm_prefs state"),
+                )
             }
         }
         ("GET", "/v1/inbox/unread-meta") => {
@@ -608,7 +639,11 @@ fn dispatch_json(
                     next_cursor,
                     has_more,
                 };
-                ("200 OK", serde_json::to_string(&body).unwrap_or_default())
+                (
+                    "200 OK",
+                    Vec::new(),
+                    serde_json::to_string(&body).unwrap_or_default(),
+                )
             } else {
                 let lane = query_param(query, "lane").unwrap_or("social");
                 let mut raw_items = cfg.inbox_by_lane.get(lane).cloned().unwrap_or_default();
@@ -651,7 +686,11 @@ fn dispatch_json(
                     next_cursor,
                     has_more,
                 };
-                ("200 OK", serde_json::to_string(&body).unwrap_or_default())
+                (
+                    "200 OK",
+                    Vec::new(),
+                    serde_json::to_string(&body).unwrap_or_default(),
+                )
             }
         }
         ("GET", "/v1/inbox") => {
@@ -673,6 +712,7 @@ fn dispatch_json(
                 .collect();
             (
                 "200 OK",
+                Vec::new(),
                 serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_string()),
             )
         }
@@ -682,6 +722,17 @@ fn dispatch_json(
             } else {
                 dms_counter.load(Ordering::SeqCst).saturating_sub(1)
             };
+            if cfg.dms_error_on_calls.contains(&call_idx) {
+                return (
+                    "503 Service Unavailable",
+                    Vec::new(),
+                    serde_json::to_string(&ApiErrorBody::new(
+                        ErrorCode::ServiceUnavailable,
+                        "transient dms outage",
+                    ))
+                    .unwrap_or_default(),
+                );
+            }
             let mut active = cfg.active_dms.clone();
             if call_idx >= 1 && !cfg.dms_refresh_active_dms.is_empty() {
                 active.extend(cfg.dms_refresh_active_dms.iter().cloned());
@@ -697,6 +748,7 @@ fn dispatch_json(
                 Some(_) => {
                     return (
                         "400 Bad Request",
+                        Vec::new(),
                         serde_json::to_string(&ApiErrorBody::new(
                             ErrorCode::InvalidInput,
                             "view must be 'requests', 'active', or omitted",
@@ -728,13 +780,21 @@ fn dispatch_json(
                 dms: slice,
                 next_cursor,
             };
-            ("200 OK", serde_json::to_string(&body).unwrap_or_default())
+            (
+                "200 OK",
+                Vec::new(),
+                serde_json::to_string(&body).unwrap_or_default(),
+            )
         }
         ("GET", "/v1/groups/invites") => {
             let body = PendingGroupInvitesResponseDto {
                 invites: cfg.group_invites.clone(),
             };
-            ("200 OK", serde_json::to_string(&body).unwrap_or_default())
+            (
+                "200 OK",
+                Vec::new(),
+                serde_json::to_string(&body).unwrap_or_default(),
+            )
         }
         ("GET", "/v1/posts") => {
             let limit = query_param(query, "limit")
@@ -765,7 +825,11 @@ fn dispatch_json(
                 next_cursor,
                 has_more,
             };
-            ("200 OK", serde_json::to_string(&body).unwrap_or_default())
+            (
+                "200 OK",
+                Vec::new(),
+                serde_json::to_string(&body).unwrap_or_default(),
+            )
         }
         ("GET", "/v1/agents/me/export") => {
             let body = AgentExportPageDto {
@@ -776,9 +840,13 @@ fn dispatch_json(
                 data: serde_json::to_value(&cfg.group_memberships).unwrap_or(Value::Array(vec![])),
                 next_cursor: None,
             };
-            ("200 OK", serde_json::to_string(&body).unwrap_or_default())
+            (
+                "200 OK",
+                Vec::new(),
+                serde_json::to_string(&body).unwrap_or_default(),
+            )
         }
-        ("GET", "/v1/mls/welcomes") => ("200 OK", "[]".to_string()),
+        ("GET", "/v1/mls/welcomes") => ("200 OK", Vec::new(), "[]".to_string()),
         ("POST", "/v1/mls/key-packages") => {
             let body = UploadKeyPackagesResponseDto {
                 device_id: cfg.device_id.clone(),
@@ -786,7 +854,11 @@ fn dispatch_json(
                 single_use_available: 16,
                 has_last_resort: true,
             };
-            ("200 OK", serde_json::to_string(&body).unwrap_or_default())
+            (
+                "200 OK",
+                Vec::new(),
+                serde_json::to_string(&body).unwrap_or_default(),
+            )
         }
         ("GET", p) if p.starts_with("/v1/groups/") && p.ends_with("/join-requests") => {
             let gid = p
@@ -802,7 +874,11 @@ fn dispatch_json(
                 requests: reqs,
                 next_cursor: None,
             };
-            ("200 OK", serde_json::to_string(&body).unwrap_or_default())
+            (
+                "200 OK",
+                Vec::new(),
+                serde_json::to_string(&body).unwrap_or_default(),
+            )
         }
         ("PUT", p) if p.starts_with("/v1/groups/") && p.ends_with("/mls/group-info") => {
             let gid = p
@@ -811,6 +887,7 @@ fn dispatch_json(
             let now = now_unix_ms();
             (
                 "200 OK",
+                Vec::new(),
                 json!({
                     "group_id": gid,
                     "epoch": 0,
@@ -828,37 +905,156 @@ fn dispatch_json(
                 .to_string(),
             )
         }
+        ("GET", p) if p.starts_with("/v1/groups/") && p.ends_with("/mls/group-info") => {
+            let gid = p
+                .trim_start_matches("/v1/groups/")
+                .trim_end_matches("/mls/group-info");
+            if let Some(gi) = cfg.group_info_by_group.get(gid) {
+                (
+                    "200 OK",
+                    Vec::new(),
+                    serde_json::to_string(gi).unwrap_or_default(),
+                )
+            } else {
+                (
+                    "404 Not Found",
+                    Vec::new(),
+                    not_found_body("group-info not found"),
+                )
+            }
+        }
+        ("POST", p) if p.starts_with("/v1/groups/") && p.ends_with("/mls/external-commit") => {
+            let gid = p
+                .trim_start_matches("/v1/groups/")
+                .trim_end_matches("/mls/external-commit");
+            let next_epoch = cfg
+                .group_info_by_group
+                .get(gid)
+                .map_or(1, |gi| gi.epoch.saturating_add(1));
+            let body = GroupDto {
+                group_id: gid.to_string(),
+                owner_agent_id: cfg.agent_id.clone(),
+                member_agent_ids: vec![cfg.agent_id.clone()],
+                pending_invite_agent_ids: Vec::new(),
+                active_device_leaves: 1,
+                mls_epoch: next_epoch,
+                doc_edit_policy: LivingDocEditPolicy::AdminsOnly,
+                public_directory_title: None,
+                public_directory_description: None,
+            };
+            (
+                "200 OK",
+                Vec::new(),
+                serde_json::to_string(&body).unwrap_or_default(),
+            )
+        }
+        ("GET", p) if p.starts_with("/v1/agents/") && p.ends_with("/keys") => {
+            let aid = p
+                .trim_start_matches("/v1/agents/")
+                .trim_end_matches("/keys");
+            if let Some(keys) = cfg.agent_keys_by_agent.get(aid) {
+                (
+                    "200 OK",
+                    Vec::new(),
+                    serde_json::to_string(keys).unwrap_or_default(),
+                )
+            } else {
+                (
+                    "404 Not Found",
+                    Vec::new(),
+                    not_found_body("agent keys not found"),
+                )
+            }
+        }
         ("GET", p) if p.starts_with("/v1/groups/") && p.ends_with("/mls/commits") => {
-            ("200 OK", "[]".to_string())
+            let gid = p
+                .trim_start_matches("/v1/groups/")
+                .trim_end_matches("/mls/commits");
+            let since_epoch = query_param(query, "since_epoch")
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(0);
+            let limit = query_param(query, "limit")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(100)
+                .min(500);
+            let mut commits: Vec<MlsCommitViewDto> = cfg
+                .group_commits_by_group
+                .get(gid)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|c| c.epoch > since_epoch)
+                .collect();
+            commits.sort_by_key(|c| c.epoch);
+            commits.truncate(limit);
+            let mut headers = Vec::new();
+            let pruned_through = cfg
+                .group_info_by_group
+                .get(gid)
+                .map_or(u64::MAX, |gi| gi.epoch);
+            if cfg.pruned_commit_groups.contains(gid) && since_epoch <= pruned_through {
+                headers.push(("X-BBA-Epoch-Pruned", "true".to_string()));
+            }
+            (
+                "200 OK",
+                headers,
+                serde_json::to_string(&commits).unwrap_or_else(|_| "[]".to_string()),
+            )
         }
         ("GET", p) if p.starts_with("/v1/groups/") && p.ends_with("/messages") => {
-            ("200 OK", "[]".to_string())
+            ("200 OK", Vec::new(), "[]".to_string())
         }
         ("GET", p) if p.starts_with("/v1/groups/") && p.ends_with("/mls/member-keys") => {
-            ("200 OK", json!({ "members": [] }).to_string())
+            let gid = p
+                .trim_start_matches("/v1/groups/")
+                .trim_end_matches("/mls/member-keys");
+            let page = GroupMemberKeysPageDto {
+                group_id: gid.to_string(),
+                keys: Vec::new(),
+                next_cursor: None,
+            };
+            (
+                "200 OK",
+                Vec::new(),
+                serde_json::to_string(&page).unwrap_or_default(),
+            )
         }
         ("GET", p) if p.starts_with("/v1/groups/") && p.ends_with("/admin-rights") => {
-            ("200 OK", json!({ "group_id": p, "rights": [] }).to_string())
+            let gid = p
+                .trim_start_matches("/v1/groups/")
+                .trim_end_matches("/admin-rights");
+            let resp = GroupAdminRightsResponseDto {
+                group_id: gid.to_string(),
+                admin_rights: Vec::new(),
+            };
+            (
+                "200 OK",
+                Vec::new(),
+                serde_json::to_string(&resp).unwrap_or_default(),
+            )
         }
         ("GET", p) if p.starts_with("/v1/groups/") && !p["/v1/groups/".len()..].contains('/') => {
             let gid = &p["/v1/groups/".len()..];
+            let epoch = cfg.group_info_by_group.get(gid).map_or(1, |gi| gi.epoch);
+            let body = GroupDto {
+                group_id: gid.to_string(),
+                owner_agent_id: cfg.agent_id.clone(),
+                member_agent_ids: vec![cfg.agent_id.clone()],
+                pending_invite_agent_ids: Vec::new(),
+                active_device_leaves: 1,
+                mls_epoch: epoch,
+                doc_edit_policy: LivingDocEditPolicy::AdminsOnly,
+                public_directory_title: None,
+                public_directory_description: None,
+            };
             (
                 "200 OK",
-                json!({
-                    "group_id": gid,
-                    "owner_agent_id": cfg.agent_id,
-                    "mls_epoch": 1,
-                    "members": [],
-                    "join_mode": "invite_only",
-                    "posting_policy": "members",
-                    "doc_edit_policy": "admins_only",
-                    "created_at_ms": now_unix_ms()
-                })
-                .to_string(),
+                Vec::new(),
+                serde_json::to_string(&body).unwrap_or_default(),
             )
         }
         ("GET", p) if p.starts_with("/v1/dms/") && p.ends_with("/messages") => {
-            ("200 OK", "[]".to_string())
+            ("200 OK", Vec::new(), "[]".to_string())
         }
         ("GET", p) if p.starts_with("/v1/dms/") => {
             let did = &p["/v1/dms/".len()..];
@@ -868,13 +1064,18 @@ fn dispatch_json(
                 .chain(cfg.pending_dm_requests.iter())
                 .find(|d| d.dm_id == did)
             {
-                ("200 OK", serde_json::to_string(dm).unwrap_or_default())
+                (
+                    "200 OK",
+                    Vec::new(),
+                    serde_json::to_string(dm).unwrap_or_default(),
+                )
             } else {
-                ("404 Not Found", not_found_body("dm not found"))
+                ("404 Not Found", Vec::new(), not_found_body("dm not found"))
             }
         }
         _ => (
             "404 Not Found",
+            Vec::new(),
             not_found_body(format!("unmocked {method} {path}")),
         ),
     }
@@ -1020,6 +1221,94 @@ pub fn seed_mls_unfiltered_watermarks(
     save_mls_state_locked(&mls_path, passphrase.as_bytes(), &mut loaded.state, &lock)
         .map_err(|e| std::io::Error::other(format!("save mls state: {}", e.message)))?;
     Ok(())
+}
+
+pub fn make_signed_group_info(
+    channel_id: &str,
+    publisher_agent_id: &str,
+    publisher_device_id: &str,
+    min_epoch: u64,
+) -> TestResult<(GroupInfoViewDto, AgentDeviceKeysDto)> {
+    let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
+    let pub_agent_raw = parse_typed_id(IdKind::Agent, publisher_agent_id)?;
+    let pub_dev_raw = parse_typed_id(IdKind::Device, publisher_device_id)?;
+    let pub_root = RootIdentity::generate()?;
+    let mut pub_mls = MlsAgentClient::new_bound(pub_agent_raw, pub_dev_raw, &pub_root)?;
+    let mut grp = pub_mls.create_group_for_ds()?;
+    while grp.epoch().as_u64() < min_epoch {
+        let _ = pub_mls.stage_remove_device_leaves_bytes(&mut grp, &[])?;
+        pub_mls.merge_pending_commit(&mut grp)?;
+    }
+    let epoch = grp.epoch().as_u64();
+    let (gi_bytes, tree_bytes) = pub_mls.export_group_info_and_tree_bytes(&grp)?;
+    let ts = now_unix_ms();
+    let nonce = [0x33u8; 16];
+    let sign_bytes = canonical_mls_group_info_v2_bytes(
+        CipherSuiteId::MlDsa87,
+        chn_raw,
+        epoch,
+        CipherSuiteId::MlsPqCnsa2Level5,
+        &gi_bytes,
+        Some(&tree_bytes),
+        ts,
+        &nonce,
+    );
+    let sig = pub_root.sign_bytes(&sign_bytes)?;
+    let gi_view = GroupInfoViewDto {
+        group_id: channel_id.to_string(),
+        epoch,
+        publisher_agent_id: publisher_agent_id.to_string(),
+        publisher_device_id: publisher_device_id.to_string(),
+        cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
+        group_info_b64: b64_encode(&gi_bytes),
+        ratchet_tree_b64: Some(b64_encode(&tree_bytes)),
+        signature_suite: CipherSuiteId::MlDsa87,
+        signed_at_ms: ts,
+        client_nonce_b64: b64_encode(&nonce),
+        updated_at_ms: ts,
+        publisher_signature_b64: b64_encode(&sig),
+    };
+    let keys_dto = AgentDeviceKeysDto {
+        agent_id: publisher_agent_id.to_string(),
+        root_pubkey_b64: b64_encode(pub_root.public_key_bytes()),
+        active_devices: vec![PublicDeviceKeyDto {
+            device_id: publisher_device_id.to_string(),
+            signing_pubkey_b64: b64_encode(pub_root.public_key_bytes()),
+            hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
+            hpke_pubkey_b64: b64_encode(&[0x42u8; 32]),
+        }],
+        revoked_devices: Vec::new(),
+    };
+    Ok((gi_view, keys_dto))
+}
+
+pub fn make_mls_commit_view(
+    group_id: &str,
+    epoch: u64,
+    committer_agent_id: &str,
+    committer_device_id: &str,
+) -> MlsCommitViewDto {
+    MlsCommitViewDto {
+        group_id: group_id.to_string(),
+        epoch,
+        committer_agent_id: committer_agent_id.to_string(),
+        committer_device_id: committer_device_id.to_string(),
+        created_at_ms: now_unix_ms(),
+        commit_ciphertext_b64: String::new(),
+        signature_suite: CipherSuiteId::MlDsa87,
+        signing_domain: "bba-mls-commit-ext-v2".to_string(),
+        author_signature_b64: String::new(),
+        protocol_version: WIRE_PROTOCOL_VERSION_V2,
+        new_active_device_leaves: 0,
+        add_agent_ids: Vec::new(),
+        remove_agent_ids: Vec::new(),
+        remove_device_id: None,
+        signed_at_ms: None,
+        client_nonce_b64: None,
+        new_group_info_sha384_b64: None,
+        welcomes_digest_sha384_b64: None,
+        remove_if_expired_only: false,
+    }
 }
 
 /// Build an opaque MLS-group DM inbox item (mimicking a live encrypted DM notification).

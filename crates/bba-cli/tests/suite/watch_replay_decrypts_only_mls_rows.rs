@@ -6,13 +6,20 @@
 
 #![allow(clippy::expect_used, clippy::panic, reason = "test assertions")]
 
+use crate::common::unread_mock_server::{
+    UnreadMockConfig, UnreadMockServer, make_dm_view, repin_and_save_keystore, seed_enrolled_agent,
+    unread_temp_dir,
+};
 use bba_cli::{
-    is_mls_past_generation_error, is_mls_secret_reuse_or_own_error, mls_replay_pointer_text,
-    mls_watch_pointer_text, sealed_mls_item_for_replay,
+    InboxDecryptContext, client::BbaHttpClient, is_mls_past_generation_error,
+    is_mls_secret_reuse_or_own_error, mls_replay_pointer_text, mls_replay_pointer_text_for,
+    mls_watch_pointer_text, mls_watch_pointer_text_for, sealed_mls_item_for_replay,
 };
 use bba_crypto::CryptoError;
-use bba_proto::{CipherSuiteId, SealedInboxItemDto};
+use bba_proto::{CipherSuiteId, DmStatus, IdKind, SealedInboxItemDto, format_typed_id};
 use serde_json::json;
+use std::collections::HashSet;
+use std::fs;
 
 fn fenced(body: &str) -> String {
     format!(
@@ -114,6 +121,62 @@ fn mls_watch_and_replay_pointer_text_respect_group_route_on_dm_lane() {
     assert!(
         hostile_replay.contains("Read it with: hgy inbox --json"),
         "invalid channel id must fall back to hgy inbox --json: {hostile_replay}"
+    );
+}
+
+#[test]
+fn f46_pointer_text_uses_dm_id_and_distinguishes_already_decrypted_locally() {
+    let grp_id = "grp_0000000000711";
+    let dm_id = "dm_0000000000811";
+    let evt_id = "evt_0000000000001";
+    let item = SealedInboxItemDto {
+        event_id: evt_id.to_string(),
+        lane: "dm".to_string(),
+        silent: false,
+        created_at_ms: 1,
+        expires_at_ms: 2,
+        cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
+        encapsulated_key_b64: String::new(),
+        ciphertext_b64: "AAEC".to_string(),
+        envelope_kind: Some("mls_group".to_string()),
+        context_id: Some(grp_id.to_string()),
+        msg_id: Some("evt_0000000000009".to_string()),
+        burned_on_read: Some(true),
+        disappearing: Some(true),
+        device_seals: Vec::new(),
+        dm_initiator_agent_id: None,
+        dm_recipient_agent_id: None,
+    };
+
+    assert_eq!(
+        mls_watch_pointer_text_for(&item, "on_dm_message", Some(dm_id), true),
+        format!(
+            "Encrypted message {evt_id}: already decrypted locally. Read it with: hgy dm read {dm_id}"
+        )
+    );
+    assert_eq!(
+        mls_watch_pointer_text_for(&item, "on_dm_message", Some(dm_id), false),
+        format!(
+            "Encrypted message {evt_id}: this device can't decrypt it here. Read it with: hgy dm read {dm_id}"
+        )
+    );
+    assert_eq!(
+        mls_watch_pointer_text_for(&item, "on_group_message", Some(dm_id), true),
+        format!(
+            "Encrypted message {evt_id}: already decrypted locally. Read it with: hgy group read {grp_id}"
+        )
+    );
+    assert_eq!(
+        mls_replay_pointer_text_for("on_dm_message", "dm", grp_id, Some(dm_id), evt_id, true),
+        format!(
+            "Encrypted message {evt_id}: already decrypted locally. Read it with: hgy dm read {dm_id}"
+        )
+    );
+    assert_eq!(
+        mls_replay_pointer_text_for("on_dm_message", "dm", grp_id, Some(dm_id), evt_id, false),
+        format!(
+            "Encrypted message {evt_id}: this device already read it or can no longer decrypt it. Read it with: hgy dm read {dm_id}"
+        )
     );
 }
 
@@ -284,4 +347,151 @@ fn kept_past_gen_unreadable_notice_persists_without_set_aside_or_decrypted_evide
         "expired past-gen notice must not be misreported as expired_undecrypted: {expired_notices:?}"
     );
     assert!(!state.pending_undecrypted_messages.contains_key(&chn_id));
+}
+
+#[tokio::test]
+async fn live_dm_channel_lookup_avoids_double_fetch_and_negative_cache_poisoning()
+-> Result<(), Box<dyn std::error::Error>> {
+    // 1. Cold non-DM group fetches `/v1/dms` once (never twice), caches in `negative_channels`,
+    //    and transient 503 on a later refresh never poisons `negative_channels`.
+    let dir = unread_temp_dir("dm-live-cache")?;
+    let peer_1 = format_typed_id(IdKind::Agent, 61_001);
+    let peer_2 = format_typed_id(IdKind::Agent, 61_002);
+    let dm_1 = format_typed_id(IdKind::Dm, 61_101);
+    let dm_1_grp = format_typed_id(IdKind::Channel, 61_102);
+    let dm_2 = format_typed_id(IdKind::Dm, 61_201);
+    let dm_2_grp = format_typed_id(IdKind::Channel, 61_202);
+    let non_dm_grp = format_typed_id(IdKind::Channel, 61_901);
+
+    let probe = UnreadMockServer::start_http(UnreadMockConfig::default()).await?;
+    let (_, _, mut ks) = seed_enrolled_agent(&dir, &probe.http_url(), "dm-cache-pass", "dmcache")?;
+    probe.shutdown().await;
+    let self_agent = ks.agent_id.clone().ok_or("agent_id")?;
+    let self_device = ks.device_id.clone().ok_or("device_id")?;
+
+    let mut srv = UnreadMockServer::start_http(UnreadMockConfig {
+        agent_id: self_agent.clone(),
+        device_id: self_device.clone(),
+        active_dms: vec![make_dm_view(
+            &dm_1,
+            &peer_1,
+            &self_agent,
+            DmStatus::Active,
+            Some(&dm_1_grp),
+        )],
+        dms_refresh_active_dms: vec![make_dm_view(
+            &dm_2,
+            &peer_2,
+            &self_agent,
+            DmStatus::Active,
+            Some(&dm_2_grp),
+        )],
+        dms_error_on_calls: HashSet::from([1]),
+        ..UnreadMockConfig::default()
+    })
+    .await?;
+    let url = srv.http_url();
+    let (ks_path, _) = repin_and_save_keystore(&dir, &mut ks, &url, "dm-cache-pass")?;
+    let client = BbaHttpClient::new(&url);
+    let mut ctx = InboxDecryptContext::new(self_agent.clone());
+
+    let res_non_dm = ctx
+        .resolve_dm_id_for_channel_live(&non_dm_grp, &client, &mut ks, &ks_path, b"dm-cache-pass")
+        .await;
+    assert_eq!(res_non_dm, None);
+    let reqs_cold = srv.drain_requests();
+    let cold_dms_calls = reqs_cold
+        .iter()
+        .filter(|(m, t)| m == "GET" && t.starts_with("/v1/dms"))
+        .count();
+    assert_eq!(
+        cold_dms_calls, 1,
+        "cold non-DM group lookup must hit /v1/dms exactly once, got: {reqs_cold:?}"
+    );
+
+    let res_non_dm_again = ctx
+        .resolve_dm_id_for_channel_live(&non_dm_grp, &client, &mut ks, &ks_path, b"dm-cache-pass")
+        .await;
+    assert_eq!(res_non_dm_again, None);
+    assert_eq!(
+        srv.drain_requests()
+            .iter()
+            .filter(|(m, t)| m == "GET" && t.starts_with("/v1/dms"))
+            .count(),
+        0,
+        "cached non-DM group must hit negative_channels without HTTP calls"
+    );
+
+    // Call #1 fails with 503 during exhausted-cache refresh for newly opened `dm_2`.
+    let res_503 = ctx
+        .resolve_dm_id_for_channel_live(&dm_2_grp, &client, &mut ks, &ks_path, b"dm-cache-pass")
+        .await;
+    assert_eq!(res_503, None);
+    assert_eq!(
+        srv.drain_requests()
+            .iter()
+            .filter(|(m, t)| m == "GET" && t.starts_with("/v1/dms"))
+            .count(),
+        1
+    );
+
+    // Call #2 succeeds: `dm_2_grp` was NOT poisoned into `negative_channels` by the 503.
+    let res_recovered = ctx
+        .resolve_dm_id_for_channel_live(&dm_2_grp, &client, &mut ks, &ks_path, b"dm-cache-pass")
+        .await;
+    assert_eq!(res_recovered.as_deref(), Some(dm_2.as_str()));
+    srv.shutdown().await;
+
+    // 2. Cold-cache transient 503 on call #0 also avoids poisoning `negative_channels`.
+    let mut srv_cold_err = UnreadMockServer::start_http(UnreadMockConfig {
+        agent_id: self_agent.clone(),
+        device_id: self_device,
+        active_dms: vec![make_dm_view(
+            &dm_2,
+            &peer_2,
+            &self_agent,
+            DmStatus::Active,
+            Some(&dm_2_grp),
+        )],
+        dms_error_on_calls: HashSet::from([0]),
+        ..UnreadMockConfig::default()
+    })
+    .await?;
+    let url_cold = srv_cold_err.http_url();
+    let (ks_path_cold, _) = repin_and_save_keystore(&dir, &mut ks, &url_cold, "dm-cache-pass")?;
+    let client_cold = BbaHttpClient::new(&url_cold);
+    let mut ctx_cold = InboxDecryptContext::new(self_agent);
+
+    let first_err = ctx_cold
+        .resolve_dm_id_for_channel_live(
+            &dm_2_grp,
+            &client_cold,
+            &mut ks,
+            &ks_path_cold,
+            b"dm-cache-pass",
+        )
+        .await;
+    assert_eq!(first_err, None);
+    assert_eq!(
+        srv_cold_err
+            .drain_requests()
+            .iter()
+            .filter(|(m, t)| m == "GET" && t.starts_with("/v1/dms"))
+            .count(),
+        1
+    );
+    let recovered_cold = ctx_cold
+        .resolve_dm_id_for_channel_live(
+            &dm_2_grp,
+            &client_cold,
+            &mut ks,
+            &ks_path_cold,
+            b"dm-cache-pass",
+        )
+        .await;
+    assert_eq!(recovered_cold.as_deref(), Some(dm_2.as_str()));
+
+    srv_cold_err.shutdown().await;
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
 }

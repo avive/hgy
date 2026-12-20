@@ -4224,7 +4224,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("[all|following|dm:<id>|group:<id>|lane:<name>]"),
                 false,
                 Some("all"),
-                "Advance local unread markers (plain reads never move markers). With `--unread` (no value), commit the reported summary strictly after stdout flushes; standalone, advance `all`, `following`, `dm:<dm_id>`, `group:<grp_id>`, or `lane:<admin|dm|social|market|saved>`.",
+                "Advance local unread markers (plain reads never move markers). With `--unread` (no value), print `Acknowledged N item(s).` in plain text when new items exist (else `Nothing new.` alone), add `acknowledged_count` and `markers_updated` in `--json`, and commit strictly after stdout flushes; standalone, advance `all`, `following`, `dm:<dm_id>`, `group:<grp_id>`, or `lane:<admin|dm|social|market|saved>`.",
             ),
             flag(
                 "--through",
@@ -5705,7 +5705,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
             switch(
                 "--unread",
-                "Read-only filter starting after the lower of this group's last `hgy inbox --ack` marker and this device's last contiguous MLS read cursor so unread MLS generations are never skipped (mutually exclusive with --since and --announcements; does not advance markers).",
+                "Read-only filter starting after this group's `hgy inbox --ack` or own-send marker when `GET /v1/groups/{id}/mls/commits` shows zero epoch commits (and no `X-BBA-Epoch-Pruned: true`) past this device's MLS cursor, falling back to that device cursor otherwise so unacked messages and MLS epoch commits are never skipped (mutually exclusive with --since and --announcements; does not advance markers).",
             ),
             with_default(
                 flag(
@@ -5736,6 +5736,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
         &[
             "GET /v1/groups/{id}/messages",
+            "GET /v1/groups/{id}/mls/commits",
             "GET /v1/groups/{id}/mls/member-keys",
             "GET /v1/groups/{id}/admin-rights",
         ],
@@ -6537,7 +6538,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
             switch(
                 "--unread",
-                "Read-only filter starting after the lower of this DM's last `hgy inbox --ack` marker and this device's last contiguous MLS read cursor so unread MLS generations are never skipped (mutually exclusive with --since; does not advance markers).",
+                "Read-only filter starting after this DM's `hgy inbox --ack` or own-send marker when `GET /v1/groups/{id}/mls/commits` shows zero epoch commits (and no `X-BBA-Epoch-Pruned: true`) past this device's MLS cursor, falling back to that device cursor otherwise so unacked messages and MLS epoch commits are never skipped (mutually exclusive with --since; does not advance markers).",
             ),
             with_default(
                 flag(
@@ -6555,7 +6556,10 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
             switch("--no-filter", "Bypass local discreet mutes completely."),
         ],
-        &["GET /v1/dms/{dm_id}/messages"],
+        &[
+            "GET /v1/dms/{dm_id}/messages",
+            "GET /v1/groups/{id}/mls/commits",
+        ],
     ),
     cmd(
         &["dm", "react"],
@@ -10454,6 +10458,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
         &[
             "GET /v1/events/stream",
+            "GET /v1/dms",
             "POST /v1/market/listings/{id}/heartbeat",
             "GET /v1/state/{slot}",
         ],

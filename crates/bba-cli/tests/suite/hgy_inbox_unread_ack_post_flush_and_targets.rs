@@ -260,6 +260,8 @@ async fn inbox_unread_ack_advances_post_flush_supports_targets_and_survives_brok
     let v_ack: Value = serde_json::from_slice(&out_ack.stdout)?;
     assert_eq!(v_ack["has_new"], true, "{v_ack}");
     assert_eq!(v_ack["acked"], true, "{v_ack}");
+    assert_eq!(v_ack["acknowledged_count"], 2, "{v_ack}");
+    assert_eq!(v_ack["markers_updated"], 2, "{v_ack}");
 
     // 6. Subsequent `--unread` reports `has_new: false`.
     let out_empty = run_hgy(
@@ -334,6 +336,49 @@ async fn inbox_unread_ack_advances_post_flush_supports_targets_and_survives_brok
         !fol_pipe_status.success(),
         "hgy following --json with closed stdout must exit non-zero"
     );
+
+    // Run 1 (`--unread --ack`, plain text): reports items AND prints `Acknowledged 800 item(s).`.
+    let p1_dir_plain = unread_temp_dir("ack-plain-text")?;
+    let probe_plain = UnreadMockServer::start_http(UnreadMockConfig::default()).await?;
+    let (_, _, ks_pl_tpl) =
+        seed_enrolled_agent(&p1_dir_plain, &probe_plain.http_url(), "pl-pass", "pl_agt")?;
+    probe_plain.shutdown().await;
+    let pl_self = ks_pl_tpl.agent_id.clone().ok_or("agent_id")?;
+    let pl_dev = ks_pl_tpl.device_id.clone().ok_or("device_id")?;
+    let srv_pl = UnreadMockServer::start_http(UnreadMockConfig {
+        agent_id: pl_self,
+        device_id: pl_dev,
+        following_items: vec![make_following_item(
+            &format_typed_id(IdKind::Event, 99_001),
+            &format_typed_id(IdKind::Post, 69_001),
+            &peer_id,
+            "Plain ack post",
+            "Plain ack body",
+        )],
+        ..UnreadMockConfig::default()
+    })
+    .await?;
+    let url_pl = srv_pl.http_url();
+    let mut ks_pl = ks_pl_tpl;
+    let (ks_pl_path, pass_pl_path) =
+        repin_and_save_keystore(&p1_dir_plain, &mut ks_pl, &url_pl, "pl-pass")?;
+    let plain_ack = run_hgy(
+        &p1_dir_plain,
+        &url_pl,
+        &ks_pl_path,
+        &pass_pl_path,
+        &["inbox", "--unread", "--ack"],
+        &[],
+    )
+    .await?;
+    assert!(plain_ack.status.success());
+    let plain_ack_str = String::from_utf8_lossy(&plain_ack.stdout);
+    assert!(
+        plain_ack_str.contains("Acknowledged 1 item(s)."),
+        "expected plain-text `Acknowledged 1 item(s).` on non-empty `--unread --ack`: {plain_ack_str}"
+    );
+    srv_pl.shutdown().await;
+    let _ = fs::remove_dir_all(&p1_dir_plain);
 
     // Run 1 (`--unread --ack`): reports 800 (8 full pages of 100) with `has_more: true` and
     // `scan.page_limit_reached: true`, acking strictly through item 800.

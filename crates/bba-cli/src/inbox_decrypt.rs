@@ -200,9 +200,11 @@ pub(crate) fn group_invite_inviter_agent_id(
 
 struct DmParticipantsCache {
     channel_to_dm: HashMap<String, String>,
+    negative_channels: std::collections::HashSet<String>,
     next_cursor: Option<String>,
     pages_fetched: usize,
     exhausted: bool,
+    last_fetch_failed: bool,
 }
 
 /// Three-state outcome of verifying a signed inner market payload (`rfq_quote` / `listing_relay`)
@@ -345,9 +347,11 @@ impl InboxDecryptContext {
             rfq_cache: HashMap::new(),
             dm_participants_cache: DmParticipantsCache {
                 channel_to_dm: HashMap::new(),
+                negative_channels: std::collections::HashSet::new(),
                 next_cursor: None,
                 pages_fetched: 0,
                 exhausted: false,
+                last_fetch_failed: false,
             },
             cache_sender_keys: false,
             sender_keys_cache: HashMap::new(),
@@ -797,6 +801,7 @@ impl InboxDecryptContext {
             .channel_to_dm
             .contains_key(&canonical_key)
             && !self.dm_participants_cache.exhausted
+            && !self.dm_participants_cache.last_fetch_failed
             && self.dm_participants_cache.pages_fetched < MAX_SUMMARY_DM_PAGES
         {
             let path = match self.dm_participants_cache.next_cursor.as_deref() {
@@ -806,14 +811,14 @@ impl InboxDecryptContext {
                 ),
                 None => "/v1/dms?view=active&limit=200".to_string(),
             };
-            self.dm_participants_cache.pages_fetched += 1;
             let Ok(page) = client
                 .authed_get_json::<DmListResponseDto>(&path, ks, ks_path, pass)
                 .await
             else {
-                self.dm_participants_cache.exhausted = true;
+                self.dm_participants_cache.last_fetch_failed = true;
                 break;
             };
+            self.dm_participants_cache.pages_fetched += 1;
             let page_empty = page.dms.is_empty();
             for dm in page.dms {
                 if let Some(ref chn_id) = dm.group_id
@@ -841,6 +846,66 @@ impl InboxDecryptContext {
             .channel_to_dm
             .get(&canonical_key)
             .cloned()
+    }
+
+    /// Resolve a backing PQ-MLS `grp_...` ID to its user-facing `dm_...` ID during long-lived
+    /// `hgy watch` / `--replay-dlq` runs, refreshing the cached active-DM map once when an unseen
+    /// channel ID arrives after an earlier scan exhausted pagination (e.g. a brand-new DM opened
+    /// while `hgy watch` is already running).
+    pub async fn resolve_dm_id_for_channel_live(
+        &mut self,
+        channel_id: &str,
+        client: &BbaHttpClient,
+        ks: &mut LocalKeystoreState,
+        ks_path: &Path,
+        pass: &[u8],
+    ) -> Option<String> {
+        let canonical_key = parse_typed_id(IdKind::Channel, channel_id)
+            .map(|raw| format_typed_id(IdKind::Channel, raw))
+            .unwrap_or_else(|_| channel_id.to_string());
+        if let Some(found) = self
+            .dm_participants_cache
+            .channel_to_dm
+            .get(&canonical_key)
+            .cloned()
+        {
+            return Some(found);
+        }
+        if self
+            .dm_participants_cache
+            .negative_channels
+            .contains(&canonical_key)
+        {
+            return None;
+        }
+        self.dm_participants_cache.last_fetch_failed = false;
+        let was_exhausted = self.dm_participants_cache.exhausted;
+        if let Some(found) = self
+            .resolve_dm_id_for_channel(channel_id, client, ks, ks_path, pass)
+            .await
+        {
+            return Some(found);
+        }
+        if was_exhausted && !self.dm_participants_cache.last_fetch_failed {
+            self.dm_participants_cache.next_cursor = None;
+            self.dm_participants_cache.pages_fetched = 0;
+            self.dm_participants_cache.exhausted = false;
+            if let Some(found) = self
+                .resolve_dm_id_for_channel(channel_id, client, ks, ks_path, pass)
+                .await
+            {
+                return Some(found);
+            }
+        }
+        if self.dm_participants_cache.exhausted
+            && !self.dm_participants_cache.last_fetch_failed
+            && self.dm_participants_cache.negative_channels.len() < 256
+        {
+            self.dm_participants_cache
+                .negative_channels
+                .insert(canonical_key);
+        }
+        None
     }
 
     /// Enrich an opaque `mls_group` `hgy inbox --json` item with the user-facing `dm_id` (when
@@ -1062,7 +1127,7 @@ impl InboxDecryptContext {
         clippy::too_many_arguments,
         reason = "the opaque summary resolves a DM ID over the network and reads a group's cached name"
     )]
-    pub async fn format_opaque_inbox_summary(
+    pub(crate) async fn format_opaque_inbox_summary(
         &mut self,
         item: &SealedInboxItemDto,
         client: &BbaHttpClient,
@@ -1677,7 +1742,7 @@ impl InboxDecryptContext {
         clippy::too_many_arguments,
         reason = "read-only MLS inbox decryption needs the optional snapshot, per-channel group clones, post_decrypt hook config, and DM-ID resolver"
     )]
-    pub async fn render_mls_channel_plain_text(
+    pub(crate) async fn render_mls_channel_plain_text(
         &mut self,
         item: &SealedInboxItemDto,
         dec: &DecryptedInboxItem,
@@ -2148,7 +2213,7 @@ impl InboxDecryptContext {
     /// identically to plain-text `hgy inbox`. With `want_plaintext`, an item no mute matches
     /// is also returned decrypted, from the same single in-memory decryption, for the caller to
     /// screen with `[post_decrypt]` and add as `fenced` beside the sealed fields.
-    pub fn evaluate_mls_channel_mute_read_only(
+    pub(crate) fn evaluate_mls_channel_mute_read_only(
         item: &SealedInboxItemDto,
         mls_snapshot: Option<&ReadOnlyMlsSnapshot>,
         mls_groups: &mut HashMap<String, MlsGroup>,
@@ -2771,7 +2836,11 @@ pub enum ClaimedMlsRead {
     /// Another step (usually the groups worker, reading that group) holds the MLS state lock: the
     /// claim is handed back, and the worker delivers the message from its own read.
     Locked,
-    /// Not readable on this device (read before, gone, no state): hg's pointer line.
+    /// This device already decrypted this message locally (`SecretReuseError` /
+    /// `CannotDecryptOwnMessage`, or `TooDistantInThePast` backed by local decryption evidence)
+    /// and no cached plaintext remains.
+    AlreadyDecryptedLocally,
+    /// Not readable on this device (prior epoch, skipped generation, gone, no state): hg's pointer line.
     NotReadable,
 }
 
@@ -2782,7 +2851,10 @@ pub enum MlsReplayRead {
     /// Decrypted cleanly (or read back) on this device, but holds no callback text (e.g. a
     /// reaction or empty body).
     NoText,
-    /// This device already read it or can no longer decrypt it (prior epoch / ratchet passed):
+    /// This device already decrypted this message locally (`SecretReuseError` /
+    /// `CannotDecryptOwnMessage`, or `TooDistantInThePast` backed by local decryption evidence).
+    AlreadyDecryptedLocally,
+    /// This device can no longer decrypt it (prior epoch / skipped past generation / scheduled DM):
     /// non-burned messages send hg's pointer to the read command; burned messages whose server
     /// copy is gone are kept as failed instead of acknowledging a pointer.
     Passed,
@@ -2883,6 +2955,7 @@ impl MlsReadOnlyBatch {
         Ok(match self.replay_sealed(opts, ks, pass, item)? {
             MlsReplayRead::Readable(decrypted) => Some(decrypted),
             MlsReplayRead::NoText
+            | MlsReplayRead::AlreadyDecryptedLocally
             | MlsReplayRead::Passed
             | MlsReplayRead::Gone
             | MlsReplayRead::Unavailable => None,
@@ -2909,11 +2982,18 @@ impl MlsReadOnlyBatch {
         }
         let read = match self.replay_sealed(opts, ks, pass, item)? {
             MlsReplayRead::Passed => self.replay_cached(opts, ks, pass, group_id, msg_id)?,
+            MlsReplayRead::AlreadyDecryptedLocally => {
+                match self.replay_cached(opts, ks, pass, group_id, msg_id)? {
+                    MlsReplayRead::Gone => MlsReplayRead::AlreadyDecryptedLocally,
+                    other => other,
+                }
+            }
             other => other,
         };
         Ok(match read {
             MlsReplayRead::Readable(decrypted) => ClaimedMlsRead::Readable(decrypted),
             MlsReplayRead::Unavailable if self.lock_blocked => ClaimedMlsRead::Locked,
+            MlsReplayRead::AlreadyDecryptedLocally => ClaimedMlsRead::AlreadyDecryptedLocally,
             _ => ClaimedMlsRead::NotReadable,
         })
     }
@@ -2955,8 +3035,10 @@ impl MlsReadOnlyBatch {
                 }
                 .readable()
                 .map_or(MlsReplayRead::NoText, MlsReplayRead::Readable),
+                ReadOnlyMlsDecryptOutcome::AlreadyDecryptedLocally => {
+                    MlsReplayRead::AlreadyDecryptedLocally
+                }
                 ReadOnlyMlsDecryptOutcome::PriorEpoch(_)
-                | ReadOnlyMlsDecryptOutcome::AlreadyDecryptedLocally
                 | ReadOnlyMlsDecryptOutcome::PastGenerationUnreadable
                 | ReadOnlyMlsDecryptOutcome::ScheduledDmExporter => MlsReplayRead::Passed,
                 ReadOnlyMlsDecryptOutcome::Unavailable => MlsReplayRead::Unavailable,
@@ -3042,28 +3124,56 @@ fn mls_state_lock_is_held(opts: &GlobalOpts) -> bool {
     matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
 }
 
+fn mls_pointer_read_command(
+    route: &str,
+    lane: &str,
+    group: Option<&str>,
+    dm_id: Option<&str>,
+) -> String {
+    match group {
+        Some(g) if route == "on_group_message" => format!("hgy group read {g}"),
+        Some(g) if lane == "dm" => {
+            if let Some(dm) = dm_id.filter(|d| parse_typed_id(IdKind::Dm, d).is_ok()) {
+                format!("hgy dm read {dm}")
+            } else {
+                format!("hgy dm read {g}")
+            }
+        }
+        Some(g) => format!("hgy group read {g}"),
+        None => "hgy inbox --json".to_string(),
+    }
+}
+
 /// What `hgy watch` shows for an `mls_group` item it can't decrypt in memory: hgy's own line,
 /// built from the item's checked IDs, naming the command that reads it.
 #[must_use]
 pub fn mls_watch_pointer_text(item: &SealedInboxItemDto, route: &str) -> String {
+    mls_watch_pointer_text_for(item, route, None, false)
+}
+
+/// Variant of [`mls_watch_pointer_text`] that accepts a resolved user-facing `dm_id` (`dm_...`)
+/// and distinguishes [`MlsReplayRead::AlreadyDecryptedLocally`] from truly unreadable states.
+#[must_use]
+pub fn mls_watch_pointer_text_for(
+    item: &SealedInboxItemDto,
+    route: &str,
+    dm_id: Option<&str>,
+    already_decrypted_locally: bool,
+) -> String {
     let group = item
         .context_id
         .as_deref()
         .filter(|g| parse_typed_id(IdKind::Channel, g).is_ok());
     let event = Some(item.event_id.as_str()).filter(|e| parse_typed_id(IdKind::Event, e).is_ok());
-    let command = match group {
-        Some(g) if route == "on_group_message" => format!("hgy group read {g}"),
-        Some(g) if item.lane == "dm" => format!("hgy dm read {g}"),
-        Some(g) => format!("hgy group read {g}"),
-        None => "hgy inbox --json".to_string(),
+    let command = mls_pointer_read_command(route, &item.lane, group, dm_id);
+    let reason = if already_decrypted_locally {
+        "already decrypted locally"
+    } else {
+        "this device can't decrypt it here"
     };
     match event {
-        Some(e) => format!(
-            "Encrypted message {e}: this device can't decrypt it here. Read it with: {command}"
-        ),
-        None => {
-            format!("Encrypted message: this device can't decrypt it here. Read it with: {command}")
-        }
+        Some(e) => format!("Encrypted message {e}: {reason}. Read it with: {command}"),
+        None => format!("Encrypted message: {reason}. Read it with: {command}"),
     }
 }
 
@@ -3072,21 +3182,31 @@ pub fn mls_watch_pointer_text(item: &SealedInboxItemDto, route: &str) -> String 
 /// sealed envelope.
 #[must_use]
 pub fn mls_replay_pointer_text(route: &str, lane: &str, group_id: &str, event_id: &str) -> String {
+    mls_replay_pointer_text_for(route, lane, group_id, None, event_id, false)
+}
+
+/// Variant of [`mls_replay_pointer_text`] that accepts a resolved user-facing `dm_id` (`dm_...`)
+/// and distinguishes [`MlsReplayRead::AlreadyDecryptedLocally`] from truly unreadable states.
+#[must_use]
+pub fn mls_replay_pointer_text_for(
+    route: &str,
+    lane: &str,
+    group_id: &str,
+    dm_id: Option<&str>,
+    event_id: &str,
+    already_decrypted_locally: bool,
+) -> String {
     let group = Some(group_id).filter(|g| parse_typed_id(IdKind::Channel, g).is_ok());
     let event = Some(event_id).filter(|e| parse_typed_id(IdKind::Event, e).is_ok());
-    let command = match group {
-        Some(g) if route == "on_group_message" => format!("hgy group read {g}"),
-        Some(g) if lane == "dm" => format!("hgy dm read {g}"),
-        Some(g) => format!("hgy group read {g}"),
-        None => "hgy inbox --json".to_string(),
+    let command = mls_pointer_read_command(route, lane, group, dm_id);
+    let reason = if already_decrypted_locally {
+        "already decrypted locally"
+    } else {
+        "this device already read it or can no longer decrypt it"
     };
     match event {
-        Some(e) => format!(
-            "Encrypted message {e}: this device already read it or can no longer decrypt it. Read it with: {command}"
-        ),
-        None => format!(
-            "Encrypted message: this device already read it or can no longer decrypt it. Read it with: {command}"
-        ),
+        Some(e) => format!("Encrypted message {e}: {reason}. Read it with: {command}"),
+        None => format!("Encrypted message: {reason}. Read it with: {command}"),
     }
 }
 

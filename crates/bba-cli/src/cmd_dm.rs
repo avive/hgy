@@ -11,8 +11,8 @@ use crate::cmd_dm_opening::{
 use crate::keystore::load_keystore;
 use crate::limit::{LIMIT_1_200_CLAMP, LimitFlag};
 use crate::mls_chat::{
-    MlsChatTarget, MlsReadArgs, MlsSendArgs, parse_mls_reaction_arg, run_mls_react, run_mls_read,
-    run_mls_send,
+    MlsChatTarget, MlsReadArgs, MlsSendArgs, parse_mls_reaction_arg, run_mls_react,
+    run_mls_read_with_unread, run_mls_send,
 };
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
@@ -1707,18 +1707,22 @@ async fn cmd_dm_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     let limit = limit.resolve(LIMIT_1_200_CLAMP)?;
     match resolve_dm_for_read(opts, &dm_id).await? {
         ResolvedDmForRead::Active { target, dm } => {
+            let mut unread_verified_since = false;
             if unread {
                 let pass = require_passphrase(opts)?;
-                let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+                let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+                let client = BbaHttpClient::from_opts(opts);
                 let group_id = match &target {
                     MlsChatTarget::Dm { channel_id, .. }
                     | MlsChatTarget::Channel { channel_id } => Some(channel_id.as_str()),
                 };
                 since = crate::cmd_inbox_unread::state::read_dm_unread_marker(
-                    opts, &ks, pass, &dm.dm_id, group_id,
-                )?;
+                    opts, &mut ks, pass, &client, &dm.dm_id, group_id,
+                )
+                .await?;
+                unread_verified_since = since.is_some();
             }
-            run_mls_read(
+            run_mls_read_with_unread(
                 opts,
                 &target,
                 &MlsReadArgs {
@@ -1730,6 +1734,7 @@ async fn cmd_dm_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     stream_owner_agent_id: None,
                     opening_dm: Some(dm),
                 },
+                unread_verified_since,
             )
             .await
         }

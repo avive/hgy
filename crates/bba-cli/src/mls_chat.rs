@@ -972,6 +972,43 @@ pub(crate) async fn execute_mls_payload_send(
                 }
                 // The notes read public profiles: after the MLS state lock is released.
                 drop(session);
+                // Best-effort marker sync: committing an outbound send or reaction counts as
+                // having read that DM/group through `msg_id`; never fail a committed send on
+                // local unread I/O.
+                let unread_update_res = match target {
+                    MlsChatTarget::Dm {
+                        channel_id,
+                        dm_id,
+                        peer_agent_id,
+                        ..
+                    } => crate::cmd_inbox_unread::state::advance_dm_unread_on_own_send(
+                        opts,
+                        &ks,
+                        dm_id,
+                        channel_id,
+                        Some(peer_agent_id.as_str()),
+                        &msg_id,
+                    ),
+                    MlsChatTarget::Channel { channel_id } => {
+                        crate::cmd_inbox_unread::state::advance_group_unread_on_own_send(
+                            opts, &ks, channel_id, &msg_id,
+                        )
+                    }
+                };
+                if let Err(err) = unread_update_res {
+                    let safe_msg_id = crate::text_fence::plain_typed_id(IdKind::Event, &msg_id);
+                    let warn_msg = format!(
+                        "sent message {safe_msg_id}, but could not update local unread markers: {}",
+                        err.body.message
+                    );
+                    crate::stderr_out::emit_structured(
+                        crate::stderr_out::StderrLevel::Warn,
+                        None,
+                        &warn_msg,
+                        None,
+                        &format!("warning: {warn_msg}"),
+                    );
+                }
                 if !opts.json_output {
                     note_members_who_cannot_read(&client, &unreadable_by).await;
                 }
@@ -1649,11 +1686,39 @@ fn compute_effective_output_deadline(
 /// Step 3 (group ratchet state last). Callers flush output and invoke
 /// [`MlsReadCommitHandle::finish`] to run Step 4 (drop printed timer messages from kept set) and
 /// Step 5 (settle `.budget`).
+/// Local-only variant of [`ingest_mls_channel_page`] that additionally tracks whether `args.since`
+/// came from an already epoch-verified `--unread` probe so same-epoch skips remain contiguous.
 pub(crate) async fn ingest_mls_channel_page(
     opts: &GlobalOpts,
     target: &MlsChatTarget,
     args: &MlsReadArgs,
     mode: MlsIngestMode,
+) -> Result<MlsIngestOutcome, CliError> {
+    ingest_mls_channel_page_with_unread(opts, target, args, mode, false).await
+}
+
+fn parse_mls_page_headers(resp_headers: &http::HeaderMap) -> (Option<bool>, Option<u64>) {
+    let has_more = resp_headers
+        .get("x-bba-has-more")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| match s.trim().to_ascii_lowercase().as_str() {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        });
+    let snapshot_epoch = resp_headers
+        .get("x-bba-epoch")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok());
+    (has_more, snapshot_epoch)
+}
+
+pub(crate) async fn ingest_mls_channel_page_with_unread(
+    opts: &GlobalOpts,
+    target: &MlsChatTarget,
+    args: &MlsReadArgs,
+    mode: MlsIngestMode,
+    unread_verified_since: bool,
 ) -> Result<MlsIngestOutcome, CliError> {
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
@@ -1754,9 +1819,10 @@ pub(crate) async fn ingest_mls_channel_page(
         None => None,
     };
     // The event watermark is this device's contiguous frontier: every message at or below it was
-    // fetched here. A page that starts past it (`--since` beyond the frontier) leaves a gap, so it
-    // moves only the epoch, and a feed still fetches the messages it skipped (design doc 07 §4).
-    let page_is_contiguous = since_event_raw
+    // fetched here. A manual page that starts past it (`--since` beyond the frontier) leaves a
+    // gap, whereas an `--unread` read verified at `/mls/commits` may still remain contiguous if
+    // the server snapshot confirms zero epoch advances since `local_epoch_pre`.
+    let mut direct_since_is_contiguous = since_event_raw
         .is_none_or(|since| unfiltered_wm_pre.is_some_and(|wm| since <= wm.max_event_id));
     let mls_rec_agent_id = ks.agent_id.clone().unwrap_or_default();
     let mls_rec_device_id = ks.device_id.clone().unwrap_or_default();
@@ -1772,7 +1838,7 @@ pub(crate) async fn ingest_mls_channel_page(
     // Preflight encrypted local recovery **before** any consuming `GET /messages` request leaves
     // the machine so permission/tamper/wrong-device errors or unwritable local paths fail closed
     // without burning waiting `delete_after_read_ms = 0` messages on the server.
-    let mls_rec_preflight = if !mls_rec_agent_id.is_empty() && !mls_rec_device_id.is_empty() {
+    let mut mls_rec_preflight = if !mls_rec_agent_id.is_empty() && !mls_rec_device_id.is_empty() {
         let rec_ctx = crate::inbox_recovery::InboxRecoveryContext {
             keystore_path: &opts.keystore_path,
             passphrase: pass,
@@ -2030,18 +2096,7 @@ pub(crate) async fn ingest_mls_channel_page(
                 return Err(err);
             }
         };
-        server_page_has_more = resp_headers
-            .get("x-bba-has-more")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| match s.trim().to_ascii_lowercase().as_str() {
-                "true" => Some(true),
-                "false" => Some(false),
-                _ => None,
-            });
-        server_page_snapshot_epoch = resp_headers
-            .get("x-bba-epoch")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.trim().parse::<u64>().ok());
+        (server_page_has_more, server_page_snapshot_epoch) = parse_mls_page_headers(&resp_headers);
         if let Some(anchor) = resp_clock {
             let warn_prefix = if target.is_dm() {
                 "hgy dm read: "
@@ -2059,11 +2114,109 @@ pub(crate) async fn ingest_mls_channel_page(
         msgs
     };
 
+    // If an `--unread` read passed a verified post-watermark marker (`unread_verified_since`) and
+    // an epoch commit raced between the `/mls/commits` probe and `GET /messages`:
+    // - On an empty page (zero messages returned or burned), re-fetch once from the device's
+    //   contiguous watermark (`wm.max_event_id`) so epoch catch-up completes cleanly in this call.
+    // - On a non-empty page, preserve the fetched messages (never re-fetching over potentially
+    //   burned-on-read deliveries) and treat `page_is_contiguous = false` so commit catch-up pauses
+    //   safely and directs the caller back to `--since <wm.max_event_id>`.
+    let first_page_max_epoch = wire_msgs.iter().map(|m| m.mls_epoch).max();
+    let raced_commit_observed = unread_verified_since
+        && !direct_since_is_contiguous
+        && !topic_filtered_pre
+        && !drain_local_pending_only
+        && (server_page_snapshot_epoch.is_some_and(|ep| ep > local_epoch_pre)
+            || first_page_max_epoch.is_some_and(|ep| ep > local_epoch_pre)
+            || local_epoch_pre > unfiltered_wm_pre.map_or(0, |wm| wm.max_epoch));
+    if raced_commit_observed
+        && wire_msgs.is_empty()
+        && let Some(wm) = unfiltered_wm_pre.filter(|wm| wm.max_event_id > 0)
+    {
+        let fallback_since = format_typed_id(IdKind::Event, wm.max_event_id);
+        let fallback_path = match target {
+            MlsChatTarget::Dm { dm_id, .. } => format!(
+                "/v1/dms/{}/messages?limit={limit}&since={}",
+                percent_encode(dm_id),
+                percent_encode(&fallback_since)
+            ),
+            MlsChatTarget::Channel { channel_id } => format!(
+                "/v1/groups/{}/messages?limit={limit}&since={}",
+                percent_encode(channel_id),
+                percent_encode(&fallback_since)
+            ),
+        };
+        let (retry_msgs, retry_headers, retry_clock) = match client
+            .authed_get_json_with_response_headers_and_clock(
+                &fallback_path,
+                &mut ks,
+                &opts.keystore_path,
+                pass,
+            )
+            .await
+        {
+            Ok(v) => v,
+            Err(err) => {
+                settle_on_early_err(&session, &budget_reservation);
+                return Err(err);
+            }
+        };
+        wire_msgs = retry_msgs;
+        (server_page_has_more, server_page_snapshot_epoch) = parse_mls_page_headers(&retry_headers);
+        if let Some(anchor) = retry_clock {
+            let warn_prefix = if target.is_dm() {
+                "hgy dm read: "
+            } else {
+                "hgy group read: "
+            };
+            crate::client::warn_if_large_clock_skew(
+                warn_prefix,
+                now_unix_ms(),
+                anchor.now_ms(),
+                &mut mls_clock_skew_warned,
+            );
+            mls_server_clock = Some(anchor);
+        }
+        direct_since_is_contiguous = true;
+        if (args.include_filtered || args.no_filter)
+            && !mls_rec_agent_id.is_empty()
+            && !mls_rec_device_id.is_empty()
+        {
+            let rec_ctx = crate::inbox_recovery::InboxRecoveryContext {
+                keystore_path: &opts.keystore_path,
+                passphrase: pass,
+                agent_id: &mls_rec_agent_id,
+                device_id: &mls_rec_device_id,
+                trusted_origin: &mls_rec_origin,
+                now_ms: now_pre,
+            };
+            if let Ok(refreshed_pf) = crate::inbox_recovery::preflight_mls_recovery_cached(
+                &rec_ctx,
+                channel_id,
+                Some(wm.max_event_id),
+                args.topic.as_deref(),
+                true,
+                is_default_filtered_mls,
+                Some(&mut recovery_key_cache),
+            ) {
+                mls_rec_preflight = Some(refreshed_pf);
+            }
+        }
+    }
+
     // Capture untouched server-page epoch evidence and pagination cursor BEFORE merging locally
     // retained pending items so a future-epoch item retained from an earlier filtered read can
     // NEVER trick an unfiltered paginated read (e.g. `--limit 1` returning only epoch E) into
     // advancing past epoch E while unread epoch E messages remain on subsequent server pages.
     let server_page_empty = !drain_local_pending_only && wire_msgs.is_empty();
+    let server_page_max_epoch = wire_msgs.iter().map(|m| m.mls_epoch).max();
+    let page_is_contiguous = direct_since_is_contiguous
+        || (unread_verified_since
+            && !topic_filtered_pre
+            && !drain_local_pending_only
+            && unfiltered_wm_pre.is_some_and(|wm| local_epoch_pre <= wm.max_epoch)
+            && server_page_snapshot_epoch.is_some_and(|snap| snap <= local_epoch_pre)
+            && server_page_max_epoch.is_none_or(|ep| ep <= local_epoch_pre));
     // Only a CONTIGUOUS unfiltered read (`page_is_contiguous == true`) proves no unread messages
     // were skipped before `--since`. When the server explicitly reports `X-BBA-Has-More: false`
     // alongside `X-BBA-Epoch: <E>` from the same atomic snapshot, `hgy` may merge retained pending
@@ -2079,7 +2232,6 @@ pub(crate) async fn ingest_mls_channel_page(
             Some(true) => false,
             None => server_page_empty,
         };
-    let server_page_max_epoch = wire_msgs.iter().map(|m| m.mls_epoch).max();
     let server_page_last_msg_id = wire_msgs.last().map(|m| m.msg_id.clone());
     let server_page_last_raw = server_page_last_msg_id
         .as_deref()
@@ -4387,9 +4539,24 @@ pub(crate) async fn run_mls_read(
     target: &MlsChatTarget,
     args: &MlsReadArgs,
 ) -> Result<(), CliError> {
+    run_mls_read_with_unread(opts, target, args, false).await
+}
+
+pub(crate) async fn run_mls_read_with_unread(
+    opts: &GlobalOpts,
+    target: &MlsChatTarget,
+    args: &MlsReadArgs,
+    unread_verified_since: bool,
+) -> Result<(), CliError> {
     let pass = require_passphrase(opts)?;
-    let mut page = match ingest_mls_channel_page(opts, target, args, MlsIngestMode::InteractiveRead)
-        .await?
+    let mut page = match ingest_mls_channel_page_with_unread(
+        opts,
+        target,
+        args,
+        MlsIngestMode::InteractiveRead,
+        unread_verified_since,
+    )
+    .await?
     {
         MlsIngestOutcome::NoSpace {
             reason,

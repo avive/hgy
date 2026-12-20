@@ -142,8 +142,9 @@ pub use hooks_runtime::{
     resolve_authoritative_payment_details, resolve_watch_route_name,
 };
 pub use inbox_decrypt::{
-    is_mls_past_generation_error, is_mls_secret_reuse_or_own_error, mls_replay_pointer_text,
-    mls_watch_pointer_text, sealed_mls_item_for_replay,
+    InboxDecryptContext, is_mls_past_generation_error, is_mls_secret_reuse_or_own_error,
+    mls_replay_pointer_text, mls_replay_pointer_text_for, mls_watch_pointer_text,
+    mls_watch_pointer_text_for, sealed_mls_item_for_replay,
 };
 pub use text_fence::{
     format_cents_decimal, is_safe_iso_date, is_two_decimal_currency, plain_any_typed_id,

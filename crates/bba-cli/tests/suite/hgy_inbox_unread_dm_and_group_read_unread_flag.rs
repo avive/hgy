@@ -7,8 +7,8 @@
 use crate::common::unread_mock_server::{
     TestResult, UnreadMockConfig, UnreadMockServer, make_dm_mls_inbox_item_with_msg,
     make_dm_opening_inbox_item, make_dm_view, make_following_item, make_group_meta_item,
-    make_sealed_alert_item, repin_and_save_keystore, run_hgy, seed_enrolled_agent,
-    seed_mls_unfiltered_watermarks, unread_temp_dir, write_private,
+    make_mls_commit_view, make_sealed_alert_item, make_signed_group_info, repin_and_save_keystore,
+    run_hgy, seed_enrolled_agent, seed_mls_unfiltered_watermarks, unread_temp_dir, write_private,
 };
 use bba_proto::{DmStatus, ExportGroupMembershipDto, IdKind, format_typed_id};
 use serde_json::{Value, json};
@@ -177,9 +177,10 @@ async fn dm_group_read_unread_uses_saved_ack_marker_and_plain_reads_never_auto_a
         "cold group read --unread without device MLS watermark must omit since=: {grp_cold_reqs:?}"
     );
 
-    // 3b. Seed `mls-state.enc` with device watermarks STRICTLY LOWER than the ack markers (as when
-    //     an agent ran `inbox --unread --ack` before reading) -> `--unread` MUST clamp to the lower
-    //     device MLS cursor (`dm_lower_evt` / `grp_lower_evt`)!
+    // 3b. Seed `mls-state.enc` with device watermarks STRICTLY LOWER than the ack markers
+    //     (as when an agent ran `inbox --unread --ack` before reading). When NO epoch commit
+    //     exists after `dev_epoch = 1`, `--unread` starts right after the ack marker
+    //     (`dm_mls_evt` / `grp_marker_evt`)!
     let dm_lower_raw = 94_003u64;
     let grp_lower_raw = 94_007u64;
     let dm_lower_evt = format_typed_id(IdKind::Event, dm_lower_raw);
@@ -192,7 +193,7 @@ async fn dm_group_read_unread_uses_saved_ack_marker_and_plain_reads_never_auto_a
         &[(&dm_grp_id, 1, dm_lower_raw), (&grp_id, 1, grp_lower_raw)],
     )?;
 
-    let dm_read_clamped = run_hgy(
+    let dm_read_no_commit = run_hgy(
         &dir,
         &url,
         &ks_path,
@@ -201,16 +202,16 @@ async fn dm_group_read_unread_uses_saved_ack_marker_and_plain_reads_never_auto_a
         &[],
     )
     .await?;
-    assert!(dm_read_clamped.status.success());
-    let dm_clamped_reqs = srv.drain_requests();
+    assert!(dm_read_no_commit.status.success());
+    let dm_no_commit_reqs = srv.drain_requests();
     assert!(
-        dm_clamped_reqs
+        dm_no_commit_reqs
             .iter()
-            .any(|(_, t)| t.contains("/messages?") && t.contains(&format!("since={dm_lower_evt}"))),
-        "dm read --unread must clamp to lower device MLS cursor ({dm_lower_evt}): {dm_clamped_reqs:?}"
+            .any(|(_, t)| t.contains("/messages?") && t.contains(&format!("since={dm_mls_evt}"))),
+        "dm read --unread with zero epoch commits must start right after ack marker ({dm_mls_evt}): {dm_no_commit_reqs:?}"
     );
 
-    let grp_read_clamped = run_hgy(
+    let grp_read_no_commit = run_hgy(
         &dir,
         &url,
         &ks_path,
@@ -219,15 +220,125 @@ async fn dm_group_read_unread_uses_saved_ack_marker_and_plain_reads_never_auto_a
         &[],
     )
     .await?;
-    assert!(grp_read_clamped.status.success());
-    let grp_clamped_reqs = srv.drain_requests();
+    assert!(grp_read_no_commit.status.success());
+    let grp_no_commit_reqs = srv.drain_requests();
+    assert!(
+        grp_no_commit_reqs.iter().any(|(_, t)| {
+            t.contains(&format!("/v1/groups/{grp_id}/messages?"))
+                && t.contains(&format!("since={grp_marker_evt}"))
+        }),
+        "group read --unread with zero epoch commits must start right after ack marker ({grp_marker_evt}): {grp_no_commit_reqs:?}"
+    );
+
+    // 3b-commit. Negative commit guard: when an epoch commit (or pruned epoch history) exists
+    //     after `dev_epoch = 1`, `--unread` MUST fall back to the lower device MLS cursor
+    //     (`dm_lower_evt` / `grp_lower_evt`) so commit catch-up is NEVER skipped!
+    let mut commit_cfg = UnreadMockConfig {
+        agent_id: self_agent.clone(),
+        device_id: self_device.clone(),
+        active_dms: vec![make_dm_view(
+            &dm_id,
+            &peer_id,
+            &self_agent,
+            DmStatus::Active,
+            Some(&dm_grp_id),
+        )],
+        ..UnreadMockConfig::default()
+    };
+    let peer_dev_id = format_typed_id(IdKind::Device, 59_011);
+    let grp_pub_id = format_typed_id(IdKind::Agent, 59_002);
+    let grp_pub_dev_id = format_typed_id(IdKind::Device, 59_012);
+    let (dm_gi, dm_keys) = make_signed_group_info(&dm_grp_id, &peer_id, &peer_dev_id, 2)?;
+    let (grp_gi, grp_keys) = make_signed_group_info(&grp_id, &grp_pub_id, &grp_pub_dev_id, 2)?;
+    commit_cfg
+        .agent_keys_by_agent
+        .insert(peer_id.clone(), dm_keys);
+    commit_cfg.agent_keys_by_agent.insert(grp_pub_id, grp_keys);
+    commit_cfg
+        .group_info_by_group
+        .insert(dm_grp_id.clone(), dm_gi);
+    commit_cfg
+        .group_info_by_group
+        .insert(grp_id.clone(), grp_gi);
+    commit_cfg.group_commits_by_group.insert(
+        dm_grp_id.clone(),
+        vec![make_mls_commit_view(&dm_grp_id, 2, &peer_id, &peer_dev_id)],
+    );
+    commit_cfg.pruned_commit_groups.insert(grp_id.clone());
+    let mut srv_commit = UnreadMockServer::start_http(commit_cfg).await?;
+    let url_commit = srv_commit.http_url();
+    let mut state_v: Value = serde_json::from_slice(&fs::read(&state_path)?)?;
+    state_v["server_url"] = json!(url_commit);
+    write_private(
+        &state_path,
+        serde_json::to_string_pretty(&state_v)?.as_bytes(),
+    )?;
+    let _ = fs::remove_file(dir.join("mls-state.enc"));
+    let _ = fs::remove_dir_all(dir.join("mls-state.enc.groups"));
+    let (ks_c, pass_c) = repin_and_save_keystore(&dir, &mut ks_final, &url_commit, "ru-pass")?;
+    seed_mls_unfiltered_watermarks(
+        &ks_c,
+        &ks_final,
+        &url_commit,
+        "ru-pass",
+        &[(&dm_grp_id, 1, dm_lower_raw), (&grp_id, 1, grp_lower_raw)],
+    )?;
+
+    let dm_read_clamped = run_hgy(
+        &dir,
+        &url_commit,
+        &ks_c,
+        &pass_c,
+        &["--json", "dm", "read", &dm_id, "--unread"],
+        &[],
+    )
+    .await?;
+    assert!(
+        dm_read_clamped.status.success(),
+        "dm read --unread with commit failed: {}",
+        String::from_utf8_lossy(&dm_read_clamped.stderr)
+    );
+    let dm_clamped_reqs = srv_commit.drain_requests();
+    assert!(
+        dm_clamped_reqs
+            .iter()
+            .any(|(_, t)| t.contains("/messages?") && t.contains(&format!("since={dm_lower_evt}"))),
+        "dm read --unread with epoch commit after dev_epoch must fall back to device cursor ({dm_lower_evt}): {dm_clamped_reqs:?}"
+    );
+
+    let grp_read_clamped = run_hgy(
+        &dir,
+        &url_commit,
+        &ks_c,
+        &pass_c,
+        &["--json", "group", "read", &grp_id, "--unread"],
+        &[],
+    )
+    .await?;
+    assert!(
+        grp_read_clamped.status.success(),
+        "group read --unread with pruned commits failed: {}",
+        String::from_utf8_lossy(&grp_read_clamped.stderr)
+    );
+    let grp_clamped_reqs = srv_commit.drain_requests();
     assert!(
         grp_clamped_reqs.iter().any(|(_, t)| {
             t.contains(&format!("/v1/groups/{grp_id}/messages?"))
                 && t.contains(&format!("since={grp_lower_evt}"))
         }),
-        "group read --unread must clamp to lower device MLS cursor ({grp_lower_evt}): {grp_clamped_reqs:?}"
+        "group read --unread with X-BBA-Epoch-Pruned must fall back to device cursor ({grp_lower_evt}): {grp_clamped_reqs:?}"
     );
+    srv_commit.shutdown().await;
+
+    // Rebind back to main `srv` for steps 3c..6.
+    state_v["server_url"] = json!(url);
+    write_private(
+        &state_path,
+        serde_json::to_string_pretty(&state_v)?.as_bytes(),
+    )?;
+    let _ = fs::remove_file(dir.join("mls-state.enc"));
+    let _ = fs::remove_dir_all(dir.join("mls-state.enc.groups"));
+    let (ks_path, pass_path) = repin_and_save_keystore(&dir, &mut ks_final, &url, "ru-pass")?;
 
     // 3c. Now seed `mls-state.enc` with device watermarks AT/ABOVE the ack markers -> `dm read
     //     --unread` sends `since=<dm_mls_evt>` (NOT `dm_inbox_evt`!) and `group read --unread`
@@ -367,10 +478,10 @@ async fn dm_group_read_unread_uses_saved_ack_marker_and_plain_reads_never_auto_a
     Ok(())
 }
 
-/// Item 3 + Codex #1: `hgy inbox --unread --ack` suggests `hgy dm read <id> --since <pre-ack>` and
-/// `hgy group read <id> --since <pre-ack>` (clamped to the device MLS read cursor, or plain
-/// `hgy dm read <id>` / `hgy group read <id>` when no prior cursor exists) instead of `--unread`,
-/// so running the printed command right after `--unread --ack` still fetches the messages.
+/// `hgy inbox --unread --ack` suggests `hgy dm read <id> --unread` and
+/// `hgy group read <id> --unread` whenever a prior explicit-ack marker exists (and `dm read` /
+/// `group read --unread` itself enforces epoch-commit catch-up safety before starting after the
+/// ack marker).
 #[tokio::test]
 async fn inbox_unread_next_commands_use_pre_ack_since_cursor_never_unread_flag() -> TestResult {
     let dir = unread_temp_dir("next-cmd-since")?;
@@ -382,7 +493,6 @@ async fn inbox_unread_next_commands_use_pre_ack_since_cursor_never_unread_flag()
     let dm_prev_raw = 94_500u64;
     let grp_prev_raw = 94_510u64;
     let dm_prev_evt = format_typed_id(IdKind::Event, dm_prev_raw);
-    let grp_prev_evt = format_typed_id(IdKind::Event, grp_prev_raw);
     let dm_new_msg = format_typed_id(IdKind::Event, 94_600);
     let dm_new_inbox = format_typed_id(IdKind::Event, 94_601);
     let grp_new_evt = format_typed_id(IdKind::Event, 94_610);
@@ -493,13 +603,13 @@ async fn inbox_unread_next_commands_use_pre_ack_since_cursor_never_unread_flag()
     assert_eq!(v["acked"], true, "{v}");
     assert_eq!(
         v["dms"][0]["next_command"],
-        format!("hgy dm read {dm_id} --since {dm_prev_evt}"),
-        "DM next_command must use pre-ack --since cursor, never --unread: {v}"
+        format!("hgy dm read {dm_id} --unread"),
+        "F53: DM next_command with prior marker must point to `hgy dm read <dm_id> --unread`: {v}"
     );
     assert_eq!(
         v["groups"][0]["next_command"],
-        format!("hgy group read {grp_id} --since {grp_prev_evt}"),
-        "Group next_command must clamp to lower device MLS cursor ({grp_prev_evt}): {v}"
+        format!("hgy group read {grp_id} --unread"),
+        "F53: Group next_command with prior marker must point to `hgy group read <grp_id> --unread`: {v}"
     );
 
     srv.shutdown().await;
@@ -513,8 +623,8 @@ async fn inbox_unread_next_commands_use_pre_ack_since_cursor_never_unread_flag()
 /// freeze the established DM's own contiguous `read_mls_event_id` / `read_inbox_event_id` across
 /// subsequent ordinary messages: after acknowledging the established DM, receiving an unrelated
 /// pending DM request, reading+acking 50 ordinary messages, and receiving message #51, the
-/// suggested command MUST be `hgy dm read <dm_id> --since <msg_50>` (never `--since <msg_0>`), and
-/// `hgy dm read <dm_id> --unread` must likewise send `since=<msg_50>`. Meanwhile a DM that DOES
+/// suggested command MUST be `hgy dm read <dm_id> --unread`, and running `hgy dm read <dm_id>
+/// --unread` must pass `since=<msg_50>` (never `--since <msg_0>`!). Meanwhile a DM that DOES
 /// have its OWN hidden silent message still preserves its own silent gap for `--include-silent`.
 #[tokio::test]
 async fn unrelated_pending_dm_request_does_not_freeze_established_dm_cursor_across_51_messages()
@@ -709,8 +819,8 @@ async fn unrelated_pending_dm_request_does_not_freeze_established_dm_cursor_acro
     srv3.shutdown().await;
 
     // Step 4: Message #51 arrives in `dm_alice`. Suggested `next_command` MUST be
-    // `hgy dm read <dm_alice> --since <msg_50>` (NOT `--since <msg_0>`!), and `dm read --unread`
-    // must likewise pass `since=<msg_50>`!
+    // `hgy dm read <dm_alice> --unread` (since `<msg_50>` was acknowledged), and running
+    // `dm read --unread` must pass `since=<msg_50>` (NOT `<msg_0>`)!
     let mut items_step4 = vec![base_item.clone(), carol_item.clone()];
     items_step4.extend(batch_50.clone());
     items_step4.push(item_51.clone());
@@ -741,8 +851,8 @@ async fn unrelated_pending_dm_request_does_not_freeze_established_dm_cursor_acro
     assert_eq!(v4["dms"][0]["latest_event_id"], msg_51, "{v4}");
     assert_eq!(
         v4["dms"][0]["next_command"],
-        format!("hgy dm read {dm_alice} --since {msg_50}"),
-        "H2: suggested --since must use dm_alice's own msg_50 marker (not msg_0): {v4}"
+        format!("hgy dm read {dm_alice} --unread"),
+        "F53: DM next_command with prior marker uses --unread: {v4}"
     );
 
     let _ = srv4.drain_requests();

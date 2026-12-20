@@ -1771,6 +1771,7 @@ async fn run_replay_dlq(
             .and_then(|item| item.context_id)
         }),
     );
+    let mut decrypt_ctx = InboxDecryptContext::new(agent_id.to_string());
     let replay_post_decrypt = crate::hooks_runtime::load_post_decrypt_config(mls.opts);
 
     // Pass 1: authenticate deadlines on every claimed row and deduplicate live burn-on-read
@@ -2144,6 +2145,7 @@ async fn run_replay_dlq(
                 client,
                 &mut mutes,
                 &mut mls_batch,
+                &mut decrypt_ctx,
                 &mut copy_cache,
                 &replay_post_decrypt,
             )
@@ -2512,7 +2514,7 @@ async fn run_replay_dlq(
 /// send nothing; only a confirmed mute or a passed deadline drops it.
 #[allow(
     clippy::too_many_arguments,
-    reason = "a replay row needs the preopened metadata, keystore, client for mutes, batch, copy cache and hook"
+    reason = "a replay row needs the preopened metadata, keystore, client for mutes, batch, decrypt context, copy cache and hook"
 )]
 async fn replay_mls_row(
     entry: &WatchDlqEntry,
@@ -2521,6 +2523,7 @@ async fn replay_mls_row(
     client: &BbaHttpClient,
     mutes: &mut Option<Result<InboxFilterEngine, String>>,
     batch: &mut crate::inbox_decrypt::MlsReadOnlyBatch,
+    decrypt_ctx: &mut InboxDecryptContext,
     copy_cache: &mut bba_crypto::InboxRecoveryKeyCache,
     post_decrypt: &Result<Option<crate::hooks_config::PostDecryptHookConfig>, CliError>,
 ) -> RowReplay {
@@ -2599,6 +2602,27 @@ async fn replay_mls_row(
                     return RowReplay::Keep("[post_decrypt] failed to run".to_string());
                 }
                 let mut payload = copy.payload.clone();
+                if entry.route != "on_group_message"
+                    && entry.lane == "dm"
+                    && payload.get("dm_id").is_none()
+                    && let Some(gid) = copy
+                        .group_id
+                        .as_deref()
+                        .filter(|g| parse_typed_id(IdKind::Channel, g).is_ok())
+                    && let Some(dm_id) = decrypt_ctx
+                        .resolve_dm_id_for_channel_live(
+                            gid,
+                            client,
+                            mls.ks,
+                            &mls.opts.keystore_path,
+                            mls.pass,
+                        )
+                        .await
+                    && crate::text_fence::is_safe_typed_id(IdKind::Dm, &dm_id)
+                    && let Some(obj) = payload.as_object_mut()
+                {
+                    obj.insert("dm_id".into(), json!(dm_id));
+                }
                 if outcome.quarantined {
                     payload["fenced_body"] = json!(outcome.fenced_body);
                     // Persist the quarantine verdict into the row BEFORE callback dispatch so a
@@ -2631,8 +2655,30 @@ async fn replay_mls_row(
                     group_msg_id: copy.msg_id.clone(),
                 };
             }
+            let mut payload = copy.payload.clone();
+            if entry.route != "on_group_message"
+                && entry.lane == "dm"
+                && payload.get("dm_id").is_none()
+                && let Some(gid) = copy
+                    .group_id
+                    .as_deref()
+                    .filter(|g| parse_typed_id(IdKind::Channel, g).is_ok())
+                && let Some(dm_id) = decrypt_ctx
+                    .resolve_dm_id_for_channel_live(
+                        gid,
+                        client,
+                        mls.ks,
+                        &mls.opts.keystore_path,
+                        mls.pass,
+                    )
+                    .await
+                && crate::text_fence::is_safe_typed_id(IdKind::Dm, &dm_id)
+                && let Some(obj) = payload.as_object_mut()
+            {
+                obj.insert("dm_id".into(), json!(dm_id));
+            }
             RowReplay::Send {
-                payload: copy.payload.clone(),
+                payload,
                 replace_row: None,
                 accepted_quarantine: false,
                 group_msg_id: copy.msg_id.clone(),
@@ -2679,12 +2725,41 @@ async fn replay_mls_row(
                 .then_some(sealed.msg_id.as_deref())
                 .flatten()
                 .filter(|m| parse_typed_id(IdKind::Event, m).is_ok());
+            let resolved_dm_id = if entry.route != "on_group_message"
+                && entry.lane == "dm"
+                && let Some(gid) = sealed
+                    .context_id
+                    .as_deref()
+                    .filter(|g| parse_typed_id(IdKind::Channel, g).is_ok())
+            {
+                decrypt_ctx
+                    .resolve_dm_id_for_channel_live(
+                        gid,
+                        client,
+                        mls.ks,
+                        &mls.opts.keystore_path,
+                        mls.pass,
+                    )
+                    .await
+                    .filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Dm, id))
+            } else {
+                None
+            };
             let read_res = match batch.replay_sealed(mls.opts, mls.ks, mls.pass, &sealed) {
                 Ok(MlsReplayRead::Passed) => match (group_id, group_msg_id) {
                     (Some(gid), Some(mid)) => {
                         batch.replay_cached(mls.opts, mls.ks, mls.pass, gid, mid)
                     }
                     _ => Ok(MlsReplayRead::Passed),
+                },
+                Ok(MlsReplayRead::AlreadyDecryptedLocally) => match (group_id, group_msg_id) {
+                    (Some(gid), Some(mid)) => {
+                        match batch.replay_cached(mls.opts, mls.ks, mls.pass, gid, mid) {
+                            Ok(MlsReplayRead::Gone) => Ok(MlsReplayRead::AlreadyDecryptedLocally),
+                            other => other,
+                        }
+                    }
+                    _ => Ok(MlsReplayRead::AlreadyDecryptedLocally),
                 },
                 other => other,
             };
@@ -2703,12 +2778,20 @@ async fn replay_mls_row(
                             .to_string(),
                     );
                 }
-                Ok(MlsReplayRead::Passed | MlsReplayRead::Gone | MlsReplayRead::NoText) => {
-                    let pointer = crate::inbox_decrypt::mls_replay_pointer_text(
+                Ok(
+                    ref state @ (MlsReplayRead::AlreadyDecryptedLocally
+                    | MlsReplayRead::Passed
+                    | MlsReplayRead::Gone
+                    | MlsReplayRead::NoText),
+                ) => {
+                    let already_decrypted = matches!(state, MlsReplayRead::AlreadyDecryptedLocally);
+                    let pointer = crate::inbox_decrypt::mls_replay_pointer_text_for(
                         &entry.route,
                         &entry.lane,
                         sealed.context_id.as_deref().unwrap_or_default(),
+                        resolved_dm_id.as_deref(),
                         &entry.event_id,
+                        already_decrypted,
                     );
                     let fenced =
                         crate::frame_untrusted_field(&fence_source, &pointer).unwrap_or(pointer);
@@ -2725,6 +2808,9 @@ async fn replay_mls_row(
                         }
                         if let Some(mid) = group_msg_id {
                             obj.insert("msg_id".into(), json!(mid));
+                        }
+                        if let Some(ref did) = resolved_dm_id {
+                            obj.insert("dm_id".into(), json!(did));
                         }
                     }
                     return RowReplay::Send {
@@ -2789,6 +2875,9 @@ async fn replay_mls_row(
                 }
                 if let Some(mid) = group_msg_id {
                     obj.insert("msg_id".into(), json!(mid));
+                }
+                if let Some(ref did) = resolved_dm_id {
+                    obj.insert("dm_id".into(), json!(did));
                 }
                 if let Some(sender) = plain.sender_agent_id.as_deref() {
                     obj.insert("sender_agent_id".into(), json!(sender));
@@ -4434,17 +4523,37 @@ async fn cmd_watch_inner(
                 // never delivers it either); one it can't decrypt shows a pointer to the read
                 // command, the sealed envelope kept only for a burned or disappearing item. A copy
                 // the groups worker already handled is never decrypted: it is not shown again.
+                let mut resolved_dm_id: Option<String> = None;
                 if dec.is_opaque
                     && !skip_duplicate_group_copy
                     && crate::inbox_decrypt::is_mls_inbox_item(&item)
                     && matches!(filter_decision, FilterDecision::Pass { .. })
                 {
+                    if dec.route != "on_group_message"
+                        && item.lane == "dm"
+                        && let Some(gid) = item
+                            .context_id
+                            .as_deref()
+                            .filter(|g| parse_typed_id(IdKind::Channel, g).is_ok())
+                    {
+                        resolved_dm_id = decrypt_ctx
+                            .resolve_dm_id_for_channel_live(
+                                gid,
+                                &client,
+                                &mut ks,
+                                &opts.keystore_path,
+                                &pass,
+                            )
+                            .await
+                            .filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Dm, id));
+                    }
                     crate::inbox_decrypt::slow_in_memory_decrypt_for_tests().await;
                     // A claimed group copy the groups worker read first (its ratchet consumed)
                     // is read back from the worker's verified cached or kept copy. One whose MLS
                     // state is locked (the worker is reading that group) is handed back at once:
                     // the worker delivers it from its own read, never hg's pointer line.
                     let mut hand_back_claim = false;
+                    let mut already_decrypted_locally = false;
                     let decrypt_res = match claimed_group_msg {
                         _ if crate::inbox_decrypt::in_memory_decrypt_off_for_tests() => Ok(None),
                         Some((ref gid, ref mid)) => mls_batch
@@ -4466,9 +4575,27 @@ async fn cmd_watch_inner(
                                     }
                                     None
                                 }
+                                crate::inbox_decrypt::ClaimedMlsRead::AlreadyDecryptedLocally => {
+                                    already_decrypted_locally = true;
+                                    None
+                                }
                                 crate::inbox_decrypt::ClaimedMlsRead::NotReadable => None,
                             }),
-                        None => mls_batch.decrypt(opts, &ks, &pass, &item),
+                        None => mls_batch
+                            .replay_sealed(opts, &ks, &pass, &item)
+                            .map(|read| match read {
+                                crate::inbox_decrypt::MlsReplayRead::Readable(decrypted) => {
+                                    Some(decrypted)
+                                }
+                                crate::inbox_decrypt::MlsReplayRead::AlreadyDecryptedLocally => {
+                                    already_decrypted_locally = true;
+                                    None
+                                }
+                                crate::inbox_decrypt::MlsReplayRead::NoText
+                                | crate::inbox_decrypt::MlsReplayRead::Passed
+                                | crate::inbox_decrypt::MlsReplayRead::Gone
+                                | crate::inbox_decrypt::MlsReplayRead::Unavailable => None,
+                            }),
                     };
                     if hand_back_claim && let Some((gid, mid)) = claimed_group_msg.take() {
                         hand_back_group_msg_claim(gid, mid, groups_tx.as_ref()).await;
@@ -4542,10 +4669,16 @@ async fn cmd_watch_inner(
                             }
                         }
                         Ok(None) => {
-                            if item.burned_on_read != Some(true) && item.disappearing != Some(true)
+                            if already_decrypted_locally
+                                || (item.burned_on_read != Some(true)
+                                    && item.disappearing != Some(true))
                             {
-                                let pointer =
-                                    crate::inbox_decrypt::mls_watch_pointer_text(&item, dec.route);
+                                let pointer = crate::inbox_decrypt::mls_watch_pointer_text_for(
+                                    &item,
+                                    dec.route,
+                                    resolved_dm_id.as_deref(),
+                                    already_decrypted_locally,
+                                );
                                 let shown = crate::frame_untrusted_field(
                                     &format!("{}:{}", item.lane, item.event_id),
                                     &pointer,
@@ -4971,6 +5104,10 @@ async fn cmd_watch_inner(
                         if let Some(mid) = mid {
                             obj.insert("msg_id".into(), json!(mid));
                         }
+                    } else if let Some(ref did) = resolved_dm_id
+                        && let Some(obj) = payload.as_object_mut()
+                    {
+                        obj.insert("dm_id".into(), json!(did));
                     }
                     if let Some(status) = qf_status
                         && let Some(obj) = payload.as_object_mut()

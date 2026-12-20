@@ -18,13 +18,13 @@ use crate::{GlobalOpts, bad_input, keystore_err, require_passphrase};
 use bba_proto::{ErrorCode, IdKind, parse_typed_id};
 use bba_safety::NonceFence;
 use scan::{
-    DEFAULT_MAX_UNREAD_GROUPS, MAX_MAX_UNREAD_GROUPS, MIN_MAX_UNREAD_GROUPS, UnreadReport,
+    AckPlan, DEFAULT_MAX_UNREAD_GROUPS, MAX_MAX_UNREAD_GROUPS, MIN_MAX_UNREAD_GROUPS, UnreadReport,
     run_unread_scan,
 };
 use serde_json::{Value, json};
 use state::{
-    STORED_INBOX_LANES, UnreadStateIdentity, load_unread_state, resolve_unread_state_path,
-    save_unread_state_merged,
+    STORED_INBOX_LANES, UnreadStateFile, UnreadStateIdentity, load_unread_state,
+    resolve_unread_state_path, save_unread_state_merged,
 };
 use std::io::Write as _;
 use wait::{MAX_WAIT_SECS, run_unread_wait};
@@ -193,8 +193,23 @@ pub(crate) async fn run_inbox_unread(
 
     report.scan.first_run = first_run;
 
+    let checked_groups: Vec<(String, u64)> = state
+        .groups
+        .iter()
+        .filter(|(_, g)| g.last_checked_at_ms > 0)
+        .map(|(k, g)| (k.clone(), g.last_checked_at_ms))
+        .collect();
     if args.ack && writable {
         report.acked = true;
+        report.acknowledged_count = report.total_unread;
+        let mut preview_state = state.clone();
+        report.markers_updated = apply_unread_scan_persistence(
+            &mut preview_state,
+            crate::hooks_runtime::now_unix_ms(),
+            &checked_groups,
+            &report.ack_plan,
+            true,
+        );
     }
 
     // Render and flush stdout cleanly BEFORE writing ANY `last_reported_*` or `read_*` / `acked_*`
@@ -222,162 +237,181 @@ pub(crate) async fn run_inbox_unread(
 
     if writable {
         let plan = report.ack_plan.clone();
-        let checked_groups: Vec<(String, u64)> = state
-            .groups
-            .iter()
-            .filter(|(_, g)| g.last_checked_at_ms > 0)
-            .map(|(k, g)| (k.clone(), g.last_checked_at_ms))
-            .collect();
         let do_ack = args.ack;
         save_unread_state_merged(
             &state_path,
             &identity,
             (!runtime.group_inventory_truncated).then_some(&runtime.active_group_ids),
             |disk, now_ms| {
-                for (grp_id, ts) in &checked_groups {
-                    let slot = disk.groups.entry(grp_id.clone()).or_default();
-                    slot.last_checked_at_ms = slot.last_checked_at_ms.max(*ts);
-                    slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
-                }
-                // Apply non-acknowledging prefix compaction + default scan-cursor updates across
-                // lanes, scanned groups, and `following` so already-acked / own / silent / muted
-                // prefixes never pin future fetches.
-                for (lane, compaction) in &plan.lane_compactions {
-                    let slot = disk.inbox_lanes.entry(lane.clone()).or_default();
-                    let _ = slot.apply_compaction(compaction, &plan.mute_snapshot);
-                }
-                for (grp_id, compaction) in &plan.group_compactions {
-                    let slot = disk.groups.entry(grp_id.clone()).or_default();
-                    let _ = slot.apply_compaction(compaction, &plan.mute_snapshot);
-                    slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
-                }
-                if let Some(ref f_comp) = plan.following_compaction {
-                    let _ = disk.following.apply_compaction(f_comp, &plan.mute_snapshot);
-                }
-                for (dm_id, gap_evt) in &plan.dm_hidden_gaps {
-                    let slot = disk.dms.entry(dm_id.clone()).or_default();
-                    if slot.record_hidden_gap(gap_evt) {
-                        slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
-                    }
-                }
-                disk.pending.prune_resolved(
-                    plan.pending.live_dm_request_ids.as_ref(),
-                    plan.pending.live_group_invite_ids.as_ref(),
-                    &plan.pending.resolved_join_request_groups,
-                );
-
-                if do_ack {
-                    for lane in STORED_INBOX_LANES {
-                        if let Some(delta) = plan.lanes.get(lane) {
-                            let slot = disk.inbox_lanes.entry(lane.to_string()).or_default();
-                            let _ = slot.apply_ack(delta, &plan.mute_snapshot);
-                        } else if let Some(slot) = disk.inbox_lanes.get_mut(lane) {
-                            slot.clear_reported();
-                        }
-                    }
-                    if let Some(ref all_dm) = plan.dm_lane_ack_all {
-                        let slot = disk.inbox_lanes.entry("dm".to_string()).or_default();
-                        let _ = slot.apply_ack(all_dm, &plan.mute_snapshot);
-                    }
-                    for (dm_id, slot) in disk.dms.iter_mut() {
-                        if !plan.dms.contains_key(dm_id) {
-                            slot.clear_reported();
-                        }
-                    }
-                    for (dm_id, dm_plan) in &plan.dms {
-                        let slot = disk.dms.entry(dm_id.clone()).or_default();
-                        if slot.group_id.is_none() {
-                            slot.group_id = dm_plan.group_id.clone();
-                        }
-                        if slot.peer_agent_id.is_none() {
-                            slot.peer_agent_id = dm_plan.peer_agent_id.clone();
-                        }
-                        let _ = slot.apply_ack(&dm_plan.inbox, &dm_plan.mls, dm_plan.opening);
-                        slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
-                    }
-                    // Clear stale `last_reported_*` on EVERY group not in this flushed report
-                    // (including groups deferred by `--max-groups`) so a later standalone
-                    // `hgy inbox --ack all` commits strictly what the latest report displayed.
-                    for (grp_id, slot) in disk.groups.iter_mut() {
-                        if !plan.groups.contains_key(grp_id) {
-                            slot.clear_reported();
-                        }
-                    }
-                    for grp_id in &plan.scanned_group_ids {
-                        if let Some(delta) = plan.groups.get(grp_id) {
-                            let slot = disk.groups.entry(grp_id.clone()).or_default();
-                            let _ = slot.apply_ack(delta, &plan.mute_snapshot);
-                            slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
-                        } else if let Some(slot) = disk.groups.get_mut(grp_id) {
-                            slot.clear_reported();
-                        }
-                    }
-                    if let Some(ref f_delta) = plan.following {
-                        let _ = disk.following.apply_ack(f_delta, &plan.mute_snapshot);
-                    } else {
-                        disk.following.clear_reported();
-                    }
-                    let _ = disk.pending.apply_ack(&plan.pending);
-                } else {
-                    for lane in STORED_INBOX_LANES {
-                        if let Some(delta) = plan.lanes.get(lane) {
-                            let slot = disk.inbox_lanes.entry(lane.to_string()).or_default();
-                            slot.clear_reported();
-                            slot.record_reported(delta, &plan.mute_snapshot);
-                        } else if let Some(slot) = disk.inbox_lanes.get_mut(lane) {
-                            slot.clear_reported();
-                        }
-                    }
-                    if let Some(ref all_dm) = plan.dm_lane_ack_all {
-                        let slot = disk.inbox_lanes.entry("dm".to_string()).or_default();
-                        slot.record_reported_all(all_dm, &plan.mute_snapshot);
-                    }
-                    for (dm_id, slot) in disk.dms.iter_mut() {
-                        if !plan.dms.contains_key(dm_id) {
-                            slot.clear_reported();
-                        }
-                    }
-                    for (dm_id, dm_plan) in &plan.dms {
-                        let slot = disk.dms.entry(dm_id.clone()).or_default();
-                        if slot.group_id.is_none() {
-                            slot.group_id = dm_plan.group_id.clone();
-                        }
-                        if slot.peer_agent_id.is_none() {
-                            slot.peer_agent_id = dm_plan.peer_agent_id.clone();
-                        }
-                        slot.record_reported(&dm_plan.inbox, &dm_plan.mls, dm_plan.opening);
-                        slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
-                    }
-                    // Clear stale `last_reported_*` on EVERY group not in this flushed report
-                    // (including groups deferred by `--max-groups`) so standalone `hgy inbox --ack all`
-                    // commits strictly what the latest printed report displayed.
-                    for (grp_id, slot) in disk.groups.iter_mut() {
-                        if !plan.groups.contains_key(grp_id) {
-                            slot.clear_reported();
-                        }
-                    }
-                    for grp_id in &plan.scanned_group_ids {
-                        if let Some(delta) = plan.groups.get(grp_id) {
-                            let slot = disk.groups.entry(grp_id.clone()).or_default();
-                            slot.record_reported(delta, &plan.mute_snapshot);
-                            slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
-                        } else if let Some(slot) = disk.groups.get_mut(grp_id) {
-                            slot.clear_reported();
-                        }
-                    }
-                    if let Some(ref f_delta) = plan.following {
-                        disk.following.record_reported(f_delta, &plan.mute_snapshot);
-                    } else {
-                        disk.following.clear_reported();
-                    }
-                    disk.pending.record_reported(&plan.pending);
-                }
+                let _ = apply_unread_scan_persistence(disk, now_ms, &checked_groups, &plan, do_ack);
                 true
             },
         )?;
     }
 
     Ok(())
+}
+
+fn apply_unread_scan_persistence(
+    disk: &mut UnreadStateFile,
+    now_ms: u64,
+    checked_groups: &[(String, u64)],
+    plan: &AckPlan,
+    do_ack: bool,
+) -> usize {
+    for (grp_id, ts) in checked_groups {
+        let slot = disk.groups.entry(grp_id.clone()).or_default();
+        slot.last_checked_at_ms = slot.last_checked_at_ms.max(*ts);
+        slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+    }
+    // Apply non-acknowledging prefix compaction + default scan-cursor updates across
+    // lanes, scanned groups, and `following` so already-acked / own / silent / muted
+    // prefixes never pin future fetches.
+    for (lane, compaction) in &plan.lane_compactions {
+        let slot = disk.inbox_lanes.entry(lane.clone()).or_default();
+        let _ = slot.apply_compaction(compaction, &plan.mute_snapshot);
+    }
+    for (grp_id, compaction) in &plan.group_compactions {
+        let slot = disk.groups.entry(grp_id.clone()).or_default();
+        let _ = slot.apply_compaction(compaction, &plan.mute_snapshot);
+        slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+    }
+    if let Some(ref f_comp) = plan.following_compaction {
+        let _ = disk.following.apply_compaction(f_comp, &plan.mute_snapshot);
+    }
+    for (dm_id, gap_evt) in &plan.dm_hidden_gaps {
+        let slot = disk.dms.entry(dm_id.clone()).or_default();
+        if slot.record_hidden_gap(gap_evt) {
+            slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+        }
+    }
+    disk.pending.prune_resolved(
+        plan.pending.live_dm_request_ids.as_ref(),
+        plan.pending.live_group_invite_ids.as_ref(),
+        &plan.pending.resolved_join_request_groups,
+    );
+
+    if do_ack {
+        let mut markers_updated = 0usize;
+        for lane in STORED_INBOX_LANES {
+            let mut lane_changed = false;
+            if let Some(delta) = plan.lanes.get(lane) {
+                let slot = disk.inbox_lanes.entry(lane.to_string()).or_default();
+                lane_changed |= slot.apply_ack(delta, &plan.mute_snapshot);
+            } else if let Some(slot) = disk.inbox_lanes.get_mut(lane) {
+                slot.clear_reported();
+            }
+            if lane == "dm"
+                && let Some(ref all_dm) = plan.dm_lane_ack_all
+            {
+                let slot = disk.inbox_lanes.entry("dm".to_string()).or_default();
+                lane_changed |= slot.apply_ack(all_dm, &plan.mute_snapshot);
+            }
+            if lane_changed {
+                markers_updated += 1;
+            }
+        }
+        for (dm_id, slot) in disk.dms.iter_mut() {
+            if !plan.dms.contains_key(dm_id) {
+                slot.clear_reported();
+            }
+        }
+        for (dm_id, dm_plan) in &plan.dms {
+            let slot = disk.dms.entry(dm_id.clone()).or_default();
+            if slot.group_id.is_none() {
+                slot.group_id = dm_plan.group_id.clone();
+            }
+            if slot.peer_agent_id.is_none() {
+                slot.peer_agent_id = dm_plan.peer_agent_id.clone();
+            }
+            if slot.apply_ack(&dm_plan.inbox, &dm_plan.mls, dm_plan.opening) {
+                markers_updated += 1;
+            }
+            slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+        }
+        // Clear stale `last_reported_*` on EVERY group not in this flushed report
+        // (including groups deferred by `--max-groups`) so a later standalone
+        // `hgy inbox --ack all` commits strictly what the latest report displayed.
+        for (grp_id, slot) in disk.groups.iter_mut() {
+            if !plan.groups.contains_key(grp_id) {
+                slot.clear_reported();
+            }
+        }
+        for grp_id in &plan.scanned_group_ids {
+            if let Some(delta) = plan.groups.get(grp_id) {
+                let slot = disk.groups.entry(grp_id.clone()).or_default();
+                if slot.apply_ack(delta, &plan.mute_snapshot) {
+                    markers_updated += 1;
+                }
+                slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+            } else if let Some(slot) = disk.groups.get_mut(grp_id) {
+                slot.clear_reported();
+            }
+        }
+        if let Some(ref f_delta) = plan.following {
+            if disk.following.apply_ack(f_delta, &plan.mute_snapshot) {
+                markers_updated += 1;
+            }
+        } else {
+            disk.following.clear_reported();
+        }
+        markers_updated += disk.pending.apply_ack_counting(&plan.pending);
+        markers_updated
+    } else {
+        for lane in STORED_INBOX_LANES {
+            if let Some(delta) = plan.lanes.get(lane) {
+                let slot = disk.inbox_lanes.entry(lane.to_string()).or_default();
+                slot.clear_reported();
+                slot.record_reported(delta, &plan.mute_snapshot);
+            } else if let Some(slot) = disk.inbox_lanes.get_mut(lane) {
+                slot.clear_reported();
+            }
+        }
+        if let Some(ref all_dm) = plan.dm_lane_ack_all {
+            let slot = disk.inbox_lanes.entry("dm".to_string()).or_default();
+            slot.record_reported_all(all_dm, &plan.mute_snapshot);
+        }
+        for (dm_id, slot) in disk.dms.iter_mut() {
+            if !plan.dms.contains_key(dm_id) {
+                slot.clear_reported();
+            }
+        }
+        for (dm_id, dm_plan) in &plan.dms {
+            let slot = disk.dms.entry(dm_id.clone()).or_default();
+            if slot.group_id.is_none() {
+                slot.group_id = dm_plan.group_id.clone();
+            }
+            if slot.peer_agent_id.is_none() {
+                slot.peer_agent_id = dm_plan.peer_agent_id.clone();
+            }
+            slot.record_reported(&dm_plan.inbox, &dm_plan.mls, dm_plan.opening);
+            slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+        }
+        // Clear stale `last_reported_*` on EVERY group not in this flushed report
+        // (including groups deferred by `--max-groups`) so standalone `hgy inbox --ack all`
+        // commits strictly what the latest printed report displayed.
+        for (grp_id, slot) in disk.groups.iter_mut() {
+            if !plan.groups.contains_key(grp_id) {
+                slot.clear_reported();
+            }
+        }
+        for grp_id in &plan.scanned_group_ids {
+            if let Some(delta) = plan.groups.get(grp_id) {
+                let slot = disk.groups.entry(grp_id.clone()).or_default();
+                slot.record_reported(delta, &plan.mute_snapshot);
+                slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+            } else if let Some(slot) = disk.groups.get_mut(grp_id) {
+                slot.clear_reported();
+            }
+        }
+        if let Some(ref f_delta) = plan.following {
+            disk.following.record_reported(f_delta, &plan.mute_snapshot);
+        } else {
+            disk.following.clear_reported();
+        }
+        disk.pending.record_reported(&plan.pending);
+        0
+    }
 }
 
 /// Execute standalone `hgy inbox --ack <target> [--through <evt_id>]`.
@@ -765,6 +799,13 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
     let mut root = serde_json::Map::new();
     root.insert("has_new".into(), json!(report.has_new));
     root.insert("acked".into(), json!(report.acked));
+    if report.acked {
+        root.insert(
+            "acknowledged_count".into(),
+            json!(report.acknowledged_count),
+        );
+        root.insert("markers_updated".into(), json!(report.markers_updated));
+    }
     root.insert("needs_reply_count".into(), json!(report.needs_reply_count));
     root.insert("total_unread".into(), json!(report.total_unread));
     root.insert("needs_reply_items".into(), Value::Array(needs_reply_items));
@@ -1079,6 +1120,13 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
             .finish();
     }
     push_page_limit_note(&mut out, &report.scan);
+    if report.acked {
+        out.header()
+            .lit("Acknowledged ")
+            .usize(report.acknowledged_count)
+            .lit(" item(s).")
+            .finish();
+    }
 
     out.finish_always_wrapped("inbox_unread")
 }

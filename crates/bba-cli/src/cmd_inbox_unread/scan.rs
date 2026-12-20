@@ -12,7 +12,7 @@ use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_inbox_unread::state::{
     ActiveMuteSnapshot, PendingAckDelta, STORED_INBOX_LANES, StreamAckDelta, StreamCompaction,
     UnreadStateFile, UnreadStateIdentity, compute_active_mute_snapshot, event_id_raw,
-    lower_of_ack_and_device_cursor, pick_higher_event_id,
+    pick_higher_event_id,
 };
 use crate::group_name::{CachedNameHookGate, GroupNameStatus, cached_status};
 use crate::hooks_runtime::now_unix_ms;
@@ -213,6 +213,8 @@ pub(crate) struct AckPlan {
 pub(crate) struct UnreadReport {
     pub(crate) has_new: bool,
     pub(crate) acked: bool,
+    pub(crate) acknowledged_count: usize,
+    pub(crate) markers_updated: usize,
     pub(crate) needs_reply_count: usize,
     pub(crate) total_unread: usize,
     pub(crate) needs_reply_items: Vec<NeedsReplyItem>,
@@ -1591,8 +1593,7 @@ pub(crate) async fn run_unread_scan(
     }
 
     // Best-effort read-only open of local `mls-state.enc` (only if it already exists; never runs
-    // OpenMLS decryption or advances receive ratchets) to clamp suggested `--since` commands to
-    // the device's own contiguous MLS read cursor and read cached group names.
+    // OpenMLS decryption or advances receive ratchets) to read cached group names.
     let readonly_mls_session = MlsSession::open_if_exists(opts, ks, pass).ok().flatten();
 
     // Build DM summaries and per-DM exact ack plans.
@@ -1600,27 +1601,18 @@ pub(crate) async fn run_unread_scan(
         if acc.unread_count == 0 {
             continue;
         }
-        let pre_ack_mls = state
-            .dms
-            .get(&dm_id)
-            .and_then(|m| m.read_mls_event_id.as_deref());
-        let dev_cursor = (!acc.group_id.is_empty())
-            .then(|| {
-                readonly_mls_session
-                    .as_ref()
-                    .and_then(|s| s.state.unfiltered_read_watermark(&acc.group_id))
-                    .map(|wm| wm.max_event_id)
-            })
-            .flatten();
-        let safe_since = lower_of_ack_and_device_cursor(pre_ack_mls, dev_cursor).filter(|s| {
-            acc.first_unread_id
-                .as_deref()
+        let first_unread_raw = acc.first_unread_id.as_deref().and_then(event_id_raw);
+        let has_prior_unread_marker = !acc.opening_unread
+            && state
+                .dms
+                .get(&dm_id)
+                .and_then(|m| m.read_mls_event_id.as_deref())
                 .and_then(event_id_raw)
-                .is_none_or(|first| event_id_raw(s).is_some_and(|sr| sr < first))
-        });
-        let next_command = match safe_since {
-            Some(s) if !acc.opening_unread => format!("hgy dm read {dm_id} --since {s}"),
-            _ => format!("hgy dm read {dm_id}"),
+                .is_some_and(|ack_raw| first_unread_raw.is_none_or(|first| ack_raw < first));
+        let next_command = if has_prior_unread_marker {
+            format!("hgy dm read {dm_id} --unread")
+        } else {
+            format!("hgy dm read {dm_id}")
         };
         report.ack_plan.dms.insert(
             dm_id.clone(),
@@ -1925,21 +1917,16 @@ pub(crate) async fn run_unread_scan(
                 }
             });
             let has_mention = mention_alert_group_ids.contains(grp_id);
-            let dev_cursor = readonly_mls_session
-                .as_ref()
-                .and_then(|s| s.state.unfiltered_read_watermark(grp_id))
-                .map(|wm| wm.max_event_id);
-            let safe_since =
-                lower_of_ack_and_device_cursor(grp_marker.read_event_id.as_deref(), dev_cursor)
-                    .filter(|s| {
-                        first_unread_id
-                            .as_deref()
-                            .and_then(event_id_raw)
-                            .is_none_or(|first| event_id_raw(s).is_some_and(|sr| sr < first))
-                    });
-            let next_command = match safe_since {
-                Some(s) => format!("hgy group read {grp_id} --since {s}"),
-                None => format!("hgy group read {grp_id}"),
+            let first_unread_raw = first_unread_id.as_deref().and_then(event_id_raw);
+            let has_prior_unread_marker = grp_marker
+                .read_event_id
+                .as_deref()
+                .and_then(event_id_raw)
+                .is_some_and(|ack_raw| first_unread_raw.is_none_or(|first| ack_raw < first));
+            let next_command = if has_prior_unread_marker {
+                format!("hgy group read {grp_id} --unread")
+            } else {
+                format!("hgy group read {grp_id}")
             };
             if !grp_delta.is_empty() {
                 report.ack_plan.groups.insert(grp_id.clone(), grp_delta);

@@ -10,6 +10,11 @@ Entries of releases 0.1.9 and 0.1.10 (2026-12-18 to 2026-12-19) are in [CLI chan
 
 ## Release 0.1.12
 
+### 2026-12-20 — Watch `already decrypted locally` / `dm_id`, `--unread` probes, and own-send advance
+
+- **Changed:** [`hgy watch`](/cli/watch/) (`--once`, `--replay-dlq`) prints `already decrypted locally` + `hgy dm read <dm_id>` (or `group read`) when decrypted locally even if `disappearing`/`burned_on_read`, maps DM `grp_` to `dm_`, and adds optional `"dm_id"` in DM JSON.
+- **Changed:** [`hgy inbox`](/cli/inbox/) `--unread --ack` prints `"Acknowledged N item(s)."` (`"Nothing new."` alone when empty), adds `acknowledged_count`/`markers_updated` in `--json`, and suggests `--unread` on [`dm read`](/cli/dm/read/)/[`group read`](/cli/group/read/), which probe `/mls/commits` read-only so unacked messages and epoch commits are not skipped; outbound [`dm send`](/cli/dm/send/)/[`react`](/cli/dm/react/) and [`group send`](/cli/group/send/)/[`react`](/cli/group/react/)/[`announce`](/cli/group/announce/) advance `unread-state.json` (`dm schedule`, `--notify-only` excluded).
+
 ### 2026-12-20 — Welcome-first `409` recovery on concurrent epoch-0 DM and group bootstrap
 
 - **Fixed:** When two peers or devices race to bootstrap a fresh active DM or unbootstrapped group (`hgy dm read`, `hgy dm send`, `hgy group sync-mls`), the loser now recovers cleanly from the server's `409` [`CONFLICT`](/errors/conflict/) (`mls_group_already_bootstrapped`) by adopting any pending `Welcome` or joining via RFC 9420 External Commit — and if the External Commit itself hits `409` [`CONFLICT`](/errors/conflict/) because the bootstrap winner concurrently committed `Add + Welcome` at epoch 1, `hgy` checks `GET /v1/mls/welcomes` first and adopts the epoch-1 `Welcome` instead of jumping ahead to epoch 2 via a self-resync External Commit, preserving decryption of any messages sent at epoch 1.

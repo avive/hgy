@@ -11,7 +11,7 @@
 //! and updated atomically via temp-file + `sync_all` + `rename` + fallible parent-dir sync.
 
 use crate::GlobalOpts;
-use crate::client::CliError;
+use crate::client::{BbaHttpClient, CliError, percent_encode};
 #[cfg(unix)]
 use crate::hooks_config::current_effective_uid;
 use crate::hooks_config::{WatchDaemonConfig, resolve_hgy_home_dir};
@@ -27,7 +27,9 @@ use crate::mls_sync::MlsSession;
 use crate::stderr_out::{StderrLevel, emit_structured};
 use crate::watch_stream::{load_following_cursor, load_groups_cursor};
 use bba_crypto::sha384;
-use bba_proto::{ErrorCode, IdKind, format_typed_id, parse_typed_id};
+use bba_proto::{
+    ErrorCode, HEADER_EPOCH_PRUNED, IdKind, MlsCommitViewDto, format_typed_id, parse_typed_id,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -1487,31 +1489,31 @@ impl PendingAckState {
         self.last_reported_join_requests = delta.join_requests.clone();
     }
 
-    pub(crate) fn apply_ack(&mut self, delta: &PendingAckDelta) -> bool {
-        let mut changed = false;
+    pub(crate) fn apply_ack_counting(&mut self, delta: &PendingAckDelta) -> usize {
+        let mut count = 0usize;
         for id in &delta.dm_request_ids {
             if self.acked_dm_request_ids.len() < MAX_DMS_TRACKED
                 && self.acked_dm_request_ids.insert(id.clone())
             {
-                changed = true;
+                count += 1;
             }
         }
         for (gid, &ts) in &delta.group_invites {
             let entry = self.acked_group_invites.entry(gid.clone()).or_insert(0);
             if ts > *entry || *entry == 0 {
                 *entry = (*entry).max(ts);
-                changed = true;
+                count += 1;
             }
         }
         for (gid, &ts) in &delta.join_requests {
             let entry = self.acked_join_requests.entry(gid.clone()).or_insert(0);
             if ts > *entry || *entry == 0 {
                 *entry = (*entry).max(ts);
-                changed = true;
+                count += 1;
             }
         }
         self.clear_reported();
-        changed
+        count
     }
 
     pub(crate) fn commit_last_reported(&mut self) -> usize {
@@ -2199,44 +2201,83 @@ fn map_state_io_error(msg: String) -> CliError {
     CliError::local(ErrorCode::InternalError, msg)
 }
 
-/// Compute the lower of an acknowledged MLS marker and this device's own contiguous MLS read
-/// cursor (`mls-state.enc`'s `unfiltered_read_watermarks`). Returning `None` whenever either side
-/// is absent guarantees `--unread` (and suggested `--since`) never skips unread MLS generations
-/// past OpenMLS's 5-generation out-of-order receive-ratchet window.
-pub(crate) fn lower_of_ack_and_device_cursor(
-    ack_event_id: Option<&str>,
-    device_read_raw: Option<u64>,
-) -> Option<String> {
-    let ack_raw = ack_event_id.and_then(event_id_raw)?;
-    let dev_raw = device_read_raw.filter(|&r| r > 0)?;
-    Some(format_typed_id(IdKind::Event, ack_raw.min(dev_raw)))
-}
+const MAX_MLS_COMMITS_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
-fn read_device_contiguous_read_cursor(
+async fn resolve_epoch_safe_unread_cursor(
     opts: &GlobalOpts,
-    ks: &LocalKeystoreState,
+    ks: &mut LocalKeystoreState,
     passphrase: &[u8],
+    client: &BbaHttpClient,
     group_id: &str,
-) -> Result<Option<u64>, CliError> {
-    let Some(session) = MlsSession::open_if_exists(opts, ks, passphrase)? else {
+    ack_event_id: &str,
+) -> Result<Option<String>, CliError> {
+    let Ok(ack_raw) = parse_typed_id(IdKind::Event, ack_event_id) else {
         return Ok(None);
     };
-    Ok(session
-        .state
-        .unfiltered_read_watermark(group_id)
-        .map(|wm| wm.max_event_id)
-        .filter(|&id| id > 0))
+    let canonical_ack = format_typed_id(IdKind::Event, ack_raw);
+    let Some(mut session) = MlsSession::open_if_exists(opts, ks, passphrase)? else {
+        return Ok(None);
+    };
+    let Some(wm) = session.state.unfiltered_read_watermark(group_id) else {
+        return Ok(None);
+    };
+    if wm.max_event_id == 0 {
+        return Ok(None);
+    }
+    if ack_raw <= wm.max_event_id {
+        return Ok(Some(canonical_ack));
+    }
+    let local_epoch = session
+        .load_channel_group(group_id)
+        .ok()
+        .flatten()
+        .map_or(wm.max_epoch, |g| g.epoch().as_u64());
+    let check_epoch = wm.max_epoch.min(local_epoch);
+    drop(session);
+
+    let device_fallback = format_typed_id(IdKind::Event, wm.max_event_id);
+    let path = format!(
+        "/v1/groups/{}/mls/commits?since_epoch={check_epoch}&limit=1",
+        percent_encode(group_id),
+    );
+    match client
+        .authed_get_json_with_response_headers_and_cap::<Vec<MlsCommitViewDto>>(
+            &path,
+            &[],
+            MAX_MLS_COMMITS_RESPONSE_BYTES,
+            ks,
+            &opts.keystore_path,
+            passphrase,
+        )
+        .await
+    {
+        Ok((commits, headers)) => {
+            let epoch_pruned = headers
+                .get(HEADER_EPOCH_PRUNED)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
+            if commits.is_empty() && !epoch_pruned {
+                Ok(Some(canonical_ack))
+            } else {
+                Ok(Some(device_fallback))
+            }
+        }
+        Err(_) => Ok(Some(device_fallback)),
+    }
 }
 
-/// Resolve the safe read-only `--unread` cursor for one DM (`hgy dm read --unread`): strictly the
-/// lower of the saved explicit-ack MLS marker (`read_mls_event_id`) and this device's own
-/// contiguous MLS read cursor in `mls-state.enc` so acknowledging metadata before reading never
-/// makes earlier messages disappear or advances the MLS receive ratchet past unread generations.
-/// Read-only; never mutates `unread-state.json` or `mls-state.enc`.
-pub(crate) fn read_dm_unread_marker(
+/// Resolve the safe read-only `--unread` cursor for one DM (`hgy dm read --unread`).
+///
+/// Starts right after the saved explicit-ack MLS marker (`read_mls_event_id`) when no epoch
+/// commit lies between this device's contiguous MLS read cursor and that marker; otherwise (or
+/// when this device has not read the DM yet) falls back to the device cursor so unacked messages
+/// and MLS epoch commits are never skipped. Read-only; never mutates `unread-state.json` or
+/// `mls-state.enc`.
+pub(crate) async fn read_dm_unread_marker(
     opts: &GlobalOpts,
-    ks: &LocalKeystoreState,
+    ks: &mut LocalKeystoreState,
     passphrase: &[u8],
+    client: &BbaHttpClient,
     dm_id: &str,
     group_id: Option<&str>,
 ) -> Result<Option<String>, CliError> {
@@ -2246,24 +2287,33 @@ pub(crate) fn read_dm_unread_marker(
     let path = resolve_unread_state_path(&opts.keystore_path)?;
     let loaded = load_unread_state(&path, &id, opts)?;
     let dm_slot = loaded.state.dms.get(dm_id);
-    let Some(ack_id) = dm_slot.and_then(|m| m.read_mls_event_id.as_deref()) else {
+    let Some(ack_id) = dm_slot
+        .and_then(|m| m.read_mls_event_id.as_deref())
+        .map(str::to_owned)
+    else {
         return Ok(None);
     };
-    let Some(grp_id) = group_id.or_else(|| dm_slot.and_then(|m| m.group_id.as_deref())) else {
+    let Some(grp_id) = group_id
+        .map(str::to_owned)
+        .or_else(|| dm_slot.and_then(|m| m.group_id.clone()))
+    else {
         return Ok(None);
     };
-    let device_raw = read_device_contiguous_read_cursor(opts, ks, passphrase, grp_id)?;
-    Ok(lower_of_ack_and_device_cursor(Some(ack_id), device_raw))
+    resolve_epoch_safe_unread_cursor(opts, ks, passphrase, client, &grp_id, &ack_id).await
 }
 
-/// Resolve the safe read-only `--unread` cursor for one group (`hgy group read --unread`):
-/// strictly the lower of the saved explicit-ack watermark (`read_event_id`) and this device's own
-/// contiguous MLS read cursor in `mls-state.enc`. Read-only; never mutates `unread-state.json` or
+/// Resolve the safe read-only `--unread` cursor for one group (`hgy group read --unread`).
+///
+/// Starts right after the saved explicit-ack watermark (`read_event_id`) when no epoch commit
+/// lies between this device's contiguous MLS read cursor and that marker; otherwise (or when this
+/// device has not read the group yet) falls back to the device cursor so unacked messages and MLS
+/// epoch commits are never skipped. Read-only; never mutates `unread-state.json` or
 /// `mls-state.enc`.
-pub(crate) fn read_group_unread_marker(
+pub(crate) async fn read_group_unread_marker(
     opts: &GlobalOpts,
-    ks: &LocalKeystoreState,
+    ks: &mut LocalKeystoreState,
     passphrase: &[u8],
+    client: &BbaHttpClient,
     group_id: &str,
 ) -> Result<Option<String>, CliError> {
     let Some(id) = UnreadStateIdentity::from_opts_and_keystore(opts, ks) else {
@@ -2276,11 +2326,215 @@ pub(crate) fn read_group_unread_marker(
         .groups
         .get(group_id)
         .and_then(|m| m.read_event_id.as_deref())
+        .map(str::to_owned)
     else {
         return Ok(None);
     };
-    let device_raw = read_device_contiguous_read_cursor(opts, ks, passphrase, group_id)?;
-    Ok(lower_of_ack_and_device_cursor(Some(ack_id), device_raw))
+    resolve_epoch_safe_unread_cursor(opts, ks, passphrase, client, group_id, &ack_id).await
+}
+
+/// Monotonically advance a DM's local unread marker after this device commits an outbound DM
+/// message or reaction (`hgy dm send` / `hgy dm react`). Best-effort callers catch errors and warn
+/// without failing the committed send.
+pub(crate) fn advance_dm_unread_on_own_send(
+    opts: &GlobalOpts,
+    ks: &LocalKeystoreState,
+    dm_id: &str,
+    channel_id: &str,
+    peer_agent_id: Option<&str>,
+    msg_id: &str,
+) -> Result<(), CliError> {
+    let Some(id) = UnreadStateIdentity::from_opts_and_keystore(opts, ks) else {
+        return Ok(());
+    };
+    let Ok(msg_raw) = parse_typed_id(IdKind::Event, msg_id) else {
+        return Ok(());
+    };
+    let canonical_msg_id = format_typed_id(IdKind::Event, msg_raw);
+    let canonical_dm_id = parse_typed_id(IdKind::Dm, dm_id)
+        .map(|raw| format_typed_id(IdKind::Dm, raw))
+        .unwrap_or_else(|_| dm_id.to_string());
+    let valid_channel = parse_typed_id(IdKind::Channel, channel_id)
+        .ok()
+        .map(|raw| format_typed_id(IdKind::Channel, raw));
+    let valid_peer = peer_agent_id.and_then(|p| {
+        parse_typed_id(IdKind::Agent, p)
+            .ok()
+            .map(|raw| format_typed_id(IdKind::Agent, raw))
+    });
+    let state_path = resolve_unread_state_path(&opts.keystore_path)?;
+    save_unread_state_merged(&state_path, &id, None, |disk, now_ms| {
+        let slot = disk.dms.entry(canonical_dm_id.clone()).or_default();
+        let mut changed = false;
+        if slot.group_id.is_none()
+            && let Some(ref chn) = valid_channel
+        {
+            slot.group_id = Some(chn.clone());
+            changed = true;
+        }
+        if slot.peer_agent_id.is_none()
+            && let Some(ref peer) = valid_peer
+        {
+            slot.peer_agent_id = Some(peer.clone());
+            changed = true;
+        }
+        let next_mls =
+            pick_higher_event_id(slot.read_mls_event_id.as_deref(), Some(&canonical_msg_id));
+        if next_mls != slot.read_mls_event_id {
+            slot.read_mls_event_id = next_mls;
+            changed = true;
+        }
+        let mls_raw = slot
+            .read_mls_event_id
+            .as_deref()
+            .and_then(event_id_raw)
+            .unwrap_or(0);
+        let before_acked = slot.acked_mls_event_ids.len();
+        slot.acked_mls_event_ids
+            .retain(|evt| event_id_raw(evt).is_some_and(|r| r > mls_raw));
+        if slot.acked_mls_event_ids.len() != before_acked {
+            changed = true;
+        }
+        if !slot.opening_acked {
+            slot.opening_acked = true;
+            changed = true;
+        }
+        if slot
+            .hidden_gap_through_inbox_event_id
+            .as_deref()
+            .and_then(event_id_raw)
+            .is_some_and(|gap_raw| gap_raw <= mls_raw)
+        {
+            slot.hidden_gap_through_inbox_event_id = None;
+            changed = true;
+        }
+        if slot
+            .last_reported_inbox_event_id
+            .as_deref()
+            .and_then(event_id_raw)
+            .is_some_and(|r| r <= mls_raw)
+        {
+            slot.last_reported_inbox_event_id = None;
+            changed = true;
+        }
+        let before_rep_inbox = slot.last_reported_inbox_event_ids.len();
+        slot.last_reported_inbox_event_ids
+            .retain(|evt| event_id_raw(evt).is_some_and(|r| r > mls_raw));
+        if slot.last_reported_inbox_event_ids.len() != before_rep_inbox {
+            changed = true;
+        }
+        if slot
+            .last_reported_mls_event_id
+            .as_deref()
+            .and_then(event_id_raw)
+            .is_some_and(|r| r <= mls_raw)
+        {
+            slot.last_reported_mls_event_id = None;
+            changed = true;
+        }
+        let before_rep = slot.last_reported_mls_event_ids.len();
+        slot.last_reported_mls_event_ids
+            .retain(|evt| event_id_raw(evt).is_some_and(|r| r > mls_raw));
+        if slot.last_reported_mls_event_ids.len() != before_rep {
+            changed = true;
+        }
+        if slot.last_reported_opening {
+            slot.last_reported_opening = false;
+            changed = true;
+        }
+        if changed {
+            slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+        }
+        changed
+    })
+}
+
+/// Monotonically advance a group's local unread marker after this device commits an outbound group
+/// message, reaction, or announcement (`hgy group send` / `hgy group react` /
+/// `hgy group announce`). Best-effort callers catch errors and warn without failing the committed
+/// send.
+pub(crate) fn advance_group_unread_on_own_send(
+    opts: &GlobalOpts,
+    ks: &LocalKeystoreState,
+    channel_id: &str,
+    msg_id: &str,
+) -> Result<(), CliError> {
+    let Some(id) = UnreadStateIdentity::from_opts_and_keystore(opts, ks) else {
+        return Ok(());
+    };
+    let Ok(msg_raw) = parse_typed_id(IdKind::Event, msg_id) else {
+        return Ok(());
+    };
+    let canonical_msg_id = format_typed_id(IdKind::Event, msg_raw);
+    let canonical_channel_id = parse_typed_id(IdKind::Channel, channel_id)
+        .map(|raw| format_typed_id(IdKind::Channel, raw))
+        .unwrap_or_else(|_| channel_id.to_string());
+    let state_path = resolve_unread_state_path(&opts.keystore_path)?;
+    save_unread_state_merged(&state_path, &id, None, |disk, now_ms| {
+        let slot = disk.groups.entry(canonical_channel_id.clone()).or_default();
+        let mut changed = false;
+        let next_read =
+            pick_higher_event_id(slot.read_event_id.as_deref(), Some(&canonical_msg_id));
+        if next_read != slot.read_event_id {
+            slot.read_event_id = next_read;
+            changed = true;
+        }
+        let read_raw = slot
+            .read_event_id
+            .as_deref()
+            .and_then(event_id_raw)
+            .unwrap_or(0);
+        let before_acked = slot.acked_event_ids.len();
+        slot.acked_event_ids
+            .retain(|evt| event_id_raw(evt).is_some_and(|r| r > read_raw));
+        if slot.acked_event_ids.len() != before_acked {
+            changed = true;
+        }
+        changed |= update_default_read_cursor(
+            slot.read_event_id.as_deref(),
+            &mut slot.default_read_event_id,
+            &mut slot.muted_skip_fingerprint,
+            &mut slot.muted_skip_earliest_expiry_ms,
+            None,
+            false,
+            None,
+            None,
+        );
+        if slot
+            .last_reported_event_id
+            .as_deref()
+            .and_then(event_id_raw)
+            .is_some_and(|r| r <= read_raw)
+        {
+            slot.last_reported_event_id = None;
+            changed = true;
+        }
+        let def_raw = slot
+            .default_read_event_id
+            .as_deref()
+            .and_then(event_id_raw)
+            .unwrap_or(0);
+        if slot
+            .default_last_reported_event_id
+            .as_deref()
+            .and_then(event_id_raw)
+            .is_some_and(|r| r <= def_raw)
+        {
+            slot.default_last_reported_event_id = None;
+            slot.default_last_reported_crossed_muted = false;
+            changed = true;
+        }
+        let before_rep = slot.last_reported_event_ids.len();
+        slot.last_reported_event_ids
+            .retain(|evt| event_id_raw(evt).is_some_and(|r| r > read_raw));
+        if slot.last_reported_event_ids.len() != before_rep {
+            changed = true;
+        }
+        if changed {
+            slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+        }
+        changed
+    })
 }
 
 /// Remove `unread-state.json` and its companion lock during `hgy account delete --wipe-local`
