@@ -1597,8 +1597,10 @@ impl MlsSession {
     /// `claim_open = false`, persists `bundle-claim.enc`, and stops fail-closed with `CONFLICT`
     /// (`retryable: false`, hint `bundle_stale_reread_before_send`). While
     /// `resync_unadopted_welcomes_before_send` remains `true`, calls with `target_channel == None`
-    /// (fresh `group create` / fresh `social stream enable`) also refuse fail-closed BEFORE calling
-    /// `PUT /v1/devices/me/state-generation` until an unfiltered `hgy group sync-mls` clears it.
+    /// (fresh `group create` / fresh `social stream enable`) also refuse fail-closed BEFORE the
+    /// `claim_open` short-circuit or `PUT /v1/devices/me/state-generation` (even if an intervening
+    /// targeted attempt opened `claim_open = true` and then paused at Gate 3b for unread rows)
+    /// until an unfiltered `hgy group sync-mls` clears it.
     pub(crate) async fn claim_device_state_generation_for_write(
         &mut self,
         client: &BbaHttpClient,
@@ -1614,9 +1616,11 @@ impl MlsSession {
                 "bundle-claim.enc disappeared during send preflight",
             )
         })?;
-        if claim.claim_open {
-            return Ok(claim);
-        }
+        // Check `resync_unadopted_welcomes_before_send` for `target_channel == None` BEFORE
+        // `claim.claim_open` so an intervening targeted write that opened `claim_open = true` and
+        // then paused at Gate 3b (leaving `resync_unadopted_welcomes_before_send = true`) cannot
+        // allow a fresh `group create` / `social stream enable` to post before unfiltered
+        // `hgy group sync-mls`.
         if target_channel.is_none() && claim.resync_unadopted_welcomes_before_send {
             return Err(bundle_stale_conflict_error(
                 claim.state_generation,
@@ -1625,6 +1629,9 @@ impl MlsSession {
                 next_read_command,
                 true,
             ));
+        }
+        if claim.claim_open {
+            return Ok(claim);
         }
         let expected_generation = claim.state_generation;
         if expected_generation == u64::MAX {

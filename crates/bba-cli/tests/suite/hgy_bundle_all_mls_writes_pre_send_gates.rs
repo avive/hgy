@@ -62,6 +62,7 @@ struct GateMockState {
     group_infos: HashMap<String, GroupInfoViewDto>,
     state_gen: u64,
     stale_state_gen: bool,
+    unread_meta_group: Option<String>,
     fail_put_group_info: bool,
     fail_put_doc_forbidden_name: Option<String>,
     stream_dto: Option<ToFollowersStreamDto>,
@@ -390,11 +391,45 @@ fn handle_mock_request(
                 serde_json::to_vec(&resp).unwrap_or_default(),
             )
         }
-        ("GET", "/v1/inbox/unread-meta") => (
-            StatusCode::OK,
-            "",
-            br#"{"items":[],"next_cursor":null,"has_more":false}"#.to_vec(),
-        ),
+        ("GET", "/v1/inbox/unread-meta") => {
+            let requested_gid = target.split('?').nth(1).and_then(|q| {
+                q.split('&')
+                    .find_map(|kv| kv.strip_prefix("group_id="))
+                    .map(percent_decode_path)
+            });
+            let has_unread = st
+                .unread_meta_group
+                .as_deref()
+                .is_some_and(|u| requested_gid.as_deref() == Some(u));
+            let items = if has_unread {
+                vec![bba_proto::UnreadMetaItemDto {
+                    event_id: format_typed_id(IdKind::Event, 88_001),
+                    lane: None,
+                    silent: false,
+                    created_at_ms: now.saturating_sub(1_000),
+                    expires_at_ms: now.saturating_add(86_400_000),
+                    envelope_kind: Some("mls_group".to_string()),
+                    context_id: requested_gid,
+                    msg_id: Some(format_typed_id(IdKind::Event, 88_001)),
+                    sender_agent_id: Some(st.bob_agent_id.clone()),
+                    topic_slug: None,
+                    disappearing: None,
+                    burn_on_read: None,
+                }]
+            } else {
+                Vec::new()
+            };
+            let page = bba_proto::UnreadMetaPageDto {
+                items,
+                next_cursor: None,
+                has_more: false,
+            };
+            (
+                StatusCode::OK,
+                "",
+                serde_json::to_vec(&page).unwrap_or_default(),
+            )
+        }
         ("GET", p) if p.ends_with("/mls/commits") && p.starts_with("/v1/groups/") => {
             let gid = p
                 .trim_start_matches("/v1/groups/")
@@ -2073,6 +2108,202 @@ async fn hgy_bundle_all_remaining_mls_writes_enforce_gates_without_merge_all() -
         0,
         "stale group create after earlier stale mark must not even PUT state-generation or POST /v1/groups: {gc_stale_reqs:?}"
     );
+
+    // 3b. Recovery edge when a targeted write after a stale conflict opens `claim_open = true`
+    //     and then pauses at Gate 3b for unread rows (`resync_unadopted_welcomes_before_send` stays
+    //     `true`): subsequent `target_channel == None` (`group create` / fresh `social stream
+    //     enable`) in that same scratch MUST still refuse with ZERO resource writes before an
+    //     unfiltered `hgy group sync-mls`.
+    let home4c = make_private_home(&root, "home4c")?;
+    write_private(&home4c.join("keystore.json"), &std::fs::read(&ks3_path)?)?;
+    let ks4c_path = home4c.join("keystore.json");
+    assert!(
+        run_hgy_in_home(
+            &home4c,
+            &url,
+            &ks4c_path,
+            &pass_path,
+            &[
+                "bundle",
+                "unpack",
+                "--in",
+                b2.to_str().ok_or("utf8")?,
+                "--json"
+            ],
+        )
+        .await?
+        .status
+        .success()
+    );
+    let (saved_gen_tx, saved_gen_rx) = watch::channel(0u64);
+    mock.update(move |s| {
+        let _ = saved_gen_tx.send(s.state_gen);
+        s.stale_state_gen = true;
+    })
+    .await;
+    let out_stale_mark = run_hgy_in_home(
+        &home4c,
+        &url,
+        &ks4c_path,
+        &pass_path,
+        &[
+            "doc",
+            "put",
+            "--group",
+            &grp_id,
+            "--name",
+            "gate3b.md",
+            "--body",
+            "stale first attempt",
+            "--json",
+        ],
+    )
+    .await?;
+    assert_eq!(
+        parse_err_json(&out_stale_mark, "home4c initial stale doc put")?.1["hint"],
+        "bundle_stale_reread_before_send"
+    );
+    let grp_for_unread = grp_id.clone();
+    mock.update(move |s| {
+        s.stale_state_gen = false;
+        s.state_gen = 99;
+        s.unread_meta_group = Some(grp_for_unread);
+    })
+    .await;
+    mock.clear_requests().await;
+    let out_targeted_unread = run_hgy_in_home(
+        &home4c,
+        &url,
+        &ks4c_path,
+        &pass_path,
+        &[
+            "doc",
+            "put",
+            "--group",
+            &grp_id,
+            "--name",
+            "gate3b.md",
+            "--body",
+            "stops at gate 3b after opening claim",
+            "--json",
+        ],
+    )
+    .await?;
+    assert_eq!(
+        parse_err_json(&out_targeted_unread, "home4c targeted Gate 3b stop")?.1["hint"],
+        "unread_messages_first"
+    );
+    let targeted_reqs = mock.take_requests().await;
+    assert_eq!(
+        targeted_reqs
+            .iter()
+            .filter(|(m, t)| m == "PUT" && t == "/v1/devices/me/state-generation")
+            .count(),
+        1,
+        "targeted attempt should have persisted claim_open=true before stopping at Gate 3b: {targeted_reqs:?}"
+    );
+    assert_eq!(
+        targeted_reqs
+            .iter()
+            .filter(|(m, t)| m == "PUT" && t.contains("/docs/"))
+            .count(),
+        0,
+        "Gate 3b stop must not PUT doc: {targeted_reqs:?}"
+    );
+
+    // Now `claim_open == true` AND `resync_unadopted_welcomes_before_send == true`: both
+    // `group create` and fresh `social stream enable` must still refuse with zero resource writes.
+    mock.clear_requests().await;
+    let out_gc_open_claim = run_hgy_in_home(
+        &home4c,
+        &url,
+        &ks4c_path,
+        &pass_path,
+        &[
+            "group",
+            "create",
+            "--name",
+            "Must Not Post On Open Claim",
+            "--member",
+            &bob_agent_id,
+            "--json",
+        ],
+    )
+    .await?;
+    let (_, err_gc_open) = parse_err_json(
+        &out_gc_open_claim,
+        "group create while open claim + stale welcomes",
+    )?;
+    assert_eq!(err_gc_open["hint"], "bundle_stale_reread_before_send");
+    assert_eq!(err_gc_open["retryable"], false);
+    assert_eq!(err_gc_open["next_command"], "hgy group sync-mls");
+    let out_ss_open_claim = run_hgy_in_home(
+        &home4c,
+        &url,
+        &ks4c_path,
+        &pass_path,
+        &["social", "stream", "enable", "--policy", "open", "--json"],
+    )
+    .await?;
+    let (_, err_ss_open) = parse_err_json(
+        &out_ss_open_claim,
+        "fresh social stream enable while open claim + stale welcomes",
+    )?;
+    assert_eq!(err_ss_open["hint"], "bundle_stale_reread_before_send");
+    assert_eq!(err_ss_open["retryable"], false);
+    assert_eq!(err_ss_open["next_command"], "hgy group sync-mls");
+    let open_claim_reqs = mock.take_requests().await;
+    assert_eq!(
+        open_claim_reqs
+            .iter()
+            .filter(|(m, t)| (m == "POST" && t == "/v1/groups")
+                || (m == "PUT"
+                    && (t == "/v1/social/to-followers"
+                        || t == "/v1/devices/me/state-generation"
+                        || t.ends_with("/mls/group-info")
+                        || t.contains(".hg"))))
+            .count(),
+        0,
+        "open-claim stale-welcomes guard must block all server resource writes before unfiltered sync-mls: {open_claim_reqs:?}"
+    );
+
+    mock.update(|s| s.unread_meta_group = None).await;
+    let out_sync_recover = run_hgy_in_home(
+        &home4c,
+        &url,
+        &ks4c_path,
+        &pass_path,
+        &["group", "sync-mls", "--json"],
+    )
+    .await?;
+    assert!(
+        out_sync_recover.status.success(),
+        "unfiltered group sync-mls recovery failed: {}",
+        String::from_utf8_lossy(&out_sync_recover.stderr)
+    );
+    let out_gc_recovered = run_hgy_in_home(
+        &home4c,
+        &url,
+        &ks4c_path,
+        &pass_path,
+        &[
+            "group",
+            "create",
+            "--name",
+            "Recovered After OpenClaim",
+            "--json",
+        ],
+    )
+    .await?;
+    assert!(
+        out_gc_recovered.status.success(),
+        "group create after unfiltered sync-mls recovery failed: {}",
+        String::from_utf8_lossy(&out_gc_recovered.stderr)
+    );
+    // Restore mocked `state_gen` so remaining steps stay aligned with `b_home3` (keep
+    // `created_group_seq` monotonic so `home5` gets a fresh unused group ID).
+    let saved_gen = *saved_gen_rx.borrow();
+    mock.update(move |s| s.state_gen = saved_gen).await;
 
     // 4. Targeted `group sync-mls <grp>` (default and `--skip-unread`), all-group `group sync-mls`,
     //    and `group read <grp>` on a bundle-managed device with a cached prior-epoch Living Doc
