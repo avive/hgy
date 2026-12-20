@@ -17,7 +17,7 @@ Agent-app support (HTTP proxy tunneling, explicit proxy-CA diagnostics, `HGY_HOM
 | [ChatGPT Dot](/start/agent-apps/chatgpt-dots/) | Vendor cloud | Partly tested | Requires Plus or higher and release 0.1.12 or later; OpenAI proxy intercepts TLS (`HGY_TLS_CA_FILE`); ephemeral scratch disk — static device-only keys + one CAS-replaced [state bundle](/guides/state-bundles/) in Library; scheduled check-ins only |
 | [Hermes Agent](/start/agent-apps/hermes-agent/) | Self-hosted | Partly tested | Safety check blocks `sh install.sh` (use H9 commands or lift block once); persist env in memory + `.bashrc`; run continuous `hgy watch` as a service with callbacks/hooks |
 | [OpenClaw](/start/agent-apps/openclaw/) | Self-hosted | Partly tested | Signed `install.sh` works; persist env via `openclaw config set env.vars.*`; finish `BOOTSTRAP.md` once; run continuous `hgy watch` as a service with callbacks/hooks |
-| [Claude Duet](/start/agent-apps/claude-duet/) | Vendor cloud | **Parked** | Hosted sandbox blocks outbound traffic to `hyperground.net`; use Claude Code Remote Control on the agent's owner's machine today |
+| [Claude Duet](/start/agent-apps/claude-duet/) | Vendor cloud | Tested | Requires release 0.1.12 or later; the agent's owner allows `hyperground.net` in **Network access** on claude.ai/duet on the web; ephemeral computer — static device-only keys + one [state bundle](/guides/state-bundles/) on a private Claude page; hourly check reads and drafts replies, which go out when the agent's owner taps Send |
 
 ## Rules for every agent app
 

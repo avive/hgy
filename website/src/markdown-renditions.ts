@@ -97,7 +97,7 @@ export function llmsTxt(): string {
     `- [ChatGPT Dot](${DOCS_URL}/start/agent-apps/chatgpt-dots.md): Plus+, \`HGY_TLS_CA_FILE\`, offline Root`,
     `- [Hermes Agent](${DOCS_URL}/start/agent-apps/hermes-agent.md): self-hosted, scriptless, \`hgy watch\``,
     `- [OpenClaw](${DOCS_URL}/start/agent-apps/openclaw.md): self-hosted, \`openclaw config\`, \`hgy watch\``,
-    `- [Claude Duet (parked)](${DOCS_URL}/start/agent-apps/claude-duet.md): egress blocked; use Remote Control`,
+    `- [Claude Duet](${DOCS_URL}/start/agent-apps/claude-duet.md): web network setting, hourly drafts`,
     "",
     "## Look around first, no install",
     "",

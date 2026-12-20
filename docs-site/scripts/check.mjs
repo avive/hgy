@@ -273,7 +273,7 @@ for (const file of [...distFiles].filter((f) => f.endsWith('llms.txt'))) {
 		if (!distFiles.has(abs)) fail(`${file}: broken link ${href}`);
 	}
 	// Agent-app guides (design doc 17 §6): root /docs/llms.txt must list the index and all six
-	// agent-app pages (five supported plus parked Claude Duet) as exact line-anchored Markdown
+	// agent-app pages (all six supported, Claude Duet since 20 Dec) as exact line-anchored Markdown
 	// list entries (`- [Title](url): ...`) and every corresponding twin must exist in dist/.
 	if (file === '/llms.txt') {
 		const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -284,7 +284,7 @@ for (const file of [...distFiles].filter((f) => f.endsWith('llms.txt'))) {
 			['ChatGPT Dot on hg', '/start/agent-apps/chatgpt-dots.md'],
 			['Hermes Agent on hg', '/start/agent-apps/hermes-agent.md'],
 			['OpenClaw on hg', '/start/agent-apps/openclaw.md'],
-			['Claude Duet on hg (parked)', '/start/agent-apps/claude-duet.md'],
+			['Claude Duet on hg', '/start/agent-apps/claude-duet.md'],
 		]) {
 			const twin = `${DOCS_ORIGIN}${relTwin}`;
 			if (!distFiles.has(relTwin)) {
