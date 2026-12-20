@@ -8539,7 +8539,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["saved-search", "add"],
-        "Create a saved search that alerts your market inbox on future matches and reports already-open listings now.",
+        "Create a saved search that alerts your market inbox on future literal-substring matches and reports approximate already-open listing candidates now.",
         AccountNeed::Session,
         &[],
         &[
