@@ -268,9 +268,38 @@ impl PendingCommitReconcileOptions<'_> {
 pub(crate) struct BundleBookkeepingReport {
     pub uploaded_key_packages: usize,
     pub acked_welcome_ids: Vec<String>,
+    pub retired_welcome_ids: Vec<String>,
     pub remaining_deferred_welcome_acks: usize,
     pub pending_kp_ready_to_publish: bool,
     pub has_deferred_mls_housekeeping: bool,
+}
+
+/// Return `true` when an error returned by `POST /v1/mls/welcomes/{id}/ack` proves that this
+/// specific deferred Welcome ID can never be acknowledged on hg (expired/absent Welcome `404`,
+/// removed-device `403`, or malformed Welcome ID) and should be retired from
+/// `deferred_welcome_acks` so it cannot permanently stall subsequent independent ACKs.
+fn is_terminal_deferred_welcome_ack_miss(err: &CliError) -> bool {
+    if err.is_from_auth_ceremony() {
+        return false;
+    }
+    if err.is_confirmed_api_not_found() {
+        return true;
+    }
+    if err.parsed_from_api_error
+        && err.server_http_status == Some(403)
+        && err.body.code == ErrorCode::Forbidden
+        && err
+            .body
+            .message
+            .to_ascii_lowercase()
+            .contains("removed from this group")
+    {
+        return true;
+    }
+    matches!(
+        err.body.code,
+        ErrorCode::InvalidIdPrefix | ErrorCode::InvalidInput
+    ) && (!err.parsed_from_api_error || err.server_http_status == Some(400))
 }
 
 /// Validated read-only local pending-commit state returned by
@@ -1299,6 +1328,9 @@ impl MlsSession {
         promoted_payload: Option<PendingCommitReplayPayload>,
     ) -> Result<(), CliError> {
         let canon = Self::canonical_channel_key(channel_id);
+        // Pre-fence `bundle-claim.enc` strictly BEFORE publishing the promoted epoch to disk so a
+        // failed sidecar write or crash in between can never leave an unmarked new epoch on disk.
+        let _ = self.mark_unconfirmed_epoch_if_bundle_managed(&canon)?;
         let _ = self.take_last_promoted_pending_commit(&canon);
         if let Some(payload) = promoted_payload {
             self.last_promoted_pending_commits
@@ -1306,7 +1338,6 @@ impl MlsSession {
         }
         let _ = self.remove_pending_commit_header(&canon);
         self.save_and_unlink_pending(passphrase, std::slice::from_ref(&canon))?;
-        let _ = self.mark_unconfirmed_epoch_if_bundle_managed(&canon)?;
         Ok(())
     }
 
@@ -1374,12 +1405,49 @@ impl MlsSession {
         let mut claim = self.read_bundle_claim()?.unwrap_or(claim);
         let pending_acks: Vec<String> = claim.deferred_welcome_acks.iter().cloned().collect();
         let mut acked_welcome_ids: Vec<String> = Vec::with_capacity(pending_acks.len());
+        let mut retired_welcome_ids: Vec<String> = Vec::new();
+        let mut first_retryable_err: Option<CliError> = None;
         for welcome_id in pending_acks {
-            self.ack_welcome(client, ks, opts, passphrase, &welcome_id)
-                .await?;
-            claim.deferred_welcome_acks.remove(&welcome_id);
-            self.write_bundle_claim(&claim)?;
-            acked_welcome_ids.push(welcome_id);
+            match self
+                .ack_welcome(client, ks, opts, passphrase, &welcome_id)
+                .await
+            {
+                Ok(()) => {
+                    claim.deferred_welcome_acks.remove(&welcome_id);
+                    self.write_bundle_claim(&claim)?;
+                    acked_welcome_ids.push(welcome_id);
+                }
+                Err(err) if is_terminal_deferred_welcome_ack_miss(&err) => {
+                    crate::cli_eprintln!(
+                        "hgy group sync-mls --bookkeeping-only: retiring stale deferred Welcome ACK {} ({}: {})",
+                        welcome_id,
+                        err.body.code.wire_name(),
+                        err.body.message
+                    );
+                    claim.deferred_welcome_acks.remove(&welcome_id);
+                    self.write_bundle_claim(&claim)?;
+                    retired_welcome_ids.push(welcome_id);
+                }
+                Err(err)
+                    if err.is_from_auth_ceremony() || err.body.code == ErrorCode::Unauthorized =>
+                {
+                    return Err(err);
+                }
+                Err(err) => {
+                    crate::cli_eprintln!(
+                        "hgy group sync-mls --bookkeeping-only: retaining deferred Welcome ACK {} for retry ({}: {})",
+                        welcome_id,
+                        err.body.code.wire_name(),
+                        err.body.message
+                    );
+                    if first_retryable_err.is_none() {
+                        first_retryable_err = Some(err);
+                    }
+                }
+            }
+        }
+        if let Some(err) = first_retryable_err {
+            return Err(err);
         }
         let remaining_deferred_welcome_acks = claim.deferred_welcome_acks.len();
         let pending_kp_ready_to_publish = claim.pending_kp_ready_to_publish;
@@ -1387,6 +1455,7 @@ impl MlsSession {
         Ok(BundleBookkeepingReport {
             uploaded_key_packages,
             acked_welcome_ids,
+            retired_welcome_ids,
             remaining_deferred_welcome_acks,
             pending_kp_ready_to_publish,
             has_deferred_mls_housekeeping,
@@ -1496,7 +1565,7 @@ impl MlsSession {
                 let mut stop = CliError::local(
                     ErrorCode::Conflict,
                     format!(
-                        "restored state bundle is stale (local_generation={expected_generation}, server_generation={server_gen}, channel_id={canon_target}); marked all conversations for resync — re-read with `{next_read_command}` and hold uncertain replies before retrying"
+                        "restored state bundle is stale (local_generation={expected_generation}, server_generation={server_gen}, group_id={canon_target}); marked all conversations for resync — re-read with `{next_read_command}` and hold uncertain replies before retrying"
                     ),
                 );
                 stop.body = stop.body.with_hint("bundle_stale_reread_before_send");
@@ -1511,7 +1580,7 @@ impl MlsSession {
                     stop.with_bundle_stale_context(crate::client::BundleStaleContext {
                         local_generation: expected_generation,
                         server_generation: server_gen,
-                        channel_id: canon_target,
+                        group_id: canon_target,
                         next_command: next_read_command.to_string(),
                     }),
                 )
@@ -3756,6 +3825,7 @@ impl MlsSession {
         let mut adopted = 0usize;
         let mut paused_channels: HashMap<String, CliError> = HashMap::new();
         let mut early_stop_channels: BTreeMap<String, CliError> = BTreeMap::new();
+        let mut reached_empty_terminal_page = false;
         for _ in 0..MAX_WELCOME_SYNC_PAGES {
             let mut path = "/v1/mls/welcomes?limit=100".to_string();
             if let Some(ref cur) = since {
@@ -3765,6 +3835,7 @@ impl MlsSession {
                 .authed_get_json(&path, ks, &opts.keystore_path, passphrase)
                 .await?;
             if page.is_empty() {
+                reached_empty_terminal_page = true;
                 break;
             }
             let last_id = page.last().map(|w| w.welcome_id.clone());
@@ -3963,19 +4034,43 @@ impl MlsSession {
                             w.group_id,
                             w.epoch
                         );
+                        let is_missing_local_kp =
+                            msg.contains("no local KeyPackage matches Welcome recipient");
+                        let is_bundle = self.is_bundle_managed()?;
+                        if is_missing_local_kp && is_bundle {
+                            // On a state-bundle-managed device, a missing local KeyPackage means
+                            // this Welcome was likely encrypted to a newer durable KeyPackage
+                            // top-up absent from this older restored bundle. Never ACK/delete the
+                            // Welcome on hg and never fall through to an External Commit that
+                            // would skip waiting Welcome-epoch messages.
+                            let mut pause_err = CliError::local(
+                                ErrorCode::Conflict,
+                                format!(
+                                    "pending Welcome {} for {} (epoch {}) was encrypted to a KeyPackage not present in this state bundle; refusing to acknowledge it or skip past it via External Commit — restore the newer state bundle that uploaded that KeyPackage batch",
+                                    w.welcome_id, w.group_id, w.epoch
+                                ),
+                            );
+                            pause_err.body = pause_err
+                                .body
+                                .with_hint("bundle_missing_key_package_for_welcome");
+                            pause_err.body.retryable = false;
+                            paused_channels
+                                .entry(w.group_id.clone())
+                                .or_insert(pause_err);
+                            continue;
+                        }
                         // Acknowledge permanently unadoptable Welcomes (delayed rollback, expired
                         // own KeyPackage, mismatched group_id, or missing local KeyPackage when
-                        // this state file actually uploaded KeyPackages) so dead or hostile
-                        // Welcomes stop exhausting `group-info` rate limits. Never acknowledge
-                        // missing-KeyPackage errors from a fresh `--mls-state` path that has not
-                        // uploaded KeyPackages yet.
+                        // this persistent-disk state file actually uploaded KeyPackages) so dead or
+                        // hostile Welcomes stop exhausting `group-info` rate limits. Never
+                        // acknowledge missing-KeyPackage errors from a fresh `--mls-state` path
+                        // that has not uploaded KeyPackages yet.
                         let should_ack_terminal = msg.contains("refusing delayed Welcome rollback")
                             || msg.contains("Welcome matched local KeyPackage lifetime invalid")
                             || msg.contains(
                                 "refusing Welcome whose MLS group_id does not match expected",
                             )
-                            || (self.state.key_packages_uploaded
-                                && msg.contains("no local KeyPackage matches Welcome recipient"));
+                            || (self.state.key_packages_uploaded && is_missing_local_kp);
                         if should_ack_terminal {
                             if self.state.clear_welcome_transient_failure(&w.welcome_id) {
                                 let _ = self.save(passphrase);
@@ -3996,6 +4091,22 @@ impl MlsSession {
                     WelcomeJoinOutcome::Joined(group) => {
                         let gid = group.group_id().as_slice().to_vec();
                         self.ensure_group_id_not_bound_to_other_channel(&w.group_id, &gid)?;
+                        // Step 1 (bundle-managed devices): pre-fence `bundle-claim.enc` strictly
+                        // BEFORE persisting the joined group to `<grp>.enc` so a crash or sidecar
+                        // write failure between `self.save` and Step 3 can never leave
+                        // `claim_open == true` or drop the stale-resync mark for this group.
+                        let bundle_claim = if let Some(mut claim) = self.read_bundle_claim()? {
+                            claim.claim_open = false;
+                            if claim.resync_unadopted_welcomes_before_send {
+                                claim
+                                    .resync_before_send_groups
+                                    .insert(Self::canonical_channel_key(&w.group_id));
+                            }
+                            self.write_bundle_claim(&claim)?;
+                            Some(claim)
+                        } else {
+                            None
+                        };
                         self.channel_group_ids.insert(w.group_id.clone(), gid);
                         self.state.pending_rejoin_groups.remove(&w.group_id);
                         self.state.clear_welcome_transient_failure(&w.welcome_id);
@@ -4004,21 +4115,16 @@ impl MlsSession {
                             &group,
                             passphrase,
                         )?;
+                        // Step 2: persist the joined MLS group state on disk.
                         self.save(passphrase)?;
-                        if let Some(mut claim) = self.read_bundle_claim()? {
-                            // Two-phase Welcome ACK on bundle-managed devices: keep the server
-                            // Welcome alive until the joined group state survives `pack` ->
-                            // durable save -> `unpack`, reset `claim_open = false` so the first
-                            // reply executes a fresh exclusive CAS, and conditionally mark for
-                            // resync ONLY if a prior `409 STALE_VERSION` was observed before this
-                            // Welcome was adopted.
+                        if let Some(mut claim) = bundle_claim {
+                            // Step 3 (two-phase Welcome ACK on bundle-managed devices): record
+                            // `w.welcome_id` strictly AFTER `self.save` succeeded so `pack` only
+                            // promotes it to `deferred_welcome_acks` when the joined group is
+                            // actually on disk. If this write fails or the process crashes here,
+                            // the next Welcome sweep hits `AlreadyJoined` and records
+                            // `w.welcome_id` in `pending_pack_welcome_acks` without ACKing on hg.
                             claim.pending_pack_welcome_acks.insert(w.welcome_id.clone());
-                            claim.claim_open = false;
-                            if claim.resync_unadopted_welcomes_before_send {
-                                claim
-                                    .resync_before_send_groups
-                                    .insert(Self::canonical_channel_key(&w.group_id));
-                            }
                             self.write_bundle_claim(&claim)?;
                         } else {
                             let _ = self
@@ -4031,18 +4137,38 @@ impl MlsSession {
                         if self.state.clear_welcome_transient_failure(&w.welcome_id) {
                             let _ = self.save(passphrase);
                         }
-                        let skip_ack = self
-                            .read_bundle_claim()?
-                            .is_some_and(|c| c.pending_pack_welcome_acks.contains(&w.welcome_id));
-                        if !skip_ack
-                            && self
+                        if let Some(mut claim) = self.read_bundle_claim()? {
+                            // On bundle-managed devices, only ACK an `AlreadyJoined` Welcome when
+                            // `deferred_welcome_acks` proves its joined group already survived
+                            // `pack` -> durable save -> `unpack`. Otherwise retain it in
+                            // `pending_pack_welcome_acks` (recovering cleanly from any crash
+                            // between `self.save` and Step 3 of `Joined`) without ACKing on hg.
+                            if claim.deferred_welcome_acks.contains(&w.welcome_id) {
+                                if self
+                                    .ack_welcome(client, ks, opts, passphrase, &w.welcome_id)
+                                    .await
+                                    .is_ok()
+                                {
+                                    claim.deferred_welcome_acks.remove(&w.welcome_id);
+                                    let _ = self.write_bundle_claim(&claim);
+                                }
+                            } else {
+                                let mut changed = false;
+                                if claim.pending_pack_welcome_acks.insert(w.welcome_id.clone()) {
+                                    changed = true;
+                                }
+                                if claim.claim_open {
+                                    claim.claim_open = false;
+                                    changed = true;
+                                }
+                                if changed {
+                                    self.write_bundle_claim(&claim)?;
+                                }
+                            }
+                        } else {
+                            let _ = self
                                 .ack_welcome(client, ks, opts, passphrase, &w.welcome_id)
-                                .await
-                                .is_ok()
-                            && let Some(mut claim) = self.read_bundle_claim()?
-                            && claim.deferred_welcome_acks.remove(&w.welcome_id)
-                        {
-                            let _ = self.write_bundle_claim(&claim);
+                                .await;
                         }
                     }
                 }
@@ -4059,8 +4185,9 @@ impl MlsSession {
             since = Some(next_cursor);
         }
         // Clear `resync_unadopted_welcomes_before_send` strictly after a complete unfiltered
-        // Welcome sweep with zero pauses or early stops.
-        if filter_channel.is_none()
+        // Welcome sweep that reached an empty terminal page with zero pauses or early stops.
+        if reached_empty_terminal_page
+            && filter_channel.is_none()
             && paused_channels.is_empty()
             && early_stop_channels.is_empty()
             && let Some(mut claim) = self.read_bundle_claim()?
@@ -5844,10 +5971,16 @@ impl MlsSession {
         match res {
             Ok(_) => {
                 self.ensure_group_id_not_bound_to_other_channel(channel_id, &gid)?;
+                // Pre-fence `bundle-claim.enc` strictly BEFORE persisting the bootstrapped epoch
+                // to `<grp>.enc` so a failed sidecar write or crash in between can never leave an
+                // unmarked new epoch on disk.
+                if let Err(err) = self.mark_unconfirmed_epoch_if_bundle_managed(channel_id) {
+                    self.mls.remove_group_provider(&gid);
+                    return Err(err);
+                }
                 self.channel_group_ids.insert(channel_id.to_string(), gid);
                 self.state.pending_rejoin_groups.remove(channel_id);
                 self.save(passphrase)?;
-                let _ = self.mark_unconfirmed_epoch_if_bundle_managed(channel_id)?;
                 Ok(group)
             }
             Err(e) => {

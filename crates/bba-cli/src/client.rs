@@ -193,7 +193,7 @@ pub struct PartialMlsAddProgressContext {
 pub struct BundleStaleContext {
     pub local_generation: u64,
     pub server_generation: u64,
-    pub channel_id: String,
+    pub group_id: String,
     pub next_command: String,
 }
 

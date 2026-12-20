@@ -1176,8 +1176,11 @@ impl MlsSession {
                     self.ensure_group_id_not_bound_to_other_channel(channel_id, &gid)?;
                     self.channel_group_ids.insert(channel_id.to_string(), gid);
                     self.state.pending_rejoin_groups.remove(channel_id);
-                    self.save(passphrase)?;
+                    // Pre-fence `bundle-claim.enc` strictly BEFORE publishing the External Commit
+                    // epoch to `<grp>.enc` so a failed sidecar write or crash in between can never
+                    // leave an unmarked new epoch on disk.
                     let _ = self.mark_unconfirmed_epoch_if_bundle_managed(channel_id)?;
+                    self.save(passphrase)?;
                     return Ok(ExternalJoinOutcome::ExternalCommit(Box::new(group)));
                 }
                 Err(err)

@@ -925,6 +925,7 @@ pub(crate) async fn cmd_channel_sync_mls(
                     "bookkeeping_only": true,
                     "uploaded_key_packages": rep.uploaded_key_packages,
                     "acked_welcome_ids": rep.acked_welcome_ids,
+                    "retired_welcome_ids": rep.retired_welcome_ids,
                     "remaining_deferred_welcome_acks": rep.remaining_deferred_welcome_acks,
                     "pending_kp_ready_to_publish": rep.pending_kp_ready_to_publish,
                     "has_deferred_mls_housekeeping": rep.has_deferred_mls_housekeeping,
@@ -933,9 +934,10 @@ pub(crate) async fn cmd_channel_sync_mls(
             );
         } else {
             println!(
-                "MLS bookkeeping synced: uploaded_key_packages={} acked_welcomes={} remaining_deferred_welcomes={}",
+                "MLS bookkeeping synced: uploaded_key_packages={} acked_welcomes={} retired_welcomes={} remaining_deferred_welcomes={}",
                 rep.uploaded_key_packages,
                 rep.acked_welcome_ids.len(),
+                rep.retired_welcome_ids.len(),
                 rep.remaining_deferred_welcome_acks,
             );
         }
@@ -1270,6 +1272,17 @@ pub(crate) async fn cmd_channel_sync_mls(
         }
         for (chn, err) in early_stop_channels {
             if !failed_groups.iter().any(|f| f.group_id == chn) {
+                failed_groups.push(SyncChannelFailure {
+                    group_id: chn,
+                    code: err.body.code,
+                    message: err.body.message,
+                });
+            }
+        }
+        for (chn, err) in paused_welcome_channels {
+            if err.body.hint.as_deref() == Some("bundle_missing_key_package_for_welcome")
+                && !failed_groups.iter().any(|f| f.group_id == chn)
+            {
                 failed_groups.push(SyncChannelFailure {
                     group_id: chn,
                     code: err.body.code,

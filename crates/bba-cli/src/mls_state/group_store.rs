@@ -1284,6 +1284,25 @@ impl MlsGroupStore {
     /// Atomically seal and persist `<dev_id>/bundle-claim.enc` (`0o600`, sibling temp + fsync +
     /// rename + dir fsync). Caller MUST hold `.bba-mls-state.lock`.
     pub fn write_bundle_claim(&self, claim: &BundleClaimStateV1) -> Result<(), MlsStateError> {
+        #[cfg(feature = "test-doubles")]
+        if let Ok(spec) = std::env::var("HGY_TEST_FAIL_BUNDLE_CLAIM_WRITE") {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static CALL_COUNT: AtomicUsize = AtomicUsize::new(0);
+            let call_num = CALL_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
+            let trimmed = spec.trim();
+            let should_fail = trimmed == "always"
+                || trimmed == "1"
+                || trimmed
+                    .strip_prefix("nth:")
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .is_some_and(|target| target == call_num);
+            if should_fail {
+                return Err(MlsStateError::new(
+                    ErrorCode::InternalError,
+                    format!("test-injected bundle-claim.enc write failure (call {call_num})"),
+                ));
+            }
+        }
         self.ensure_device_dirs()?;
         let sealed = self.seal_bundle_claim_bytes(claim)?;
         let target = self.bundle_claim_path();

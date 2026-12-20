@@ -934,9 +934,17 @@ async fn execute_mls_payload_send_inner(
                     )
                     .await?
                     {
+                        let since_cmd = match target {
+                            MlsChatTarget::Dm { dm_id, .. } => {
+                                format!("hgy dm read {dm_id} --since {since_str}")
+                            }
+                            MlsChatTarget::Channel { channel_id } => {
+                                format!("hgy group read {channel_id} --since {since_str}")
+                            }
+                        };
                         return Err(bundle_send_conflict(
                             format!(
-                                "unread messages exist past {since_str} on {canon_channel}; finish reading with `{next_read_cmd}` before resyncing"
+                                "unread messages exist past {since_str} on {canon_channel}; finish reading with `{next_read_cmd}` (or `{since_cmd}`) before resyncing"
                             ),
                             "unread_messages_first",
                         ));
@@ -2346,13 +2354,43 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
             None => false,
         };
 
-    let since_event_raw = match args.since.as_deref() {
+    let mut effective_fetch_since = args.since.clone();
+    let mut since_event_raw = match effective_fetch_since.as_deref() {
         Some(since) => Some(
             parse_typed_id(IdKind::Event, since)
                 .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?,
         ),
         None => None,
     };
+    // On a state-bundle-managed group marked in `resync_before_send_groups`, an `--unread` read
+    // whose `unread-state.json` marker was advanced by a prior own send (while the contiguous MLS
+    // device read watermark remained earlier) must clamp back to `unfiltered_wm_pre` so the read
+    // advances the contiguous watermark through the own-send tail instead of returning an empty
+    // page and wedging Gate 3b on `unread_messages_first`.
+    let canon_channel_for_read = parse_typed_id(IdKind::Channel, channel_id)
+        .map(|raw| format_typed_id(IdKind::Channel, raw))
+        .unwrap_or_else(|_| channel_id.to_string());
+    let marked_for_bundle_resync = session.read_bundle_claim()?.is_some_and(|c| {
+        c.resync_before_send_groups
+            .contains(&canon_channel_for_read)
+    });
+    if unread_verified_since
+        && marked_for_bundle_resync
+        && !topic_filtered_pre
+        && !drain_kept_only
+        && since_event_raw.is_some_and(|s| unfiltered_wm_pre.is_none_or(|wm| s > wm.max_event_id))
+    {
+        match unfiltered_wm_pre.filter(|wm| wm.max_event_id > 0) {
+            Some(wm) => {
+                effective_fetch_since = Some(format_typed_id(IdKind::Event, wm.max_event_id));
+                since_event_raw = Some(wm.max_event_id);
+            }
+            None => {
+                effective_fetch_since = None;
+                since_event_raw = None;
+            }
+        }
+    }
     // The event watermark is this device's contiguous frontier: every message at or below it was
     // fetched here. A manual page that starts past it (`--since` beyond the frontier) leaves a
     // gap, whereas an `--unread` read verified at `/mls/commits` may still remain contiguous if
@@ -2529,7 +2567,7 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
             )
         }
     };
-    let mut path = if let Some(ref since) = args.since {
+    let mut path = if let Some(ref since) = effective_fetch_since {
         format!("{base_path}&since={}", percent_encode(since))
     } else {
         base_path

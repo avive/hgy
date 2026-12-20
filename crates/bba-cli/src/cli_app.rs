@@ -481,7 +481,7 @@ pub async fn run_from_env() -> ExitCode {
                             "server_generation".into(),
                             Value::from(stale.server_generation),
                         );
-                        obj.insert("channel_id".into(), Value::String(stale.channel_id.clone()));
+                        obj.insert("group_id".into(), Value::String(stale.group_id.clone()));
                         obj.insert(
                             "next_command".into(),
                             Value::String(stale.next_command.clone()),
