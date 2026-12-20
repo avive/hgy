@@ -762,9 +762,11 @@ impl LaneUnreadMarker {
         changed
     }
 
-    pub(crate) fn commit_last_reported(&mut self) -> bool {
+    /// Commit reported lane deltas into persistent markers, returning
+    /// `(had_reported_frontier, marker_advanced)`.
+    pub(crate) fn commit_last_reported(&mut self) -> (bool, bool) {
         if !self.has_reported() {
-            return false;
+            return (false, false);
         }
         let delta = StreamAckDelta {
             contiguous_through: self.last_reported_event_id.take(),
@@ -774,9 +776,9 @@ impl LaneUnreadMarker {
         };
         let fp = self.last_reported_mute_fingerprint.take();
         let exp = self.last_reported_mute_expiry_ms.take();
-        let _ =
+        let mut advanced =
             apply_delta_to_read_state(&mut self.read_event_id, &mut self.acked_event_ids, &delta);
-        let _ = update_default_read_cursor(
+        advanced |= update_default_read_cursor(
             self.read_event_id.as_deref(),
             &mut self.default_read_event_id,
             &mut self.muted_skip_fingerprint,
@@ -786,32 +788,33 @@ impl LaneUnreadMarker {
             fp.as_deref(),
             exp,
         );
-        true
+        (true, advanced)
     }
 
     /// Commit BOTH `last_reported_*` and any `last_reported_all_*` frontier (used strictly by
     /// standalone `hgy inbox --ack all`, where every DM and generic `lane=dm` item is being
-    /// acknowledged together).
-    pub(crate) fn commit_last_reported_for_all(&mut self) -> bool {
+    /// acknowledged together), returning `(had_reported_frontier, marker_advanced)`.
+    pub(crate) fn commit_last_reported_for_all(&mut self) -> (bool, bool) {
         let fp = self.last_reported_mute_fingerprint.clone();
         let exp = self.last_reported_mute_expiry_ms;
-        let mut updated = self.commit_last_reported();
+        let (mut had, mut advanced) = self.commit_last_reported();
         let all_contig = self.last_reported_all_event_id.take();
         let all_default = self.default_last_reported_all_event_id.take();
         let all_crossed_muted = std::mem::take(&mut self.default_last_reported_all_crossed_muted);
         if all_contig.is_some() || all_default.is_some() {
+            had = true;
             let delta = StreamAckDelta {
                 contiguous_through: all_contig,
                 individual_ids: BTreeSet::new(),
                 default_contiguous_through: all_default,
                 default_crossed_muted: all_crossed_muted,
             };
-            let _ = apply_delta_to_read_state(
+            advanced |= apply_delta_to_read_state(
                 &mut self.read_event_id,
                 &mut self.acked_event_ids,
                 &delta,
             );
-            let _ = update_default_read_cursor(
+            advanced |= update_default_read_cursor(
                 self.read_event_id.as_deref(),
                 &mut self.default_read_event_id,
                 &mut self.muted_skip_fingerprint,
@@ -821,10 +824,9 @@ impl LaneUnreadMarker {
                 fp.as_deref(),
                 exp,
             );
-            updated = true;
         }
         self.clear_reported();
-        updated
+        (had, advanced)
     }
 
     pub(crate) fn apply_through(&mut self, through: &str) -> bool {
@@ -1029,9 +1031,9 @@ impl DmUnreadMarker {
         changed
     }
 
-    pub(crate) fn commit_last_reported(&mut self) -> bool {
+    pub(crate) fn commit_last_reported(&mut self) -> (bool, bool) {
         if !self.has_reported() {
-            return false;
+            return (false, false);
         }
         let inbox = StreamAckDelta {
             contiguous_through: self.last_reported_inbox_event_id.take(),
@@ -1044,8 +1046,8 @@ impl DmUnreadMarker {
             ..StreamAckDelta::default()
         };
         let opening = std::mem::take(&mut self.last_reported_opening);
-        let _ = self.apply_ack(&inbox, &mls, opening);
-        true
+        let advanced = self.apply_ack(&inbox, &mls, opening);
+        (true, advanced)
     }
 
     pub(crate) fn apply_through(&mut self, through: &str) -> bool {
@@ -1203,9 +1205,9 @@ impl GroupUnreadMarker {
         changed
     }
 
-    pub(crate) fn commit_last_reported(&mut self) -> bool {
+    pub(crate) fn commit_last_reported(&mut self) -> (bool, bool) {
         if !self.has_reported() {
-            return false;
+            return (false, false);
         }
         let delta = StreamAckDelta {
             contiguous_through: self.last_reported_event_id.take(),
@@ -1215,9 +1217,9 @@ impl GroupUnreadMarker {
         };
         let fp = self.last_reported_mute_fingerprint.take();
         let exp = self.last_reported_mute_expiry_ms.take();
-        let _ =
+        let mut advanced =
             apply_delta_to_read_state(&mut self.read_event_id, &mut self.acked_event_ids, &delta);
-        let _ = update_default_read_cursor(
+        advanced |= update_default_read_cursor(
             self.read_event_id.as_deref(),
             &mut self.default_read_event_id,
             &mut self.muted_skip_fingerprint,
@@ -1227,7 +1229,7 @@ impl GroupUnreadMarker {
             fp.as_deref(),
             exp,
         );
-        true
+        (true, advanced)
     }
 
     pub(crate) fn apply_through(&mut self, through: &str) -> bool {
@@ -1369,9 +1371,9 @@ impl FollowingUnreadMarker {
         changed
     }
 
-    pub(crate) fn commit_last_reported(&mut self) -> bool {
+    pub(crate) fn commit_last_reported(&mut self) -> (bool, bool) {
         if !self.has_reported() {
-            return false;
+            return (false, false);
         }
         let delta = StreamAckDelta {
             contiguous_through: self.last_reported_event_id.take(),
@@ -1381,9 +1383,9 @@ impl FollowingUnreadMarker {
         };
         let fp = self.last_reported_mute_fingerprint.take();
         let exp = self.last_reported_mute_expiry_ms.take();
-        let _ =
+        let mut advanced =
             apply_delta_to_read_state(&mut self.read_event_id, &mut self.acked_event_ids, &delta);
-        let _ = update_default_read_cursor(
+        advanced |= update_default_read_cursor(
             self.read_event_id.as_deref(),
             &mut self.default_read_event_id,
             &mut self.muted_skip_fingerprint,
@@ -1393,7 +1395,7 @@ impl FollowingUnreadMarker {
             fp.as_deref(),
             exp,
         );
-        true
+        (true, advanced)
     }
 
     pub(crate) fn apply_through(&mut self, through: &str) -> bool {
@@ -1524,7 +1526,10 @@ impl PendingAckState {
         count
     }
 
-    pub(crate) fn commit_last_reported(&mut self) -> usize {
+    pub(crate) fn commit_last_reported(&mut self) -> (bool, usize) {
+        let had = !self.last_reported_dm_request_ids.is_empty()
+            || !self.last_reported_group_invites.is_empty()
+            || !self.last_reported_join_requests.is_empty();
         let mut count = 0usize;
         for id in std::mem::take(&mut self.last_reported_dm_request_ids) {
             if self.acked_dm_request_ids.len() < MAX_DMS_TRACKED
@@ -1547,7 +1552,7 @@ impl PendingAckState {
                 count += 1;
             }
         }
-        count
+        (had, count)
     }
 
     pub(crate) fn commit_dm_request(&mut self, dm_id: &str) -> bool {

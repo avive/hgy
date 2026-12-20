@@ -83,7 +83,7 @@ impl InboxAckTarget {
         )))
     }
 
-    fn as_label(&self) -> String {
+    pub(crate) fn as_label(&self) -> String {
         match self {
             Self::All => "all".to_string(),
             Self::Following => "following".to_string(),
@@ -454,31 +454,42 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
     }
 
     let mut updated_count = 0usize;
+    let mut dirty = false;
     let mut missing_frontier = false;
     save_unread_state_merged(&state_path, &identity, None, |disk, now_ms| {
         match &args.target {
             InboxAckTarget::All => {
                 for slot in disk.inbox_lanes.values_mut() {
-                    if slot.commit_last_reported_for_all() {
+                    let (had, adv) = slot.commit_last_reported_for_all();
+                    dirty |= had;
+                    if adv {
                         updated_count += 1;
                     }
                 }
                 for dm in disk.dms.values_mut() {
-                    if dm.commit_last_reported() {
+                    let (had, adv) = dm.commit_last_reported();
+                    dirty |= had;
+                    if adv {
                         dm.updated_at_ms = dm.updated_at_ms.max(now_ms);
                         updated_count += 1;
                     }
                 }
                 for grp in disk.groups.values_mut() {
-                    if grp.commit_last_reported() {
+                    let (had, adv) = grp.commit_last_reported();
+                    dirty |= had;
+                    if adv {
                         grp.updated_at_ms = grp.updated_at_ms.max(now_ms);
                         updated_count += 1;
                     }
                 }
-                if disk.following.commit_last_reported() {
+                let (f_had, f_adv) = disk.following.commit_last_reported();
+                dirty |= f_had;
+                if f_adv {
                     updated_count += 1;
                 }
-                updated_count += disk.pending.commit_last_reported();
+                let (p_had, p_count) = disk.pending.commit_last_reported();
+                dirty |= p_had;
+                updated_count += p_count;
             }
             InboxAckTarget::Dm(dm_id) => {
                 if let Some(ref evt) = args.through {
@@ -487,20 +498,28 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
                     {
                         slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
                         updated_count = 1;
+                        dirty = true;
                     }
                 } else {
-                    let mut dm_updated = false;
-                    if let Some(slot) = disk.dms.get_mut(dm_id)
-                        && slot.commit_last_reported()
-                    {
-                        slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
-                        dm_updated = true;
+                    let mut dm_had = false;
+                    let mut dm_adv = false;
+                    if let Some(slot) = disk.dms.get_mut(dm_id) {
+                        let (had, adv) = slot.commit_last_reported();
+                        if had {
+                            slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+                            dm_had = true;
+                        }
+                        dm_adv |= adv;
                     }
                     if disk.pending.commit_dm_request(dm_id) {
-                        dm_updated = true;
+                        dm_had = true;
+                        dm_adv = true;
                     }
-                    if dm_updated {
-                        updated_count = 1;
+                    if dm_had {
+                        dirty = true;
+                        if dm_adv {
+                            updated_count = 1;
+                        }
                     } else {
                         missing_frontier = true;
                     }
@@ -513,20 +532,28 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
                     {
                         slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
                         updated_count = 1;
+                        dirty = true;
                     }
                 } else {
-                    let mut grp_updated = false;
-                    if let Some(slot) = disk.groups.get_mut(grp_id)
-                        && slot.commit_last_reported()
-                    {
-                        slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
-                        grp_updated = true;
+                    let mut grp_had = false;
+                    let mut grp_adv = false;
+                    if let Some(slot) = disk.groups.get_mut(grp_id) {
+                        let (had, adv) = slot.commit_last_reported();
+                        if had {
+                            slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+                            grp_had = true;
+                        }
+                        grp_adv |= adv;
                     }
                     if disk.pending.commit_group_pending(grp_id) {
-                        grp_updated = true;
+                        grp_had = true;
+                        grp_adv = true;
                     }
-                    if grp_updated {
-                        updated_count = 1;
+                    if grp_had {
+                        dirty = true;
+                        if grp_adv {
+                            updated_count = 1;
+                        }
                     } else {
                         missing_frontier = true;
                     }
@@ -538,11 +565,18 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
                         && slot.apply_through(evt)
                     {
                         updated_count = 1;
+                        dirty = true;
                     }
-                } else if let Some(slot) = disk.inbox_lanes.get_mut(lane)
-                    && slot.commit_last_reported()
-                {
-                    updated_count = 1;
+                } else if let Some(slot) = disk.inbox_lanes.get_mut(lane) {
+                    let (had, adv) = slot.commit_last_reported();
+                    if had {
+                        dirty = true;
+                        if adv {
+                            updated_count = 1;
+                        }
+                    } else {
+                        missing_frontier = true;
+                    }
                 } else {
                     missing_frontier = true;
                 }
@@ -551,15 +585,22 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
                 if let Some(ref evt) = args.through {
                     if disk.following.apply_through(evt) {
                         updated_count = 1;
+                        dirty = true;
                     }
-                } else if disk.following.commit_last_reported() {
-                    updated_count = 1;
                 } else {
-                    missing_frontier = true;
+                    let (had, adv) = disk.following.commit_last_reported();
+                    if had {
+                        dirty = true;
+                        if adv {
+                            updated_count = 1;
+                        }
+                    } else {
+                        missing_frontier = true;
+                    }
                 }
             }
         }
-        updated_count > 0
+        dirty
     })?;
 
     if missing_frontier {
@@ -581,6 +622,36 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
                 "acked": false,
                 "target": args.target.as_label(),
                 "through": evt,
+                "markers_updated": 0,
+                "message": msg,
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&out).unwrap_or_else(|_| "{}".to_string())
+            );
+        } else {
+            println!("{msg}");
+        }
+        return Ok(());
+    }
+
+    if args.through.is_none() && updated_count == 0 {
+        let msg = if !dirty {
+            "No reported items to acknowledge. Run `hgy inbox --unread` first.".to_string()
+        } else if matches!(args.target, InboxAckTarget::All) {
+            "Unread markers are already current; nothing to advance (0 marker(s) updated)."
+                .to_string()
+        } else {
+            format!(
+                "Unread markers for {} are already current; nothing to advance (0 marker(s) updated).",
+                args.target.as_label()
+            )
+        };
+        if opts.json_output {
+            let out = json!({
+                "acked": true,
+                "target": args.target.as_label(),
+                "through": args.through,
                 "markers_updated": 0,
                 "message": msg,
             });

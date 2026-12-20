@@ -5814,13 +5814,31 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             );
             return Err(err);
         }
-        if ack_target.is_some() {
-            let mut err = bad_input(
-                "`--unread --ack` takes no target argument (it acknowledges the scanned summary)",
-            );
-            err.body = err.body.with_hint(
-                "use `hgy inbox --unread --ack` to acknowledge the full summary, or `hgy inbox --ack <all|following|dm:<id>|group:<id>|lane:<name>>` without `--unread`",
-            );
+        if let Some(ref tgt) = ack_target {
+            let parsed = crate::cmd_inbox_unread::InboxAckTarget::parse(tgt).ok();
+            let (msg, hint) = match parsed {
+                Some(crate::cmd_inbox_unread::InboxAckTarget::All) => (
+                    "`hgy inbox --unread --ack` takes no target (`all` is rejected after `--ack` when combined with `--unread`): run `hgy inbox --unread --ack` to scan and acknowledge everything shown, or `hgy inbox --ack all` without `--unread` to acknowledge the last `--unread` scan".to_string(),
+                    "run `hgy inbox --unread --ack` to scan and acknowledge everything shown, or `hgy inbox --ack all` without `--unread` to acknowledge the last `--unread` scan".to_string(),
+                ),
+                Some(target) => {
+                    let label = target.as_label();
+                    (
+                        format!(
+                            "`hgy inbox --unread --ack` takes no target (`{label}` cannot be combined with `--unread`): run `hgy inbox --unread --ack` to scan and acknowledge everything shown, or `hgy inbox --ack {label}` without `--unread` to acknowledge one target"
+                        ),
+                        format!(
+                            "run `hgy inbox --unread --ack` (no target), or `hgy inbox --ack {label}` without `--unread`"
+                        ),
+                    )
+                }
+                None => (
+                    "`hgy inbox --unread --ack` takes no target argument: run `hgy inbox --unread --ack` to scan and acknowledge everything shown, or `hgy inbox --ack all` (or `hgy inbox --ack <following|dm:<id>|group:<id>|lane:<name>>`) without `--unread`".to_string(),
+                    "run `hgy inbox --unread --ack` to scan and acknowledge everything shown, or `hgy inbox --ack all` (or `hgy inbox --ack <following|dm:<id>|group:<id>|lane:<name>>`) without `--unread`".to_string(),
+                ),
+            };
+            let mut err = bad_input(msg);
+            err.body = err.body.with_hint(hint);
             return Err(err);
         }
         return crate::cmd_inbox_unread::run_inbox_unread(

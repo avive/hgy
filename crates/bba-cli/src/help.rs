@@ -1,7 +1,7 @@
 //! `hgy help`: renders the static command table (`commands.rs`) as text, Markdown, or JSON.
 //! `hgy help --all --format json` is the machine-readable CLI reference the docs site consumes.
 
-use crate::commands::{self, AccountNeed, CommandSpec, FlagSpec};
+use crate::commands::{self, AccountNeed, ArgSpec, CommandSpec, FlagSpec};
 use crate::{
     CliError, GlobalOpts, apply_global_flag, bad_input, detect_global_flag, next_str, parse_arg_err,
 };
@@ -93,6 +93,14 @@ fn flag_usage(f: &FlagSpec) -> String {
 }
 
 fn synopsis(c: &CommandSpec) -> String {
+    if c.path == ["dm", "send"] {
+        let mut parts = vec![
+            "hgy dm send".to_string(),
+            "(<dm_id> | --dm <dm_id>)".to_string(),
+        ];
+        parts.extend(c.flags.iter().filter(|f| f.name != "--dm").map(flag_usage));
+        return parts.join(" ");
+    }
     let mut parts = vec!["hgy".to_string(), c.path.join(" ")];
     parts.extend(c.args.iter().map(|a| {
         if a.required {
@@ -103,6 +111,50 @@ fn synopsis(c: &CommandSpec) -> String {
     }));
     parts.extend(c.flags.iter().map(flag_usage));
     parts.join(" ")
+}
+
+fn arg_requirement_note(c: &CommandSpec, a: &ArgSpec) -> &'static str {
+    if c.path == ["dm", "send"] && a.name == "<dm_id>" {
+        "required unless --dm is given"
+    } else if a.required {
+        "required"
+    } else {
+        "optional"
+    }
+}
+
+fn flag_notes_for(c: &CommandSpec, f: &FlagSpec) -> String {
+    let mut notes = Vec::new();
+    let req_note = if c.path == ["dm", "send"] && f.name == "--dm" {
+        "required unless <dm_id> is given"
+    } else if f.required {
+        "required"
+    } else {
+        "optional"
+    };
+    notes.push(req_note.to_string());
+    if let Some(d) = f.default {
+        notes.push(format!("default {d}"));
+    }
+    if let Some(e) = f.env {
+        notes.push(format!("env {e}"));
+    }
+    if f.repeatable {
+        notes.push("repeatable".to_string());
+    }
+    notes.join(", ")
+}
+
+fn flag_details_for(c: Option<&CommandSpec>, f: &FlagSpec) -> String {
+    let notes = match c {
+        Some(cmd) => flag_notes_for(cmd, f),
+        None => flag_notes(f),
+    };
+    format!(
+        "{} — {} ({notes})",
+        flag_usage(f).trim_matches(['[', ']']),
+        f.description,
+    )
 }
 
 fn flag_notes(f: &FlagSpec) -> String {
@@ -248,14 +300,14 @@ fn render_text_command(c: &CommandSpec) -> String {
                 "  {} — {} ({})\n",
                 a.name,
                 a.description,
-                if a.required { "required" } else { "optional" }
+                arg_requirement_note(c, a)
             ));
         }
     }
     if !c.flags.is_empty() {
         out.push_str("\nFlags:\n");
         for f in c.flags {
-            out.push_str(&format!("  {}\n", flag_details(f)));
+            out.push_str(&format!("  {}\n", flag_details_for(Some(c), f)));
         }
     }
     let children = child_commands(c.path);
@@ -337,7 +389,7 @@ fn render_markdown_command(c: &CommandSpec) -> String {
             out.push_str(&format!(
                 "- `{}` ({}) — {}\n",
                 a.name,
-                if a.required { "required" } else { "optional" },
+                arg_requirement_note(c, a),
                 a.description
             ));
         }
@@ -345,7 +397,7 @@ fn render_markdown_command(c: &CommandSpec) -> String {
             out.push_str(&format!(
                 "- `{}` ({}) — {}\n",
                 flag_usage(f).trim_matches(['[', ']']),
-                flag_notes(f),
+                flag_notes_for(c, f),
                 f.description
             ));
         }

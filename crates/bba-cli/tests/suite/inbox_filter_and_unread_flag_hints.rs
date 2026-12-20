@@ -117,6 +117,64 @@ fn inbox_unread_and_ack_flag_conflicts_refuse_locally_with_hints() -> TestResult
         let err = error_body(&out)?;
         assert_eq!(err["code"], "INVALID_INPUT", "args={args:?} err={err}");
     }
+    for args in [
+        vec!["inbox", "--unread", "--ack", "all"],
+        vec!["--json", "inbox", "--unread", "--ack", "all"],
+        vec!["inbox", "--ack", "all", "--unread"],
+        vec!["inbox", "--unread", "--ack=all"],
+    ] {
+        let out = run_hgy(&home, &args)?;
+        assert_eq!(out.status.code(), Some(2), "args={args:?}");
+        let err = error_body(&out)?;
+        assert_eq!(err["code"], "INVALID_INPUT", "args={args:?} err={err}");
+        let msg = err["message"].as_str().unwrap_or_default();
+        let hint = err["hint"].as_str().unwrap_or_default();
+        assert!(
+            msg.contains("hgy inbox --unread --ack") && msg.contains("hgy inbox --ack all"),
+            "args={args:?} message must name both exact commands: {err}"
+        );
+        assert!(
+            hint.contains("hgy inbox --unread --ack") && hint.contains("hgy inbox --ack all"),
+            "args={args:?} hint must name both exact commands: {err}"
+        );
+    }
+
+    let dm_tgt = run_hgy(
+        &home,
+        &["inbox", "--unread", "--ack", "dm:dm_01hq3k5m7n9p5"],
+    )?;
+    assert_eq!(dm_tgt.status.code(), Some(2));
+    let dm_err = error_body(&dm_tgt)?;
+    assert_eq!(dm_err["code"], "INVALID_INPUT", "{dm_err}");
+    assert!(
+        dm_err["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("hgy inbox --ack dm:dm_01hq3k5m7n9p5")
+            && dm_err["hint"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("hgy inbox --ack dm:dm_01hq3k5m7n9p5"),
+        "target-specific `--unread --ack` rejection must name exact target command: {dm_err}"
+    );
+
+    // Whitespace-padded target still canonicalizes to a copy-pasteable `lane:dm` command.
+    let spaced_lane = run_hgy(&home, &["inbox", "--unread", "--ack", "lane: dm"])?;
+    assert_eq!(spaced_lane.status.code(), Some(2));
+    let spaced_err = error_body(&spaced_lane)?;
+    assert_eq!(spaced_err["code"], "INVALID_INPUT", "{spaced_err}");
+    assert!(
+        spaced_err["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("hgy inbox --ack lane:dm")
+            && spaced_err["hint"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("hgy inbox --ack lane:dm"),
+        "spaced `--unread --ack` target hint must canonicalize to `lane:dm`: {spaced_err}"
+    );
+
     let _ = std::fs::remove_dir_all(&home);
     Ok(())
 }

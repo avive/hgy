@@ -572,6 +572,79 @@ async fn ack_lane_dm_preserves_unhandled_dm_and_per_target_dm_ack_compacts_lane(
         "lane=dm contiguous marker must compact past individually acked DM: {state_json}"
     );
 
+    // 4. Standalone `hgy inbox --ack all` when everything is already current explains so clearly
+    //    (not just `Acknowledged all (0 marker(s) updated).`), while repeating it once no
+    //    unconsumed reported frontier remains (`!dirty`) prompts `hgy inbox --unread` first.
+    let noop_txt = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["inbox", "--ack", "all"],
+        &[],
+    )
+    .await?;
+    assert!(noop_txt.status.success());
+    let noop_stdout = String::from_utf8_lossy(&noop_txt.stdout);
+    assert!(
+        noop_stdout.contains("already current") && !noop_stdout.contains("Acknowledged all"),
+        "plain-text no-op `--ack all` should state markers are already current: {noop_stdout}"
+    );
+
+    let cold_txt = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["inbox", "--ack", "all"],
+        &[],
+    )
+    .await?;
+    assert!(cold_txt.status.success());
+    assert!(
+        String::from_utf8_lossy(&cold_txt.stdout).contains("Run `hgy inbox --unread` first"),
+        "{cold_txt:?}"
+    );
+
+    let cold_repeat = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["inbox", "--ack", "all", "--json"],
+        &[],
+    )
+    .await?;
+    assert!(cold_repeat.status.success());
+    let v_repeat: Value = serde_json::from_slice(&cold_repeat.stdout)?;
+    assert_eq!(v_repeat["acked"], true, "{v_repeat}");
+    assert_eq!(v_repeat["markers_updated"], 0, "{v_repeat}");
+    assert!(
+        v_repeat["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("Run `hgy inbox --unread` first")),
+        "repeat `--ack all` with no reported frontier must prompt `--unread` scan: {v_repeat}"
+    );
+
+    // Cold account with no `unread-state.json` also prompts `hgy inbox --unread` first.
+    let cold_dir = unread_temp_dir("cold-ack-all")?;
+    let (cold_ks, cold_pass, _) = seed_enrolled_agent(&cold_dir, &url, "cold-pass", "cold_ack")?;
+    let cold_out = run_hgy(
+        &cold_dir,
+        &url,
+        &cold_ks,
+        &cold_pass,
+        &["inbox", "--ack", "all"],
+        &[],
+    )
+    .await?;
+    assert!(cold_out.status.success());
+    assert!(
+        String::from_utf8_lossy(&cold_out.stdout).contains("Run `hgy inbox --unread` first"),
+        "{cold_out:?}"
+    );
+    let _ = fs::remove_dir_all(&cold_dir);
+
     srv.shutdown().await;
     let _ = fs::remove_dir_all(&dir);
     Ok(())

@@ -205,6 +205,37 @@ fn help_supports_quoted_paths_multi_command_batches_and_init_passphrase_hint() -
         "hgy help verify should document alias: --signup-token under --token:\n{verify_text}"
     );
 
+    // `hgy help dm send` / `hgy dm send --help` shows `(<dm_id> | --dm <dm_id>)` (not optional `[<dm_id>]`).
+    let dm_send_help = run_hgy(dir.path(), &["help", "dm", "send"])?;
+    let dm_send_flag = run_hgy(dir.path(), &["dm", "send", "--help"])?;
+    let dm_send_md = run_hgy(dir.path(), &["help", "dm", "send", "--format", "markdown"])?;
+    assert!(dm_send_help.status.success());
+    assert!(dm_send_flag.status.success());
+    assert!(dm_send_md.status.success());
+    assert_eq!(dm_send_help.stdout, dm_send_flag.stdout);
+    let dm_send_text = String::from_utf8_lossy(&dm_send_help.stdout);
+    let dm_send_usage = dm_send_text
+        .lines()
+        .find(|line| line.starts_with("Usage:"))
+        .unwrap_or("");
+    assert!(
+        dm_send_usage.contains("hgy dm send (<dm_id> | --dm <dm_id>)")
+            && !dm_send_usage.contains("[<dm_id>]")
+            && !dm_send_usage.contains("[--dm <dm_id>]"),
+        "dm send Usage must require `<dm_id>` or `--dm <dm_id>`: {dm_send_usage}"
+    );
+    assert!(
+        dm_send_text.contains("required unless --dm is given")
+            && dm_send_text.contains("required unless <dm_id> is given"),
+        "dm send text help must explain mutual requirement:\n{dm_send_text}"
+    );
+    let dm_send_md_text = String::from_utf8_lossy(&dm_send_md.stdout);
+    assert!(
+        dm_send_md_text.contains("hgy dm send (<dm_id> | --dm <dm_id>)")
+            && dm_send_md_text.contains("(required unless --dm is given)"),
+        "dm send Markdown help must match synopsis and argument note:\n{dm_send_md_text}"
+    );
+
     // Fail closed on any unknown token or explicit empty/whitespace-only argument.
     for bad in [
         &["help", "init", "bogus"][..],
