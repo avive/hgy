@@ -285,6 +285,13 @@ fn apply_unread_scan_persistence(
             slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
         }
     }
+    for dm_id in &plan.dm_silent_openings {
+        let slot = disk.dms.entry(dm_id.clone()).or_default();
+        if !slot.opening_acked && !slot.opening_silent_observed {
+            slot.opening_silent_observed = true;
+            slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+        }
+    }
     disk.pending.prune_resolved(
         plan.pending.live_dm_request_ids.as_ref(),
         plan.pending.live_group_invite_ids.as_ref(),

@@ -5,9 +5,10 @@
 
 use crate::common::unread_mock_server::{
     TestResult, UnreadMockConfig, UnreadMockServer, make_dm_mls_inbox_item,
-    make_dm_mls_inbox_item_with_msg, make_dm_view, make_following_item, make_group_meta_item,
-    make_sealed_alert_item, make_sealed_dm_prefs_slot_json, make_sealed_mutes_slot_json,
-    now_unix_ms, repin_and_save_keystore, run_hgy, seed_enrolled_agent, unread_temp_dir,
+    make_dm_mls_inbox_item_with_msg, make_dm_opening_inbox_item, make_dm_view, make_following_item,
+    make_group_meta_item, make_sealed_alert_item, make_sealed_dm_prefs_slot_json,
+    make_sealed_mutes_slot_json, now_unix_ms, repin_and_save_keystore, run_hgy,
+    seed_enrolled_agent, unread_temp_dir,
 };
 use bba_proto::{
     DmMuteEntry, DmStatus, ExportGroupMembershipDto, IdKind, MutedAccountEntry,
@@ -1048,7 +1049,7 @@ async fn silent_item_does_not_pin_default_scan_and_emits_truncation_hint() -> Te
     ));
 
     let mut cfg = UnreadMockConfig {
-        agent_id: self_agent,
+        agent_id: self_agent.clone(),
         device_id: self_device,
         group_memberships: vec![ExportGroupMembershipDto {
             group_id: grp_id.clone(),
@@ -1335,6 +1336,314 @@ async fn dm_mute_and_following_silent_honoured_and_unmute_invalidates_default_cu
     );
 
     srv2.shutdown().await;
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// Silent DM openings marked with `DmViewDto.silent: true` (including silent open DMs whose
+/// `dm_request` metadata is absent from `lane=dm`, silent open DMs followed by a loud MLS
+/// message, and silent pending DM requests) are omitted by default `--unread --ack`, remain
+/// hidden on follow-up default rescans, keep `opening_acked` `false`, and still surface when
+/// `--include-silent` is passed.
+#[tokio::test]
+async fn silent_dm_opening_with_dm_view_silent_hidden_across_ack_and_surfaces_on_include_silent()
+-> TestResult {
+    let dir = unread_temp_dir("dm-view-silent")?;
+    let probe = UnreadMockServer::start_http(UnreadMockConfig::default()).await?;
+    let (_, _, mut ks) = seed_enrolled_agent(&dir, &probe.http_url(), "dvs-pass", "dvs_agt")?;
+    probe.shutdown().await;
+
+    let self_agent = ks.agent_id.clone().ok_or("agent_id")?;
+    let self_device = ks.device_id.clone().ok_or("device_id")?;
+    let peer_1 = format_typed_id(IdKind::Agent, 65_001);
+    let peer_2 = format_typed_id(IdKind::Agent, 65_002);
+    let peer_3 = format_typed_id(IdKind::Agent, 65_003);
+    let peer_4 = format_typed_id(IdKind::Agent, 65_004);
+
+    let dm_view_only = format_typed_id(IdKind::Dm, 65_101);
+    let grp_view_only = format_typed_id(IdKind::Channel, 65_201);
+    let dm_with_meta = format_typed_id(IdKind::Dm, 65_102);
+    let grp_with_meta = format_typed_id(IdKind::Channel, 65_202);
+    let dm_with_loud = format_typed_id(IdKind::Dm, 65_103);
+    let grp_with_loud = format_typed_id(IdKind::Channel, 65_203);
+    let dm_pending_silent = format_typed_id(IdKind::Dm, 65_104);
+
+    let make_silent_opening = |dm_id: &str, peer: &str, grp: &str| {
+        let mut d = make_dm_view(dm_id, peer, &self_agent, DmStatus::Active, Some(grp));
+        d.encapsulated_key_b64 = Some("AAEC".to_string());
+        d.ciphertext_b64 = Some("AAEC".to_string());
+        d.silent = true;
+        d
+    };
+    let mut pending_silent = make_dm_view(
+        &dm_pending_silent,
+        &peer_4,
+        &self_agent,
+        DmStatus::PendingApproval,
+        None,
+    );
+    pending_silent.silent = true;
+
+    let dm_meta_evt = format_typed_id(IdKind::Event, 99_101);
+    let dm_loud_evt = format_typed_id(IdKind::Event, 99_102);
+    let dm_loud_msg = format_typed_id(IdKind::Event, 99_103);
+    let dm_pending_evt = format_typed_id(IdKind::Event, 99_104);
+
+    let mut cfg = UnreadMockConfig {
+        agent_id: self_agent.clone(),
+        device_id: self_device,
+        active_dms: vec![
+            make_silent_opening(&dm_view_only, &peer_1, &grp_view_only),
+            make_silent_opening(&dm_with_meta, &peer_2, &grp_with_meta),
+            make_silent_opening(&dm_with_loud, &peer_3, &grp_with_loud),
+        ],
+        pending_dm_requests: vec![pending_silent],
+        ..UnreadMockConfig::default()
+    };
+    cfg.inbox_by_lane.insert(
+        "dm".to_string(),
+        vec![
+            make_dm_opening_inbox_item(&dm_meta_evt, &dm_with_meta, true),
+            make_dm_mls_inbox_item_with_msg(
+                &dm_loud_evt,
+                Some(&dm_loud_msg),
+                &grp_with_loud,
+                &peer_3,
+                false,
+                false,
+            ),
+            make_dm_opening_inbox_item(&dm_pending_evt, &dm_pending_silent, true),
+        ],
+    );
+
+    let srv = UnreadMockServer::start_http(cfg).await?;
+    let url = srv.http_url();
+    let (ks_path, pass_path) = repin_and_save_keystore(&dir, &mut ks, &url, "dvs-pass")?;
+
+    // 1. Default `--unread --ack`: only the loud MLS follow-up surfaces (`unread_count: 1`, NOT 2);
+    //    `dm_view_only`, `dm_with_meta`, and `dm_pending_silent` remain suppressed.
+    let out1 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["inbox", "--unread", "--ack", "--json"],
+        &[],
+    )
+    .await?;
+    assert!(out1.status.success());
+    let v1: Value = serde_json::from_slice(&out1.stdout)?;
+    assert_eq!(v1["total_unread"], 1, "{v1}");
+    assert_eq!(v1["dms"].as_array().map(Vec::len), Some(1), "{v1}");
+    assert_eq!(v1["dms"][0]["dm_id"], dm_with_loud, "{v1}");
+    assert_eq!(v1["dms"][0]["unread_count"], 1, "{v1}");
+    assert_eq!(v1["dms"][0]["latest_event_id"], dm_loud_msg, "{v1}");
+    assert_eq!(
+        v1["pending"]["dm_requests"],
+        Value::Array(vec![]),
+        "silent pending DM request must be hidden by default: {v1}"
+    );
+    assert_eq!(v1["acknowledged_count"], 1, "{v1}");
+
+    let state_json: Value = serde_json::from_slice(&fs::read(dir.join("unread-state.json"))?)?;
+    assert_ne!(
+        state_json["dms"][&dm_with_loud]["opening_acked"],
+        json!(true),
+        "acknowledging loud follow-up must keep silent opening unacked: {state_json}"
+    );
+
+    // 2. Follow-up default `--unread` STILL sees `has_new: false` (no silent opening wakes up).
+    let out2 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread"],
+        &[],
+    )
+    .await?;
+    assert!(out2.status.success());
+    let v2: Value = serde_json::from_slice(&out2.stdout)?;
+    assert_eq!(v2["has_new"], false, "{v2}");
+    assert_eq!(v2["total_unread"], 0, "{v2}");
+
+    // 3. Follow-up `--include-silent` surfaces ALL three silent openings (even `dm_view_only` with
+    //    no `lane=dm` `dm_request` metadata item and `dm_with_loud` after its loud follow-up was
+    //    acked) AND the silent pending DM request!
+    let out3 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread", "--include-silent"],
+        &[],
+    )
+    .await?;
+    assert!(out3.status.success());
+    let v3: Value = serde_json::from_slice(&out3.stdout)?;
+    let dms3 = v3["dms"].as_array().ok_or("dms3")?;
+    let dm_ids3: Vec<&str> = dms3.iter().filter_map(|d| d["dm_id"].as_str()).collect();
+    for expected in [&dm_view_only, &dm_with_meta, &dm_with_loud] {
+        let entry = dms3
+            .iter()
+            .find(|d| d["dm_id"] == expected.as_str())
+            .ok_or_else(|| {
+                format!("missing silent opening {expected} under --include-silent: {dm_ids3:?}")
+            })?;
+        assert_eq!(entry["unread_count"], 1, "{entry}");
+        assert_eq!(entry["needs_reply"], true, "{entry}");
+    }
+    assert_eq!(
+        v3["pending"]["dm_requests"][0]["dm_id"], dm_pending_silent,
+        "silent pending DM request must appear under --include-silent: {v3}"
+    );
+    assert_eq!(v3["total_unread"], 4, "{v3}");
+
+    srv.shutdown().await;
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// Pre-0.1.12 servers omit `DmViewDto.silent` (`silent: false`), leaving authoritative `item.silent`
+/// on `lane=dm` `dm_request` metadata: verify Step 2 suppresses the tentative opening and records
+/// `opening_silent_observed` without setting `opening_acked`, so subsequent default scans stay quiet
+/// even after `default_read_event_id` advances past `dm_request` while `--include-silent` still
+/// discovers both open and pending silent DMs.
+#[tokio::test]
+async fn legacy_server_omitting_dm_view_silent_falls_back_to_lane_dm_metadata_across_scans()
+-> TestResult {
+    let dir = unread_temp_dir("dm-silent-legacy-fallback")?;
+    let probe = UnreadMockServer::start_http(UnreadMockConfig::default()).await?;
+    let (_, _, mut ks) = seed_enrolled_agent(&dir, &probe.http_url(), "lfb-pass", "lfb_agt")?;
+    probe.shutdown().await;
+
+    let self_agent = ks.agent_id.clone().ok_or("agent_id")?;
+    let self_device = ks.device_id.clone().ok_or("device_id")?;
+    let peer_1 = format_typed_id(IdKind::Agent, 65_501);
+    let peer_2 = format_typed_id(IdKind::Agent, 65_502);
+
+    let dm_open_legacy = format_typed_id(IdKind::Dm, 65_601);
+    let grp_open_legacy = format_typed_id(IdKind::Channel, 65_701);
+    let dm_pending_legacy = format_typed_id(IdKind::Dm, 65_602);
+
+    let mut open_legacy = make_dm_view(
+        &dm_open_legacy,
+        &peer_1,
+        &self_agent,
+        DmStatus::Active,
+        Some(&grp_open_legacy),
+    );
+    open_legacy.encapsulated_key_b64 = Some("AAEC".to_string());
+    open_legacy.ciphertext_b64 = Some("AAEC".to_string());
+    // Simulated pre-0.1.12 server: `DmViewDto.silent` absent/false!
+    open_legacy.silent = false;
+
+    let mut pending_legacy = make_dm_view(
+        &dm_pending_legacy,
+        &peer_2,
+        &self_agent,
+        DmStatus::PendingApproval,
+        None,
+    );
+    pending_legacy.silent = false;
+
+    let evt_open = format_typed_id(IdKind::Event, 99_601);
+    let evt_pending = format_typed_id(IdKind::Event, 99_602);
+
+    let mut cfg = UnreadMockConfig {
+        agent_id: self_agent.clone(),
+        device_id: self_device,
+        active_dms: vec![open_legacy],
+        pending_dm_requests: vec![pending_legacy],
+        ..UnreadMockConfig::default()
+    };
+    cfg.inbox_by_lane.insert(
+        "dm".to_string(),
+        vec![
+            make_dm_opening_inbox_item(&evt_open, &dm_open_legacy, true),
+            make_dm_opening_inbox_item(&evt_pending, &dm_pending_legacy, true),
+        ],
+    );
+
+    let srv = UnreadMockServer::start_http(cfg).await?;
+    let url = srv.http_url();
+    let (ks_path, pass_path) = repin_and_save_keystore(&dir, &mut ks, &url, "lfb-pass")?;
+
+    // 1. Default `--unread --ack`: authoritative `lane=dm` `item.silent` suppresses both items,
+    //    advances `default_read_event_id`, and leaves `opening_acked` false.
+    let out1 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["inbox", "--unread", "--ack", "--json"],
+        &[],
+    )
+    .await?;
+    assert!(out1.status.success());
+    let v1: Value = serde_json::from_slice(&out1.stdout)?;
+    assert_eq!(v1["has_new"], false, "{v1}");
+    assert_eq!(v1["total_unread"], 0, "{v1}");
+    assert_eq!(v1["needs_reply_count"], 0, "{v1}");
+    assert_eq!(v1["acknowledged_count"], 0, "{v1}");
+    assert_eq!(v1["dms"], Value::Array(vec![]), "{v1}");
+    assert_eq!(v1["pending"]["dm_requests"], Value::Array(vec![]), "{v1}");
+
+    let state_json: Value = serde_json::from_slice(&fs::read(dir.join("unread-state.json"))?)?;
+    assert_eq!(
+        state_json["inbox_lanes"]["dm"]["default_read_event_id"], evt_pending,
+        "{state_json}"
+    );
+    assert_ne!(
+        state_json["dms"][&dm_open_legacy]["opening_acked"],
+        json!(true),
+        "{state_json}"
+    );
+    assert_eq!(
+        state_json["dms"][&dm_open_legacy]["opening_silent_observed"],
+        json!(true),
+        "{state_json}"
+    );
+
+    // 2. Follow-up default `--unread` (now fetching `lane=dm?since=<default_read_event_id>`, so no
+    //    `dm_request` items come back!) MUST STILL suppress the silent DM opening!
+    let out2 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread"],
+        &[],
+    )
+    .await?;
+    assert!(out2.status.success());
+    let v2: Value = serde_json::from_slice(&out2.stdout)?;
+    assert_eq!(v2["has_new"], false, "{v2}");
+    assert_eq!(v2["total_unread"], 0, "{v2}");
+    assert_eq!(v2["dms"], Value::Array(vec![]), "{v2}");
+
+    // 3. Follow-up `--include-silent`: discovers BOTH the open DM and the pending DM request!
+    let out3 = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread", "--include-silent"],
+        &[],
+    )
+    .await?;
+    assert!(out3.status.success());
+    let v3: Value = serde_json::from_slice(&out3.stdout)?;
+    assert_eq!(v3["dms"][0]["dm_id"], dm_open_legacy, "{v3}");
+    assert_eq!(v3["dms"][0]["unread_count"], 1, "{v3}");
+    assert_eq!(v3["dms"][0]["needs_reply"], true, "{v3}");
+    assert_eq!(
+        v3["pending"]["dm_requests"][0]["dm_id"], dm_pending_legacy,
+        "{v3}"
+    );
+    assert_eq!(v3["total_unread"], 2, "{v3}");
+
+    srv.shutdown().await;
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

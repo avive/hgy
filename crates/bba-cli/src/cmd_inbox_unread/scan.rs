@@ -206,6 +206,9 @@ pub(crate) struct AckPlan {
     /// persisted on `DmUnreadMarker::hidden_gap_through_inbox_event_id` so only THAT DM falls back
     /// to sparse acks when `lane=dm.default_read_event_id` moves past it.
     pub(crate) dm_hidden_gaps: BTreeMap<String, String>,
+    /// DMs whose `dm_request` metadata item was observed `silent: true` in a default-mode scan
+    /// when `DmViewDto.silent` was absent, persisted without advancing `opening_acked`.
+    pub(crate) dm_silent_openings: BTreeSet<String>,
     pub(crate) mute_snapshot: ActiveMuteSnapshot,
 }
 
@@ -510,11 +513,17 @@ pub(crate) async fn run_unread_scan(
             }
         }
 
+        let opening_silent = dm.silent
+            || state
+                .dms
+                .get(&dm.dm_id)
+                .is_some_and(|m| m.opening_silent_observed);
+
         // Actionable pending DM requests (recipient approval or paid_ask payment).
         if is_actionable_pending_dm(dm, &identity.agent_id, now_ms) {
             pending_dm_ids.insert(dm.dm_id.clone());
             live_pending_dm_ids.insert(dm.dm_id.clone());
-            if !dm_muted {
+            if !dm_muted && (!opening_silent || include_silent) {
                 let acknowledged = state.pending.is_dm_request_acked(&dm.dm_id);
                 if !acknowledged {
                     pending_dm_ack_ids.insert(dm.dm_id.clone());
@@ -536,12 +545,13 @@ pub(crate) async fn run_unread_scan(
 
         // Open-thread incoming DM (Active, WaivedPreSettlement, or RefundedPostSettlement): its
         // opening cold message is present on `DmViewDto` while within TTL even if no follow-up MLS
-        // message was sent. Track it by `dm_id` unless the user already explicitly acknowledged it.
+        // message was sent. Track it by `dm_id` unless hidden as silent/muted or already acked.
         if dm.status.is_open_thread()
             && dm.initiator_agent_id != identity.agent_id
             && dm.expires_at_ms > now_ms
             && has_live_opening_ciphertext(dm)
             && !dm_muted
+            && (!opening_silent || include_silent)
         {
             let marker = state.dms.get(&dm.dm_id);
             let opening_acked = marker.is_some_and(|m| m.opening_acked);
@@ -720,11 +730,16 @@ pub(crate) async fn run_unread_scan(
                             muted_dm_group_ids.insert(gid.clone());
                         }
                     }
+                    let opening_silent = dm.silent
+                        || state
+                            .dms
+                            .get(&dm.dm_id)
+                            .is_some_and(|m| m.opening_silent_observed);
                     if is_actionable_pending_dm(&dm, &identity.agent_id, now_ms)
                         && pending_dm_ids.insert(dm.dm_id.clone())
                     {
                         live_pending_dm_ids.insert(dm.dm_id.clone());
-                        if !dm_muted {
+                        if !dm_muted && (!opening_silent || include_silent) {
                             let acknowledged = state.pending.is_dm_request_acked(&dm.dm_id);
                             if !acknowledged {
                                 report
@@ -779,6 +794,7 @@ pub(crate) async fn run_unread_scan(
             let mut default_compact_blocked = false;
             let mut dm_has_gap: BTreeSet<String> = BTreeSet::new();
             let mut dm_hidden_gaps: BTreeMap<String, String> = BTreeMap::new();
+            let mut dm_silent_openings: BTreeSet<String> = BTreeSet::new();
             let mut skipped_silent_unacked = false;
             let dm_has_prior_hidden_gap = |dm_id: &str| {
                 lane_fetched_past_read_gap
@@ -803,9 +819,27 @@ pub(crate) async fn run_unread_scan(
                             .as_deref()
                             .filter(|c| parse_typed_id(IdKind::Dm, c).is_ok())
                             .is_some_and(|dm_id| {
-                                let acked = state.dms.get(dm_id).is_some_and(|m| {
-                                    m.opening_acked || m.is_inbox_acked(&item.event_id)
-                                });
+                                // Clear any tentative Step 1a opening or pending summary queued
+                                // when an older server omitted `DmViewDto.silent`, keeping
+                                // `opening_acked` untouched so `--include-silent` still sees it.
+                                let is_pending = pending_dm_ids.contains(dm_id);
+                                if is_pending {
+                                    report.pending.dm_requests.retain(|r| r.dm_id != dm_id);
+                                    report.ack_plan.pending.dm_request_ids.remove(dm_id);
+                                }
+                                if let Some(acc) = dm_acc.get_mut(dm_id)
+                                    && acc.opening_unread
+                                {
+                                    acc.opening_unread = false;
+                                    acc.unread_count = acc.unread_count.saturating_sub(1);
+                                }
+                                let acked = if is_pending {
+                                    state.pending.is_dm_request_acked(dm_id)
+                                } else {
+                                    state.dms.get(dm_id).is_some_and(|m| {
+                                        m.opening_acked || m.is_inbox_acked(&item.event_id)
+                                    })
+                                };
                                 if !acked {
                                     dm_has_gap.insert(dm_id.to_string());
                                     if is_default_mode {
@@ -817,8 +851,12 @@ pub(crate) async fn run_unread_scan(
                                         ) {
                                             *slot = next;
                                         }
+                                        if !dm_by_id.get(dm_id).is_some_and(|d| d.silent) {
+                                            dm_silent_openings.insert(dm_id.to_string());
+                                        }
                                     }
-                                } else if !dm_has_gap.contains(dm_id)
+                                } else if !is_pending
+                                    && !dm_has_gap.contains(dm_id)
                                     && !dm_has_prior_hidden_gap(dm_id)
                                     && let Some(acc) = dm_acc.get_mut(dm_id)
                                 {
@@ -929,6 +967,16 @@ pub(crate) async fn run_unread_scan(
                             // if later accepted, Step 1a still surfaces their live opening). Keep
                             // `read_event_id` before them, but let `default_read_event_id` move
                             // past so an unanswered request never pins `lane=dm`.
+                            if !include_silent
+                                && !state.pending.is_dm_request_acked(dm_id)
+                                && (dm_by_id.get(dm_id).is_some_and(|d| d.silent)
+                                    || state
+                                        .dms
+                                        .get(dm_id)
+                                        .is_some_and(|m| m.opening_silent_observed))
+                            {
+                                skipped_silent_unacked = true;
+                            }
                             compact_blocked = true;
                             all_lane_gap = true;
                             generic_lane_gap = true;
@@ -1058,6 +1106,59 @@ pub(crate) async fn run_unread_scan(
                         let marker = state.dms.get(dm_id);
                         let already_read = marker
                             .is_some_and(|m| m.opening_acked || m.is_inbox_acked(&item.event_id));
+                        let opening_silent = !include_silent
+                            && (dm_view.silent
+                                || marker.is_some_and(|m| m.opening_silent_observed));
+                        if opening_silent {
+                            if already_read {
+                                if !compact_blocked {
+                                    compaction.read_through = pick_higher_event_id(
+                                        compaction.read_through.as_deref(),
+                                        Some(&item.event_id),
+                                    );
+                                }
+                                if !all_lane_gap {
+                                    all_lane_delta.advance_contiguous_only(&item.event_id);
+                                }
+                                if !dm_has_gap.contains(dm_id)
+                                    && !dm_has_prior_hidden_gap(dm_id)
+                                    && let Some(acc) = dm_acc.get_mut(dm_id)
+                                {
+                                    acc.inbox_delta.advance_contiguous_only(&item.event_id);
+                                }
+                            } else {
+                                skipped_silent_unacked = true;
+                                compact_blocked = true;
+                                all_lane_gap = true;
+                                generic_lane_gap = true;
+                                dm_has_gap.insert(dm_id.to_string());
+                                if is_default_mode {
+                                    let slot = dm_hidden_gaps.entry(dm_id.to_string()).or_default();
+                                    if let Some(next) = pick_higher_event_id(
+                                        (!slot.is_empty()).then_some(slot.as_str()),
+                                        Some(&item.event_id),
+                                    ) {
+                                        *slot = next;
+                                    }
+                                }
+                            }
+                            if is_default_mode {
+                                if !default_compact_blocked {
+                                    compaction.default_read_through = pick_higher_event_id(
+                                        compaction.default_read_through.as_deref(),
+                                        Some(&item.event_id),
+                                    );
+                                }
+                                if !all_default_gap {
+                                    all_lane_delta.advance_default_contiguous_only(&item.event_id);
+                                }
+                                if !generic_default_gap && generic_count > 0 {
+                                    generic_lane_delta
+                                        .advance_default_contiguous_only(&item.event_id);
+                                }
+                            }
+                            continue;
+                        }
                         if already_read {
                             if !compact_blocked {
                                 compaction.read_through = pick_higher_event_id(
@@ -1463,6 +1564,9 @@ pub(crate) async fn run_unread_scan(
             }
             if !dm_hidden_gaps.is_empty() {
                 report.ack_plan.dm_hidden_gaps = dm_hidden_gaps;
+            }
+            if !dm_silent_openings.is_empty() {
+                report.ack_plan.dm_silent_openings = dm_silent_openings;
             }
         } else {
             let lane_marker = state.inbox_lanes.get(lane);

@@ -869,6 +869,12 @@ pub(crate) struct DmUnreadMarker {
     /// acknowledged.
     #[serde(default)]
     pub(crate) opening_acked: bool,
+    /// `true` when a default-mode scan observed a silent `dm_request` inbox item for this DM
+    /// while `DmViewDto.silent` was absent (legacy-server compatibility), so later default scans
+    /// whose `lane=dm` cursor advanced past that `dm_request` still keep the opening silent until
+    /// `--include-silent` or an explicit send/ack settles it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) opening_silent_observed: bool,
     /// Highest `lane=dm` inbox event ID of a hidden (silent or muted) item belonging specifically
     /// to THIS DM that was skipped past `read_inbox_event_id` when `lane=dm.default_read_event_id`
     /// advanced. Keeps this DM's contiguous markers behind its own hidden item without letting
@@ -1015,6 +1021,7 @@ impl DmUnreadMarker {
         );
         if opening && !self.opening_acked {
             self.opening_acked = true;
+            self.opening_silent_observed = false;
             changed = true;
         }
         changed |= self.clear_satisfied_hidden_gap();
@@ -1060,6 +1067,7 @@ impl DmUnreadMarker {
         if self.last_reported_opening && inbox_changed {
             if !self.opening_acked {
                 self.opening_acked = true;
+                self.opening_silent_observed = false;
                 opening_changed = true;
             }
             self.last_reported_opening = false;
@@ -2397,6 +2405,7 @@ pub(crate) fn advance_dm_unread_on_own_send(
         }
         if !slot.opening_acked {
             slot.opening_acked = true;
+            slot.opening_silent_observed = false;
             changed = true;
         }
         if slot
