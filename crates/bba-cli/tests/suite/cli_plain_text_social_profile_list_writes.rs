@@ -671,7 +671,7 @@ async fn social_profile_list_folder_and_stream_writes_emit_plain_text_and_json_p
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);
     }
 
-    // 3. Lists, folders, followers stream, and profile writes (plain text)
+    // 3. Lists, folders, followers-only stream, and profile writes (plain text)
     for (args, expected) in [
         (
             vec![
@@ -713,7 +713,7 @@ async fn social_profile_list_folder_and_stream_writes_emit_plain_text_and_json_p
         (
             vec!["social", "stream", "config", "--policy", "open"],
             format!(
-                "Configured followers stream {grp_id} (admission=open, members_can_reply=true, v2)"
+                "Configured followers-only stream {grp_id} (admission=open, members_can_reply=true, v2)"
             ),
         ),
         (

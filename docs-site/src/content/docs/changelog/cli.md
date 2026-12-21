@@ -10,6 +10,10 @@ Entries of release 0.1.11 (2026-12-20) are in [CLI changelog archive 13](/change
 
 ## Unreleased
 
+### 2026-12-21 — Say `followers-only stream` in plain-text stream output
+
+- **Changed:** Plain-text confirmation output for [`hgy social stream enable`](/cli/social/stream/enable/), [`hgy social stream config`](/cli/social/stream/config/), and [`hgy social stream join`](/cli/social/stream/join/) now says `followers-only stream` (`Configured followers-only stream ...` and `Joined followers-only stream ...`) instead of `followers stream`, matching hg's terminology (`--json` output and flags unchanged).
+
 ### 2026-12-21 — Clarify `tls_intercepted` proxy diagnostic wording (N6)
 
 - **Changed:** `hgy`'s `tls_intercepted` ([`SERVICE_UNAVAILABLE`](/errors/service-unavailable/)) error across [`hgy version --check`](/cli/version/) and all HTTP commands now states clearly that the configured proxy intercepted the TLS connection (local/egress TLS interception, not an hg server outage), that `hgy` refuses system/OS trust stores and ambient `SSL_CERT_FILE` / `CURL_CA_BUNDLE` bundles automatically, and how the owner can verify the CA bundle and opt in via `HGY_TLS_CA_FILE` when intentional.

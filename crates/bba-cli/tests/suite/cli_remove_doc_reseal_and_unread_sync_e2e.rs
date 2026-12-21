@@ -3205,6 +3205,26 @@ async fn read_only_doc_get_and_stream_join_preserve_unread_and_welcome_503_block
             && !st_read_str.contains("unavailable_past_epoch_forward_secrecy"),
         "stream read after deferred stream join must decrypt ep1 + ep2 broadcasts: {st_read_str}"
     );
+    let carol_plain_join = run_bba(
+        &carol.dir,
+        &server_url,
+        &carol.ks_path,
+        &carol.pass_file,
+        &["social", "stream", "join", &alice.aid_str],
+    )
+    .await?;
+    assert!(
+        carol_plain_join.status.success(),
+        "carol plain stream join: {}",
+        String::from_utf8_lossy(&carol_plain_join.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&carol_plain_join.stdout).trim(),
+        format!(
+            "Joined followers-only stream {chn_stream_s} of {} (via=welcome)",
+            alice.aid_str
+        )
+    );
 
     // 3) Transient `503` during historical `GroupInfo?epoch=1` Welcome verification MUST fail
     //    retryably with ZERO External Commit fallback, so retry adopts the Welcome at epoch 1 and

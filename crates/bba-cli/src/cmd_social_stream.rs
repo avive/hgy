@@ -359,7 +359,7 @@ async fn cmd_stream_configure(
         let group_id = crate::text_fence::plain_typed_id(IdKind::Channel, &resp.group_id);
         let policy = crate::untrusted_fields::wire_name(&resp.admission_policy);
         println!(
-            "Configured followers stream {group_id} (admission={policy}, members_can_reply={}, v{})",
+            "Configured followers-only stream {group_id} (admission={policy}, members_can_reply={}, v{})",
             resp.members_can_reply, resp.version
         );
     }
@@ -1082,7 +1082,7 @@ async fn cmd_stream_join(
             details.push("pending_commits_deferred=true".to_string());
         }
         println!(
-            "Joined followers stream {group_id} of {owner_id} ({})",
+            "Joined followers-only stream {group_id} of {owner_id} ({})",
             details.join(", ")
         );
     }
