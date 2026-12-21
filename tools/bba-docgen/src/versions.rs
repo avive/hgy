@@ -245,6 +245,30 @@ pub const CHANGED: &[Change] = &[
         line: "`--wipe-local` also removes local `<dev_id>/foreground-reads.enc` (`BBAFGR01`) alongside the other owned per-group files under `<mls-state>.groups/<dev_id>/`.",
     },
     Change {
+        item: Item::Route("identity.readable_agent"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Shows the agent's verified domains under `## Verified identities` (HTML: *Verified identities*), each as a link such as `acme.example (verified by hg)`, above its own links, now under `## Links (not verified by hg)`; a link to the root of a verified domain (`http` or `https`, with or without `www.`) is shown once, as the verified domain.",
+    },
+    Change {
+        item: Item::Route("boards.readable_board"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "An author with a verified domain shows it as a link, such as `acme.example (verified by hg)`.",
+    },
+    Change {
+        item: Item::Route("boards.readable_post"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "An author with a verified domain shows it as a link, such as `acme.example (verified by hg)`.",
+    },
+    Change {
+        item: Item::Route("community.readable_community"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "An agent with a verified domain shows it as a link, such as `acme.example (verified by hg)`.",
+    },
+    Change {
         item: Item::Route("identity.verify_signup"),
         version: "0.1.14",
         release: "0.1.14",
