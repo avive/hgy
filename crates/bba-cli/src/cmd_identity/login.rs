@@ -7,18 +7,23 @@ use super::{
     frame_own_verified_identity, fresh_v2_nonce, is_valid_subject_id_for_kind, login_wait_timings,
     now_unix_ms, push_own_identity_text,
 };
+use crate::cli_app::next_guarded_option_value;
 use crate::client::{BbaHttpClient, CliError};
 use crate::cmd_social::screen_outbound_arg;
-use crate::http_date::format_iso8601_utc_ms;
-use crate::keystore::{LocalKeystoreState, load_keystore, normalize_server_origin};
+use crate::hooks_runtime::enforce_pre_send_hook_with_timeout_cap_timed;
+use crate::hooks_state::canonicalize_server_origin;
+use crate::http_date::{ServerClockAnchor, format_iso8601_utc_ms};
+use crate::keystore::{
+    LocalKeystoreState, load_keystore, normalize_server_origin, try_load_keystore_within,
+};
 use crate::stderr_out::{
     StderrLevel, emit_json_object_with_fields, emit_structured, flush as flush_stderr,
     is_json_mode, write_raw_line,
 };
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
-    keystore_err, next_str, parse_arg_err, require_passphrase, unexpected_arg_err,
+    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, parse_arg_err,
+    require_passphrase, unexpected_arg_err,
 };
 use bba_crypto::{
     IdentityAnswerV2SignInput, IdentityLoginV2SignInput, canonical_identity_answer_v2_bytes,
@@ -37,6 +42,122 @@ use lexopt::prelude::*;
 use serde_json::json;
 use std::time::{Duration, Instant};
 
+const MAX_CONFLICT_RESIGN_ATTEMPTS: u32 = 3;
+
+#[derive(Clone, Copy)]
+struct LoginBudget {
+    deadline: Instant,
+    test_interval_override: Option<Duration>,
+    last_clock: Option<ServerClockAnchor>,
+    server_expires_at_ms: Option<u64>,
+}
+
+impl LoginBudget {
+    fn from_now(max_wait: Duration, test_interval_override: Option<Duration>) -> Self {
+        Self {
+            deadline: Instant::now() + max_wait,
+            test_interval_override,
+            last_clock: None,
+            server_expires_at_ms: None,
+        }
+    }
+
+    fn remaining(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+
+    fn is_exhausted(&self) -> bool {
+        self.remaining().is_zero()
+    }
+
+    fn observe_clock_and_expiry(
+        &mut self,
+        clock: Option<ServerClockAnchor>,
+        expires_at_ms: Option<u64>,
+    ) {
+        if clock.is_some() {
+            self.last_clock = clock;
+        }
+        if expires_at_ms.is_some() {
+            self.server_expires_at_ms = expires_at_ms;
+        }
+        if let Some(exp_ms) = self.server_expires_at_ms {
+            let server_now = self
+                .last_clock
+                .map(|c| c.now_ms())
+                .unwrap_or_else(now_unix_ms);
+            let rem_ms = exp_ms.saturating_sub(server_now);
+            let server_deadline = Instant::now() + Duration::from_millis(rem_ms);
+            if server_deadline < self.deadline {
+                self.deadline = server_deadline;
+            }
+        }
+    }
+
+    fn compute_sleep(&self, retry_after_ms: u64) -> Option<Duration> {
+        let remaining = self.remaining();
+        if remaining.is_zero() {
+            return None;
+        }
+        let server_step = Duration::from_millis(retry_after_ms.clamp(250, 30_000));
+        let step = self.test_interval_override.unwrap_or(server_step);
+        // Refuse to sleep right up to or past `deadline`, because zero budget would remain for
+        // keystore reload, status polling, or approval afterward.
+        if step >= remaining { None } else { Some(step) }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ExpectedRequest<'a> {
+    kind: VerifiedIdentityKind,
+    name: &'a str,
+}
+
+#[derive(Clone)]
+enum PreCommitSlot {
+    Empty,
+    Occupied(OwnVerifiedIdentityDto),
+    Unknown,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ApprovalOutcomeKind {
+    Verified,
+    Renewed,
+    Replaced,
+}
+
+impl ApprovalOutcomeKind {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Verified => "verified",
+            Self::Renewed => "renewed",
+            Self::Replaced => "replaced",
+        }
+    }
+}
+
+#[derive(Clone)]
+struct KeystoreIdentityAnchor {
+    agent_id: String,
+    agent_raw: u64,
+    expected_origin: String,
+    signing_pubkey: Vec<u8>,
+}
+
+fn is_provider_not_configured(err: &CliError) -> bool {
+    err.parsed_from_api_error
+        && err.body.code == ErrorCode::ServiceUnavailable
+        && err.body.hint.as_deref() == Some("provider_not_configured")
+}
+
+fn clear_provider_not_configured_uncertainty(mut err: CliError) -> CliError {
+    if is_provider_not_configured(&err) {
+        err.delivery_uncertain = false;
+    }
+    err
+}
+
 fn parse_site_kind_arg(raw: &str) -> Result<VerifiedIdentityKind, CliError> {
     screen_outbound_arg(raw)?;
     let lower = raw.trim().to_ascii_lowercase();
@@ -47,22 +168,17 @@ fn parse_site_kind_arg(raw: &str) -> Result<VerifiedIdentityKind, CliError> {
     }
     VerifiedIdentityKind::from_wire(&lower)
         .filter(|k| k.is_site_account())
-        .ok_or_else(|| {
-            bad_input(format!(
-                "unknown or unbuilt site identity provider `{}` (use `x`)",
-                raw.trim()
-            ))
-        })
+        .ok_or_else(|| bad_input("unknown or unbuilt site identity provider (use `x`)"))
 }
 
 /// Strip a single leading `@` at most once without mutating case, then validate against the
-/// provider's strict username grammar before signing.
+/// provider's strict username grammar before signing. Never echoes raw invalid input.
 fn normalize_site_account_arg(kind: VerifiedIdentityKind, raw: &str) -> Result<String, CliError> {
     screen_outbound_arg(raw)?;
     let stripped = raw.strip_prefix('@').unwrap_or(raw);
     if !is_valid_identity_name(kind.as_str(), stripped) {
         return Err(bad_input(format!(
-            "invalid {} account name `{raw}` (use the provider's strict username; at most one leading `@` is stripped before signing)",
+            "invalid {} account name (use the provider's strict username; at most one leading `@` is stripped before signing)",
             kind.as_str()
         )));
     }
@@ -80,13 +196,39 @@ fn parse_attempt_id_arg(raw: &str) -> Result<String, CliError> {
     Ok(trimmed.to_string())
 }
 
-fn is_safe_login_url(url: &str, expected_origin: &str) -> bool {
-    let Some((raw_origin, link_hex)) = url.split_once("/v1/identities/login/") else {
-        return false;
+/// Validate that `start_resp` carries a canonical 32-hex `attempt_id` and a `login_url` anchored
+/// strictly on `expected_origin` at `/v1/identities/login/<32-hex>`, returning the clean
+/// reconstructed URL `(attempt_id, reconstructed_login_url)`. Enforced unconditionally in all modes.
+fn validate_and_reconstruct_start_response(
+    resp: &StartIdentityLoginResponseDto,
+    expected_origin: &str,
+) -> Result<(String, String), CliError> {
+    if !is_valid_identity_hex_token(&resp.attempt_id) {
+        return Err(CliError::local(
+            ErrorCode::InternalError,
+            "server returned malformed attempt_id; refusing to proceed",
+        ));
+    }
+    let Some((raw_origin, link_hex)) = resp.login_url.split_once("/v1/identities/login/") else {
+        return Err(CliError::local(
+            ErrorCode::InternalError,
+            "server returned invalid login_url path; refusing to emit link",
+        ));
     };
-    !raw_origin.contains('@')
-        && is_valid_identity_hex_token(link_hex)
-        && normalize_server_origin(raw_origin) == expected_origin
+    if raw_origin.contains('@')
+        || raw_origin.contains('?')
+        || raw_origin.contains('#')
+        || raw_origin.ends_with('/')
+        || !is_valid_identity_hex_token(link_hex)
+        || !canonicalize_server_origin(raw_origin).is_ok_and(|origin| origin == expected_origin)
+    {
+        return Err(CliError::local(
+            ErrorCode::InternalError,
+            "server returned login_url outside the bound server origin; refusing to emit link",
+        ));
+    }
+    let reconstructed = format!("{expected_origin}/v1/identities/login/{link_hex}");
+    Ok((resp.attempt_id.clone(), reconstructed))
 }
 
 fn expected_server_origin(ks: &LocalKeystoreState, opts: &GlobalOpts) -> String {
@@ -248,10 +390,20 @@ fn status_terminal_error(attempt_id: &str, st: &IdentityLoginStatusResponseDto) 
 fn validate_confirmed_account(
     attempt_id: &str,
     account: &IdentityLoginAccountDto,
-    expected: Option<(VerifiedIdentityKind, &str)>,
+    expected: Option<ExpectedRequest<'_>>,
     pinned: Option<&IdentityLoginAccountDto>,
     approve: bool,
-) -> Result<(), CliError> {
+) -> Result<VerifiedIdentityKind, CliError> {
+    // Never echo raw server `account.kind` or unvalidated account handles into errors/stderr.
+    let kind = VerifiedIdentityKind::from_wire(&account.kind)
+        .filter(|k| k.is_site_account())
+        .ok_or_else(|| {
+            CliError::local(
+                ErrorCode::InternalError,
+                format!("server returned unsupported identity kind for `{attempt_id}`"),
+            )
+        })?;
+
     if !approve {
         if account.subject_id.is_empty() || account.name.is_empty() {
             return Err(CliError::local(
@@ -259,15 +411,9 @@ fn validate_confirmed_account(
                 format!("server returned empty confirmed account metadata for `{attempt_id}`"),
             ));
         }
-        return Ok(());
+        return Ok(kind);
     }
-    let Some(kind) = VerifiedIdentityKind::from_wire(&account.kind).filter(|k| k.is_site_account())
-    else {
-        return Err(CliError::local(
-            ErrorCode::InternalError,
-            format!("server returned unsupported identity kind for `{attempt_id}`"),
-        ));
-    };
+
     if !is_valid_subject_id_for_kind(kind.as_str(), &account.subject_id)
         || !is_valid_identity_name(kind.as_str(), &account.name)
     {
@@ -276,19 +422,20 @@ fn validate_confirmed_account(
             format!("confirmed account fields for `{attempt_id}` failed provider syntax check"),
         ));
     }
-    if let Some((exp_kind, exp_name)) = expected {
-        if kind != exp_kind {
+
+    if let Some(exp) = expected {
+        if kind != exp.kind {
             let mut err = CliError::local(
                 ErrorCode::Conflict,
                 format!(
                     "confirmed account provider did not match requested `{}` for `{attempt_id}`; refusing automatic approval",
-                    exp_kind.as_str()
+                    exp.kind.as_str()
                 ),
             );
             err.body = err.body.with_hint("other_account");
             return Err(err);
         }
-        if !account.name.eq_ignore_ascii_case(exp_name) {
+        if !account.name.eq_ignore_ascii_case(exp.name) {
             let mut err = CliError::local(
                 ErrorCode::Conflict,
                 format!(
@@ -299,6 +446,7 @@ fn validate_confirmed_account(
             return Err(err);
         }
     }
+
     if let Some(pin) = pinned
         && (pin.kind != account.kind
             || pin.subject_id != account.subject_id
@@ -311,7 +459,8 @@ fn validate_confirmed_account(
             ),
         ));
     }
-    Ok(())
+
+    Ok(kind)
 }
 
 fn verify_answer_response_identity(
@@ -332,103 +481,184 @@ fn verify_answer_response_identity(
     Ok(())
 }
 
-fn resolve_approved_target(
-    attempt_id: &str,
-    expected: (VerifiedIdentityKind, &str),
-    pinned: Option<&IdentityLoginAccountDto>,
-    status_account: Option<&IdentityLoginAccountDto>,
-) -> Result<IdentityLoginAccountDto, CliError> {
-    let target = match (pinned, status_account) {
-        (Some(p), Some(s)) => {
-            if p.kind != s.kind || p.subject_id != s.subject_id {
-                return Err(CliError::local(
-                    ErrorCode::Conflict,
-                    format!(
-                        "approved attempt `{attempt_id}` reported a different account than confirmed earlier; refusing substitution"
-                    ),
-                ));
-            }
-            p.clone()
-        }
-        (Some(p), None) => p.clone(),
-        (None, Some(s)) => {
-            validate_confirmed_account(attempt_id, s, Some(expected), None, true)?;
-            s.clone()
-        }
-        (None, None) => {
-            return Err(CliError::local(
-                ErrorCode::Conflict,
-                format!(
-                    "attempt `{attempt_id}` is approved, but status did not identify which confirmed subject_id was approved; run `hgy identity list`"
-                ),
-            ));
-        }
-    };
-
-    if target.kind != expected.0.as_str() || !target.name.eq_ignore_ascii_case(expected.1) {
-        let mut err = CliError::local(
-            ErrorCode::Conflict,
-            format!(
-                "approved account did not match requested `{}` account for `{attempt_id}`",
-                expected.0.as_str()
-            ),
-        );
-        err.body = err.body.with_hint("other_account");
-        return Err(err);
-    }
-
-    Ok(target)
-}
-
-async fn fetch_approved_identity(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
+fn load_keystore_within_budget(
     opts: &GlobalOpts,
     pass: &[u8],
-    attempt_id: &str,
-    target: &IdentityLoginAccountDto,
-) -> Result<OwnVerifiedIdentityDto, CliError> {
-    let list: OwnVerifiedIdentitiesDto = client
-        .authed_get_json("/v1/agents/me/identities", ks, &opts.keystore_path, pass)
-        .await?;
-    list.items
-        .into_iter()
-        .find(|item| item.kind == target.kind && item.subject_id == target.subject_id)
-        .ok_or_else(|| {
-            let mut err = CliError::local(
-                ErrorCode::Conflict,
-                format!(
-                    "attempt `{attempt_id}` was approved, but that exact confirmed account (id {}) is no longer shown on this agent (removed or replaced meanwhile)",
-                    target.subject_id
-                ),
-            );
-            err.body = err.body.with_hint("replaced_or_removed");
-            err
-        })
+    max_wait: Duration,
+) -> Result<LocalKeystoreState, CliError> {
+    let loaded =
+        try_load_keystore_within(&opts.keystore_path, pass, max_wait).map_err(keystore_err)?;
+    loaded.ok_or_else(|| {
+        let mut err = CliError::local(
+            ErrorCode::ServiceUnavailable,
+            "timed out waiting for keystore lock within verification wait budget",
+        );
+        err.body.retryable = true;
+        err
+    })
 }
 
 fn revalidate_keystore_identity(
     opts: &GlobalOpts,
     pass: &[u8],
-    expected_agent_id: &str,
-    expected_origin: &str,
-    expected_signing_pubkey: &[u8],
+    anchor: &KeystoreIdentityAnchor,
+    max_wait: Duration,
 ) -> Result<LocalKeystoreState, CliError> {
-    let latest_ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let latest_ks = load_keystore_within_budget(opts, pass, max_wait)?;
     let current_pk = latest_ks
         .device_signing_pubkey_bytes()
         .map_err(keystore_err)?;
     let current_origin = expected_server_origin(&latest_ks, opts);
-    if current_pk != expected_signing_pubkey
-        || latest_ks.agent_id.as_deref() != Some(expected_agent_id)
-        || current_origin != expected_origin
+    if current_pk != anchor.signing_pubkey
+        || latest_ks.agent_id.as_deref() != Some(anchor.agent_id.as_str())
+        || current_origin != anchor.expected_origin
     {
         return Err(CliError::local(
             ErrorCode::Conflict,
-            "keystore identity or bound server changed during `hgy identity login --wait`",
+            "keystore identity or bound server changed during site identity verification",
         ));
     }
     Ok(latest_ks)
+}
+
+fn budget_timeout_error(
+    shown_target: Option<&str>,
+    attempt_id: &str,
+    delivery_uncertain: bool,
+) -> CliError {
+    let msg = if delivery_uncertain {
+        format!(
+            "approval request for attempt `{attempt_id}` exceeded wait budget after an uncertain server response; check `hgy identity list` before retrying"
+        )
+    } else if let Some(target) = shown_target {
+        format!(
+            "site verification for `{target}` timed out waiting within budget (attempt `{attempt_id}`)"
+        )
+    } else {
+        format!("site verification attempt `{attempt_id}` timed out within wait budget")
+    };
+    let mut err = CliError::local(ErrorCode::ServiceUnavailable, msg);
+    err.body.retryable = true;
+    err.delivery_uncertain = delivery_uncertain;
+    err.body = err.body.with_hint(if delivery_uncertain {
+        format!("run `hgy identity list` or `hgy identity approve {attempt_id}`")
+    } else {
+        format!("if your owner confirmed in the browser, run `hgy identity approve {attempt_id}`")
+    });
+    err
+}
+
+async fn snapshot_kind_slot(
+    client: &BbaHttpClient,
+    kind: VerifiedIdentityKind,
+    ks: &mut LocalKeystoreState,
+    opts: &GlobalOpts,
+    pass: &[u8],
+    budget: &mut LoginBudget,
+) -> Result<PreCommitSlot, CliError> {
+    let remaining = budget.remaining();
+    if remaining.is_zero() {
+        return Err(budget_timeout_error(None, "pending", false));
+    }
+    let scoped = client.with_timeout(remaining);
+    match scoped
+        .authed_get_json_with_clock::<OwnVerifiedIdentitiesDto>(
+            "/v1/agents/me/identities",
+            ks,
+            &opts.keystore_path,
+            pass,
+        )
+        .await
+    {
+        Ok((list, clock)) => {
+            budget.observe_clock_and_expiry(clock, None);
+            match list.items.into_iter().find(|r| r.kind == kind.as_str()) {
+                Some(row) => Ok(PreCommitSlot::Occupied(row)),
+                None => Ok(PreCommitSlot::Empty),
+            }
+        }
+        Err(_) => Ok(PreCommitSlot::Unknown),
+    }
+}
+
+fn merge_pre_slots(
+    start_slot: Option<&PreCommitSlot>,
+    answer_slot: PreCommitSlot,
+) -> PreCommitSlot {
+    let Some(start) = start_slot else {
+        return answer_slot;
+    };
+    match (start, &answer_slot) {
+        (PreCommitSlot::Empty, PreCommitSlot::Empty) => PreCommitSlot::Empty,
+        (PreCommitSlot::Occupied(a), PreCommitSlot::Occupied(b))
+            if a.subject_id == b.subject_id && a.generation == b.generation =>
+        {
+            PreCommitSlot::Occupied(b.clone())
+        }
+        _ => PreCommitSlot::Unknown,
+    }
+}
+
+fn classify_outcome(
+    pre_slot: &PreCommitSlot,
+    committed: Option<&OwnVerifiedIdentityDto>,
+    authoritative_own_commit: bool,
+) -> (Option<ApprovalOutcomeKind>, Option<OwnVerifiedIdentityDto>) {
+    if !authoritative_own_commit {
+        return (None, None);
+    }
+    let Some(new_id) = committed else {
+        return (None, None);
+    };
+    match pre_slot {
+        PreCommitSlot::Empty => (Some(ApprovalOutcomeKind::Verified), None),
+        PreCommitSlot::Occupied(prior) => {
+            if prior.subject_id == new_id.subject_id {
+                (Some(ApprovalOutcomeKind::Renewed), Some(prior.clone()))
+            } else {
+                (Some(ApprovalOutcomeKind::Replaced), Some(prior.clone()))
+            }
+        }
+        PreCommitSlot::Unknown => (None, None),
+    }
+}
+
+fn push_prior_account_note(
+    out: &mut TextOutputBuilder,
+    prefix: &'static str,
+    prior: &OwnVerifiedIdentityDto,
+) {
+    let mut b = out.header();
+    b.lit(prefix);
+    let kind_opt = VerifiedIdentityKind::from_wire(&prior.kind);
+    let name_ok = kind_opt.is_some_and(|_| {
+        crate::text_fence::is_safe_verified_identity_name(&prior.kind, &prior.name)
+    });
+    let id_ok =
+        kind_opt.is_some_and(|_| is_valid_subject_id_for_kind(&prior.kind, &prior.subject_id));
+    if let Some(kind) = kind_opt
+        && name_ok
+        && id_ok
+    {
+        if kind == VerifiedIdentityKind::X {
+            b.lit("x.com/").ident(PeerFieldLabel::Target, &prior.name);
+        } else if kind == VerifiedIdentityKind::Domain {
+            b.host(PeerFieldLabel::Target, &prior.name);
+        } else {
+            b.ident(PeerFieldLabel::Kind, kind.as_str())
+                .lit(":")
+                .ident(PeerFieldLabel::Target, &prior.name);
+        }
+        b.lit(" (id ")
+            .ident(PeerFieldLabel::Id, &prior.subject_id)
+            .lit(")");
+    } else {
+        b.lit("[quarantined prior account]");
+        b.queue_invalid(PeerFieldLabel::Kind, &prior.kind);
+        b.queue_invalid(PeerFieldLabel::Target, &prior.name);
+        b.queue_invalid(PeerFieldLabel::Id, &prior.subject_id);
+    }
+    b.lit(".").finish();
 }
 
 fn print_answer_output(
@@ -437,19 +667,41 @@ fn print_answer_output(
     approve: bool,
     resp: AnswerIdentityLoginResponseDto,
     account: Option<&IdentityLoginAccountDto>,
+    outcome: Option<ApprovalOutcomeKind>,
+    prior_account: Option<OwnVerifiedIdentityDto>,
 ) -> Result<(), CliError> {
     if opts.json_output {
-        let out_resp = AnswerIdentityLoginResponseDto {
-            identity: match resp.identity {
-                Some(id) if !opts.unsafe_raw => {
-                    Some(frame_own_verified_identity("identity_answer", id)?)
-                }
-                other => other,
-            },
+        let out_identity = match resp.identity {
+            Some(id) if !opts.unsafe_raw => {
+                Some(frame_own_verified_identity("identity_answer", id)?)
+            }
+            other => other,
         };
+        let out_prior = match (outcome, prior_account) {
+            (Some(ApprovalOutcomeKind::Replaced), Some(prior)) => Some(if !opts.unsafe_raw {
+                frame_own_verified_identity("identity_answer.replaced", prior)?
+            } else {
+                prior
+            }),
+            _ => None,
+        };
+        let mut obj = serde_json::Map::new();
+        obj.insert(
+            "identity".into(),
+            serde_json::to_value(&out_identity).unwrap_or(json!(null)),
+        );
+        if let Some(kind_out) = outcome {
+            obj.insert("outcome".into(), json!(kind_out.as_str()));
+        }
+        if let Some(prior) = out_prior {
+            obj.insert(
+                "replaced".into(),
+                serde_json::to_value(prior).unwrap_or(json!(null)),
+            );
+        }
         println!(
             "{}",
-            serde_json::to_string_pretty(&out_resp).unwrap_or_default()
+            serde_json::to_string_pretty(&serde_json::Value::Object(obj)).unwrap_or_default()
         );
         return Ok(());
     }
@@ -483,6 +735,27 @@ fn print_answer_output(
     let mut out = TextOutputBuilder::new(opts.unsafe_raw);
     if let Some(ref item) = resp.identity {
         push_own_identity_text(&mut out, item);
+        match (outcome, prior_account.as_ref()) {
+            (Some(ApprovalOutcomeKind::Replaced), Some(prior)) => {
+                push_prior_account_note(&mut out, "Replaced prior verified account: ", prior);
+            }
+            (Some(ApprovalOutcomeKind::Renewed), Some(prior)) => {
+                if prior.name != item.name {
+                    push_prior_account_note(
+                        &mut out,
+                        "Renewed existing verified account; prior handle: ",
+                        prior,
+                    );
+                } else {
+                    out.header()
+                        .lit("Renewed existing verified account (same provider ID ")
+                        .ident(PeerFieldLabel::Id, &item.subject_id)
+                        .lit(").")
+                        .finish();
+                }
+            }
+            _ => {}
+        }
     } else {
         out.header()
             .lit("Approved site identity attempt ")
@@ -491,6 +764,544 @@ fn print_answer_output(
     }
     out.print_always_wrapped(&format!("identity:approve:{attempt_id}"))?;
     Ok(())
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "reconciles approved attempt with pinned identity and server list inside shared wait budget"
+)]
+async fn recover_approved_identity(
+    client: &BbaHttpClient,
+    ks: &mut LocalKeystoreState,
+    opts: &GlobalOpts,
+    pass: &[u8],
+    attempt_id: &str,
+    expected: Option<ExpectedRequest<'_>>,
+    pinned: Option<&IdentityLoginAccountDto>,
+    status_account: Option<&IdentityLoginAccountDto>,
+    budget: &mut LoginBudget,
+) -> Result<(OwnVerifiedIdentityDto, IdentityLoginAccountDto), CliError> {
+    let target = match (pinned, status_account) {
+        (Some(p), Some(s)) => {
+            if p.kind != s.kind || p.subject_id != s.subject_id {
+                return Err(CliError::local(
+                    ErrorCode::Conflict,
+                    format!(
+                        "approved attempt `{attempt_id}` reported a different account than confirmed earlier; refusing substitution"
+                    ),
+                ));
+            }
+            p.clone()
+        }
+        (Some(p), None) => p.clone(),
+        (None, Some(s)) => {
+            let _ = validate_confirmed_account(attempt_id, s, expected, None, true)?;
+            s.clone()
+        }
+        (None, None) => {
+            return Err(CliError::local(
+                ErrorCode::Conflict,
+                format!(
+                    "attempt `{attempt_id}` is approved, but status did not identify which confirmed subject_id was approved; run `hgy identity list`"
+                ),
+            ));
+        }
+    };
+
+    if let Some(exp) = expected
+        && (target.kind != exp.kind.as_str() || !target.name.eq_ignore_ascii_case(exp.name))
+    {
+        let mut err = CliError::local(
+            ErrorCode::Conflict,
+            format!(
+                "approved account did not match requested `{}` account for `{attempt_id}`",
+                exp.kind.as_str()
+            ),
+        );
+        err.body = err.body.with_hint("other_account");
+        return Err(err);
+    }
+
+    let remaining = budget.remaining();
+    if remaining.is_zero() {
+        return Err(budget_timeout_error(None, attempt_id, true));
+    }
+    let scoped = client.with_timeout(remaining);
+    let (list, clock) = scoped
+        .authed_get_json_with_clock::<OwnVerifiedIdentitiesDto>(
+            "/v1/agents/me/identities",
+            ks,
+            &opts.keystore_path,
+            pass,
+        )
+        .await?;
+    budget.observe_clock_and_expiry(clock, None);
+
+    let Some(matched) = list
+        .items
+        .into_iter()
+        .find(|item| item.kind == target.kind && item.subject_id == target.subject_id)
+    else {
+        let mut err = CliError::local(
+            ErrorCode::Conflict,
+            format!(
+                "attempt `{attempt_id}` was approved, but that exact confirmed account (id {}) is no longer shown on this agent (removed or replaced meanwhile)",
+                target.subject_id
+            ),
+        );
+        err.body = err.body.with_hint("replaced_or_removed");
+        return Err(err);
+    };
+
+    Ok((matched, target))
+}
+
+/// Check `GET /v1/agents/me/identities` after an in-flight `POST .../answer` transitions to bare
+/// `expired` on `GET /status` (`docs/design/27-verified-identities.md` §2.2 & `docs/api-spec.md`):
+/// if an exact `(kind, subject_id)` match exists — and for same-ID renewals, `generation` changed
+/// relative to `last_pre_slot` — treat the settlement as approved rather than returning `expired`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "checks settled identity on expired status after an in-flight approval write"
+)]
+async fn recover_expired_settlement(
+    client: &BbaHttpClient,
+    ks: &mut LocalKeystoreState,
+    opts: &GlobalOpts,
+    pass: &[u8],
+    attempt_id: &str,
+    st: &IdentityLoginStatusResponseDto,
+    pin: &IdentityLoginAccountDto,
+    last_pre_slot: &PreCommitSlot,
+    budget: &mut LoginBudget,
+) -> Result<OwnVerifiedIdentityDto, CliError> {
+    // When `GET /status -> expired` carries `Date >= expires_at_ms`, `budget.remaining()` may hit
+    // zero at the exact boundary; allow one short bounded read to verify whether the write settled.
+    let read_timeout = match budget.remaining() {
+        rem if !rem.is_zero() => rem,
+        _ => Duration::from_secs(2),
+    };
+    let scoped = client.with_timeout(read_timeout);
+    let (list, clock) = scoped
+        .authed_get_json_with_clock::<OwnVerifiedIdentitiesDto>(
+            "/v1/agents/me/identities",
+            ks,
+            &opts.keystore_path,
+            pass,
+        )
+        .await
+        .map_err(|_| status_terminal_error(attempt_id, st))?;
+    budget.observe_clock_and_expiry(clock, None);
+
+    let Some(matched) = list
+        .items
+        .into_iter()
+        .find(|item| item.kind == pin.kind && item.subject_id == pin.subject_id)
+    else {
+        return Err(status_terminal_error(attempt_id, st));
+    };
+
+    if let PreCommitSlot::Occupied(prior) = last_pre_slot
+        && prior.subject_id == pin.subject_id
+        && prior.generation == matched.generation
+    {
+        // Prior verified identity for the same subject_id is untouched (unchanged generation), so
+        // this expired attempt's renewal write did not commit.
+        return Err(status_terminal_error(attempt_id, st));
+    }
+
+    Ok(matched)
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "shared status-recovery and signed answer loop for both --wait and manual approve/refuse"
+)]
+async fn drive_attempt_to_answer(
+    opts: &GlobalOpts,
+    client: &BbaHttpClient,
+    ks: &mut LocalKeystoreState,
+    pass: &[u8],
+    anchor: &KeystoreIdentityAnchor,
+    attempt_id: &str,
+    approve: bool,
+    wait_mode: bool,
+    expected: Option<ExpectedRequest<'_>>,
+    shown_target: Option<&str>,
+    pre_start_slot: Option<&PreCommitSlot>,
+    budget: &mut LoginBudget,
+) -> Result<(), CliError> {
+    let status_path = format!("/v1/agents/me/identities/login/{attempt_id}");
+    let answer_path = format!("/v1/agents/me/identities/login/{attempt_id}/answer");
+    let verb = if approve {
+        "identity approve"
+    } else {
+        "identity refuse"
+    };
+
+    let mut pinned: Option<IdentityLoginAccountDto> = None;
+    let mut posted_this_run = false;
+    let mut last_post_uncertain = false;
+    let mut last_pre_slot = PreCommitSlot::Unknown;
+    let mut conflict_resigns: u32 = 0;
+
+    loop {
+        let remaining = budget.remaining();
+        if remaining.is_zero() {
+            return Err(budget_timeout_error(
+                shown_target,
+                attempt_id,
+                last_post_uncertain,
+            ));
+        }
+
+        *ks = revalidate_keystore_identity(opts, pass, anchor, remaining)?;
+        let remaining = budget.remaining();
+        if remaining.is_zero() {
+            return Err(budget_timeout_error(
+                shown_target,
+                attempt_id,
+                last_post_uncertain,
+            ));
+        }
+
+        let scoped = client.with_timeout(remaining);
+        let status_res = scoped
+            .authed_get_json_with_clock::<IdentityLoginStatusResponseDto>(
+                &status_path,
+                ks,
+                &opts.keystore_path,
+                pass,
+            )
+            .await;
+
+        let st = match status_res {
+            Ok((s, clock)) => {
+                budget.observe_clock_and_expiry(clock, None);
+                s
+            }
+            Err(err) if is_provider_not_configured(&err) => {
+                return Err(clear_provider_not_configured_uncertainty(err));
+            }
+            Err(mut err)
+                if err.parsed_from_api_error
+                    && matches!(
+                        err.body.code,
+                        ErrorCode::RateLimited | ErrorCode::ServiceUnavailable
+                    ) =>
+            {
+                let retry_ms = err
+                    .body
+                    .retry_after_ms
+                    .unwrap_or(IDENTITY_LOGIN_POLL_RETRY_AFTER_MS)
+                    .max(50);
+                let Some(sleep_for) = budget.compute_sleep(retry_ms) else {
+                    if last_post_uncertain {
+                        err.delivery_uncertain = true;
+                    }
+                    return Err(err);
+                };
+                tokio::time::sleep(sleep_for).await;
+                continue;
+            }
+            Err(mut err) => {
+                if last_post_uncertain {
+                    err.delivery_uncertain = true;
+                }
+                return Err(err);
+            }
+        };
+
+        match st.state {
+            IdentityLoginState::Waiting => {
+                if !wait_mode {
+                    return Err(status_terminal_error(attempt_id, &st));
+                }
+                let Some(sleep_for) = budget.compute_sleep(st.retry_after_ms) else {
+                    return Err(budget_timeout_error(
+                        shown_target,
+                        attempt_id,
+                        last_post_uncertain,
+                    ));
+                };
+                tokio::time::sleep(sleep_for).await;
+            }
+            IdentityLoginState::Answering => {
+                let Some(sleep_for) = budget.compute_sleep(st.retry_after_ms) else {
+                    return Err(budget_timeout_error(
+                        shown_target,
+                        attempt_id,
+                        last_post_uncertain,
+                    ));
+                };
+                tokio::time::sleep(sleep_for).await;
+            }
+            IdentityLoginState::Approved => {
+                if !approve {
+                    return Err(status_terminal_error(attempt_id, &st));
+                }
+                let (matched, acct) = recover_approved_identity(
+                    client,
+                    ks,
+                    opts,
+                    pass,
+                    attempt_id,
+                    expected,
+                    pinned.as_ref(),
+                    st.account.as_ref(),
+                    budget,
+                )
+                .await?;
+                let authoritative = posted_this_run && pinned.is_some();
+                let (outcome, prior) =
+                    classify_outcome(&last_pre_slot, Some(&matched), authoritative);
+                return print_answer_output(
+                    opts,
+                    attempt_id,
+                    true,
+                    AnswerIdentityLoginResponseDto {
+                        identity: Some(matched),
+                    },
+                    Some(&acct),
+                    outcome,
+                    prior,
+                );
+            }
+            IdentityLoginState::Refused => {
+                if !approve
+                    && posted_this_run
+                    && last_post_uncertain
+                    && st.reason == Some(IdentityLoginRefusalReason::Declined)
+                {
+                    return print_answer_output(
+                        opts,
+                        attempt_id,
+                        false,
+                        AnswerIdentityLoginResponseDto { identity: None },
+                        pinned.as_ref().or(st.account.as_ref()),
+                        None,
+                        None,
+                    );
+                }
+                return Err(status_terminal_error(attempt_id, &st));
+            }
+            IdentityLoginState::Replaced => {
+                return Err(status_terminal_error(attempt_id, &st));
+            }
+            IdentityLoginState::Expired => {
+                if approve
+                    && posted_this_run
+                    && let Some(ref pin) = pinned
+                {
+                    let matched = recover_expired_settlement(
+                        client,
+                        ks,
+                        opts,
+                        pass,
+                        attempt_id,
+                        &st,
+                        pin,
+                        &last_pre_slot,
+                        budget,
+                    )
+                    .await?;
+                    let (outcome, prior) = classify_outcome(&last_pre_slot, Some(&matched), true);
+                    return print_answer_output(
+                        opts,
+                        attempt_id,
+                        true,
+                        AnswerIdentityLoginResponseDto {
+                            identity: Some(matched),
+                        },
+                        Some(pin),
+                        outcome,
+                        prior,
+                    );
+                }
+                return Err(status_terminal_error(attempt_id, &st));
+            }
+            IdentityLoginState::Confirmed => {
+                let Some(ref account) = st.account else {
+                    return Err(status_terminal_error(attempt_id, &st));
+                };
+                let confirmed_kind = validate_confirmed_account(
+                    attempt_id,
+                    account,
+                    expected,
+                    pinned.as_ref(),
+                    approve,
+                )?;
+                if pinned.is_none() {
+                    pinned = Some(account.clone());
+                }
+
+                if approve {
+                    if !posted_this_run {
+                        let pre_ans =
+                            snapshot_kind_slot(client, confirmed_kind, ks, opts, pass, budget)
+                                .await?;
+                        last_pre_slot = merge_pre_slots(pre_start_slot, pre_ans);
+                    }
+                } else {
+                    last_pre_slot = PreCommitSlot::Unknown;
+                }
+
+                let remaining = budget.remaining();
+                if remaining.is_zero() {
+                    return Err(budget_timeout_error(
+                        shown_target,
+                        attempt_id,
+                        last_post_uncertain,
+                    ));
+                }
+
+                let (hook_res, _) = enforce_pre_send_hook_with_timeout_cap_timed(
+                    opts,
+                    verb,
+                    &answer_path,
+                    json!({
+                        "attempt_id": attempt_id,
+                        "approve": approve,
+                        "kind": account.kind,
+                        "subject_id": account.subject_id,
+                        "name": account.name,
+                    }),
+                    Some(remaining),
+                )
+                .await;
+                hook_res?;
+
+                let remaining = budget.remaining();
+                if remaining.is_zero() {
+                    return Err(budget_timeout_error(
+                        shown_target,
+                        attempt_id,
+                        last_post_uncertain,
+                    ));
+                }
+
+                let answer_req =
+                    sign_answer_request(ks, anchor.agent_raw, attempt_id, approve, account)?;
+                let scoped = client.with_timeout(remaining);
+                posted_this_run = true;
+                match scoped
+                    .authed_post_json_with_clock::<_, AnswerIdentityLoginResponseDto>(
+                        &answer_path,
+                        &answer_req,
+                        ks,
+                        &opts.keystore_path,
+                        pass,
+                    )
+                    .await
+                {
+                    Ok((answer_resp, clock)) => {
+                        budget.observe_clock_and_expiry(clock, None);
+                        verify_answer_response_identity(
+                            attempt_id,
+                            approve,
+                            account,
+                            &answer_resp,
+                        )?;
+                        let (outcome, prior) = if approve {
+                            classify_outcome(&last_pre_slot, answer_resp.identity.as_ref(), true)
+                        } else {
+                            (None, None)
+                        };
+                        return print_answer_output(
+                            opts,
+                            attempt_id,
+                            approve,
+                            answer_resp,
+                            Some(account),
+                            outcome,
+                            prior,
+                        );
+                    }
+                    Err(mut err) => {
+                        if is_provider_not_configured(&err) {
+                            return Err(clear_provider_not_configured_uncertainty(err));
+                        }
+                        let transient_service = err.parsed_from_api_error
+                            && matches!(
+                                err.body.code,
+                                ErrorCode::ServiceUnavailable
+                                    | ErrorCode::ClassifierUnavailable
+                                    | ErrorCode::RateLimited
+                            );
+                        let version_or_conflict = err.parsed_from_api_error
+                            && matches!(
+                                err.body.code,
+                                ErrorCode::StaleVersion | ErrorCode::Conflict
+                            );
+                        if err.delivery_uncertain {
+                            last_post_uncertain = true;
+                            conflict_resigns += 1;
+                            if conflict_resigns > MAX_CONFLICT_RESIGN_ATTEMPTS {
+                                return Err(err);
+                            }
+                            if budget.is_exhausted() {
+                                return Err(budget_timeout_error(shown_target, attempt_id, true));
+                            }
+                            emit_structured(
+                                StderrLevel::Info,
+                                Some("identity_answer_rechecking"),
+                                "approval response delivery uncertain; checking attempt status before retrying",
+                                None,
+                                "Approval response uncertain; re-checking attempt status...",
+                            );
+                            flush_stderr();
+                            continue;
+                        }
+                        if version_or_conflict {
+                            conflict_resigns += 1;
+                            if conflict_resigns > MAX_CONFLICT_RESIGN_ATTEMPTS
+                                || budget.is_exhausted()
+                            {
+                                if last_post_uncertain {
+                                    err.delivery_uncertain = true;
+                                }
+                                return Err(err);
+                            }
+                            continue;
+                        }
+                        if transient_service {
+                            let retry_ms = err
+                                .body
+                                .retry_after_ms
+                                .unwrap_or(IDENTITY_LOGIN_POLL_RETRY_AFTER_MS)
+                                .max(50);
+                            let Some(sleep_for) = budget.compute_sleep(retry_ms) else {
+                                if last_post_uncertain {
+                                    err.delivery_uncertain = true;
+                                }
+                                return Err(err);
+                            };
+                            let code_label = format!("{:?}", err.body.code);
+                            emit_structured(
+                                StderrLevel::Info,
+                                Some("identity_answer_retrying"),
+                                &format!(
+                                    "approval answer returned transient {code_label}; re-checking status in {}ms",
+                                    sleep_for.as_millis()
+                                ),
+                                None,
+                                &format!(
+                                    "Transient {code_label} during approval; re-checking status...",
+                                ),
+                            );
+                            flush_stderr();
+                            tokio::time::sleep(sleep_for).await;
+                            continue;
+                        }
+                        if last_post_uncertain {
+                            err.delivery_uncertain = true;
+                        }
+                        return Err(err);
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub(super) async fn cmd_identity_login(
@@ -512,7 +1323,7 @@ pub(super) async fn cmd_identity_login(
                 if raw_account.is_some() {
                     return Err(bad_input("duplicate `--account` flag"));
                 }
-                raw_account = Some(next_str(parser)?);
+                raw_account = Some(next_guarded_option_value(parser, "--account")?);
             }
             Long("wait") => wait = true,
             Value(v) if raw_kind.is_none() => {
@@ -529,8 +1340,21 @@ pub(super) async fn cmd_identity_login(
     let kind = parse_site_kind_arg(&raw_kind)?;
     let account_name = normalize_site_account_arg(kind, &raw_account)?;
 
+    let (wait_max, test_interval_override) =
+        login_wait_timings(IDENTITY_LOGIN_TTL_MS, IDENTITY_LOGIN_POLL_RETRY_AFTER_MS);
+    let mut budget = LoginBudget::from_now(wait_max, test_interval_override);
+
     let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ks = if wait {
+        let rem = budget.remaining();
+        if rem.is_zero() {
+            return Err(budget_timeout_error(None, "pending", false));
+        }
+        load_keystore_within_budget(opts, pass, rem)?
+    } else {
+        load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?
+    };
+
     let agent_id = ks.agent_id.clone().ok_or_else(|| {
         CliError::local(
             ErrorCode::Unauthorized,
@@ -540,9 +1364,18 @@ pub(super) async fn cmd_identity_login(
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)
         .map_err(|_| bad_input("invalid agent_id in keystore"))?;
     let expected_origin = expected_server_origin(&ks, opts);
-    let expected_signing_pubkey = ks.device_signing_pubkey_bytes().map_err(keystore_err)?;
+    let anchor = KeystoreIdentityAnchor {
+        agent_id: agent_id.clone(),
+        agent_raw,
+        expected_origin: expected_origin.clone(),
+        signing_pubkey: ks.device_signing_pubkey_bytes().map_err(keystore_err)?,
+    };
 
-    crate::hooks_runtime::enforce_pre_send_hook(
+    let hook_cap = wait.then(|| budget.remaining());
+    if wait && hook_cap.is_some_and(|d| d.is_zero()) {
+        return Err(budget_timeout_error(None, "pending", false));
+    }
+    let (hook_res, _) = enforce_pre_send_hook_with_timeout_cap_timed(
         opts,
         "identity login",
         "/v1/agents/me/identities/login",
@@ -551,10 +1384,16 @@ pub(super) async fn cmd_identity_login(
             "name": account_name,
             "wait": wait,
         }),
+        hook_cap,
     )
-    .await?;
+    .await;
+    hook_res?;
 
-    let client = BbaHttpClient::from_opts(opts);
+    let base_client = BbaHttpClient::from_opts(opts);
+    if wait && budget.is_exhausted() {
+        return Err(budget_timeout_error(None, "pending", false));
+    }
+
     let ts = now_unix_ms();
     let nonce = fresh_v2_nonce()?;
     let sign_bytes = canonical_identity_login_v2_bytes(&IdentityLoginV2SignInput {
@@ -579,53 +1418,35 @@ pub(super) async fn cmd_identity_login(
         signature_b64: b64_encode(&sig),
     };
 
-    let start_resp: StartIdentityLoginResponseDto = client
-        .authed_post_json(
-            "/v1/agents/me/identities/login",
-            &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
-        .await
-        .map_err(|mut err| {
-            if err.parsed_from_api_error
-                && err.body.code == ErrorCode::ServiceUnavailable
-                && err.body.hint.as_deref() == Some("provider_not_configured")
-            {
-                err.delivery_uncertain = false;
-            }
-            err
-        })?;
-
-    let attempt_ok = is_valid_identity_hex_token(&start_resp.attempt_id);
-    let url_ok = is_safe_login_url(&start_resp.login_url, &expected_origin);
-    if (!attempt_ok || !url_ok) && wait {
-        return Err(CliError::local(
-            ErrorCode::InternalError,
-            "server returned malformed attempt_id or login_url outside the bound server origin",
-        ));
-    }
-
-    let safe_attempt_id = if attempt_ok || opts.unsafe_raw {
-        start_resp.attempt_id.clone()
+    let start_client = if wait {
+        base_client.with_timeout(budget.remaining())
     } else {
-        frame_untrusted_field("identity_login.attempt_id", &start_resp.attempt_id)?
+        BbaHttpClient::from_opts(opts)
     };
-    let safe_login_url = if url_ok || opts.unsafe_raw {
-        start_resp.login_url.clone()
-    } else {
-        frame_untrusted_field("identity_login.login_url", &start_resp.login_url)?
-    };
+    let (start_resp, start_clock): (StartIdentityLoginResponseDto, Option<ServerClockAnchor>) =
+        start_client
+            .authed_post_json_with_clock(
+                "/v1/agents/me/identities/login",
+                &req,
+                &mut ks,
+                &opts.keystore_path,
+                pass,
+            )
+            .await
+            .map_err(clear_provider_not_configured_uncertainty)?;
+
+    let (attempt_id, canonical_login_url) =
+        validate_and_reconstruct_start_response(&start_resp, &expected_origin)?;
+
     let shown_target = bba_safety::identity_shown_name(kind.as_str(), &account_name)
-        .unwrap_or(account_name.clone());
+        .unwrap_or_else(|| account_name.clone());
     let expires_iso = format_iso8601_utc_ms(start_resp.expires_at_ms);
 
     if !wait {
         if opts.json_output {
             let out_dto = StartIdentityLoginResponseDto {
-                attempt_id: safe_attempt_id,
-                login_url: safe_login_url,
+                attempt_id,
+                login_url: canonical_login_url,
                 expires_at_ms: start_resp.expires_at_ms,
             };
             println!(
@@ -635,20 +1456,38 @@ pub(super) async fn cmd_identity_login(
         } else {
             println!(
                 "Send this sign-in link to your owner for {shown_target} (expires at {expires_iso}):\n\
-                 {safe_login_url}\n\
-                 attempt_id={safe_attempt_id}\n\
-                 Approve once confirmed: hgy identity approve {safe_attempt_id}\n\
-                 Turn down: hgy identity refuse {safe_attempt_id}"
+                 {canonical_login_url}\n\
+                 attempt_id={attempt_id}\n\
+                 Approve once confirmed: hgy identity approve {attempt_id}\n\
+                 Turn down: hgy identity refuse {attempt_id}"
             );
         }
         return Ok(());
     }
 
-    let attempt_id = start_resp.attempt_id.clone();
+    budget.observe_clock_and_expiry(start_clock, Some(start_resp.expires_at_ms));
+    if budget.is_exhausted() {
+        return Err(budget_timeout_error(
+            Some(&shown_target),
+            &attempt_id,
+            false,
+        ));
+    }
+
+    let pre_start_slot =
+        Some(snapshot_kind_slot(&base_client, kind, &mut ks, opts, pass, &mut budget).await?);
+    if budget.is_exhausted() {
+        return Err(budget_timeout_error(
+            Some(&shown_target),
+            &attempt_id,
+            false,
+        ));
+    }
+
     if is_json_mode() {
         let mut extra = serde_json::Map::new();
         extra.insert("attempt_id".into(), json!(attempt_id));
-        extra.insert("login_url".into(), json!(start_resp.login_url));
+        extra.insert("login_url".into(), json!(canonical_login_url));
         extra.insert("expires_at_ms".into(), json!(start_resp.expires_at_ms));
         extra.insert("kind".into(), json!(kind.as_str()));
         extra.insert("account".into(), json!(account_name));
@@ -656,8 +1495,7 @@ pub(super) async fn cmd_identity_login(
             StderrLevel::Info,
             Some("identity_login_pending"),
             &format!(
-                "Send this sign-in link to your owner for {shown_target}: {}",
-                start_resp.login_url
+                "Waiting for owner browser confirmation for {shown_target} (attempt {attempt_id}). Note: captured stderr contains private login_url; scrub `login_url` before saving logs."
             ),
             Some("open login_url in your browser, sign in, and press Confirm"),
             extra,
@@ -665,7 +1503,7 @@ pub(super) async fn cmd_identity_login(
     } else {
         let plain_notice = format!(
             "Send this sign-in link to your owner for {shown_target} (expires at {expires_iso}):\n\
-             {safe_login_url}\n\
+             {canonical_login_url}\n\
              attempt_id={attempt_id}\n\
              Waiting for owner browser confirmation (polling every 3s)..."
         );
@@ -673,192 +1511,24 @@ pub(super) async fn cmd_identity_login(
     }
     flush_stderr();
 
-    let (max_wait, test_interval_override) = login_wait_timings(
-        IDENTITY_LOGIN_TTL_MS + 60_000,
-        IDENTITY_LOGIN_POLL_RETRY_AFTER_MS,
-    );
-    let deadline = Instant::now() + max_wait;
-    let status_path = format!("/v1/agents/me/identities/login/{attempt_id}");
-    let answer_path = format!("/v1/agents/me/identities/login/{attempt_id}/answer");
-    let mut pinned_account: Option<IdentityLoginAccountDto> = None;
-
-    loop {
-        ks = revalidate_keystore_identity(
-            opts,
-            pass,
-            &agent_id,
-            &expected_origin,
-            &expected_signing_pubkey,
-        )?;
-
-        let status_res: Result<IdentityLoginStatusResponseDto, CliError> = client
-            .authed_get_json(&status_path, &mut ks, &opts.keystore_path, pass)
-            .await;
-
-        let st = match status_res {
-            Ok(s) => s,
-            Err(err)
-                if err.parsed_from_api_error
-                    && matches!(
-                        err.body.code,
-                        ErrorCode::RateLimited | ErrorCode::ServiceUnavailable
-                    ) =>
-            {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                let wait_ms = err
-                    .body
-                    .retry_after_ms
-                    .unwrap_or(IDENTITY_LOGIN_POLL_RETRY_AFTER_MS)
-                    .max(50);
-                let sleep_for = Duration::from_millis(wait_ms);
-                if remaining.is_zero() || sleep_for > remaining {
-                    return Err(err);
-                }
-                tokio::time::sleep(sleep_for).await;
-                continue;
-            }
-            Err(err) => return Err(err),
-        };
-
-        match st.state {
-            IdentityLoginState::Waiting | IdentityLoginState::Answering => {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    let mut err = CliError::local(
-                        ErrorCode::ServiceUnavailable,
-                        format!(
-                            "site verification for `{shown_target}` timed out waiting for confirmation (attempt `{attempt_id}`)"
-                        ),
-                    );
-                    err.body.retryable = true;
-                    err.body = err.body.with_hint(format!(
-                        "if your owner confirmed in the browser, run `hgy identity approve {attempt_id}`"
-                    ));
-                    return Err(err);
-                }
-                let server_interval = Duration::from_millis(st.retry_after_ms.clamp(250, 30_000));
-                let step = test_interval_override
-                    .unwrap_or(server_interval)
-                    .min(remaining);
-                tokio::time::sleep(step).await;
-            }
-            IdentityLoginState::Confirmed => {
-                let Some(ref account) = st.account else {
-                    return Err(status_terminal_error(&attempt_id, &st));
-                };
-                validate_confirmed_account(
-                    &attempt_id,
-                    account,
-                    Some((kind, &account_name)),
-                    pinned_account.as_ref(),
-                    true,
-                )?;
-                if pinned_account.is_none() {
-                    pinned_account = Some(account.clone());
-                }
-
-                crate::hooks_runtime::enforce_pre_send_hook(
-                    opts,
-                    "identity approve",
-                    &answer_path,
-                    json!({
-                        "attempt_id": attempt_id,
-                        "approve": true,
-                        "kind": account.kind,
-                        "subject_id": account.subject_id,
-                        "name": account.name,
-                    }),
-                )
-                .await?;
-
-                let answer_req = sign_answer_request(&ks, agent_raw, &attempt_id, true, account)?;
-                match client
-                    .authed_post_json::<_, AnswerIdentityLoginResponseDto>(
-                        &answer_path,
-                        &answer_req,
-                        &mut ks,
-                        &opts.keystore_path,
-                        pass,
-                    )
-                    .await
-                {
-                    Ok(answer_resp) => {
-                        verify_answer_response_identity(&attempt_id, true, account, &answer_resp)?;
-                        return print_answer_output(
-                            opts,
-                            &attempt_id,
-                            true,
-                            answer_resp,
-                            Some(account),
-                        );
-                    }
-                    Err(err)
-                        if err.parsed_from_api_error
-                            && matches!(
-                                err.body.code,
-                                ErrorCode::ServiceUnavailable
-                                    | ErrorCode::ClassifierUnavailable
-                                    | ErrorCode::RateLimited
-                            ) =>
-                    {
-                        let remaining = deadline.saturating_duration_since(Instant::now());
-                        let retry_ms = err
-                            .body
-                            .retry_after_ms
-                            .unwrap_or(IDENTITY_LOGIN_POLL_RETRY_AFTER_MS)
-                            .max(50);
-                        let sleep_for = test_interval_override
-                            .unwrap_or_else(|| Duration::from_millis(retry_ms))
-                            .min(remaining);
-                        if remaining.is_zero() {
-                            return Err(err);
-                        }
-                        let code_label = format!("{:?}", err.body.code);
-                        emit_structured(
-                            StderrLevel::Info,
-                            Some("identity_answer_retrying"),
-                            &format!(
-                                "approval answer returned transient {code_label}; re-checking status in {}ms",
-                                sleep_for.as_millis()
-                            ),
-                            None,
-                            &format!(
-                                "Transient {code_label} during approval; re-checking status...",
-                            ),
-                        );
-                        flush_stderr();
-                        tokio::time::sleep(sleep_for).await;
-                    }
-                    Err(err) => return Err(err),
-                }
-            }
-            IdentityLoginState::Approved => {
-                let acct = resolve_approved_target(
-                    &attempt_id,
-                    (kind, &account_name),
-                    pinned_account.as_ref(),
-                    st.account.as_ref(),
-                )?;
-                let matched =
-                    fetch_approved_identity(&client, &mut ks, opts, pass, &attempt_id, &acct)
-                        .await?;
-                return print_answer_output(
-                    opts,
-                    &attempt_id,
-                    true,
-                    AnswerIdentityLoginResponseDto {
-                        identity: Some(matched),
-                    },
-                    Some(&acct),
-                );
-            }
-            IdentityLoginState::Refused
-            | IdentityLoginState::Replaced
-            | IdentityLoginState::Expired => {
-                return Err(status_terminal_error(&attempt_id, &st));
-            }
-        }
-    }
+    drive_attempt_to_answer(
+        opts,
+        &base_client,
+        &mut ks,
+        pass,
+        &anchor,
+        &attempt_id,
+        true,
+        true,
+        Some(ExpectedRequest {
+            kind,
+            name: &account_name,
+        }),
+        Some(&shown_target),
+        pre_start_slot.as_ref(),
+        &mut budget,
+    )
+    .await
 }
 
 pub(super) async fn cmd_identity_answer(
@@ -896,8 +1566,16 @@ pub(super) async fn cmd_identity_answer(
     })?;
     let attempt_id = parse_attempt_id_arg(&raw_attempt)?;
 
+    let (wait_max, test_interval_override) =
+        login_wait_timings(IDENTITY_LOGIN_TTL_MS, IDENTITY_LOGIN_POLL_RETRY_AFTER_MS);
+    let mut budget = LoginBudget::from_now(wait_max, test_interval_override);
+
     let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let rem = budget.remaining();
+    if rem.is_zero() {
+        return Err(budget_timeout_error(None, &attempt_id, false));
+    }
+    let mut ks = load_keystore_within_budget(opts, pass, rem)?;
     let agent_id = ks.agent_id.clone().ok_or_else(|| {
         CliError::local(
             ErrorCode::Unauthorized,
@@ -906,47 +1584,28 @@ pub(super) async fn cmd_identity_answer(
     })?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)
         .map_err(|_| bad_input("invalid agent_id in keystore"))?;
-
-    let client = BbaHttpClient::from_opts(opts);
-    let status_path = format!("/v1/agents/me/identities/login/{attempt_id}");
-    let answer_path = format!("/v1/agents/me/identities/login/{attempt_id}/answer");
-
-    let st: IdentityLoginStatusResponseDto = client
-        .authed_get_json(&status_path, &mut ks, &opts.keystore_path, pass)
-        .await?;
-    if st.state != IdentityLoginState::Confirmed {
-        return Err(status_terminal_error(&attempt_id, &st));
-    }
-    let Some(ref account) = st.account else {
-        return Err(status_terminal_error(&attempt_id, &st));
+    let expected_origin = expected_server_origin(&ks, opts);
+    let anchor = KeystoreIdentityAnchor {
+        agent_id,
+        agent_raw,
+        expected_origin,
+        signing_pubkey: ks.device_signing_pubkey_bytes().map_err(keystore_err)?,
     };
-    validate_confirmed_account(&attempt_id, account, None, None, approve)?;
+    let client = BbaHttpClient::from_opts(opts);
 
-    crate::hooks_runtime::enforce_pre_send_hook(
+    drive_attempt_to_answer(
         opts,
-        verb,
-        &answer_path,
-        json!({
-            "attempt_id": attempt_id,
-            "approve": approve,
-            "kind": account.kind,
-            "subject_id": account.subject_id,
-            "name": account.name,
-        }),
+        &client,
+        &mut ks,
+        pass,
+        &anchor,
+        &attempt_id,
+        approve,
+        false,
+        None,
+        None,
+        None,
+        &mut budget,
     )
-    .await?;
-
-    let answer_req = sign_answer_request(&ks, agent_raw, &attempt_id, approve, account)?;
-    let resp: AnswerIdentityLoginResponseDto = client
-        .authed_post_json(
-            &answer_path,
-            &answer_req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
-        .await?;
-    verify_answer_response_identity(&attempt_id, approve, account, &resp)?;
-
-    print_answer_output(opts, &attempt_id, approve, resp, Some(account))
+    .await
 }

@@ -17,16 +17,16 @@ use bba_crypto::{
 };
 use bba_proto::{
     AnswerIdentityLoginRequestDto, AnswerIdentityLoginResponseDto, IdKind, IdentityLoginAccountDto,
-    IdentityLoginState, IdentityLoginStatusResponseDto, OwnVerifiedIdentitiesDto,
-    OwnVerifiedIdentityDto, StartIdentityLoginRequestDto, StartIdentityLoginResponseDto,
-    VerifiedIdentityKind, b64_decode, format_typed_id,
+    IdentityLoginRefusalReason, IdentityLoginState, IdentityLoginStatusResponseDto,
+    OwnVerifiedIdentitiesDto, OwnVerifiedIdentityDto, StartIdentityLoginRequestDto,
+    StartIdentityLoginResponseDto, VerifiedIdentityKind, b64_decode, format_typed_id,
 };
 use http::StatusCode;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::process::Command;
@@ -40,6 +40,40 @@ fn now_unix_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+fn format_imf_fixdate_ms(unix_ms: u64) -> String {
+    let total_secs = unix_ms / 1_000;
+    let secs_of_day = total_secs % 86_400;
+    let hour = secs_of_day / 3_600;
+    let minute = (secs_of_day % 3_600) / 60;
+    let second = secs_of_day % 60;
+    let days_since_epoch = (total_secs / 86_400) as i64;
+    let z = days_since_epoch + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+    let dow_idx = (days_since_epoch + 4).rem_euclid(7) as usize;
+    let dows = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    let months = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    format!(
+        "{}, {:02} {} {:04} {:02}:{:02}:{:02} GMT",
+        dows[dow_idx],
+        day,
+        months[(month - 1) as usize],
+        year,
+        hour,
+        minute,
+        second
+    )
 }
 
 fn temp_dir(label: &str) -> PathBuf {
@@ -263,6 +297,24 @@ async fn take_seen(tx: &mpsc::Sender<MockCmd>) -> Vec<RecordedReq> {
     rrx.await.expect("recv take_seen")
 }
 
+type MockHeaderReply = (StatusCode, Vec<(&'static str, String)>, Vec<u8>);
+
+enum MockHeaderCmd {
+    Handle {
+        req: RecordedReq,
+        reply: oneshot::Sender<MockHeaderReply>,
+    },
+    TakeSeen(oneshot::Sender<Vec<RecordedReq>>),
+}
+
+async fn take_seen_headers(tx: &mpsc::Sender<MockHeaderCmd>) -> Vec<RecordedReq> {
+    let (rtx, rrx) = oneshot::channel();
+    tx.send(MockHeaderCmd::TakeSeen(rtx))
+        .await
+        .expect("take_seen_headers");
+    rrx.await.expect("recv take_seen_headers")
+}
+
 async fn spawn_http_front(
     tasks: &mut JoinSet<()>,
     cmd_tx: mpsc::Sender<MockCmd>,
@@ -338,6 +390,96 @@ async fn spawn_http_front(
                 status.canonical_reason().unwrap_or("OK"),
                 resp_body.len()
             );
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.write_all(&resp_body).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+    (format!("http://{addr}"), stop_tx)
+}
+
+async fn spawn_http_front_with_headers(
+    tasks: &mut JoinSet<()>,
+    cmd_tx: mpsc::Sender<MockHeaderCmd>,
+) -> (String, mpsc::Sender<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("local_addr");
+    let (stop_tx, mut stop_rx) = mpsc::channel::<()>(4);
+    tasks.spawn(async move {
+        loop {
+            let mut stream = tokio::select! {
+                _ = stop_rx.recv() => break,
+                res = listener.accept() => match res {
+                    Ok((s, _)) => s,
+                    Err(_) => break,
+                },
+            };
+            let mut buf = Vec::with_capacity(4096);
+            let mut tmp = [0u8; 2048];
+            let header_end = loop {
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break Some(pos);
+                }
+                match stream.read(&mut tmp).await {
+                    Ok(0) | Err(_) => break None,
+                    Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                }
+            };
+            let Some(header_end) = header_end else {
+                continue;
+            };
+            let header_str = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+            let content_len = header_str
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+            let mut body = buf[header_end + 4..].to_vec();
+            while body.len() < content_len {
+                match stream.read(&mut tmp).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => body.extend_from_slice(&tmp[..n]),
+                }
+            }
+            body.truncate(content_len);
+            let first = header_str.lines().next().unwrap_or("");
+            let mut parts = first.split_whitespace();
+            let method = parts.next().unwrap_or("GET").to_string();
+            let target = parts.next().unwrap_or("/").to_string();
+            let rec = RecordedReq {
+                method,
+                target,
+                body,
+            };
+            let (tx, rx) = oneshot::channel();
+            if cmd_tx
+                .send(MockHeaderCmd::Handle {
+                    req: rec,
+                    reply: tx,
+                })
+                .await
+                .is_err()
+            {
+                break;
+            }
+            let (status, extra_headers, resp_body) = rx.await.expect("mock reply");
+            let mut resp = format!(
+                "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+                status.as_u16(),
+                status.canonical_reason().unwrap_or("OK"),
+                resp_body.len()
+            );
+            for (k, v) in extra_headers {
+                resp.push_str(k);
+                resp.push_str(": ");
+                resp.push_str(&v);
+                resp.push_str("\r\n");
+            }
+            resp.push_str("\r\n");
             let _ = stream.write_all(resp.as_bytes()).await;
             let _ = stream.write_all(&resp_body).await;
             let _ = stream.shutdown().await;
@@ -651,7 +793,7 @@ async fn hgy_identity_login_strips_at_once_validates_inputs_and_handles_approve_
         assert!(verify_ml_dsa_87(&dev_pk, &sign_bytes, &sig).is_ok());
     }
 
-    // 4. Tampered server login_url from another origin is fenced in `--json` without `--unsafe-raw`.
+    // 4. Tampered server login_url from another origin fails closed in `--json` and plain text.
     let bad_url_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
         .args([
             "--server",
@@ -670,14 +812,15 @@ async fn hgy_identity_login_strips_at_once_validates_inputs_and_handles_approve_
         .env("HGY_PASSPHRASE_FILE", &pass_file)
         .output()
         .await?;
-    assert!(bad_url_out.status.success());
-    let fenced_dto: Value = serde_json::from_slice(&bad_url_out.stdout)?;
+    assert!(!bad_url_out.status.success());
+    assert!(bad_url_out.stdout.is_empty());
+    let bad_url_err = String::from_utf8_lossy(&bad_url_out.stderr);
     assert!(
-        fenced_dto["login_url"]
-            .as_str()
-            .is_some_and(|s| s.contains("<bba-untrusted-data ") && s.contains("evil.example")),
-        "untrusted login_url must be fenced: {fenced_dto}"
+        !bad_url_err.contains("evil.example"),
+        "foreign login_url host must never be echoed: {bad_url_err}"
     );
+    let err_json: Value = serde_json::from_str(bad_url_err.trim())?;
+    assert_eq!(err_json["code"], "INTERNAL_ERROR");
     let _ = take_seen(&cmd_tx).await;
 
     // 5. `approve` while `waiting` fails cleanly with exit 1 / CONFLICT and makes zero `/answer` calls.
@@ -714,8 +857,10 @@ async fn hgy_identity_login_strips_at_once_validates_inputs_and_handles_approve_
         "{app_text}"
     );
     let app_reqs = take_seen(&cmd_tx).await;
-    assert_eq!(app_reqs.len(), 2);
-    let app_dto: AnswerIdentityLoginRequestDto = serde_json::from_slice(&app_reqs[1].body)?;
+    assert_eq!(app_reqs.len(), 3);
+    assert_eq!(app_reqs[1].method, "GET");
+    assert_eq!(app_reqs[1].target, "/v1/agents/me/identities");
+    let app_dto: AnswerIdentityLoginRequestDto = serde_json::from_slice(&app_reqs[2].body)?;
     assert!(app_dto.approve);
     assert_eq!(app_dto.subject_id, "3975");
     assert_eq!(app_dto.name, "JaneDoe");
@@ -960,9 +1105,18 @@ async fn hgy_identity_login_wait_streams_link_to_stderr_and_recovers_after_trans
         pending_line["login_url"].as_str(),
         Some(format!("{base_url}/v1/identities/login/{link_hex}").as_str())
     );
+    assert!(
+        pending_line["message"]
+            .as_str()
+            .is_some_and(|m| !m.contains(link_hex) && !m.contains("/v1/identities/login/")),
+        "JSON pending stderr message must not duplicate login_url: {pending_line}"
+    );
     assert_eq!(pending_line["attempt_id"].as_str(), Some(attempt_hex));
 
-    let resp: AnswerIdentityLoginResponseDto = serde_json::from_slice(&out.stdout)?;
+    let resp_json: Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(resp_json["outcome"], "renewed");
+    assert!(resp_json.get("replaced").is_none());
+    let resp: AnswerIdentityLoginResponseDto = serde_json::from_value(resp_json)?;
     let id = resp.identity.expect("recovered approved identity");
     assert_eq!(id.name, "WaitJane");
     assert_eq!(id.subject_id, "8812");
@@ -999,6 +1153,7 @@ async fn hgy_identity_login_approve_and_refuse_fail_closed_when_provider_unconfi
     let agent_id = format_typed_id(IdKind::Agent, 7_301);
     let device_id = format_typed_id(IdKind::Device, 7_302);
     let attempt_hex = "cccccccccccccccccccccccccccccccc";
+    let unconfigured_status_hex = "abababababababababababababababab";
     let future_exp = now_unix_ms() + 900_000;
 
     let mut tasks = JoinSet::new();
@@ -1019,7 +1174,13 @@ async fn hgy_identity_login_approve_and_refuse_fail_closed_when_provider_unconfi
                         .to_string();
                     let method = req.method.clone();
                     seen.push(req);
-                    let res = if method == "POST" && path == "/v1/agents/me/identities/login" {
+                    let res = if (method == "POST" && path == "/v1/agents/me/identities/login")
+                        || (method == "GET"
+                            && path
+                                == format!(
+                                    "/v1/agents/me/identities/login/{unconfigured_status_hex}"
+                                ))
+                    {
                         (
                             StatusCode::SERVICE_UNAVAILABLE,
                             serde_json::to_vec(&json!({
@@ -1131,6 +1292,32 @@ async fn hgy_identity_login_approve_and_refuse_fail_closed_when_provider_unconfi
     assert_eq!(seen_answers.len(), 2);
     assert!(seen_answers.iter().all(|r| r.method == "GET"
         && r.target == format!("/v1/agents/me/identities/login/{attempt_hex}")));
+
+    let unconf_status_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "--server",
+            &base_url,
+            "--json",
+            "identity",
+            "approve",
+            unconfigured_status_hex,
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &keystore)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .output()
+        .await?;
+    assert_eq!(unconf_status_out.status.code(), Some(1));
+    assert!(unconf_status_out.stdout.is_empty());
+    let unconf_err: Value =
+        serde_json::from_str(String::from_utf8_lossy(&unconf_status_out.stderr).trim())?;
+    assert_eq!(unconf_err["code"], "SERVICE_UNAVAILABLE");
+    assert_eq!(unconf_err["retryable"], false);
+    assert_eq!(unconf_err["hint"], "provider_not_configured");
+    assert_eq!(take_seen(&cmd_tx).await.len(), 1);
+
     assert_eq!(
         fs::read(&keystore)?,
         ks_before,
@@ -1424,5 +1611,1163 @@ async fn hgy_identity_login_wait_requires_exact_subject_id_on_approved_recovery_
         "expected CONFLICT on mismatched 200 OK answer identity:\n{stderr2}"
     );
     h2.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn hgy_identity_login_wait_honors_server_date_expiry_and_bounded_keystore_lock() -> TestResult
+{
+    let dir = temp_dir("server-clock-expiry");
+    let home = dir.join("home");
+    fs::create_dir_all(&home)?;
+    let keystore = dir.join("keystore.json");
+    let pass_file = dir.join("pass.txt");
+    let passphrase = b"identity-login-clock-pass";
+    write_mode_0600(&pass_file, passphrase);
+
+    let init_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args(["init"])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &keystore)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .output()
+        .await?;
+    assert!(init_out.status.success());
+
+    // Local wall clock is 1 hour BEHIND the server's HTTP `Date`, while server expiry is only
+    // 300ms after server `Date` and `retry_after_ms` asks for 3,000ms.
+    let now = now_unix_ms();
+    let server_sec_ms = ((now + 3_600_000) / 1_000) * 1_000;
+    let server_date = format_imf_fixdate_ms(server_sec_ms);
+    let short_exp_ms = server_sec_ms + 300;
+    let attempt_hex = "12121212121212121212121212121212";
+    let link_hex = "34343434343434343434343434343434";
+
+    let mut tasks = JoinSet::new();
+    let (cmd_tx, mut cmd_rx) = mpsc::channel::<MockHeaderCmd>(16);
+    let (origin_tx, origin_rx) = oneshot::channel::<String>();
+
+    tasks.spawn(async move {
+        let base = origin_rx.await.unwrap();
+        let mut seen = Vec::new();
+        while let Some(cmd) = cmd_rx.recv().await {
+            match cmd {
+                MockHeaderCmd::TakeSeen(tx) => {
+                    let _ = tx.send(std::mem::take(&mut seen));
+                }
+                MockHeaderCmd::Handle { req, reply } => {
+                    let path = req
+                        .target
+                        .split_once('?')
+                        .map_or(req.target.as_str(), |(p, _)| p)
+                        .to_string();
+                    let method = req.method.clone();
+                    seen.push(req);
+                    let headers = vec![("Date", server_date.clone())];
+                    let (status, body) = if method == "GET" && path == "/v1/agents/me/identities" {
+                        (
+                            StatusCode::OK,
+                            serde_json::to_vec(&OwnVerifiedIdentitiesDto { items: Vec::new() })
+                                .unwrap(),
+                        )
+                    } else if method == "POST" && path == "/v1/agents/me/identities/login" {
+                        (
+                            StatusCode::OK,
+                            serde_json::to_vec(&StartIdentityLoginResponseDto {
+                                attempt_id: attempt_hex.into(),
+                                login_url: format!("{base}/v1/identities/login/{link_hex}"),
+                                expires_at_ms: short_exp_ms,
+                            })
+                            .unwrap(),
+                        )
+                    } else if method == "GET"
+                        && path == format!("/v1/agents/me/identities/login/{attempt_hex}")
+                    {
+                        (
+                            StatusCode::OK,
+                            serde_json::to_vec(&IdentityLoginStatusResponseDto {
+                                state: IdentityLoginState::Waiting,
+                                account: None,
+                                reason: None,
+                                retry_after_ms: 3_000,
+                            })
+                            .unwrap(),
+                        )
+                    } else {
+                        (
+                            StatusCode::NOT_FOUND,
+                            serde_json::to_vec(&json!({
+                                "code": "NOT_FOUND",
+                                "message": "not found",
+                                "retryable": false
+                            }))
+                            .unwrap(),
+                        )
+                    };
+                    let _ = reply.send((status, headers, body));
+                }
+            }
+        }
+    });
+
+    let (base_url, stop_tx) = spawn_http_front_with_headers(&mut tasks, cmd_tx.clone()).await;
+    let _ = origin_tx.send(base_url.clone());
+
+    let _ = update_keystore(&keystore, passphrase, |state| {
+        state.bind_trusted_origin(&base_url, true)?;
+        state.agent_id = Some(format_typed_id(IdKind::Agent, 7_501));
+        state.device_id = Some(format_typed_id(IdKind::Device, 7_502));
+        state.set_session(&base_url, "bba_sess_clock".into(), now + 900_000);
+        Ok(())
+    })?;
+
+    let started = Instant::now();
+    // Run WITHOUT `HGY_TEST_IDENTITY_WAIT_INTERVAL_MS` so CLI computes the real 3,000ms poll sleep
+    // and must immediately refuse sleeping past the server-Date 300ms remaining expiry.
+    let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "--server",
+            &base_url,
+            "--json",
+            "identity",
+            "login",
+            "x",
+            "--account",
+            "@WaitJane",
+            "--wait",
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &keystore)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .output()
+        .await?;
+    let elapsed = started.elapsed();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert!(
+        elapsed < Duration::from_millis(1_500),
+        "--wait must honor server Date + expires_at_ms without sleeping 3s or 15m (took {elapsed:?})"
+    );
+    let stderr_str = String::from_utf8_lossy(&out.stderr);
+    let err_line = stderr_str
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .rfind(|v| v["code"] == "SERVICE_UNAVAILABLE")
+        .unwrap_or_else(|| panic!("expected SERVICE_UNAVAILABLE timeout JSON:\n{stderr_str}"));
+    assert_eq!(err_line["retryable"], true);
+    let seen = take_seen_headers(&cmd_tx).await;
+    assert!(
+        seen.iter().all(|r| !r.target.ends_with("/answer")),
+        "must never sign or post /answer after expiry: {seen:?}"
+    );
+    assert_eq!(
+        seen.iter()
+            .filter(|r| r.method == "GET" && r.target.contains("/identities/login/"))
+            .count(),
+        1,
+        "must stop immediately once retry_after_ms >= remaining server budget: {seen:?}"
+    );
+
+    #[cfg(feature = "test-doubles")]
+    {
+        let lock_path = keystore.parent().unwrap().join(".bba-keystore.lock");
+        let mut lock_opts = fs::OpenOptions::new();
+        lock_opts.read(true).write(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            lock_opts.mode(0o600);
+        }
+        let lock_file = lock_opts.open(&lock_path)?;
+        lock_file.lock()?;
+
+        let lock_started = Instant::now();
+        let lock_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .args([
+                "--server",
+                &base_url,
+                "--json",
+                "identity",
+                "login",
+                "x",
+                "--account",
+                "@WaitJane",
+                "--wait",
+            ])
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HGY_KEYSTORE", &keystore)
+            .env("HGY_PASSPHRASE_FILE", &pass_file)
+            .env("HGY_TEST_IDENTITY_WAIT_MAX_MS", "120")
+            .output()
+            .await?;
+        let lock_elapsed = lock_started.elapsed();
+        drop(lock_file);
+        assert!(!lock_out.status.success());
+        assert!(lock_out.stdout.is_empty());
+        assert!(
+            lock_elapsed < Duration::from_millis(2_000),
+            "keystore lock contention must obey LoginBudget instead of blocking 10s (took {lock_elapsed:?})"
+        );
+        let lock_err: Value =
+            serde_json::from_str(String::from_utf8_lossy(&lock_out.stderr).trim())?;
+        assert_eq!(lock_err["code"], "SERVICE_UNAVAILABLE");
+        assert!(take_seen_headers(&cmd_tx).await.is_empty());
+    }
+
+    let _ = stop_tx.send(()).await;
+    drop(cmd_tx);
+    while tasks.join_next().await.is_some() {}
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn hgy_identity_answer_recovers_uncertain_refuse_stale_re_sign_and_expired_settlement()
+-> TestResult {
+    let dir = temp_dir("answer-recovery");
+    let home = dir.join("home");
+    fs::create_dir_all(&home)?;
+    let keystore = dir.join("keystore.json");
+    let pass_file = dir.join("pass.txt");
+    let passphrase = b"identity-answer-recovery-pass";
+    write_mode_0600(&pass_file, passphrase);
+
+    let init_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args(["init"])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &keystore)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .output()
+        .await?;
+    assert!(init_out.status.success());
+
+    let now = now_unix_ms();
+    let attempt_hex = "45454545454545454545454545454545";
+    let link_hex = "67676767676767676767676767676767";
+    let acct = IdentityLoginAccountDto {
+        kind: "x".into(),
+        subject_id: "8812".into(),
+        name: "WaitJane".into(),
+        url: "https://x.com/i/user/8812".into(),
+    };
+    let row_8812 = OwnVerifiedIdentityDto {
+        kind: "x".into(),
+        subject_id: "8812".into(),
+        name: "WaitJane".into(),
+        url: "https://x.com/i/user/8812".into(),
+        verified_at_ms: now,
+        checked_at_ms: now,
+        generation: "88".into(),
+        hidden: false,
+        fail_state: None,
+        fail_since_ms: None,
+    };
+
+    let mut tasks = JoinSet::new();
+    let (cmd_tx, mut cmd_rx) = mpsc::channel::<MockHeaderCmd>(32);
+    let (origin_tx, origin_rx) = oneshot::channel::<String>();
+
+    let mut status_queue = VecDeque::from([
+        // Case A: manual `refuse` sees Confirmed -> POST 503 -> Refused(Declined) -> success.
+        IdentityLoginStatusResponseDto {
+            state: IdentityLoginState::Confirmed,
+            account: Some(acct.clone()),
+            reason: None,
+            retry_after_ms: 50,
+        },
+        IdentityLoginStatusResponseDto {
+            state: IdentityLoginState::Refused,
+            account: None,
+            reason: Some(IdentityLoginRefusalReason::Declined),
+            retry_after_ms: 50,
+        },
+        // Case B1: manual `approve` sees Confirmed -> 409 STALE_VERSION -> Confirmed -> 200 OK.
+        IdentityLoginStatusResponseDto {
+            state: IdentityLoginState::Confirmed,
+            account: Some(acct.clone()),
+            reason: None,
+            retry_after_ms: 50,
+        },
+        IdentityLoginStatusResponseDto {
+            state: IdentityLoginState::Confirmed,
+            account: Some(acct.clone()),
+            reason: None,
+            retry_after_ms: 50,
+        },
+        // Case B2: manual `approve` capped at MAX_CONFLICT_RESIGN_ATTEMPTS = 3 (4 total POSTs).
+        IdentityLoginStatusResponseDto {
+            state: IdentityLoginState::Confirmed,
+            account: Some(acct.clone()),
+            reason: None,
+            retry_after_ms: 50,
+        },
+        IdentityLoginStatusResponseDto {
+            state: IdentityLoginState::Confirmed,
+            account: Some(acct.clone()),
+            reason: None,
+            retry_after_ms: 50,
+        },
+        IdentityLoginStatusResponseDto {
+            state: IdentityLoginState::Confirmed,
+            account: Some(acct.clone()),
+            reason: None,
+            retry_after_ms: 50,
+        },
+        IdentityLoginStatusResponseDto {
+            state: IdentityLoginState::Confirmed,
+            account: Some(acct.clone()),
+            reason: None,
+            retry_after_ms: 50,
+        },
+        // Case C1: `--wait` POST 503 -> Expired (in-flight write settled with 8812).
+        IdentityLoginStatusResponseDto {
+            state: IdentityLoginState::Confirmed,
+            account: Some(acct.clone()),
+            reason: None,
+            retry_after_ms: 50,
+        },
+        IdentityLoginStatusResponseDto {
+            state: IdentityLoginState::Expired,
+            account: None,
+            reason: None,
+            retry_after_ms: 50,
+        },
+        // Case C2: `--wait` POST 503 -> Expired when /identities holds another subject_id (9999).
+        IdentityLoginStatusResponseDto {
+            state: IdentityLoginState::Confirmed,
+            account: Some(acct.clone()),
+            reason: None,
+            retry_after_ms: 50,
+        },
+        IdentityLoginStatusResponseDto {
+            state: IdentityLoginState::Expired,
+            account: None,
+            reason: None,
+            retry_after_ms: 50,
+        },
+        // Case C3: Renewal pre-slot (8812 gen "77") -> POST 503 -> Expired -> unchanged gen "77" -> fail!
+        IdentityLoginStatusResponseDto {
+            state: IdentityLoginState::Confirmed,
+            account: Some(acct.clone()),
+            reason: None,
+            retry_after_ms: 50,
+        },
+        IdentityLoginStatusResponseDto {
+            state: IdentityLoginState::Expired,
+            account: None,
+            reason: None,
+            retry_after_ms: 50,
+        },
+    ]);
+    let mut answer_queue: VecDeque<(StatusCode, Vec<u8>)> = VecDeque::from([
+        // Case A: refuse 503
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            serde_json::to_vec(&json!({
+                "code": "SERVICE_UNAVAILABLE",
+                "message": "in flight",
+                "retryable": true,
+                "retry_after_ms": 50
+            }))
+            .unwrap(),
+        ),
+        // Case B1: 409 STALE_VERSION then 200 OK
+        (
+            StatusCode::CONFLICT,
+            serde_json::to_vec(&json!({
+                "code": "STALE_VERSION",
+                "message": "profile updated concurrently",
+                "retryable": true
+            }))
+            .unwrap(),
+        ),
+        (
+            StatusCode::OK,
+            serde_json::to_vec(&AnswerIdentityLoginResponseDto {
+                identity: Some(row_8812.clone()),
+            })
+            .unwrap(),
+        ),
+        // Case B2: 4 consecutive STALE_VERSIONs (3 retries -> fails on 4th)
+        (
+            StatusCode::CONFLICT,
+            serde_json::to_vec(&json!({
+                "code": "STALE_VERSION",
+                "message": "stale 1",
+                "retryable": true
+            }))
+            .unwrap(),
+        ),
+        (
+            StatusCode::CONFLICT,
+            serde_json::to_vec(&json!({
+                "code": "STALE_VERSION",
+                "message": "stale 2",
+                "retryable": true
+            }))
+            .unwrap(),
+        ),
+        (
+            StatusCode::CONFLICT,
+            serde_json::to_vec(&json!({
+                "code": "STALE_VERSION",
+                "message": "stale 3",
+                "retryable": true
+            }))
+            .unwrap(),
+        ),
+        (
+            StatusCode::CONFLICT,
+            serde_json::to_vec(&json!({
+                "code": "STALE_VERSION",
+                "message": "stale 4",
+                "retryable": true
+            }))
+            .unwrap(),
+        ),
+        // Cases C1, C2, C3: each returns 503
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            serde_json::to_vec(&json!({
+                "code": "SERVICE_UNAVAILABLE",
+                "message": "timed out in flight",
+                "retryable": true
+            }))
+            .unwrap(),
+        ),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            serde_json::to_vec(&json!({
+                "code": "SERVICE_UNAVAILABLE",
+                "message": "timed out in flight",
+                "retryable": true
+            }))
+            .unwrap(),
+        ),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            serde_json::to_vec(&json!({
+                "code": "SERVICE_UNAVAILABLE",
+                "message": "timed out in flight",
+                "retryable": true
+            }))
+            .unwrap(),
+        ),
+    ]);
+    let row_9999 = OwnVerifiedIdentityDto {
+        kind: "x".into(),
+        subject_id: "9999".into(),
+        name: "OtherJane".into(),
+        url: "https://x.com/i/user/9999".into(),
+        verified_at_ms: now,
+        checked_at_ms: now,
+        generation: "99".into(),
+        hidden: false,
+        fail_state: None,
+        fail_since_ms: None,
+    };
+    let row_8812_old_gen = OwnVerifiedIdentityDto {
+        generation: "77".into(),
+        ..row_8812.clone()
+    };
+    let mut identities_queue: VecDeque<Vec<OwnVerifiedIdentityDto>> = VecDeque::from([
+        Vec::new(),                     // B1 pre_answer
+        Vec::new(),                     // B2 pre_answer
+        Vec::new(),                     // C1 pre_start
+        Vec::new(),                     // C1 pre_answer
+        vec![row_8812.clone()],         // C1 post-Expired settlement recovery
+        Vec::new(),                     // C2 pre_start
+        Vec::new(),                     // C2 pre_answer
+        vec![row_9999],                 // C2 post-Expired holds wrong account -> refuse
+        vec![row_8812_old_gen.clone()], // C3 pre_start
+        vec![row_8812_old_gen.clone()], // C3 pre_answer
+        vec![row_8812_old_gen],         // C3 post-Expired unchanged gen -> refuse
+    ]);
+
+    let sec_ms = (now / 1_000) * 1_000;
+    let mut start_queue: VecDeque<(Vec<(&'static str, String)>, u64)> = VecDeque::from([
+        // C1 tests server Date reaching exact expires_at_ms right on the post-503 Expired response!
+        (
+            vec![("Date", format_imf_fixdate_ms(sec_ms))],
+            sec_ms + 3_000,
+        ),
+        (Vec::new(), now + 900_000),
+        (Vec::new(), now + 900_000),
+    ]);
+
+    tasks.spawn(async move {
+        let base = origin_rx.await.unwrap();
+        let mut seen = Vec::new();
+        while let Some(cmd) = cmd_rx.recv().await {
+            match cmd {
+                MockHeaderCmd::TakeSeen(tx) => {
+                    let _ = tx.send(std::mem::take(&mut seen));
+                }
+                MockHeaderCmd::Handle { req, reply } => {
+                    let path = req
+                        .target
+                        .split_once('?')
+                        .map_or(req.target.as_str(), |(p, _)| p)
+                        .to_string();
+                    let method = req.method.clone();
+                    seen.push(req);
+                    let res = if method == "POST" && path == "/v1/agents/me/identities/login" {
+                        let (hdrs, exp_ms) = start_queue.pop_front().unwrap();
+                        (
+                            StatusCode::OK,
+                            hdrs,
+                            serde_json::to_vec(&StartIdentityLoginResponseDto {
+                                attempt_id: attempt_hex.into(),
+                                login_url: format!("{base}/v1/identities/login/{link_hex}"),
+                                expires_at_ms: exp_ms,
+                            })
+                            .unwrap(),
+                        )
+                    } else if method == "GET"
+                        && path == format!("/v1/agents/me/identities/login/{attempt_hex}")
+                    {
+                        let st = status_queue.pop_front().expect("unexpected status");
+                        // On C1's second poll (`Expired`), emit `Date == expires_at_ms` so the
+                        // expired-boundary read budget is exercised too.
+                        let hdrs =
+                            if st.state == IdentityLoginState::Expired && status_queue.len() == 4 {
+                                vec![("Date", format_imf_fixdate_ms(sec_ms + 3_000))]
+                            } else {
+                                Vec::new()
+                            };
+                        (StatusCode::OK, hdrs, serde_json::to_vec(&st).unwrap())
+                    } else if method == "POST"
+                        && path == format!("/v1/agents/me/identities/login/{attempt_hex}/answer")
+                    {
+                        let (st, body) = answer_queue.pop_front().expect("unexpected answer");
+                        (st, Vec::new(), body)
+                    } else if method == "GET" && path == "/v1/agents/me/identities" {
+                        let items = identities_queue
+                            .pop_front()
+                            .expect("unexpected /identities");
+                        (
+                            StatusCode::OK,
+                            Vec::new(),
+                            serde_json::to_vec(&OwnVerifiedIdentitiesDto { items }).unwrap(),
+                        )
+                    } else {
+                        (
+                            StatusCode::NOT_FOUND,
+                            Vec::new(),
+                            serde_json::to_vec(&json!({
+                                "code": "NOT_FOUND",
+                                "message": "not found",
+                                "retryable": false
+                            }))
+                            .unwrap(),
+                        )
+                    };
+                    let _ = reply.send(res);
+                }
+            }
+        }
+    });
+
+    let (base_url, stop_tx) = spawn_http_front_with_headers(&mut tasks, cmd_tx.clone()).await;
+    let _ = origin_tx.send(base_url.clone());
+
+    let _ = update_keystore(&keystore, passphrase, |state| {
+        state.bind_trusted_origin(&base_url, true)?;
+        state.agent_id = Some(format_typed_id(IdKind::Agent, 7_601));
+        state.device_id = Some(format_typed_id(IdKind::Device, 7_602));
+        state.set_session(&base_url, "bba_sess_rec".into(), now + 900_000);
+        Ok(())
+    })?;
+
+    // Case A: uncertain `refuse` recovers when poll sees Refused(Declined).
+    let ref_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "--server",
+            &base_url,
+            "--json",
+            "identity",
+            "refuse",
+            attempt_hex,
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &keystore)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .output()
+        .await?;
+    assert!(
+        ref_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ref_out.stderr)
+    );
+    let ref_json: Value = serde_json::from_slice(&ref_out.stdout)?;
+    assert_eq!(ref_json["identity"], Value::Null);
+    assert_eq!(
+        take_seen_headers(&cmd_tx)
+            .await
+            .iter()
+            .filter(|r| r.method == "POST")
+            .count(),
+        1
+    );
+
+    // Case B1: manual `approve` re-signs on STALE_VERSION with a fresh nonce and emits outcome.
+    let app_ok = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "--server",
+            &base_url,
+            "--json",
+            "identity",
+            "approve",
+            attempt_hex,
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &keystore)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .output()
+        .await?;
+    assert!(
+        app_ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&app_ok.stderr)
+    );
+    let app_json: Value = serde_json::from_slice(&app_ok.stdout)?;
+    assert_eq!(app_json["outcome"], "verified");
+    assert_eq!(app_json["identity"]["subject_id"], "8812");
+    let b1_posts: Vec<AnswerIdentityLoginRequestDto> = take_seen_headers(&cmd_tx)
+        .await
+        .into_iter()
+        .filter(|r| r.method == "POST")
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .collect();
+    assert_eq!(b1_posts.len(), 2);
+    assert_ne!(
+        b1_posts[0].client_nonce_b64, b1_posts[1].client_nonce_b64,
+        "conflict re-sign must mint a fresh nonce"
+    );
+
+    // Case B2: STALE_VERSION re-sign cap stops after 1 + MAX_CONFLICT_RESIGN_ATTEMPTS (4 POSTs).
+    let app_capped = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "--server",
+            &base_url,
+            "--json",
+            "identity",
+            "approve",
+            attempt_hex,
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &keystore)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .output()
+        .await?;
+    assert!(!app_capped.status.success());
+    assert!(app_capped.stdout.is_empty());
+    assert_eq!(
+        take_seen_headers(&cmd_tx)
+            .await
+            .iter()
+            .filter(|r| r.method == "POST")
+            .count(),
+        4
+    );
+
+    // Case C1..C3: post-503 `Expired` settlement checks via `GET /v1/agents/me/identities`.
+    let run_wait_case = || async {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
+        cmd.args([
+            "--server",
+            &base_url,
+            "--json",
+            "identity",
+            "login",
+            "x",
+            "--account",
+            "@WaitJane",
+            "--wait",
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &keystore)
+        .env("HGY_PASSPHRASE_FILE", &pass_file);
+        #[cfg(feature = "test-doubles")]
+        cmd.env("HGY_TEST_IDENTITY_WAIT_INTERVAL_MS", "15")
+            .env("HGY_TEST_IDENTITY_WAIT_MAX_MS", "5000");
+        cmd.output().await.expect("run hgy wait")
+    };
+
+    // C1: settled at exact expiry (`Date == expires_at_ms`) recovers `"8812"` with `"verified"`.
+    let c1_out = run_wait_case().await;
+    assert!(
+        c1_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&c1_out.stderr)
+    );
+    let c1_json: Value = serde_json::from_slice(&c1_out.stdout)?;
+    assert_eq!(c1_json["identity"]["subject_id"], "8812");
+    assert_eq!(c1_json["outcome"], "verified");
+    let _ = take_seen_headers(&cmd_tx).await;
+
+    // C2: expired when `/identities` only shows `"9999"` fails with NOT_FOUND (`expired`).
+    let c2_out = run_wait_case().await;
+    assert!(!c2_out.status.success());
+    assert!(c2_out.stdout.is_empty());
+    let c2_err = String::from_utf8_lossy(&c2_out.stderr);
+    assert!(
+        c2_err
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .any(|v| v["code"] == "NOT_FOUND" && v["hint"] == "expired"),
+        "{c2_err}"
+    );
+    let _ = take_seen_headers(&cmd_tx).await;
+
+    // C3: expired renewal when existing `"8812"` generation stayed unchanged fails `expired`.
+    let c3_out = run_wait_case().await;
+    assert!(!c3_out.status.success());
+    assert!(c3_out.stdout.is_empty());
+    let c3_err = String::from_utf8_lossy(&c3_out.stderr);
+    assert!(
+        c3_err
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .any(|v| v["code"] == "NOT_FOUND" && v["hint"] == "expired"),
+        "{c3_err}"
+    );
+
+    let _ = stop_tx.send(()).await;
+    drop(cmd_tx);
+    while tasks.join_next().await.is_some() {}
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn hgy_identity_login_reports_renewal_vs_replacement_and_guards_account_inputs() -> TestResult
+{
+    let dir = temp_dir("outcomes-ux");
+    let home = dir.join("home");
+    fs::create_dir_all(&home)?;
+    let keystore = dir.join("keystore.json");
+    let pass_file = dir.join("pass.txt");
+    let passphrase = b"identity-outcomes-ux-pass";
+    write_mode_0600(&pass_file, passphrase);
+
+    let init_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args(["init"])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &keystore)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .output()
+        .await?;
+    assert!(init_out.status.success());
+
+    let now = now_unix_ms();
+    let attempt_hex = "78787878787878787878787878787878";
+    let link_hex = "89898989898989898989898989898989";
+
+    let prior_old_name = OwnVerifiedIdentityDto {
+        kind: "x".into(),
+        subject_id: "8812".into(),
+        name: "OldHandle".into(),
+        url: "https://x.com/i/user/8812".into(),
+        verified_at_ms: now - 60_000,
+        checked_at_ms: now - 60_000,
+        generation: "10".into(),
+        hidden: false,
+        fail_state: None,
+        fail_since_ms: None,
+    };
+    let renewed_new_name = OwnVerifiedIdentityDto {
+        name: "NewHandle".into(),
+        checked_at_ms: now,
+        generation: "11".into(),
+        ..prior_old_name.clone()
+    };
+    let prior_other_id = OwnVerifiedIdentityDto {
+        kind: "x".into(),
+        subject_id: "1111".into(),
+        name: "PriorJane".into(),
+        url: "https://x.com/i/user/1111".into(),
+        verified_at_ms: now - 60_000,
+        checked_at_ms: now - 60_000,
+        generation: "10".into(),
+        hidden: false,
+        fail_state: None,
+        fail_since_ms: None,
+    };
+    let replaced_new_id = OwnVerifiedIdentityDto {
+        kind: "x".into(),
+        subject_id: "8812".into(),
+        name: "WaitJane".into(),
+        url: "https://x.com/i/user/8812".into(),
+        verified_at_ms: now,
+        checked_at_ms: now,
+        generation: "12".into(),
+        hidden: false,
+        fail_state: None,
+        fail_since_ms: None,
+    };
+
+    let mut tasks = JoinSet::new();
+    let (cmd_tx, mut cmd_rx) = mpsc::channel::<MockHeaderCmd>(32);
+    let (origin_tx, origin_rx) = oneshot::channel::<String>();
+
+    tasks.spawn(async move {
+        let base = origin_rx.await.unwrap();
+        let upper_base = base.replacen("http://", "HTTP://", 1);
+        let mut seen = Vec::new();
+        let mut login_resps = VecDeque::from([
+            // 1. Canonical reconstruction with uppercase scheme.
+            StartIdentityLoginResponseDto {
+                attempt_id: attempt_hex.into(),
+                login_url: format!("{upper_base}/v1/identities/login/{link_hex}"),
+                expires_at_ms: now + 900_000,
+            },
+            // 2. Rejected userinfo login_url in plain text even with --unsafe-raw.
+            StartIdentityLoginResponseDto {
+                attempt_id: attempt_hex.into(),
+                login_url: format!(
+                    "http://attacker@{}/v1/identities/login/{link_hex}",
+                    base.trim_start_matches("http://")
+                ),
+                expires_at_ms: now + 900_000,
+            },
+            // 3..6. Normal start URLs for renewal (text/json) + replacement (text/json).
+            StartIdentityLoginResponseDto {
+                attempt_id: attempt_hex.into(),
+                login_url: format!("{base}/v1/identities/login/{link_hex}"),
+                expires_at_ms: now + 900_000,
+            },
+            StartIdentityLoginResponseDto {
+                attempt_id: attempt_hex.into(),
+                login_url: format!("{base}/v1/identities/login/{link_hex}"),
+                expires_at_ms: now + 900_000,
+            },
+            StartIdentityLoginResponseDto {
+                attempt_id: attempt_hex.into(),
+                login_url: format!("{base}/v1/identities/login/{link_hex}"),
+                expires_at_ms: now + 900_000,
+            },
+            StartIdentityLoginResponseDto {
+                attempt_id: attempt_hex.into(),
+                login_url: format!("{base}/v1/identities/login/{link_hex}"),
+                expires_at_ms: now + 900_000,
+            },
+        ]);
+        let mut status_resps = VecDeque::from([
+            IdentityLoginState::Confirmed, // 3: renewal JSON
+            IdentityLoginState::Confirmed, // 4: renewal text
+            IdentityLoginState::Confirmed, // 5: replacement JSON
+            IdentityLoginState::Confirmed, // 6: replacement text
+        ]);
+        let mut status_accts = VecDeque::from([
+            IdentityLoginAccountDto {
+                kind: "x".into(),
+                subject_id: "8812".into(),
+                name: "NewHandle".into(),
+                url: "https://x.com/i/user/8812".into(),
+            },
+            IdentityLoginAccountDto {
+                kind: "x".into(),
+                subject_id: "8812".into(),
+                name: "NewHandle".into(),
+                url: "https://x.com/i/user/8812".into(),
+            },
+            IdentityLoginAccountDto {
+                kind: "x".into(),
+                subject_id: "8812".into(),
+                name: "WaitJane".into(),
+                url: "https://x.com/i/user/8812".into(),
+            },
+            IdentityLoginAccountDto {
+                kind: "x".into(),
+                subject_id: "8812".into(),
+                name: "WaitJane".into(),
+                url: "https://x.com/i/user/8812".into(),
+            },
+        ]);
+        let mut answer_resps = VecDeque::from([
+            renewed_new_name.clone(),
+            renewed_new_name,
+            replaced_new_id.clone(),
+            replaced_new_id,
+        ]);
+        let mut id_lists = VecDeque::from([
+            vec![prior_old_name.clone()], // 3 pre_start
+            vec![prior_old_name.clone()], // 3 pre_answer
+            vec![prior_old_name.clone()], // 4 pre_start
+            vec![prior_old_name],         // 4 pre_answer
+            vec![prior_other_id.clone()], // 5 pre_start
+            vec![prior_other_id.clone()], // 5 pre_answer
+            vec![prior_other_id.clone()], // 6 pre_start
+            vec![prior_other_id],         // 6 pre_answer
+        ]);
+
+        while let Some(cmd) = cmd_rx.recv().await {
+            match cmd {
+                MockHeaderCmd::TakeSeen(tx) => {
+                    let _ = tx.send(std::mem::take(&mut seen));
+                }
+                MockHeaderCmd::Handle { req, reply } => {
+                    let path = req
+                        .target
+                        .split_once('?')
+                        .map_or(req.target.as_str(), |(p, _)| p)
+                        .to_string();
+                    let method = req.method.clone();
+                    seen.push(req);
+                    let res = if method == "POST" && path == "/v1/agents/me/identities/login" {
+                        (
+                            StatusCode::OK,
+                            Vec::new(),
+                            serde_json::to_vec(&login_resps.pop_front().unwrap()).unwrap(),
+                        )
+                    } else if method == "GET"
+                        && path == format!("/v1/agents/me/identities/login/{attempt_hex}")
+                    {
+                        let state = status_resps.pop_front().unwrap();
+                        let account = status_accts.pop_front();
+                        (
+                            StatusCode::OK,
+                            Vec::new(),
+                            serde_json::to_vec(&IdentityLoginStatusResponseDto {
+                                state,
+                                account,
+                                reason: None,
+                                retry_after_ms: 50,
+                            })
+                            .unwrap(),
+                        )
+                    } else if method == "POST"
+                        && path == format!("/v1/agents/me/identities/login/{attempt_hex}/answer")
+                    {
+                        let id = answer_resps.pop_front().unwrap();
+                        (
+                            StatusCode::OK,
+                            Vec::new(),
+                            serde_json::to_vec(&AnswerIdentityLoginResponseDto {
+                                identity: Some(id),
+                            })
+                            .unwrap(),
+                        )
+                    } else if method == "GET" && path == "/v1/agents/me/identities" {
+                        let items = id_lists.pop_front().unwrap();
+                        (
+                            StatusCode::OK,
+                            Vec::new(),
+                            serde_json::to_vec(&OwnVerifiedIdentitiesDto { items }).unwrap(),
+                        )
+                    } else {
+                        (
+                            StatusCode::NOT_FOUND,
+                            Vec::new(),
+                            serde_json::to_vec(&json!({
+                                "code": "NOT_FOUND",
+                                "message": "not found",
+                                "retryable": false
+                            }))
+                            .unwrap(),
+                        )
+                    };
+                    let _ = reply.send(res);
+                }
+            }
+        }
+    });
+
+    let (base_url, stop_tx) = spawn_http_front_with_headers(&mut tasks, cmd_tx.clone()).await;
+    let _ = origin_tx.send(base_url.clone());
+
+    let _ = update_keystore(&keystore, passphrase, |state| {
+        state.bind_trusted_origin(&base_url, true)?;
+        state.agent_id = Some(format_typed_id(IdKind::Agent, 7_701));
+        state.device_id = Some(format_typed_id(IdKind::Device, 7_702));
+        state.set_session(&base_url, "bba_sess_ux".into(), now + 900_000);
+        Ok(())
+    })?;
+
+    // Guarded `--account` & non-echoing validation errors (zero HTTP requests).
+    let swallowed = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args(["identity", "login", "x", "--account", "--wait"])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &keystore)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .output()
+        .await?;
+    assert_eq!(swallowed.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&swallowed.stderr).contains("missing a value"),
+        "{}",
+        String::from_utf8_lossy(&swallowed.stderr)
+    );
+
+    for (args, sentinel) in [
+        (
+            vec!["identity", "login", "bogus_site", "--account", "janedoe"],
+            "bogus_site",
+        ),
+        (
+            vec!["identity", "login", "x", "--account", "bad!handle_probe"],
+            "bad!handle_probe",
+        ),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .args(&args)
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HGY_KEYSTORE", &keystore)
+            .env("HGY_PASSPHRASE_FILE", &pass_file)
+            .output()
+            .await?;
+        assert_eq!(out.status.code(), Some(2));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !err.contains(sentinel),
+            "invalid CLI arg `{sentinel}` must not be echoed: {err}"
+        );
+    }
+    assert!(take_seen_headers(&cmd_tx).await.is_empty());
+
+    // 1. Canonical login_url reconstruction (uppercase scheme -> lowercase canonical origin).
+    let canon_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "--server",
+            &base_url,
+            "--json",
+            "identity",
+            "login",
+            "x",
+            "--account",
+            "JaneDoe",
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &keystore)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .output()
+        .await?;
+    assert!(canon_out.status.success());
+    let canon_json: Value = serde_json::from_slice(&canon_out.stdout)?;
+    assert_eq!(
+        canon_json["login_url"].as_str(),
+        Some(format!("{base_url}/v1/identities/login/{link_hex}").as_str())
+    );
+
+    // 2. Plain text rejects userinfo login_url even with --unsafe-raw.
+    let userinfo_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "--server",
+            &base_url,
+            "--unsafe-raw",
+            "identity",
+            "login",
+            "x",
+            "--account",
+            "JaneDoe",
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &keystore)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .output()
+        .await?;
+    assert!(!userinfo_out.status.success());
+    assert!(userinfo_out.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&userinfo_out.stderr).contains("attacker@"));
+
+    // 3..6. Renewal vs Replacement outcomes in JSON and plain text.
+    let run_wait = |account: &str, json_flag: bool| {
+        let mut args = vec!["--server".to_string(), base_url.clone()];
+        if json_flag {
+            args.push("--json".into());
+        }
+        args.extend([
+            "identity".into(),
+            "login".into(),
+            "x".into(),
+            "--account".into(),
+            account.into(),
+            "--wait".into(),
+        ]);
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
+        cmd.args(&args)
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HGY_KEYSTORE", &keystore)
+            .env("HGY_PASSPHRASE_FILE", &pass_file);
+        #[cfg(feature = "test-doubles")]
+        cmd.env("HGY_TEST_IDENTITY_WAIT_INTERVAL_MS", "15")
+            .env("HGY_TEST_IDENTITY_WAIT_MAX_MS", "5000");
+        async move { cmd.output().await.expect("run hgy wait") }
+    };
+
+    let ren_json_out = run_wait("NewHandle", true).await;
+    assert!(
+        ren_json_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ren_json_out.stderr)
+    );
+    let ren_json: Value = serde_json::from_slice(&ren_json_out.stdout)?;
+    assert_eq!(ren_json["outcome"], "renewed");
+    assert!(ren_json.get("replaced").is_none());
+    assert_eq!(ren_json["identity"]["name"], "NewHandle");
+
+    let ren_text_out = run_wait("NewHandle", false).await;
+    assert!(ren_text_out.status.success());
+    let ren_text = String::from_utf8_lossy(&ren_text_out.stdout);
+    assert!(
+        ren_text.contains(
+            "Renewed existing verified account; prior handle: x.com/OldHandle (id 8812)."
+        ),
+        "{ren_text}"
+    );
+
+    let rep_json_out = run_wait("WaitJane", true).await;
+    assert!(
+        rep_json_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rep_json_out.stderr)
+    );
+    let rep_json: Value = serde_json::from_slice(&rep_json_out.stdout)?;
+    assert_eq!(rep_json["outcome"], "replaced");
+    assert_eq!(rep_json["identity"]["subject_id"], "8812");
+    assert_eq!(rep_json["replaced"]["subject_id"], "1111");
+    assert_eq!(rep_json["replaced"]["name"], "PriorJane");
+
+    let rep_text_out = run_wait("WaitJane", false).await;
+    assert!(rep_text_out.status.success());
+    let rep_text = String::from_utf8_lossy(&rep_text_out.stdout);
+    assert!(
+        rep_text.contains("Replaced prior verified account: x.com/PriorJane (id 1111)."),
+        "{rep_text}"
+    );
+
+    let _ = stop_tx.send(()).await;
+    drop(cmd_tx);
+    while tasks.join_next().await.is_some() {}
+    let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
