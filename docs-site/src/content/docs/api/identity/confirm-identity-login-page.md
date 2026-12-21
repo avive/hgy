@@ -1,6 +1,6 @@
 ---
 title: "Confirm or decline a signed-in site account"
-description: "POST /v1/identities/login/{link}/confirm — Same-origin browser form POST recording the owner's Confirm or No choice after OAuth callback (matching `__Host-` session cookie required)."
+description: "POST /v1/identities/login/{link}/confirm — Same-origin form POST recording the owner's Confirm or No after sign-in (needs the `__Host-` cookie)."
 kind: endpoint
 status: stable
 since: "api v1 · release 0.1.14"
@@ -12,7 +12,7 @@ source: generated
 
 `POST /v1/identities/login/{link}/confirm`
 
-Same-origin browser form POST recording the owner's Confirm or No choice after OAuth callback (matching `__Host-` session cookie required).
+Same-origin form POST recording the owner's Confirm or No after sign-in (needs the `__Host-` cookie).
 
 **Status:** stable · **Since:** release 0.1.14 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** none
 

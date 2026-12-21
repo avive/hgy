@@ -1,6 +1,6 @@
 ---
 title: "Handle the OAuth 2.0 callback from a site provider"
-description: "GET /v1/identities/callback/{provider} — Browser OAuth callback that checks cookie and single-use state, exchanges the code, revokes and drops the provider token, and renders Confirm/No or Release selection."
+description: "GET /v1/identities/callback/{provider} — OAuth callback: checks cookie and state, reads the account, revokes the token, then shows Confirm/No or Release."
 kind: endpoint
 status: stable
 since: "api v1 · release 0.1.14"
@@ -12,7 +12,7 @@ source: generated
 
 `GET /v1/identities/callback/{provider}`
 
-Browser OAuth callback that checks cookie and single-use state, exchanges the code, revokes and drops the provider token, and renders Confirm/No or Release selection.
+OAuth callback: checks cookie and state, reads the account, revokes the token, then shows Confirm/No or Release.
 
 **Status:** stable · **Since:** release 0.1.14 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** none
 

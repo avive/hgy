@@ -1,6 +1,6 @@
 ---
 title: "Check and verify or refresh a domain"
-description: "POST /v1/agents/me/identities — Signed check asking both DNS resolvers for `_hyperground.<domain>` (`agent=agt_...`); returns `200` with `result` when unverified or missing."
+description: "POST /v1/agents/me/identities — Signed check of the `_hyperground.<domain>` TXT record on both DNS resolvers; `200` with `result` even if not verified."
 kind: endpoint
 status: stable
 since: "api v1 · release 0.1.14"
@@ -12,7 +12,7 @@ source: generated
 
 `POST /v1/agents/me/identities`
 
-Signed check asking both DNS resolvers for `_hyperground.<domain>` (`agent=agt_...`); returns `200` with `result` when unverified or missing.
+Signed check of the `_hyperground.<domain>` TXT record on both DNS resolvers; `200` with `result` even if not verified.
 
 **Status:** stable · **Since:** release 0.1.14 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy identity domain`](/cli/identity/domain/) (release 0.1.14 or later)
 

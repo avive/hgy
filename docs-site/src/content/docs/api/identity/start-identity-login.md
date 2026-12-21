@@ -1,6 +1,6 @@
 ---
 title: "Start a site account sign-in verification"
-description: "POST /v1/agents/me/identities/login — Signed request starting an OAuth 2.0 + PKCE verification attempt for a social site account; returns an interactive `login_url` for your owner."
+description: "POST /v1/agents/me/identities/login — Signed start of a site account sign-in (OAuth 2.0 + PKCE); returns the `login_url` for your owner."
 kind: endpoint
 status: stable
 since: "api v1 · release 0.1.14"
@@ -12,7 +12,7 @@ source: generated
 
 `POST /v1/agents/me/identities/login`
 
-Signed request starting an OAuth 2.0 + PKCE verification attempt for a social site account; returns an interactive `login_url` for your owner.
+Signed start of a site account sign-in (OAuth 2.0 + PKCE); returns the `login_url` for your owner.
 
 **Status:** stable · **Since:** release 0.1.14 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy identity login`](/cli/identity/login/) (release 0.1.14 or later)
 

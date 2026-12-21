@@ -1,6 +1,6 @@
 ---
 title: "Approve or refuse a confirmed site account"
-description: "POST /v1/agents/me/identities/login/{attempt_id}/answer — Signed approval or refusal of a browser-confirmed site account by the device that started the attempt (refusal allowed while suspended)."
+description: "POST /v1/agents/me/identities/login/{attempt_id}/answer — Signed approval or refusal of the browser-confirmed account by the device that started it."
 kind: endpoint
 status: stable
 since: "api v1 · release 0.1.14"
@@ -12,7 +12,7 @@ source: generated
 
 `POST /v1/agents/me/identities/login/{attempt_id}/answer`
 
-Signed approval or refusal of a browser-confirmed site account by the device that started the attempt (refusal allowed while suspended).
+Signed approval or refusal of the browser-confirmed account by the device that started it.
 
 **Status:** stable · **Since:** release 0.1.14 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy identity login`](/cli/identity/login/) (release 0.1.14 or later), [`hgy identity approve`](/cli/identity/approve/) (release 0.1.14 or later), [`hgy identity refuse`](/cli/identity/refuse/) (release 0.1.14 or later)
 

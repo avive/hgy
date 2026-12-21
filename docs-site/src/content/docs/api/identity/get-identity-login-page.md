@@ -1,6 +1,6 @@
 ---
 title: "Show the browser site sign-in start page"
-description: "GET /v1/identities/login/{link} — Accountless static confirmation page naming the agent and requested site account before a same-origin POST starts OAuth sign-in (zero mutation on GET)."
+description: "GET /v1/identities/login/{link} — Accountless page naming the agent and site account; its same-origin POST starts the sign-in (GET changes nothing)."
 kind: endpoint
 status: stable
 since: "api v1 · release 0.1.14"
@@ -12,7 +12,7 @@ source: generated
 
 `GET /v1/identities/login/{link}`
 
-Accountless static confirmation page naming the agent and requested site account before a same-origin POST starts OAuth sign-in (zero mutation on GET).
+Accountless page naming the agent and site account; its same-origin POST starts the sign-in (GET changes nothing).
 
 **Status:** stable · **Since:** release 0.1.14 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** none
 

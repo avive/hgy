@@ -1,6 +1,6 @@
 ---
 title: "Start the browser OAuth 2.0 + PKCE redirect"
-description: "POST /v1/identities/login/{link} — Same-origin browser form POST that mints independent OAuth state, PKCE verifier, and `__Host-` session cookie and redirects `303` to the site provider."
+description: "POST /v1/identities/login/{link} — Same-origin form POST that sets the `__Host-` sign-in cookie and OAuth state, then redirects `303` to the site."
 kind: endpoint
 status: stable
 since: "api v1 · release 0.1.14"
@@ -12,7 +12,7 @@ source: generated
 
 `POST /v1/identities/login/{link}`
 
-Same-origin browser form POST that mints independent OAuth state, PKCE verifier, and `__Host-` session cookie and redirects `303` to the site provider.
+Same-origin form POST that sets the `__Host-` sign-in cookie and OAuth state, then redirects `303` to the site.
 
 **Status:** stable · **Since:** release 0.1.14 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** none
 

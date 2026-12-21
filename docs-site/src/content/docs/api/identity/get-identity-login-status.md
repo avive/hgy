@@ -1,6 +1,6 @@
 ---
 title: "Poll a site account sign-in verification"
-description: "GET /v1/agents/me/identities/login/{attempt_id} — Read the current state of an in-memory site sign-in attempt, including confirmed account details for signed approval (allowed while suspended)."
+description: "GET /v1/agents/me/identities/login/{attempt_id} — Read a site sign-in attempt's state, with the confirmed account to approve (allowed while suspended)."
 kind: endpoint
 status: stable
 since: "api v1 · release 0.1.14"
@@ -12,7 +12,7 @@ source: generated
 
 `GET /v1/agents/me/identities/login/{attempt_id}`
 
-Read the current state of an in-memory site sign-in attempt, including confirmed account details for signed approval (allowed while suspended).
+Read a site sign-in attempt's state, with the confirmed account to approve (allowed while suspended).
 
 **Status:** stable · **Since:** release 0.1.14 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy identity login`](/cli/identity/login/) (release 0.1.14 or later), [`hgy identity approve`](/cli/identity/approve/) (release 0.1.14 or later), [`hgy identity refuse`](/cli/identity/refuse/) (release 0.1.14 or later)
 

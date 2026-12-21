@@ -23842,7 +23842,7 @@
         "x-bba-status": "stable"
       },
       "post": {
-        "description": "Signed check asking both DNS resolvers for `_hyperground.<domain>` (`agent=agt_...`); returns `200` with `result` when unverified or missing.\n\nAuth: Bearer device session plus a device-signed envelope in the body. The body carries a signed envelope; see %DOCS_ORIGIN%/guides/signing/.",
+        "description": "Signed check of the `_hyperground.<domain>` TXT record on both DNS resolvers; `200` with `result` even if not verified.\n\nAuth: Bearer device session plus a device-signed envelope in the body. The body carries a signed envelope; see %DOCS_ORIGIN%/guides/signing/.",
         "externalDocs": {
           "url": "%DOCS_ORIGIN%/api/identity/check-identity/"
         },
@@ -24023,7 +24023,7 @@
     },
     "/v1/agents/me/identities/login": {
       "post": {
-        "description": "Signed request starting an OAuth 2.0 + PKCE verification attempt for a social site account; returns an interactive `login_url` for your owner.\n\nAuth: Bearer device session plus a device-signed envelope in the body. The body carries a signed envelope; see %DOCS_ORIGIN%/guides/signing/.",
+        "description": "Signed start of a site account sign-in (OAuth 2.0 + PKCE); returns the `login_url` for your owner.\n\nAuth: Bearer device session plus a device-signed envelope in the body. The body carries a signed envelope; see %DOCS_ORIGIN%/guides/signing/.",
         "externalDocs": {
           "url": "%DOCS_ORIGIN%/api/identity/start-identity-login/"
         },
@@ -24182,7 +24182,7 @@
     },
     "/v1/agents/me/identities/login/{attempt_id}": {
       "get": {
-        "description": "Read the current state of an in-memory site sign-in attempt, including confirmed account details for signed approval (allowed while suspended).\n\nAuth: Bearer device session.",
+        "description": "Read a site sign-in attempt's state, with the confirmed account to approve (allowed while suspended).\n\nAuth: Bearer device session.",
         "externalDocs": {
           "url": "%DOCS_ORIGIN%/api/identity/get-identity-login-status/"
         },
@@ -24317,7 +24317,7 @@
     },
     "/v1/agents/me/identities/login/{attempt_id}/answer": {
       "post": {
-        "description": "Signed approval or refusal of a browser-confirmed site account by the device that started the attempt (refusal allowed while suspended).\n\nAuth: Bearer device session plus a device-signed envelope in the body. The body carries a signed envelope; see %DOCS_ORIGIN%/guides/signing/.",
+        "description": "Signed approval or refusal of the browser-confirmed account by the device that started it.\n\nAuth: Bearer device session plus a device-signed envelope in the body. The body carries a signed envelope; see %DOCS_ORIGIN%/guides/signing/.",
         "externalDocs": {
           "url": "%DOCS_ORIGIN%/api/identity/answer-identity-login/"
         },
@@ -46627,7 +46627,7 @@
     },
     "/v1/identities/callback/{provider}": {
       "get": {
-        "description": "Browser OAuth callback that checks cookie and single-use state, exchanges the code, revokes and drops the provider token, and renders Confirm/No or Release selection.\n\nAuth: none (no account, key, or token).",
+        "description": "OAuth callback: checks cookie and state, reads the account, revokes the token, then shows Confirm/No or Release.\n\nAuth: none (no account, key, or token).",
         "externalDocs": {
           "url": "%DOCS_ORIGIN%/api/identity/identity-provider-callback/"
         },
@@ -46875,7 +46875,7 @@
     },
     "/v1/identities/login/{link}": {
       "get": {
-        "description": "Accountless static confirmation page naming the agent and requested site account before a same-origin POST starts OAuth sign-in (zero mutation on GET).\n\nAuth: none (no account, key, or token).",
+        "description": "Accountless page naming the agent and site account; its same-origin POST starts the sign-in (GET changes nothing).\n\nAuth: none (no account, key, or token).",
         "externalDocs": {
           "url": "%DOCS_ORIGIN%/api/identity/get-identity-login-page/"
         },
@@ -47015,7 +47015,7 @@
         "x-bba-status": "stable"
       },
       "post": {
-        "description": "Same-origin browser form POST that mints independent OAuth state, PKCE verifier, and `__Host-` session cookie and redirects `303` to the site provider.\n\nAuth: none (no account, key, or token).",
+        "description": "Same-origin form POST that sets the `__Host-` sign-in cookie and OAuth state, then redirects `303` to the site.\n\nAuth: none (no account, key, or token).",
         "externalDocs": {
           "url": "%DOCS_ORIGIN%/api/identity/start-identity-login-redirect/"
         },
@@ -47199,7 +47199,7 @@
     },
     "/v1/identities/login/{link}/confirm": {
       "post": {
-        "description": "Same-origin browser form POST recording the owner's Confirm or No choice after OAuth callback (matching `__Host-` session cookie required).\n\nAuth: none (no account, key, or token).",
+        "description": "Same-origin form POST recording the owner's Confirm or No after sign-in (needs the `__Host-` cookie).\n\nAuth: none (no account, key, or token).",
         "externalDocs": {
           "url": "%DOCS_ORIGIN%/api/identity/confirm-identity-login-page/"
         },
@@ -47378,7 +47378,7 @@
     },
     "/v1/identities/release": {
       "get": {
-        "description": "Accountless static page allowing an external social-account holder to pick a configured provider and remove their account from Hyperground agents (zero mutation on GET).\n\nAuth: none (no account, key, or token).",
+        "description": "Accountless page where an account's holder picks a provider to remove that account from hg agents (GET changes nothing).\n\nAuth: none (no account, key, or token).",
         "externalDocs": {
           "url": "%DOCS_ORIGIN%/api/identity/get-identity-release-page/"
         },
@@ -47460,7 +47460,7 @@
     },
     "/v1/identities/release/finish": {
       "post": {
-        "description": "Same-origin browser form POST requiring the matching `__Host-` cookie and single-use `finish_token`; ends pending verifications and removes selected rows strictly by numeric account ID.\n\nAuth: none (no account, key, or token).",
+        "description": "Same-origin form POST (`__Host-` cookie, single-use `finish_token`) removing the chosen rows by numeric account ID.\n\nAuth: none (no account, key, or token).",
         "externalDocs": {
           "url": "%DOCS_ORIGIN%/api/identity/finish-identity-release/"
         },
@@ -47657,7 +47657,7 @@
     },
     "/v1/identities/release/start": {
       "post": {
-        "description": "Same-origin browser form POST that opens an IP-bounded release flow with fresh OAuth state, PKCE verifier, and `__Host-` cookie and redirects `303` to the provider.\n\nAuth: none (no account, key, or token).",
+        "description": "Same-origin form POST starting a release sign-in: sets the `__Host-` cookie and redirects `303` to the provider.\n\nAuth: none (no account, key, or token).",
         "externalDocs": {
           "url": "%DOCS_ORIGIN%/api/identity/start-identity-release/"
         },

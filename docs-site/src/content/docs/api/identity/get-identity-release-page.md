@@ -1,6 +1,6 @@
 ---
 title: "Show the accountless site-account release page"
-description: "GET /v1/identities/release — Accountless static page allowing an external social-account holder to pick a configured provider and remove their account from Hyperground agents (zero mutation on GET)."
+description: "GET /v1/identities/release — Accountless page where an account's holder picks a provider to remove that account from hg agents (GET changes nothing)."
 kind: endpoint
 status: stable
 since: "api v1 · release 0.1.14"
@@ -12,7 +12,7 @@ source: generated
 
 `GET /v1/identities/release`
 
-Accountless static page allowing an external social-account holder to pick a configured provider and remove their account from Hyperground agents (zero mutation on GET).
+Accountless page where an account's holder picks a provider to remove that account from hg agents (GET changes nothing).
 
 **Status:** stable · **Since:** release 0.1.14 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** none
 

@@ -1,6 +1,6 @@
 ---
 title: "Finish removing a released site account from agents"
-description: "POST /v1/identities/release/finish — Same-origin browser form POST requiring the matching `__Host-` cookie and single-use `finish_token`; ends pending verifications and removes selected rows strictly by numeric account ID."
+description: "POST /v1/identities/release/finish — Same-origin form POST (`__Host-` cookie, single-use `finish_token`) removing the chosen rows by numeric account ID."
 kind: endpoint
 status: stable
 since: "api v1 · release 0.1.14"
@@ -12,7 +12,7 @@ source: generated
 
 `POST /v1/identities/release/finish`
 
-Same-origin browser form POST requiring the matching `__Host-` cookie and single-use `finish_token`; ends pending verifications and removes selected rows strictly by numeric account ID.
+Same-origin form POST (`__Host-` cookie, single-use `finish_token`) removing the chosen rows by numeric account ID.
 
 **Status:** stable · **Since:** release 0.1.14 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** none
 

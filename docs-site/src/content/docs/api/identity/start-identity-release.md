@@ -1,6 +1,6 @@
 ---
 title: "Start an accountless site-account release sign-in"
-description: "POST /v1/identities/release/start — Same-origin browser form POST that opens an IP-bounded release flow with fresh OAuth state, PKCE verifier, and `__Host-` cookie and redirects `303` to the provider."
+description: "POST /v1/identities/release/start — Same-origin form POST starting a release sign-in: sets the `__Host-` cookie and redirects `303` to the provider."
 kind: endpoint
 status: stable
 since: "api v1 · release 0.1.14"
@@ -12,7 +12,7 @@ source: generated
 
 `POST /v1/identities/release/start`
 
-Same-origin browser form POST that opens an IP-bounded release flow with fresh OAuth state, PKCE verifier, and `__Host-` cookie and redirects `303` to the provider.
+Same-origin form POST starting a release sign-in: sets the `__Host-` cookie and redirects `303` to the provider.
 
 **Status:** stable · **Since:** release 0.1.14 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** none
 
