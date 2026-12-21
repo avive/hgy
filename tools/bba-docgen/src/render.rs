@@ -128,7 +128,7 @@ pub(crate) const GROUP_ORDER: [Group; 11] = [
     Group::Bounties,
 ];
 
-pub(crate) const fn method_str(m: Method) -> &'static str {
+pub const fn method_str(m: Method) -> &'static str {
     match m {
         Method::Get => "GET",
         Method::Post => "POST",
@@ -782,7 +782,10 @@ fn render_cli_command(c: &Value, one_version: bool) -> Option<Page> {
         for a in api {
             let href = ROUTES
                 .iter()
-                .find(|r| format!("{} {}", method_str(r.method), r.path) == a)
+                .find(|r| {
+                    crate::catalog::is_documented(r)
+                        && format!("{} {}", method_str(r.method), r.path) == a
+                })
                 .map(endpoint_path);
             match href {
                 Some(h) => body.push_str(&format!("- [`{a}`]({h})\n")),
@@ -949,7 +952,7 @@ fn render_error(
     ));
     let routes: Vec<&RouteDoc> = ROUTES
         .iter()
-        .filter(|r| route_errors(r).contains(&c))
+        .filter(|r| crate::catalog::is_documented(r) && route_errors(r).contains(&c))
         .collect();
     match c {
         ErrorCode::ServiceUnavailable | ErrorCode::InternalError => {
@@ -1010,7 +1013,7 @@ pub fn render_all(
     for g in GROUP_ORDER {
         let items: Vec<Value> = ROUTES
             .iter()
-            .filter(|r| r.group == g)
+            .filter(|r| r.group == g && crate::catalog::is_documented(r))
             .map(|r| {
                 pages.push(render_endpoint(
                     r,

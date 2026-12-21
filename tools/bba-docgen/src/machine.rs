@@ -10,7 +10,7 @@ use bba_proto::{ErrorCode, NamedFeedsDocV1};
 use schemars::generate::SchemaSettings;
 use serde_json::{Value, json};
 
-use crate::catalog::{ROUTES, Status};
+use crate::catalog::ROUTES;
 
 /// `mcp-tools.json`: server identity, protocol revisions and the five tool descriptors.
 pub fn mcp_tools(tools: &Value) -> Value {
@@ -55,9 +55,7 @@ pub fn errors() -> Value {
 /// HGY_MIN_COMPATIBLE}`, the exact same constants `bba-server` sends in HTTP headers (§10.7).
 /// From release `0.1.7`, `server_version` and `cli.latest` both come from `open/Cargo.toml`.
 pub fn versions(_cli: &Value, server_version: &str) -> Value {
-    let live = ROUTES
-        .iter()
-        .filter(|r| !matches!(r.status, Status::Planned));
+    let live = ROUTES.iter().filter(|r| crate::catalog::is_documented(r));
     let supported: BTreeSet<u16> = live
         .clone()
         .flat_map(|r| r.envelope_protocol_versions.iter().copied())

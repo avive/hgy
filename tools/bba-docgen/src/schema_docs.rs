@@ -13,7 +13,7 @@ use bba_proto::{ApiErrorBody, WsStreamFrameDto};
 use schemars::generate::{Contract, SchemaSettings};
 use serde_json::{Map, Value, json};
 
-use crate::catalog::{Method, ROUTES, RouteDoc, Status};
+use crate::catalog::{Method, ROUTES, RouteDoc};
 use crate::render::{Page, endpoint_path, method_str};
 use crate::schemas::lookup;
 
@@ -263,7 +263,7 @@ pub struct SchemaDocs {
 }
 
 fn live_routes() -> impl Iterator<Item = &'static RouteDoc> {
-    ROUTES.iter().filter(|r| r.status != Status::Planned)
+    ROUTES.iter().filter(|r| crate::catalog::is_documented(r))
 }
 
 fn route_label(r: &RouteDoc) -> String {

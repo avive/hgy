@@ -59,6 +59,7 @@ fn generate(args: &[String]) -> Result<String, String> {
     let overlays = bba_docgen::overlays::load_all(&site)?;
     let server_version =
         bba_docgen::resolve_server_version(arg_str(args, "--server-version"), &site)?;
+    bba_docgen::catalog::set_built_release(&server_version);
     let hgy_version = cli["cli_version"]
         .as_str()
         .unwrap_or(bba_proto::versions::HGY_LATEST);

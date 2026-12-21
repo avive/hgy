@@ -2,6 +2,9 @@
 //! so none names a release newer than the one being built. The ceiling for routes is the server
 //! version (`resolve_server_version`), and for commands it is the `hgy` version in `cli.json`.
 //! Before the first public release both are below the baseline, so the ceiling is never below it.
+//! One exception: a route the server already serves on `main` but that ships in a later release
+//! (`catalog::is_unreleased`) may carry that later release, as long as the live reference lists it
+//! only as a row on `/api/planned/` (docs-site spec §3.3).
 
 use std::path::PathBuf;
 
@@ -30,10 +33,24 @@ fn no_since_is_newer_than_the_release_being_built() {
     let hgy_ceiling = ceiling(hgy, BASELINE_HGY);
 
     let mut newer = Vec::new();
+    // A route built for a later release is allowed only as an unreleased route: one row on
+    // `/api/planned/` and nowhere else in the live reference (catalog::is_unreleased).
+    let planned_page = bba_docgen::planned::render_page().content;
     for r in ROUTES {
-        if compare(r.since, server_ceiling) == Ordering::Greater {
+        if compare(r.since, server_ceiling) != Ordering::Greater {
+            continue;
+        }
+        let row = format!(
+            "| `{} {}` |",
+            bba_docgen::render::method_str(r.method),
+            r.path
+        );
+        if !bba_docgen::catalog::is_unreleased(r)
+            || bba_docgen::catalog::is_documented(r)
+            || !planned_page.contains(&row)
+        {
             newer.push(format!(
-                "route {} since server {} > {server_ceiling}",
+                "route {} since server {} > {server_ceiling}, and not listed only on /api/planned/",
                 r.operation_id, r.since
             ));
         }

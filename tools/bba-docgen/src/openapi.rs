@@ -11,7 +11,7 @@ use schemars::SchemaGenerator;
 use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
 
-use crate::catalog::{Auth, Method, ROUTES, RouteDoc, Status};
+use crate::catalog::{Auth, Method, ROUTES, RouteDoc};
 use crate::render::{
     GROUP_ORDER, cli_commands_for, endpoint_path, group_label, group_slug, method_str,
     path_param_description, path_param_names, route_auth_sentence, route_errors,
@@ -761,7 +761,7 @@ pub fn schema_allowed_enum_values(schema: &Value) -> BTreeSet<String> {
 #[must_use]
 pub fn v2_only_request_schema_names() -> BTreeSet<&'static str> {
     let mut versions_by_dto: BTreeMap<&'static str, BTreeSet<&'static [u16]>> = BTreeMap::new();
-    for r in ROUTES.iter().filter(|r| r.status != Status::Planned) {
+    for r in ROUTES.iter().filter(|r| crate::catalog::is_documented(r)) {
         if let Some(req) = r.request {
             let inner = req
                 .strip_prefix("Vec<")
@@ -860,7 +860,7 @@ pub fn build(cli: &Value, server_version: &str) -> Result<Value, String> {
     generator.subschema_for::<WsStreamFrameDto>();
 
     let mut paths: BTreeMap<&str, Map<String, Value>> = BTreeMap::new();
-    for r in ROUTES.iter().filter(|r| r.status != Status::Planned) {
+    for r in ROUTES.iter().filter(|r| crate::catalog::is_documented(r)) {
         let op = operation(&mut generator, &mut inline, r, cli)?;
         paths
             .entry(r.path)

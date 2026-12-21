@@ -9,7 +9,7 @@
 
 use std::collections::BTreeSet;
 
-use bba_docgen::catalog::{Auth, ROUTES, Status};
+use bba_docgen::catalog::{Auth, ROUTES};
 use serde_json::{Value, json};
 
 const EXTENSIONS: [&str; 6] = [
@@ -256,7 +256,7 @@ fn generated_openapi_is_well_formed() -> Result<(), String> {
 
     let live: Vec<_> = ROUTES
         .iter()
-        .filter(|r| r.status != Status::Planned)
+        .filter(|r| bba_docgen::catalog::is_documented(r))
         .collect();
     if operations != live.len() {
         problems.push(format!(
@@ -264,7 +264,10 @@ fn generated_openapi_is_well_formed() -> Result<(), String> {
             live.len()
         ));
     }
-    for r in ROUTES.iter().filter(|r| r.status == Status::Planned) {
+    for r in ROUTES
+        .iter()
+        .filter(|r| !bba_docgen::catalog::is_documented(r))
+    {
         if !paths
             .get(r.path)
             .is_none_or(|p| p.get(format!("{:?}", r.method).to_lowercase()).is_none())

@@ -105,6 +105,43 @@ impl Status {
 /// resolved item 6). Kept equal to the CLI's `LIVE_STATUS` (`crates/bba-cli/src/commands.rs`).
 pub const LIVE: Status = Status::Stable;
 
+/// The release the generated reference documents as live: the workspace version, or the
+/// `--server-version` / `BBA_SERVER_VERSION` override ([`crate::resolve_server_version`]).
+/// `bba-docgen generate` pins it with [`set_built_release`] before rendering anything.
+static BUILT_RELEASE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Pin the release being built. Only the first call counts; call it before any page is rendered.
+pub fn set_built_release(version: &str) {
+    let _ = BUILT_RELEASE.set(version.to_string());
+}
+
+/// The release being built (see [`set_built_release`]).
+#[must_use]
+pub fn built_release() -> &'static str {
+    BUILT_RELEASE.get_or_init(|| {
+        crate::resolve_server_version(None, std::path::Path::new("."))
+            .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string())
+    })
+}
+
+/// A route the server already serves on `main` but that ships in a release after the one being
+/// built (its `since` is newer). The live site describes the last release, so such a route is
+/// documented the way docs-site spec §3.3 documents a planned item: one row on `/api/planned/`,
+/// with no endpoint page, no sidebar entry, and no place in `openapi.json`, the machine
+/// catalogs or an error page's "Returned by" list. It keeps its `LIVE` status, so the router
+/// contract test still covers it, and its overlay waits for the release; when the release cut
+/// bumps the version, the next regeneration documents it like any other route.
+#[must_use]
+pub fn is_unreleased(r: &RouteDoc) -> bool {
+    crate::versions::compare(r.since, built_release()) == std::cmp::Ordering::Greater
+}
+
+/// A route the generated reference documents as live: neither `Planned` nor unreleased.
+#[must_use]
+pub fn is_documented(r: &RouteDoc) -> bool {
+    r.status != Status::Planned && !is_unreleased(r)
+}
+
 /// One documented route.
 #[derive(Debug, Serialize)]
 pub struct RouteDoc {

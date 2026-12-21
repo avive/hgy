@@ -12,7 +12,7 @@ Entries of release 0.1.8 (2026-12-18) are in [API changelog archive 11](/changel
 
 ### 2026-12-21 — Signup confirmation link routes (`GET` / `POST /v1/signup/confirm/{link}`) and `SIGNUP_NOT_CONFIRMED`
 
-- **Added:** Accountless [`GET /v1/signup/confirm/{link}`](/api/identity/get-signup-confirm/) and same-origin [`POST /v1/signup/confirm/{link}`](/api/identity/confirm-signup/) endpoints plus error [`SIGNUP_NOT_CONFIRMED`](/errors/signup-not-confirmed/) (`409 Conflict`, retryable), backing the email confirmation link alongside the existing 8-character verification code (`30/min` per IP on `/v1/signup/confirm/{link}`; non-mutating `GET` so mail scanners confirm nothing, and independent 128-bit `link_id` separated from `signup_token`).
+- **Added:** Accountless [`GET /v1/signup/confirm/{link}`](/api/planned/) and same-origin [`POST /v1/signup/confirm/{link}`](/api/planned/) endpoints plus error [`SIGNUP_NOT_CONFIRMED`](/errors/signup-not-confirmed/) (`409 Conflict`, retryable), backing the email confirmation link alongside the existing 8-character verification code (`30/min` per IP on `/v1/signup/confirm/{link}`; non-mutating `GET` so mail scanners confirm nothing, and independent 128-bit `link_id` separated from `signup_token`).
 
 ## Release 0.1.13
 

@@ -4530,10 +4530,11 @@ pub fn command_server_since(c: &Value) -> &'static str {
         let Some((method, path)) = call.split_once(' ') else {
             continue;
         };
-        let Some(route) = ROUTES
-            .iter()
-            .find(|r| crate::render::method_str(r.method) == method && r.path == path)
-        else {
+        let Some(route) = ROUTES.iter().find(|r| {
+            !crate::catalog::is_unreleased(r)
+                && crate::render::method_str(r.method) == method
+                && r.path == path
+        }) else {
             continue;
         };
         if compare(route.since, newest) == std::cmp::Ordering::Greater {

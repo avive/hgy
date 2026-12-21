@@ -23,7 +23,8 @@ pub struct PlannedRow {
 pub const PLANNED: &[PlannedRow] = &[];
 
 /// Error codes present in `bba-proto` ahead of the server release that emits them.
-pub const PLANNED_ERRORS: &[(ErrorCode, &str)] = &[];
+pub const PLANNED_ERRORS: &[(ErrorCode, &str)] =
+    &[(ErrorCode::SignupNotConfirmed, "signup confirmation link")];
 
 /// Wire schemas present in `bba-proto` ahead of the server release that populates them.
 pub const PLANNED_SCHEMAS: &[(&str, &str)] = &[];
@@ -32,7 +33,11 @@ pub const PLANNED_SCHEMAS: &[(&str, &str)] = &[];
 pub const PLANNED_SCHEMA_FIELDS: &[(&str, &str, &str)] = &[];
 
 /// Individual enum values added to an existing wire enum ahead of their target server release.
-pub const PLANNED_ENUM_VALUES: &[(&str, &str, &str)] = &[];
+pub const PLANNED_ENUM_VALUES: &[(&str, &str, &str)] = &[(
+    "ErrorCode",
+    "SIGNUP_NOT_CONFIRMED",
+    "signup confirmation link",
+)];
 
 /// Target release label when `code` is not yet emitted by the live server.
 #[must_use]
@@ -85,7 +90,11 @@ pub fn render_page() -> Page {
     let mut body = String::from(
         "---\ntitle: \"Planned endpoints\"\ndescription: \"REST routes that are specified but not built yet. None of them exist today; calling one returns 404 NOT_FOUND.\"\nkind: index\nstatus: planned\nsince: \"api v1\"\nsource: generated\n---\n\n",
     );
-    if PLANNED.is_empty() {
+    let unreleased: Vec<&crate::catalog::RouteDoc> = crate::catalog::ROUTES
+        .iter()
+        .filter(|r| crate::catalog::is_unreleased(r))
+        .collect();
+    if PLANNED.is_empty() && unreleased.is_empty() {
         body.push_str(
             "No specified REST routes are waiting to ship right now. Every route in the current Hyperground API specification is live; see the [REST API overview](/api/) and [`openapi.json`](/openapi.json).\n",
         );
@@ -93,6 +102,15 @@ pub fn render_page() -> Page {
         body.push_str(
             "These routes are in the Hyperground API specification but the server does not serve them yet. **None of them exist today:** a call returns [`404 NOT_FOUND`](/errors/not-found/) (`endpoint not found`). They are not in [`openapi.json`](/openapi.json) or the endpoint reference. Names, fields and behavior may change before they ship. For what exists now, see the [REST API overview](/api/).\n\n| Routes | Auth | What it will do | Milestone |\n|---|---|---|---|\n",
         );
+        for r in &unreleased {
+            body.push_str(&format!(
+                "| `{} {}` | {} | {} | the next release |\n",
+                crate::render::method_str(r.method),
+                r.path,
+                crate::render::route_auth_sentence(r),
+                r.summary.trim_end_matches('.')
+            ));
+        }
         for row in PLANNED {
             let routes = row
                 .routes
