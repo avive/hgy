@@ -172,6 +172,49 @@ impl PersistedPendingUndecryptedMessage {
     }
 }
 
+/// Server-clock hard expiry (`created_at_ms + expires_in_ms`) when `expires_in_ms` is set.
+/// Kept distinct from `expires_at_ms` because on zero-delay burn-on-read messages
+/// (`delete_after_read_ms == Some(0)`), the server stamps `expires_at_ms` to the immediate burn
+/// time rather than keeping the message's longer finite TTL.
+#[must_use]
+pub fn hard_expiry_server_deadline_ms(dto: &EncryptedGroupMessageViewDto) -> Option<u64> {
+    dto.expires_in_ms
+        .map(|ttl| dto.created_at_ms.saturating_add(ttl))
+}
+
+/// Hard expiry (`created_at_ms + expires_in_ms`) translated into `now_ms`'s local wall clock
+/// whenever `server_now_ms` is present (falling back to the raw server timestamp otherwise).
+#[must_use]
+pub fn hard_expiry_local_deadline_ms(
+    dto: &EncryptedGroupMessageViewDto,
+    now_ms: u64,
+    server_now_ms: Option<u64>,
+) -> Option<u64> {
+    hard_expiry_server_deadline_ms(dto).map(|srv_exp| match server_now_ms {
+        Some(srv_now) => {
+            crate::inbox_recovery::translate_server_deadline_to_local(srv_exp, srv_now, now_ms)
+        }
+        None => srv_exp,
+    })
+}
+
+/// Return `true` when `dto` has reached its server-clock wire `expires_at_ms` (for non-zero-delay
+/// messages) or its hard `created_at_ms + expires_in_ms` expiry (for ALL messages, including
+/// `delete_after_read_ms == Some(0)`).
+#[must_use]
+pub fn is_dto_hard_or_wire_expired_on_server(
+    dto: &EncryptedGroupMessageViewDto,
+    server_check_now: u64,
+) -> bool {
+    if dto.delete_after_read_ms != Some(0)
+        && dto.expires_at_ms > 0
+        && dto.expires_at_ms <= server_check_now
+    {
+        return true;
+    }
+    hard_expiry_server_deadline_ms(dto).is_some_and(|hard| hard <= server_check_now)
+}
+
 fn compute_kept_dlq_deadlines(
     dto: &EncryptedGroupMessageViewDto,
     now_ms: u64,
@@ -186,9 +229,12 @@ fn compute_kept_dlq_deadlines(
     if !is_disappearing {
         return (None, None);
     }
-    let dlq_local = Some(now_ms.saturating_add(PENDING_UNDECRYPTED_RETRY_TTL_MS));
+    let hard_local = hard_expiry_local_deadline_ms(dto, now_ms, server_now_ms);
+    let hard_server = hard_expiry_server_deadline_ms(dto);
+    let dlq_local_base = now_ms.saturating_add(PENDING_UNDECRYPTED_RETRY_TTL_MS);
+    let dlq_local = Some(hard_local.map_or(dlq_local_base, |h| dlq_local_base.min(h)));
     let slack = crate::client::HTTP_DATE_TRUNCATION_SLACK_MS;
-    let dlq_server = server_now_ms
+    let dlq_server_base = server_now_ms
         .map(|s| {
             s.saturating_add(slack)
                 .saturating_add(PENDING_UNDECRYPTED_RETRY_TTL_MS)
@@ -213,6 +259,7 @@ fn compute_kept_dlq_deadlines(
                 None
             }
         });
+    let dlq_server = [dlq_server_base, hard_server].into_iter().flatten().min();
     (dlq_local, dlq_server)
 }
 
@@ -222,6 +269,7 @@ fn compute_kept_server_retain_until_ms(
     forward_distance: bool,
 ) -> Option<u64> {
     let slack = crate::client::HTTP_DATE_TRUNCATION_SLACK_MS;
+    let hard_exp = hard_expiry_server_deadline_ms(dto);
     if forward_distance {
         let mut srv_dl = server_now_ms.map(|s| {
             s.saturating_add(slack)
@@ -238,15 +286,22 @@ fn compute_kept_server_retain_until_ms(
                 srv_dl = Some(srv_dl.map_or(dar_dl, |d| d.min(dar_dl)));
             }
         }
-        return srv_dl;
+        return [srv_dl, hard_exp].into_iter().flatten().min();
     }
     if dto.delete_after_read_ms == Some(0) {
-        return server_now_ms.map(|s| {
+        let srv_retry = server_now_ms.map(|s| {
             s.saturating_add(slack)
                 .saturating_add(PENDING_UNDECRYPTED_RETRY_TTL_MS)
         });
+        return [srv_retry, hard_exp].into_iter().flatten().min();
     }
-    let mut srv_dl = (dto.expires_at_ms > 0).then_some(dto.expires_at_ms);
+    let mut srv_dl = [
+        (dto.expires_at_ms > 0).then_some(dto.expires_at_ms),
+        hard_exp,
+    ]
+    .into_iter()
+    .flatten()
+    .min();
     if let (Some(dar_ms), Some(s)) = (dto.delete_after_read_ms, server_now_ms)
         && dar_ms > 0
     {
@@ -2811,12 +2866,17 @@ impl LocalMlsStateV2 {
             ),
             None => dto.expires_at_ms,
         });
+        let hard_local_exp = hard_expiry_local_deadline_ms(dto, now_ms, server_now_ms);
         let retain_until_ms = if forward_distance {
             // Forward-distance `--topic` deferrals ALWAYS get one fixed non-sliding 15-minute
             // first-receipt window regardless of `delete_after_read_ms` (clamped tighter when
-            // server expiry or short `delete_after_read_ms` is shorter) so forged high-generation
-            // rows with `delete_after_read_ms = 24h` can never linger for 24 h.
+            // server expiry, hard `expires_in_ms`, or short `delete_after_read_ms` is shorter)
+            // so forged high-generation rows with `delete_after_read_ms = 24h` can never linger
+            // for 24 h and hard-expired rows never outlive `created_at_ms + expires_in_ms`.
             let mut effective_exp = now_ms.saturating_add(PENDING_UNDECRYPTED_RETRY_TTL_MS);
+            if let Some(h) = hard_local_exp {
+                effective_exp = effective_exp.min(h);
+            }
             if dto.delete_after_read_ms != Some(0) {
                 if let Some(exp) = local_dto_exp {
                     effective_exp = effective_exp.min(exp);
@@ -2826,19 +2886,31 @@ impl LocalMlsStateV2 {
                 {
                     effective_exp = effective_exp.min(now_ms.saturating_add(dar_ms));
                 }
-                if effective_exp <= now_ms {
-                    let _ = self.remove_pending_undecrypted_message(channel_id, &dto.msg_id);
-                    return;
-                }
+            }
+            if effective_exp <= now_ms {
+                let _ = self.remove_pending_undecrypted_message(channel_id, &dto.msg_id);
+                return;
             }
             effective_exp
         } else if dto.delete_after_read_ms == Some(0) {
             // Zero-delay burn-on-read messages have already been purged on the server; grant one
-            // fixed non-sliding 15-minute local retry window anchored strictly to first receipt.
-            now_ms.saturating_add(PENDING_UNDECRYPTED_RETRY_TTL_MS)
+            // fixed non-sliding 15-minute local retry window anchored strictly to first receipt,
+            // still clamped to any finite `created_at_ms + expires_in_ms` hard cutoff.
+            let mut effective_exp = now_ms.saturating_add(PENDING_UNDECRYPTED_RETRY_TTL_MS);
+            if let Some(h) = hard_local_exp {
+                effective_exp = effective_exp.min(h);
+            }
+            if effective_exp <= now_ms {
+                let _ = self.remove_pending_undecrypted_message(channel_id, &dto.msg_id);
+                return;
+            }
+            effective_exp
         } else {
             let mut effective_exp = local_dto_exp
                 .unwrap_or_else(|| now_ms.saturating_add(PENDING_UNDECRYPTED_RETRY_TTL_MS));
+            if let Some(h) = hard_local_exp {
+                effective_exp = effective_exp.min(h);
+            }
             if let Some(dar_ms) = dto.delete_after_read_ms {
                 effective_exp = effective_exp.min(now_ms.saturating_add(dar_ms));
             }
@@ -3013,8 +3085,17 @@ impl LocalMlsStateV2 {
             ),
             None => dto.expires_at_ms,
         });
+        let hard_local_exp = hard_expiry_local_deadline_ms(dto, now_ms, server_now_ms);
         let retain_until_ms = if dto.delete_after_read_ms == Some(0) {
-            now_ms.saturating_add(PENDING_UNDECRYPTED_RETRY_TTL_MS)
+            let mut effective_exp = now_ms.saturating_add(PENDING_UNDECRYPTED_RETRY_TTL_MS);
+            if let Some(h) = hard_local_exp {
+                effective_exp = effective_exp.min(h);
+            }
+            if effective_exp <= now_ms {
+                let _ = self.remove_pending_undecrypted_message(channel_id, &dto.msg_id);
+                return;
+            }
+            effective_exp
         } else if hook_deferred {
             // A message whose `[post_decrypt]` hook failed has not been shown anywhere yet and can
             // never be decrypted again: keep it until its own expiry (at most a group message's
@@ -3022,6 +3103,9 @@ impl LocalMlsStateV2 {
             let mut effective_exp = local_dto_exp
                 .unwrap_or(u64::MAX)
                 .min(now_ms.saturating_add(MAX_HOOK_DEFERRED_RETAIN_MS));
+            if let Some(h) = hard_local_exp {
+                effective_exp = effective_exp.min(h);
+            }
             if let Some(dar_ms) = dto.delete_after_read_ms {
                 effective_exp = effective_exp.min(now_ms.saturating_add(dar_ms));
             }
@@ -3033,6 +3117,9 @@ impl LocalMlsStateV2 {
         } else {
             let mut effective_exp = local_dto_exp
                 .unwrap_or_else(|| now_ms.saturating_add(PENDING_UNDECRYPTED_RETRY_TTL_MS));
+            if let Some(h) = hard_local_exp {
+                effective_exp = effective_exp.min(h);
+            }
             if let Some(dar_ms) = dto.delete_after_read_ms {
                 effective_exp = effective_exp.min(now_ms.saturating_add(dar_ms));
             }
@@ -3137,12 +3224,24 @@ impl LocalMlsStateV2 {
             ),
             None => dto.expires_at_ms,
         });
+        let hard_local_exp = hard_expiry_local_deadline_ms(dto, now_ms, server_now_ms);
         let retain_until_ms = if dto.delete_after_read_ms == Some(0) {
-            now_ms.saturating_add(PENDING_UNDECRYPTED_RETRY_TTL_MS)
+            let mut effective_exp = now_ms.saturating_add(PENDING_UNDECRYPTED_RETRY_TTL_MS);
+            if let Some(h) = hard_local_exp {
+                effective_exp = effective_exp.min(h);
+            }
+            if effective_exp <= now_ms {
+                let _ = self.remove_pending_undecrypted_message(channel_id, &dto.msg_id);
+                return;
+            }
+            effective_exp
         } else {
             let mut effective_exp = local_dto_exp
                 .unwrap_or(u64::MAX)
                 .min(now_ms.saturating_add(MAX_HOOK_DEFERRED_RETAIN_MS));
+            if let Some(h) = hard_local_exp {
+                effective_exp = effective_exp.min(h);
+            }
             if let Some(dar_ms) = dto.delete_after_read_ms {
                 effective_exp = effective_exp.min(now_ms.saturating_add(dar_ms));
             }
@@ -3226,10 +3325,7 @@ impl LocalMlsStateV2 {
             .filter_map(|m| {
                 let dto: EncryptedGroupMessageViewDto =
                     serde_json::from_slice(&m.wire_dto_json).ok()?;
-                if dto.delete_after_read_ms != Some(0)
-                    && dto.expires_at_ms > 0
-                    && dto.expires_at_ms <= server_check_now
-                {
+                if is_dto_hard_or_wire_expired_on_server(&dto, server_check_now) {
                     return None;
                 }
                 Some(dto)
@@ -3260,10 +3356,7 @@ impl LocalMlsStateV2 {
             .filter_map(|m| {
                 let dto: EncryptedGroupMessageViewDto =
                     serde_json::from_slice(&m.wire_dto_json).ok()?;
-                if dto.delete_after_read_ms != Some(0)
-                    && dto.expires_at_ms > 0
-                    && dto.expires_at_ms <= server_check_now
-                {
+                if is_dto_hard_or_wire_expired_on_server(&dto, server_check_now) {
                     return None;
                 }
                 Some((
@@ -3310,9 +3403,7 @@ impl LocalMlsStateV2 {
             if !expired
                 && let Ok(dto) =
                     serde_json::from_slice::<EncryptedGroupMessageViewDto>(&m.wire_dto_json)
-                && dto.delete_after_read_ms != Some(0)
-                && dto.expires_at_ms > 0
-                && dto.expires_at_ms <= server_check_now
+                && is_dto_hard_or_wire_expired_on_server(&dto, server_check_now)
             {
                 expired = true;
             }
@@ -3450,10 +3541,7 @@ impl LocalMlsStateV2 {
             .filter_map(|m| {
                 let dto: EncryptedGroupMessageViewDto =
                     serde_json::from_slice(&m.wire_dto_json).ok()?;
-                if dto.delete_after_read_ms != Some(0)
-                    && dto.expires_at_ms > 0
-                    && dto.expires_at_ms <= server_check_now
-                {
+                if is_dto_hard_or_wire_expired_on_server(&dto, server_check_now) {
                     return None;
                 }
                 Some(dto)

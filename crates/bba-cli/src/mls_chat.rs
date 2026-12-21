@@ -1336,6 +1336,7 @@ pub struct MlsReadCommitHandle {
     ks: crate::keystore::LocalKeystoreState,
     keystore_path: std::path::PathBuf,
     channel_id: String,
+    dm_id: Option<String>,
     dm_peer_raw: Option<u64>,
     budget_reservation: Option<BudgetReservationHandle>,
     printed_timer_msg_ids: Vec<String>,
@@ -1348,17 +1349,17 @@ pub struct MlsReadCommitHandle {
     recovery_key_cache: bba_crypto::InboxRecoveryKeyCache,
     mls_server_clock: Option<crate::client::ServerClockAnchor>,
     dm_opening_rendered_dm_id: Option<String>,
-    foreground_proof_raw: Option<u64>,
+    foreground_proof_eval: Option<ForegroundProofEval>,
     now_ms: u64,
     step1_failed: bool,
 }
 
 impl MlsReadCommitHandle {
-    /// Set the highest contiguous fresh server event ID cleanly displayed on stdout by an
-    /// eligible interactive `hgy group read` / `hgy dm read` so Step 4 persists it to
-    /// `foreground-reads.enc`.
-    pub(crate) fn set_foreground_proof_raw(&mut self, event_id_raw: Option<u64>) {
-        self.foreground_proof_raw = event_id_raw;
+    /// Store interactive foreground read context + display classifications so Step 4 computes the
+    /// barrier-safe `foreground-reads.enc` proof strictly AFTER removing flushed kept items and
+    /// draining surfaced recovered items while still holding `.bba-mls-state.lock`.
+    pub(crate) fn set_foreground_proof_eval(&mut self, eval: Option<ForegroundProofEval>) {
+        self.foreground_proof_eval = eval;
     }
     /// Borrow the already-loaded local MLS state held by this commit handle before releasing its
     /// exclusive lock via [`Self::into_deferred_commit`].
@@ -1426,9 +1427,63 @@ impl MlsReadCommitHandle {
         drain_recovered_ids: &[String],
         should_drain_recovered: bool,
     ) {
+        if output_flushed && !self.step1_failed && !self.printed_timer_msg_ids.is_empty() {
+            let mut removed_any = false;
+            for mid in &self.printed_timer_msg_ids {
+                if self
+                    .session
+                    .state
+                    .remove_pending_undecrypted_message(&self.channel_id, mid)
+                {
+                    removed_any = true;
+                }
+            }
+            if removed_any && let Err(err) = self.session.save_core_only(pass) {
+                crate::cli_eprintln!(
+                    "warning: failed to drop flushed timer message(s) from kept set on {}: {}",
+                    self.channel_id,
+                    err.body.message
+                );
+            }
+        }
+
         if output_flushed
             && !self.step1_failed
-            && let Some(fg_raw) = self.foreground_proof_raw.filter(|&r| r > 0)
+            && should_drain_recovered
+            && !drain_recovered_ids.is_empty()
+            && !self.mls_rec_agent_id.is_empty()
+            && !self.mls_rec_device_id.is_empty()
+        {
+            let rec_ctx = crate::inbox_recovery::InboxRecoveryContext {
+                keystore_path: &self.keystore_path,
+                passphrase: pass,
+                agent_id: &self.mls_rec_agent_id,
+                device_id: &self.mls_rec_device_id,
+                trusted_origin: &self.mls_rec_origin,
+                now_ms: self.now_ms.max(now_unix_ms()),
+            };
+            if let Err(err) = crate::inbox_recovery::drain_recovered_mls_messages_cached(
+                &rec_ctx,
+                drain_recovered_ids,
+                self.mls_server_clock.map(|a| a.now_ms()),
+                Some(&mut self.recovery_key_cache),
+            ) {
+                crate::cli_eprintln!(
+                    "warning: failed to drain inspected recovered message(s) from local recovery: {}",
+                    err.body.message
+                );
+            }
+        }
+
+        // Compute and record proven foreground read frontier strictly AFTER removing flushed kept
+        // rows and draining surfaced recovered rows, holding the session lock while blocking on
+        // ANY remaining live, unacknowledged local-only barrier in `pending_undecrypted_messages`
+        // or `inbox-filtered-recovery.enc` as well as any non-clean output item.
+        if output_flushed
+            && !self.step1_failed
+            && let Some(eval) = self.foreground_proof_eval.take()
+            && let Some(fg_raw) = self.evaluate_foreground_proof_raw(opts, pass, &eval)
+            && fg_raw > 0
         {
             let ensure_core = if !self.session.state_path().exists() {
                 self.session.save_core_only(pass)
@@ -1486,53 +1541,6 @@ impl MlsReadCommitHandle {
                         err.body.message
                     );
                 }
-            }
-        }
-        if output_flushed && !self.step1_failed && !self.printed_timer_msg_ids.is_empty() {
-            let mut removed_any = false;
-            for mid in &self.printed_timer_msg_ids {
-                if self
-                    .session
-                    .state
-                    .remove_pending_undecrypted_message(&self.channel_id, mid)
-                {
-                    removed_any = true;
-                }
-            }
-            if removed_any && let Err(err) = self.session.save_core_only(pass) {
-                crate::cli_eprintln!(
-                    "warning: failed to drop flushed timer message(s) from kept set on {}: {}",
-                    self.channel_id,
-                    err.body.message
-                );
-            }
-        }
-
-        if output_flushed
-            && !self.step1_failed
-            && should_drain_recovered
-            && !drain_recovered_ids.is_empty()
-            && !self.mls_rec_agent_id.is_empty()
-            && !self.mls_rec_device_id.is_empty()
-        {
-            let rec_ctx = crate::inbox_recovery::InboxRecoveryContext {
-                keystore_path: &self.keystore_path,
-                passphrase: pass,
-                agent_id: &self.mls_rec_agent_id,
-                device_id: &self.mls_rec_device_id,
-                trusted_origin: &self.mls_rec_origin,
-                now_ms: self.now_ms.max(now_unix_ms()),
-            };
-            if let Err(err) = crate::inbox_recovery::drain_recovered_mls_messages_cached(
-                &rec_ctx,
-                drain_recovered_ids,
-                self.mls_server_clock.map(|a| a.now_ms()),
-                Some(&mut self.recovery_key_cache),
-            ) {
-                crate::cli_eprintln!(
-                    "warning: failed to drain inspected recovered message(s) from local recovery: {}",
-                    err.body.message
-                );
             }
         }
 
@@ -1661,7 +1669,8 @@ impl DeferredMlsReadCommit {
                 recovery_key_cache: self.recovery_key_cache,
                 mls_server_clock: self.mls_server_clock,
                 dm_opening_rendered_dm_id: self.dm_opening_rendered_dm_id,
-                foreground_proof_raw: None,
+                dm_id: None,
+                foreground_proof_eval: None,
                 now_ms: self.now_ms,
                 step1_failed: self.step1_failed,
             };
@@ -1717,6 +1726,166 @@ pub(crate) struct ForegroundReadProofContext {
     pub(crate) fresh_wire_items: Vec<(u64, String)>,
     pub(crate) fresh_reaction_targets: HashMap<String, String>,
     pub(crate) earlier_cached_targets: BTreeSet<String>,
+}
+
+/// Evaluated barrier-aware interactive foreground read inputs passed into
+/// [`MlsReadCommitHandle::finish`].
+pub(crate) struct ForegroundProofEval {
+    pub(crate) context: ForegroundReadProofContext,
+    pub(crate) clean_displayed_ids: BTreeSet<String>,
+    pub(crate) non_clean_barrier_ids: BTreeSet<String>,
+    pub(crate) orphan_reaction_ids_json: BTreeSet<String>,
+}
+
+impl MlsReadCommitHandle {
+    fn evaluate_foreground_proof_raw(
+        &mut self,
+        opts: &GlobalOpts,
+        pass: &[u8],
+        eval: &ForegroundProofEval,
+    ) -> Option<u64> {
+        let Ok((acked_read_raw, acked_set)) =
+            crate::cmd_inbox_unread::state::load_target_ack_markers_read_only(
+                opts,
+                &self.ks,
+                self.dm_id.as_deref(),
+                &self.channel_id,
+            )
+        else {
+            return None;
+        };
+        let is_acked_id =
+            |raw: u64, msg_id: &str| raw <= acked_read_raw || acked_set.contains(msg_id);
+        let mut min_barrier_raw: Option<u64> = None;
+        let mut record_barrier = |raw: u64| {
+            min_barrier_raw = Some(min_barrier_raw.map_or(raw, |cur| cur.min(raw)));
+        };
+
+        for bad_id in &eval.non_clean_barrier_ids {
+            if let Ok(bad_raw) = parse_typed_id(IdKind::Event, bad_id)
+                && !is_acked_id(bad_raw, bad_id)
+            {
+                record_barrier(bad_raw);
+            }
+        }
+
+        let eval_now = self.now_ms.max(now_unix_ms());
+        let eval_srv = self.mls_server_clock.map(|a| a.now_ms());
+        let eval_srv_or_local = eval_srv.unwrap_or(eval_now);
+
+        if let Some(kept_rows) = self
+            .session
+            .state
+            .pending_undecrypted_messages
+            .get(&self.channel_id)
+        {
+            for m in kept_rows {
+                if crate::mls_state::is_staged_burned_pending_entry(m)
+                    || eval.clean_displayed_ids.contains(&m.msg_id)
+                    || m.retain_until_ms <= eval_now
+                {
+                    continue;
+                }
+                if let Some(srv_now) = eval_srv
+                    && m.kept_server_retain_until_ms()
+                        .is_some_and(|dl| srv_now > dl)
+                {
+                    continue;
+                }
+                if let Ok(wire) =
+                    serde_json::from_slice::<EncryptedGroupMessageViewDto>(&m.wire_dto_json)
+                {
+                    if crate::mls_state::is_dto_hard_or_wire_expired_on_server(
+                        &wire,
+                        eval_srv_or_local,
+                    ) {
+                        continue;
+                    }
+                    if !wire.sender_agent_id.is_empty()
+                        && wire.sender_agent_id == self.session.self_agent_id
+                    {
+                        continue;
+                    }
+                }
+                if let Ok(m_raw) = parse_typed_id(IdKind::Event, &m.msg_id)
+                    && !is_acked_id(m_raw, &m.msg_id)
+                {
+                    record_barrier(m_raw);
+                }
+            }
+        }
+
+        let (rec_path, _) =
+            crate::inbox_recovery::resolve_inbox_recovery_paths(&self.keystore_path);
+        if rec_path.exists() {
+            if self.mls_rec_agent_id.is_empty() || self.mls_rec_device_id.is_empty() {
+                return None;
+            }
+            let rec_ctx = crate::inbox_recovery::InboxRecoveryContext {
+                keystore_path: &self.keystore_path,
+                passphrase: pass,
+                agent_id: &self.mls_rec_agent_id,
+                device_id: &self.mls_rec_device_id,
+                trusted_origin: &self.mls_rec_origin,
+                now_ms: eval_now,
+            };
+            let Ok(rec_entries) = crate::inbox_recovery::load_all_recovered_mls_entries_read_only(
+                &rec_ctx,
+                Some(&mut self.recovery_key_cache),
+            ) else {
+                // Fail closed if `inbox-filtered-recovery.enc` exists but could not be inspected.
+                return None;
+            };
+            for rec in rec_entries {
+                if rec.channel_id != self.channel_id
+                    || eval.clean_displayed_ids.contains(&rec.wire.msg_id)
+                {
+                    continue;
+                }
+                let eff_dl = crate::inbox_recovery::mls_entry_effective_retain_until_ms(
+                    &rec, eval_now, eval_srv,
+                );
+                if eval_now >= eff_dl {
+                    continue;
+                }
+                if !rec.wire.sender_agent_id.is_empty()
+                    && rec.wire.sender_agent_id == self.session.self_agent_id
+                {
+                    continue;
+                }
+                if let Ok(rec_raw) = parse_typed_id(IdKind::Event, &rec.wire.msg_id)
+                    && !is_acked_id(rec_raw, &rec.wire.msg_id)
+                {
+                    record_barrier(rec_raw);
+                }
+            }
+        }
+
+        let mut last_clean_raw: Option<u64> = None;
+        for (fresh_raw, fresh_id) in &eval.context.fresh_wire_items {
+            if min_barrier_raw.is_some_and(|b| *fresh_raw >= b) {
+                break;
+            }
+            if eval.clean_displayed_ids.contains(fresh_id.as_str()) {
+                last_clean_raw = Some(*fresh_raw);
+            } else if let Some(target_id) = eval.context.fresh_reaction_targets.get(fresh_id) {
+                let target_shown_here = eval.clean_displayed_ids.contains(target_id.as_str());
+                let target_proven_earlier = eval.context.earlier_cached_targets.contains(target_id)
+                    && eval.context.prev_foreground_read_raw.is_some_and(|prev| {
+                        parse_typed_id(IdKind::Event, target_id).is_ok_and(|t_raw| t_raw <= prev)
+                    });
+                let orphan_shown_json = eval.orphan_reaction_ids_json.contains(fresh_id.as_str());
+                if target_shown_here || target_proven_earlier || orphan_shown_json {
+                    last_clean_raw = Some(*fresh_raw);
+                } else {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        last_clean_raw
+    }
 }
 
 /// Output of one page ingestion through the single shared group/DM decrypt step (doc 05 §4.3).
@@ -1910,7 +2079,7 @@ fn cache_decrypted_mls_message_if_eligible(
     if msg.delete_after_read_ms == Some(0) {
         return false;
     }
-    let base_exp = (msg.expires_at_ms > 0).then(|| match server_now_at_fetch {
+    let wire_exp = (msg.expires_at_ms > 0).then(|| match server_now_at_fetch {
         Some(srv_now) => crate::inbox_recovery::translate_server_deadline_to_local(
             msg.expires_at_ms,
             srv_now,
@@ -1919,6 +2088,12 @@ fn cache_decrypted_mls_message_if_eligible(
         .min(now.saturating_add(90 * 86_400_000)),
         None => msg.expires_at_ms,
     });
+    let hard_exp = crate::mls_state::hard_expiry_local_deadline_ms(msg, now, server_now_at_fetch);
+    let base_exp = match (wire_exp, hard_exp) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, b) => b,
+    };
     let cached_exp = match (base_exp, msg.delete_after_read_ms) {
         (Some(exp), Some(dar)) => Some(exp.min(now.saturating_add(dar))),
         (None, Some(dar)) => Some(now.saturating_add(dar)),
@@ -1956,25 +2131,30 @@ fn compute_effective_output_deadline(
     if rec_deadline.is_some() {
         return rec_deadline;
     }
-    if wire.delete_after_read_ms == Some(0) {
-        return None;
-    }
-    let base_exp = (wire.expires_at_ms > 0).then(|| match mls_server_clock {
+    let translate_srv = |srv_ts: u64| match mls_server_clock {
         Some(anchor) => crate::inbox_recovery::translate_server_deadline_to_local(
-            wire.expires_at_ms,
+            srv_ts,
             anchor.now_ms(),
             rec_check_now,
         ),
         None => match server_now_at_fetch {
-            Some(srv_now) => crate::inbox_recovery::translate_server_deadline_to_local(
-                wire.expires_at_ms,
-                srv_now,
-                now,
-            ),
-            None => wire.expires_at_ms,
+            Some(srv_now) => {
+                crate::inbox_recovery::translate_server_deadline_to_local(srv_ts, srv_now, now)
+            }
+            None => srv_ts,
         },
-    });
-    match (base_exp, wire.delete_after_read_ms) {
+    };
+    let hard_exp = crate::mls_state::hard_expiry_server_deadline_ms(wire).map(translate_srv);
+    if wire.delete_after_read_ms == Some(0) {
+        return hard_exp;
+    }
+    let base_exp = (wire.expires_at_ms > 0).then(|| translate_srv(wire.expires_at_ms));
+    let min_base_hard = match (base_exp, hard_exp) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, b) => b,
+    };
+    match (min_base_hard, wire.delete_after_read_ms) {
         (Some(exp), Some(dar)) => Some(exp.min(now.saturating_add(dar))),
         (None, Some(dar)) => Some(now.saturating_add(dar)),
         (exp, None) => exp,
@@ -2068,11 +2248,22 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
     let now_pre = now_unix_ms();
     // Prune locally expired kept rows before computing available capacity so expired items never
     // trigger false `no_space`, while recording expired set-aside ciphertexts as
-    // `expired_undecrypted`.
+    // `expired_undecrypted` and marking state dirty whenever any kept row is removed.
+    let kept_pre_len = session
+        .state
+        .pending_undecrypted_messages
+        .get(channel_id)
+        .map_or(0, Vec::len);
     let mut expired_undecrypted_ids = session
         .state
         .prune_expired_kept_for_channel_reporting(channel_id, now_pre, None);
-    let state_mutated_pre = !expired_undecrypted_ids.is_empty();
+    let kept_after_pre_len = session
+        .state
+        .pending_undecrypted_messages
+        .get(channel_id)
+        .map_or(0, Vec::len);
+    let state_mutated_pre =
+        !expired_undecrypted_ids.is_empty() || kept_after_pre_len < kept_pre_len;
 
     let topic_filtered_pre = args.topic.is_some();
     let local_pending_pre = session
@@ -2480,7 +2671,8 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
                             recovery_key_cache,
                             mls_server_clock,
                             dm_opening_rendered_dm_id,
-                            foreground_proof_raw: None,
+                            dm_id: target.dm_id().map(str::to_string),
+                            foreground_proof_eval: None,
                             now_ms: now_pre,
                             step1_failed: false,
                         },
@@ -2752,12 +2944,22 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
 
     // Re-prune expired kept rows with authoritative server clock now available.
     if server_now_at_fetch.is_some() {
+        let kept_before_srv_len = session
+            .state
+            .pending_undecrypted_messages
+            .get(channel_id)
+            .map_or(0, Vec::len);
         let more_expired = session.state.prune_expired_kept_for_channel_reporting(
             channel_id,
             now,
             server_now_at_fetch,
         );
-        if !more_expired.is_empty() {
+        let kept_after_srv_len = session
+            .state
+            .pending_undecrypted_messages
+            .get(channel_id)
+            .map_or(0, Vec::len);
+        if !more_expired.is_empty() || kept_after_srv_len < kept_before_srv_len {
             expired_undecrypted_ids.extend(more_expired);
             state_mutated = true;
         }
@@ -4604,10 +4806,19 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
                 Some(output_deadline.map_or(kept.retain_until_ms, |d| d.min(kept.retain_until_ms)));
         }
         let rec_check_srv = mls_server_clock.map(|a| a.now_ms()).or(server_now_at_fetch);
-        if output_deadline.is_some_and(|d| rec_check_now > d)
+        let hard_srv_dl = crate::mls_state::hard_expiry_server_deadline_ms(&entry.wire);
+        let expired_hard_local = rec_deadline.is_none()
+            && entry.wire.delete_after_read_ms == Some(0)
+            && hard_srv_dl.is_some()
+            && output_deadline.is_some_and(|d| rec_check_now >= d);
+        if expired_hard_local
+            || output_deadline.is_some_and(|d| rec_check_now > d)
             || rec_check_srv
                 .zip(kept_server_dl)
                 .is_some_and(|(s, dl)| s > dl)
+            || rec_check_srv
+                .zip(hard_srv_dl)
+                .is_some_and(|(s, hard)| s >= hard)
         {
             if step1_failed_write_err.is_none() {
                 if session
@@ -4666,10 +4877,18 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
                 // retaining it in the kept set or cache.
                 let post_hook_now = now_unix_ms();
                 let post_hook_srv = mls_server_clock.map(|a| a.now_ms()).or(server_now_at_fetch);
-                if output_deadline.is_some_and(|d| post_hook_now > d)
+                let post_expired_hard_local = rec_deadline.is_none()
+                    && entry.wire.delete_after_read_ms == Some(0)
+                    && hard_srv_dl.is_some()
+                    && output_deadline.is_some_and(|d| post_hook_now >= d);
+                if post_expired_hard_local
+                    || output_deadline.is_some_and(|d| post_hook_now > d)
                     || post_hook_srv
                         .zip(kept_server_dl)
                         .is_some_and(|(s, dl)| s > dl)
+                    || post_hook_srv
+                        .zip(hard_srv_dl)
+                        .is_some_and(|(s, hard)| s >= hard)
                 {
                     if step1_failed_write_err.is_none() {
                         if session
@@ -4918,50 +5137,76 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
                 );
             }
         }
-        let message_server_deadline_ms = kept_server_dl.or_else(|| {
+        let hard_srv_exp = crate::mls_state::hard_expiry_server_deadline_ms(&entry.wire);
+        let computed_srv_dl = {
             let slack = crate::client::HTTP_DATE_TRUNCATION_SLACK_MS;
             if entry.wire.delete_after_read_ms == Some(0) {
-                server_now_at_fetch.map(|s| {
+                let srv_15m = server_now_at_fetch.map(|s| {
                     s.saturating_add(slack)
                         .saturating_add(crate::inbox_recovery::INBOX_RECOVERY_TTL_MS)
-                })
+                });
+                [srv_15m, hard_srv_exp].into_iter().flatten().min()
             } else if let Some(dar) = entry.wire.delete_after_read_ms
                 && dar > 0
             {
                 let dar_dl =
                     server_now_at_fetch.map(|s| s.saturating_add(slack).saturating_add(dar));
-                match (dar_dl, entry.wire.expires_at_ms > 0) {
-                    (Some(d), true) => Some(entry.wire.expires_at_ms.min(d)),
-                    (Some(d), false) => Some(d),
-                    (None, true) => Some(entry.wire.expires_at_ms),
-                    (None, false) => None,
-                }
+                [
+                    dar_dl,
+                    (entry.wire.expires_at_ms > 0).then_some(entry.wire.expires_at_ms),
+                    hard_srv_exp,
+                ]
+                .into_iter()
+                .flatten()
+                .min()
             } else {
-                (entry.wire.expires_at_ms > 0).then_some(entry.wire.expires_at_ms)
+                [
+                    (entry.wire.expires_at_ms > 0).then_some(entry.wire.expires_at_ms),
+                    hard_srv_exp,
+                ]
+                .into_iter()
+                .flatten()
+                .min()
             }
-        });
+        };
+        let message_server_deadline_ms = match (kept_server_dl, computed_srv_dl) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, b) => b,
+        };
         let disappearing = crate::hooks_state::is_group_message_disappearing(
             entry.wire.created_at_ms,
             entry.wire.expires_at_ms,
             entry.wire.delete_after_read_ms,
             entry.wire.expires_in_ms,
         );
-        let dlq_local_deadline_ms = kept_dl.and_then(|k| k.dlq_retain_until_ms).or_else(|| {
-            disappearing.then(|| now.saturating_add(crate::inbox_recovery::INBOX_RECOVERY_TTL_MS))
-        });
-        let dlq_server_deadline_ms =
-            kept_dl
-                .and_then(|k| k.dlq_server_retain_until_ms)
-                .or_else(|| {
-                    disappearing
-                        .then(|| {
-                            server_now_at_fetch.map(|s| {
-                                s.saturating_add(crate::client::HTTP_DATE_TRUNCATION_SLACK_MS)
-                                    .saturating_add(crate::inbox_recovery::INBOX_RECOVERY_TTL_MS)
-                            })
+        let dlq_local_deadline_ms = kept_dl
+            .and_then(|k| k.dlq_retain_until_ms)
+            .or_else(|| {
+                disappearing
+                    .then(|| now.saturating_add(crate::inbox_recovery::INBOX_RECOVERY_TTL_MS))
+            })
+            .map(|dl| {
+                crate::mls_state::hard_expiry_local_deadline_ms(
+                    &entry.wire,
+                    now,
+                    server_now_at_fetch,
+                )
+                .map_or(dl, |h| dl.min(h))
+            });
+        let dlq_server_deadline_ms = kept_dl
+            .and_then(|k| k.dlq_server_retain_until_ms)
+            .or_else(|| {
+                disappearing
+                    .then(|| {
+                        server_now_at_fetch.map(|s| {
+                            s.saturating_add(crate::client::HTTP_DATE_TRUNCATION_SLACK_MS)
+                                .saturating_add(crate::inbox_recovery::INBOX_RECOVERY_TTL_MS)
                         })
-                        .flatten()
-                });
+                    })
+                    .flatten()
+            })
+            .map(|dl| hard_srv_exp.map_or(dl, |h| dl.min(h)));
         output_timer_meta.insert(
             entry.wire.msg_id.clone(),
             MlsOutputTimerMeta {
@@ -5147,6 +5392,7 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
             ks,
             keystore_path: opts.keystore_path.clone(),
             channel_id: channel_id.to_string(),
+            dm_id: target.dm_id().map(str::to_string),
             dm_peer_raw,
             budget_reservation,
             printed_timer_msg_ids,
@@ -5157,7 +5403,7 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
             recovery_key_cache,
             mls_server_clock,
             dm_opening_rendered_dm_id,
-            foreground_proof_raw: None,
+            foreground_proof_eval: None,
             now_ms: now,
             step1_failed: step1_failed_write_err.is_some(),
         },
@@ -5615,54 +5861,45 @@ pub(crate) async fn run_mls_read_with_unread(
         )
     });
 
-    // Steps 4 & 5: record contiguous foreground read proof ONLY when stdout flushed cleanly
-    // across clean `bba.mls.payload.v2` deliveries (Codex Point 5), drop printed timer messages
-    // from the kept set ONLY when stdout flushed cleanly (preserving them on broken pipe for the
-    // next reader), drain inspected recovered messages, and settle `.budget`.
-    let fg_proof_raw = if stdout_ok && let Some(ref fg) = page.fg_proof_context {
-        let clean_displayed_ids: HashSet<&str> = output_items
-            .iter()
-            .filter(|val| {
-                val["schema"].as_str() == Some("bba.mls.payload.v2")
-                    && val["quarantined"].as_bool() != Some(true)
-                    && val["hook_deferred"].as_bool() != Some(true)
-                    && val["decrypt_status"].is_null()
-            })
-            .filter_map(|val| val["msg_id"].as_str())
-            .collect();
-        let orphan_ids_json: HashSet<&str> = if opts.json_output {
-            page.orphan_reactions
-                .iter()
-                .map(|o| o.msg_id.as_str())
-                .collect()
-        } else {
-            HashSet::new()
-        };
-        let mut last_clean_raw: Option<u64> = None;
-        for (fresh_raw, fresh_id) in &fg.fresh_wire_items {
-            if clean_displayed_ids.contains(fresh_id.as_str()) {
-                last_clean_raw = Some(*fresh_raw);
-            } else if let Some(target_id) = fg.fresh_reaction_targets.get(fresh_id) {
-                let target_shown_here = clean_displayed_ids.contains(target_id.as_str());
-                let target_proven_earlier = fg.earlier_cached_targets.contains(target_id)
-                    && fg.prev_foreground_read_raw.is_some_and(|prev| {
-                        parse_typed_id(IdKind::Event, target_id).is_ok_and(|t_raw| t_raw <= prev)
-                    });
-                let orphan_shown_json = orphan_ids_json.contains(fresh_id.as_str());
-                if target_shown_here || target_proven_earlier || orphan_shown_json {
-                    last_clean_raw = Some(*fresh_raw);
-                } else {
-                    break;
-                }
+    // Steps 4 & 5: drop printed timer messages from kept set and drain surfaced recovered
+    // items ONLY when stdout flushed cleanly (preserving them on broken pipe), then compute
+    // contiguous foreground read proof against clean `bba.mls.payload.v2` deliveries and any
+    // surviving unacknowledged local-only barriers before settling `.budget`.
+    let fg_proof_eval = if stdout_ok && let Some(fg_context) = page.fg_proof_context.take() {
+        let mut clean_displayed_ids: BTreeSet<String> = BTreeSet::new();
+        let mut non_clean_barrier_ids: BTreeSet<String> = BTreeSet::new();
+        for val in &output_items {
+            let Some(mid) = val["msg_id"].as_str() else {
+                continue;
+            };
+            let is_clean = val["schema"].as_str() == Some("bba.mls.payload.v2")
+                && val["quarantined"].as_bool() != Some(true)
+                && val["hook_deferred"].as_bool() != Some(true)
+                && val["decrypt_status"].is_null();
+            if is_clean {
+                clean_displayed_ids.insert(mid.to_string());
             } else {
-                break;
+                non_clean_barrier_ids.insert(mid.to_string());
             }
         }
-        last_clean_raw
+        let orphan_reaction_ids_json: BTreeSet<String> = if opts.json_output {
+            page.orphan_reactions
+                .iter()
+                .map(|o| o.msg_id.clone())
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+        Some(ForegroundProofEval {
+            context: fg_context,
+            clean_displayed_ids,
+            non_clean_barrier_ids,
+            orphan_reaction_ids_json,
+        })
     } else {
         None
     };
-    page.commit_handle.set_foreground_proof_raw(fg_proof_raw);
+    page.commit_handle.set_foreground_proof_eval(fg_proof_eval);
     page.commit_handle
         .finish(
             opts,

@@ -339,7 +339,9 @@ fn retire_silent_kept_after_ack(
 }
 
 /// After standalone `hgy inbox --ack all|group:<g>` commits updated markers, retire any
-/// non-`hook_deferred` already-decrypted kept silent timer entries covered by those acked markers.
+/// non-`hook_deferred` already-decrypted kept silent timer entries in `mls-state.enc` AND any
+/// matching silent timer recovery entries in `inbox-filtered-recovery.enc` covered by those acked
+/// markers, strictly preserving unreported gaps.
 fn retire_acked_silent_kept_for_markers(
     opts: &GlobalOpts,
     ks: &LocalKeystoreState,
@@ -349,34 +351,66 @@ fn retire_acked_silent_kept_for_markers(
     if acked_markers.is_empty() {
         return;
     }
-    let Ok(Some(session)) = crate::mls_sync::MlsSession::open_if_exists(opts, ks, pass) else {
-        return;
-    };
     let mut retire_by_group: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (grp_id, (read_id, acked_ids)) in acked_markers {
-        let Some(entries) = session.state.pending_undecrypted_messages.get(grp_id) else {
-            continue;
-        };
-        for entry in entries {
-            if !crate::mls_state::is_staged_burned_pending_entry(entry)
-                && !crate::mls_state::is_past_gen_unreadable_pending_entry(entry)
-                && !entry.hook_deferred
-                && entry.decrypted_plaintext.is_some()
-                && is_event_acked(read_id.as_deref(), acked_ids, &entry.msg_id)
-                && serde_json::from_slice::<EncryptedGroupMessageViewDto>(&entry.wire_dto_json)
-                    .ok()
-                    .is_some_and(|wire| wire.silent && crate::mls_chat::is_timer_mls_message(&wire))
-            {
-                retire_by_group
-                    .entry(grp_id.clone())
-                    .or_default()
-                    .push(entry.msg_id.clone());
+    if let Ok(Some(session)) = crate::mls_sync::MlsSession::open_if_exists(opts, ks, pass) {
+        for (grp_id, (read_id, acked_ids)) in acked_markers {
+            let Some(entries) = session.state.pending_undecrypted_messages.get(grp_id) else {
+                continue;
+            };
+            for entry in entries {
+                if !crate::mls_state::is_staged_burned_pending_entry(entry)
+                    && !crate::mls_state::is_past_gen_unreadable_pending_entry(entry)
+                    && !entry.hook_deferred
+                    && entry.decrypted_plaintext.is_some()
+                    && is_event_acked(read_id.as_deref(), acked_ids, &entry.msg_id)
+                    && serde_json::from_slice::<EncryptedGroupMessageViewDto>(&entry.wire_dto_json)
+                        .ok()
+                        .is_some_and(|wire| {
+                            wire.silent && crate::mls_chat::is_timer_mls_message(&wire)
+                        })
+                {
+                    retire_by_group
+                        .entry(grp_id.clone())
+                        .or_default()
+                        .push(entry.msg_id.clone());
+                }
             }
         }
     }
-    drop(session);
-    if !retire_by_group.is_empty() {
-        retire_silent_kept_after_ack(opts, ks, pass, &retire_by_group, &[]);
+    let mut retire_recovered_ids: Vec<String> = Vec::new();
+    if crate::inbox_recovery::resolve_inbox_recovery_paths(&opts.keystore_path)
+        .0
+        .exists()
+        && let (Some(agent_id), Some(device_id)) = (ks.agent_id.as_deref(), ks.device_id.as_deref())
+    {
+        let trusted_origin = ks
+            .trusted_origin_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| crate::keystore::normalize_server_origin(&opts.server_url));
+        let rec_ctx = crate::inbox_recovery::InboxRecoveryContext {
+            keystore_path: &opts.keystore_path,
+            passphrase: pass,
+            agent_id,
+            device_id,
+            trusted_origin: &trusted_origin,
+            now_ms: crate::hooks_runtime::now_unix_ms(),
+        };
+        if let Ok(all_rec) =
+            crate::inbox_recovery::load_all_recovered_mls_entries_read_only(&rec_ctx, None)
+        {
+            for rec in all_rec {
+                if let Some((read_id, acked_ids)) = acked_markers.get(&rec.channel_id)
+                    && rec.wire.silent
+                    && crate::mls_chat::is_timer_mls_message(&rec.wire)
+                    && is_event_acked(read_id.as_deref(), acked_ids, &rec.wire.msg_id)
+                {
+                    retire_recovered_ids.push(rec.wire.msg_id.clone());
+                }
+            }
+        }
+    }
+    if !retire_by_group.is_empty() || !retire_recovered_ids.is_empty() {
+        retire_silent_kept_after_ack(opts, ks, pass, &retire_by_group, &retire_recovered_ids);
     }
 }
 
@@ -390,6 +424,12 @@ fn apply_unread_scan_persistence(
     for (grp_id, ts) in checked_groups {
         let slot = disk.groups.entry(grp_id.clone()).or_default();
         slot.last_checked_at_ms = slot.last_checked_at_ms.max(*ts);
+        slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+    }
+    for (grp_id, boost_id) in &plan.local_silent_boosts {
+        let slot = disk.groups.entry(grp_id.clone()).or_default();
+        slot.last_local_silent_boost_id =
+            state::pick_higher_event_id(slot.last_local_silent_boost_id.as_deref(), Some(boost_id));
         slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
     }
     // Apply non-acknowledging prefix compaction + default scan-cursor updates across

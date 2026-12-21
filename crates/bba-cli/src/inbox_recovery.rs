@@ -3561,6 +3561,43 @@ pub(crate) fn load_live_burned_mls_entries_read_only(
         .collect()
 }
 
+/// Read-only, ownership-verified loader returning all recovered suppressed MLS group/DM entries
+/// retained in `inbox-filtered-recovery.enc` without modifying or removing the file on disk.
+///
+/// Reuses an optional caller [`InboxRecoveryKeyCache`] so multi-group scans decrypt the recovery
+/// file once per invocation while leaving disk state untouched. Callers apply
+/// [`mls_entry_effective_retain_until_ms`] with their local/server timestamps to filter expired rows.
+pub(crate) fn load_all_recovered_mls_entries_read_only(
+    ctx: &InboxRecoveryContext<'_>,
+    key_cache: Option<&mut InboxRecoveryKeyCache>,
+) -> Result<Vec<RecoveredSuppressedMlsMessage>, CliError> {
+    let (path, lock_path) = resolve_inbox_recovery_paths(ctx.keystore_path);
+    match std::fs::symlink_metadata(&path) {
+        Ok(m) if m.file_type().is_file() => {}
+        Ok(_) => {
+            return Err(CliError::local(
+                ErrorCode::InvalidInput,
+                format!(
+                    "refusing non-regular inbox-recovery file {}",
+                    path.display()
+                ),
+            ));
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => {
+            return Err(CliError::local(
+                ErrorCode::InternalError,
+                format!("stat inbox-recovery {}: {err}", path.display()),
+            ));
+        }
+    }
+    let lock = acquire_recovery_lock(&lock_path)?;
+    let Some(state) = load_recovery_locked(&path, ctx, &lock, None, key_cache)? else {
+        return Ok(Vec::new());
+    };
+    Ok(state.mls_entries)
+}
+
 /// Rotate or remove a prior device's encrypted inbox recovery file during in-place
 /// `hgy device recover`, strictly verifying `(old_agent_id, old_device_id, old_origin)` ownership
 /// under the sibling advisory lock before moving or deleting anything. Never touches foreign

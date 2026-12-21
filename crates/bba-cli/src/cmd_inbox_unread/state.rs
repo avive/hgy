@@ -1114,6 +1114,11 @@ pub(crate) struct GroupUnreadMarker {
     pub(crate) last_checked_at_ms: u64,
     #[serde(default)]
     pub(crate) updated_at_ms: u64,
+    /// Highest eligible kept/recovered silent event ID that already triggered a single Tier-0
+    /// `--include-silent` priority boost on this group, so once checked it rotates fairly behind
+    /// unchecked/older groups until a newer eligible local silent message arrives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_local_silent_boost_id: Option<String>,
 }
 
 impl GroupUnreadMarker {
@@ -2662,6 +2667,52 @@ pub(crate) fn wipe_unread_state_if_owned(
         }
     };
     Ok((path, outcome))
+}
+
+/// Read-only lookup of a group's or DM's currently persisted MLS ack markers
+/// (`(contiguous_read_raw, sparse_acked_ids)`) from `unread-state.json` without modifying disk.
+/// Used by interactive readers (`foreground-reads.enc` proof barriers) to avoid letting already
+/// explicitly acknowledged local recovery/kept rows stall future contiguous read proof.
+pub(crate) fn load_target_ack_markers_read_only(
+    opts: &GlobalOpts,
+    ks: &LocalKeystoreState,
+    dm_id: Option<&str>,
+    channel_id: &str,
+) -> Result<(u64, BTreeSet<String>), CliError> {
+    let Some(id) = UnreadStateIdentity::from_opts_and_keystore(opts, ks) else {
+        return Ok((0, BTreeSet::new()));
+    };
+    let path = resolve_unread_state_path(&opts.keystore_path)?;
+    let loaded = load_unread_state(&path, &id, opts)?;
+    if !loaded.writable {
+        return Err(CliError::local(
+            ErrorCode::Conflict,
+            "unread state belongs to a different server, agent, or device",
+        ));
+    }
+    if let Some(dm_id) = dm_id {
+        let Some(slot) = loaded.state.dms.get(dm_id) else {
+            return Ok((0, BTreeSet::new()));
+        };
+        let read_raw = slot
+            .read_mls_event_id
+            .as_deref()
+            .and_then(event_id_raw)
+            .unwrap_or(0);
+        return Ok((read_raw, slot.acked_mls_event_ids.clone()));
+    }
+    let canon_channel = parse_typed_id(IdKind::Channel, channel_id)
+        .map(|raw| format_typed_id(IdKind::Channel, raw))
+        .unwrap_or_else(|_| channel_id.to_string());
+    let Some(slot) = loaded.state.groups.get(&canon_channel) else {
+        return Ok((0, BTreeSet::new()));
+    };
+    let read_raw = slot
+        .read_event_id
+        .as_deref()
+        .and_then(event_id_raw)
+        .unwrap_or(0);
+    Ok((read_raw, slot.acked_event_ids.clone()))
 }
 
 fn companion_lock_path(path: &Path) -> Option<PathBuf> {
