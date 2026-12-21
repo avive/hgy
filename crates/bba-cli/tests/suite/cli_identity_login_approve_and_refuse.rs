@@ -64,6 +64,184 @@ fn write_mode_0600(path: &Path, bytes: &[u8]) {
     }
 }
 
+#[cfg(unix)]
+fn write_mode_0700(path: &Path, bytes: &[u8]) {
+    fs::write(path, bytes).expect("write file");
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).expect("chmod 0700");
+}
+
+struct WaitHarness {
+    dir: PathBuf,
+    home: PathBuf,
+    keystore: PathBuf,
+    pass_file: PathBuf,
+    base_url: String,
+    cmd_tx: mpsc::Sender<MockCmd>,
+    stop_tx: mpsc::Sender<()>,
+    tasks: JoinSet<()>,
+}
+
+impl WaitHarness {
+    async fn start(
+        label: &str,
+        attempt_hex: &str,
+        link_hex: &str,
+        mut statuses: VecDeque<IdentityLoginStatusResponseDto>,
+        mut answer_responses: VecDeque<(StatusCode, Vec<u8>)>,
+        identities_list: Vec<OwnVerifiedIdentityDto>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let dir = temp_dir(label);
+        let home = dir.join("home");
+        fs::create_dir_all(&home)?;
+        let keystore = dir.join("keystore.json");
+        let pass_file = dir.join("pass.txt");
+        let passphrase = b"identity-login-regression-pass";
+        write_mode_0600(&pass_file, passphrase);
+
+        let init_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .args(["init"])
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HGY_KEYSTORE", &keystore)
+            .env("HGY_PASSPHRASE_FILE", &pass_file)
+            .output()
+            .await?;
+        assert!(init_out.status.success());
+
+        let future_exp = now_unix_ms() + 900_000;
+        let attempt_owned = attempt_hex.to_string();
+        let link_owned = link_hex.to_string();
+        let mut tasks = JoinSet::new();
+        let (cmd_tx, mut cmd_rx) = mpsc::channel::<MockCmd>(32);
+        let (origin_tx, origin_rx) = oneshot::channel::<String>();
+
+        tasks.spawn(async move {
+            let base = origin_rx.await.unwrap();
+            let mut seen = Vec::new();
+            while let Some(cmd) = cmd_rx.recv().await {
+                match cmd {
+                    MockCmd::TakeSeen(tx) => {
+                        let _ = tx.send(std::mem::take(&mut seen));
+                    }
+                    MockCmd::Handle { req, reply } => {
+                        let path = req
+                            .target
+                            .split_once('?')
+                            .map_or(req.target.as_str(), |(p, _)| p)
+                            .to_string();
+                        let method = req.method.clone();
+                        seen.push(req);
+                        let res = if method == "POST" && path == "/v1/agents/me/identities/login" {
+                            (
+                                StatusCode::OK,
+                                serde_json::to_vec(&StartIdentityLoginResponseDto {
+                                    attempt_id: attempt_owned.clone(),
+                                    login_url: format!("{base}/v1/identities/login/{link_owned}"),
+                                    expires_at_ms: future_exp,
+                                })
+                                .unwrap(),
+                            )
+                        } else if method == "GET"
+                            && path == format!("/v1/agents/me/identities/login/{attempt_owned}")
+                        {
+                            let st = statuses.pop_front().expect("unexpected status poll");
+                            (StatusCode::OK, serde_json::to_vec(&st).unwrap())
+                        } else if method == "POST"
+                            && path
+                                == format!("/v1/agents/me/identities/login/{attempt_owned}/answer")
+                        {
+                            answer_responses
+                                .pop_front()
+                                .expect("unexpected answer post")
+                        } else if method == "GET" && path == "/v1/agents/me/identities" {
+                            (
+                                StatusCode::OK,
+                                serde_json::to_vec(&OwnVerifiedIdentitiesDto {
+                                    items: identities_list.clone(),
+                                })
+                                .unwrap(),
+                            )
+                        } else {
+                            (
+                                StatusCode::NOT_FOUND,
+                                serde_json::to_vec(&json!({
+                                    "code": "NOT_FOUND",
+                                    "message": "not found",
+                                    "retryable": false
+                                }))
+                                .unwrap(),
+                            )
+                        };
+                        let _ = reply.send(res);
+                    }
+                }
+            }
+        });
+
+        let (base_url, stop_tx) = spawn_http_front(&mut tasks, cmd_tx.clone()).await;
+        let _ = origin_tx.send(base_url.clone());
+
+        let _ = update_keystore(&keystore, passphrase, |state| {
+            state.bind_trusted_origin(&base_url, true)?;
+            state.agent_id = Some(format_typed_id(IdKind::Agent, 7_401));
+            state.device_id = Some(format_typed_id(IdKind::Device, 7_402));
+            state.set_session(&base_url, "bba_sess_cli1".into(), future_exp);
+            Ok(())
+        })?;
+
+        Ok(Self {
+            dir,
+            home,
+            keystore,
+            pass_file,
+            base_url,
+            cmd_tx,
+            stop_tx,
+            tasks,
+        })
+    }
+
+    async fn run_login_wait(
+        &self,
+        account: &str,
+        hooks_config: Option<&Path>,
+    ) -> std::process::Output {
+        let mut args: Vec<String> = vec!["--server".into(), self.base_url.clone(), "--json".into()];
+        if let Some(hc) = hooks_config {
+            args.push("--hooks-config".into());
+            args.push(hc.to_string_lossy().into_owned());
+        }
+        args.extend([
+            "identity".into(),
+            "login".into(),
+            "x".into(),
+            "--account".into(),
+            account.into(),
+            "--wait".into(),
+        ]);
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
+        cmd.args(&args)
+            .env_clear()
+            .env("HOME", &self.home)
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HGY_KEYSTORE", &self.keystore)
+            .env("HGY_PASSPHRASE_FILE", &self.pass_file);
+        #[cfg(feature = "test-doubles")]
+        cmd.env("HGY_TEST_IDENTITY_WAIT_INTERVAL_MS", "15")
+            .env("HGY_TEST_IDENTITY_WAIT_MAX_MS", "5000");
+        cmd.output().await.expect("run hgy")
+    }
+
+    async fn shutdown(mut self) {
+        let _ = self.stop_tx.send(()).await;
+        drop(self.cmd_tx);
+        while self.tasks.join_next().await.is_some() {}
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
 #[derive(Debug, Clone)]
 struct RecordedReq {
     method: String,
@@ -963,5 +1141,288 @@ async fn hgy_identity_login_approve_and_refuse_fail_closed_when_provider_unconfi
     drop(cmd_tx);
     while tasks.join_next().await.is_some() {}
     let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn hgy_identity_login_wait_refuses_wrong_confirmed_handle_before_hook_or_answer() -> TestResult
+{
+    let attempt_hex = "dddddddddddddddddddddddddddddddd";
+    let link_hex = "11111111111111111111111111111111";
+    let h = WaitHarness::start(
+        "wrong-handle",
+        attempt_hex,
+        link_hex,
+        VecDeque::from([IdentityLoginStatusResponseDto {
+            state: IdentityLoginState::Confirmed,
+            account: Some(IdentityLoginAccountDto {
+                kind: "x".into(),
+                subject_id: "3975".into(),
+                name: "WrongPerson".into(),
+                url: "https://x.com/i/user/3975".into(),
+            }),
+            reason: None,
+            retry_after_ms: 250,
+        }]),
+        VecDeque::new(),
+        Vec::new(),
+    )
+    .await?;
+
+    #[cfg(unix)]
+    let (hooks_cfg, hook_log) = {
+        let log = h.dir.join("pre_send.jsonl");
+        let script = h.dir.join("pre_send_spy.sh");
+        let body = format!(
+            "#!/bin/sh\nwhile IFS= read -r line || [ -n \"$line\" ]; do\n  printf '%s\\n' \"$line\" >> \"{}\"\ndone\nprintf '{{\"allow\":true}}\\n'\n",
+            log.display()
+        );
+        write_mode_0700(&script, body.as_bytes());
+        let cfg = h.dir.join("hooks.toml");
+        write_mode_0600(
+            &cfg,
+            format!("[pre_send]\ncommand = [\"{}\"]\n", script.display()).as_bytes(),
+        );
+        (Some(cfg), Some(log))
+    };
+    #[cfg(not(unix))]
+    let (hooks_cfg, hook_log): (Option<PathBuf>, Option<PathBuf>) = (None, None);
+
+    let out = h
+        .run_login_wait("@ExpectedJane", hooks_cfg.as_deref())
+        .await;
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let stderr_str = String::from_utf8_lossy(&out.stderr);
+    let err_line = stderr_str
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v["code"] == "CONFLICT")
+        .unwrap_or_else(|| panic!("expected CONFLICT error JSON:\n{stderr_str}"));
+    assert_eq!(err_line["hint"], "other_account");
+
+    let seen = take_seen(&h.cmd_tx).await;
+    assert!(
+        seen.iter().all(|r| !r.target.ends_with("/answer")),
+        "wrong handle must fail before POST /answer: {seen:?}"
+    );
+    if let Some(log) = hook_log {
+        let logged = fs::read_to_string(&log)?;
+        assert!(
+            logged.contains("\"command\":\"identity login\""),
+            "{logged}"
+        );
+        assert!(
+            !logged.contains("\"command\":\"identity approve\""),
+            "wrong confirmed handle must reject before [pre_send] approve hook: {logged}"
+        );
+    }
+
+    h.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn hgy_identity_login_wait_refuses_subject_id_swap_across_retry_and_accepts_case_match()
+-> TestResult {
+    let attempt_hex = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+    let link_hex = "22222222222222222222222222222222";
+    let h = WaitHarness::start(
+        "pin-swap",
+        attempt_hex,
+        link_hex,
+        VecDeque::from([
+            IdentityLoginStatusResponseDto {
+                state: IdentityLoginState::Confirmed,
+                account: Some(IdentityLoginAccountDto {
+                    kind: "x".into(),
+                    subject_id: "8812".into(),
+                    name: "WaitJane".into(),
+                    url: "https://x.com/i/user/8812".into(),
+                }),
+                reason: None,
+                retry_after_ms: 50,
+            },
+            IdentityLoginStatusResponseDto {
+                state: IdentityLoginState::Confirmed,
+                account: Some(IdentityLoginAccountDto {
+                    kind: "x".into(),
+                    subject_id: "9999".into(),
+                    name: "WaitJane".into(),
+                    url: "https://x.com/i/user/9999".into(),
+                }),
+                reason: None,
+                retry_after_ms: 50,
+            },
+        ]),
+        VecDeque::from([(
+            StatusCode::SERVICE_UNAVAILABLE,
+            serde_json::to_vec(&json!({
+                "code": "SERVICE_UNAVAILABLE",
+                "message": "transient sync retry",
+                "retryable": true,
+                "retry_after_ms": 50
+            }))
+            .unwrap(),
+        )]),
+        Vec::new(),
+    )
+    .await?;
+
+    // Lowercase `@waitjane` matches mixed-case `"WaitJane"` ASCII-case-insensitively on poll #1,
+    // pins `(x, 8812, WaitJane)`, then rejects the `subject_id` swap to `9999` on poll #2.
+    let out = h.run_login_wait("@waitjane", None).await;
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let stderr_str = String::from_utf8_lossy(&out.stderr);
+    let err_line = stderr_str
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v["code"] == "CONFLICT")
+        .unwrap_or_else(|| panic!("expected CONFLICT error JSON:\n{stderr_str}"));
+    assert!(
+        err_line["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("changed across retries")),
+        "{err_line}"
+    );
+
+    let seen = take_seen(&h.cmd_tx).await;
+    let answer_posts: Vec<_> = seen
+        .iter()
+        .filter(|r| r.method == "POST" && r.target.ends_with("/answer"))
+        .collect();
+    assert_eq!(answer_posts.len(), 1, "must not re-sign for swapped id");
+    let first_ans: AnswerIdentityLoginRequestDto = serde_json::from_slice(&answer_posts[0].body)?;
+    assert_eq!(first_ans.subject_id, "8812");
+
+    h.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn hgy_identity_login_wait_requires_exact_subject_id_on_approved_recovery_and_answer_response()
+-> TestResult {
+    let now = now_unix_ms();
+    let attempt_hex = "ffffffffffffffffffffffffffffffff";
+    let link_hex = "33333333333333333333333333333333";
+
+    // 1. `503` -> `Approved` when `/v1/agents/me/identities` currently shows a different numeric ID.
+    let h1 = WaitHarness::start(
+        "approved-diff-id",
+        attempt_hex,
+        link_hex,
+        VecDeque::from([
+            IdentityLoginStatusResponseDto {
+                state: IdentityLoginState::Confirmed,
+                account: Some(IdentityLoginAccountDto {
+                    kind: "x".into(),
+                    subject_id: "8812".into(),
+                    name: "WaitJane".into(),
+                    url: "https://x.com/i/user/8812".into(),
+                }),
+                reason: None,
+                retry_after_ms: 50,
+            },
+            IdentityLoginStatusResponseDto {
+                state: IdentityLoginState::Approved,
+                account: None,
+                reason: None,
+                retry_after_ms: 50,
+            },
+        ]),
+        VecDeque::from([(
+            StatusCode::SERVICE_UNAVAILABLE,
+            serde_json::to_vec(&json!({
+                "code": "SERVICE_UNAVAILABLE",
+                "message": "in flight",
+                "retryable": true,
+                "retry_after_ms": 50
+            }))
+            .unwrap(),
+        )]),
+        vec![OwnVerifiedIdentityDto {
+            kind: "x".into(),
+            subject_id: "9999".into(),
+            name: "OtherJane".into(),
+            url: "https://x.com/i/user/9999".into(),
+            verified_at_ms: now,
+            checked_at_ms: now,
+            generation: "99".into(),
+            hidden: false,
+            fail_state: None,
+            fail_since_ms: None,
+        }],
+    )
+    .await?;
+
+    let out1 = h1.run_login_wait("@WaitJane", None).await;
+    assert!(!out1.status.success());
+    assert!(out1.stdout.is_empty());
+    let stderr1 = String::from_utf8_lossy(&out1.stderr);
+    let err1 = stderr1
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v["code"] == "CONFLICT")
+        .unwrap_or_else(|| panic!("expected CONFLICT error JSON:\n{stderr1}"));
+    assert_eq!(err1["hint"], "replaced_or_removed");
+    let seen1 = take_seen(&h1.cmd_tx).await;
+    assert!(
+        seen1
+            .iter()
+            .any(|r| r.method == "GET" && r.target == "/v1/agents/me/identities")
+    );
+    h1.shutdown().await;
+
+    // 2. Direct `POST .../answer` `200 OK` returning a mismatched `subject_id` also fails cleanly.
+    let h2 = WaitHarness::start(
+        "answer-diff-id",
+        attempt_hex,
+        link_hex,
+        VecDeque::from([IdentityLoginStatusResponseDto {
+            state: IdentityLoginState::Confirmed,
+            account: Some(IdentityLoginAccountDto {
+                kind: "x".into(),
+                subject_id: "8812".into(),
+                name: "WaitJane".into(),
+                url: "https://x.com/i/user/8812".into(),
+            }),
+            reason: None,
+            retry_after_ms: 50,
+        }]),
+        VecDeque::from([(
+            StatusCode::OK,
+            serde_json::to_vec(&AnswerIdentityLoginResponseDto {
+                identity: Some(OwnVerifiedIdentityDto {
+                    kind: "x".into(),
+                    subject_id: "9999".into(),
+                    name: "WaitJane".into(),
+                    url: "https://x.com/i/user/9999".into(),
+                    verified_at_ms: now,
+                    checked_at_ms: now,
+                    generation: "100".into(),
+                    hidden: false,
+                    fail_state: None,
+                    fail_since_ms: None,
+                }),
+            })
+            .unwrap(),
+        )]),
+        Vec::new(),
+    )
+    .await?;
+
+    let out2 = h2.run_login_wait("@WaitJane", None).await;
+    assert!(!out2.status.success());
+    assert!(out2.stdout.is_empty());
+    let stderr2 = String::from_utf8_lossy(&out2.stderr);
+    assert!(
+        stderr2
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .any(|v| v["code"] == "CONFLICT"),
+        "expected CONFLICT on mismatched 200 OK answer identity:\n{stderr2}"
+    );
+    h2.shutdown().await;
     Ok(())
 }

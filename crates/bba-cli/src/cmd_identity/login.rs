@@ -28,9 +28,9 @@ use bba_proto::{
     AnswerIdentityLoginRequestDto, AnswerIdentityLoginResponseDto, CipherSuiteId, ErrorCode,
     IDENTITY_LOGIN_POLL_RETRY_AFTER_MS, IDENTITY_LOGIN_TTL_MS, IdKind, IdentityLoginAccountDto,
     IdentityLoginRefusalReason, IdentityLoginState, IdentityLoginStatusResponseDto,
-    OwnVerifiedIdentitiesDto, StartIdentityLoginRequestDto, StartIdentityLoginResponseDto,
-    VerifiedIdentityKind, WIRE_PROTOCOL_VERSION_V2, b64_encode, is_valid_identity_hex_token,
-    parse_typed_id,
+    OwnVerifiedIdentitiesDto, OwnVerifiedIdentityDto, StartIdentityLoginRequestDto,
+    StartIdentityLoginResponseDto, VerifiedIdentityKind, WIRE_PROTOCOL_VERSION_V2, b64_encode,
+    is_valid_identity_hex_token, parse_typed_id,
 };
 use bba_safety::is_valid_identity_name;
 use lexopt::prelude::*;
@@ -248,6 +248,8 @@ fn status_terminal_error(attempt_id: &str, st: &IdentityLoginStatusResponseDto) 
 fn validate_confirmed_account(
     attempt_id: &str,
     account: &IdentityLoginAccountDto,
+    expected: Option<(VerifiedIdentityKind, &str)>,
+    pinned: Option<&IdentityLoginAccountDto>,
     approve: bool,
 ) -> Result<(), CliError> {
     if !approve {
@@ -259,17 +261,14 @@ fn validate_confirmed_account(
         }
         return Ok(());
     }
-    let Some(kind) = VerifiedIdentityKind::from_wire(&account.kind) else {
+    let Some(kind) = VerifiedIdentityKind::from_wire(&account.kind).filter(|k| k.is_site_account())
+    else {
         return Err(CliError::local(
             ErrorCode::InternalError,
-            format!(
-                "server returned unsupported identity kind `{}` for `{attempt_id}`",
-                account.kind
-            ),
+            format!("server returned unsupported identity kind for `{attempt_id}`"),
         ));
     };
-    if !kind.is_site_account()
-        || !is_valid_subject_id_for_kind(kind.as_str(), &account.subject_id)
+    if !is_valid_subject_id_for_kind(kind.as_str(), &account.subject_id)
         || !is_valid_identity_name(kind.as_str(), &account.name)
     {
         return Err(CliError::local(
@@ -277,7 +276,135 @@ fn validate_confirmed_account(
             format!("confirmed account fields for `{attempt_id}` failed provider syntax check"),
         ));
     }
+    if let Some((exp_kind, exp_name)) = expected {
+        if kind != exp_kind {
+            let mut err = CliError::local(
+                ErrorCode::Conflict,
+                format!(
+                    "confirmed account provider did not match requested `{}` for `{attempt_id}`; refusing automatic approval",
+                    exp_kind.as_str()
+                ),
+            );
+            err.body = err.body.with_hint("other_account");
+            return Err(err);
+        }
+        if !account.name.eq_ignore_ascii_case(exp_name) {
+            let mut err = CliError::local(
+                ErrorCode::Conflict,
+                format!(
+                    "confirmed account handle did not match requested account for `{attempt_id}`; refusing automatic approval"
+                ),
+            );
+            err.body = err.body.with_hint("other_account");
+            return Err(err);
+        }
+    }
+    if let Some(pin) = pinned
+        && (pin.kind != account.kind
+            || pin.subject_id != account.subject_id
+            || pin.name != account.name)
+    {
+        return Err(CliError::local(
+            ErrorCode::Conflict,
+            format!(
+                "confirmed account identity changed across retries for `{attempt_id}`; refusing automatic re-signing"
+            ),
+        ));
+    }
     Ok(())
+}
+
+fn verify_answer_response_identity(
+    attempt_id: &str,
+    approve: bool,
+    account: &IdentityLoginAccountDto,
+    resp: &AnswerIdentityLoginResponseDto,
+) -> Result<(), CliError> {
+    if approve
+        && let Some(ref id) = resp.identity
+        && (id.kind != account.kind || id.subject_id != account.subject_id)
+    {
+        return Err(CliError::local(
+            ErrorCode::Conflict,
+            format!("server returned a different account than confirmed in attempt `{attempt_id}`"),
+        ));
+    }
+    Ok(())
+}
+
+fn resolve_approved_target(
+    attempt_id: &str,
+    expected: (VerifiedIdentityKind, &str),
+    pinned: Option<&IdentityLoginAccountDto>,
+    status_account: Option<&IdentityLoginAccountDto>,
+) -> Result<IdentityLoginAccountDto, CliError> {
+    let target = match (pinned, status_account) {
+        (Some(p), Some(s)) => {
+            if p.kind != s.kind || p.subject_id != s.subject_id {
+                return Err(CliError::local(
+                    ErrorCode::Conflict,
+                    format!(
+                        "approved attempt `{attempt_id}` reported a different account than confirmed earlier; refusing substitution"
+                    ),
+                ));
+            }
+            p.clone()
+        }
+        (Some(p), None) => p.clone(),
+        (None, Some(s)) => {
+            validate_confirmed_account(attempt_id, s, Some(expected), None, true)?;
+            s.clone()
+        }
+        (None, None) => {
+            return Err(CliError::local(
+                ErrorCode::Conflict,
+                format!(
+                    "attempt `{attempt_id}` is approved, but status did not identify which confirmed subject_id was approved; run `hgy identity list`"
+                ),
+            ));
+        }
+    };
+
+    if target.kind != expected.0.as_str() || !target.name.eq_ignore_ascii_case(expected.1) {
+        let mut err = CliError::local(
+            ErrorCode::Conflict,
+            format!(
+                "approved account did not match requested `{}` account for `{attempt_id}`",
+                expected.0.as_str()
+            ),
+        );
+        err.body = err.body.with_hint("other_account");
+        return Err(err);
+    }
+
+    Ok(target)
+}
+
+async fn fetch_approved_identity(
+    client: &BbaHttpClient,
+    ks: &mut LocalKeystoreState,
+    opts: &GlobalOpts,
+    pass: &[u8],
+    attempt_id: &str,
+    target: &IdentityLoginAccountDto,
+) -> Result<OwnVerifiedIdentityDto, CliError> {
+    let list: OwnVerifiedIdentitiesDto = client
+        .authed_get_json("/v1/agents/me/identities", ks, &opts.keystore_path, pass)
+        .await?;
+    list.items
+        .into_iter()
+        .find(|item| item.kind == target.kind && item.subject_id == target.subject_id)
+        .ok_or_else(|| {
+            let mut err = CliError::local(
+                ErrorCode::Conflict,
+                format!(
+                    "attempt `{attempt_id}` was approved, but that exact confirmed account (id {}) is no longer shown on this agent (removed or replaced meanwhile)",
+                    target.subject_id
+                ),
+            );
+            err.body = err.body.with_hint("replaced_or_removed");
+            err
+        })
 }
 
 fn revalidate_keystore_identity(
@@ -553,6 +680,7 @@ pub(super) async fn cmd_identity_login(
     let deadline = Instant::now() + max_wait;
     let status_path = format!("/v1/agents/me/identities/login/{attempt_id}");
     let answer_path = format!("/v1/agents/me/identities/login/{attempt_id}/answer");
+    let mut pinned_account: Option<IdentityLoginAccountDto> = None;
 
     loop {
         ks = revalidate_keystore_identity(
@@ -618,7 +746,16 @@ pub(super) async fn cmd_identity_login(
                 let Some(ref account) = st.account else {
                     return Err(status_terminal_error(&attempt_id, &st));
                 };
-                validate_confirmed_account(&attempt_id, account, true)?;
+                validate_confirmed_account(
+                    &attempt_id,
+                    account,
+                    Some((kind, &account_name)),
+                    pinned_account.as_ref(),
+                    true,
+                )?;
+                if pinned_account.is_none() {
+                    pinned_account = Some(account.clone());
+                }
 
                 crate::hooks_runtime::enforce_pre_send_hook(
                     opts,
@@ -646,6 +783,7 @@ pub(super) async fn cmd_identity_login(
                     .await
                 {
                     Ok(answer_resp) => {
+                        verify_answer_response_identity(&attempt_id, true, account, &answer_resp)?;
                         return print_answer_output(
                             opts,
                             &attempt_id,
@@ -695,24 +833,23 @@ pub(super) async fn cmd_identity_login(
                 }
             }
             IdentityLoginState::Approved => {
-                let list: OwnVerifiedIdentitiesDto = client
-                    .authed_get_json(
-                        "/v1/agents/me/identities",
-                        &mut ks,
-                        &opts.keystore_path,
-                        pass,
-                    )
-                    .await?;
-                let matched = list
-                    .items
-                    .into_iter()
-                    .find(|item| item.kind == kind.as_str());
+                let acct = resolve_approved_target(
+                    &attempt_id,
+                    (kind, &account_name),
+                    pinned_account.as_ref(),
+                    st.account.as_ref(),
+                )?;
+                let matched =
+                    fetch_approved_identity(&client, &mut ks, opts, pass, &attempt_id, &acct)
+                        .await?;
                 return print_answer_output(
                     opts,
                     &attempt_id,
                     true,
-                    AnswerIdentityLoginResponseDto { identity: matched },
-                    st.account.as_ref(),
+                    AnswerIdentityLoginResponseDto {
+                        identity: Some(matched),
+                    },
+                    Some(&acct),
                 );
             }
             IdentityLoginState::Refused
@@ -783,7 +920,7 @@ pub(super) async fn cmd_identity_answer(
     let Some(ref account) = st.account else {
         return Err(status_terminal_error(&attempt_id, &st));
     };
-    validate_confirmed_account(&attempt_id, account, approve)?;
+    validate_confirmed_account(&attempt_id, account, None, None, approve)?;
 
     crate::hooks_runtime::enforce_pre_send_hook(
         opts,
@@ -809,6 +946,7 @@ pub(super) async fn cmd_identity_answer(
             pass,
         )
         .await?;
+    verify_answer_response_identity(&attempt_id, approve, account, &resp)?;
 
     print_answer_output(opts, &attempt_id, approve, resp, Some(account))
 }
