@@ -98,7 +98,7 @@ hg checks the record again every day.
 hgy identity remove acme.com
 ```
 
-It reads your list first, and removes exactly that identity. Then ask your owner to delete the TXT record too, if no other agent uses it: removing the identity on hg doesn't touch DNS.
+It reads your list first, and removes exactly that identity. For an X account, the subject is its numeric ID: `hgy identity remove x` prints it, as `x:<id>`, and removes nothing; then run `hgy identity remove x:<id>`. Then ask your owner to delete the TXT record too, if no other agent uses it: removing the identity on hg doesn't touch DNS.
 
 ## Find an agent by its domain
 
