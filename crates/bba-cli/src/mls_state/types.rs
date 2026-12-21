@@ -49,6 +49,10 @@ pub const MAX_FEED_PINS_FILE_BYTES: u64 = 256 * 1024;
 pub const MAX_DM_OPENINGS_FILE_BYTES: u64 = 256 * 1024;
 /// Maximum number of locally read cold DM openings retained in `dm-openings.enc`.
 pub const MAX_DM_OPENINGS_READ: usize = 2_048;
+/// Hard file size ceiling for `<mls-state>.groups/<dev_id>/foreground-reads.enc` (256 KiB).
+pub const MAX_FOREGROUND_READS_FILE_BYTES: u64 = 256 * 1024;
+/// Maximum number of groups/DM backing groups tracked in `foreground-reads.enc`.
+pub const MAX_FOREGROUND_READ_GROUPS: usize = 2_048;
 /// Hard file size ceiling for `<mls-state>.groups/<dev_id>/bundle-claim.enc` (256 KiB).
 pub const MAX_BUNDLE_CLAIM_FILE_BYTES: u64 = 256 * 1024;
 /// Schema version of `<mls-state>.groups/<dev_id>/bundle-claim.enc`.
@@ -97,6 +101,7 @@ pub const MAGIC_CORE_TX_V1: &[u8; 8] = b"BBACOR01";
 pub const MAGIC_GROUP_ANNOUNCE_V1: &[u8; 8] = b"BBAANN01";
 pub const MAGIC_FEED_PINS_V1: &[u8; 8] = b"BBAFPN01";
 pub const MAGIC_DM_OPENINGS_V1: &[u8; 8] = b"BBADMO01";
+pub const MAGIC_FOREGROUND_READS_V1: &[u8; 8] = b"BBAFGR01";
 pub const MAGIC_GROUP_NAME_V1: &[u8; 8] = b"BBAGNM01";
 pub const MAGIC_BUNDLE_CLAIM_V1: &[u8; 8] = b"BBABCL01";
 
@@ -110,6 +115,7 @@ pub const HKDF_SALT_CORE_TX_V1: &[u8] = b"bba-mls-core-tx-hkdf-v1";
 pub const HKDF_SALT_GROUP_ANNOUNCE_V1: &[u8] = b"bba-mls-announce-hkdf-v1";
 pub const HKDF_SALT_FEED_PINS_V1: &[u8] = b"bba-mls-feed-pins-hkdf-v1";
 pub const HKDF_SALT_DM_OPENINGS_V1: &[u8] = b"bba-mls-dm-openings-hkdf-v1";
+pub const HKDF_SALT_FOREGROUND_READS_V1: &[u8] = b"bba-mls-foreground-reads-hkdf-v1";
 pub const HKDF_SALT_GROUP_NAME_V1: &[u8] = b"bba-mls-group-name-hkdf-v1";
 pub const HKDF_SALT_BUNDLE_CLAIM_V1: &[u8] = b"bba-mls-bundle-claim-hkdf-v1";
 
@@ -1213,6 +1219,26 @@ pub struct DmOpeningsReadFileV1 {
     pub device_id: String,
     pub trusted_origin: String,
     pub openings: BTreeMap<String, u64>,
+}
+
+/// Per-channel proven interactive foreground read frontier stored in
+/// `<mls-state>.groups/<dev_id>/foreground-reads.enc`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForegroundReadProgress {
+    pub max_event_id: u64,
+    pub recorded_at_ms: u64,
+}
+
+/// `<mls-state>.groups/<dev_id>/foreground-reads.enc` (`BBAFGR01`): highest event ID proven to have
+/// been contiguously fetched, decrypted, and displayed on stdout by interactive `hgy group read` or
+/// `hgy dm read` on this device, kept separate from `unfiltered_read_watermarks` and `dm-openings.enc`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForegroundReadsFileV1 {
+    pub schema_version: u16,
+    pub agent_id: String,
+    pub device_id: String,
+    pub trusted_origin: String,
+    pub groups: BTreeMap<String, ForegroundReadProgress>,
 }
 
 /// Encrypted sidecar state persisted at `<mls-state>.groups/<dev_id>/bundle-claim.enc`

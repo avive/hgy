@@ -1711,6 +1711,7 @@ async fn cmd_dm_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     match resolve_dm_for_read(opts, &dm_id).await? {
         ResolvedDmForRead::Active { target, dm } => {
             let mut unread_verified_since = false;
+            let mut unread_explicit_ack_raw = None;
             if unread {
                 let pass = require_passphrase(opts)?;
                 let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
@@ -1719,10 +1720,13 @@ async fn cmd_dm_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     MlsChatTarget::Dm { channel_id, .. }
                     | MlsChatTarget::Channel { channel_id } => Some(channel_id.as_str()),
                 };
-                since = crate::cmd_inbox_unread::state::read_dm_unread_marker(
-                    opts, &mut ks, pass, &client, &dm.dm_id, group_id,
-                )
-                .await?;
+                let (cursor, explicit_ack) =
+                    crate::cmd_inbox_unread::state::read_dm_unread_marker_with_ack(
+                        opts, &mut ks, pass, &client, &dm.dm_id, group_id,
+                    )
+                    .await?;
+                since = cursor;
+                unread_explicit_ack_raw = explicit_ack;
                 unread_verified_since = since.is_some();
             }
             run_mls_read_with_unread(
@@ -1738,6 +1742,7 @@ async fn cmd_dm_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     opening_dm: Some(dm),
                 },
                 unread_verified_since,
+                unread_explicit_ack_raw,
             )
             .await
         }

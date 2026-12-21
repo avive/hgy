@@ -19,19 +19,21 @@ use super::types::{
     ChannelGroupIndexFileV1, ChannelGroupStateFileV1, ChannelMessageSecretsFileV1,
     ChannelMlsResetFileV1, ChannelPendingCommitFileV1, CoreStateTxFileV1, CoreTxGroupTarget,
     DmOpeningsReadFileV1, EXTERNAL_GROUP_STORE_SCHEMA_VERSION, FeedCachePinsFileV1,
-    GroupAnnouncementVerdictsFileV1, GroupNameRecordFileV1, HKDF_SALT_BUNDLE_CLAIM_V1,
-    HKDF_SALT_CORE_TX_V1, HKDF_SALT_DM_OPENINGS_V1, HKDF_SALT_FEED_PINS_V1,
+    ForegroundReadProgress, ForegroundReadsFileV1, GroupAnnouncementVerdictsFileV1,
+    GroupNameRecordFileV1, HKDF_SALT_BUNDLE_CLAIM_V1, HKDF_SALT_CORE_TX_V1,
+    HKDF_SALT_DM_OPENINGS_V1, HKDF_SALT_FEED_PINS_V1, HKDF_SALT_FOREGROUND_READS_V1,
     HKDF_SALT_GROUP_ANNOUNCE_V1, HKDF_SALT_GROUP_INDEX_V1, HKDF_SALT_GROUP_NAME_V1,
     HKDF_SALT_GROUP_PENDING_COMMIT_V1, HKDF_SALT_GROUP_RESET_V1, HKDF_SALT_GROUP_SECRETS_V1,
     HKDF_SALT_GROUP_STATE_V1, LocalMlsStateV2, MAGIC_BUNDLE_CLAIM_V1, MAGIC_CORE_TX_V1,
-    MAGIC_DM_OPENINGS_V1, MAGIC_FEED_PINS_V1, MAGIC_GROUP_ANNOUNCE_V1, MAGIC_GROUP_INDEX_V1,
-    MAGIC_GROUP_NAME_V1, MAGIC_GROUP_PENDING_COMMIT_V1, MAGIC_GROUP_RESET_V1,
+    MAGIC_DM_OPENINGS_V1, MAGIC_FEED_PINS_V1, MAGIC_FOREGROUND_READS_V1, MAGIC_GROUP_ANNOUNCE_V1,
+    MAGIC_GROUP_INDEX_V1, MAGIC_GROUP_NAME_V1, MAGIC_GROUP_PENDING_COMMIT_V1, MAGIC_GROUP_RESET_V1,
     MAGIC_GROUP_SECRETS_V1, MAGIC_GROUP_STATE_V1, MAX_BUNDLE_CLAIM_FILE_BYTES,
     MAX_CORE_TX_FILE_BYTES, MAX_DM_OPENINGS_FILE_BYTES, MAX_DM_OPENINGS_READ,
-    MAX_FEED_PINS_FILE_BYTES, MAX_GROUP_ANNOUNCE_FILE_BYTES, MAX_GROUP_INDEX_FILE_BYTES,
-    MAX_GROUP_NAME_FILE_BYTES, MAX_GROUP_PENDING_COMMIT_FILE_BYTES, MAX_GROUP_RESET_FILE_BYTES,
-    MAX_GROUP_SECRETS_FILE_BYTES, MAX_GROUP_STATE_FILE_BYTES, MLS_STATE_SCHEMA_VERSION,
-    MlsStateError, PendingCommitReplayPayload, PendingLocalMlsCommit, PersistedMlsGroupState,
+    MAX_FEED_PINS_FILE_BYTES, MAX_FOREGROUND_READ_GROUPS, MAX_FOREGROUND_READS_FILE_BYTES,
+    MAX_GROUP_ANNOUNCE_FILE_BYTES, MAX_GROUP_INDEX_FILE_BYTES, MAX_GROUP_NAME_FILE_BYTES,
+    MAX_GROUP_PENDING_COMMIT_FILE_BYTES, MAX_GROUP_RESET_FILE_BYTES, MAX_GROUP_SECRETS_FILE_BYTES,
+    MAX_GROUP_STATE_FILE_BYTES, MLS_STATE_SCHEMA_VERSION, MlsStateError,
+    PendingCommitReplayPayload, PendingLocalMlsCommit, PersistedMlsGroupState,
 };
 use bba_crypto::{
     EXTERNAL_STORE_KEY_FP_LEN, EXTERNAL_STORE_KEY_LEN, MlsAgentClient, MlsGroup,
@@ -71,11 +73,14 @@ const AAD_PREFIX_GROUP_ANNOUNCE: &[u8] = b"bba-mls-announce-v1:";
 const AAD_PREFIX_GROUP_NAME: &[u8] = b"bba-mls-group-name-v1:";
 const AAD_PREFIX_FEED_PINS: &[u8] = b"bba-mls-feed-pins-v1:";
 const AAD_PREFIX_DM_OPENINGS: &[u8] = b"bba-mls-dm-openings-v1:";
+const AAD_PREFIX_FOREGROUND_READS: &[u8] = b"bba-mls-foreground-reads-v1:";
 const AAD_PREFIX_BUNDLE_CLAIM: &[u8] = b"bba-mls-bundle-claim-v1:";
 /// The device's feed-pins file (never matches the orphan-temp sweep, never `.foreign-`).
 const FEED_PINS_FILE_NAME: &str = "feed-pins.enc";
 /// The device's locally read cold DM openings file (`BBADMO01`).
 const DM_OPENINGS_FILE_NAME: &str = "dm-openings.enc";
+/// The device's proven interactive foreground read frontier file (`BBAFGR01`).
+const FOREGROUND_READS_FILE_NAME: &str = "foreground-reads.enc";
 /// The device's encrypted state-bundle claim sidecar (`BBABCL01`).
 pub const BUNDLE_CLAIM_FILE_NAME: &str = "bundle-claim.enc";
 
@@ -140,6 +145,7 @@ fn is_known_group_store_magic(prefix: &[u8]) -> bool {
                 | b"BBAANN01"
                 | b"BBAFPN01"
                 | b"BBADMO01"
+                | b"BBAFGR01"
                 | b"BBAGNM01"
         )
 }
@@ -155,6 +161,7 @@ fn is_group_store_orphan_tmp_name(name: &str) -> bool {
             || name.starts_with(".bba-ann-")
             || name.starts_with(".bba-fpn-")
             || name.starts_with(".bba-dmo-")
+            || name.starts_with(".bba-fgr-")
             || name.starts_with(".bba-gnm-"))
 }
 
@@ -1258,6 +1265,190 @@ impl MlsGroupStore {
             "",
         )?;
         atomic_write_secret_file(&self.device_dir, &path, "dmo", &sealed, "mls dm openings")
+    }
+
+    fn foreground_reads_hkdf_info(&self) -> Vec<u8> {
+        format!(
+            "{}\0{}\0{}\0foreground-reads",
+            self.agent_id, self.device_id, self.trusted_origin
+        )
+        .into_bytes()
+    }
+
+    fn foreground_reads_aad(&self) -> Vec<u8> {
+        let scope = format!(
+            "{}|{}",
+            self.device_id,
+            crate::hooks_state::normalize_origin_key(&self.trusted_origin)
+        );
+        build_scoped_aad(AAD_PREFIX_FOREGROUND_READS, &scope, &self.key_fp)
+    }
+
+    fn open_foreground_reads_raw(
+        &self,
+        raw: &[u8],
+        path: &Path,
+    ) -> Result<Option<ForegroundReadsFileV1>, MlsStateError> {
+        let subkey = self.derive_subkey(
+            HKDF_SALT_FOREGROUND_READS_V1,
+            &self.foreground_reads_hkdf_info(),
+        )?;
+        let aad = self.foreground_reads_aad();
+        match open_binary_container::<ForegroundReadsFileV1>(
+            raw,
+            MAGIC_FOREGROUND_READS_V1,
+            &self.key_fp,
+            &subkey,
+            &aad,
+            path,
+            "mls foreground reads",
+        )? {
+            ContainerOpenOutcome::Ok(file)
+                if file.schema_version == EXTERNAL_GROUP_STORE_SCHEMA_VERSION
+                    && file.agent_id == self.agent_id
+                    && file.device_id == self.device_id
+                    && crate::hooks_state::normalize_origin_key(&file.trusted_origin)
+                        == crate::hooks_state::normalize_origin_key(&self.trusted_origin) =>
+            {
+                Ok(Some(file))
+            }
+            ContainerOpenOutcome::Ok(_) | ContainerOpenOutcome::WrongKeyFingerprint => Ok(None),
+        }
+    }
+
+    fn try_read_foreground_reads(
+        &self,
+        path: &Path,
+    ) -> Result<Option<Option<ForegroundReadsFileV1>>, MlsStateError> {
+        if !self.verify_existing_device_dir()? {
+            return Ok(None);
+        }
+        let Some(raw) = read_bounded_secret_file(
+            path,
+            MAX_FOREGROUND_READS_FILE_BYTES,
+            "mls foreground reads",
+        )?
+        else {
+            return Ok(None);
+        };
+        self.open_foreground_reads_raw(&raw, path).map(Some)
+    }
+
+    /// Return the raw contiguous interactive foreground read event ID proven for `channel_id` on
+    /// this device. Missing, foreign, oversized, or corrupted sidecars return `None` (zero proof).
+    #[must_use]
+    pub fn foreground_read_event_id_raw(&self, channel_id: &str) -> Option<u64> {
+        let Ok(canon) = canonical_group_id(channel_id) else {
+            return None;
+        };
+        let path = self.device_dir.join(FOREGROUND_READS_FILE_NAME);
+        match self.try_read_foreground_reads(&path) {
+            Ok(Some(Some(file))) => file
+                .groups
+                .get(&canon)
+                .map(|p| p.max_event_id)
+                .filter(|&id| id > 0),
+            Ok(None) | Ok(Some(None)) => None,
+            Err(err) => {
+                crate::cli_eprintln!(
+                    "warning: ignoring unreadable foreground reads file {}: {}",
+                    path.display(),
+                    err.message
+                );
+                None
+            }
+        }
+    }
+
+    /// Return the typed canonical `evt_...` foreground read proof for `channel_id`, if any.
+    #[must_use]
+    pub fn foreground_read_event_id(&self, channel_id: &str) -> Option<String> {
+        self.foreground_read_event_id_raw(channel_id)
+            .map(|raw| format_typed_id(IdKind::Event, raw))
+    }
+
+    /// Monotonically record a contiguously displayed interactive `hgy group read` / `hgy dm read`
+    /// frontier for `channel_id`. Refuses to overwrite an existing foreign/corrupt sidecar.
+    pub fn record_foreground_read_proof(
+        &self,
+        channel_id: &str,
+        event_id_raw: u64,
+        recorded_at_ms: u64,
+    ) -> Result<(), MlsStateError> {
+        if event_id_raw == 0 {
+            return Ok(());
+        }
+        let canon = canonical_group_id(channel_id)?;
+        let path = self.device_dir.join(FOREGROUND_READS_FILE_NAME);
+        let mut groups = match self.try_read_foreground_reads(&path)? {
+            Some(Some(file)) => file.groups,
+            Some(None) => {
+                return Err(MlsStateError::new(
+                    ErrorCode::Unauthorized,
+                    format!(
+                        "refusing to overwrite foreign foreground reads file {}",
+                        path.display()
+                    ),
+                ));
+            }
+            None => BTreeMap::new(),
+        };
+        if groups
+            .get(&canon)
+            .is_some_and(|p| p.max_event_id >= event_id_raw)
+        {
+            return Ok(());
+        }
+        groups
+            .entry(canon)
+            .and_modify(|p| {
+                p.max_event_id = p.max_event_id.max(event_id_raw);
+                p.recorded_at_ms = p.recorded_at_ms.max(recorded_at_ms);
+            })
+            .or_insert(ForegroundReadProgress {
+                max_event_id: event_id_raw,
+                recorded_at_ms,
+            });
+        while groups.len() > MAX_FOREGROUND_READ_GROUPS {
+            let Some(oldest_key) = groups
+                .iter()
+                .min_by_key(|(k, p)| (p.recorded_at_ms, (*k).clone()))
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            groups.remove(&oldest_key);
+        }
+        self.ensure_device_dirs()?;
+        let subkey = self.derive_subkey(
+            HKDF_SALT_FOREGROUND_READS_V1,
+            &self.foreground_reads_hkdf_info(),
+        )?;
+        let aad = self.foreground_reads_aad();
+        let file = ForegroundReadsFileV1 {
+            schema_version: EXTERNAL_GROUP_STORE_SCHEMA_VERSION,
+            agent_id: self.agent_id.clone(),
+            device_id: self.device_id.clone(),
+            trusted_origin: self.trusted_origin.clone(),
+            groups,
+        };
+        let sealed = seal_binary_container(
+            MAGIC_FOREGROUND_READS_V1,
+            &self.key_fp,
+            &subkey,
+            &aad,
+            MAX_FOREGROUND_READS_FILE_BYTES,
+            &file,
+            "mls foreground reads",
+            "",
+        )?;
+        atomic_write_secret_file(
+            &self.device_dir,
+            &path,
+            "fgr",
+            &sealed,
+            "mls foreground reads",
+        )
     }
 
     /// Return `<mls-state-filename>.groups/<canonical_device_id>/bundle-claim.enc`.
@@ -3475,6 +3666,7 @@ pub enum RecognizedGroupStoreFile {
     GroupName(String),
     FeedPins,
     DmOpenings,
+    ForegroundReads,
     BundleClaim,
 }
 
@@ -3495,6 +3687,9 @@ pub fn classify_recognized_group_store_file(file_name: &str) -> Option<Recognize
     }
     if file_name == DM_OPENINGS_FILE_NAME {
         return Some(RecognizedGroupStoreFile::DmOpenings);
+    }
+    if file_name == FOREGROUND_READS_FILE_NAME {
+        return Some(RecognizedGroupStoreFile::ForegroundReads);
     }
     if file_name == BUNDLE_CLAIM_FILE_NAME {
         return Some(RecognizedGroupStoreFile::BundleClaim);
@@ -3860,6 +4055,12 @@ impl MlsGroupStore {
                 }
                 matches!(self.open_dm_openings_raw(raw, path), Ok(Some(_)))
             }
+            RecognizedGroupStoreFile::ForegroundReads => {
+                if raw.len() as u64 > MAX_FOREGROUND_READS_FILE_BYTES {
+                    return false;
+                }
+                matches!(self.open_foreground_reads_raw(raw, path), Ok(Some(_)))
+            }
             RecognizedGroupStoreFile::BundleClaim => {
                 if raw.len() as u64 > MAX_BUNDLE_CLAIM_FILE_BYTES {
                     return false;
@@ -4031,6 +4232,9 @@ impl MlsGroupStore {
             RecognizedGroupStoreFile::Index => (MAX_GROUP_INDEX_FILE_BYTES, "mls group index"),
             RecognizedGroupStoreFile::FeedPins => (MAX_FEED_PINS_FILE_BYTES, "mls feed pins"),
             RecognizedGroupStoreFile::DmOpenings => (MAX_DM_OPENINGS_FILE_BYTES, "mls dm openings"),
+            RecognizedGroupStoreFile::ForegroundReads => {
+                (MAX_FOREGROUND_READS_FILE_BYTES, "mls foreground reads")
+            }
             RecognizedGroupStoreFile::BundleClaim => {
                 (MAX_BUNDLE_CLAIM_FILE_BYTES, "mls bundle claim")
             }

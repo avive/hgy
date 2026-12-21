@@ -25,7 +25,7 @@ use crate::keystore::{LocalKeystoreState, normalize_server_origin};
 use crate::mls_state::LocalFileWipeOutcome;
 use crate::mls_sync::MlsSession;
 use crate::stderr_out::{StderrLevel, emit_structured};
-use crate::watch_stream::{load_following_cursor, load_groups_cursor};
+use crate::watch_stream::load_following_cursor;
 use bba_crypto::sha384;
 use bba_proto::{
     ErrorCode, HEADER_EPOCH_PRUNED, IdKind, MlsCommitViewDto, format_typed_id, parse_typed_id,
@@ -2099,8 +2099,10 @@ pub(crate) fn load_unread_state(
     }
 }
 
-/// Seed cold-start read watermarks strictly from `watch-cursor.json.{following,groups}` (read-only).
-/// Never seeds from `mls-state.enc` fetch watermarks so an interrupted MLS sync can never promote
+/// Seed cold-start read watermarks strictly from `watch-cursor.json.following` (read-only).
+/// Never seeds group unread markers from `watch-cursor.json.groups` (`hgy watch` is a background
+/// daemon whose cursor must never promote unread or suppressed-silent group items to read) and
+/// never seeds from `mls-state.enc` fetch watermarks so an interrupted MLS sync can never promote
 /// fetched-but-unseen messages to read.
 fn seed_cold_start(state: &mut UnreadStateFile, id: &UnreadStateIdentity) {
     let default_watch = WatchDaemonConfig::default();
@@ -2112,19 +2114,6 @@ fn seed_cold_start(state: &mut UnreadStateFile, id: &UnreadStateIdentity) {
     ) {
         state.following.read_event_id =
             pick_higher_event_id(state.following.read_event_id.as_deref(), Some(&cur));
-    }
-    let watch_groups = load_groups_cursor(
-        &default_watch.groups_cursor_path,
-        &id.server_url,
-        &id.agent_id,
-        &id.device_id,
-    );
-    for (gid, entry) in watch_groups {
-        if let Some(last_id) = entry.last_msg_id {
-            let slot = state.groups.entry(gid).or_default();
-            slot.read_event_id =
-                pick_higher_event_id(slot.read_event_id.as_deref(), Some(&last_id));
-        }
     }
 }
 
@@ -2285,23 +2274,26 @@ async fn resolve_epoch_safe_unread_cursor(
     }
 }
 
-/// Resolve the safe read-only `--unread` cursor for one DM (`hgy dm read --unread`).
+/// Resolve the safe read-only `--unread` cursor and contiguous explicit ack watermark for one DM
+/// (`hgy dm read --unread`).
 ///
-/// Starts right after the saved explicit-ack MLS marker (`read_mls_event_id`) when no epoch
-/// commit lies between this device's contiguous MLS read cursor and that marker; otherwise (or
-/// when this device has not read the DM yet) falls back to the device cursor so unacked messages
-/// and MLS epoch commits are never skipped. Read-only; never mutates `unread-state.json` or
+/// Returns `(cursor_since, contiguous_explicit_ack_raw)` where `contiguous_explicit_ack_raw` is
+/// parsed strictly from `DmUnreadMarker::read_mls_event_id` (never `default_read_event_id` or
+/// sparse `acked_mls_event_ids`). Starts right after `read_mls_event_id` when no epoch commit
+/// lies between this device's contiguous MLS read cursor and that marker; otherwise (or when this
+/// device has not read the DM yet) falls back to the device cursor so unacked messages and MLS
+/// epoch commits are never skipped. Read-only; never mutates `unread-state.json` or
 /// `mls-state.enc`.
-pub(crate) async fn read_dm_unread_marker(
+pub(crate) async fn read_dm_unread_marker_with_ack(
     opts: &GlobalOpts,
     ks: &mut LocalKeystoreState,
     passphrase: &[u8],
     client: &BbaHttpClient,
     dm_id: &str,
     group_id: Option<&str>,
-) -> Result<Option<String>, CliError> {
+) -> Result<(Option<String>, Option<u64>), CliError> {
     let Some(id) = UnreadStateIdentity::from_opts_and_keystore(opts, ks) else {
-        return Ok(None);
+        return Ok((None, None));
     };
     let path = resolve_unread_state_path(&opts.keystore_path)?;
     let loaded = load_unread_state(&path, &id, opts)?;
@@ -2310,33 +2302,41 @@ pub(crate) async fn read_dm_unread_marker(
         .and_then(|m| m.read_mls_event_id.as_deref())
         .map(str::to_owned)
     else {
-        return Ok(None);
+        return Ok((None, None));
     };
+    let explicit_ack_raw = parse_typed_id(IdKind::Event, &ack_id)
+        .ok()
+        .filter(|&r| r > 0);
     let Some(grp_id) = group_id
         .map(str::to_owned)
         .or_else(|| dm_slot.and_then(|m| m.group_id.clone()))
     else {
-        return Ok(None);
+        return Ok((None, explicit_ack_raw));
     };
-    resolve_epoch_safe_unread_cursor(opts, ks, passphrase, client, &grp_id, &ack_id).await
+    let cursor =
+        resolve_epoch_safe_unread_cursor(opts, ks, passphrase, client, &grp_id, &ack_id).await?;
+    Ok((cursor, explicit_ack_raw))
 }
 
-/// Resolve the safe read-only `--unread` cursor for one group (`hgy group read --unread`).
+/// Resolve the safe read-only `--unread` cursor and contiguous explicit ack watermark for one
+/// group (`hgy group read --unread`).
 ///
-/// Starts right after the saved explicit-ack watermark (`read_event_id`) when no epoch commit
-/// lies between this device's contiguous MLS read cursor and that marker; otherwise (or when this
+/// Returns `(cursor_since, contiguous_explicit_ack_raw)` where `contiguous_explicit_ack_raw` is
+/// parsed strictly from `GroupUnreadMarker::read_event_id` (never `default_read_event_id` or
+/// sparse `acked_event_ids`). Starts right after `read_event_id` when no epoch commit lies
+/// between this device's contiguous MLS read cursor and that marker; otherwise (or when this
 /// device has not read the group yet) falls back to the device cursor so unacked messages and MLS
 /// epoch commits are never skipped. Read-only; never mutates `unread-state.json` or
 /// `mls-state.enc`.
-pub(crate) async fn read_group_unread_marker(
+pub(crate) async fn read_group_unread_marker_with_ack(
     opts: &GlobalOpts,
     ks: &mut LocalKeystoreState,
     passphrase: &[u8],
     client: &BbaHttpClient,
     group_id: &str,
-) -> Result<Option<String>, CliError> {
+) -> Result<(Option<String>, Option<u64>), CliError> {
     let Some(id) = UnreadStateIdentity::from_opts_and_keystore(opts, ks) else {
-        return Ok(None);
+        return Ok((None, None));
     };
     let path = resolve_unread_state_path(&opts.keystore_path)?;
     let loaded = load_unread_state(&path, &id, opts)?;
@@ -2347,20 +2347,25 @@ pub(crate) async fn read_group_unread_marker(
         .and_then(|m| m.read_event_id.as_deref())
         .map(str::to_owned)
     else {
-        return Ok(None);
+        return Ok((None, None));
     };
-    resolve_epoch_safe_unread_cursor(opts, ks, passphrase, client, group_id, &ack_id).await
+    let explicit_ack_raw = parse_typed_id(IdKind::Event, &ack_id)
+        .ok()
+        .filter(|&r| r > 0);
+    let cursor =
+        resolve_epoch_safe_unread_cursor(opts, ks, passphrase, client, group_id, &ack_id).await?;
+    Ok((cursor, explicit_ack_raw))
 }
 
 /// Record this device's own committed outbound DM message or reaction (`hgy dm send` /
 /// `hgy dm react`) monotonically into `unread-state.json`.
 ///
 /// Advances contiguous `read_mls_event_id` strictly up to `proven_read_mls_event_id` (derived
-/// from this device's `unfiltered_read_watermark`, clamped to `msg_id`, never `last_reported_*`),
-/// records `msg_id` sparsely in `acked_mls_event_ids` when it sits above `read_mls_event_id`, and
-/// sets `opening_acked` only when it was already set or `opening_read_on_device` is `true`
-/// (`dm-openings.enc` recorded a clean render by `hgy dm read`). Best-effort callers warn without
-/// failing the committed send.
+/// from this device's interactive `foreground-reads.enc` sidecar, clamped to `msg_id`, never
+/// `unfiltered_read_watermark` or `last_reported_*`), records `msg_id` sparsely in
+/// `acked_mls_event_ids` when it sits above `read_mls_event_id`, and sets `opening_acked` only
+/// when it was already set or `opening_read_on_device` is `true` (`dm-openings.enc` recorded a
+/// clean render by `hgy dm read`). Best-effort callers warn without failing the committed send.
 #[allow(
     clippy::too_many_arguments,
     reason = "syncs own outbound DM msg_id against proven device read watermark and locally read cold opening"
@@ -2499,9 +2504,10 @@ pub(crate) fn advance_dm_unread_on_own_send(
 /// monotonically into `unread-state.json`.
 ///
 /// Advances contiguous `read_event_id` strictly up to `proven_read_event_id` (derived from this
-/// device's `unfiltered_read_watermark`, clamped to `msg_id`, never `last_reported_*`), and
-/// records `msg_id` sparsely in `acked_event_ids` when it sits above `read_event_id`. Best-effort
-/// callers warn without failing the committed send.
+/// device's interactive `foreground-reads.enc` sidecar, clamped to `msg_id`, never
+/// `unfiltered_read_watermark` or `last_reported_*`), and records `msg_id` sparsely in
+/// `acked_event_ids` when it sits above `read_event_id`. Best-effort callers warn without failing
+/// the committed send.
 pub(crate) fn advance_group_unread_on_own_send(
     opts: &GlobalOpts,
     ks: &LocalKeystoreState,

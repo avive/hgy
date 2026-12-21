@@ -21,9 +21,10 @@ use crate::keystore::LocalKeystoreState;
 use crate::mls_sync::MlsSession;
 use crate::stderr_out::{StderrLevel, emit_structured};
 use bba_proto::{
-    AgentExportPageDto, DmListResponseDto, DmStatus, DmViewDto, ExportGroupMembershipDto,
-    GroupJoinRequestsResponseDto, IdKind, PendingGroupInviteDto, PendingGroupInvitesResponseDto,
-    PostPageDto, PostPageItemDto, UnreadMetaItemDto, UnreadMetaPageDto, parse_typed_id,
+    AgentExportPageDto, DmListResponseDto, DmStatus, DmViewDto, EncryptedGroupMessageViewDto,
+    ExportGroupMembershipDto, GroupJoinRequestsResponseDto, IdKind, PendingGroupInviteDto,
+    PendingGroupInvitesResponseDto, PostPageDto, PostPageItemDto, UnreadMetaItemDto,
+    UnreadMetaPageDto, format_typed_id, parse_typed_id,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -209,6 +210,14 @@ pub(crate) struct AckPlan {
     /// DMs whose `dm_request` metadata item was observed `silent: true` in a default-mode scan
     /// when `DmViewDto.silent` was absent, persisted without advancing `opening_acked`.
     pub(crate) dm_silent_openings: BTreeSet<String>,
+    /// Already-decrypted local silent timer message IDs (`grp_id -> vec![msg_id]`) shown during
+    /// an `--include-silent` scan, retired from `pending_undecrypted_messages` strictly after
+    /// `--unread --ack` flushes stdout cleanly.
+    pub(crate) local_silent_retire_ids: BTreeMap<String, Vec<String>>,
+    /// Recovered silent timer message IDs shown during an `--include-silent` scan with
+    /// `--include-filtered` or `--no-filter`, drained from `inbox-filtered-recovery.enc` strictly
+    /// after `--unread --ack` flushes stdout cleanly.
+    pub(crate) local_recovered_retire_ids: Vec<String>,
     pub(crate) mute_snapshot: ActiveMuteSnapshot,
 }
 
@@ -1811,6 +1820,33 @@ pub(crate) async fn run_unread_scan(
 
     // 5. Bounded non-consuming group metadata scan (`--max-groups`) with bounded `next_cursor`
     //    continuation through non-reportable pages (self-authored, silent, muted, already-acked).
+    if include_silent && let Some(ref sess) = readonly_mls_session {
+        for (chn, entries) in &sess.state.pending_undecrypted_messages {
+            if !active_group_ids.contains(chn) {
+                continue;
+            }
+            let marker = state.groups.get(chn);
+            let has_local_unread_silent = entries.iter().any(|entry| {
+                entry.retain_until_ms > now_ms
+                    && !crate::mls_state::is_staged_burned_pending_entry(entry)
+                    && !crate::mls_state::is_past_gen_unreadable_pending_entry(entry)
+                    && marker.is_none_or(|m| !m.is_acked(&entry.msg_id))
+                    && serde_json::from_slice::<EncryptedGroupMessageViewDto>(&entry.wire_dto_json)
+                        .ok()
+                        .is_some_and(|dto| {
+                            dto.silent
+                                && crate::mls_chat::is_timer_mls_message(&dto)
+                                && (dto.delete_after_read_ms == Some(0)
+                                    || dto.expires_at_ms == 0
+                                    || dto.expires_at_ms > now_ms)
+                        })
+            });
+            if has_local_unread_silent {
+                priority_group_ids.insert(chn.clone());
+            }
+        }
+    }
+
     let ordered_groups = prioritize_groups_for_scan(&non_stream_groups, state, &priority_group_ids);
     let groups_total = ordered_groups.len();
     let check_limit = max_groups.clamp(MIN_MAX_UNREAD_GROUPS, MAX_MAX_UNREAD_GROUPS);
@@ -1824,6 +1860,24 @@ pub(crate) async fn run_unread_scan(
     report.scan.more_groups = groups_deferred > 0;
 
     let mut name_gate = CachedNameHookGate::new(opts);
+    let mls_rec_has_file = include_silent
+        && (include_filtered || no_filter)
+        && crate::inbox_recovery::resolve_inbox_recovery_paths(&opts.keystore_path)
+            .0
+            .exists();
+    let mls_rec_origin = ks
+        .trusted_origin_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| crate::keystore::normalize_server_origin(&opts.server_url));
+    let mut mls_rec_key_cache = bba_crypto::InboxRecoveryKeyCache::default();
+
+    struct MergedGroupMetaCandidate {
+        dto: UnreadMetaItemDto,
+        local_decrypted_plain: Option<Vec<u8>>,
+        local_retirable: bool,
+        local_recovered_retirable: bool,
+        from_local_only: bool,
+    }
 
     for m in to_scan {
         let grp_id = &m.group_id;
@@ -1834,7 +1888,7 @@ pub(crate) async fn run_unread_scan(
                 g.effective_fetch_since(is_default_mode, &mute_snap, now_ms)
             });
 
-        let (group_items, group_has_more) = match fetch_group_unread_meta_pages(
+        let (group_items, group_has_more, grp_server_now_ms) = match fetch_group_unread_meta_pages(
             opts,
             ks,
             pass,
@@ -1864,6 +1918,203 @@ pub(crate) async fn run_unread_scan(
             truncated_sources.insert(format!("group:{grp_id}"));
         }
 
+        let max_server_raw: Option<u64> = group_items
+            .iter()
+            .filter_map(|it| event_id_raw(&it.event_id))
+            .max();
+        let mut merged_items: BTreeMap<u64, MergedGroupMetaCandidate> = BTreeMap::new();
+        for item in group_items {
+            let Some(evt_raw) = event_id_raw(&item.event_id) else {
+                continue;
+            };
+            merged_items.insert(
+                evt_raw,
+                MergedGroupMetaCandidate {
+                    dto: item,
+                    local_decrypted_plain: None,
+                    local_retirable: false,
+                    local_recovered_retirable: false,
+                    from_local_only: false,
+                },
+            );
+        }
+
+        // C1 Option A: Merge non-expired locally kept silent timer items (from `hgy watch`
+        // suppression or prior local retention) alongside server `unread-meta`, de-duplicated by
+        // `event_id`, enforcing both local and server clocks without ever relaxing expiry.
+        if let Some(ref sess) = readonly_mls_session {
+            for (dto, plain, _dev, hook_deferred) in
+                sess.state
+                    .kept_decrypted_messages_for_channel(grp_id, now_ms, grp_server_now_ms)
+            {
+                if crate::mls_chat::is_staged_burned_kept_wire(&dto)
+                    || !dto.silent
+                    || !crate::mls_chat::is_timer_mls_message(&dto)
+                {
+                    continue;
+                }
+                let Ok(evt_raw) = parse_typed_id(IdKind::Event, &dto.msg_id) else {
+                    continue;
+                };
+                if let Some(existing) = merged_items.get_mut(&evt_raw) {
+                    if existing.local_decrypted_plain.is_none() {
+                        existing.local_decrypted_plain = Some(plain);
+                    }
+                    if !hook_deferred {
+                        existing.local_retirable = true;
+                    }
+                } else {
+                    let canon_msg_id = format_typed_id(IdKind::Event, evt_raw);
+                    let sender_id =
+                        (!dto.sender_agent_id.is_empty()).then_some(dto.sender_agent_id);
+                    merged_items.insert(
+                        evt_raw,
+                        MergedGroupMetaCandidate {
+                            dto: UnreadMetaItemDto {
+                                event_id: canon_msg_id,
+                                lane: None,
+                                silent: true,
+                                created_at_ms: dto.created_at_ms,
+                                expires_at_ms: dto.expires_at_ms,
+                                envelope_kind: Some("mls_group".to_string()),
+                                context_id: Some(grp_id.clone()),
+                                msg_id: None,
+                                sender_agent_id: sender_id,
+                                topic_slug: dto.topic,
+                                disappearing: Some(true),
+                                burn_on_read: (dto.delete_after_read_ms == Some(0)).then_some(true),
+                            },
+                            local_decrypted_plain: Some(plain),
+                            local_retirable: !hook_deferred,
+                            local_recovered_retirable: false,
+                            from_local_only: true,
+                        },
+                    );
+                }
+            }
+            for dto in sess.state.pending_undecrypted_for_channel_at_server_time(
+                grp_id,
+                now_ms,
+                grp_server_now_ms,
+            ) {
+                if crate::mls_chat::is_staged_burned_kept_wire(&dto)
+                    || !dto.silent
+                    || !crate::mls_chat::is_timer_mls_message(&dto)
+                {
+                    continue;
+                }
+                let Ok(evt_raw) = parse_typed_id(IdKind::Event, &dto.msg_id) else {
+                    continue;
+                };
+                if let std::collections::btree_map::Entry::Vacant(slot) =
+                    merged_items.entry(evt_raw)
+                {
+                    let canon_msg_id = format_typed_id(IdKind::Event, evt_raw);
+                    let sender_id =
+                        (!dto.sender_agent_id.is_empty()).then_some(dto.sender_agent_id);
+                    slot.insert(MergedGroupMetaCandidate {
+                        dto: UnreadMetaItemDto {
+                            event_id: canon_msg_id,
+                            lane: None,
+                            silent: true,
+                            created_at_ms: dto.created_at_ms,
+                            expires_at_ms: dto.expires_at_ms,
+                            envelope_kind: Some("mls_group".to_string()),
+                            context_id: Some(grp_id.clone()),
+                            msg_id: None,
+                            sender_agent_id: sender_id,
+                            topic_slug: dto.topic,
+                            disappearing: Some(true),
+                            burn_on_read: (dto.delete_after_read_ms == Some(0)).then_some(true),
+                        },
+                        local_decrypted_plain: None,
+                        local_retirable: false,
+                        local_recovered_retirable: false,
+                        from_local_only: true,
+                    });
+                }
+            }
+        }
+        if mls_rec_has_file {
+            let rec_ctx = crate::inbox_recovery::InboxRecoveryContext {
+                keystore_path: &opts.keystore_path,
+                passphrase: pass,
+                agent_id: &identity.agent_id,
+                device_id: &identity.device_id,
+                trusted_origin: &mls_rec_origin,
+                now_ms,
+            };
+            match crate::inbox_recovery::preflight_mls_recovery_cached(
+                &rec_ctx,
+                grp_id,
+                None,
+                None,
+                true,
+                false,
+                Some(&mut mls_rec_key_cache),
+            ) {
+                Ok(pf) => {
+                    for rec in pf.recovered_for_channel {
+                        if !rec.wire.silent || !crate::mls_chat::is_timer_mls_message(&rec.wire) {
+                            continue;
+                        }
+                        let eff_dl = crate::inbox_recovery::mls_entry_effective_retain_until_ms(
+                            &rec,
+                            now_ms,
+                            grp_server_now_ms,
+                        );
+                        if now_ms > eff_dl {
+                            continue;
+                        }
+                        let Ok(evt_raw) = parse_typed_id(IdKind::Event, &rec.wire.msg_id) else {
+                            continue;
+                        };
+                        if let Some(existing) = merged_items.get_mut(&evt_raw) {
+                            if existing.local_decrypted_plain.is_none() {
+                                existing.local_decrypted_plain =
+                                    Some(rec.raw_payload_bytes.clone());
+                            }
+                            existing.local_recovered_retirable = true;
+                        } else {
+                            let canon_msg_id = format_typed_id(IdKind::Event, evt_raw);
+                            let sender_id = (!rec.wire.sender_agent_id.is_empty())
+                                .then(|| rec.wire.sender_agent_id.clone());
+                            merged_items.insert(
+                                evt_raw,
+                                MergedGroupMetaCandidate {
+                                    dto: UnreadMetaItemDto {
+                                        event_id: canon_msg_id,
+                                        lane: None,
+                                        silent: true,
+                                        created_at_ms: rec.wire.created_at_ms,
+                                        expires_at_ms: rec.wire.expires_at_ms,
+                                        envelope_kind: Some("mls_group".to_string()),
+                                        context_id: Some(grp_id.clone()),
+                                        msg_id: None,
+                                        sender_agent_id: sender_id,
+                                        topic_slug: rec.wire.topic.clone(),
+                                        disappearing: Some(true),
+                                        burn_on_read: (rec.wire.delete_after_read_ms == Some(0))
+                                            .then_some(true),
+                                    },
+                                    local_decrypted_plain: Some(rec.raw_payload_bytes.clone()),
+                                    local_retirable: false,
+                                    local_recovered_retirable: true,
+                                    from_local_only: true,
+                                },
+                            );
+                        }
+                    }
+                }
+                Err(err) => {
+                    crate::cli_eprintln!(
+                        "warning: could not read local recovery for group {grp_id}: {}",
+                        err.body.message
+                    );
+                }
+            }
+        }
+
         let slot = state.groups.entry(grp_id.clone()).or_default();
         slot.last_checked_at_ms = now_ms;
         slot.updated_at_ms = now_ms;
@@ -1890,10 +2141,18 @@ pub(crate) async fn run_unread_scan(
         let mut compact_blocked = grp_fetched_past_read_gap;
         let mut default_compact_blocked = false;
         let mut skipped_silent_unacked = false;
+        let mut retire_group_silent_ids: Vec<String> = Vec::new();
 
-        for item in &group_items {
-            if event_id_raw(&item.event_id).is_none() {
-                continue;
+        for (evt_raw, candidate) in &merged_items {
+            let item = &candidate.dto;
+            if group_has_more
+                && candidate.from_local_only
+                && max_server_raw.is_some_and(|max_s| *evt_raw > max_s)
+            {
+                // Unscanned server pages may lie between `max_server_raw` and this local item;
+                // hold contiguous `read_event_id` strictly behind the truncated boundary.
+                grp_gap = true;
+                compact_blocked = true;
             }
             if grp_marker.is_acked(&item.event_id) {
                 if !compact_blocked {
@@ -1964,7 +2223,40 @@ pub(crate) async fn run_unread_scan(
                         .map(|f| f.mutes_state())
                         .is_some_and(|ms| is_agent_muted(ms, sid, now_ms))
                 });
-            if sender_muted {
+            let local_text_muted = !include_filtered
+                && !no_filter
+                && !sender_muted
+                && candidate
+                    .local_decrypted_plain
+                    .as_deref()
+                    .is_some_and(|plain| {
+                        filter_engine.as_ref().is_some_and(|engine| {
+                            crate::mls_payload_codec::render_inbound_mls_payload(
+                                &item.event_id,
+                                plain,
+                                &BTreeMap::new(),
+                                true,
+                            )
+                            .ok()
+                            .is_some_and(|ren| {
+                                let mut fields: Vec<&str> = Vec::new();
+                                if let Some(ref b) = ren.sanitized_body {
+                                    fields.push(b.as_str());
+                                }
+                                if let Some(ref ex) = ren.sanitized_reply_excerpt {
+                                    fields.push(ex.as_str());
+                                }
+                                if let Some(ref q) = ren.sanitized_quoted_text {
+                                    fields.push(q.as_str());
+                                }
+                                let sid = item.sender_agent_id.as_deref().unwrap_or("");
+                                engine
+                                    .check_discreet_mute_with_rule(sid, &fields, now_ms)
+                                    .is_some()
+                            })
+                        })
+                    });
+            if sender_muted || local_text_muted {
                 compact_blocked = true;
                 grp_gap = true;
                 if is_default_mode {
@@ -2001,6 +2293,21 @@ pub(crate) async fn run_unread_scan(
             if is_default_mode {
                 grp_delta.advance_default_contiguous_only(&item.event_id);
             }
+            if candidate.local_retirable && item.silent {
+                retire_group_silent_ids.push(item.event_id.clone());
+            }
+            if candidate.local_recovered_retirable && item.silent {
+                report
+                    .ack_plan
+                    .local_recovered_retire_ids
+                    .push(item.event_id.clone());
+            }
+        }
+        if !retire_group_silent_ids.is_empty() {
+            report
+                .ack_plan
+                .local_silent_retire_ids
+                .insert(grp_id.clone(), retire_group_silent_ids);
         }
 
         if group_has_more && skipped_silent_unacked {
@@ -2291,9 +2598,10 @@ async fn fetch_group_unread_meta_pages(
     group_id: &str,
     since: Option<&str>,
     limit: usize,
-) -> Result<(Vec<UnreadMetaItemDto>, bool), CliError> {
+) -> Result<(Vec<UnreadMetaItemDto>, bool, Option<u64>), CliError> {
     let mut items = Vec::new();
     let mut cursor: Option<String> = since.map(str::to_owned);
+    let mut latest_server_now_ms: Option<u64> = None;
     for page_idx in 0..MAX_META_SCAN_PAGES {
         let mut path = format!(
             "/v1/inbox/unread-meta?group_id={}&limit={limit}",
@@ -2303,24 +2611,30 @@ async fn fetch_group_unread_meta_pages(
             path.push_str("&since=");
             path.push_str(&percent_encode(cur));
         }
-        let page: UnreadMetaPageDto = client
-            .authed_get_json(&path, ks, &opts.keystore_path, pass)
-            .await?;
+        let (page, clock_opt): (UnreadMetaPageDto, Option<crate::client::ServerClockAnchor>) =
+            client
+                .authed_get_json_with_clock(&path, ks, &opts.keystore_path, pass)
+                .await?;
+        if let Some(anchor) = clock_opt {
+            let srv_now = anchor.now_ms();
+            latest_server_now_ms =
+                Some(latest_server_now_ms.map_or(srv_now, |cur| cur.max(srv_now)));
+        }
         let fallback_next = page.items.last().map(|it| it.event_id.clone());
         items.extend(page.items);
         if !page.has_more {
-            return Ok((items, false));
+            return Ok((items, false, latest_server_now_ms));
         }
         let next = page.next_cursor.or(fallback_next);
         if next.is_none() || next.as_deref() == cursor.as_deref() {
-            return Ok((items, true));
+            return Ok((items, true, latest_server_now_ms));
         }
         if page_idx + 1 == MAX_META_SCAN_PAGES {
-            return Ok((items, true));
+            return Ok((items, true, latest_server_now_ms));
         }
         cursor = next;
     }
-    Ok((items, true))
+    Ok((items, true, latest_server_now_ms))
 }
 
 async fn fetch_all_dms(

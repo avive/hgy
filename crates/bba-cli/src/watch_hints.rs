@@ -1770,6 +1770,7 @@ async fn process_one_group_attempt(
         let mut stopped_early = false;
         let mut highest_seen_on_page: Option<String> = None;
         let mut pending_group_steps: Vec<PendingGroupStep> = Vec::new();
+        let mut suppressed_silent_keep: BTreeSet<String> = BTreeSet::new();
 
         for (deadline_opt, val) in page.output_items {
             if *stop_rx.borrow() {
@@ -1873,6 +1874,19 @@ async fn process_one_group_attempt(
                 // do not double-fire or advance past it until that copy finishes.
                 continue;
             }
+            let is_quarantined = val["quarantined"].as_bool() == Some(true);
+            let is_own_device = val["sender_device_id"].as_str() == Some(cfg.device_id.as_str());
+            let is_silent_suppressed =
+                val["silent"].as_bool() == Some(true) && cfg.watch_cfg.suppress_silent;
+            let is_timer =
+                timer_meta.delete_after_read_ms.is_some() || timer_meta.expires_in_ms.is_some();
+            if is_silent_suppressed && !is_quarantined && !is_own_device && is_timer {
+                // C1 Option A: keep non-expired, unquarantined silent timer items suppressed by
+                // `watch` (`suppress_silent = true`) out of Step 4 on EVERY pass (including
+                // repeats, `already_handled`, and `kept_decrypted_rows` merges) until explicitly
+                // read or explicitly acked, or until their own deadline expires.
+                suppressed_silent_keep.insert(mid.clone());
+            }
             if already_handled {
                 if !pending_group_steps.is_empty() {
                     pending_group_steps.push(PendingGroupStep::CursorOnly {
@@ -1889,32 +1903,6 @@ async fn process_one_group_attempt(
                 continue;
             }
 
-            // Skip messages sent from THIS device and silent messages when `suppress_silent` is on.
-            let is_own_device = val["sender_device_id"].as_str() == Some(cfg.device_id.as_str());
-            let is_silent_suppressed =
-                val["silent"].as_bool() == Some(true) && cfg.watch_cfg.suppress_silent;
-            if is_own_device || is_silent_suppressed {
-                if !pending_group_steps.is_empty() {
-                    pending_group_steps.push(PendingGroupStep::CursorOnly {
-                        mid,
-                        hold,
-                        only_advance_if_not_hold: false,
-                    });
-                } else {
-                    let entry = st.cursors.entry(group_id.to_string()).or_default();
-                    let changed = if hold {
-                        entry.record_above_handled(&mid)
-                    } else {
-                        entry.advance_last_msg_id(&mid)
-                    };
-                    if changed {
-                        cursor_dirty = true;
-                    }
-                }
-                continue;
-            }
-
-            let is_quarantined = val["quarantined"].as_bool() == Some(true);
             let pi_warnings: Vec<String> = val["pi_warnings"]
                 .as_array()
                 .map(|arr| {
@@ -1938,7 +1926,8 @@ async fn process_one_group_attempt(
             if is_quarantined {
                 // Unified quarantine rule: retire every replayable copy of this group message
                 // across all stores immediately upon accepting the explicit `[post_decrypt]`
-                // quarantine verdict (independently of whether a callback route exists or succeeds).
+                // quarantine verdict (independently of whether a callback route exists, succeeds,
+                // or is suppressed as silent).
                 let trusted_origin = deferred_commit
                     .ks
                     .trusted_origin_str()
@@ -1979,6 +1968,28 @@ async fn process_one_group_attempt(
                     }
                     break;
                 }
+            }
+
+            // Skip messages sent from THIS device and silent messages when `suppress_silent` is on.
+            if is_own_device || is_silent_suppressed {
+                if !pending_group_steps.is_empty() {
+                    pending_group_steps.push(PendingGroupStep::CursorOnly {
+                        mid,
+                        hold,
+                        only_advance_if_not_hold: false,
+                    });
+                } else {
+                    let entry = st.cursors.entry(group_id.to_string()).or_default();
+                    let changed = if hold {
+                        entry.record_above_handled(&mid)
+                    } else {
+                        entry.advance_last_msg_id(&mid)
+                    };
+                    if changed {
+                        cursor_dirty = true;
+                    }
+                }
+                continue;
             }
 
             let matched_route = cfg
@@ -2274,15 +2285,18 @@ async fn process_one_group_attempt(
 
         // A targeted copy `hgy watch` claimed and is still sending stays kept: if the read here
         // consumed its ratchet first, the claimant reads the message back from the kept set. Its
-        // kept copy still ends at its own deadline.
-        let claimed: BTreeSet<String> = st
+        // kept copy still ends at its own deadline. Likewise any non-expired, unquarantined silent
+        // timer item suppressed by `watch` (`suppress_silent = true`) stays kept until explicitly
+        // read or acked, or until its own deadline expires.
+        let mut keep_out: BTreeSet<String> = st
             .in_flight_inbox
             .iter()
             .filter(|(g, _)| g == group_id)
             .map(|(_, m)| m.clone())
             .collect();
-        if !claimed.is_empty() {
-            deferred_commit.keep_out_of_step4(&claimed);
+        keep_out.extend(suppressed_silent_keep);
+        if !keep_out.is_empty() {
+            deferred_commit.keep_out_of_step4(&keep_out);
         }
         // Complete Step 4 (drop flushed timer messages from kept set) and Step 5 (settle `.budget`).
         deferred_commit

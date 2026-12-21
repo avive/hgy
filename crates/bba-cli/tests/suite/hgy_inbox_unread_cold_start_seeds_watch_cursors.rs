@@ -1,7 +1,7 @@
-//! H11 test 9: Cold-start seeding reads ONLY `watch-cursor.json.{following,groups}` (never
-//! `mls-state.enc` fetch watermarks) so already-watched `following` and group items are not
-//! flooded while an interrupted MLS sync can never silently promote fetched-but-unseen messages
-//! to read.
+//! H11 test 9 (updated for Codex Point 3): Cold-start seeding reads ONLY
+//! `watch-cursor.json.following` (never `watch-cursor.json.groups` and never `mls-state.enc`
+//! fetch watermarks) so already-watched `following` posts are not flooded while background
+//! `hgy watch` group cursors can never promote unread or suppressed-silent group messages to read.
 
 use crate::common::unread_mock_server::{
     TestResult, UnreadMockConfig, UnreadMockServer, make_following_item, make_group_meta_item,
@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 use std::fs;
 
 #[tokio::test]
-async fn inbox_unread_cold_start_seeds_watch_cursors_and_ignores_mls_watermarks() -> TestResult {
+async fn inbox_unread_cold_start_seeds_following_cursor_and_ignores_groups_and_mls_cursors()
+-> TestResult {
     let dir = unread_temp_dir("cold-start-seed")?;
     let peer_id = format_typed_id(IdKind::Agent, 58_001);
     let old_evt = format_typed_id(IdKind::Event, 93_010);
@@ -144,9 +145,10 @@ async fn inbox_unread_cold_start_seeds_watch_cursors_and_ignores_mls_watermarks(
         .find(|g| g["group_id"] == grp_watched)
         .ok_or("missing grp_watched")?;
     assert_eq!(
-        watched["unread_count"], 1,
-        "only message newer than watch-cursor.json.groups should be counted: {parsed}"
+        watched["unread_count"], 2,
+        "cold start must NOT seed unread markers from watch-cursor.json.groups: {parsed}"
     );
+    assert_eq!(watched["first_unread_id"], grp_old_evt, "{parsed}");
     assert_eq!(watched["latest_event_id"], grp_new_evt, "{parsed}");
 
     let unwatched = groups

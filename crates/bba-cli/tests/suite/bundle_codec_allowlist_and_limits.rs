@@ -250,13 +250,24 @@ fn bundle_slot_allowlist_uses_classify_recognized_group_store_file_and_rejects_e
             .unwrap_or_else(|e| panic!("expected valid bundle filename `{name}`: {e}"));
     }
 
-    // Transient core-tx.enc and reserved *.reset.enc are recognized by the store, but MUST be
-    // rejected from state bundles.
+    // Transient `core-tx.enc`, reserved `*.reset.enc`, and local-only `foreground-reads.enc`
+    // are recognized by the store, but MUST be excluded from/rejected inside state bundles.
     let core_tx = classify_recognized_group_store_file("core-tx.enc").expect("core-tx");
     assert!(!is_allowed_bundle_group_store_file(&core_tx));
     assert_eq!(
         validate_bundle_group_store_filename("core-tx.enc")
             .expect_err("core-tx disallowed")
+            .hint
+            .as_deref(),
+        Some("bundle_corrupt")
+    );
+    let fg_reads =
+        classify_recognized_group_store_file("foreground-reads.enc").expect("foreground-reads");
+    assert_eq!(fg_reads, RecognizedGroupStoreFile::ForegroundReads);
+    assert!(!is_allowed_bundle_group_store_file(&fg_reads));
+    assert_eq!(
+        validate_bundle_group_store_filename("foreground-reads.enc")
+            .expect_err("foreground-reads disallowed")
             .hint
             .as_deref(),
         Some("bundle_corrupt")

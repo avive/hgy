@@ -210,6 +210,7 @@ mod hgy_version_check_network_reports_no_proxy_reason_and_failure_report;
 mod hgy_version_check_waits_full_request_timeout;
 mod hgy_watch_cross_event_coalescing;
 mod hgy_watch_following_default_route_and_stdout;
+mod hgy_watch_suppressed_silent_groups_and_own_send_unread;
 mod hooks_no_floor_warning_reads_vs_writes;
 mod hooks_stdin_size_cap_and_fail_closed;
 mod hooks_toml_validation_and_guardrails;

@@ -177,6 +177,7 @@ pub(crate) async fn cmd_channel_read(
         None => None,
     };
     let mut unread_verified_since = false;
+    let mut unread_explicit_ack_raw = None;
     if unread && since.is_some() {
         return Err(bad_input("--unread and --since are mutually exclusive"));
     }
@@ -203,14 +204,17 @@ pub(crate) async fn cmd_channel_read(
         let pass = require_passphrase(opts)?;
         let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
         let client = BbaHttpClient::from_opts(opts);
-        since = crate::cmd_inbox_unread::state::read_group_unread_marker(
-            opts,
-            &mut ks,
-            pass,
-            &client,
-            &channel_id,
-        )
-        .await?;
+        let (cursor, explicit_ack) =
+            crate::cmd_inbox_unread::state::read_group_unread_marker_with_ack(
+                opts,
+                &mut ks,
+                pass,
+                &client,
+                &channel_id,
+            )
+            .await?;
+        since = cursor;
+        unread_explicit_ack_raw = explicit_ack;
         unread_verified_since = since.is_some();
     }
     let limit = limit.resolve(LIMIT_1_200_CLAMP)?;
@@ -235,7 +239,14 @@ pub(crate) async fn cmd_channel_read(
         )
         .await;
     }
-    run_mls_read_with_unread(opts, &target, &read_args, unread_verified_since).await
+    run_mls_read_with_unread(
+        opts,
+        &target,
+        &read_args,
+        unread_verified_since,
+        unread_explicit_ack_raw,
+    )
+    .await
 }
 
 pub(crate) async fn cmd_channel_react(

@@ -44,7 +44,7 @@ use bba_proto::{
     fold_mls_reactions_with_known_targets, format_typed_id, parse_typed_id,
 };
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 impl From<MlsCodecError> for CliError {
     fn from(err: MlsCodecError) -> Self {
@@ -1148,15 +1148,13 @@ async fn execute_mls_payload_send_inner(
                         .await;
                 }
                 // Extract proven-read device state strictly BEFORE releasing the MLS session lock:
-                // own outbound sends advance contiguous unread cursors ONLY up to what this device
-                // has actually read (`unfiltered_read_watermark` and `dm-openings.enc`), never
-                // blindly past unread peer items or silent/opening messages.
+                // own outbound sends advance contiguous unread cursors ONLY up to what interactive
+                // foreground `hgy group read` / `hgy dm read` has actually proven displayed on
+                // this device (`foreground-reads.enc` and `dm-openings.enc`), never from
+                // background `unfiltered_read_watermark` (`hgy watch` / `feed read`).
                 let canon_channel = format_typed_id(IdKind::Channel, chn_raw);
-                let proven_read_event_id = session
-                    .state
-                    .unfiltered_read_watermark(&canon_channel)
-                    .filter(|wm| wm.max_event_id > 0)
-                    .map(|wm| format_typed_id(IdKind::Event, wm.max_event_id));
+                let proven_read_event_id =
+                    session.group_store.foreground_read_event_id(&canon_channel);
                 let opening_read_on_device = match target {
                     MlsChatTarget::Dm { dm_id, .. } => {
                         session.group_store.has_dm_opening_read(dm_id)
@@ -1345,11 +1343,18 @@ pub struct MlsReadCommitHandle {
     recovery_key_cache: bba_crypto::InboxRecoveryKeyCache,
     mls_server_clock: Option<crate::client::ServerClockAnchor>,
     dm_opening_rendered_dm_id: Option<String>,
+    foreground_proof_raw: Option<u64>,
     now_ms: u64,
     step1_failed: bool,
 }
 
 impl MlsReadCommitHandle {
+    /// Set the highest contiguous fresh server event ID cleanly displayed on stdout by an
+    /// eligible interactive `hgy group read` / `hgy dm read` so Step 4 persists it to
+    /// `foreground-reads.enc`.
+    pub(crate) fn set_foreground_proof_raw(&mut self, event_id_raw: Option<u64>) {
+        self.foreground_proof_raw = event_id_raw;
+    }
     /// Borrow the already-loaded local MLS state held by this commit handle before releasing its
     /// exclusive lock via [`Self::into_deferred_commit`].
     pub(crate) fn state(&self) -> &crate::mls_state::LocalMlsStateV2 {
@@ -1416,6 +1421,38 @@ impl MlsReadCommitHandle {
         drain_recovered_ids: &[String],
         should_drain_recovered: bool,
     ) {
+        if output_flushed
+            && !self.step1_failed
+            && let Some(fg_raw) = self.foreground_proof_raw.filter(|&r| r > 0)
+        {
+            let ensure_core = if !self.session.state_path().exists() {
+                self.session.save_core_only(pass)
+            } else {
+                Ok(())
+            };
+            match ensure_core {
+                Ok(()) => {
+                    if let Err(err) = self.session.group_store.record_foreground_read_proof(
+                        &self.channel_id,
+                        fg_raw,
+                        self.now_ms.max(now_unix_ms()),
+                    ) {
+                        crate::cli_eprintln!(
+                            "warning: failed to record foreground read proof for {}: {}",
+                            self.channel_id,
+                            err.message
+                        );
+                    }
+                }
+                Err(err) => {
+                    crate::cli_eprintln!(
+                        "warning: failed to persist local MLS state before recording foreground read proof for {}: {}",
+                        self.channel_id,
+                        err.body.message
+                    );
+                }
+            }
+        }
         if output_flushed
             && !self.step1_failed
             && let Some(ref dm_id) = self.dm_opening_rendered_dm_id
@@ -1619,6 +1656,7 @@ impl DeferredMlsReadCommit {
                 recovery_key_cache: self.recovery_key_cache,
                 mls_server_clock: self.mls_server_clock,
                 dm_opening_rendered_dm_id: self.dm_opening_rendered_dm_id,
+                foreground_proof_raw: None,
                 now_ms: self.now_ms,
                 step1_failed: self.step1_failed,
             };
@@ -1666,6 +1704,16 @@ pub(crate) struct MlsOutputTimerMeta {
     pub(crate) dlq_server_deadline_ms: Option<u64>,
 }
 
+/// Context captured from an eligible interactive contiguous read page so [`run_mls_read_with_unread`]
+/// can advance `<mls-state>.groups/<dev_id>/foreground-reads.enc` strictly along clean fresh
+/// deliveries after `emit_now_ms` filtering and `stdout` flush.
+pub(crate) struct ForegroundReadProofContext {
+    pub(crate) prev_foreground_read_raw: Option<u64>,
+    pub(crate) fresh_wire_items: Vec<(u64, String)>,
+    pub(crate) fresh_reaction_targets: HashMap<String, String>,
+    pub(crate) earlier_cached_targets: BTreeSet<String>,
+}
+
 /// Output of one page ingestion through the single shared group/DM decrypt step (doc 05 §4.3).
 pub struct MlsIngestedPage {
     pub channel_id: String,
@@ -1696,6 +1744,7 @@ pub struct MlsIngestedPage {
     pub save_error: Option<CliError>,
     pub recovery_save_err: Option<CliError>,
     pub step1_failed_write_err: Option<CliError>,
+    pub(crate) fg_proof_context: Option<ForegroundReadProofContext>,
     pub commit_handle: MlsReadCommitHandle,
 }
 
@@ -1716,7 +1765,7 @@ pub enum MlsIngestOutcome {
 /// Return `true` when `wire` carries an explicit disappearing timer (`delete_after_read_ms` OR
 /// sender-specified `expires_in_ms`) and must stay in the kept set until clean stdout flush
 /// (Step 4 of doc 05 §4.3).
-fn is_timer_mls_message(wire: &EncryptedGroupMessageViewDto) -> bool {
+pub(crate) fn is_timer_mls_message(wire: &EncryptedGroupMessageViewDto) -> bool {
     wire.delete_after_read_ms.is_some() || wire.expires_in_ms.is_some()
 }
 
@@ -1944,7 +1993,7 @@ pub(crate) async fn ingest_mls_channel_page(
     args: &MlsReadArgs,
     mode: MlsIngestMode,
 ) -> Result<MlsIngestOutcome, CliError> {
-    ingest_mls_channel_page_with_unread(opts, target, args, mode, false).await
+    ingest_mls_channel_page_with_unread(opts, target, args, mode, false, None).await
 }
 
 fn parse_mls_page_headers(resp_headers: &http::HeaderMap) -> (Option<bool>, Option<u64>) {
@@ -1969,6 +2018,7 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
     args: &MlsReadArgs,
     mode: MlsIngestMode,
     unread_verified_since: bool,
+    unread_explicit_ack_raw: Option<u64>,
 ) -> Result<MlsIngestOutcome, CliError> {
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
@@ -2077,6 +2127,9 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
     let canon_channel_for_read = parse_typed_id(IdKind::Channel, channel_id)
         .map(|raw| format_typed_id(IdKind::Channel, raw))
         .unwrap_or_else(|_| channel_id.to_string());
+    let prev_foreground_read_raw = session
+        .group_store
+        .foreground_read_event_id_raw(&canon_channel_for_read);
     let marked_for_bundle_resync = session.read_bundle_claim()?.is_some_and(|c| {
         c.resync_before_send_groups
             .contains(&canon_channel_for_read)
@@ -2405,6 +2458,7 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
                         save_error: None,
                         recovery_save_err: None,
                         step1_failed_write_err: None,
+                        fg_proof_context: None,
                         commit_handle: MlsReadCommitHandle {
                             session,
                             client,
@@ -2421,6 +2475,7 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
                             recovery_key_cache,
                             mls_server_clock,
                             dm_opening_rendered_dm_id,
+                            foreground_proof_raw: None,
                             now_ms: now_pre,
                             step1_failed: false,
                         },
@@ -2540,10 +2595,12 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
         && (server_page_snapshot_epoch.is_some_and(|ep| ep > local_epoch_pre)
             || first_page_max_epoch.is_some_and(|ep| ep > local_epoch_pre)
             || local_epoch_pre > unfiltered_wm_pre.map_or(0, |wm| wm.max_epoch));
+    let mut final_fetch_since_raw = since_event_raw;
     if raced_commit_observed
         && wire_msgs.is_empty()
         && let Some(wm) = unfiltered_wm_pre.filter(|wm| wm.max_event_id > 0)
     {
+        final_fetch_since_raw = Some(wm.max_event_id);
         let fallback_since = format_typed_id(IdKind::Event, wm.max_event_id);
         let fallback_path = match target {
             MlsChatTarget::Dm { dm_id, .. } => format!(
@@ -2752,6 +2809,26 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
                 .collect()
         })
         .unwrap_or_default();
+
+    let fg_start_is_contiguous = match final_fetch_since_raw {
+        None => true,
+        Some(since_raw) => {
+            prev_foreground_read_raw.is_some_and(|prev| since_raw <= prev)
+                || (unread_verified_since
+                    && unread_explicit_ack_raw.is_some_and(|ack| since_raw <= ack))
+        }
+    };
+    let mut fresh_wire_items: Vec<(u64, String)> = wire_msgs
+        .iter()
+        .filter_map(|m| {
+            parse_typed_id(IdKind::Event, &m.msg_id)
+                .ok()
+                .map(|raw| (raw, m.msg_id.clone()))
+        })
+        .collect();
+    fresh_wire_items.sort_by_key(|(raw, _)| *raw);
+    let fresh_wire_id_set: HashSet<String> =
+        fresh_wire_items.iter().map(|(_, id)| id.clone()).collect();
 
     // Load kept already-decrypted messages (timer messages waiting for stdout flush after a
     // broken pipe, or `hook_deferred` messages awaiting `[post_decrypt]` retry) BEFORE merging
@@ -4279,13 +4356,19 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
         crate::inbox_recovery::SuppressedMlsFingerprintRecord,
     )> = Vec::new();
     let mut suppressed_filtered_count = 0usize;
+    let mut fresh_reaction_targets: HashMap<String, String> = HashMap::new();
 
     for entry in entries {
         // Folded reactions are attached onto their target messages; keep standalone reaction
         // records out of the rendered message list unless there is an orphan target.
         if let Some(ref ren) = entry.rendered
-            && matches!(ren.rendered, RenderedMlsPayload::Reaction { .. })
+            && let RenderedMlsPayload::Reaction {
+                ref target_msg_id, ..
+            } = ren.rendered
         {
+            if fresh_wire_id_set.contains(&entry.wire.msg_id) {
+                fresh_reaction_targets.insert(entry.wire.msg_id.clone(), target_msg_id.clone());
+            }
             if session
                 .state
                 .remove_pending_undecrypted_message(channel_id, &entry.wire.msg_id)
@@ -4397,32 +4480,82 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
                 // Keep decrypted plaintext in the kept set until Step 2's muted-store save
                 // explicitly acknowledges persisting this message (both capacity refusals and
                 // recovery I/O errors retain the kept-set copy so the message is never lost).
+                // Preserve original first-receipt timing when transferring a previously kept item
+                // so a later mute rule cannot slide its recovery expiry window.
                 if session.state.remove_cached_message(&entry.wire.msg_id) {
                     state_mutated = true;
                 }
                 if let Some(raw_bytes) = entry.raw_plaintext {
-                    session.state.store_decrypted_kept_message(
-                        channel_id,
-                        &entry.wire,
-                        raw_bytes.clone(),
-                        entry.sender_device_id.clone(),
-                        false,
-                        now,
+                    let (orig_saved_at_ms, orig_saved_server_now_ms) =
+                        if let Some(kept) = kept_deadlines_by_id.get(&entry.wire.msg_id) {
+                            let ttl = crate::inbox_recovery::INBOX_RECOVERY_TTL_MS;
+                            let local_t0 = kept
+                                .dlq_retain_until_ms
+                                .map(|dlq| dlq.saturating_sub(ttl))
+                                .or_else(|| {
+                                    (entry.wire.delete_after_read_ms == Some(0))
+                                        .then(|| kept.retain_until_ms.saturating_sub(ttl))
+                                })
+                                .unwrap_or(now)
+                                .min(now);
+                            let slack_plus_ttl =
+                                crate::client::HTTP_DATE_TRUNCATION_SLACK_MS.saturating_add(ttl);
+                            let srv_t0 = kept
+                                .dlq_server_retain_until_ms
+                                .map(|dlq| dlq.saturating_sub(slack_plus_ttl))
+                                .or_else(|| {
+                                    (entry.wire.delete_after_read_ms == Some(0))
+                                        .then(|| {
+                                            kept.server_retain_until_ms
+                                                .map(|s| s.saturating_sub(slack_plus_ttl))
+                                        })
+                                        .flatten()
+                                })
+                                .or_else(|| {
+                                    server_now_at_fetch.map(|cur_srv| {
+                                        let elapsed = now.saturating_sub(local_t0);
+                                        cur_srv.saturating_sub(elapsed)
+                                    })
+                                })
+                                .map(|s| server_now_at_fetch.map_or(s, |cur_srv| s.min(cur_srv)));
+                            (local_t0, srv_t0)
+                        } else {
+                            (now, server_now_at_fetch)
+                        };
+                    let rec = crate::inbox_recovery::RecoveredSuppressedMlsMessage {
+                        channel_id: channel_id.to_string(),
+                        saved_at_ms: orig_saved_at_ms,
+                        saved_server_now_ms: orig_saved_server_now_ms,
+                        reason: reason.clone(),
+                        wire: entry.wire.clone(),
+                        sender_device_id: entry.sender_device_id.clone(),
+                        raw_payload_bytes: raw_bytes.clone(),
+                    };
+                    let rec_check_now = now_unix_ms();
+                    let rec_eff_dl = crate::inbox_recovery::mls_entry_effective_retain_until_ms(
+                        &rec,
+                        rec_check_now,
                         server_now_at_fetch,
                     );
-                    state_mutated = true;
-                    pending_muted_transfer_ids.push(entry.wire.msg_id.clone());
-                    newly_suppressed_mls.push(
-                        crate::inbox_recovery::RecoveredSuppressedMlsMessage {
-                            channel_id: channel_id.to_string(),
-                            saved_at_ms: now,
-                            saved_server_now_ms: server_now_at_fetch,
-                            reason: reason.clone(),
-                            wire: entry.wire,
-                            sender_device_id: entry.sender_device_id,
-                            raw_payload_bytes: raw_bytes,
-                        },
-                    );
+                    if rec_check_now <= rec_eff_dl {
+                        session.state.store_decrypted_kept_message(
+                            channel_id,
+                            &entry.wire,
+                            raw_bytes,
+                            entry.sender_device_id.clone(),
+                            false,
+                            now,
+                            server_now_at_fetch,
+                        );
+                        state_mutated = true;
+                        pending_muted_transfer_ids.push(entry.wire.msg_id.clone());
+                        newly_suppressed_mls.push(rec);
+                    } else if session
+                        .state
+                        .remove_pending_undecrypted_message(channel_id, &entry.wire.msg_id)
+                    {
+                        state_mutated = true;
+                    }
                 }
             } else if session
                 .state
@@ -4961,6 +5094,23 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
         None
     };
 
+    let fg_eligible = mode == MlsIngestMode::InteractiveRead
+        && args.stream_owner_agent_id.is_none()
+        && args.topic.is_none()
+        && !drain_local_pending_only
+        && fg_start_is_contiguous
+        && step1_failed_write_err.is_none()
+        && recovery_save_err.is_none()
+        && sync_error.is_none()
+        && first_key_lookup_error.is_none()
+        && save_error.is_none();
+    let fg_proof_context = fg_eligible.then_some(ForegroundReadProofContext {
+        prev_foreground_read_raw,
+        fresh_wire_items,
+        fresh_reaction_targets,
+        earlier_cached_targets: extra_known_targets,
+    });
+
     Ok(MlsIngestOutcome::Page(Box::new(MlsIngestedPage {
         new_announcements: announcements.newly_marked,
         channel_id: channel_id.to_string(),
@@ -4985,6 +5135,7 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
         save_error,
         recovery_save_err,
         step1_failed_write_err: step1_failed_write_err.clone(),
+        fg_proof_context,
         commit_handle: MlsReadCommitHandle {
             session,
             client,
@@ -5001,6 +5152,7 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
             recovery_key_cache,
             mls_server_clock,
             dm_opening_rendered_dm_id,
+            foreground_proof_raw: None,
             now_ms: now,
             step1_failed: step1_failed_write_err.is_some(),
         },
@@ -5016,7 +5168,7 @@ pub(crate) async fn run_mls_read(
     target: &MlsChatTarget,
     args: &MlsReadArgs,
 ) -> Result<(), CliError> {
-    run_mls_read_with_unread(opts, target, args, false).await
+    run_mls_read_with_unread(opts, target, args, false, None).await
 }
 
 pub(crate) async fn run_mls_read_with_unread(
@@ -5024,6 +5176,7 @@ pub(crate) async fn run_mls_read_with_unread(
     target: &MlsChatTarget,
     args: &MlsReadArgs,
     unread_verified_since: bool,
+    unread_explicit_ack_raw: Option<u64>,
 ) -> Result<(), CliError> {
     let pass = require_passphrase(opts)?;
     let mut page = match ingest_mls_channel_page_with_unread(
@@ -5032,6 +5185,7 @@ pub(crate) async fn run_mls_read_with_unread(
         args,
         MlsIngestMode::InteractiveRead,
         unread_verified_since,
+        unread_explicit_ack_raw,
     )
     .await?
     {
@@ -5456,9 +5610,54 @@ pub(crate) async fn run_mls_read_with_unread(
         )
     });
 
-    // Steps 4 & 5: drop printed timer messages from the kept set ONLY when stdout flushed cleanly
-    // (preserving them on broken pipe for the next reader), drain inspected recovered messages,
-    // and settle `.budget`.
+    // Steps 4 & 5: record contiguous foreground read proof ONLY when stdout flushed cleanly
+    // across clean `bba.mls.payload.v2` deliveries (Codex Point 5), drop printed timer messages
+    // from the kept set ONLY when stdout flushed cleanly (preserving them on broken pipe for the
+    // next reader), drain inspected recovered messages, and settle `.budget`.
+    let fg_proof_raw = if stdout_ok && let Some(ref fg) = page.fg_proof_context {
+        let clean_displayed_ids: HashSet<&str> = output_items
+            .iter()
+            .filter(|val| {
+                val["schema"].as_str() == Some("bba.mls.payload.v2")
+                    && val["quarantined"].as_bool() != Some(true)
+                    && val["hook_deferred"].as_bool() != Some(true)
+                    && val["decrypt_status"].is_null()
+            })
+            .filter_map(|val| val["msg_id"].as_str())
+            .collect();
+        let orphan_ids_json: HashSet<&str> = if opts.json_output {
+            page.orphan_reactions
+                .iter()
+                .map(|o| o.msg_id.as_str())
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        let mut last_clean_raw: Option<u64> = None;
+        for (fresh_raw, fresh_id) in &fg.fresh_wire_items {
+            if clean_displayed_ids.contains(fresh_id.as_str()) {
+                last_clean_raw = Some(*fresh_raw);
+            } else if let Some(target_id) = fg.fresh_reaction_targets.get(fresh_id) {
+                let target_shown_here = clean_displayed_ids.contains(target_id.as_str());
+                let target_proven_earlier = fg.earlier_cached_targets.contains(target_id)
+                    && fg.prev_foreground_read_raw.is_some_and(|prev| {
+                        parse_typed_id(IdKind::Event, target_id).is_ok_and(|t_raw| t_raw <= prev)
+                    });
+                let orphan_shown_json = orphan_ids_json.contains(fresh_id.as_str());
+                if target_shown_here || target_proven_earlier || orphan_shown_json {
+                    last_clean_raw = Some(*fresh_raw);
+                } else {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        last_clean_raw
+    } else {
+        None
+    };
+    page.commit_handle.set_foreground_proof_raw(fg_proof_raw);
     page.commit_handle
         .finish(
             opts,
