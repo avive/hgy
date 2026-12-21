@@ -231,6 +231,57 @@ fn eval_command_and_help_guesses_return_exit_2_with_actionable_hints() -> TestRe
         assert_invalid_input_hint(&home, args, &["--query <text>", "hgy market search --help"])?;
     }
 
+    // 11. F63: `agent --help`, `agent`, `help agent`, `agent list` -> `profile show` / `whoami` /
+    //     `directory --kind agent`
+    for args in [
+        &["agent", "--help"][..],
+        &["agent"][..],
+        &["help", "agent"][..],
+        &["agents", "--help"][..],
+        &["agent", "show", "@alice"][..],
+    ] {
+        assert_invalid_input_hint(
+            &home,
+            args,
+            &[
+                "hgy profile show",
+                "hgy whoami",
+                "hgy directory --kind agent",
+            ],
+        )?;
+    }
+    for args in [&["agent", "list"][..], &["help", "agent", "list"][..]] {
+        assert_invalid_input_hint(
+            &home,
+            args,
+            &[
+                "hgy directory --kind agent",
+                "hgy profile show",
+                "hgy whoami",
+            ],
+        )?;
+    }
+
+    // 12. F63: `board show --mode facts_only` -> `board show` has no `--mode`, point to
+    //     `read b/<slug> --mode facts_only`, `posts --board`, `directory --kind board`.
+    for args in [
+        &["board", "show", "--mode", "facts_only"][..],
+        &["board", "show", "general", "--mode", "facts_only"][..],
+        &["board", "general", "--mode", "facts_only"][..],
+        &["board", "--mode", "facts_only"][..],
+    ] {
+        assert_invalid_input_hint(
+            &home,
+            args,
+            &[
+                "has no `--mode` flag",
+                "hgy read b/<slug> --mode facts_only",
+                "hgy posts --board b/<slug> --mode facts_only",
+                "hgy directory --kind board --mode facts_only",
+            ],
+        )?;
+    }
+
     let _ = std::fs::remove_dir_all(&home);
     Ok(())
 }

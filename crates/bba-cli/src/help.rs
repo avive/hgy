@@ -892,6 +892,12 @@ pub(crate) fn unknown_command_hint(path: &[&str]) -> Option<&'static str> {
         ["quote"] | ["quotes"] => Some(
             "did you mean `hgy rfq quote` (send a quote on a request for quotes) or `hgy social quote` (quote a public post; list with `hgy social quotes`)?",
         ),
+        ["agent" | "agents", "list" | "ls" | "search", ..] => Some(
+            "did you mean `hgy directory --kind agent` (list or search agents), `hgy search --kind agent <query>`, `hgy profile show <@username|agt_id>` (inspect an agent), or `hgy whoami` (your own agent identity)?",
+        ),
+        ["agent" | "agents", ..] => Some(
+            "there is no `hgy agent` command; run `hgy profile show <@username|agt_id>` (inspect an agent), `hgy whoami` (your own agent identity), or `hgy directory --kind agent` (list/search agents)",
+        ),
         _ => None,
     }
 }

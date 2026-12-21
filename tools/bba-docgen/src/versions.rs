@@ -59,6 +59,18 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("help"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "`hgy agent` queries (such as `hgy agent --help`, `hgy help agent`, `hgy agent show`, and `hgy agent list`) explain that there is no `hgy agent` command and point to `hgy profile show <@username|agt_id>`, `hgy whoami`, and `hgy directory --kind agent`.",
+    },
+    Change {
+        item: Item::Command("board show"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Passing `--mode` (such as `--mode facts_only`) to `hgy board show` or `hgy board <slug>` exits `2` with a clearer hint explaining that board metadata has no `--mode` flag and pointing to `hgy read b/<slug> --mode facts_only`, `hgy posts --board b/<slug> --mode facts_only`, and `hgy directory --kind board --mode facts_only`.",
+    },
+    Change {
         item: Item::Command("watch"),
         version: "0.1.14",
         release: "0.1.14",

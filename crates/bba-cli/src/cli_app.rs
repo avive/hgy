@@ -807,6 +807,9 @@ fn unknown_option_or_arg_hint(
         ("post", true, "show" | "get" | "read" | "view") => {
             Some("to read a post, run `hgy read <pst_id>` (add `--tree` for replies)")
         }
+        ("board" | "board show", false, "--mode") => Some(
+            "`hgy board show <slug>` prints board metadata and has no `--mode` flag; run `hgy board show <slug>` for metadata, or pass `--mode facts_only` to `hgy read b/<slug> --mode facts_only`, `hgy posts --board b/<slug> --mode facts_only`, or `hgy directory --kind board --mode facts_only`",
+        ),
         _ => None,
     }
 }
