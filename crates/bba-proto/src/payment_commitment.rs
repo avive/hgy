@@ -7,10 +7,14 @@
 //! strictly behind the opt-in `test-doubles` feature.
 
 use crate::mls_payload::MlsMetadataValue;
-use crate::mls_payload::json_raw::is_plain_decimal_u64;
+use crate::mls_payload::json_raw::{
+    DuplicateKeyPolicy, is_json_ws_char, is_plain_decimal_u64, parse_json_plain_u64_scalar,
+    parse_json_string_scalar, split_top_level_json_object_raw,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
+use zeroize::Zeroizing;
 
 /// Required `payment_commitment.type` wire value.
 pub const PAYMENT_COMMITMENT_TYPE: &str = "eip3009_transfer";
@@ -150,7 +154,12 @@ fn normalize_fixed_hex(raw: &str, expected_hex_digits: usize) -> Option<String> 
     if hex.len() != expected_hex_digits || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    Some(format!("0x{}", hex.to_ascii_lowercase()))
+    let mut out = String::with_capacity(raw.len());
+    out.push_str("0x");
+    for b in hex.bytes() {
+        out.push(b.to_ascii_lowercase() as char);
+    }
+    Some(out)
 }
 
 fn validate_non_zero_address(raw: &str) -> Option<String> {
@@ -175,7 +184,7 @@ fn validate_value_string(raw: &str) -> Option<String> {
 }
 
 fn validate_signature_hex(raw: &str) -> Option<String> {
-    let norm = normalize_fixed_hex(raw, 130)?;
+    let mut norm = Zeroizing::new(normalize_fixed_hex(raw, 130)?);
     // Last 2 hex characters encode EIP-712 `v` (65th byte); only EOA values 27 (0x1b) and 28 (0x1c)
     // pass format validation.
     let v_hex = norm.get(130..132)?;
@@ -183,7 +192,7 @@ fn validate_signature_hex(raw: &str) -> Option<String> {
     if v != 27 && v != 28 {
         return None;
     }
-    Some(norm)
+    Some(std::mem::take(&mut *norm))
 }
 
 struct ValidatedCommitmentTerms {
@@ -313,6 +322,34 @@ impl PaymentCommitment {
         let Some(norm_sig) = validate_signature_hex(&self.signature) else {
             return Err(PaymentCommitmentReason::BadSignatureFormat);
         };
+        Ok(Self {
+            commitment_type: terms.commitment_type,
+            network: terms.network,
+            asset: terms.asset,
+            from: terms.from,
+            to: terms.to,
+            value: terms.value,
+            valid_after: terms.valid_after,
+            valid_before: terms.valid_before,
+            nonce: terms.nonce,
+            signature: norm_sig,
+        })
+    }
+
+    /// Split a raw top-level JSON object into last-wins members and consume only the named scalar
+    /// fields so arbitrary nested or unknown extensions inside `payment_commitment` are ignored
+    /// cleanly without rejecting valid commitments or exposing raw signatures.
+    pub(crate) fn from_raw_json_object(raw: &str) -> Result<Self, PaymentCommitmentReason> {
+        let members = split_top_level_json_object_raw(raw, DuplicateKeyPolicy::LastValueWins)
+            .map_err(|_| PaymentCommitmentReason::UnsupportedType)?;
+        let terms = validate_common_raw_members(&members)?;
+        let raw_sig = Zeroizing::new(
+            find_raw(&members, "signature")
+                .and_then(|s| parse_json_string_scalar(s).ok())
+                .ok_or(PaymentCommitmentReason::BadSignatureFormat)?,
+        );
+        let norm_sig =
+            validate_signature_hex(&raw_sig).ok_or(PaymentCommitmentReason::BadSignatureFormat)?;
         Ok(Self {
             commitment_type: terms.commitment_type,
             network: terms.network,
@@ -515,6 +552,32 @@ impl PaymentCommitmentSummary {
         })
     }
 
+    /// Split a raw top-level JSON object into last-wins members and consume only the named scalar
+    /// fields so arbitrary nested or unknown extensions inside `payment_commitment_summary` are
+    /// ignored cleanly.
+    pub(crate) fn from_raw_json_object(raw: &str) -> Result<Self, PaymentCommitmentReason> {
+        let members = split_top_level_json_object_raw(raw, DuplicateKeyPolicy::LastValueWins)
+            .map_err(|_| PaymentCommitmentReason::UnsupportedType)?;
+        let terms = validate_common_raw_members(&members)?;
+        let for_group_owner = find_raw(&members, "for_group_owner")
+            .is_some_and(|v| v.trim_matches(is_json_ws_char) == "true");
+        if !for_group_owner {
+            return Err(PaymentCommitmentReason::UnsupportedType);
+        }
+        Ok(Self {
+            commitment_type: terms.commitment_type,
+            network: terms.network,
+            asset: terms.asset,
+            from: terms.from,
+            to: terms.to,
+            value: terms.value,
+            valid_after: terms.valid_after,
+            valid_before: terms.valid_before,
+            nonce: terms.nonce,
+            for_group_owner: true,
+        })
+    }
+
     /// Parse and validate a `payment_commitment_summary` from an [`MlsMetadataValue`] tree.
     pub fn from_metadata_value(val: &MlsMetadataValue) -> Result<Self, PaymentCommitmentReason> {
         let MlsMetadataValue::Object(entries) = val else {
@@ -618,6 +681,78 @@ impl PaymentCommitmentSummary {
             ),
         ])
     }
+}
+
+fn find_raw<'a>(members: &'a [(String, &'a str)], name: &str) -> Option<&'a str> {
+    members.iter().find_map(|(k, v)| (k == name).then_some(*v))
+}
+
+fn validate_common_raw_members(
+    members: &[(String, &str)],
+) -> Result<ValidatedCommitmentTerms, PaymentCommitmentReason> {
+    let commitment_type = find_raw(members, "type")
+        .and_then(|s| parse_json_string_scalar(s).ok())
+        .ok_or(PaymentCommitmentReason::UnsupportedType)?;
+    if commitment_type != PAYMENT_COMMITMENT_TYPE {
+        return Err(PaymentCommitmentReason::UnsupportedType);
+    }
+    let network = find_raw(members, "network")
+        .and_then(|s| parse_json_string_scalar(s).ok())
+        .ok_or(PaymentCommitmentReason::UnsupportedNetwork)?;
+    let Some(domain) = eip712_domain_for_payment_network(&network) else {
+        return Err(PaymentCommitmentReason::UnsupportedNetwork);
+    };
+    let asset = find_raw(members, "asset")
+        .and_then(|s| parse_json_string_scalar(s).ok())
+        .ok_or(PaymentCommitmentReason::UnsupportedAsset)?;
+    let norm_asset =
+        normalize_fixed_hex(&asset, 40).ok_or(PaymentCommitmentReason::UnsupportedAsset)?;
+    if norm_asset != domain.asset {
+        return Err(PaymentCommitmentReason::UnsupportedAsset);
+    }
+    let from = find_raw(members, "from")
+        .and_then(|s| parse_json_string_scalar(s).ok())
+        .ok_or(PaymentCommitmentReason::BadAddress)?;
+    let to = find_raw(members, "to")
+        .and_then(|s| parse_json_string_scalar(s).ok())
+        .ok_or(PaymentCommitmentReason::BadAddress)?;
+    let (Some(norm_from), Some(norm_to)) = (
+        validate_non_zero_address(&from),
+        validate_non_zero_address(&to),
+    ) else {
+        return Err(PaymentCommitmentReason::BadAddress);
+    };
+    if norm_from == norm_to {
+        return Err(PaymentCommitmentReason::BadAddress);
+    }
+    let value = find_raw(members, "value")
+        .and_then(|s| parse_json_string_scalar(s).ok())
+        .ok_or(PaymentCommitmentReason::BadValue)?;
+    let norm_value = validate_value_string(&value).ok_or(PaymentCommitmentReason::BadValue)?;
+    let valid_after = find_raw(members, "valid_after")
+        .and_then(|s| parse_json_plain_u64_scalar(s).ok())
+        .ok_or(PaymentCommitmentReason::BadValidity)?;
+    let valid_before = find_raw(members, "valid_before")
+        .and_then(|s| parse_json_plain_u64_scalar(s).ok())
+        .ok_or(PaymentCommitmentReason::BadValidity)?;
+    if valid_after >= valid_before {
+        return Err(PaymentCommitmentReason::BadValidity);
+    }
+    let nonce = find_raw(members, "nonce")
+        .and_then(|s| parse_json_string_scalar(s).ok())
+        .ok_or(PaymentCommitmentReason::BadNonce)?;
+    let norm_nonce = normalize_fixed_hex(&nonce, 64).ok_or(PaymentCommitmentReason::BadNonce)?;
+    Ok(ValidatedCommitmentTerms {
+        commitment_type: PAYMENT_COMMITMENT_TYPE.to_string(),
+        network: domain.network.to_string(),
+        asset: norm_asset,
+        from: norm_from,
+        to: norm_to,
+        value: norm_value,
+        valid_after,
+        valid_before,
+        nonce: norm_nonce,
+    })
 }
 
 fn index_object_fields(entries: &[(String, MlsMetadataValue)]) -> HashMap<&str, &MlsMetadataValue> {

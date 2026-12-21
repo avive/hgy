@@ -6,12 +6,14 @@
 //! and strict required-field failures.
 
 use bba_proto::{
-    BASE_MAINNET_CAIP2_NETWORK, BASE_MAINNET_USDC_ADDRESS, DecodedMlsPayloadOutcome, IdKind,
-    MAX_MLS_APP_PLAINTEXT_BYTES, MAX_MLS_MESSAGE_BODY_BYTES, MAX_MLS_METADATA_DEPTH,
-    MLS_APP_PAYLOAD_SCHEMA_V2, MLS_APP_PAYLOAD_SCHEMA_V3, MLS_METADATA_UNREADABLE_PLACEHOLDER,
-    MlsDecodedKind, MlsMetadataValue, MlsPayloadError, MlsPayloadSchemaVersion, MlsQuoteSourceKind,
-    MlsTolerantReactionEvent, PaymentCommitment, PaymentCommitmentReason, ReactionKind,
-    decode_mls_application_payload_tolerant, encode_metadata_entries_compact_json,
+    BASE_MAINNET_CAIP2_NETWORK, BASE_MAINNET_USDC_ADDRESS, DecodedMlsPayloadOutcome,
+    DecodedSealedOpeningOrNote, IdKind, MAX_MLS_APP_PLAINTEXT_BYTES, MAX_MLS_MESSAGE_BODY_BYTES,
+    MAX_MLS_METADATA_DEPTH, MLS_APP_PAYLOAD_SCHEMA_V2, MLS_APP_PAYLOAD_SCHEMA_V3,
+    MLS_METADATA_UNREADABLE_PLACEHOLDER, MlsDecodedKind, MlsMetadataValue, MlsPayloadError,
+    MlsPayloadSchemaVersion, MlsQuoteSourceKind, MlsTolerantReactionEvent, PaymentCommitment,
+    PaymentCommitmentReason, ReactionKind, SEALED_MESSAGE_V3_PREFIX,
+    decode_mls_application_payload, decode_mls_application_payload_tolerant,
+    decode_sealed_opening_or_note, encode_metadata_entries_compact_json,
     fold_mls_reactions_tolerant, format_typed_id,
 };
 
@@ -46,6 +48,7 @@ fn tolerant_v2_and_v3_accept_metadata_broken_refs_unpadded_and_isolated_bad_valu
             "[".repeat(MAX_MLS_METADATA_DEPTH + 1),
             "]".repeat(MAX_MLS_METADATA_DEPTH + 1)
         );
+        let very_deep = format!("{}1{}", "[".repeat(200), "]".repeat(200));
         let huge_int = "1234567890123456789012345678901234567890";
         let payload = format!(
             concat!(
@@ -54,7 +57,7 @@ fn tolerant_v2_and_v3_accept_metadata_broken_refs_unpadded_and_isolated_bad_valu
                 r#""quote":{{"source_kind":"dm_message","source_id":"{evt_2}","quoted_text":"quoted","sig_ver":2}},"#,
                 r#""topic":"bounty","dup":"old","dup":"new","#,
                 r#""huge_int":{huge_int},"huge_float":1e500,"exact_float":10.500,"#,
-                r#""depth_ok":{deep_ok},"depth_bad":{deep_too_deep},"bad_num":01,"bad_arr":[1,,2],"#,
+                r#""depth_ok":{deep_ok},"depth_bad":{deep_too_deep},"very_deep":{very_deep},"#,
                 r#""bad_esc":"\uD800","pad":123}}"#,
             ),
             schema = schema,
@@ -62,6 +65,7 @@ fn tolerant_v2_and_v3_accept_metadata_broken_refs_unpadded_and_isolated_bad_valu
             evt_2 = evt_2,
             deep_too_deep = deep_too_deep,
             deep_ok = deep_ok,
+            very_deep = very_deep,
             huge_int = huge_int,
         );
         let DecodedMlsPayloadOutcome::Supported(decoded) =
@@ -133,8 +137,7 @@ fn tolerant_v2_and_v3_accept_metadata_broken_refs_unpadded_and_isolated_bad_valu
             Some(MlsMetadataValue::Array(_))
         ));
         assert_eq!(find_extra("depth_bad"), Some(&MlsMetadataValue::Unreadable));
-        assert_eq!(find_extra("bad_num"), Some(&MlsMetadataValue::Unreadable));
-        assert_eq!(find_extra("bad_arr"), Some(&MlsMetadataValue::Unreadable));
+        assert_eq!(find_extra("very_deep"), Some(&MlsMetadataValue::Unreadable));
         assert_eq!(find_extra("bad_esc"), Some(&MlsMetadataValue::Unreadable));
 
         let compact = encode_metadata_entries_compact_json(&msg.extra_fields);
@@ -320,8 +323,10 @@ fn tolerant_v2_and_v3_accept_metadata_broken_refs_unpadded_and_isolated_bad_valu
         assert!(folded_cleared.by_target.is_empty());
     }
 
-    // 5. Required-field and envelope failures must return MalformedEnvelope / TooLarge / InvalidUtf8,
-    //    while retired `v1` and future `v4` (even with deep extra metadata) return UnsupportedVersion.
+    // 5. Required-field, whole-payload RFC 8259 JSON grammar, and reaction-form failures
+    //    must return MalformedEnvelope / TooLarge / InvalidUtf8 (including skipped fields,
+    //    overwritten duplicates, v4 envelopes, and sealed openings), while retired `v1` and valid
+    //    future `v4` (even with deep extra metadata or `1e500`) return UnsupportedVersion.
     let malformed_cases: Vec<String> = vec![
         r#"not json"#.into(),
         r#"[]"#.into(),
@@ -348,6 +353,35 @@ fn tolerant_v2_and_v3_accept_metadata_broken_refs_unpadded_and_isolated_bad_valu
             r#"{{"schema":"bba.mls.payload.v3","kind":"reaction","target_msg_id":"{pst_1}","reaction":"ack"}}"#
         ),
         r#"{"schema":"bba.mls.payload.v3","kind":"reaction","reaction":"ack"}"#.into(),
+        // Non-string reaction forms (`{"agree":null}`, array, int, bool) rejected in v2 and v3.
+        format!(
+            r#"{{"schema":"bba.mls.payload.v2","kind":"reaction","target_msg_id":"{evt_1}","reaction":{{"agree":null}}}}"#
+        ),
+        format!(
+            r#"{{"schema":"bba.mls.payload.v3","kind":"reaction","target_msg_id":"{evt_1}","reaction":{{"agree":null}}}}"#
+        ),
+        format!(
+            r#"{{"schema":"bba.mls.payload.v3","kind":"reaction","target_msg_id":"{evt_1}","reaction":["agree"]}}"#
+        ),
+        format!(
+            r#"{{"schema":"bba.mls.payload.v3","kind":"reaction","target_msg_id":"{evt_1}","reaction":1}}"#
+        ),
+        // Invalid JSON grammar rejected everywhere, including skipped and overwritten fields.
+        r#"{"schema":"bba.mls.payload.v2","kind":"message","body":"hi","bad_num":01}"#.into(),
+        r#"{"schema":"bba.mls.payload.v3","kind":"message","body":"hi","bad_arr":[1,,2]}"#.into(),
+        r#"{"schema":"bba.mls.payload.v3","kind":"message","body":"hi","pad":01}"#.into(),
+        r#"{"schema":"bba.mls.payload.v2","kind":"message","body":"hi","pad":[1,,2]}"#.into(),
+        r#"{"schema":"bba.mls.payload.v3","kind":"message","body":"hi","pad":not_json}"#.into(),
+        r#"{"schema":"bba.mls.payload.v3","kind":"message","body":"hi","dup":[1,,2],"dup":"ok"}"#
+            .into(),
+        r#"{"schema":"bba.mls.payload.v3","kind":"message","body":"hi","bad_esc":"\q"}"#.into(),
+        "{\"schema\":\"bba.mls.payload.v3\",\"kind\":\"message\",\"body\":\"hi\",\"ctrl\":\"a\x07b\"}"
+            .into(),
+        r#"{"schema":"bba.mls.payload.v3","kind":"message","body":"hi","arr":[1,]}"#.into(),
+        format!(
+            r#"{{"schema":"bba.mls.payload.v3","kind":"reaction","target_msg_id":"{evt_1}","reaction":"ack","extra":[1,,2]}}"#
+        ),
+        r#"{"schema":"bba.mls.payload.v4","kind":"poll","bad":01}"#.into(),
     ];
     for case in malformed_cases {
         let res = decode_mls_application_payload_tolerant(case.as_bytes());
@@ -355,7 +389,26 @@ fn tolerant_v2_and_v3_accept_metadata_broken_refs_unpadded_and_isolated_bad_valu
             matches!(res, Err(MlsPayloadError::MalformedEnvelope(_))),
             "expected MalformedEnvelope for {case}, got {res:?}"
         );
+        let mut framed = SEALED_MESSAGE_V3_PREFIX.to_vec();
+        framed.extend_from_slice(case.as_bytes());
+        let framed_res = decode_sealed_opening_or_note(&framed);
+        assert!(
+            matches!(
+                framed_res,
+                DecodedSealedOpeningOrNote::Framed(Err(MlsPayloadError::MalformedEnvelope(_)))
+            ),
+            "expected Framed MalformedEnvelope for {case}, got {framed_res:?}"
+        );
     }
+
+    // Non-string reaction map is also rejected under legacy `decode_mls_application_payload` for v2.
+    let v2_obj_reaction = format!(
+        r#"{{"schema":"bba.mls.payload.v2","kind":"reaction","target_msg_id":"{evt_1}","reaction":{{"agree":null}}}}"#
+    );
+    assert!(matches!(
+        decode_mls_application_payload(v2_obj_reaction.as_bytes()),
+        Err(MlsPayloadError::MalformedEnvelope(_))
+    ));
 
     assert_eq!(
         decode_mls_application_payload_tolerant(&vec![b'a'; MAX_MLS_APP_PLAINTEXT_BYTES + 1]),
@@ -370,13 +423,13 @@ fn tolerant_v2_and_v3_accept_metadata_broken_refs_unpadded_and_isolated_bad_valu
     );
 
     let future_deep = format!(
-        r#"{{"schema":"bba.mls.payload.v4","kind":"poll","nested":{}1{}}}"#,
-        "[".repeat(50),
-        "]".repeat(50)
+        r#"{{"schema":"bba.mls.payload.v4","kind":"poll","nested":{}1{},"huge":1e500}}"#,
+        "[".repeat(180),
+        "]".repeat(180)
     );
     assert_eq!(
         decode_mls_application_payload_tolerant(future_deep.as_bytes())
-            .expect("future schema with deep metadata"),
+            .expect("future schema with deep metadata and huge number"),
         DecodedMlsPayloadOutcome::UnsupportedVersion {
             schema: "bba.mls.payload.v4".into(),
         }

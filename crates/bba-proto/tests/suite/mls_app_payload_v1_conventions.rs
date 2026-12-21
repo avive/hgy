@@ -547,6 +547,15 @@ fn rejects_oversize_invalid_utf8_bad_padding_unknown_fields_bad_prefixes_and_cor
         pad_json_to_256(format!(
             r#"{{"schema":"bba.mls.payload.v2","kind":"reaction","target_msg_id":"{evt}","reaction":"fire","pad":""}}"#
         )),
+        // Non-string reaction object form must not deserialize as ReactionKind::Agree
+        pad_json_to_256(format!(
+            r#"{{"schema":"bba.mls.payload.v2","kind":"reaction","target_msg_id":"{evt}","reaction":{{"agree":null}},"pad":""}}"#
+        )),
+        // Invalid JSON grammar under an ignored field still rejects
+        pad_json_to_256(
+            r#"{"schema":"bba.mls.payload.v2","kind":"message","body":"hi","bad":[1,,2],"pad":""}"#
+                .into(),
+        ),
         // Wrong ID prefix on reaction target_msg_id (`pst_` instead of `evt_`)
         pad_json_to_256(format!(
             r#"{{"schema":"bba.mls.payload.v2","kind":"reaction","target_msg_id":"{pst}","reaction":"helpful","pad":""}}"#

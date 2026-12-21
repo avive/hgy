@@ -286,9 +286,9 @@ fn skip_ws(bytes: &[u8], mut pos: usize) -> usize {
     pos
 }
 
-/// Scan a double-quoted span `[start..end]` ignoring escape syntax details so broken escapes
-/// inside a single value stay isolated while unbalanced quotes fail outer splitting.
-fn scan_string_span(bytes: &[u8], start: usize) -> Result<usize, ()> {
+/// Scan a strict RFC 8259 JSON string span `[start..end]`, rejecting unescaped control
+/// characters (`0x00..=0x1F`), invalid backslash escapes, and truncated `\uXXXX` sequences.
+fn scan_rfc8259_string_span(bytes: &[u8], start: usize) -> Result<usize, ()> {
     if bytes.get(start) != Some(&b'"') {
         return Err(());
     }
@@ -296,11 +296,22 @@ fn scan_string_span(bytes: &[u8], start: usize) -> Result<usize, ()> {
     while let Some(&b) = bytes.get(i) {
         match b {
             b'"' => return Ok(i + 1),
+            0x00..=0x1F => return Err(()),
             b'\\' => {
-                if i + 1 >= bytes.len() {
-                    return Err(());
+                let esc = *bytes.get(i + 1).ok_or(())?;
+                match esc {
+                    b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => i += 2,
+                    b'u' => {
+                        let Some(hex) = bytes.get(i + 2..i + 6) else {
+                            return Err(());
+                        };
+                        if !hex.iter().all(u8::is_ascii_hexdigit) {
+                            return Err(());
+                        }
+                        i += 6;
+                    }
+                    _ => return Err(()),
                 }
-                i += 2;
             }
             _ => i += 1,
         }
@@ -308,65 +319,128 @@ fn scan_string_span(bytes: &[u8], start: usize) -> Result<usize, ()> {
     Err(())
 }
 
-/// Scan the raw byte span `[start..end]` of one top-level member value without parsing scalars,
-/// checking depth limits, or failing on nested malformed primitives.
-fn scan_raw_json_value_span(bytes: &[u8], start: usize) -> Result<usize, ()> {
-    let first = *bytes.get(start).ok_or(())?;
-    match first {
-        b'{' | b'[' => {
-            let mut stack = vec![first];
-            let mut i = start + 1;
-            while let Some(&b) = bytes.get(i) {
-                match b {
-                    b'"' => {
-                        i = scan_string_span(bytes, i)?;
-                    }
-                    b'{' | b'[' => {
-                        stack.push(b);
-                        i += 1;
-                    }
-                    b'}' => {
-                        if stack.pop() != Some(b'{') {
-                            return Err(());
-                        }
-                        i += 1;
-                        if stack.is_empty() {
-                            return Ok(i);
-                        }
-                    }
-                    b']' => {
-                        if stack.pop() != Some(b'[') {
-                            return Err(());
-                        }
-                        i += 1;
-                        if stack.is_empty() {
-                            return Ok(i);
-                        }
-                    }
-                    _ => i += 1,
+/// Iteratively scan and validate full RFC 8259 JSON grammar for one value `[start..end]`
+/// without imposing any container nesting depth limit or `f64` numeric range limit.
+///
+/// Syntactically invalid JSON (such as `01`, `[1,,2]`, invalid escapes, trailing commas, or
+/// unescaped control bytes) is rejected even inside skipped or duplicate fields, while valid
+/// deep containers and out-of-range numbers like `1e500` pass so the per-field decoder can
+/// isolate them cleanly.
+fn scan_and_validate_rfc8259_value(bytes: &[u8], mut pos: usize) -> Result<usize, ()> {
+    enum Frame {
+        Array,
+        Object,
+    }
+
+    let mut stack: Vec<Frame> = Vec::new();
+
+    'value: loop {
+        pos = skip_ws(bytes, pos);
+        let first = *bytes.get(pos).ok_or(())?;
+        match first {
+            b'[' => {
+                pos = skip_ws(bytes, pos + 1);
+                if bytes.get(pos) == Some(&b']') {
+                    pos += 1;
+                } else {
+                    stack.push(Frame::Array);
+                    continue 'value;
                 }
             }
-            Err(())
+            b'{' => {
+                pos = skip_ws(bytes, pos + 1);
+                if bytes.get(pos) == Some(&b'}') {
+                    pos += 1;
+                } else {
+                    if bytes.get(pos) != Some(&b'"') {
+                        return Err(());
+                    }
+                    pos = scan_rfc8259_string_span(bytes, pos)?;
+                    pos = skip_ws(bytes, pos);
+                    if bytes.get(pos) != Some(&b':') {
+                        return Err(());
+                    }
+                    pos += 1;
+                    stack.push(Frame::Object);
+                    continue 'value;
+                }
+            }
+            b'"' => {
+                pos = scan_rfc8259_string_span(bytes, pos)?;
+            }
+            b't' => {
+                if bytes.get(pos..pos + 4) == Some(b"true") {
+                    pos += 4;
+                } else {
+                    return Err(());
+                }
+            }
+            b'f' => {
+                if bytes.get(pos..pos + 5) == Some(b"false") {
+                    pos += 5;
+                } else {
+                    return Err(());
+                }
+            }
+            b'n' => {
+                if bytes.get(pos..pos + 4) == Some(b"null") {
+                    pos += 4;
+                } else {
+                    return Err(());
+                }
+            }
+            b'-' | b'0'..=b'9' => {
+                let end = scan_number_end(bytes, pos);
+                let num_bytes = bytes.get(pos..end).ok_or(())?;
+                let num_str = std::str::from_utf8(num_bytes).map_err(|_| ())?;
+                if !is_valid_rfc8259_number(num_str) {
+                    return Err(());
+                }
+                pos = end;
+            }
+            _ => return Err(()),
         }
-        b'"' => scan_string_span(bytes, start),
-        _ => {
-            let mut i = start;
-            while let Some(&b) = bytes.get(i) {
-                if is_json_ws_byte(b) || b == b',' || b == b'}' {
-                    break;
+
+        loop {
+            let Some(frame) = stack.last() else {
+                return Ok(pos);
+            };
+            pos = skip_ws(bytes, pos);
+            match (frame, bytes.get(pos)) {
+                (Frame::Array, Some(&b',')) => {
+                    pos += 1;
+                    continue 'value;
                 }
-                i += 1;
+                (Frame::Array, Some(&b']')) => {
+                    pos += 1;
+                    stack.pop();
+                }
+                (Frame::Object, Some(&b',')) => {
+                    pos = skip_ws(bytes, pos + 1);
+                    if bytes.get(pos) != Some(&b'"') {
+                        return Err(());
+                    }
+                    pos = scan_rfc8259_string_span(bytes, pos)?;
+                    pos = skip_ws(bytes, pos);
+                    if bytes.get(pos) != Some(&b':') {
+                        return Err(());
+                    }
+                    pos += 1;
+                    continue 'value;
+                }
+                (Frame::Object, Some(&b'}')) => {
+                    pos += 1;
+                    stack.pop();
+                }
+                _ => return Err(()),
             }
-            if i == start {
-                return Err(());
-            }
-            Ok(i)
         }
     }
 }
 
-/// Split a JSON object string into top-level `(decoded_key, raw_value_slice)` pairs without
-/// recursively parsing member values.
+/// Split a JSON object string into top-level `(decoded_key, raw_value_slice)` pairs while
+/// validating complete RFC 8259 JSON grammar across every member (including overwritten
+/// duplicates and skipped fields) without enforcing any container depth or `f64` range limit.
 pub(crate) fn split_top_level_json_object_raw(
     text: &str,
     dup_policy: DuplicateKeyPolicy,
@@ -393,7 +467,7 @@ pub(crate) fn split_top_level_json_object_raw(
             return Err("expected JSON object member name string".into());
         }
         let key_end =
-            scan_string_span(bytes, pos).map_err(|()| "unterminated JSON object key string")?;
+            scan_rfc8259_string_span(bytes, pos).map_err(|()| "invalid JSON object key string")?;
         let key_slice = text
             .get(pos..key_end)
             .ok_or_else(|| "invalid UTF-8 boundary in JSON object key".to_string())?;
@@ -404,8 +478,8 @@ pub(crate) fn split_top_level_json_object_raw(
             return Err(format!("expected `:` after JSON key `{key}`"));
         }
         pos = skip_ws(bytes, pos + 1);
-        let val_end = scan_raw_json_value_span(bytes, pos)
-            .map_err(|()| format!("malformed raw value structure for key `{key}`"))?;
+        let val_end = scan_and_validate_rfc8259_value(bytes, pos)
+            .map_err(|()| format!("invalid JSON value syntax for key `{key}`"))?;
         let val_slice = text
             .get(pos..val_end)
             .ok_or_else(|| "invalid UTF-8 boundary in JSON object value".to_string())?;
@@ -513,9 +587,18 @@ pub(crate) fn parse_json_string_scalar(raw: &str) -> Result<String, ()> {
     serde_json::from_str::<String>(trimmed).map_err(|_| ())
 }
 
+/// Decode one plain unsigned base-10 integer JSON scalar (`0` or `[1-9][0-9]*` fitting `u64`).
+pub(crate) fn parse_json_plain_u64_scalar(raw: &str) -> Result<u64, ()> {
+    let trimmed = raw.trim_matches(is_json_ws_char);
+    if !is_plain_decimal_u64(trimmed) {
+        return Err(());
+    }
+    trimmed.parse::<u64>().map_err(|_| ())
+}
+
 fn parse_string_at(text: &str, bytes: &[u8], pos: &mut usize) -> Result<String, ()> {
     let start = *pos;
-    let end = scan_string_span(bytes, start)?;
+    let end = scan_rfc8259_string_span(bytes, start)?;
     let slice = text.get(start..end).ok_or(())?;
     let decoded = serde_json::from_str::<String>(slice).map_err(|_| ())?;
     *pos = end;

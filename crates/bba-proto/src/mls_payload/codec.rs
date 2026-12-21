@@ -24,6 +24,7 @@ use crate::payment_commitment::{
     PaymentCommitment, PaymentCommitmentReason, PaymentCommitmentSummary,
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use zeroize::Zeroizing;
 
 /// Single decrypted MLS message record supplied to [`fold_mls_reactions_tolerant`].
 #[derive(Debug, Clone, Copy)]
@@ -414,13 +415,15 @@ pub fn encode_mls_app_payload_v3(payload: &MlsAppPayloadV3) -> Result<Vec<u8>, M
         payment_commitment_summary,
     } = msg.as_ref();
 
-    let norm_pc = payment_commitment
-        .as_ref()
-        .map(PaymentCommitment::validate)
-        .transpose()
-        .map_err(|reason| {
-            MlsPayloadError::Validation(format!("invalid payment_commitment: {reason}"))
-        })?;
+    let norm_pc = Zeroizing::new(
+        payment_commitment
+            .as_ref()
+            .map(PaymentCommitment::validate)
+            .transpose()
+            .map_err(|reason| {
+                MlsPayloadError::Validation(format!("invalid payment_commitment: {reason}"))
+            })?,
+    );
     let norm_summary = payment_commitment_summary
         .as_ref()
         .map(PaymentCommitmentSummary::validate)
@@ -444,9 +447,10 @@ pub fn encode_mls_app_payload_v3(payload: &MlsAppPayloadV3) -> Result<Vec<u8>, M
         json.push_str(r#","quote":"#);
         json.push_str(&encoded_quote);
     }
-    if let Some(ref pc) = norm_pc {
+    if let Some(ref pc) = *norm_pc {
         json.push_str(r#","payment_commitment":"#);
-        pc.to_metadata_value().write_compact_json(&mut json);
+        let mv = Zeroizing::new(pc.to_metadata_value());
+        mv.write_compact_json(&mut json);
     }
     if let Some(ref summary) = norm_summary {
         json.push_str(r#","payment_commitment_summary":"#);
@@ -781,28 +785,14 @@ pub fn decode_mls_application_payload_tolerant(
                     }
                     "payment_commitment" => {
                         if raw_val.trim_matches(is_json_ws_char) != "null" {
-                            let res = match parse_single_json_value(
-                                raw_val,
-                                MAX_MLS_METADATA_DEPTH,
-                                DuplicateKeyPolicy::LastValueWins,
-                            ) {
-                                Ok(val) => PaymentCommitment::from_metadata_value(&val),
-                                Err(()) => Err(PaymentCommitmentReason::UnsupportedType),
-                            };
-                            payment_commitment = Some(res);
+                            payment_commitment =
+                                Some(PaymentCommitment::from_raw_json_object(raw_val));
                         }
                     }
                     "payment_commitment_summary" => {
                         if raw_val.trim_matches(is_json_ws_char) != "null" {
-                            let res = match parse_single_json_value(
-                                raw_val,
-                                MAX_MLS_METADATA_DEPTH,
-                                DuplicateKeyPolicy::LastValueWins,
-                            ) {
-                                Ok(val) => PaymentCommitmentSummary::from_metadata_value(&val),
-                                Err(()) => Err(PaymentCommitmentReason::UnsupportedType),
-                            };
-                            payment_commitment_summary = Some(res);
+                            payment_commitment_summary =
+                                Some(PaymentCommitmentSummary::from_raw_json_object(raw_val));
                         }
                     }
                     _ => {
@@ -848,8 +838,22 @@ pub fn decode_mls_application_payload_tolerant(
             let reaction = if trimmed_reaction == "null" {
                 None
             } else {
-                let kind_val = serde_json::from_str::<ReactionKind>(trimmed_reaction)
-                    .map_err(|e| MlsPayloadError::MalformedEnvelope(e.to_string()))?;
+                let label = parse_json_string_scalar(reaction_raw).map_err(|()| {
+                    MlsPayloadError::MalformedEnvelope(
+                        "required `reaction` field must be a JSON string or null".into(),
+                    )
+                })?;
+                let kind_val = match label.as_str() {
+                    "ack" => ReactionKind::Ack,
+                    "agree" => ReactionKind::Agree,
+                    "helpful" => ReactionKind::Helpful,
+                    "seen" => ReactionKind::Seen,
+                    other => {
+                        return Err(MlsPayloadError::MalformedEnvelope(format!(
+                            "unknown reaction label `{other}` (expected ack, agree, helpful, seen, or null)"
+                        )));
+                    }
+                };
                 Some(kind_val)
             };
             Ok(DecodedMlsPayloadOutcome::Supported(Box::new(

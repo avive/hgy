@@ -4,10 +4,13 @@
 
 use bba_proto::{
     BASE_MAINNET_CAIP2_NETWORK, BASE_MAINNET_CHAIN_ID, BASE_MAINNET_USDC_ADDRESS,
-    BASE_MAINNET_USDC_EIP712_NAME, BASE_MAINNET_USDC_EIP712_VERSION,
-    MAX_PAYMENT_COMMITMENT_VALUE_ATOMIC, MIN_PAYMENT_COMMITMENT_VALUE_ATOMIC, MlsMetadataValue,
-    PAYMENT_COMMITMENT_TYPE, PaymentCommitment, PaymentCommitmentReason,
-    eip712_domain_for_payment_network, format_usdc_amount,
+    BASE_MAINNET_USDC_EIP712_NAME, BASE_MAINNET_USDC_EIP712_VERSION, DecodedMlsPayloadOutcome,
+    DecodedSealedOpeningOrNote, MAX_MLS_METADATA_DEPTH, MAX_PAYMENT_COMMITMENT_VALUE_ATOMIC,
+    MIN_PAYMENT_COMMITMENT_VALUE_ATOMIC, MLS_APP_PAYLOAD_SCHEMA_V2, MLS_APP_PAYLOAD_SCHEMA_V3,
+    MlsDecodedKind, MlsMetadataValue, PAYMENT_COMMITMENT_TYPE, PaymentCommitment,
+    PaymentCommitmentReason, PaymentCommitmentSummary, decode_mls_application_payload_tolerant,
+    decode_sealed_opening_or_note, eip712_domain_for_payment_network, encode_sealed_message_v3,
+    format_usdc_amount,
 };
 
 fn valid_base_mainnet() -> PaymentCommitment {
@@ -321,5 +324,127 @@ fn validates_all_rules_boundaries_normalization_and_network_feature_gate() {
             wrong_sep_asset.validate(),
             Err(PaymentCommitmentReason::UnsupportedAsset)
         );
+    }
+
+    // Both `payment_commitment` and `payment_commitment_summary` tolerate arbitrarily deep ignored
+    // extensions (>= 32 arrays inside the object) under both v2 and v3 schemas without losing
+    // valid commitment terms or exposing raw signatures in metadata/errors.
+    let deep_ext = format!(
+        "{}1{}",
+        "[".repeat(MAX_MLS_METADATA_DEPTH + 10),
+        "]".repeat(MAX_MLS_METADATA_DEPTH + 10)
+    );
+    let sig_hex = norm.signature.clone();
+    let expected_sum: PaymentCommitmentSummary = norm.to_summary();
+    for schema in [MLS_APP_PAYLOAD_SCHEMA_V2, MLS_APP_PAYLOAD_SCHEMA_V3] {
+        let with_deep_pc = format!(
+            concat!(
+                r#"{{"schema":"{schema}","kind":"message","body":"paid with ext","#,
+                r#""payment_commitment":{{"type":"eip3009_transfer","network":"{net}","asset":"{asset}","#,
+                r#""from":"{from}","to":"{to}","value":"10000000","valid_after":0,"valid_before":1798000000,"#,
+                r#""nonce":"{nonce}","signature":"{sig}","ext":{deep_ext},"huge":1e500}}}}"#,
+            ),
+            schema = schema,
+            net = norm.network,
+            asset = norm.asset,
+            from = norm.from,
+            to = norm.to,
+            nonce = norm.nonce,
+            sig = sig_hex,
+            deep_ext = deep_ext,
+        );
+        let DecodedMlsPayloadOutcome::Supported(dec_pc) =
+            decode_mls_application_payload_tolerant(with_deep_pc.as_bytes())
+                .expect("valid commitment with deep ignored extension decodes")
+        else {
+            panic!("expected Supported for {schema}");
+        };
+        assert!(dec_pc.payment_commitment_metadata_for_group().is_some());
+        let MlsDecodedKind::Message(ref msg_pc) = dec_pc.payload else {
+            panic!("expected Message");
+        };
+        assert_eq!(msg_pc.payment_commitment, Some(Ok(norm.clone())));
+        assert!(msg_pc.extra_fields.is_empty());
+
+        if schema == MLS_APP_PAYLOAD_SCHEMA_V3 {
+            let framed = encode_sealed_message_v3(with_deep_pc.as_bytes()).expect("seal v3");
+            let DecodedSealedOpeningOrNote::Framed(Ok(DecodedMlsPayloadOutcome::Supported(
+                dec_framed,
+            ))) = decode_sealed_opening_or_note(&framed)
+            else {
+                panic!("expected Framed Supported");
+            };
+            let MlsDecodedKind::Message(ref msg_framed) = dec_framed.payload else {
+                panic!("expected Framed Message");
+            };
+            assert_eq!(msg_framed.payment_commitment, Some(Ok(norm.clone())));
+        }
+
+        let with_deep_sum = format!(
+            concat!(
+                r#"{{"schema":"{schema}","kind":"message","body":"summary with ext","#,
+                r#""payment_commitment_summary":{{"type":"eip3009_transfer","network":"{net}","asset":"{asset}","#,
+                r#""from":"{from}","to":"{to}","value":"10000000","valid_after":0,"valid_before":1798000000,"#,
+                r#""nonce":"{nonce}","for_group_owner":true,"ext":{deep_ext},"huge":1e500}}}}"#,
+            ),
+            schema = schema,
+            net = norm.network,
+            asset = norm.asset,
+            from = norm.from,
+            to = norm.to,
+            nonce = norm.nonce,
+            deep_ext = deep_ext,
+        );
+        let DecodedMlsPayloadOutcome::Supported(dec_sum) =
+            decode_mls_application_payload_tolerant(with_deep_sum.as_bytes())
+                .expect("valid commitment summary with deep ignored extension decodes")
+        else {
+            panic!("expected Supported summary for {schema}");
+        };
+        let MlsDecodedKind::Message(ref msg_sum) = dec_sum.payload else {
+            panic!("expected Message");
+        };
+        assert_eq!(
+            msg_sum.payment_commitment_summary,
+            Some(Ok(expected_sum.clone()))
+        );
+        assert!(msg_sum.extra_fields.is_empty());
+
+        // Invalid commitment with a deep extension must still surface the real field error
+        // reason without leaking raw signatures into metadata or errors.
+        let invalid_with_deep = format!(
+            concat!(
+                r#"{{"schema":"{schema}","kind":"message","body":"bad commitment kept","#,
+                r#""payment_commitment":{{"type":"eip3009_transfer","network":"{net}","asset":"{asset}","#,
+                r#""from":"{from}","to":"{to}","value":"99999","valid_after":0,"valid_before":1798000000,"#,
+                r#""nonce":"{nonce}","signature":"{sig}","ext":{deep_ext}}}}}"#,
+            ),
+            schema = schema,
+            net = norm.network,
+            asset = norm.asset,
+            from = norm.from,
+            to = norm.to,
+            nonce = norm.nonce,
+            sig = sig_hex,
+            deep_ext = deep_ext,
+        );
+        let DecodedMlsPayloadOutcome::Supported(dec_invalid) =
+            decode_mls_application_payload_tolerant(invalid_with_deep.as_bytes())
+                .expect("invalid commitment with deep ext still keeps body")
+        else {
+            panic!("expected Supported invalid pc");
+        };
+        assert_eq!(
+            dec_invalid.payment_commitment_metadata_for_group(),
+            Some(MlsMetadataValue::Unreadable)
+        );
+        let MlsDecodedKind::Message(ref msg_inv) = dec_invalid.payload else {
+            panic!("expected Message");
+        };
+        assert_eq!(
+            msg_inv.payment_commitment,
+            Some(Err(PaymentCommitmentReason::BadValue))
+        );
+        assert!(msg_inv.extra_fields.is_empty());
     }
 }
