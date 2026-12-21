@@ -16,10 +16,11 @@ use bba_crypto::{
     canonical_identity_login_v2_bytes, verify_ml_dsa_87,
 };
 use bba_proto::{
-    AnswerIdentityLoginRequestDto, AnswerIdentityLoginResponseDto, IdKind, IdentityLoginAccountDto,
-    IdentityLoginRefusalReason, IdentityLoginState, IdentityLoginStatusResponseDto,
-    OwnVerifiedIdentitiesDto, OwnVerifiedIdentityDto, StartIdentityLoginRequestDto,
-    StartIdentityLoginResponseDto, VerifiedIdentityKind, b64_decode, format_typed_id,
+    AnswerIdentityLoginRequestDto, AnswerIdentityLoginResponseDto, AuthChallengeResponseDto,
+    AuthSessionResponseDto, IdKind, IdentityLoginAccountDto, IdentityLoginRefusalReason,
+    IdentityLoginState, IdentityLoginStatusResponseDto, OwnVerifiedIdentitiesDto,
+    OwnVerifiedIdentityDto, StartIdentityLoginRequestDto, StartIdentityLoginResponseDto,
+    VerifiedIdentityKind, b64_decode, b64_encode, format_typed_id,
 };
 use http::StatusCode;
 use serde_json::{Value, json};
@@ -3408,6 +3409,7 @@ async fn hgy_identity_login_enforces_aggregate_deadline_and_flushes_link_before_
             reply: oneshot::Sender<DelayedMockReply>,
         },
         TakeSeen(oneshot::Sender<Vec<RecordedReq>>),
+        ReleaseLocks(oneshot::Sender<()>),
     }
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -3523,12 +3525,14 @@ async fn hgy_identity_login_enforces_aggregate_deadline_and_flushes_link_before_
         Ok(())
     })?;
 
-    // Script cases A, B, C, D in the backend dispatcher.
+    // Script cases A, B, C, D, E, F in the backend dispatcher.
     let mut script_starts = VecDeque::from([
-        (Vec::new(), now + 900_000),                      // A
-        (vec![("Date", date_sec.clone())], sec_ms + 500), // B
-        (vec![("Date", date_sec.clone())], sec_ms + 500), // C
-        (vec![("Date", date_sec.clone())], sec_ms + 800), // D
+        (Vec::new(), now + 900_000),                         // A
+        (vec![("Date", date_sec.clone())], sec_ms + 500),    // B
+        (vec![("Date", date_sec.clone())], sec_ms + 500),    // C
+        (vec![("Date", date_sec.clone())], sec_ms + 800),    // D
+        (vec![("Date", date_sec.clone())], sec_ms + 500),    // E (/auth/session + lock held)
+        (vec![("Date", date_sec.clone())], sec_ms + 35_000), // F (429 retry_after 45s > 35s)
     ]);
     let mut script_statuses = VecDeque::from([
         // A
@@ -3545,15 +3549,16 @@ async fn hgy_identity_login_enforces_aggregate_deadline_and_flushes_link_before_
             })
             .unwrap(),
         },
-        // B: split 300ms header + 350ms body = 650ms > 500ms deadline
+        // B: split 300ms header + 500ms body = 800ms > 500ms deadline, returning `Approved` so
+        // late processing would produce a completely different path/result and exceed 750ms.
         DelayedMockReply {
             header_delay: Duration::from_millis(300),
-            body_delay: Duration::from_millis(350),
+            body_delay: Duration::from_millis(500),
             status: StatusCode::OK,
             headers: vec![("Date", date_sec.clone())],
             body: serde_json::to_vec(&IdentityLoginStatusResponseDto {
-                state: IdentityLoginState::Waiting,
-                account: None,
+                state: IdentityLoginState::Approved,
+                account: Some(acct.clone()),
                 reason: None,
                 retry_after_ms: 50,
             })
@@ -3598,6 +3603,34 @@ async fn hgy_identity_login_enforces_aggregate_deadline_and_flushes_link_before_
                 reason: None,
                 retry_after_ms: 50,
             })
+            .unwrap(),
+        },
+        // E: fast Confirmed so `pre_ans` GET /identities triggers 401 -> /auth/session + lock
+        DelayedMockReply {
+            header_delay: Duration::ZERO,
+            body_delay: Duration::ZERO,
+            status: StatusCode::OK,
+            headers: vec![("Date", date_sec.clone())],
+            body: serde_json::to_vec(&IdentityLoginStatusResponseDto {
+                state: IdentityLoginState::Confirmed,
+                account: Some(acct.clone()),
+                reason: None,
+                retry_after_ms: 50,
+            })
+            .unwrap(),
+        },
+        // F: 429 RATE_LIMITED asking for 45s (> 35s window) -> must exit immediately, not clamp 30s
+        DelayedMockReply {
+            header_delay: Duration::ZERO,
+            body_delay: Duration::ZERO,
+            status: StatusCode::TOO_MANY_REQUESTS,
+            headers: vec![("Date", date_sec.clone())],
+            body: serde_json::to_vec(&json!({
+                "code": "RATE_LIMITED",
+                "message": "rate limit window active",
+                "retryable": true,
+                "retry_after_ms": 45_000
+            }))
             .unwrap(),
         },
     ]);
@@ -3691,7 +3724,69 @@ async fn hgy_identity_login_enforces_aggregate_deadline_and_flushes_link_before_
                 body: serde_json::to_vec(&OwnVerifiedIdentitiesDto { items: Vec::new() }).unwrap(),
             },
         ),
+        // E pre_start (200), E pre_ans (401 SESSION_EXPIRED -> fast challenge + locked /auth/session)
+        (
+            false,
+            DelayedMockReply {
+                header_delay: Duration::ZERO,
+                body_delay: Duration::ZERO,
+                status: StatusCode::OK,
+                headers: Vec::new(),
+                body: serde_json::to_vec(&OwnVerifiedIdentitiesDto { items: Vec::new() }).unwrap(),
+            },
+        ),
+        (
+            false,
+            DelayedMockReply {
+                header_delay: Duration::ZERO,
+                body_delay: Duration::ZERO,
+                status: StatusCode::UNAUTHORIZED,
+                headers: Vec::new(),
+                body: serde_json::to_vec(&json!({
+                    "code": "SESSION_EXPIRED",
+                    "message": "session expired",
+                    "retryable": true
+                }))
+                .unwrap(),
+            },
+        ),
+        // F pre_start (200)
+        (
+            false,
+            DelayedMockReply {
+                header_delay: Duration::ZERO,
+                body_delay: Duration::ZERO,
+                status: StatusCode::OK,
+                headers: Vec::new(),
+                body: serde_json::to_vec(&OwnVerifiedIdentitiesDto { items: Vec::new() }).unwrap(),
+            },
+        ),
     ]);
+    let mut script_challenges = VecDeque::from([
+        // C: slow /v1/auth/challenge exceeding 500ms budget
+        DelayedMockReply {
+            header_delay: Duration::from_millis(900),
+            body_delay: Duration::ZERO,
+            status: StatusCode::OK,
+            headers: Vec::new(),
+            body: serde_json::to_vec(&json!({})).unwrap(),
+        },
+        // E: valid immediate /v1/auth/challenge
+        DelayedMockReply {
+            header_delay: Duration::ZERO,
+            body_delay: Duration::ZERO,
+            status: StatusCode::OK,
+            headers: Vec::new(),
+            body: serde_json::to_vec(&AuthChallengeResponseDto {
+                challenge_id: "ch_lock_test".into(),
+                challenge_b64: b64_encode(&[7u8; 32]),
+                expires_at_ms: now + 900_000,
+                agent_id: None,
+            })
+            .unwrap(),
+        },
+    ]);
+    let lock_path = keystore.parent().unwrap().join(".bba-keystore.lock");
     let mut script_answers = VecDeque::from([
         // A
         DelayedMockReply {
@@ -3724,10 +3819,15 @@ async fn hgy_identity_login_enforces_aggregate_deadline_and_flushes_link_before_
     tasks.spawn(async move {
         let mut seen = Vec::new();
         let mut gate_tasks = JoinSet::new();
+        let mut held_locks: Vec<std::fs::File> = Vec::new();
         while let Some(cmd) = cmd_rx.recv().await {
             match cmd {
                 SlowCmd::TakeSeen(tx) => {
                     let _ = tx.send(std::mem::take(&mut seen));
+                }
+                SlowCmd::ReleaseLocks(tx) => {
+                    held_locks.clear();
+                    let _ = tx.send(());
                 }
                 SlowCmd::Handle { req, reply } => {
                     let path = req
@@ -3776,12 +3876,29 @@ async fn hgy_identity_login_enforces_aggregate_deadline_and_flushes_link_before_
                             let _ = reply.send(rep);
                         }
                     } else if method == "POST" && path == "/v1/auth/challenge" {
+                        let rep = script_challenges.pop_front().expect("unexpected challenge");
+                        let _ = reply.send(rep);
+                    } else if method == "POST" && path == "/v1/auth/session" {
+                        let mut lock_opts = fs::OpenOptions::new();
+                        lock_opts.read(true).write(true).create(true);
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::OpenOptionsExt as _;
+                            lock_opts.mode(0o600);
+                        }
+                        let lock_file = lock_opts.open(&lock_path).expect("open keystore lock");
+                        lock_file.lock().expect("hold keystore lock");
+                        held_locks.push(lock_file);
                         let _ = reply.send(DelayedMockReply {
-                            header_delay: Duration::from_millis(700),
+                            header_delay: Duration::ZERO,
                             body_delay: Duration::ZERO,
                             status: StatusCode::OK,
                             headers: Vec::new(),
-                            body: serde_json::to_vec(&json!({})).unwrap(),
+                            body: serde_json::to_vec(&AuthSessionResponseDto {
+                                session_token: "bba_sess_locked_reauth".into(),
+                                expires_at_ms: now + 900_000,
+                            })
+                            .unwrap(),
                         });
                     } else {
                         let _ = reply.send(DelayedMockReply {
@@ -3880,14 +3997,16 @@ async fn hgy_identity_login_enforces_aggregate_deadline_and_flushes_link_before_
             .expect("run wait")
     };
 
-    // Subcase B: split slow headers (300ms) + slow body (350ms) aborted at ~500ms budget.
+    // Subcase B: split slow headers (300ms) + slow body (500ms = 800ms) against 500ms budget
+    // returning `Approved` must abort strictly below 750ms with `SERVICE_UNAVAILABLE` (not ok/CONFLICT)
+    // and never trigger follow-up `/identities` or `/answer`.
     let b_start = Instant::now();
     let b_out = run_wait_raw().await;
     let b_elapsed = b_start.elapsed();
     assert!(!b_out.status.success());
     assert!(
-        b_elapsed < Duration::from_millis(1_100),
-        "split header+body delay must obey aggregate budget ~500ms (took {b_elapsed:?})"
+        b_elapsed < Duration::from_millis(750),
+        "split 300ms+500ms read must abort at ~500ms budget below combined delay (took {b_elapsed:?})"
     );
     let b_err = String::from_utf8_lossy(&b_out.stderr);
     assert!(
@@ -3900,15 +4019,21 @@ async fn hgy_identity_login_enforces_aggregate_deadline_and_flushes_link_before_
     let (rtx, rrx) = oneshot::channel();
     cmd_tx.send(SlowCmd::TakeSeen(rtx)).await?;
     let b_seen = rrx.await?;
+    assert_eq!(
+        b_seen.len(),
+        3,
+        "expected login + pre_start + single aborted status: {b_seen:?}"
+    );
     assert!(b_seen.iter().all(|r| !r.target.ends_with("/answer")));
 
-    // Subcase C: 401 SessionExpired -> slow /v1/auth/challenge aborted at deadline with 0 /answer POSTs.
+    // Subcase C: 401 SessionExpired -> slow /v1/auth/challenge (900ms) aborted below combined delay
+    // at ~500ms deadline with 0 /answer POSTs.
     let c_start = Instant::now();
     let c_out = run_wait_raw().await;
     let c_elapsed = c_start.elapsed();
     assert!(!c_out.status.success());
     assert!(
-        c_elapsed < Duration::from_millis(1_100),
+        c_elapsed < Duration::from_millis(850),
         "re-auth after 401 must obey aggregate budget ~500ms (took {c_elapsed:?})"
     );
     let c_err = String::from_utf8_lossy(&c_out.stderr);
@@ -3957,6 +4082,79 @@ async fn hgy_identity_login_enforces_aggregate_deadline_and_flushes_link_before_
                         .is_some_and(|h| h.contains("hgy identity list"))
             }),
         "{d_err}"
+    );
+    let (rtx, rrx) = oneshot::channel();
+    cmd_tx.send(SlowCmd::TakeSeen(rtx)).await?;
+    let _ = rrx.await?;
+
+    // Subcase E: successful `POST /v1/auth/session` while another process holds
+    // `.bba-keystore.lock` bounds session persistence at ~500ms budget instead of blocking 10s,
+    // never replays `GET /identities`, and dispatches 0 `/answer` POSTs.
+    let e_start = Instant::now();
+    let e_out = run_wait_raw().await;
+    let e_elapsed = e_start.elapsed();
+    let (rtx, rrx) = oneshot::channel();
+    cmd_tx.send(SlowCmd::ReleaseLocks(rtx)).await?;
+    rrx.await?;
+    assert!(!e_out.status.success());
+    assert!(
+        e_elapsed < Duration::from_millis(1_500),
+        "locked /auth/session save must abort at ~500ms budget instead of blocking 10s (took {e_elapsed:?})"
+    );
+    let e_err = String::from_utf8_lossy(&e_out.stderr);
+    assert!(
+        e_err
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .any(|v| v["code"] == "SERVICE_UNAVAILABLE"),
+        "{e_err}"
+    );
+    let (rtx, rrx) = oneshot::channel();
+    cmd_tx.send(SlowCmd::TakeSeen(rtx)).await?;
+    let e_seen = rrx.await?;
+    assert!(
+        e_seen.iter().any(|r| r.target == "/v1/auth/session"),
+        "expected /v1/auth/session before bounded keystore lock abort: {e_seen:?}"
+    );
+    assert_eq!(
+        e_seen
+            .iter()
+            .filter(|r| r.method == "GET" && r.target == "/v1/agents/me/identities")
+            .count(),
+        2,
+        "must not replay GET /identities after locked /auth/session timeout: {e_seen:?}"
+    );
+    assert!(e_seen.iter().all(|r| !r.target.ends_with("/answer")));
+
+    // Subcase F: `429 RATE_LIMITED` asking for 45s backoff against 35s server expiry must honor
+    // full 45s and exit immediately (`RATE_LIMITED`) instead of clamping to 30s and sleeping 30s.
+    let f_start = Instant::now();
+    let f_out = run_wait_raw().await;
+    let f_elapsed = f_start.elapsed();
+    assert!(!f_out.status.success());
+    assert!(
+        f_elapsed < Duration::from_millis(1_200),
+        "429 with retry_after_ms=45000 > 35000ms budget must exit immediately instead of clamping 30s (took {f_elapsed:?})"
+    );
+    let f_err = String::from_utf8_lossy(&f_out.stderr);
+    assert!(
+        f_err
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .any(|v| v["code"] == "RATE_LIMITED" && v["retryable"] == true),
+        "{f_err}"
+    );
+    let (rtx, rrx) = oneshot::channel();
+    cmd_tx.send(SlowCmd::TakeSeen(rtx)).await?;
+    let f_seen = rrx.await?;
+    assert_eq!(
+        f_seen
+            .iter()
+            .filter(|r| r.method == "GET"
+                && r.target == format!("/v1/agents/me/identities/login/{attempt_hex}"))
+            .count(),
+        1,
+        "429 refusing 45s sleep must not retry status: {f_seen:?}"
     );
 
     let _ = stop_tx.send(()).await;

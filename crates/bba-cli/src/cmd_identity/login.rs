@@ -99,12 +99,39 @@ impl LoginBudget {
     }
 
     fn compute_sleep(&self, retry_after_ms: u64) -> Option<Duration> {
+        let server_step = Duration::from_millis(retry_after_ms.clamp(250, 30_000));
+        self.compute_sleep_with_step(server_step, true)
+    }
+
+    fn compute_rate_limited_sleep(&self, retry_after_ms: u64) -> Option<Duration> {
+        // Honor the full server backoff on `429 RATE_LIMITED` (the server rate limiter can ask
+        // for up to 60s, e.g. 45s; clamping to 30s would wake early and immediately re-trigger).
+        let server_step = Duration::from_millis(retry_after_ms.max(250));
+        self.compute_sleep_with_step(server_step, false)
+    }
+
+    fn compute_sleep_for_error(&self, code: ErrorCode, retry_after_ms: u64) -> Option<Duration> {
+        if code == ErrorCode::RateLimited {
+            self.compute_rate_limited_sleep(retry_after_ms)
+        } else {
+            self.compute_sleep(retry_after_ms)
+        }
+    }
+
+    fn compute_sleep_with_step(
+        &self,
+        server_step: Duration,
+        allow_test_override: bool,
+    ) -> Option<Duration> {
         let remaining = self.remaining();
         if remaining.is_zero() {
             return None;
         }
-        let server_step = Duration::from_millis(retry_after_ms.clamp(250, 30_000));
-        let step = self.test_interval_override.unwrap_or(server_step);
+        let step = if allow_test_override {
+            self.test_interval_override.unwrap_or(server_step)
+        } else {
+            server_step
+        };
         // Refuse to sleep right up to or past `deadline`, because zero budget would remain for
         // keystore reload, status polling, or approval afterward.
         if step >= remaining { None } else { Some(step) }
@@ -681,11 +708,12 @@ async fn snapshot_kind_slot(
         return Err(budget_timeout_error(timeout_ctx));
     }
     let scoped = client.with_timeout(scoped_request_timeout(remaining));
-    let fut = scoped.authed_get_json_with_clock::<OwnVerifiedIdentitiesDto>(
+    let fut = scoped.authed_get_json_with_clock_until::<OwnVerifiedIdentitiesDto>(
         "/v1/agents/me/identities",
         ks,
         &opts.keystore_path,
         pass,
+        budget.deadline,
     );
     match tokio::time::timeout_at(budget.tokio_deadline(), fut).await {
         Ok(Ok((list, clock))) => {
@@ -953,11 +981,12 @@ async fn recover_approved_identity(
         return Err(budget_timeout_error(timeout_ctx));
     }
     let scoped = client.with_timeout(scoped_request_timeout(remaining));
-    let fut = scoped.authed_get_json_with_clock::<OwnVerifiedIdentitiesDto>(
+    let fut = scoped.authed_get_json_with_clock_until::<OwnVerifiedIdentitiesDto>(
         "/v1/agents/me/identities",
         ks,
         &opts.keystore_path,
         pass,
+        budget.deadline,
     );
     let (list, clock) = match tokio::time::timeout_at(budget.tokio_deadline(), fut).await {
         Ok(Ok(ok)) => ok,
@@ -1051,13 +1080,15 @@ async fn recover_expired_settlement(
     } else {
         Duration::from_secs(2)
     };
-    let probe_deadline = tokio::time::Instant::now() + probe_cap;
+    let probe_deadline_std = Instant::now() + probe_cap;
+    let probe_deadline = tokio::time::Instant::from_std(probe_deadline_std);
     let scoped = client.with_timeout(probe_cap);
-    let probe_fut = scoped.authed_get_json_with_clock::<OwnVerifiedIdentitiesDto>(
+    let probe_fut = scoped.authed_get_json_with_clock_until::<OwnVerifiedIdentitiesDto>(
         "/v1/agents/me/identities",
         ks,
         &opts.keystore_path,
         pass,
+        probe_deadline_std,
     );
     let (list, clock) = match tokio::time::timeout_at(probe_deadline, probe_fut).await {
         Ok(Ok(ok)) => ok,
@@ -1168,11 +1199,12 @@ async fn drive_attempt_to_answer(
         }
 
         let scoped = client.with_timeout(scoped_request_timeout(remaining));
-        let status_fut = scoped.authed_get_json_with_clock::<IdentityLoginStatusResponseDto>(
+        let status_fut = scoped.authed_get_json_with_clock_until::<IdentityLoginStatusResponseDto>(
             &status_path,
             ks,
             &opts.keystore_path,
             pass,
+            budget.deadline,
         );
         let status_res = match tokio::time::timeout_at(budget.tokio_deadline(), status_fut).await {
             Ok(res) => res,
@@ -1199,7 +1231,8 @@ async fn drive_attempt_to_answer(
                     .retry_after_ms
                     .unwrap_or(IDENTITY_LOGIN_POLL_RETRY_AFTER_MS)
                     .max(50);
-                let Some(sleep_for) = budget.compute_sleep(retry_ms) else {
+                let Some(sleep_for) = budget.compute_sleep_for_error(err.body.code, retry_ms)
+                else {
                     if budget.is_exhausted() {
                         return Err(budget_timeout_error(timeout_ctx));
                     }
@@ -1392,12 +1425,13 @@ async fn drive_attempt_to_answer(
                 let scoped = client.with_timeout(scoped_request_timeout(remaining));
                 posted_this_run = true;
                 let post_fut = scoped
-                    .authed_post_json_with_clock::<_, AnswerIdentityLoginResponseDto>(
+                    .authed_post_json_with_clock_until::<_, AnswerIdentityLoginResponseDto>(
                         &answer_path,
                         &answer_req,
                         ks,
                         &opts.keystore_path,
                         pass,
+                        budget.deadline,
                     );
                 let post_res =
                     match tokio::time::timeout_at(budget.tokio_deadline(), post_fut).await {
@@ -1460,7 +1494,9 @@ async fn drive_attempt_to_answer(
                                 .retry_after_ms
                                 .unwrap_or(IDENTITY_LOGIN_POLL_RETRY_AFTER_MS)
                                 .max(50);
-                            let Some(sleep_for) = budget.compute_sleep(retry_ms) else {
+                            let Some(sleep_for) =
+                                budget.compute_sleep_for_error(err.body.code, retry_ms)
+                            else {
                                 if budget.is_exhausted() {
                                     return Err(budget_timeout_error(AttemptTimeoutCtx {
                                         last_post_uncertain,
@@ -1529,7 +1565,10 @@ async fn drive_attempt_to_answer(
                             continue;
                         }
                         if !err.parsed_from_api_error && budget.is_exhausted() {
-                            return Err(budget_timeout_error(timeout_ctx));
+                            return Err(budget_timeout_error(AttemptTimeoutCtx {
+                                last_post_uncertain: last_post_uncertain || err.delivery_uncertain,
+                                ..timeout_ctx
+                            }));
                         }
                         if last_post_uncertain {
                             err.delivery_uncertain = true;
@@ -1670,12 +1709,13 @@ pub(super) async fn cmd_identity_login(
                 return Err(budget_timeout_error(pre_link_ctx));
             }
             let start_client = base_client.with_timeout(scoped_request_timeout(rem));
-            let post_fut = start_client.authed_post_json_with_clock(
+            let post_fut = start_client.authed_post_json_with_clock_until(
                 "/v1/agents/me/identities/login",
                 &req,
                 &mut ks,
                 &opts.keystore_path,
                 pass,
+                budget.deadline,
             );
             match tokio::time::timeout_at(budget.tokio_deadline(), post_fut).await {
                 Ok(Ok(ok)) => ok,

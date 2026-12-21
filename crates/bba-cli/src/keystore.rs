@@ -1607,6 +1607,36 @@ where
     Ok((state, result))
 }
 
+/// Bounded variant of [`update_keystore_if_changed`] that waits at most `max_wait` (capped at
+/// `KEYSTORE_LOCK_TIMEOUT`) for `.bba-keystore.lock`, returning `Ok(None)` if `max_wait` expires
+/// before lock acquisition finishes.
+pub fn try_update_keystore_if_changed_within<F, R>(
+    path: &Path,
+    passphrase: &[u8],
+    max_wait: Duration,
+    mutate: F,
+) -> Result<Option<(LocalKeystoreState, R)>, String>
+where
+    F: FnOnce(&mut LocalKeystoreState) -> Result<(bool, R), String>,
+{
+    if max_wait.is_zero() {
+        return Ok(None);
+    }
+    let deadline = Instant::now() + max_wait;
+    let Some(_lock) = acquire_keystore_lock_within(path, max_wait)? else {
+        return Ok(None);
+    };
+    if Instant::now() >= deadline {
+        return Ok(None);
+    }
+    let mut state = load_keystore_unlocked(path, passphrase)?;
+    let (changed, result) = mutate(&mut state)?;
+    if changed {
+        save_keystore_unlocked(path, passphrase, &state)?;
+    }
+    Ok(Some((state, result)))
+}
+
 /// Atomically perform a locked read-modify-write update on an existing encrypted keystore.
 ///
 /// Holds the exclusive advisory OS lock across `load -> mutate -> seal -> atomic rename` so
@@ -1621,6 +1651,23 @@ where
     F: FnOnce(&mut LocalKeystoreState) -> Result<R, String>,
 {
     update_keystore_if_changed(path, passphrase, |state| {
+        let res = mutate(state)?;
+        Ok((true, res))
+    })
+}
+
+/// Bounded variant of [`update_keystore`] returning `Ok(None)` if `.bba-keystore.lock` cannot be
+/// acquired within `max_wait` (capped at `KEYSTORE_LOCK_TIMEOUT`).
+pub fn try_update_keystore_within<F, R>(
+    path: &Path,
+    passphrase: &[u8],
+    max_wait: Duration,
+    mutate: F,
+) -> Result<Option<(LocalKeystoreState, R)>, String>
+where
+    F: FnOnce(&mut LocalKeystoreState) -> Result<R, String>,
+{
+    try_update_keystore_if_changed_within(path, passphrase, max_wait, |state| {
         let res = mutate(state)?;
         Ok((true, res))
     })

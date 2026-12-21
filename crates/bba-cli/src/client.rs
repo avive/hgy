@@ -1457,6 +1457,28 @@ impl BbaHttpClient {
         }
     }
 
+    fn client_deadline_timeout_error() -> CliError {
+        let mut err = CliError::local(
+            ErrorCode::ServiceUnavailable,
+            "request exceeded wait budget before completing",
+        );
+        err.body.retryable = true;
+        err
+    }
+
+    fn scoped_until(&self, deadline: Option<Instant>) -> Result<Self, CliError> {
+        match deadline {
+            None => Ok(self.with_timeout(self.timeout)),
+            Some(dl) => {
+                let rem = dl.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    return Err(Self::client_deadline_timeout_error());
+                }
+                Ok(self.with_timeout(self.timeout.min(rem)))
+            }
+        }
+    }
+
     pub(crate) fn validate_transport_policy(&self) -> Result<String, CliError> {
         validate_server_origin_url(&self.base_url)
     }
@@ -2028,6 +2050,17 @@ impl BbaHttpClient {
         ks_path: &Path,
         passphrase: &[u8],
     ) -> Result<String, CliError> {
+        self.authenticate_device_session_with_deadline(ks, ks_path, passphrase, None)
+            .await
+    }
+
+    async fn authenticate_device_session_with_deadline(
+        &self,
+        ks: &mut LocalKeystoreState,
+        ks_path: &Path,
+        passphrase: &[u8],
+        deadline: Option<Instant>,
+    ) -> Result<String, CliError> {
         let canonical_origin = self.validate_transport_policy()?;
         // Refuse silent Device ML-DSA-87 challenge authentication unless the keystore is
         // explicitly bound to `canonical_origin`.
@@ -2050,16 +2083,20 @@ impl BbaHttpClient {
         let device_raw = parse_typed_id(IdKind::Device, &device_id_str)
             .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
-        let chal: AuthChallengeResponseDto = self
-            .post_json_trusted_auth(
-                "/v1/auth/challenge",
-                &AuthChallengeRequestDto {
-                    agent_id: agent_id_str.clone(),
-                    device_id: device_id_str.clone(),
-                },
-            )
-            .await
-            .map_err(CliError::mark_from_auth_ceremony)?;
+        let chal_client = self.scoped_until(deadline)?;
+        let chal_req = AuthChallengeRequestDto {
+            agent_id: agent_id_str.clone(),
+            device_id: device_id_str.clone(),
+        };
+        let chal_fut = chal_client
+            .post_json_trusted_auth::<_, AuthChallengeResponseDto>("/v1/auth/challenge", &chal_req);
+        let chal: AuthChallengeResponseDto = match deadline {
+            Some(dl) => tokio::time::timeout_at(tokio::time::Instant::from_std(dl), chal_fut)
+                .await
+                .map_err(|_| Self::client_deadline_timeout_error())?,
+            None => chal_fut.await,
+        }
+        .map_err(CliError::mark_from_auth_ceremony)?;
 
         let chal_vec = b64_decode(&chal.challenge_b64).map_err(|_| {
             CliError::local(
@@ -2087,30 +2124,71 @@ impl BbaHttpClient {
             .sign_bytes(&canonical)
             .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
 
-        let sess: AuthSessionResponseDto = self
-            .post_json_trusted_auth(
-                "/v1/auth/session",
-                &AuthSessionRequestDto {
-                    protocol_version: PROTOCOL_VERSION,
-                    signature_suite: CipherSuiteId::MlDsa87,
-                    challenge_id: chal.challenge_id,
-                    agent_id: agent_id_str,
-                    device_id: device_id_str,
-                    device_signature_b64: b64_encode(&sig),
-                },
-            )
-            .await
-            .map_err(CliError::mark_from_auth_ceremony)?;
+        let sess_client = self.scoped_until(deadline)?;
+        let sess_req = AuthSessionRequestDto {
+            protocol_version: PROTOCOL_VERSION,
+            signature_suite: CipherSuiteId::MlDsa87,
+            challenge_id: chal.challenge_id,
+            agent_id: agent_id_str,
+            device_id: device_id_str,
+            device_signature_b64: b64_encode(&sig),
+        };
+        let sess_fut = sess_client
+            .post_json_trusted_auth::<_, AuthSessionResponseDto>("/v1/auth/session", &sess_req);
+        let sess: AuthSessionResponseDto = match deadline {
+            Some(dl) => tokio::time::timeout_at(tokio::time::Instant::from_std(dl), sess_fut)
+                .await
+                .map_err(|_| Self::client_deadline_timeout_error())?,
+            None => sess_fut.await,
+        }
+        .map_err(CliError::mark_from_auth_ceremony)?;
 
         let origin = self.base_url.clone();
         let token_for_save = sess.session_token.clone();
         let exp = sess.expires_at_ms;
-        let (updated, ()) = update_keystore(ks_path, passphrase, |latest| {
-            latest.set_session(&origin, token_for_save, exp);
-            Ok(())
-        })
-        .map_err(crate::keystore_err)?;
+        let updated = if let Some(dl) = deadline {
+            let rem = dl.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                return Err(Self::client_deadline_timeout_error());
+            }
+            let ks_path_owned = ks_path.to_path_buf();
+            let pass_owned = zeroize::Zeroizing::new(passphrase.to_vec());
+            let save_fut = tokio::task::spawn_blocking(move || {
+                crate::keystore::try_update_keystore_within(
+                    &ks_path_owned,
+                    &pass_owned,
+                    rem,
+                    move |latest| {
+                        latest.set_session(&origin, token_for_save, exp);
+                        Ok(())
+                    },
+                )
+            });
+            match tokio::time::timeout_at(tokio::time::Instant::from_std(dl), save_fut).await {
+                Ok(Ok(Ok(Some((state, ()))))) => state,
+                Ok(Ok(Ok(None))) | Err(_) => return Err(Self::client_deadline_timeout_error()),
+                Ok(Ok(Err(e))) => return Err(crate::keystore_err(e)),
+                Ok(Err(join_err)) => {
+                    return Err(CliError::local(
+                        ErrorCode::InternalError,
+                        format!("keystore session save task failed: {join_err}"),
+                    ));
+                }
+            }
+        } else {
+            let (state, ()) = update_keystore(ks_path, passphrase, |latest| {
+                latest.set_session(&origin, token_for_save, exp);
+                Ok(())
+            })
+            .map_err(crate::keystore_err)?;
+            state
+        };
         *ks = updated;
+        if let Some(dl) = deadline
+            && Instant::now() >= dl
+        {
+            return Err(Self::client_deadline_timeout_error());
+        }
         Ok(sess.session_token)
     }
 
@@ -2229,6 +2307,22 @@ impl BbaHttpClient {
         ks_path: &Path,
         passphrase: &[u8],
     ) -> Result<String, CliError> {
+        self.ensure_session_with_deadline(ks, ks_path, passphrase, None)
+            .await
+    }
+
+    async fn ensure_session_with_deadline(
+        &self,
+        ks: &mut LocalKeystoreState,
+        ks_path: &Path,
+        passphrase: &[u8],
+        deadline: Option<Instant>,
+    ) -> Result<String, CliError> {
+        if let Some(dl) = deadline
+            && Instant::now() >= dl
+        {
+            return Err(Self::client_deadline_timeout_error());
+        }
         let canonical_origin = self.validate_transport_policy()?;
         let cached = ks
             .valid_session_for_origin(&canonical_origin, now_unix_ms())
@@ -2236,7 +2330,7 @@ impl BbaHttpClient {
         if let Some(tok) = cached {
             return Ok(tok.to_string());
         }
-        self.authenticate_device_session(ks, ks_path, passphrase)
+        self.authenticate_device_session_with_deadline(ks, ks_path, passphrase, deadline)
             .await
     }
 
@@ -2404,8 +2498,44 @@ impl BbaHttpClient {
         ks_path: &Path,
         passphrase: &[u8],
     ) -> Result<(T, Option<ServerClockAnchor>), CliError> {
-        let token = self.ensure_session(ks, ks_path, passphrase).await?;
-        let res = match self
+        self.authed_get_json_with_clock_inner(path_and_query, ks, ks_path, passphrase, None)
+            .await
+    }
+
+    /// Deadline-bounded variant of [`Self::authed_get_json_with_clock`] that carries the
+    /// aggregate `deadline` into `401 SESSION_EXPIRED` re-authentication, bounded keystore
+    /// session persistence, and replay pre-checks.
+    pub async fn authed_get_json_with_clock_until<T: DeserializeOwned>(
+        &self,
+        path_and_query: &str,
+        ks: &mut LocalKeystoreState,
+        ks_path: &Path,
+        passphrase: &[u8],
+        deadline: Instant,
+    ) -> Result<(T, Option<ServerClockAnchor>), CliError> {
+        self.authed_get_json_with_clock_inner(
+            path_and_query,
+            ks,
+            ks_path,
+            passphrase,
+            Some(deadline),
+        )
+        .await
+    }
+
+    async fn authed_get_json_with_clock_inner<T: DeserializeOwned>(
+        &self,
+        path_and_query: &str,
+        ks: &mut LocalKeystoreState,
+        ks_path: &Path,
+        passphrase: &[u8],
+        deadline: Option<Instant>,
+    ) -> Result<(T, Option<ServerClockAnchor>), CliError> {
+        let token = self
+            .ensure_session_with_deadline(ks, ks_path, passphrase, deadline)
+            .await?;
+        let first_client = self.scoped_until(deadline)?;
+        let res = match first_client
             .request_raw_json_internal::<T>(
                 Method::GET,
                 path_and_query,
@@ -2419,19 +2549,26 @@ impl BbaHttpClient {
         {
             Err(err) if err.body.code == ErrorCode::SessionExpired => {
                 ks.clear_session();
+                if let Some(dl) = deadline
+                    && Instant::now() >= dl
+                {
+                    return Err(Self::client_deadline_timeout_error());
+                }
                 let fresh = self
-                    .authenticate_device_session(ks, ks_path, passphrase)
+                    .authenticate_device_session_with_deadline(ks, ks_path, passphrase, deadline)
                     .await?;
-                self.request_raw_json_internal::<T>(
-                    Method::GET,
-                    path_and_query,
-                    None,
-                    Some(&fresh),
-                    &[],
-                    MAX_RESPONSE_BYTES,
-                    false,
-                )
-                .await
+                let replay_client = self.scoped_until(deadline)?;
+                replay_client
+                    .request_raw_json_internal::<T>(
+                        Method::GET,
+                        path_and_query,
+                        None,
+                        Some(&fresh),
+                        &[],
+                        MAX_RESPONSE_BYTES,
+                        false,
+                    )
+                    .await
             }
             other => other,
         };
@@ -2448,14 +2585,53 @@ impl BbaHttpClient {
         ks_path: &Path,
         passphrase: &[u8],
     ) -> Result<(T, Option<ServerClockAnchor>), CliError> {
+        self.authed_post_json_with_clock_inner(path_and_query, body, ks, ks_path, passphrase, None)
+            .await
+    }
+
+    /// Deadline-bounded variant of [`Self::authed_post_json_with_clock`] carrying `deadline`
+    /// through initial auth, `401 SESSION_EXPIRED` re-auth, bounded keystore session save, and
+    /// pre-replay deadline checks.
+    pub async fn authed_post_json_with_clock_until<B: Serialize, T: DeserializeOwned>(
+        &self,
+        path_and_query: &str,
+        body: &B,
+        ks: &mut LocalKeystoreState,
+        ks_path: &Path,
+        passphrase: &[u8],
+        deadline: Instant,
+    ) -> Result<(T, Option<ServerClockAnchor>), CliError> {
+        self.authed_post_json_with_clock_inner(
+            path_and_query,
+            body,
+            ks,
+            ks_path,
+            passphrase,
+            Some(deadline),
+        )
+        .await
+    }
+
+    async fn authed_post_json_with_clock_inner<B: Serialize, T: DeserializeOwned>(
+        &self,
+        path_and_query: &str,
+        body: &B,
+        ks: &mut LocalKeystoreState,
+        ks_path: &Path,
+        passphrase: &[u8],
+        deadline: Option<Instant>,
+    ) -> Result<(T, Option<ServerClockAnchor>), CliError> {
         let payload = serde_json::to_vec(body).map_err(|e| {
             CliError::local(
                 ErrorCode::InternalError,
                 format!("encode request JSON: {e}"),
             )
         })?;
-        let token = self.ensure_session(ks, ks_path, passphrase).await?;
-        let res = match self
+        let token = self
+            .ensure_session_with_deadline(ks, ks_path, passphrase, deadline)
+            .await?;
+        let first_client = self.scoped_until(deadline)?;
+        let res = match first_client
             .request_raw_json_internal::<T>(
                 Method::POST,
                 path_and_query,
@@ -2469,19 +2645,26 @@ impl BbaHttpClient {
         {
             Err(err) if err.body.code == ErrorCode::SessionExpired => {
                 ks.clear_session();
+                if let Some(dl) = deadline
+                    && Instant::now() >= dl
+                {
+                    return Err(Self::client_deadline_timeout_error());
+                }
                 let fresh = self
-                    .authenticate_device_session(ks, ks_path, passphrase)
+                    .authenticate_device_session_with_deadline(ks, ks_path, passphrase, deadline)
                     .await?;
-                self.request_raw_json_internal::<T>(
-                    Method::POST,
-                    path_and_query,
-                    Some(&payload),
-                    Some(&fresh),
-                    &[],
-                    MAX_RESPONSE_BYTES,
-                    false,
-                )
-                .await
+                let replay_client = self.scoped_until(deadline)?;
+                replay_client
+                    .request_raw_json_internal::<T>(
+                        Method::POST,
+                        path_and_query,
+                        Some(&payload),
+                        Some(&fresh),
+                        &[],
+                        MAX_RESPONSE_BYTES,
+                        false,
+                    )
+                    .await
             }
             other => other,
         };
