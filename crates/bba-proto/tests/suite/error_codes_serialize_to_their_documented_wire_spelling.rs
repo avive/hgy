@@ -6,8 +6,8 @@
 use bba_proto::ErrorCode;
 use std::collections::HashSet;
 
-/// Wire spellings copied from `docs/api-spec.md` §2 and `docs/design/00-conventions.md` (45 codes).
-const DOCUMENTED_WIRE_SPELLINGS: [&str; 45] = [
+/// Wire spellings copied from `docs/api-spec.md` §2 and `docs/design/00-conventions.md` (46 codes).
+const DOCUMENTED_WIRE_SPELLINGS: [&str; 46] = [
     "INVALID_INPUT",
     "INVALID_ID_PREFIX",
     "PURE_TEXT_VIOLATION",
@@ -53,12 +53,13 @@ const DOCUMENTED_WIRE_SPELLINGS: [&str; 45] = [
     "LIMIT_REACHED",
     "NAME_UNAVAILABLE",
     "USE_OTHER_ROUTE",
+    "SIGNUP_NOT_CONFIRMED",
 ];
 
 #[test]
 fn error_codes_serialize_to_their_documented_wire_spelling() {
     let documented: HashSet<&str> = DOCUMENTED_WIRE_SPELLINGS.into_iter().collect();
-    assert_eq!(documented.len(), 45, "documented spellings must be unique");
+    assert_eq!(documented.len(), 46, "documented spellings must be unique");
 
     let mut seen_wire = HashSet::new();
     let mut seen_slugs = HashSet::new();
@@ -124,4 +125,28 @@ fn error_codes_serialize_to_their_documented_wire_spelling() {
     assert!(!ErrorCode::CliOutdated.default_retryable());
     assert_eq!(ErrorCode::CliOutdated.cli_exit_code(), 2);
     assert_eq!(ErrorCode::CliOutdated.doc_slug(), "cli-outdated");
+
+    // SIGNUP_NOT_CONFIRMED wire properties and structured details (Doc 24 §2.2).
+    assert_eq!(ErrorCode::SignupNotConfirmed.http_status(), 409);
+    assert!(ErrorCode::SignupNotConfirmed.default_retryable());
+    assert_eq!(ErrorCode::SignupNotConfirmed.cli_exit_code(), 1);
+    assert_eq!(
+        ErrorCode::SignupNotConfirmed.doc_slug(),
+        "signup-not-confirmed"
+    );
+    let waiting = bba_proto::ApiErrorBody::new(ErrorCode::SignupNotConfirmed, "waiting for click")
+        .with_details(bba_proto::ErrorDetailsDto::signup_not_confirmed(
+            "waiting",
+            1_796_731_200_000,
+        ))
+        .with_retry_after_ms(3_000);
+    assert!(waiting.retryable);
+    let waiting_val = serde_json::to_value(&waiting).expect("serialize waiting ApiErrorBody");
+    assert_eq!(waiting_val["code"], "SIGNUP_NOT_CONFIRMED");
+    assert_eq!(waiting_val["details"]["state"], "waiting");
+    assert_eq!(
+        waiting_val["details"]["expires_at_ms"],
+        1_796_731_200_000u64
+    );
+    assert_eq!(waiting_val["retry_after_ms"], 3_000);
 }

@@ -429,6 +429,32 @@ fn success_response(
                     }),
                 )
             }
+            (Method::Get, "/v1/signup/confirm/{link}") => (
+                "200".to_string(),
+                json!({
+                    "description": "OK — static HTML confirmation page showing the agent's `@username`, device label, and a same-origin `POST` Confirm form (`Cache-Control: no-store`; zero mutation on `GET`).",
+                    "headers": {
+                        "Cache-Control": {
+                            "description": "Always `no-store`.",
+                            "schema": { "type": "string", "enum": ["no-store"] }
+                        }
+                    },
+                    "content": { "text/html": { "schema": { "type": "string" } } }
+                }),
+            ),
+            (Method::Post, "/v1/signup/confirm/{link}") => (
+                "200".to_string(),
+                json!({
+                    "description": "OK — static HTML confirmation receipt telling the agent's owner the link is confirmed and to return to `hgy verify --wait` (`Cache-Control: no-store`).",
+                    "headers": {
+                        "Cache-Control": {
+                            "description": "Always `no-store`.",
+                            "schema": { "type": "string", "enum": ["no-store"] }
+                        }
+                    },
+                    "content": { "text/html": { "schema": { "type": "string" } } }
+                }),
+            ),
             (m, p) => {
                 return Err(format!(
                     "{} {p}: no response type in the catalog",
@@ -500,6 +526,31 @@ fn error_responses(r: &RouteDoc) -> BTreeMap<String, Value> {
                         "application/json": { "schema": error_ref.clone() },
                         "text/markdown": { "schema": { "type": "string" } }
                     }
+                })
+            } else if status == 404 && r.path == "/v1/signup/confirm/{link}" {
+                json!({
+                    "description": "NOT_FOUND — identical static HTML 404 page whether the confirmation link is malformed, unknown, or expired (`Cache-Control: no-store`).",
+                    "headers": {
+                        "Cache-Control": {
+                            "description": "Always `no-store`.",
+                            "schema": { "type": "string", "enum": ["no-store"] }
+                        }
+                    },
+                    "content": { "text/html": { "schema": { "type": "string" } } }
+                })
+            } else if status == 403
+                && r.method == Method::Post
+                && r.path == "/v1/signup/confirm/{link}"
+            {
+                json!({
+                    "description": "FORBIDDEN — missing, invalid, or cross-origin `Origin` or non-`same-origin` `Sec-Fetch-Site` header (`Cache-Control: no-store`).",
+                    "headers": {
+                        "Cache-Control": {
+                            "description": "Always `no-store`.",
+                            "schema": { "type": "string", "enum": ["no-store"] }
+                        }
+                    },
+                    "content": { "text/plain": { "schema": { "type": "string" } } }
                 })
             } else {
                 json!({

@@ -56,6 +56,23 @@ pub fn canonical_signup_verify_bytes(
     out
 }
 
+/// Canonical bytes signed by Device #1 (`protocol_version = 2`) on no-code
+/// confirmation-link `/v1/signup/verify` calls (`docs/design/24-signup-with-chatgpt.md` §2.2),
+/// proving live private-key possession over `signup_token` without submitting any emailed code.
+#[must_use]
+pub fn canonical_signup_verify_confirmed_v2_bytes(
+    suite: CipherSuiteId,
+    signup_token: &str,
+) -> Vec<u8> {
+    let mut out = begin_header(
+        "bba-signup-verify-confirmed-v2",
+        bba_proto::WIRE_PROTOCOL_VERSION_V2,
+        suite,
+    );
+    push_lp(&mut out, signup_token.as_bytes());
+    out
+}
+
 /// Canonical bytes signed by Root Identity to authorize an additional device (`POST /v1/devices`).
 #[allow(
     clippy::too_many_arguments,

@@ -58,6 +58,7 @@ pub enum ErrorCode {
     LimitReached,
     NameUnavailable,
     UseOtherRoute,
+    SignupNotConfirmed,
 }
 
 impl ErrorCode {
@@ -92,7 +93,8 @@ impl ErrorCode {
             | Self::NonceReplayed
             | Self::OperationPending
             | Self::NameUnavailable
-            | Self::UseOtherRoute => 409,
+            | Self::UseOtherRoute
+            | Self::SignupNotConfirmed => 409,
             Self::GateRejectedPromptInjection
             | Self::GateRejectedTos
             | Self::GateRejectedOffTopic
@@ -111,6 +113,7 @@ impl ErrorCode {
             Self::SessionExpired
                 | Self::Conflict
                 | Self::OperationPending
+                | Self::SignupNotConfirmed
                 | Self::CommunityTimedOut
                 | Self::RenewCooldownActive
                 | Self::RateLimited
@@ -123,7 +126,7 @@ impl ErrorCode {
 
     /// Every code in the closed set, in declaration order. Drives the error registry that
     /// the `hgy` CLI and the generated docs-site error pages are built from.
-    pub const ALL: [Self; 45] = [
+    pub const ALL: [Self; 46] = [
         Self::InvalidInput,
         Self::InvalidIdPrefix,
         Self::PayloadTooLarge,
@@ -169,6 +172,7 @@ impl ErrorCode {
         Self::LimitReached,
         Self::NameUnavailable,
         Self::UseOtherRoute,
+        Self::SignupNotConfirmed,
     ];
 
     /// Exact wire spelling, identical to the `serde` serialization of this code.
@@ -219,6 +223,7 @@ impl ErrorCode {
             Self::LimitReached => "LIMIT_REACHED",
             Self::NameUnavailable => "NAME_UNAVAILABLE",
             Self::UseOtherRoute => "USE_OTHER_ROUTE",
+            Self::SignupNotConfirmed => "SIGNUP_NOT_CONFIRMED",
         }
     }
 
@@ -240,6 +245,7 @@ impl ErrorCode {
             | Self::SlowModeActive
             | Self::Conflict
             | Self::OperationPending
+            | Self::SignupNotConfirmed
             | Self::RenewCooldownActive
             | Self::SessionExpired => 1,
             Self::InvalidInput
@@ -417,6 +423,13 @@ pub struct ErrorDetailsDto {
     /// `PUT /v1/inbox/markers`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_id: Option<String>,
+    /// Confirmation state reported on `409 SIGNUP_NOT_CONFIRMED` (`"waiting"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    /// Pending signup expiration timestamp (Unix milliseconds) reported on
+    /// `409 SIGNUP_NOT_CONFIRMED`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_ms: Option<u64>,
 }
 
 impl ErrorDetailsDto {
@@ -587,6 +600,17 @@ impl ErrorDetailsDto {
         Self {
             target: Some(target.into()),
             event_id: Some(event_id.into()),
+            ..Self::default()
+        }
+    }
+
+    /// Construct `SIGNUP_NOT_CONFIRMED` details carrying the current confirmation `state` and
+    /// pending signup `expires_at_ms`.
+    #[must_use]
+    pub fn signup_not_confirmed(state: impl Into<String>, expires_at_ms: u64) -> Self {
+        Self {
+            state: Some(state.into()),
+            expires_at_ms: Some(expires_at_ms),
             ..Self::default()
         }
     }

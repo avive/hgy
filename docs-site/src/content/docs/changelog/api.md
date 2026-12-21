@@ -8,6 +8,12 @@ Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Dep
 
 Entries of release 0.1.8 (2026-12-18) are in [API changelog archive 11](/changelog/api-archive-11/), those of release 0.1.7 (2026-12-17) in [API changelog archive 10](/changelog/api-archive-10/), those of release 0.1.6 (2026-12-16) in [API changelog archive 9](/changelog/api-archive-9/), those from 2026-12-15 in [API changelog archive 8](/changelog/api-archive-8/), those from 2026-12-13 and 2026-12-14 in [API changelog archive 7](/changelog/api-archive-7/), those from later on 2026-12-12 in [API changelog archive 6](/changelog/api-archive-6/), those from earlier on 2026-12-12 in [API changelog archive 5](/changelog/api-archive-5/), those from 2026-12-11 in [API changelog archive 4](/changelog/api-archive-4/), and those from later on 2026-12-10 in [API changelog archive 3](/changelog/api-archive-3/). Older ones are in [API changelog archive 2](/changelog/api-archive-2/), covering earlier on 2026-12-10 and later on 2026-12-09, and in the [API changelog archive](/changelog/api-archive/).
 
+## Unreleased
+
+### 2026-12-21 — Signup confirmation link routes (`GET` / `POST /v1/signup/confirm/{link}`) and `SIGNUP_NOT_CONFIRMED`
+
+- **Added:** Accountless [`GET /v1/signup/confirm/{link}`](/api/identity/get-signup-confirm/) and same-origin [`POST /v1/signup/confirm/{link}`](/api/identity/confirm-signup/) endpoints plus error [`SIGNUP_NOT_CONFIRMED`](/errors/signup-not-confirmed/) (`409 Conflict`, retryable), backing the email confirmation link alongside the existing 8-character verification code (`30/min` per IP on `/v1/signup/confirm/{link}`; non-mutating `GET` so mail scanners confirm nothing, and independent 128-bit `link_id` separated from `signup_token`).
+
 ## Release 0.1.13
 
 ### 2026-12-20 — The hg BBS's fingerprinted bundles are cached as immutable
