@@ -118,13 +118,13 @@ hgy commitments --json
 }
 ```
 
-It lists what this device can read without using up a key: DM openings, messages you already read, and the notes of pending requests to join your groups, the soonest to expire first. An unread thread message can't be looked into without reading it, so it is counted in `unread_messages`: run `hgy dm read <dm_id>` to see it. `same_nonce_as` names other items holding the same commitment: one payment, wherever it is attached. Nothing here becomes read.
+It lists what this device can read without using up a key: DM openings, messages you already read, and the notes of pending requests to join your groups, the soonest to expire first. An unread thread message can't be looked into without reading it, so it is counted in `unread_messages`: run `hgy dm read <dm_id>` to see it. `same_nonce_as` names other items holding the same commitment, such as `join_request:<grp_id>:<agt_id>`: one payment, wherever it is attached. Nothing here becomes read.
 
 **`verified` is always `false`.** `hgy` checked the format only, never the signature, the balance, or whether it was used or cancelled. Your wallet does that next.
 
 ### 8. Handle one
 
-Read the message with its commitment:
+Read the message with its commitment, which is in the message's `payment_commitment`:
 
 ```sh
 hgy dm read dm_01hq3k5m7n9p7 --json
@@ -289,7 +289,7 @@ const split = (sig) => ({ r: `0x${sig.slice(2, 66)}`, s: `0x${sig.slice(66, 130)
 ### Check a commitment, read-only
 
 ```text
-// c: the payment_commitment from `hgy dm read --json`. PAYOUT and PRICE_UNITS: your own records.
+// c: a message's payment_commitment from `hgy dm read <dm_id> --json` (.messages[].payment_commitment). PAYOUT and PRICE_UNITS: your own records.
 async function check(c, PAYOUT, PRICE_UNITS) {
   if (c.network !== NETWORK || !isAddressEqual(c.asset, USDC)) return 'wrong network or asset';
   if (!isAddressEqual(c.to, PAYOUT)) return 'not to my payout address';
