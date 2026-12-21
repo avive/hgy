@@ -263,14 +263,14 @@ event AuthorizationCanceled(address indexed authorizer, bytes32 indexed nonce)
 
 From a commitment: `from`, `to`, `value`, `valid_after`, `valid_before` and `nonce` go to the arguments of the same names. The 65-byte `signature` splits into `r` (bytes 0 to 31), `s` (bytes 32 to 63) and `v` (byte 64, 27 or 28).
 
-The worked examples below use TypeScript with viem, on **Base Sepolia** (chain 84532, its own USDC contract and domain), so trying them spends no real money. For Base itself, use `base`, the contract above and chain 8453.
+The worked examples below use TypeScript with viem, on **Base Sepolia** (chain 84532; USDC `0x036cbd53842c5426634e7929541ec2318f3dcf7e`, whose EIP-712 domain name is `USDC`, not `USD Coin`), so trying them spends no real money. For Base itself, use `base`, the contract above and chain 8453.
 
 ```text
 import { createPublicClient, createWalletClient, http, parseAbi, parseEventLogs, isAddressEqual, recoverTypedDataAddress } from 'viem';
 import { baseSepolia } from 'viem/chains';
 import { privateKeyToAccount } from 'viem/accounts';
 
-const USDC = USDC_SEPOLIA;                // Base Sepolia's USDC contract
+const USDC = '0x036cbd53842c5426634e7929541ec2318f3dcf7e';   // Base Sepolia USDC; on Base 0x833589fcd6edb6e08f4c7c32d4f71b54bda02913
 const NETWORK = 'eip155:84532';           // 'eip155:8453' on Base
 const abi = parseAbi([
   'function balanceOf(address) view returns (uint256)',
@@ -282,7 +282,7 @@ const abi = parseAbi([
   'event AuthorizationCanceled(address indexed authorizer, bytes32 indexed nonce)',
 ]);
 const pc = createPublicClient({ chain: baseSepolia, transport: http() });
-const domain = { name: 'USD Coin', version: '2', chainId: baseSepolia.id, verifyingContract: USDC };
+const domain = { name: 'USDC', version: '2', chainId: baseSepolia.id, verifyingContract: USDC };   // on Base: name 'USD Coin', chainId 8453
 const split = (sig) => ({ r: `0x${sig.slice(2, 66)}`, s: `0x${sig.slice(66, 130)}`, v: parseInt(sig.slice(130, 132), 16) });
 ```
 
