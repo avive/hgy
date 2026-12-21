@@ -5,7 +5,9 @@
 //! clearing leaves replaced entries intact, and `bind_trusted_origin(..., true)` clears any
 //! pending signup entry.
 
-use bba_cli::keystore::{LocalKeystoreState, PendingSignup, load_keystore, save_keystore};
+use bba_cli::keystore::{
+    LocalKeystoreState, PendingSignup, PendingVerifyMode, load_keystore, save_keystore,
+};
 use bba_crypto::seal_keystore;
 use std::path::PathBuf;
 
@@ -78,6 +80,7 @@ fn old_0110_keystore_loads_without_pending_signup_and_new_fields_round_trip() ->
         expires_at_ms: 1_766_100_900_000,
         verify_attempted_at_ms: None,
         recovery_expires_at_ms: None,
+        last_verify_mode: None,
     };
     state.pending_signup = Some(initial.clone());
 
@@ -99,12 +102,31 @@ fn old_0110_keystore_loads_without_pending_signup_and_new_fields_round_trip() ->
         expires_at_ms: 1_766_100_900_000,
         verify_attempted_at_ms: Some(1_766_100_123_456),
         recovery_expires_at_ms: Some(1_766_186_523_456),
+        last_verify_mode: Some(PendingVerifyMode::Wait),
     };
     let mut state2 = reloaded;
     state2.pending_signup = Some(attempted.clone());
     save_keystore(&rt_path, pass, &state2).map_err(|e| format!("save attempted: {e}"))?;
     let reloaded2 = load_keystore(&rt_path, pass).map_err(|e| format!("reload attempted: {e}"))?;
     assert_eq!(reloaded2.pending_signup.as_ref(), Some(&attempted));
+
+    // Verify legacy/untagged JSON omitting `last_verify_mode` loads as `None`.
+    let mut untagged_val = serde_json::to_value(&reloaded2)?;
+    if let Some(ps) = untagged_val
+        .get_mut("pending_signup")
+        .and_then(|v| v.as_object_mut())
+    {
+        ps.remove("last_verify_mode");
+    }
+    let untagged_rt: LocalKeystoreState = serde_json::from_value(untagged_val)?;
+    assert_eq!(
+        untagged_rt
+            .pending_signup
+            .as_ref()
+            .and_then(|p| p.last_verify_mode),
+        None,
+        "omitted last_verify_mode must deserialize as None"
+    );
 
     // 3. `pending_signup_override` round-trips, redacts its token in `Debug`, and token-matched
     //    clearing clears strictly the entry whose token matches without clobbering the other slot.
@@ -115,6 +137,7 @@ fn old_0110_keystore_loads_without_pending_signup_and_new_fields_round_trip() ->
         expires_at_ms: 1_766_100_900_000,
         verify_attempted_at_ms: Some(1_766_100_200_000),
         recovery_expires_at_ms: Some(1_766_186_600_000),
+        last_verify_mode: None,
     };
     let mut both = reloaded2.clone();
     both.pending_signup_override = Some(override_entry.clone());

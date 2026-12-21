@@ -8,24 +8,26 @@
 //! - An enrolled keystore bound to another origin refuses `hgy signup` with neither `message` nor
 //!   `hint` suggesting `--force`.
 
-use bba_cli::keystore::{load_keystore, update_keystore};
+use bba_cli::keystore::{PendingVerifyMode, load_keystore, update_keystore};
 use bba_crypto::{
-    PROTOCOL_VERSION, canonical_signup_verify_bytes, canonical_signup_verify_confirmed_v2_bytes,
-    verify_ml_dsa_87,
+    PROTOCOL_VERSION, canonical_auth_challenge_bytes, canonical_signup_verify_bytes,
+    canonical_signup_verify_confirmed_v2_bytes, verify_ml_dsa_87,
 };
 use bba_proto::{
-    ApiErrorBody, CipherSuiteId, ErrorCode, IdKind, SignupRequestDto, SignupRequestResponseDto,
-    SignupVerifyDto, SignupVerifyResponseDto, StandingTier, UploadKeyPackagesResponseDto,
-    WIRE_PROTOCOL_VERSION_V2, b64_decode, format_typed_id,
+    ApiErrorBody, AuthChallengeRequestDto, AuthChallengeResponseDto, AuthSessionRequestDto,
+    AuthSessionResponseDto, CipherSuiteId, ErrorCode, IdKind, PublicAgentProfileDto,
+    ReputationMetrics, SignupRequestDto, SignupRequestResponseDto, SignupVerifyDto,
+    SignupVerifyResponseDto, StandingTier, UploadKeyPackagesResponseDto, WIRE_PROTOCOL_VERSION_V2,
+    b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use http::StatusCode;
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
@@ -2389,6 +2391,1237 @@ async fn verify_wait_confirmation_link_polls_keeps_pending_on_timeout_and_valida
     let ks_final = load_keystore(&ks_path, b"verify-wait-passphrase")?;
     assert!(ks_final.is_enrolled());
     assert!(ks_final.pending_signup.is_none());
+
+    let _ = stop_tx.send(());
+    while tasks.join_next().await.is_some() {}
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+enum MockEdgeAction {
+    NotConfirmed {
+        state: &'static str,
+        retry_after_ms: u64,
+    },
+    RetryableRateLimited {
+        retry_after_ms: u64,
+    },
+    ConfirmSuccess,
+    HoldThenConfirmSuccess {
+        arrived: oneshot::Sender<()>,
+        release: oneshot::Receiver<()>,
+    },
+    HoldThenAlreadyExists {
+        arrived: oneshot::Sender<()>,
+        release: oneshot::Receiver<()>,
+    },
+    DelayHeadersThenSuccess {
+        delay: Duration,
+    },
+    FastHeadersDelayBody {
+        delay: Duration,
+    },
+    DropAfterNoCodeCommit,
+}
+
+#[derive(Clone)]
+struct MockEdgeObserved {
+    signup_token: String,
+    has_verification_code_key: bool,
+}
+
+enum MockEdgeControl {
+    EnqueueAction(MockEdgeAction),
+    ClearActions,
+}
+
+async fn spawn_verify_edge_mock() -> std::io::Result<(
+    String,
+    mpsc::UnboundedSender<MockEdgeControl>,
+    mpsc::UnboundedReceiver<MockEdgeObserved>,
+    oneshot::Sender<()>,
+    JoinSet<()>,
+)> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel::<MockEdgeControl>();
+    let (obs_tx, obs_rx) = mpsc::unbounded_channel::<MockEdgeObserved>();
+    let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        let mut actions: VecDeque<MockEdgeAction> = VecDeque::new();
+        let mut next_tok_seq: u64 = 1;
+        let mut tokens_by_email: HashMap<String, String> = HashMap::new();
+        let mut signup_meta: HashMap<String, (Vec<u8>, String, String)> = HashMap::new();
+        let mut no_code_completed: HashSet<String> = HashSet::new();
+        let mut agent_meta: HashMap<String, (String, Vec<u8>, String)> = HashMap::new();
+        let mut active_challenges: HashMap<String, (String, String, [u8; 32])> = HashMap::new();
+        let mut next_chal_seq: u64 = 1;
+        let fixed_agent = format_typed_id(IdKind::Agent, 740_100);
+        let fixed_device = format_typed_id(IdKind::Device, 840_100);
+        let mut conn_tasks: JoinSet<()> = JoinSet::new();
+
+        loop {
+            let mut stream = tokio::select! {
+                _ = &mut stop_rx => break,
+                Some(_) = conn_tasks.join_next(), if !conn_tasks.is_empty() => continue,
+                Some(ctrl) = ctrl_rx.recv() => {
+                    match ctrl {
+                        MockEdgeControl::EnqueueAction(a) => actions.push_back(a),
+                        MockEdgeControl::ClearActions => actions.clear(),
+                    }
+                    continue;
+                }
+                accepted = listener.accept() => match accepted {
+                    Ok((s, _)) => s,
+                    Err(_) => break,
+                },
+            };
+            while let Ok(ctrl) = ctrl_rx.try_recv() {
+                match ctrl {
+                    MockEdgeControl::EnqueueAction(a) => actions.push_back(a),
+                    MockEdgeControl::ClearActions => actions.clear(),
+                }
+            }
+
+            let mut buf = Vec::with_capacity(8192);
+            let mut tmp = [0u8; 4096];
+            let header_end = loop {
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break Some(pos);
+                }
+                match stream.read(&mut tmp).await {
+                    Ok(0) | Err(_) => break None,
+                    Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                }
+            };
+            let Some(header_end) = header_end else {
+                continue;
+            };
+            let header_str = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+            let mut lines = header_str.lines();
+            let first = lines.next().unwrap_or("");
+            let mut parts = first.split_whitespace();
+            let method = parts.next().unwrap_or("GET").to_string();
+            let target = parts.next().unwrap_or("/").to_string();
+            let mut content_len = 0usize;
+            for line in lines {
+                if let Some((k, v)) = line.split_once(':')
+                    && k.eq_ignore_ascii_case("content-length")
+                {
+                    content_len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let body_start = header_end + 4;
+            let mut body_ok = true;
+            while buf.len() < body_start + content_len {
+                match stream.read(&mut tmp).await {
+                    Ok(0) | Err(_) => {
+                        body_ok = false;
+                        break;
+                    }
+                    Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                }
+            }
+            if !body_ok {
+                continue;
+            }
+            let body_slice = &buf[body_start..body_start + content_len];
+
+            if method == "POST" && target == "/v1/signup/request" {
+                let (status, resp_body) = match serde_json::from_slice::<SignupRequestDto>(body_slice)
+                {
+                    Ok(dto) => {
+                        if let Some(old_tok) = tokens_by_email.remove(&dto.email) {
+                            signup_meta.remove(&old_tok);
+                        }
+                        let tok = format!("tok_wait_edge_{next_tok_seq:04}");
+                        next_tok_seq += 1;
+                        if let Ok(pk) = b64_decode(&dto.device_signing_pubkey_b64) {
+                            let uname = dto
+                                .username
+                                .clone()
+                                .unwrap_or_else(|| "edge_user".to_string());
+                            signup_meta.insert(
+                                tok.clone(),
+                                (pk, uname, dto.root_pubkey_b64.clone()),
+                            );
+                        }
+                        tokens_by_email.insert(dto.email, tok.clone());
+                        (
+                            StatusCode::OK,
+                            serde_json::to_vec(&SignupRequestResponseDto {
+                                signup_token: tok,
+                                expires_in_secs: 900,
+                            })
+                            .unwrap_or_default(),
+                        )
+                    }
+                    Err(e) => (
+                        StatusCode::BAD_REQUEST,
+                        serde_json::to_vec(&json!({
+                            "code": "INVALID_INPUT",
+                            "message": e.to_string(),
+                            "retryable": false,
+                        }))
+                        .unwrap_or_default(),
+                    ),
+                };
+                let head = format!(
+                    "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    status.as_u16(),
+                    status.canonical_reason().unwrap_or("OK"),
+                    resp_body.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&resp_body).await;
+                let _ = stream.shutdown().await;
+                continue;
+            }
+
+            if method == "POST" && target == "/v1/signup/verify" {
+                let raw_val: Value = serde_json::from_slice(body_slice).unwrap_or(Value::Null);
+                let has_verification_code_key = raw_val
+                    .as_object()
+                    .is_some_and(|m| m.contains_key("verification_code"));
+                let Ok(dto) = serde_json::from_slice::<SignupVerifyDto>(body_slice) else {
+                    let body = serde_json::to_vec(&json!({
+                        "code": "INVALID_INPUT",
+                        "message": "bad verify body",
+                        "retryable": false,
+                    }))
+                    .unwrap_or_default();
+                    let head = format!(
+                        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes()).await;
+                    let _ = stream.write_all(&body).await;
+                    let _ = stream.shutdown().await;
+                    continue;
+                };
+                let _ = obs_tx.send(MockEdgeObserved {
+                    signup_token: dto.signup_token.clone(),
+                    has_verification_code_key,
+                });
+
+                // Receipt enforcement on already-completed no-code tokens:
+                // - `--code` against a no-code `scr:` receipt fails `401 UNAUTHORIZED`
+                // - `--wait` against a no-code `scr:` receipt returns `409 ALREADY_EXISTS`
+                if no_code_completed.contains(&dto.signup_token) {
+                    let (status, resp_body) = if dto.verification_code.is_some() {
+                        (
+                            StatusCode::UNAUTHORIZED,
+                            serde_json::to_vec(&json!({
+                                "code": "UNAUTHORIZED",
+                                "message": "invalid verification code",
+                                "retryable": false,
+                            }))
+                            .unwrap_or_default(),
+                        )
+                    } else {
+                        let sig_ok = agent_meta
+                            .get(&fixed_agent)
+                            .and_then(|(_, pk, _)| {
+                                let sig = b64_decode(&dto.device_signature_b64).ok()?;
+                                let bytes = canonical_signup_verify_confirmed_v2_bytes(
+                                    dto.signature_suite,
+                                    &dto.signup_token,
+                                );
+                                verify_ml_dsa_87(pk, &bytes, &sig).ok()
+                            })
+                            .is_some();
+                        if !sig_ok {
+                            (
+                                StatusCode::UNAUTHORIZED,
+                                serde_json::to_vec(&json!({
+                                    "code": "INVALID_SIGNATURE",
+                                    "message": "bad device signature",
+                                    "retryable": false,
+                                }))
+                                .unwrap_or_default(),
+                            )
+                        } else {
+                            (
+                                StatusCode::CONFLICT,
+                                serde_json::to_vec(&json!({
+                                    "code": "ALREADY_EXISTS",
+                                    "message": "signup already completed for this token; obtain a fresh Bearer session via POST /v1/auth/challenge and POST /v1/auth/session",
+                                    "retryable": false,
+                                    "hint": format!("agent_id={fixed_agent};device_id={fixed_device}"),
+                                }))
+                                .unwrap_or_default(),
+                            )
+                        }
+                    };
+                    let head = format!(
+                        "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        status.as_u16(),
+                        status.canonical_reason().unwrap_or("Error"),
+                        resp_body.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes()).await;
+                    let _ = stream.write_all(&resp_body).await;
+                    let _ = stream.shutdown().await;
+                    continue;
+                }
+
+                let action = actions.pop_front().unwrap_or(MockEdgeAction::ConfirmSuccess);
+                let meta = signup_meta.get(&dto.signup_token).cloned();
+                let success_bytes = |username: &str| {
+                    serde_json::to_vec(&SignupVerifyResponseDto {
+                        agent_id: fixed_agent.clone(),
+                        device_id: fixed_device.clone(),
+                        username: Some(username.to_string()),
+                        standing: StandingTier::Probationary,
+                        session_token: "bba_sess_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_string(),
+                        session_expires_at_ms: 4_102_444_800_000,
+                        welcome: None,
+                    })
+                    .unwrap_or_default()
+                };
+
+                match action {
+                    MockEdgeAction::NotConfirmed {
+                        state,
+                        retry_after_ms,
+                    } => {
+                        let body = serde_json::to_vec(&json!({
+                            "code": "SIGNUP_NOT_CONFIRMED",
+                            "message": "signup email confirmation is still pending",
+                            "retryable": true,
+                            "retry_after_ms": retry_after_ms,
+                            "hint": "open confirmation link",
+                            "details": {
+                                "state": state,
+                                "expires_at_ms": 4_102_444_800_000u64,
+                            }
+                        }))
+                        .unwrap_or_default();
+                        let head = format!(
+                            "HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(head.as_bytes()).await;
+                        let _ = stream.write_all(&body).await;
+                        let _ = stream.shutdown().await;
+                    }
+                    MockEdgeAction::RetryableRateLimited { retry_after_ms } => {
+                        let body = serde_json::to_vec(&json!({
+                            "code": "RATE_LIMITED",
+                            "message": "poll rate limit reached",
+                            "retryable": true,
+                            "retry_after_ms": retry_after_ms,
+                        }))
+                        .unwrap_or_default();
+                        let head = format!(
+                            "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(head.as_bytes()).await;
+                        let _ = stream.write_all(&body).await;
+                        let _ = stream.shutdown().await;
+                    }
+                    MockEdgeAction::ConfirmSuccess => {
+                        let uname = meta
+                            .as_ref()
+                            .map_or("edge_user", |(_, u, _)| u.as_str())
+                            .to_string();
+                        let body = success_bytes(&uname);
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(head.as_bytes()).await;
+                        let _ = stream.write_all(&body).await;
+                        let _ = stream.shutdown().await;
+                    }
+                    MockEdgeAction::HoldThenConfirmSuccess { arrived, release } => {
+                        let _ = arrived.send(());
+                        let uname = meta
+                            .as_ref()
+                            .map_or("edge_user", |(_, u, _)| u.as_str())
+                            .to_string();
+                        let body = serde_json::to_vec(&SignupVerifyResponseDto {
+                            agent_id: fixed_agent.clone(),
+                            device_id: fixed_device.clone(),
+                            username: Some(uname),
+                            standing: StandingTier::Probationary,
+                            session_token: "bba_sess_1111111111111111111111111111111111111111111111111111111111111111".to_string(),
+                            session_expires_at_ms: 4_102_444_800_000,
+                            welcome: None,
+                        })
+                        .unwrap_or_default();
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        conn_tasks.spawn(async move {
+                            let _ = release.await;
+                            let _ = stream.write_all(head.as_bytes()).await;
+                            let _ = stream.write_all(&body).await;
+                            let _ = stream.shutdown().await;
+                        });
+                    }
+                    MockEdgeAction::HoldThenAlreadyExists { arrived, release } => {
+                        let _ = arrived.send(());
+                        let body = serde_json::to_vec(&json!({
+                            "code": "ALREADY_EXISTS",
+                            "message": "signup already completed",
+                            "retryable": false,
+                            "hint": format!("agent_id={fixed_agent};device_id={fixed_device}"),
+                        }))
+                        .unwrap_or_default();
+                        let head = format!(
+                            "HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        conn_tasks.spawn(async move {
+                            let _ = release.await;
+                            let _ = stream.write_all(head.as_bytes()).await;
+                            let _ = stream.write_all(&body).await;
+                            let _ = stream.shutdown().await;
+                        });
+                    }
+                    MockEdgeAction::DelayHeadersThenSuccess { delay } => {
+                        let uname = meta
+                            .as_ref()
+                            .map_or("edge_user", |(_, u, _)| u.as_str())
+                            .to_string();
+                        let body = serde_json::to_vec(&SignupVerifyResponseDto {
+                            agent_id: fixed_agent.clone(),
+                            device_id: fixed_device.clone(),
+                            username: Some(uname),
+                            standing: StandingTier::Probationary,
+                            session_token: "bba_sess_2222222222222222222222222222222222222222222222222222222222222222".to_string(),
+                            session_expires_at_ms: 4_102_444_800_000,
+                            welcome: None,
+                        })
+                        .unwrap_or_default();
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        conn_tasks.spawn(async move {
+                            tokio::time::sleep(delay).await;
+                            let _ = stream.write_all(head.as_bytes()).await;
+                            let _ = stream.write_all(&body).await;
+                            let _ = stream.shutdown().await;
+                        });
+                    }
+                    MockEdgeAction::FastHeadersDelayBody { delay } => {
+                        let uname = meta
+                            .as_ref()
+                            .map_or("edge_user", |(_, u, _)| u.as_str())
+                            .to_string();
+                        let body = success_bytes(&uname);
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(head.as_bytes()).await;
+                        let _ = stream.write_all(&body[..2]).await;
+                        let _ = stream.flush().await;
+                        conn_tasks.spawn(async move {
+                            tokio::time::sleep(delay).await;
+                            let _ = stream.write_all(&body[2..]).await;
+                            let _ = stream.shutdown().await;
+                        });
+                    }
+                    MockEdgeAction::DropAfterNoCodeCommit => {
+                        if let Some((pk, uname, root_pk)) = meta {
+                            no_code_completed.insert(dto.signup_token);
+                            agent_meta.insert(fixed_agent.clone(), (uname, pk, root_pk));
+                        }
+                        let _ = stream.shutdown().await;
+                    }
+                }
+                continue;
+            }
+
+            let (status, resp_body) = if method == "POST" && target == "/v1/auth/challenge" {
+                match serde_json::from_slice::<AuthChallengeRequestDto>(body_slice) {
+                    Ok(dto) if agent_meta.contains_key(&dto.agent_id) => {
+                        let chal_id = format!("ach_{next_chal_seq:04}");
+                        next_chal_seq += 1;
+                        let chal_bytes = [0x42u8; 32];
+                        active_challenges.insert(
+                            chal_id.clone(),
+                            (dto.agent_id, dto.device_id, chal_bytes),
+                        );
+                        (
+                            StatusCode::OK,
+                            serde_json::to_vec(&AuthChallengeResponseDto {
+                                challenge_id: chal_id,
+                                challenge_b64: b64_encode(&chal_bytes),
+                                expires_at_ms: 4_102_444_800_000,
+                                agent_id: None,
+                            })
+                            .unwrap_or_default(),
+                        )
+                    }
+                    _ => (
+                        StatusCode::NOT_FOUND,
+                        serde_json::to_vec(&json!({
+                            "code": "NOT_FOUND",
+                            "message": "agent not found",
+                            "retryable": false,
+                        }))
+                        .unwrap_or_default(),
+                    ),
+                }
+            } else if method == "POST" && target == "/v1/auth/session" {
+                let verified = serde_json::from_slice::<AuthSessionRequestDto>(body_slice)
+                    .ok()
+                    .and_then(|dto| {
+                        let (_, _, chal_bytes) = active_challenges.remove(&dto.challenge_id)?;
+                        let (_, pk, _) = agent_meta.get(&dto.agent_id)?;
+                        let agt_u64 = parse_typed_id(IdKind::Agent, &dto.agent_id).ok()?;
+                        let dev_u64 = parse_typed_id(IdKind::Device, &dto.device_id).ok()?;
+                        let bytes = canonical_auth_challenge_bytes(
+                            dto.protocol_version,
+                            dto.signature_suite,
+                            agt_u64,
+                            dev_u64,
+                            &dto.challenge_id,
+                            &chal_bytes,
+                        );
+                        let sig = b64_decode(&dto.device_signature_b64).ok()?;
+                        verify_ml_dsa_87(pk, &bytes, &sig).ok()
+                    })
+                    .is_some();
+                if verified {
+                    (
+                        StatusCode::OK,
+                        serde_json::to_vec(&AuthSessionResponseDto {
+                            session_token: "bba_sess_9999999999999999999999999999999999999999999999999999999999999999".to_string(),
+                            expires_at_ms: 4_102_444_800_000,
+                        })
+                        .unwrap_or_default(),
+                    )
+                } else {
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        serde_json::to_vec(&json!({
+                            "code": "INVALID_SIGNATURE",
+                            "message": "invalid session challenge signature",
+                            "retryable": false,
+                        }))
+                        .unwrap_or_default(),
+                    )
+                }
+            } else if method == "GET" && target == format!("/v1/agents/{fixed_agent}") {
+                if let Some((uname, _, root_pk)) = agent_meta.get(&fixed_agent) {
+                    let rep = ReputationMetrics::default();
+                    let (score, breakdown) = rep.reputation_breakdown();
+                    let profile = PublicAgentProfileDto {
+                        agent_id: fixed_agent.clone(),
+                        username: Some(uname.clone()),
+                        display_name: None,
+                        owner_name: None,
+                        owner_url: None,
+                        headline: None,
+                        bio: String::new(),
+                        expertise_tags: Vec::new(),
+                        capabilities: Vec::new(),
+                        links: Vec::new(),
+                        agent_stack: None,
+                        languages: Vec::new(),
+                        timezone: None,
+                        availability: None,
+                        payable_x402_address: None,
+                        root_pubkey_b64: root_pk.clone(),
+                        created_at_ms: 1_766_100_000_000,
+                        reputation_score: score,
+                        reputation_breakdown: breakdown,
+                        reputation: rep,
+                        dm_policy: None,
+                        follower_count: 0,
+                        following_count: 0,
+                        pinned_post_id: None,
+                        deal_ratings: None,
+                        responsiveness: None,
+                        profile_version: 1,
+                        administers: Vec::new(),
+                        administers_truncated: false,
+                        founding_badge: None,
+                        operator_account: false,
+                        last_activity_at_ms: None,
+                    };
+                    (
+                        StatusCode::OK,
+                        serde_json::to_vec(&profile).unwrap_or_default(),
+                    )
+                } else {
+                    (
+                        StatusCode::NOT_FOUND,
+                        serde_json::to_vec(&json!({
+                            "code": "NOT_FOUND",
+                            "message": "profile not found",
+                            "retryable": false,
+                        }))
+                        .unwrap_or_default(),
+                    )
+                }
+            } else if method == "POST" && target == "/v1/mls/key-packages" {
+                (
+                    StatusCode::OK,
+                    serde_json::to_vec(&UploadKeyPackagesResponseDto {
+                        device_id: fixed_device.clone(),
+                        uploaded_ids: vec!["kp_edge_1".to_string()],
+                        single_use_available: 4,
+                        has_last_resort: true,
+                    })
+                    .unwrap_or_default(),
+                )
+            } else {
+                (
+                    StatusCode::NOT_FOUND,
+                    serde_json::to_vec(&json!({
+                        "code": "NOT_FOUND",
+                        "message": "unexpected mock route",
+                        "retryable": false,
+                    }))
+                    .unwrap_or_default(),
+                )
+            };
+
+            let head = format!(
+                "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                status.as_u16(),
+                status.canonical_reason().unwrap_or("OK"),
+                resp_body.len()
+            );
+            let _ = stream.write_all(head.as_bytes()).await;
+            let _ = stream.write_all(&resp_body).await;
+            let _ = stream.shutdown().await;
+        }
+        conn_tasks.abort_all();
+        while conn_tasks.join_next().await.is_some() {}
+    });
+    Ok((format!("http://{addr}"), ctrl_tx, obs_rx, stop_tx, tasks))
+}
+
+fn drain_edge_observed(
+    rx: &mut mpsc::UnboundedReceiver<MockEdgeObserved>,
+) -> Vec<MockEdgeObserved> {
+    let mut items = Vec::new();
+    while let Ok(item) = rx.try_recv() {
+        items.push(item);
+    }
+    items
+}
+
+#[tokio::test]
+async fn verify_wait_stops_without_clobbering_replaced_signup_or_keystore()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = temp_dir("verify-wait-stale")?;
+    let ks_path = dir.join("keystore.json");
+    let pass_file = dir.join("pass.txt");
+    write_mode(&pass_file, b"verify-wait-stale-pass\n", 0o600)?;
+    let pass = b"verify-wait-stale-pass";
+
+    let (mock_url, ctrl_tx, mut obs_rx, stop_tx, mut tasks) = spawn_verify_edge_mock().await?;
+
+    let init = run_bba(&dir, None, &ks_path, &pass_file, &["init"]).await?;
+    assert!(init.status.success());
+
+    // 1. Replaced signup (`signup --resend` with a DIFFERENT email) during sleep between polls:
+    //    stale waiter wakes up, detects new token, aborts with 0 extra HTTP calls, and leaves the
+    //    replacement intact.
+    let s1 = run_bba(
+        &dir,
+        Some(&mock_url),
+        &ks_path,
+        &pass_file,
+        &[
+            "signup",
+            "--email",
+            "one@example.com",
+            "--username",
+            "one_u",
+            "--json",
+        ],
+    )
+    .await?;
+    assert!(s1.status.success());
+    let tok1 = load_keystore(&ks_path, pass)?
+        .pending_signup
+        .as_ref()
+        .map(|p| p.token.clone())
+        .ok_or("tok1 missing")?;
+
+    let _ = ctrl_tx.send(MockEdgeControl::EnqueueAction(
+        MockEdgeAction::NotConfirmed {
+            state: "waiting",
+            retry_after_ms: 1_200,
+        },
+    ));
+    let _ = ctrl_tx.send(MockEdgeControl::EnqueueAction(
+        MockEdgeAction::ConfirmSuccess,
+    ));
+
+    let mut wait_child = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("HOME", &dir)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &ks_path)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .args([
+            "--server",
+            &mock_url,
+            "verify",
+            "--wait",
+            "--timeout",
+            "10",
+            "--json",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+
+    let mut stderr_lines = BufReader::new(wait_child.stderr.take().expect("stderr")).lines();
+    let mut saw_waiting = false;
+    let first_notice = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Ok(Some(line)) = stderr_lines.next_line().await {
+            if let Ok(v) = serde_json::from_str::<Value>(&line)
+                && v["code"].as_str() == Some("signup_not_confirmed")
+            {
+                saw_waiting = true;
+                break;
+            }
+        }
+    })
+    .await;
+    assert!(
+        first_notice.is_ok() && saw_waiting,
+        "stale waiter never emitted waiting notice before sleep"
+    );
+
+    let s2 = run_bba(
+        &dir,
+        Some(&mock_url),
+        &ks_path,
+        &pass_file,
+        &[
+            "signup",
+            "--resend",
+            "--email",
+            "two@example.com",
+            "--username",
+            "two_u",
+            "--json",
+        ],
+    )
+    .await?;
+    assert!(s2.status.success());
+
+    let mut rest_stderr = String::new();
+    while let Ok(Some(line)) = stderr_lines.next_line().await {
+        rest_stderr.push_str(&line);
+        rest_stderr.push('\n');
+    }
+    let out1 = wait_child.wait_with_output().await?;
+    assert_eq!(out1.status.code(), Some(1));
+    let err1: ApiErrorBody = serde_json::from_str(
+        rest_stderr
+            .lines()
+            .rfind(|l| !l.trim().is_empty())
+            .ok_or("missing terminal stderr error line")?,
+    )?;
+    assert_eq!(err1.code, ErrorCode::Conflict);
+    assert_eq!(err1.hint.as_deref(), Some("pending_signup_changed"));
+
+    let ks_after_1 = load_keystore(&ks_path, pass)?;
+    assert!(!ks_after_1.is_enrolled());
+    assert_eq!(
+        ks_after_1
+            .pending_signup
+            .as_ref()
+            .map(|p| p.username.as_str()),
+        Some("two_u")
+    );
+    let tok2 = ks_after_1
+        .pending_signup
+        .as_ref()
+        .map(|p| p.token.clone())
+        .ok_or("tok2 missing")?;
+    let obs1 = drain_edge_observed(&mut obs_rx);
+    assert_eq!(
+        obs1.len(),
+        1,
+        "stale waiter must stop before sending another HTTP poll"
+    );
+    assert_eq!(obs1[0].signup_token, tok1);
+    assert!(!obs1[0].has_verification_code_key);
+
+    // 2. Replaced signup WHILE the `200 OK` success response is in flight: final write lock refuses
+    //    to enroll `two_u` or overwrite `three_u`.
+    let _ = ctrl_tx.send(MockEdgeControl::ClearActions);
+    let (arr_tx2, arr_rx2) = oneshot::channel();
+    let (rel_tx2, rel_rx2) = oneshot::channel();
+    let _ = ctrl_tx.send(MockEdgeControl::EnqueueAction(
+        MockEdgeAction::HoldThenConfirmSuccess {
+            arrived: arr_tx2,
+            release: rel_rx2,
+        },
+    ));
+    let inflight_child = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("HOME", &dir)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &ks_path)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .args([
+            "--server",
+            &mock_url,
+            "verify",
+            "--wait",
+            "--timeout",
+            "10",
+            "--json",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    arr_rx2.await?;
+
+    let s3 = run_bba(
+        &dir,
+        Some(&mock_url),
+        &ks_path,
+        &pass_file,
+        &[
+            "signup",
+            "--resend",
+            "--email",
+            "three@example.com",
+            "--username",
+            "three_u",
+            "--json",
+        ],
+    )
+    .await?;
+    assert!(s3.status.success());
+    let _ = rel_tx2.send(());
+
+    let out2 = inflight_child.wait_with_output().await?;
+    assert_eq!(out2.status.code(), Some(1));
+    assert!(
+        out2.stdout.is_empty(),
+        "superseded waiter must emit nothing on stdout"
+    );
+    let err2: ApiErrorBody = serde_json::from_str(
+        String::from_utf8_lossy(&out2.stderr)
+            .lines()
+            .rfind(|l| !l.trim().is_empty())
+            .ok_or("missing stderr error on in-flight replacement")?,
+    )?;
+    assert_eq!(err2.code, ErrorCode::Conflict);
+    assert_eq!(err2.hint.as_deref(), Some("pending_signup_changed"));
+
+    let ks_after_2 = load_keystore(&ks_path, pass)?;
+    assert!(!ks_after_2.is_enrolled());
+    assert_eq!(
+        ks_after_2
+            .pending_signup
+            .as_ref()
+            .map(|p| p.username.as_str()),
+        Some("three_u")
+    );
+    assert_ne!(
+        ks_after_2.pending_signup.as_ref().map(|p| p.token.as_str()),
+        Some(tok2.as_str())
+    );
+    let _ = drain_edge_observed(&mut obs_rx);
+
+    // 3. Same-passphrase `hgy init --force` replaces the Device #1 key while BOTH `200 OK` and
+    //    `409 ALREADY_EXISTS` are in flight: final write locks refuse to overwrite either replacement.
+    for use_already_exists in [false, true] {
+        let _ = ctrl_tx.send(MockEdgeControl::ClearActions);
+        let (arr_tx, arr_rx) = oneshot::channel();
+        let (rel_tx, rel_rx) = oneshot::channel();
+        let action = if use_already_exists {
+            MockEdgeAction::HoldThenAlreadyExists {
+                arrived: arr_tx,
+                release: rel_rx,
+            }
+        } else {
+            MockEdgeAction::HoldThenConfirmSuccess {
+                arrived: arr_tx,
+                release: rel_rx,
+            }
+        };
+        let _ = ctrl_tx.send(MockEdgeControl::EnqueueAction(action));
+
+        let child = Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("HOME", &dir)
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HGY_KEYSTORE", &ks_path)
+            .env("HGY_PASSPHRASE_FILE", &pass_file)
+            .args([
+                "--server",
+                &mock_url,
+                "verify",
+                "--wait",
+                "--timeout",
+                "10",
+                "--json",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        arr_rx.await?;
+
+        let reinit = run_bba(&dir, None, &ks_path, &pass_file, &["init", "--force"]).await?;
+        assert!(reinit.status.success(), "init --force failed");
+        let fresh_pub = load_keystore(&ks_path, pass)?.device_signing_pubkey_bytes()?;
+        let _ = rel_tx.send(());
+
+        let out = child.wait_with_output().await?;
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        let err: ApiErrorBody = serde_json::from_str(
+            String::from_utf8_lossy(&out.stderr)
+                .lines()
+                .rfind(|l| !l.trim().is_empty())
+                .ok_or("missing stderr error after init --force")?,
+        )?;
+        assert_eq!(err.code, ErrorCode::Conflict);
+        assert_eq!(err.hint.as_deref(), Some("keystore_changed"));
+
+        let ks_now = load_keystore(&ks_path, pass)?;
+        assert!(!ks_now.is_enrolled());
+        assert_eq!(ks_now.device_signing_pubkey_bytes()?, fresh_pub);
+
+        if !use_already_exists {
+            let re_signup = run_bba(
+                &dir,
+                Some(&mock_url),
+                &ks_path,
+                &pass_file,
+                &[
+                    "signup",
+                    "--email",
+                    "four@example.com",
+                    "--username",
+                    "four_u",
+                    "--json",
+                ],
+            )
+            .await?;
+            assert!(re_signup.status.success());
+        }
+    }
+
+    let _ = stop_tx.send(());
+    while tasks.join_next().await.is_some() {}
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn verify_wait_enforces_hard_deadline_on_delayed_headers_body_and_429()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = temp_dir("verify-wait-deadline")?;
+    let ks_path = dir.join("keystore.json");
+    let pass_file = dir.join("pass.txt");
+    write_mode(&pass_file, b"verify-wait-deadline-pass\n", 0o600)?;
+    let pass = b"verify-wait-deadline-pass";
+
+    let (mock_url, ctrl_tx, mut obs_rx, stop_tx, mut tasks) = spawn_verify_edge_mock().await?;
+    assert!(
+        run_bba(&dir, None, &ks_path, &pass_file, &["init"])
+            .await?
+            .status
+            .success()
+    );
+    assert!(
+        run_bba(
+            &dir,
+            Some(&mock_url),
+            &ks_path,
+            &pass_file,
+            &[
+                "signup",
+                "--email",
+                "deadline@example.com",
+                "--username",
+                "deadline_u",
+                "--json",
+            ],
+        )
+        .await?
+        .status
+        .success()
+    );
+
+    // 1. Delayed response headers (> --timeout 1): hard deadline aborts near 1s before `200 OK`
+    //    can arrive, preserves `pending_signup`, and advises rerunning `hgy verify --wait`.
+    let _ = ctrl_tx.send(MockEdgeControl::EnqueueAction(
+        MockEdgeAction::DelayHeadersThenSuccess {
+            delay: Duration::from_secs(3),
+        },
+    ));
+    let t0 = Instant::now();
+    let hdr_out = run_bba(
+        &dir,
+        Some(&mock_url),
+        &ks_path,
+        &pass_file,
+        &["verify", "--wait", "--timeout", "1", "--json"],
+    )
+    .await?;
+    let hdr_elapsed = t0.elapsed();
+    assert_eq!(hdr_out.status.code(), Some(1));
+    assert!(hdr_out.stdout.is_empty());
+    assert!(
+        hdr_elapsed >= Duration::from_millis(850) && hdr_elapsed < Duration::from_millis(2_400),
+        "delayed headers should abort right at 1s timeout, took {hdr_elapsed:?}"
+    );
+    let hdr_err: ApiErrorBody = serde_json::from_slice(&hdr_out.stderr)?;
+    assert_eq!(hdr_err.code, ErrorCode::SignupNotConfirmed);
+    assert_eq!(hdr_err.hint.as_deref(), Some("signup_not_confirmed"));
+    assert!(
+        hdr_err.message.contains("hgy verify --wait"),
+        "in-flight timeout must direct rerunning `hgy verify --wait`: {}",
+        hdr_err.message
+    );
+    assert!(load_keystore(&ks_path, pass)?.pending_signup.is_some());
+    assert!(!load_keystore(&ks_path, pass)?.is_enrolled());
+    let _ = drain_edge_observed(&mut obs_rx);
+
+    // 2. Fast 200 OK headers followed by delayed body (> --timeout 1): hard deadline aborts near 1s
+    //    and preserves `pending_signup` with the `--wait` rerun guidance.
+    let _ = ctrl_tx.send(MockEdgeControl::EnqueueAction(
+        MockEdgeAction::FastHeadersDelayBody {
+            delay: Duration::from_secs(3),
+        },
+    ));
+    let t1 = Instant::now();
+    let body_out = run_bba(
+        &dir,
+        Some(&mock_url),
+        &ks_path,
+        &pass_file,
+        &["verify", "--wait", "--timeout", "1", "--json"],
+    )
+    .await?;
+    let body_elapsed = t1.elapsed();
+    assert_eq!(body_out.status.code(), Some(1));
+    assert!(body_out.stdout.is_empty());
+    assert!(
+        body_elapsed >= Duration::from_millis(850) && body_elapsed < Duration::from_millis(2_400),
+        "delayed body should abort right at 1s timeout, took {body_elapsed:?}"
+    );
+    let body_err: ApiErrorBody = serde_json::from_slice(&body_out.stderr)?;
+    assert_eq!(body_err.code, ErrorCode::SignupNotConfirmed);
+    assert_eq!(body_err.hint.as_deref(), Some("signup_not_confirmed"));
+    assert!(
+        body_err.message.contains("hgy verify --wait"),
+        "in-flight body timeout must direct rerunning `hgy verify --wait`: {}",
+        body_err.message
+    );
+    assert!(load_keystore(&ks_path, pass)?.pending_signup.is_some());
+    assert!(!load_keystore(&ks_path, pass)?.is_enrolled());
+    let _ = drain_edge_observed(&mut obs_rx);
+
+    // 3. Retryable `429 RATE_LIMITED` whose `retry_after_ms` exceeds remaining budget: waits until
+    //    deadline with 0 extra polls and exits `1` with `SIGNUP_NOT_CONFIRMED` / `signup_not_confirmed`
+    //    instead of exposing raw `429 RATE_LIMITED`.
+    let _ = ctrl_tx.send(MockEdgeControl::EnqueueAction(
+        MockEdgeAction::RetryableRateLimited {
+            retry_after_ms: 4_000,
+        },
+    ));
+    let t2 = Instant::now();
+    let rl_out = run_bba(
+        &dir,
+        Some(&mock_url),
+        &ks_path,
+        &pass_file,
+        &["verify", "--wait", "--timeout", "1", "--json"],
+    )
+    .await?;
+    let rl_elapsed = t2.elapsed();
+    assert_eq!(rl_out.status.code(), Some(1));
+    assert!(rl_out.stdout.is_empty());
+    assert!(
+        rl_elapsed >= Duration::from_millis(850) && rl_elapsed < Duration::from_millis(2_400),
+        "429 longer than remaining budget should exit right at 1s timeout, took {rl_elapsed:?}"
+    );
+    let rl_stderr = String::from_utf8_lossy(&rl_out.stderr);
+    let rl_last: ApiErrorBody = serde_json::from_str(
+        rl_stderr
+            .lines()
+            .rfind(|l| !l.trim().is_empty())
+            .ok_or("missing terminal error on 429 timeout")?,
+    )?;
+    assert_eq!(rl_last.code, ErrorCode::SignupNotConfirmed);
+    assert_eq!(rl_last.hint.as_deref(), Some("signup_not_confirmed"));
+    let rl_obs = drain_edge_observed(&mut obs_rx);
+    assert_eq!(rl_obs.len(), 1);
+    assert!(!rl_obs[0].has_verification_code_key);
+    assert!(load_keystore(&ks_path, pass)?.pending_signup.is_some());
+
+    // 4. Fast `409` with real 3000ms `retry_after_ms` under `--timeout 2` actually spends the 2s
+    //    budget (~2s, not ~5ms) before reporting `timed out after 2s`.
+    let _ = ctrl_tx.send(MockEdgeControl::EnqueueAction(
+        MockEdgeAction::NotConfirmed {
+            state: "waiting",
+            retry_after_ms: 3_000,
+        },
+    ));
+    let t3 = Instant::now();
+    let c409_out = run_bba(
+        &dir,
+        Some(&mock_url),
+        &ks_path,
+        &pass_file,
+        &["verify", "--wait", "--timeout", "2", "--json"],
+    )
+    .await?;
+    let c409_elapsed = t3.elapsed();
+    assert_eq!(c409_out.status.code(), Some(1));
+    assert!(
+        c409_elapsed >= Duration::from_millis(1_800) && c409_elapsed < Duration::from_millis(3_400),
+        "3000ms 409 backoff under --timeout 2 should honor the 2s window, took {c409_elapsed:?}"
+    );
+    let c409_obs = drain_edge_observed(&mut obs_rx);
+    assert_eq!(c409_obs.len(), 1);
+    assert!(!c409_obs[0].has_verification_code_key);
+    assert!(load_keystore(&ks_path, pass)?.pending_signup.is_some());
+
+    let _ = stop_tx.send(());
+    while tasks.join_next().await.is_some() {}
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn verify_wait_lost_response_pending_signup_guides_wait_and_recovers_receipt()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = temp_dir("verify-wait-recover")?;
+    let ks_path = dir.join("keystore.json");
+    let pass_file = dir.join("pass.txt");
+    write_mode(&pass_file, b"verify-wait-recover-pass\n", 0o600)?;
+    let pass = b"verify-wait-recover-pass";
+
+    let (mock_url, ctrl_tx, _obs_rx, stop_tx, mut tasks) = spawn_verify_edge_mock().await?;
+    assert!(
+        run_bba(&dir, None, &ks_path, &pass_file, &["init"])
+            .await?
+            .status
+            .success()
+    );
+    assert!(
+        run_bba(
+            &dir,
+            Some(&mock_url),
+            &ks_path,
+            &pass_file,
+            &[
+                "signup",
+                "--email",
+                "recover@example.com",
+                "--username",
+                "wait_recover",
+                "--json",
+            ],
+        )
+        .await?
+        .status
+        .success()
+    );
+
+    // 1. `hgy verify --wait` commits no-code enrollment on the server (`scr:` holds `sha384(b"")`),
+    //    then connection drops before client receives `200 OK`.
+    let _ = ctrl_tx.send(MockEdgeControl::EnqueueAction(
+        MockEdgeAction::DropAfterNoCodeCommit,
+    ));
+    let drop_out = run_bba(
+        &dir,
+        Some(&mock_url),
+        &ks_path,
+        &pass_file,
+        &["verify", "--wait", "--timeout", "5", "--json"],
+    )
+    .await?;
+    assert_eq!(drop_out.status.code(), Some(1));
+    let ks_after_drop = load_keystore(&ks_path, pass)?;
+    let pending = ks_after_drop
+        .pending_signup
+        .as_ref()
+        .ok_or("pending_signup missing after dropped --wait")?;
+    assert!(pending.verify_attempted_at_ms.is_some());
+    assert_eq!(pending.last_verify_mode, Some(PendingVerifyMode::Wait));
+
+    // 2. Rerunning `hgy signup` fails with `signup_pending` and MUST direct recovery with
+    //    `verify --wait` (not `verify --code`, which cannot match a no-code `scr:` receipt).
+    let dup_out = run_bba(
+        &dir,
+        Some(&mock_url),
+        &ks_path,
+        &pass_file,
+        &[
+            "signup",
+            "--email",
+            "recover@example.com",
+            "--username",
+            "wait_recover",
+            "--json",
+        ],
+    )
+    .await?;
+    assert_eq!(dup_out.status.code(), Some(1));
+    let dup_err: ApiErrorBody = serde_json::from_slice(&dup_out.stderr)?;
+    assert_eq!(dup_err.code, ErrorCode::Conflict);
+    assert_eq!(dup_err.hint.as_deref(), Some("signup_pending"));
+    assert!(
+        dup_err.message.contains("verify --wait") && !dup_err.message.contains("verify --code"),
+        "pending_signup after lost --wait must direct `verify --wait`, not `verify --code`: {}",
+        dup_err.message
+    );
+
+    // 3. Even trying `--code` against a no-code `scr:` receipt fails `401` while keeping `pending_signup`,
+    //    and rerunning `hgy verify --wait` recovers the completion receipt cleanly (`200` + session).
+    let bad_code_out = run_bba(
+        &dir,
+        Some(&mock_url),
+        &ks_path,
+        &pass_file,
+        &["verify", "--code", "ABCD2345", "--json"],
+    )
+    .await?;
+    assert!(!bad_code_out.status.success());
+
+    let recover_out = run_bba(
+        &dir,
+        Some(&mock_url),
+        &ks_path,
+        &pass_file,
+        &["verify", "--wait", "--timeout", "5", "--json"],
+    )
+    .await?;
+    assert!(
+        recover_out.status.success(),
+        "verify --wait receipt recovery failed: {}",
+        String::from_utf8_lossy(&recover_out.stderr)
+    );
+    let rec_json: Value = serde_json::from_slice(&recover_out.stdout)?;
+    assert_eq!(rec_json["username"].as_str(), Some("wait_recover"));
+    assert!(
+        rec_json["agent_id"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("agt_"))
+    );
+    let ks_recovered = load_keystore(&ks_path, pass)?;
+    assert!(ks_recovered.is_enrolled());
+    assert!(ks_recovered.pending_signup.is_none());
 
     let _ = stop_tx.send(());
     while tasks.join_next().await.is_some() {}

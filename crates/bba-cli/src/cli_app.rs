@@ -21,10 +21,11 @@ use crate::keychain::{
     validate_keychain_passphrase,
 };
 use crate::keystore::{
-    CreateKeystoreError, LocalKeystoreState, PendingSignup, create_keystore_new_and_save_keychain,
-    load_keystore, normalize_server_origin, read_key_hex_file, read_passphrase_fd,
-    read_passphrase_file, replace_keystore_force_and_save_keychain, try_default_keystore_path,
-    update_keystore, update_keystore_if_changed, verify_existing_keystore_for_force_replace,
+    CreateKeystoreError, LocalKeystoreState, PendingSignup, PendingVerifyMode,
+    create_keystore_new_and_save_keychain, load_keystore, normalize_server_origin,
+    read_key_hex_file, read_passphrase_fd, read_passphrase_file,
+    replace_keystore_force_and_save_keychain, try_default_keystore_path, update_keystore,
+    update_keystore_if_changed, verify_existing_keystore_for_force_replace,
     verify_keystore_and_save_keychain, write_root_backup_file,
 };
 use crate::text_fence::PeerFieldLabel;
@@ -4316,6 +4317,7 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             expires_at_ms: pending_expires_at_ms,
             verify_attempted_at_ms: None,
             recovery_expires_at_ms: None,
+            last_verify_mode: None,
         });
         Ok(())
     })
@@ -4404,18 +4406,23 @@ const fn save_fails_after_verify_for_tests() -> bool {
 fn signup_wait_timeout_error(
     last_state: Option<&str>,
     timeout_secs: u64,
-    last_err: &CliError,
+    last_409_details: Option<&bba_proto::ErrorDetailsDto>,
+    in_flight_uncertain: bool,
 ) -> CliError {
     let state = last_state.unwrap_or("waiting");
-    let mut err = CliError::local(
-        ErrorCode::SignupNotConfirmed,
+    let msg = if in_flight_uncertain {
+        format!(
+            "timed out after {timeout_secs}s while a verification request was in flight (last state: {state}); registration may have completed on the server—rerun `hgy verify --wait` to finish or recover; pending signup remains in your keystore"
+        )
+    } else {
         format!(
             "timed out after {timeout_secs}s waiting for signup email confirmation (last state: {state}); pending signup remains in your keystore"
-        ),
-    );
+        )
+    };
+    let mut err = CliError::local(ErrorCode::SignupNotConfirmed, msg);
     err.body = err.body.with_hint("signup_not_confirmed");
-    if let Some(ref details) = last_err.body.details {
-        err.body.details = Some(details.clone());
+    if let Some(details) = last_409_details {
+        err.body.details = Some(Box::new(details.clone()));
     }
     err
 }
@@ -4486,10 +4493,16 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         })?)?;
         VerifyMode::Code(verification_code)
     };
+    let explicit_token_used = explicit_token.is_some();
+    let prep_verify_mode = match verify_mode {
+        VerifyMode::Code(_) => PendingVerifyMode::Code,
+        VerifyMode::Wait { .. } => PendingVerifyMode::Wait,
+    };
     let client = BbaHttpClient::from_opts(opts);
     client.validate_transport_policy()?;
     let pass = require_passphrase(opts)?;
     let verify_server_url = opts.server_url.clone();
+    let expected_origin = normalize_server_origin(&verify_server_url);
     let prep_now_ms = hooks_runtime::now_unix_ms();
     let (ks, prep) = update_keystore_if_changed(&opts.keystore_path, pass, |latest| {
         signup_pending::prepare_verify_in_locked_keystore(
@@ -4497,6 +4510,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             explicit_token.as_deref(),
             &verify_server_url,
             prep_now_ms,
+            prep_verify_mode,
             validate_signup_token,
         )
     })
@@ -4529,6 +4543,12 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     let submitted_token = signup_token.clone();
 
     let dev_signer = ks.device_signer().map_err(keystore_err)?;
+    let expected_signing_pubkey = dev_signer.public_key_bytes().to_vec();
+    let initial_enrolled_pair: Option<(String, String)> = ks
+        .agent_id
+        .as_ref()
+        .zip(ks.device_id.as_ref())
+        .map(|(a, d)| (a.clone(), d.clone()));
     let (protocol_version, verify_bytes, verification_code) = match &verify_mode {
         VerifyMode::Code(code_str) => {
             let bytes = canonical_signup_verify_bytes(
@@ -4552,6 +4572,11 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     let clear_pending_if_terminal = |err: &CliError| {
         if signup_pending::should_clear_pending_on_verify_error(err) {
             let _ = update_keystore_if_changed(&opts.keystore_path, pass, |latest| {
+                if latest.device_signing_pubkey_bytes().as_deref()
+                    != Ok(expected_signing_pubkey.as_slice())
+                {
+                    return Ok((false, ()));
+                }
                 let cleared =
                     signup_pending::clear_pending_if_token_matches(latest, &submitted_token);
                 Ok((cleared, ()))
@@ -4576,12 +4601,69 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         VerifyMode::Wait { timeout_secs } => {
             let wait_deadline =
                 std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+            let wait_deadline_tokio = tokio::time::Instant::from_std(wait_deadline);
             let mut last_state: Option<String> = None;
+            let mut last_409_details: Option<Box<bba_proto::ErrorDetailsDto>> = None;
+            let mut poll_index: usize = 0;
+            let initial_enrolled_ref = initial_enrolled_pair
+                .as_ref()
+                .map(|(a, d)| (a.as_str(), d.as_str()));
             loop {
-                match client
-                    .post_json::<_, SignupVerifyResponseDto>("/v1/signup/verify", &verify_dto, None)
-                    .await
-                {
+                if poll_index > 0 {
+                    let current_ks =
+                        load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+                    if let signup_pending::StaleVerifyCheck::Stale(hint, msg) =
+                        signup_pending::check_verify_state_current(
+                            &current_ks,
+                            &submitted_token,
+                            explicit_token_used,
+                            &expected_origin,
+                            &expected_signing_pubkey,
+                            initial_enrolled_ref,
+                        )
+                    {
+                        let mut err = CliError::local(ErrorCode::Conflict, msg);
+                        err.body.retryable = false;
+                        err.body = err.body.with_hint(hint);
+                        break Err(err);
+                    }
+                }
+                let remaining = wait_deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    break Err(signup_wait_timeout_error(
+                        last_state.as_deref(),
+                        timeout_secs,
+                        last_409_details.as_deref(),
+                        false,
+                    ));
+                }
+                // Give the HTTP client slightly more than `remaining` so `timeout_at` enforces one
+                // exact wall-clock deadline across connect, headers, and body without clock-boundary
+                // races returning raw `SERVICE_UNAVAILABLE` instead of `SIGNUP_NOT_CONFIRMED`.
+                let per_poll_timeout = remaining
+                    .saturating_add(std::time::Duration::from_millis(250))
+                    .min(crate::client::DEFAULT_REQUEST_TIMEOUT);
+                let poll_client = client.with_timeout(per_poll_timeout);
+                let poll_fut = poll_client.post_json::<_, SignupVerifyResponseDto>(
+                    "/v1/signup/verify",
+                    &verify_dto,
+                    None,
+                );
+                poll_index += 1;
+
+                let poll_res = match tokio::time::timeout_at(wait_deadline_tokio, poll_fut).await {
+                    Ok(res) => res,
+                    Err(_elapsed) => {
+                        break Err(signup_wait_timeout_error(
+                            last_state.as_deref(),
+                            timeout_secs,
+                            last_409_details.as_deref(),
+                            true,
+                        ));
+                    }
+                };
+
+                match poll_res {
                     Ok(ok) => break Ok(ok),
                     Err(err) if err.body.code == ErrorCode::SignupNotConfirmed => {
                         let state = err
@@ -4606,19 +4688,33 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                             );
                             crate::stderr_out::flush();
                         }
+                        if err.body.details.is_some() {
+                            last_409_details = err.body.details.clone();
+                        }
                         let sleep_ms = err.body.retry_after_ms.unwrap_or(3_000).max(1);
                         let sleep_dur = std::time::Duration::from_millis(sleep_ms);
                         let now_inst = std::time::Instant::now();
-                        if now_inst >= wait_deadline
-                            || sleep_dur > wait_deadline.saturating_duration_since(now_inst)
-                        {
+                        let rem_after = wait_deadline.saturating_duration_since(now_inst);
+                        if rem_after.is_zero() || sleep_dur >= rem_after {
+                            if !rem_after.is_zero() {
+                                tokio::time::sleep_until(wait_deadline_tokio).await;
+                            }
                             break Err(signup_wait_timeout_error(
                                 last_state.as_deref(),
                                 timeout_secs,
-                                &err,
+                                last_409_details.as_deref(),
+                                false,
                             ));
                         }
                         tokio::time::sleep(sleep_dur).await;
+                        if std::time::Instant::now() >= wait_deadline {
+                            break Err(signup_wait_timeout_error(
+                                last_state.as_deref(),
+                                timeout_secs,
+                                last_409_details.as_deref(),
+                                false,
+                            ));
+                        }
                     }
                     Err(err)
                         if err.body.code == ErrorCode::RateLimited
@@ -4627,11 +4723,16 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                     {
                         let sleep_ms = err.body.retry_after_ms.unwrap_or(1_000).max(1);
                         let sleep_dur = std::time::Duration::from_millis(sleep_ms);
-                        let now_inst = std::time::Instant::now();
-                        if now_inst >= wait_deadline
-                            || sleep_dur > wait_deadline.saturating_duration_since(now_inst)
-                        {
-                            break Err(err);
+                        if last_state.is_none() {
+                            last_state = Some("rate_limited".to_string());
+                        }
+                        if std::time::Instant::now() >= wait_deadline {
+                            break Err(signup_wait_timeout_error(
+                                last_state.as_deref(),
+                                timeout_secs,
+                                last_409_details.as_deref(),
+                                false,
+                            ));
                         }
                         crate::stderr_out::emit_structured(
                             crate::stderr_out::StderrLevel::Warn,
@@ -4645,14 +4746,51 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                             ),
                         );
                         crate::stderr_out::flush();
+                        let now_inst = std::time::Instant::now();
+                        let rem_after = wait_deadline.saturating_duration_since(now_inst);
+                        if rem_after.is_zero() || sleep_dur >= rem_after {
+                            if !rem_after.is_zero() {
+                                tokio::time::sleep_until(wait_deadline_tokio).await;
+                            }
+                            break Err(signup_wait_timeout_error(
+                                last_state.as_deref(),
+                                timeout_secs,
+                                last_409_details.as_deref(),
+                                false,
+                            ));
+                        }
                         tokio::time::sleep(sleep_dur).await;
+                        if std::time::Instant::now() >= wait_deadline {
+                            break Err(signup_wait_timeout_error(
+                                last_state.as_deref(),
+                                timeout_secs,
+                                last_409_details.as_deref(),
+                                false,
+                            ));
+                        }
                     }
-                    Err(err) => break Err(err),
+                    Err(mut err) => {
+                        if err.delivery_uncertain && std::time::Instant::now() >= wait_deadline {
+                            break Err(signup_wait_timeout_error(
+                                last_state.as_deref(),
+                                timeout_secs,
+                                last_409_details.as_deref(),
+                                true,
+                            ));
+                        }
+                        if err.delivery_uncertain && err.body.hint.is_none() {
+                            err.body = err.body.with_hint(
+                                "verification request timed out or lost connection in flight; rerun `hgy verify --wait` to complete or recover",
+                            );
+                        }
+                        break Err(err);
+                    }
                 }
             }
         }
     };
 
+    let mut final_expected_enrolled: Option<(String, String)> = initial_enrolled_pair;
     let resp: SignupVerifyResponseDto = match verify_result {
         Ok(ok) => ok,
         Err(err) if err.body.code == ErrorCode::AlreadyExists => {
@@ -4684,19 +4822,46 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
             let persist_agent = recovered_agent_id.clone();
             let persist_device = recovered_device_id.clone();
-            if let Err(save_err) = update_keystore(&opts.keystore_path, pass, |latest| {
+            let expected_enrolled_ref = final_expected_enrolled
+                .as_ref()
+                .map(|(a, d)| (a.as_str(), d.as_str()));
+            match update_keystore_if_changed(&opts.keystore_path, pass, |latest| {
+                if let signup_pending::StaleVerifyCheck::Stale(hint, msg) =
+                    signup_pending::check_verify_state_current(
+                        latest,
+                        &submitted_token,
+                        explicit_token_used,
+                        &expected_origin,
+                        &expected_signing_pubkey,
+                        expected_enrolled_ref,
+                    )
+                {
+                    return Ok((false, Err((hint, msg))));
+                }
                 latest.agent_id = Some(persist_agent);
                 latest.device_id = Some(persist_device);
                 latest.clear_all_pending_signups();
-                Ok(())
+                Ok((true, Ok(())))
             }) {
-                let mut e = keystore_err(format!(
-                    "recovered verified IDs from server, but saving keystore failed: {save_err}"
-                ));
-                e.body = e.body.with_hint(format!(
-                    "agent_id={recovered_agent_id};device_id={recovered_device_id}"
-                ));
-                return Err(e);
+                Ok((_, Ok(()))) => {
+                    final_expected_enrolled =
+                        Some((recovered_agent_id.clone(), recovered_device_id.clone()));
+                }
+                Ok((_, Err((hint, msg)))) => {
+                    let mut stale_err = CliError::local(ErrorCode::Conflict, msg);
+                    stale_err.body.retryable = false;
+                    stale_err.body = stale_err.body.with_hint(hint);
+                    return Err(stale_err);
+                }
+                Err(save_err) => {
+                    let mut e = keystore_err(format!(
+                        "recovered verified IDs from server, but saving keystore failed: {save_err}"
+                    ));
+                    e.body = e.body.with_hint(format!(
+                        "agent_id={recovered_agent_id};device_id={recovered_device_id}"
+                    ));
+                    return Err(e);
+                }
             }
             let chal: AuthChallengeResponseDto = client
                 .post_json_trusted_auth(
@@ -4762,7 +4927,14 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 && err.body.code == ErrorCode::NotFound
                 && original_expires_at_ms.is_some_and(|exp| hooks_runtime::now_unix_ms() >= exp)
             {
-                let expired_hint = "the original verification code has expired (while the 24-hour completion-recovery window remains open in case an earlier verify attempt succeeded); if registration never completed, repeat your original `hgy signup` arguments with `--resend` to request a new code";
+                let expired_hint = match prep_verify_mode {
+                    PendingVerifyMode::Wait => {
+                        "the original confirmation link and verification code have expired (while the 24-hour completion-recovery window remains open in case an earlier `hgy verify --wait` succeeded); if registration never completed, repeat your original `hgy signup` arguments with `--resend` to request a new link"
+                    }
+                    PendingVerifyMode::Code => {
+                        "the original verification code has expired (while the 24-hour completion-recovery window remains open in case an earlier verify attempt succeeded); if registration never completed, repeat your original `hgy signup` arguments with `--resend` to request a new code"
+                    }
+                };
                 err.body = match err.body.hint.take() {
                     Some(existing) if !existing.trim().is_empty() => {
                         err.body.with_hint(format!("{existing}; {expired_hint}"))
@@ -4770,7 +4942,14 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                     _ => err.body.with_hint(expired_hint),
                 };
             } else if err.parsed_from_api_error && err.body.code == ErrorCode::SessionExpired {
-                let session_expired_hint = "the signup verification session has expired; repeat your original `hgy signup` arguments (adding `--resend` if a newer pending signup exists) to request a fresh verification code";
+                let session_expired_hint = match prep_verify_mode {
+                    PendingVerifyMode::Wait => {
+                        "the signup verification session has expired; repeat your original `hgy signup` arguments (adding `--resend` if a newer pending signup exists) to request a fresh confirmation link and code"
+                    }
+                    PendingVerifyMode::Code => {
+                        "the signup verification session has expired; repeat your original `hgy signup` arguments (adding `--resend` if a newer pending signup exists) to request a fresh verification code"
+                    }
+                };
                 err.body = match err.body.hint.take() {
                     Some(existing) if !existing.trim().is_empty() => err
                         .body
@@ -4800,10 +4979,25 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     let server_url = opts.server_url.clone();
     let session_token = resp.session_token;
     let session_expires_at_ms = resp.session_expires_at_ms;
+    let expected_enrolled_ref = final_expected_enrolled
+        .as_ref()
+        .map(|(a, d)| (a.as_str(), d.as_str()));
     let mut updated_ks = match if save_fails_after_verify_for_tests() {
         Err("test-injected post-verify keystore save failure".to_string())
     } else {
-        update_keystore(&opts.keystore_path, pass, |latest| {
+        match update_keystore_if_changed(&opts.keystore_path, pass, |latest| {
+            if let signup_pending::StaleVerifyCheck::Stale(hint, msg) =
+                signup_pending::check_verify_state_current(
+                    latest,
+                    &submitted_token,
+                    explicit_token_used,
+                    &expected_origin,
+                    &expected_signing_pubkey,
+                    expected_enrolled_ref,
+                )
+            {
+                return Ok((false, Err((hint, msg))));
+            }
             latest.bind_initial_signup_origin(&server_url)?;
             latest.agent_id = Some(agent_id_save);
             latest.device_id = Some(device_id_save);
@@ -4813,8 +5007,17 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 latest.record_signup_welcome_seen(cmy_id, welcome_msg);
             }
             latest.clear_all_pending_signups();
-            Ok(())
-        })
+            Ok((true, Ok(())))
+        }) {
+            Ok((ks_saved, Ok(()))) => Ok((ks_saved, ())),
+            Ok((_, Err((hint, msg)))) => {
+                let mut stale_err = CliError::local(ErrorCode::Conflict, msg);
+                stale_err.body.retryable = false;
+                stale_err.body = stale_err.body.with_hint(hint);
+                return Err(stale_err);
+            }
+            Err(e) => Err(e),
+        }
     } {
         Ok((ks_saved, ())) => ks_saved,
         Err(err) => {

@@ -177,6 +177,7 @@ async fn signup_resend_timed_out_request_recommends_repeating_resend() -> TestRe
         expires_at_ms: now_ms.saturating_add(15 * 60 * 1_000),
         verify_attempted_at_ms: None,
         recovery_expires_at_ms: None,
+        last_verify_mode: None,
     });
     save_keystore(&ks_path, pass.as_bytes(), &ks).map_err(|e| format!("save ks: {e}"))?;
 

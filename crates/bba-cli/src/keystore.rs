@@ -116,9 +116,19 @@ pub struct SignupWelcomeSeen {
     pub text_sha384_b64: String,
 }
 
-/// Pending email signup awaiting `hgy verify --code <code>`, stored inside the encrypted keystore
-/// so cut-off `hgy signup` output and post-attempt 24-hour recovery survive across invocations
-/// without writing a plaintext file.
+/// Last verification mechanism attempted for a [`PendingSignup`], persisted so recovery
+/// guidance after a dropped reply or save failure directs the caller back to the same method
+/// (`--wait` for confirmation-link enrollment vs `--code` for code enrollment).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PendingVerifyMode {
+    Code,
+    Wait,
+}
+
+/// Pending email signup awaiting `hgy verify --code <code>` or `hgy verify --wait`, stored inside
+/// the encrypted keystore so cut-off `hgy signup` output and post-attempt 24-hour recovery survive
+/// across invocations without writing a plaintext file.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PendingSignup {
     pub token: String,
@@ -133,6 +143,9 @@ pub struct PendingSignup {
     pub verify_attempted_at_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_expires_at_ms: Option<u64>,
+    /// Last verification mechanism attempted for this pending signup (`code` or `wait`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_verify_mode: Option<PendingVerifyMode>,
 }
 
 impl Drop for PendingSignup {
@@ -755,6 +768,12 @@ impl LocalKeystoreState {
 
     pub fn device_signer(&self) -> Result<RootIdentity, String> {
         self.device.signing_identity().map_err(|e| e.to_string())
+    }
+
+    /// Return the raw ML-DSA-87 public key bytes of this keystore's device key.
+    pub fn device_signing_pubkey_bytes(&self) -> Result<Vec<u8>, String> {
+        self.device_signer()
+            .map(|id| id.public_key_bytes().to_vec())
     }
 }
 

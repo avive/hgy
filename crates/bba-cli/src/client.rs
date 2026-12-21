@@ -29,7 +29,7 @@ use serde::de::DeserializeOwned;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// `User-Agent` on every request `hgy` sends to hg: the release and nothing else, no operating
 /// system or machine name (docs/server-logging-spec.md §7.6). hyper's legacy `Client` has no
 /// default headers, so each request builder sets it. Requests to the owner's own hooks carry none.
@@ -701,6 +701,7 @@ fn fallback_error_code_for_status(status: StatusCode) -> ErrorCode {
     }
 }
 
+#[derive(Clone)]
 struct UnauthedHttpGuard {
     hooks_config: Option<PathBuf>,
     #[cfg(feature = "test-doubles")]
@@ -1442,6 +1443,17 @@ impl BbaHttpClient {
                 floor_paths: opts.floor_paths.clone(),
                 pre_screened_origin: std::sync::Arc::clone(&opts.pre_screened_unauthed_origin),
             },
+        }
+    }
+
+    /// Return a shallow copy of this client sharing its underlying connector/cache while overriding
+    /// the per-request HTTP timeout (clamped to at least 1 ms).
+    pub(crate) fn with_timeout(&self, timeout: Duration) -> Self {
+        Self {
+            base_url: self.base_url.clone(),
+            client: self.client.clone(),
+            timeout: timeout.max(Duration::from_millis(1)),
+            unauthed_guard: self.unauthed_guard.clone(),
         }
     }
 

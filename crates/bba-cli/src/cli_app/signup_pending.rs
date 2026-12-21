@@ -8,7 +8,9 @@
 //! completed-registration `ALREADY_EXISTS` recovery window.
 
 use crate::client::CliError;
-use crate::keystore::{LocalKeystoreState, PendingSignup, normalize_server_origin};
+use crate::keystore::{
+    LocalKeystoreState, PendingSignup, PendingVerifyMode, normalize_server_origin,
+};
 use bba_proto::ErrorCode;
 
 /// Default unattempted pending signup TTL (matches server `SIGNUP_TTL_MS = 15 minutes`).
@@ -97,7 +99,8 @@ pub(super) fn check_no_active_pending_signup(
     } else {
         format!("@{}", pending.username)
     };
-    let verify_cmd = format!("hgy {global_flags}verify --code <8-char-code>");
+    let verify_code_cmd = format!("hgy {global_flags}verify --code <8-char-code>");
+    let verify_wait_cmd = format!("hgy {global_flags}verify --wait");
     let omitted_suffix = if omitted_path_flags.is_empty() {
         String::new()
     } else {
@@ -107,19 +110,38 @@ pub(super) fn check_no_active_pending_signup(
         )
     };
     let msg = if pending.verify_attempted_at_ms.is_some() {
+        let same_method_guidance = match pending.last_verify_mode {
+            Some(PendingVerifyMode::Wait) => format!(
+                "run `{verify_wait_cmd}` to finish link confirmation or recover an already-completed no-code enrollment (completed link enrollments recover with `--wait`, not `--code`)"
+            ),
+            Some(PendingVerifyMode::Code) => format!(
+                "run `{verify_code_cmd}` to finish or recover an already-completed code enrollment (completed code enrollments recover with `--code`)"
+            ),
+            None => format!(
+                "retry verification with the same method you attempted earlier (`{verify_wait_cmd}` for confirmation-link enrollment, or `{verify_code_cmd}` for code enrollment) to finish or recover registration"
+            ),
+        };
         if now_ms >= pending.expires_at_ms {
             let code_expiry_iso = crate::http_date::format_iso8601_utc_ms(pending.expires_at_ms);
+            let expired_clause = match pending.last_verify_mode {
+                Some(PendingVerifyMode::Wait) => format!(
+                    "the original confirmation link and verification code expired at {code_expiry_iso}"
+                ),
+                Some(PendingVerifyMode::Code) | None => format!(
+                    "the original verification code expired at {code_expiry_iso} (along with its confirmation link)"
+                ),
+            };
             format!(
-                "verification was already attempted for pending signup ({target_label}); the original verification code expired at {code_expiry_iso} while the 24-hour completion-recovery window stays open until {expiry_iso}; repeat your original `hgy signup` arguments with `--resend` if registration never completed, or run `{verify_cmd}` to recover an already-completed registration{omitted_suffix}"
+                "verification was already attempted for pending signup ({target_label}); {expired_clause} while the 24-hour completion-recovery window stays open until {expiry_iso}; repeat your original `hgy signup` arguments with `--resend` if registration never completed, or {same_method_guidance}{omitted_suffix}"
             )
         } else {
             format!(
-                "verification was already attempted for pending signup ({target_label}; recovery window open until {expiry_iso}); run `{verify_cmd}` to finish or recover registration (repeat your original `hgy signup` arguments with `--resend` only if verification never succeeded){omitted_suffix}"
+                "verification was already attempted for pending signup ({target_label}; recovery window open until {expiry_iso}); {same_method_guidance} (repeat your original `hgy signup` arguments with `--resend` only if verification never succeeded){omitted_suffix}"
             )
         }
     } else {
         format!(
-            "a signup is already pending for {target_label} (expires {expiry_iso}); run `{verify_cmd}` with the emailed code, or repeat your original `hgy signup` arguments with `--resend` to request a new code{omitted_suffix}"
+            "a signup is already pending for {target_label} (expires {expiry_iso}); run `{verify_code_cmd}` with the emailed code (or `{verify_wait_cmd}` after clicking the confirmation link), or repeat your original `hgy signup` arguments with `--resend` to request a new code{omitted_suffix}"
         )
     };
     let mut err = CliError::local(ErrorCode::Conflict, msg);
@@ -167,6 +189,7 @@ pub(super) fn prepare_verify_in_locked_keystore(
     explicit_token: Option<&str>,
     server_url: &str,
     now_ms: u64,
+    verify_mode: PendingVerifyMode,
     validate_token: fn(&str) -> Result<String, CliError>,
 ) -> Result<(bool, VerifyPrepOutcome), String> {
     if let Err(e) = latest.ensure_can_bind_origin(server_url) {
@@ -244,7 +267,7 @@ pub(super) fn prepare_verify_in_locked_keystore(
     // unbound keystore running `hgy verify --token <tok>` cannot later reuse that stored token
     // against another `--server` and can recover via `ALREADY_EXISTS` if the first reply drops.
     latest.bind_initial_signup_origin(server_url)?;
-    record_verify_attempt(latest, &selected_token, &target_origin, now_ms);
+    record_verify_attempt(latest, &selected_token, &target_origin, now_ms, verify_mode);
     Ok((
         true,
         VerifyPrepOutcome::Ready {
@@ -252,6 +275,96 @@ pub(super) fn prepare_verify_in_locked_keystore(
             original_expires_at_ms,
         },
     ))
+}
+
+/// Result of checking under lock (or freshly loaded keystore) that a long-lived `verify` flow's
+/// pending signup, origin binding, and device key have not been superseded by another command.
+pub(super) enum StaleVerifyCheck {
+    Current,
+    Stale(&'static str, String),
+}
+
+/// Validate that the keystore still holds the same Device #1 signing key, bound server origin,
+/// expected enrollment state, and active pending/override signup token before issuing another poll
+/// or committing credentials/sessions under the write lock.
+pub(super) fn check_verify_state_current(
+    latest: &LocalKeystoreState,
+    submitted_token: &str,
+    explicit_token_used: bool,
+    expected_origin: &str,
+    expected_signing_pubkey: &[u8],
+    expected_already_enrolled: Option<(&str, &str)>,
+) -> StaleVerifyCheck {
+    let current_pk = match latest.device_signing_pubkey_bytes() {
+        Ok(pk) => pk,
+        Err(e) => {
+            return StaleVerifyCheck::Stale(
+                "keystore_changed",
+                format!(
+                    "keystore device key changed or became unreadable ({e}); stopping without modifying the keystore"
+                ),
+            );
+        }
+    };
+    if current_pk != expected_signing_pubkey {
+        return StaleVerifyCheck::Stale(
+            "keystore_changed",
+            "keystore device key was replaced while waiting (for example by `hgy init --force`); stopping without overwriting the replacement keystore"
+                .to_string(),
+        );
+    }
+    let current_origin = latest
+        .effective_trusted_origin()
+        .map(normalize_server_origin);
+    if current_origin.as_deref() != Some(expected_origin) {
+        return StaleVerifyCheck::Stale(
+            "keystore_changed",
+            "keystore trusted origin changed while waiting; stopping without modifying the keystore"
+                .to_string(),
+        );
+    }
+    if let Some((expected_agent, expected_device)) = expected_already_enrolled {
+        if latest.agent_id.as_deref() != Some(expected_agent)
+            || latest.device_id.as_deref() != Some(expected_device)
+        {
+            return StaleVerifyCheck::Stale(
+                "keystore_changed",
+                "keystore enrollment changed while waiting; stopping without modifying the keystore"
+                    .to_string(),
+            );
+        }
+        return StaleVerifyCheck::Current;
+    }
+    if latest.is_enrolled() {
+        return StaleVerifyCheck::Stale(
+            "already_enrolled_elsewhere",
+            "keystore was already enrolled by another command while waiting; stopping without modifying the keystore"
+                .to_string(),
+        );
+    }
+    let slot_matches = |slot: Option<&PendingSignup>| {
+        slot.is_some_and(|p| {
+            p.token == submitted_token
+                && p.origin
+                    .as_deref()
+                    .map(normalize_server_origin)
+                    .is_none_or(|o| o == expected_origin)
+        })
+    };
+    let token_active = if explicit_token_used {
+        slot_matches(latest.pending_signup.as_ref())
+            || slot_matches(latest.pending_signup_override.as_ref())
+    } else {
+        slot_matches(latest.pending_signup.as_ref())
+    };
+    if !token_active {
+        return StaleVerifyCheck::Stale(
+            "pending_signup_changed",
+            "pending signup was replaced or cleared by another command (for example `hgy signup --resend`); stopping without modifying the replacement"
+                .to_string(),
+        );
+    }
+    StaleVerifyCheck::Current
 }
 
 /// Local exit-2 error when `hgy verify --code <code>` is repeated on a keystore that is already
@@ -320,12 +433,14 @@ pub(super) fn record_verify_attempt(
     selected_token: &str,
     target_origin: &str,
     now_ms: u64,
+    verify_mode: PendingVerifyMode,
 ) {
     let normalized_origin = normalize_server_origin(target_origin);
     if let Some(existing) = latest.pending_signup.as_mut()
         && existing.token == selected_token
     {
         existing.origin = Some(normalized_origin);
+        existing.last_verify_mode = Some(verify_mode);
         if existing.verify_attempted_at_ms.is_none() {
             existing.verify_attempted_at_ms = Some(now_ms);
             existing.recovery_expires_at_ms = Some(now_ms.saturating_add(recovery_ttl_ms()));
@@ -343,6 +458,7 @@ pub(super) fn record_verify_attempt(
             && existing_override.token == selected_token
         {
             existing_override.origin = Some(normalized_origin);
+            existing_override.last_verify_mode = Some(verify_mode);
             if existing_override.verify_attempted_at_ms.is_none() {
                 existing_override.verify_attempted_at_ms = Some(now_ms);
                 existing_override.recovery_expires_at_ms =
@@ -361,6 +477,7 @@ pub(super) fn record_verify_attempt(
             expires_at_ms: now_ms.saturating_add(pending_ttl_ms(0)),
             verify_attempted_at_ms: Some(now_ms),
             recovery_expires_at_ms: Some(now_ms.saturating_add(recovery_ttl_ms())),
+            last_verify_mode: Some(verify_mode),
         });
         return;
     }
@@ -379,6 +496,7 @@ pub(super) fn record_verify_attempt(
         expires_at_ms: now_ms.saturating_add(pending_ttl_ms(0)),
         verify_attempted_at_ms: Some(now_ms),
         recovery_expires_at_ms: Some(now_ms.saturating_add(recovery_ttl_ms())),
+        last_verify_mode: Some(verify_mode),
     });
 }
 
