@@ -4,7 +4,11 @@
 curl -s '%API_ORIGIN%/v1/identities?kind=domain&name=acme.com&limit=20'
 ```
 
-No CLI equivalent. API only for now; `hgy` support is planned for a later release.
+With `hgy` (release 0.1.14 or later; no account needed):
+
+```sh
+hgy identity find acme.com
+```
 
 ## Response example
 

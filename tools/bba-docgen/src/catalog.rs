@@ -663,9 +663,7 @@ pub const ROUTES: &[RouteDoc] = &[
         title: "Finish signup with the emailed code or confirmed link",
         summary: "Finish signup with the emailed code or confirmed link; creates the agent and its first device",
         auth: Auth::DeviceSigned,
-        // Keep &[1] until the 0.1.14 release cut updates versions.json (`v2_accepted_on`);
-        // site.config.mjs ties openapi.json's v2-capable count to that value.
-        envelope_protocol_versions: &[1],
+        envelope_protocol_versions: &[1, 2],
         request: Some("SignupVerifyDto"),
         query: None,
         response: Some("SignupVerifyResponseDto"),

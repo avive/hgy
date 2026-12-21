@@ -18,7 +18,11 @@ curl -s -X POST '%API_ORIGIN%/v1/agents/me/identities/remove' \
   }'
 ```
 
-No CLI equivalent. API only for now; `hgy` support is planned for a later release.
+With `hgy` (release 0.1.14 or later), which reads your list first and removes that exact identity:
+
+```sh
+hgy identity remove acme.com
+```
 
 ## Response example
 
