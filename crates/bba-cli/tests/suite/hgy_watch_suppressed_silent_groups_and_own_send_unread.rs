@@ -5,10 +5,12 @@
 //!   `suppress_silent = true` MUST NOT destroy silent disappearing/burn-on-read group messages
 //!   (neither on initial pass nor on subsequent `already_handled` / `kept_decrypted_rows` passes),
 //!   MUST respect `[post_decrypt]` quarantine + non-relaxed expiry bounds + discreet mutes +
-//!   broken-pipe preservation, and MUST surface live non-expired kept silent timer items cleanly
-//!   (de-duplicated against server rows) in `hgy inbox --unread --include-silent` and foreground
-//!   `hgy group read`, retiring them only on clean explicit read or explicit `--include-silent --ack`
-//!   / `inbox --ack group:<g>|all`.
+//!   broken-pipe preservation (including offline/closed-pipe `hgy feed read` local drains under
+//!   inverse device skew and reconstructed hard cutoffs for upgraded `v0.1.13` unclamped `dar=0`
+//!   rows), and MUST surface live non-expired kept silent timer items cleanly (de-duplicated
+//!   against server rows) in `hgy inbox --unread --include-silent` and foreground `hgy group read`,
+//!   retiring them only on clean explicit read or explicit `--include-silent --ack` /
+//!   `inbox --ack group:<g>|all`.
 //! - Hard `expires_in_ms` cutoff on zero-delay burn-on-read: a `--silent --expires-in-ms 10000
 //!   --delete-after-read-ms 0` delivery stays kept past immediate server burn until `10 s` (both
 //!   local and server `Date` clocks), and disappears permanently from both `hgy group read` and
@@ -428,6 +430,7 @@ struct BurningGroupMockState {
     dm: Option<Box<DmMockData>>,
     server_date_header_override: Option<String>,
     server_clock_override_ms: Option<u64>,
+    group_messages_gets: Arc<AtomicU64>,
 }
 
 type BurningMockResponse = (&'static str, Vec<(&'static str, String)>, String);
@@ -465,6 +468,7 @@ struct BurningGroupMockHandle {
     cmd_tx: mpsc::Sender<BurningMockCmd>,
     shutdown_tx: Option<oneshot::Sender<()>>,
     tasks: JoinSet<()>,
+    group_messages_gets: Arc<AtomicU64>,
 }
 
 impl BurningGroupMockHandle {
@@ -502,6 +506,7 @@ async fn start_burning_group_mock(
     let url = format!("http://{}", listener.local_addr()?);
     let mut peer_keys = HashMap::new();
     peer_keys.insert(peer_id.to_string(), fix.peer_keys.clone());
+    let group_messages_gets = Arc::new(AtomicU64::new(0));
     let mut state = BurningGroupMockState {
         agent_id,
         group_id,
@@ -517,6 +522,7 @@ async fn start_burning_group_mock(
         dm: None,
         server_date_header_override: None,
         server_clock_override_ms: None,
+        group_messages_gets: Arc::clone(&group_messages_gets),
     };
     let post_seq = Arc::new(AtomicU64::new(next_post_raw));
     let (req_tx, mut req_rx) = mpsc::channel::<BurningMockRequest>(64);
@@ -716,6 +722,7 @@ async fn start_burning_group_mock(
         cmd_tx,
         shutdown_tx: Some(shutdown_tx),
         tasks,
+        group_messages_gets,
     })
 }
 
@@ -1025,6 +1032,7 @@ fn dispatch_burning_req(
             }
         }
         ("GET", p) if p.starts_with("/v1/groups/") && p.ends_with("/messages") => {
+            st.group_messages_gets.fetch_add(1, Ordering::SeqCst);
             let gid = p
                 .trim_start_matches("/v1/groups/")
                 .trim_end_matches("/messages");
@@ -4733,6 +4741,1002 @@ suppress_silent = true
         .cloned()
         .ok_or("expected grp_b still holding unacked local silent 1602")?;
     assert_eq!(grp_b_sil["first_unread_id"], b_1602_sil_burn, "{vsil}");
+
+    mock.shutdown().await;
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// Closed-pipe `hgy feed read` (`DrainKeptTimersOnly`, making zero `/messages` HTTP calls and
+/// therefore having `server_now_at_fetch = None`) must preserve the receipt-time clock-translated
+/// `retain_until_ms` and `hgy_server_retain_until_ms` of an inverse-skewed (`+30 s` fast device
+/// clock) kept silent `delete_after_read_ms = 0, expires_in_ms = 10_000` message on BOTH a clean
+/// screen AND a failing `[post_decrypt]` hook, so immediate `hgy group read` still emits the live
+/// message cleanly instead of dropping it prematurely against untranslated wall-clock timestamps.
+#[tokio::test]
+async fn closed_pipe_local_feed_drain_preserves_inverse_skew_kept_silent_message() -> TestResult {
+    let dir = unread_temp_dir("feed-drain-inv")?;
+    let peer_id = format_typed_id(IdKind::Agent, 78_661);
+    let peer_dev_id = format_typed_id(IdKind::Device, 78_662);
+    let grp_id = format_typed_id(IdKind::Channel, 78_971);
+
+    let m0_seed = format_typed_id(IdKind::Event, 106_001);
+    let m1_inv_clean = format_typed_id(IdKind::Event, 106_002);
+    let m1b_cached_before = format_typed_id(IdKind::Event, 106_003);
+    let m2_inv_hook_fail = format_typed_id(IdKind::Event, 106_004);
+
+    let (_, _, mut ks) = seed_enrolled_agent(&dir, "http://127.0.0.1:1", "fd-inv-pass", "bob_f")?;
+    let self_agent = ks.agent_id.clone().ok_or("missing agent_id")?;
+    let self_dev = ks.device_id.clone().ok_or("missing device_id")?;
+
+    let mut fix = build_two_party_group_fixture(
+        &ks,
+        &grp_id,
+        &peer_id,
+        &peer_dev_id,
+        &[GroupMessageSpec::text(
+            &m0_seed,
+            "SEED_BEFORE_FEED_POS",
+            false,
+            None,
+            None,
+        )],
+    )?;
+
+    let mock =
+        start_burning_group_mock(self_agent.clone(), grp_id.clone(), &fix, &peer_id, 106_500)
+            .await?;
+    let self_signer = ks
+        .device_signer()
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    mock.send_cmd(BurningMockCmd::SetAgentKeys(
+        self_agent.clone(),
+        AgentDeviceKeysDto {
+            agent_id: self_agent,
+            root_pubkey_b64: b64_encode(self_signer.public_key_bytes()),
+            active_devices: vec![PublicDeviceKeyDto {
+                device_id: self_dev,
+                signing_pubkey_b64: b64_encode(self_signer.public_key_bytes()),
+                hpke_suite: ks.device.hpke_suite,
+                hpke_pubkey_b64: b64_encode(&ks.device.hpke_public_key),
+            }],
+            revoked_devices: Vec::new(),
+        },
+    ))
+    .await?;
+    let (ks_path, pass_path) = repin_and_save_keystore(&dir, &mut ks, &mock.url, "fd-inv-pass")?;
+    install_group_snapshots(&ks_path, &ks, &mock.url, "fd-inv-pass", &[(&grp_id, &fix)])?;
+    let home_env = [("HGY_HOME", dir.to_str().ok_or("home dir")?)];
+
+    let hooks_watch = dir.join("hooks_watch.toml");
+    write_private(
+        &hooks_watch,
+        br#"[watch]
+hints = ["groups"]
+suppress_silent = true
+"#,
+    )?;
+    let allow_script = dir.join("post_decrypt_allow.sh");
+    write_private(
+        &allow_script,
+        b"#!/bin/sh\ncat > /dev/null\necho '{\"quarantine\":false}'\n",
+    )?;
+    let fail_log = dir.join("post_decrypt_fail.log");
+    let fail_script = dir.join("post_decrypt_fail.sh");
+    write_private(
+        &fail_script,
+        format!(
+            "#!/bin/sh\necho CALLED >> {:?}\ncat > /dev/null\necho 'not-valid-json'\n",
+            fail_log.to_str().ok_or("fail_log")?,
+        )
+        .as_bytes(),
+    )?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&allow_script, fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(&fail_script, fs::Permissions::from_mode(0o700))?;
+    }
+    let hooks_feed_allow = dir.join("hooks_feed_allow.toml");
+    write_private(
+        &hooks_feed_allow,
+        format!(
+            "[post_decrypt]\ncommand = [{:?}]\n",
+            allow_script.to_str().ok_or("allow_script")?,
+        )
+        .as_bytes(),
+    )?;
+    let hooks_feed_fail = dir.join("hooks_feed_fail.toml");
+    write_private(
+        &hooks_feed_fail,
+        format!(
+            "[post_decrypt]\ncommand = [{:?}]\n",
+            fail_script.to_str().ok_or("fail_script")?,
+        )
+        .as_bytes(),
+    )?;
+
+    // 1. Seed feed `f1` at `m0_seed` so subsequent reads with `--limit 2` (`private_item_budget =
+    //    1`) enter the `DrainKeptTimersOnly` branch whenever a ready kept timer exists.
+    let fc = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &["--json", "feed", "create", "f1", &grp_id],
+        &home_env,
+    )
+    .await?;
+    assert!(
+        fc.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fc.stderr)
+    );
+    let fr0 = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &["--json", "feed", "read", "f1", "--limit", "2"],
+        &home_env,
+    )
+    .await?;
+    assert!(
+        fr0.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fr0.stderr)
+    );
+
+    // 2. Inverse skew (+30 s fast device clock vs server `Date` & `created_at_ms`), `watch --once`
+    //    keeps silent `m1_inv_clean` (`dar=0`, `expires_in_ms = 10_000`).
+    let t_srv_inv = now_unix_ms().saturating_sub(30_000);
+    mock.send_cmd(BurningMockCmd::SetServerClockMs(Some(t_srv_inv)))
+        .await?;
+    let m1_dto = fix.sender.encrypt_spec_at(
+        &GroupMessageSpec::text(
+            &m1_inv_clean,
+            "LIVE_FEED_CLOSED_PIPE_INVERSE_SKEW",
+            true,
+            Some(0),
+            Some(10_000),
+        ),
+        t_srv_inv,
+    )?;
+    mock.send_cmd(BurningMockCmd::AppendGroupMsgs(vec![m1_dto]))
+        .await?;
+
+    let w1 = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &[
+            "--hooks-config",
+            hooks_watch.to_str().ok_or("hooks_watch")?,
+            "watch",
+            "--once",
+            "--stdout",
+        ],
+        &home_env,
+    )
+    .await?;
+    assert!(
+        w1.status.success(),
+        "{}",
+        String::from_utf8_lossy(&w1.stderr)
+    );
+
+    // Clear server messages so recovery proves `m1_inv_clean` survived locally in `mls-state.enc`.
+    mock.send_cmd(BurningMockCmd::SetGroupMsgs(Vec::new()))
+        .await?;
+
+    // Closed-pipe `hgy feed read f1 --limit 2` with clean `[post_decrypt]` hook:
+    // MUST make zero `/messages` calls (`DrainKeptTimersOnly`), fail on broken stdout pipe, and
+    // preserve `m1_inv_clean` with its clock-translated deadlines intact!
+    let gets_before_clean = mock.group_messages_gets.load(Ordering::SeqCst);
+    let broken_clean = run_hgy_closed_stdout(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &[
+            "--hooks-config",
+            hooks_feed_allow.to_str().ok_or("hooks_feed_allow")?,
+            "--json",
+            "feed",
+            "read",
+            "f1",
+            "--limit",
+            "2",
+        ],
+        &home_env,
+    )
+    .await?;
+    assert!(
+        !broken_clean.success(),
+        "closed stdout pipe must fail cleanly"
+    );
+    assert_eq!(
+        mock.group_messages_gets.load(Ordering::SeqCst),
+        gets_before_clean,
+        "DrainKeptTimersOnly with share=1 must make zero GET /messages calls"
+    );
+
+    // Immediate `hgy group read` still surfaces `m1_inv_clean` cleanly!
+    let gr1 = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &["--json", "group", "read", &grp_id],
+        &home_env,
+    )
+    .await?;
+    assert!(
+        gr1.status.success(),
+        "{}",
+        String::from_utf8_lossy(&gr1.stderr)
+    );
+    let gr1_json: Value = serde_json::from_slice(&gr1.stdout)?;
+    assert_eq!(
+        gr1_json["messages"][0]["msg_id"],
+        json!(m1_inv_clean),
+        "live inverse-skewed m1 must survive closed-pipe DrainKeptTimersOnly: {gr1_json}"
+    );
+    assert!(
+        gr1_json["messages"][0]["body"]
+            .as_str()
+            .is_some_and(|b| b.contains("LIVE_FEED_CLOSED_PIPE_INVERSE_SKEW")),
+        "{gr1_json}"
+    );
+
+    // 3. Repeat under failing `[post_decrypt]` hook (`hook_failed = true`) in `DrainKeptTimersOnly`
+    //    followed by broken pipe: MUST set `hook_deferred = true` without overwriting translated
+    //    `retain_until_ms` or `hgy_server_retain_until_ms` to stale raw server cutoffs!
+    //    Seed one cached normal message `m1b_cached_before` below `m2_inv_hook_fail` so `feed read`
+    //    fills `private_item_budget = 1` locally after `DrainKeptTimersOnly` and makes ZERO
+    //    `GET /messages` calls.
+    let t_srv_inv_2 = now_unix_ms().saturating_sub(30_000);
+    mock.send_cmd(BurningMockCmd::SetServerClockMs(Some(t_srv_inv_2)))
+        .await?;
+    let m1b_dto = fix.sender.encrypt_spec_at(
+        &GroupMessageSpec::text(
+            &m1b_cached_before,
+            "CACHED_BEFORE_HOOK_FAIL",
+            false,
+            None,
+            None,
+        ),
+        t_srv_inv_2,
+    )?;
+    let m2_dto = fix.sender.encrypt_spec_at(
+        &GroupMessageSpec::text(
+            &m2_inv_hook_fail,
+            "LIVE_FEED_HOOK_FAIL_CLOSED_PIPE",
+            true,
+            Some(0),
+            Some(10_000),
+        ),
+        t_srv_inv_2,
+    )?;
+    mock.send_cmd(BurningMockCmd::SetGroupMsgs(vec![m1b_dto, m2_dto]))
+        .await?;
+
+    let w2 = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &[
+            "--hooks-config",
+            hooks_watch.to_str().ok_or("hooks_watch")?,
+            "watch",
+            "--once",
+            "--stdout",
+        ],
+        &home_env,
+    )
+    .await?;
+    assert!(
+        w2.status.success(),
+        "{}",
+        String::from_utf8_lossy(&w2.stderr)
+    );
+    mock.send_cmd(BurningMockCmd::SetGroupMsgs(Vec::new()))
+        .await?;
+
+    let gets_before_fail = mock.group_messages_gets.load(Ordering::SeqCst);
+    let broken_fail = run_hgy_closed_stdout(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &[
+            "--hooks-config",
+            hooks_feed_fail.to_str().ok_or("hooks_feed_fail")?,
+            "--json",
+            "feed",
+            "read",
+            "f1",
+            "--limit",
+            "2",
+        ],
+        &home_env,
+    )
+    .await?;
+    assert!(
+        !broken_fail.success(),
+        "closed stdout pipe must fail cleanly"
+    );
+    assert!(
+        fail_log.exists(),
+        "failing [post_decrypt] hook must have been invoked during DrainKeptTimersOnly"
+    );
+    assert_eq!(
+        mock.group_messages_gets.load(Ordering::SeqCst),
+        gets_before_fail,
+        "DrainKeptTimersOnly with failing hook must make zero GET /messages calls"
+    );
+
+    // Inspect persisted entry directly: `hook_deferred == true` AND deadlines remain intact.
+    {
+        let mls_path = resolve_mls_state_path(None, &ks_path);
+        let lock =
+            acquire_mls_state_lock(&mls_path).map_err(|e| std::io::Error::other(e.message))?;
+        let loaded_ks = bba_cli::keystore::load_keystore(&ks_path, b"fd-inv-pass")
+            .map_err(std::io::Error::other)?;
+        let signer = loaded_ks
+            .device_signer()
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        let origin = loaded_ks
+            .trusted_origin_str()
+            .ok_or("missing trusted_origin")?
+            .to_string();
+        let loaded = load_or_init_mls_state(
+            &mls_path,
+            b"fd-inv-pass",
+            &loaded_ks.agent_id.clone().ok_or("agent_id")?,
+            &loaded_ks.device_id.clone().ok_or("device_id")?,
+            &origin,
+            &signer,
+            now_unix_ms(),
+            &lock,
+        )
+        .map_err(|e| std::io::Error::other(e.message))?;
+        let row = loaded
+            .state
+            .pending_undecrypted_messages
+            .get(&grp_id)
+            .and_then(|list| list.iter().find(|e| e.msg_id == m2_inv_hook_fail))
+            .ok_or("expected m2_inv_hook_fail kept after hook fail + broken pipe")?;
+        assert!(row.hook_deferred, "hook_deferred must be set to true");
+        assert!(
+            row.retain_until_ms > now_unix_ms(),
+            "retain_until_ms must remain live under inverse skew"
+        );
+        assert_eq!(
+            row.kept_server_retain_until_ms(),
+            Some(t_srv_inv_2.saturating_add(10_000)),
+            "hgy_server_retain_until_ms must preserve exact server hard cutoff"
+        );
+    }
+
+    // Immediate `hgy group read` (with passing hook) displays `m2_inv_hook_fail` cleanly!
+    let gr2 = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &["--json", "group", "read", &grp_id],
+        &home_env,
+    )
+    .await?;
+    assert!(
+        gr2.status.success(),
+        "{}",
+        String::from_utf8_lossy(&gr2.stderr)
+    );
+    let gr2_json: Value = serde_json::from_slice(&gr2.stdout)?;
+    let m2_msg = gr2_json["messages"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|m| m["msg_id"] == m2_inv_hook_fail))
+        .ok_or("expected live inverse-skewed m2_inv_hook_fail in group read output")?;
+    assert!(
+        m2_msg["body"]
+            .as_str()
+            .is_some_and(|b| b.contains("LIVE_FEED_HOOK_FAIL_CLOSED_PIPE")),
+        "{gr2_json}"
+    );
+
+    mock.shutdown().await;
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// Upgraded `v0.1.13`-shaped kept `delete_after_read_ms = 0, expires_in_ms = 10_000` rows (which
+/// stored both `retain_until_ms = receipt + 900_000` and `hgy_server_retain_until_ms =
+/// receipt_srv + 1_000 + 900_000` without clamping to `created_at_ms + expires_in_ms`) must
+/// still enforce `created_at_ms + expires_in_ms` during local `DrainKeptTimersOnly` feed drains
+/// (both pre-hook without invoking `[post_decrypt]` and post-hook if expiry crosses in flight,
+/// plus under `+30 s` inverse device skew), and must never reach hooks or output past cutoff.
+#[tokio::test]
+async fn v0113_unclamped_dar0_kept_row_expires_in_local_feed_drain() -> TestResult {
+    let dir = unread_temp_dir("v0113-dar0-exp")?;
+    let peer_id = format_typed_id(IdKind::Agent, 78_671);
+    let peer_dev_id = format_typed_id(IdKind::Device, 78_672);
+    let grp_id = format_typed_id(IdKind::Channel, 78_981);
+
+    let m0_seed = format_typed_id(IdKind::Event, 107_001);
+    let m1_v0113_exp = format_typed_id(IdKind::Event, 107_002);
+    let m2_v0113_inv = format_typed_id(IdKind::Event, 107_003);
+    let m3_v0113_inflight = format_typed_id(IdKind::Event, 107_004);
+
+    let (_, _, mut ks) = seed_enrolled_agent(&dir, "http://127.0.0.1:1", "v0113-pass", "bob_v")?;
+    let self_agent = ks.agent_id.clone().ok_or("missing agent_id")?;
+    let self_dev = ks.device_id.clone().ok_or("missing device_id")?;
+
+    let mut fix = build_two_party_group_fixture(
+        &ks,
+        &grp_id,
+        &peer_id,
+        &peer_dev_id,
+        &[GroupMessageSpec::text(
+            &m0_seed,
+            "V0113_SEED_MSG",
+            false,
+            None,
+            None,
+        )],
+    )?;
+
+    let mock =
+        start_burning_group_mock(self_agent.clone(), grp_id.clone(), &fix, &peer_id, 107_500)
+            .await?;
+    let self_signer = ks
+        .device_signer()
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    mock.send_cmd(BurningMockCmd::SetAgentKeys(
+        self_agent.clone(),
+        AgentDeviceKeysDto {
+            agent_id: self_agent,
+            root_pubkey_b64: b64_encode(self_signer.public_key_bytes()),
+            active_devices: vec![PublicDeviceKeyDto {
+                device_id: self_dev,
+                signing_pubkey_b64: b64_encode(self_signer.public_key_bytes()),
+                hpke_suite: ks.device.hpke_suite,
+                hpke_pubkey_b64: b64_encode(&ks.device.hpke_public_key),
+            }],
+            revoked_devices: Vec::new(),
+        },
+    ))
+    .await?;
+    let (ks_path, pass_path) = repin_and_save_keystore(&dir, &mut ks, &mock.url, "v0113-pass")?;
+    install_group_snapshots(&ks_path, &ks, &mock.url, "v0113-pass", &[(&grp_id, &fix)])?;
+    let home_env = [("HGY_HOME", dir.to_str().ok_or("home dir")?)];
+
+    let hooks_watch = dir.join("hooks_watch.toml");
+    write_private(
+        &hooks_watch,
+        br#"[watch]
+hints = ["groups"]
+suppress_silent = true
+"#,
+    )?;
+    let spy_log = dir.join("post_decrypt_spy.log");
+    let spy_script = dir.join("post_decrypt_spy.sh");
+    write_private(
+        &spy_script,
+        format!(
+            "#!/bin/sh\necho CALLED >> {:?}\ncat > /dev/null\necho '{{\"quarantine\":false}}'\n",
+            spy_log.to_str().ok_or("spy_log")?,
+        )
+        .as_bytes(),
+    )?;
+    let slow_log = dir.join("post_decrypt_slow.log");
+    let slow_script = dir.join("post_decrypt_slow.sh");
+    write_private(
+        &slow_script,
+        format!(
+            "#!/bin/sh\necho CALLED >> {:?}\nsleep 3\ncat > /dev/null\necho '{{\"quarantine\":false}}'\n",
+            slow_log.to_str().ok_or("slow_log")?,
+        )
+        .as_bytes(),
+    )?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&spy_script, fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(&slow_script, fs::Permissions::from_mode(0o700))?;
+    }
+    let hooks_spy = dir.join("hooks_spy.toml");
+    write_private(
+        &hooks_spy,
+        format!(
+            "[post_decrypt]\ncommand = [{:?}]\n",
+            spy_script.to_str().ok_or("spy_script")?,
+        )
+        .as_bytes(),
+    )?;
+    let hooks_slow = dir.join("hooks_slow.toml");
+    write_private(
+        &hooks_slow,
+        format!(
+            "[post_decrypt]\ncommand = [{:?}]\n",
+            slow_script.to_str().ok_or("slow_script")?,
+        )
+        .as_bytes(),
+    )?;
+
+    // Helper: rewrite an ingested kept `m_id` row on disk into the legacy `v0.1.13` unclamped
+    // `dar=0` shape (`retain_until_ms = receipt_local + 900_000`, `hgy_server_retain_until_ms =
+    // receipt_srv + 1_000 + 900_000` > `created_at_ms + expires_in_ms`).
+    let rewrite_as_v0113 = |msg_id: &str,
+                            created_srv_ms: u64,
+                            expires_at_srv_ms: u64,
+                            receipt_local_ms: u64,
+                            receipt_srv_ms: u64|
+     -> TestResult {
+        let mls_path = resolve_mls_state_path(None, &ks_path);
+        let lock =
+            acquire_mls_state_lock(&mls_path).map_err(|e| std::io::Error::other(e.message))?;
+        let loaded_ks = bba_cli::keystore::load_keystore(&ks_path, b"v0113-pass")
+            .map_err(std::io::Error::other)?;
+        let signer = loaded_ks
+            .device_signer()
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        let origin = loaded_ks
+            .trusted_origin_str()
+            .ok_or("missing trusted_origin")?
+            .to_string();
+        let mut loaded = load_or_init_mls_state(
+            &mls_path,
+            b"v0113-pass",
+            &loaded_ks.agent_id.clone().ok_or("agent_id")?,
+            &loaded_ks.device_id.clone().ok_or("device_id")?,
+            &origin,
+            &signer,
+            now_unix_ms(),
+            &lock,
+        )
+        .map_err(|e| std::io::Error::other(e.message))?;
+        let list = loaded
+            .state
+            .pending_undecrypted_messages
+            .get_mut(&grp_id)
+            .ok_or("missing group kept list")?;
+        let row = list
+            .iter_mut()
+            .find(|e| e.msg_id == msg_id)
+            .ok_or("missing kept row to rewrite")?;
+        row.created_at_ms = created_srv_ms;
+        row.retain_until_ms = receipt_local_ms.saturating_add(900_000);
+        row.hook_deferred = false;
+        let mut dto_val: Value = serde_json::from_slice(&row.wire_dto_json)?;
+        let map = dto_val
+            .as_object_mut()
+            .ok_or("expected wire_dto_json object")?;
+        map.insert("created_at_ms".into(), json!(created_srv_ms));
+        map.insert("expires_at_ms".into(), json!(expires_at_srv_ms));
+        map.insert("expires_in_ms".into(), json!(10_000));
+        map.insert("delete_after_read_ms".into(), json!(0));
+        map.insert(
+            "hgy_server_retain_until_ms".into(),
+            json!(receipt_srv_ms.saturating_add(901_000)),
+        );
+        row.wire_dto_json = serde_json::to_vec(&dto_val)?;
+        save_mls_state_locked(&mls_path, b"v0113-pass", &mut loaded.state, &lock)
+            .map_err(|e| std::io::Error::other(e.message))?;
+        Ok(())
+    };
+
+    // 1. Seed feed `f1` at `m0_seed` and ingest `m1_v0113_exp` via `watch --once`.
+    let fc = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &["--json", "feed", "create", "f1", &grp_id],
+        &home_env,
+    )
+    .await?;
+    assert!(
+        fc.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fc.stderr)
+    );
+    let fr0 = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &["--json", "feed", "read", "f1", "--limit", "2"],
+        &home_env,
+    )
+    .await?;
+    assert!(
+        fr0.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fr0.stderr)
+    );
+
+    let m1_dto = fix.sender.encrypt_spec(&GroupMessageSpec::text(
+        &m1_v0113_exp,
+        "V0113_EXPIRED_SECRET_1",
+        true,
+        Some(0),
+        Some(10_000),
+    ))?;
+    mock.send_cmd(BurningMockCmd::AppendGroupMsgs(vec![m1_dto]))
+        .await?;
+    let w1 = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &[
+            "--hooks-config",
+            hooks_watch.to_str().ok_or("hooks_watch")?,
+            "watch",
+            "--once",
+            "--stdout",
+        ],
+        &home_env,
+    )
+    .await?;
+    assert!(w1.status.success());
+    mock.send_cmd(BurningMockCmd::SetGroupMsgs(Vec::new()))
+        .await?;
+
+    // Rewrite `m1_v0113_exp` to `v0.1.13` unclamped shape created 20 s ago (10 s past its 10 s
+    // `expires_in_ms` cutoff), while both `retain_until_ms` (+885 s) and
+    // `hgy_server_retain_until_ms` (+886 s) are ~15 min in the future!
+    let t1 = now_unix_ms();
+    rewrite_as_v0113(
+        &m1_v0113_exp,
+        t1.saturating_sub(20_000),
+        t1.saturating_sub(15_000),
+        t1.saturating_sub(15_000),
+        t1.saturating_sub(15_000),
+    )?;
+
+    let fr1 = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &[
+            "--hooks-config",
+            hooks_spy.to_str().ok_or("hooks_spy")?,
+            "--json",
+            "feed",
+            "read",
+            "f1",
+            "--limit",
+            "2",
+        ],
+        &home_env,
+    )
+    .await?;
+    assert!(
+        fr1.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fr1.stderr)
+    );
+    let fr1_json: Value = serde_json::from_slice(&fr1.stdout)?;
+    assert_eq!(
+        fr1_json["items"],
+        json!([]),
+        "expired v0.1.13 dar=0 row must never be emitted by feed read: {fr1_json}"
+    );
+    assert!(
+        !spy_log.exists(),
+        "expired v0.1.13 dar=0 row plaintext must never reach [post_decrypt] hook"
+    );
+
+    // 2. Same `v0.1.13` unclamped shape under +30 s inverse device skew: stays alive before real
+    //    server cutoff, then vanishes past cutoff without calling `[post_decrypt]` or outputting!
+    let t2_dev = now_unix_ms();
+    let t2_srv = t2_dev.saturating_sub(30_000);
+    mock.send_cmd(BurningMockCmd::SetServerClockMs(Some(t2_srv)))
+        .await?;
+    let m2_dto = fix.sender.encrypt_spec_at(
+        &GroupMessageSpec::text(
+            &m2_v0113_inv,
+            "V0113_INV_SKEW_BOUNDARY_2",
+            true,
+            Some(0),
+            Some(10_000),
+        ),
+        t2_srv,
+    )?;
+    mock.send_cmd(BurningMockCmd::SetGroupMsgs(vec![m2_dto]))
+        .await?;
+    let w2 = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &[
+            "--hooks-config",
+            hooks_watch.to_str().ok_or("hooks_watch")?,
+            "watch",
+            "--once",
+            "--stdout",
+        ],
+        &home_env,
+    )
+    .await?;
+    assert!(w2.status.success());
+    mock.send_cmd(BurningMockCmd::SetGroupMsgs(Vec::new()))
+        .await?;
+
+    let t2_now = now_unix_ms();
+    let t2_now_srv = t2_now.saturating_sub(30_000);
+    // Receipt was 8.5 s ago, `created` was 8.5 s ago -> ~1.5 s remaining at `t2_now`, while
+    // raw server timestamps are ~28.5 s behind device clock and ~15 m windows remain future.
+    rewrite_as_v0113(
+        &m2_v0113_inv,
+        t2_now_srv.saturating_sub(8_500),
+        t2_now_srv.saturating_sub(8_500),
+        t2_now.saturating_sub(8_500),
+        t2_now_srv.saturating_sub(8_500),
+    )?;
+    // Sleep 2 s so `reconstructed_hard_local_deadline_ms` elapses under DrainKeptTimersOnly.
+    tokio::time::sleep(std::time::Duration::from_millis(2_000)).await;
+    let fr2 = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &[
+            "--hooks-config",
+            hooks_spy.to_str().ok_or("hooks_spy")?,
+            "--json",
+            "feed",
+            "read",
+            "f1",
+            "--limit",
+            "2",
+        ],
+        &home_env,
+    )
+    .await?;
+    assert!(
+        fr2.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fr2.stderr)
+    );
+    let fr2_json: Value = serde_json::from_slice(&fr2.stdout)?;
+    assert_eq!(
+        fr2_json["items"],
+        json!([]),
+        "expired inverse-skewed v0.1.13 row must never be emitted by feed read: {fr2_json}"
+    );
+    assert!(
+        !spy_log.exists(),
+        "expired inverse-skewed v0.1.13 row plaintext must never reach [post_decrypt] hook"
+    );
+
+    // 3. In-flight expiry across slow `[post_decrypt]` hook during `DrainKeptTimersOnly`:
+    //    `reconstructed_hard_local_ms` is ~2 s ahead at launch and elapses during the 3 s hook,
+    //    so post-hook output clamping drops `m3_v0113_inflight` unprinted rather than emitting it.
+    let m3_dto = fix.sender.encrypt_spec(&GroupMessageSpec::text(
+        &m3_v0113_inflight,
+        "V0113_INFLIGHT_EXPIRY_3",
+        true,
+        Some(0),
+        Some(10_000),
+    ))?;
+    mock.send_cmd(BurningMockCmd::SetGroupMsgs(vec![m3_dto]))
+        .await?;
+    mock.send_cmd(BurningMockCmd::SetServerClockMs(None))
+        .await?;
+    let w3 = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &[
+            "--hooks-config",
+            hooks_watch.to_str().ok_or("hooks_watch")?,
+            "watch",
+            "--once",
+            "--stdout",
+        ],
+        &home_env,
+    )
+    .await?;
+    assert!(w3.status.success());
+    mock.send_cmd(BurningMockCmd::SetGroupMsgs(Vec::new()))
+        .await?;
+
+    let t3 = now_unix_ms();
+    // Created 7 s ago -> ~3 s remaining at `t3` (`reconstructed_local = t3 + 2_000` with 1 s Date slack).
+    rewrite_as_v0113(
+        &m3_v0113_inflight,
+        t3.saturating_sub(7_000),
+        t3.saturating_sub(7_000),
+        t3.saturating_sub(7_000),
+        t3.saturating_sub(7_000),
+    )?;
+    let fr3 = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &[
+            "--hooks-config",
+            hooks_slow.to_str().ok_or("hooks_slow")?,
+            "--json",
+            "feed",
+            "read",
+            "f1",
+            "--limit",
+            "2",
+        ],
+        &home_env,
+    )
+    .await?;
+    assert!(
+        fr3.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fr3.stderr)
+    );
+    let fr3_json: Value = serde_json::from_slice(&fr3.stdout)?;
+    assert!(
+        slow_log.exists(),
+        "slow [post_decrypt] allow hook must actually execute before post-hook cutoff drops m3"
+    );
+    assert_eq!(
+        fr3_json["items"],
+        json!([]),
+        "in-flight expired v0.1.13 row after slow hook must never reach feed output: {fr3_json}"
+    );
+
+    let gr_final = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &["--json", "group", "read", &grp_id],
+        &home_env,
+    )
+    .await?;
+    assert!(gr_final.status.success());
+    let gr_final_json: Value = serde_json::from_slice(&gr_final.stdout)?;
+    assert_eq!(
+        gr_final_json["messages"],
+        json!([]),
+        "all expired v0.1.13 rows must be permanently purged: {gr_final_json}"
+    );
+
+    // 4. Offline re-save (`server_now_ms = None`) on an unclamped v0.1.13 row clamps
+    //    `hgy_server_retain_until_ms` alongside `retain_until_ms` so repeated calls never
+    //    double-subtract the server overshoot, and `store_past_gen_unreadable_kept_message` marks
+    //    `hgy_past_gen_unreadable`.
+    {
+        let m4_id = format_typed_id(IdKind::Event, 107_005);
+        let m5_id = format_typed_id(IdKind::Event, 107_006);
+        let t4 = now_unix_ms();
+        let t4_srv = t4.saturating_sub(30_000);
+        let m4_dto = fix.sender.encrypt_spec_at(
+            &GroupMessageSpec::text(&m4_id, "V0113_IDEM_DEC_4", true, Some(0), Some(10_000)),
+            t4_srv,
+        )?;
+        let m5_dto = fix.sender.encrypt_spec_at(
+            &GroupMessageSpec::text(&m5_id, "V0113_IDEM_PG_5", true, Some(0), Some(10_000)),
+            t4_srv,
+        )?;
+        let mls_path = resolve_mls_state_path(None, &ks_path);
+        let lock =
+            acquire_mls_state_lock(&mls_path).map_err(|e| std::io::Error::other(e.message))?;
+        let loaded_ks = bba_cli::keystore::load_keystore(&ks_path, b"v0113-pass")
+            .map_err(std::io::Error::other)?;
+        let signer = loaded_ks
+            .device_signer()
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        let origin = loaded_ks
+            .trusted_origin_str()
+            .ok_or("missing trusted_origin")?
+            .to_string();
+        let mut loaded = load_or_init_mls_state(
+            &mls_path,
+            b"v0113-pass",
+            &loaded_ks.agent_id.clone().ok_or("agent_id")?,
+            &loaded_ks.device_id.clone().ok_or("device_id")?,
+            &origin,
+            &signer,
+            t4,
+            &lock,
+        )
+        .map_err(|e| std::io::Error::other(e.message))?;
+
+        let insert_unclamped_v0113 = |state: &mut bba_cli::mls_state::LocalMlsStateV2,
+                                      dto: &EncryptedGroupMessageViewDto|
+         -> TestResult {
+            state.record_pending_undecrypted_message_with_headroom_at_server_time(
+                &grp_id,
+                dto,
+                t4,
+                Some(t4_srv),
+                0,
+                0,
+            );
+            let row = state
+                .pending_undecrypted_messages
+                .get_mut(&grp_id)
+                .and_then(|l| l.iter_mut().find(|r| r.msg_id == dto.msg_id))
+                .ok_or("missing inserted row")?;
+            row.retain_until_ms = t4.saturating_add(900_000);
+            let mut dto_val: Value = serde_json::from_slice(&row.wire_dto_json)?;
+            dto_val.as_object_mut().ok_or("expected object")?.insert(
+                "hgy_server_retain_until_ms".into(),
+                json!(t4_srv.saturating_add(901_000)),
+            );
+            row.wire_dto_json = serde_json::to_vec(&dto_val)?;
+            Ok(())
+        };
+
+        insert_unclamped_v0113(&mut loaded.state, &m4_dto)?;
+        insert_unclamped_v0113(&mut loaded.state, &m5_dto)?;
+
+        for pass_num in 0..2 {
+            loaded.state.store_decrypted_kept_message(
+                &grp_id,
+                &m4_dto,
+                b"V0113_IDEM_DEC_4".to_vec(),
+                None,
+                true,
+                t4,
+                None,
+            );
+            loaded
+                .state
+                .store_past_gen_unreadable_kept_message(&grp_id, &m5_dto, t4, None);
+
+            let row4 = loaded
+                .state
+                .pending_undecrypted_messages
+                .get(&grp_id)
+                .and_then(|l| l.iter().find(|r| r.msg_id == m4_id))
+                .ok_or("m4 must survive offline re-save without double-subtraction")?;
+            assert_eq!(
+                row4.retain_until_ms,
+                t4.saturating_add(9_000),
+                "pass {pass_num}: m4 retain_until_ms"
+            );
+            assert_eq!(
+                row4.kept_server_retain_until_ms(),
+                Some(t4_srv.saturating_add(10_000)),
+                "pass {pass_num}: m4 hgy_server_retain_until_ms must clamp atomically with retain_until_ms"
+            );
+            assert!(
+                !bba_cli::mls_state::is_kept_pending_entry_expired(row4, Some(&m4_dto), t4, None),
+                "pass {pass_num}: m4 must stay live until t4 + 9_000"
+            );
+
+            let row5 = loaded
+                .state
+                .pending_undecrypted_messages
+                .get(&grp_id)
+                .and_then(|l| l.iter().find(|r| r.msg_id == m5_id))
+                .ok_or("m5 must survive offline past-gen save without double-subtraction")?;
+            assert_eq!(
+                row5.retain_until_ms,
+                t4.saturating_add(9_000),
+                "pass {pass_num}: m5 retain_until_ms"
+            );
+            assert_eq!(
+                row5.kept_server_retain_until_ms(),
+                Some(t4_srv.saturating_add(10_000)),
+                "pass {pass_num}: m5 hgy_server_retain_until_ms"
+            );
+            assert!(
+                bba_cli::mls_state::is_past_gen_unreadable_pending_entry(row5),
+                "pass {pass_num}: m5 must be flagged hgy_past_gen_unreadable"
+            );
+        }
+    }
 
     mock.shutdown().await;
     let _ = fs::remove_dir_all(&dir);

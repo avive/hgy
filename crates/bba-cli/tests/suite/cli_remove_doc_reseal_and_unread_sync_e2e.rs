@@ -3873,6 +3873,7 @@ async fn dm_deferred_sync_hint_and_channel_read_preserves_burned_scheduled_dm_e2
     // DM message at epoch 1 using Alice's MLS group and device signer, and plant it on the server.
     let sched_plain_text = "burn-on-read-scheduled-dm-ep1-payload";
     {
+        let now_ms = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
         let alice_ks = load_keystore(&alice.ks_path, pass.as_bytes())?;
         let alice_signer = alice_ks.device_signer()?;
         let alice_mls_path = resolve_mls_state_path(None, &alice.ks_path);
@@ -3883,14 +3884,14 @@ async fn dm_deferred_sync_hint_and_channel_read_preserves_burned_scheduled_dm_e2
             &format_typed_id(IdKind::Device, alice_did1),
             &server_url,
             &alice_signer,
-            1_770_000_000_000,
+            now_ms,
         )?;
         let grp = alice_loaded
             .load_channel_group(&chn_s)?
             .ok_or("missing alice group")?;
         let alice_mls = &alice_loaded.client;
-        let deliver_at_ms = 1_770_000_005_000u64;
-        let signed_at_ms = 1_770_000_001_000u64;
+        let deliver_at_ms = now_ms;
+        let signed_at_ms = now_ms.saturating_sub(4_000);
         let nonce = [0x5Au8; 16];
         let payload_json = serde_json::to_string(&bba_proto::MlsAppPayloadV2::Message {
             body: sched_plain_text.to_string(),
@@ -6443,6 +6444,7 @@ async fn scheduled_dm_large_page_retention_and_bare_sync_welcome_503_e2e()
     assert!(join_b_dm.status.success());
 
     let sched_plain = "irreplaceable-burned-scheduled-dm-survives-65-ordinary-msgs";
+    let sched_now_ms = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
     {
         let alice_ks = load_keystore(&alice.ks_path, pass.as_bytes())?;
         let alice_signer = alice_ks.device_signer()?;
@@ -6453,14 +6455,14 @@ async fn scheduled_dm_large_page_retention_and_bare_sync_welcome_503_e2e()
             &format_typed_id(IdKind::Device, alice_did1),
             &server_url,
             &alice_signer,
-            1_770_000_000_000,
+            sched_now_ms,
         )?;
         let grp = alice_loaded
             .load_channel_group(&chn_dm_s)?
             .ok_or("missing alice group")?;
         let alice_mls = &alice_loaded.client;
-        let deliver_at_ms = 1_770_000_005_000u64;
-        let signed_at_ms = 1_770_000_001_000u64;
+        let deliver_at_ms = sched_now_ms;
+        let signed_at_ms = sched_now_ms.saturating_sub(4_000);
         let nonce = [0x6Bu8; 16];
         let payload_json = serde_json::to_string(&bba_proto::MlsAppPayloadV2::Message {
             body: sched_plain.to_string(),
@@ -6538,6 +6540,7 @@ async fn scheduled_dm_large_page_retention_and_bare_sync_welcome_503_e2e()
     .await?;
     assert!(a2_join.status.success());
     {
+        let now_ms = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
         let a2_ks = load_keystore(&alice2_ks, pass.as_bytes())?;
         let a2_signer = a2_ks.device_signer()?;
         let mut a2_loaded = load_mls_state_for_test(
@@ -6547,7 +6550,7 @@ async fn scheduled_dm_large_page_retention_and_bare_sync_welcome_503_e2e()
             &format_typed_id(IdKind::Device, alice_did2),
             &server_url,
             &a2_signer,
-            1_770_000_000_000,
+            now_ms,
         )?;
         let mut grp = a2_loaded
             .load_channel_group(&chn_dm_s)?
@@ -6561,7 +6564,7 @@ async fn scheduled_dm_large_page_retention_and_bare_sync_welcome_503_e2e()
                 quote: None,
             })?;
             let ct = a2_mls.encrypt_application_bytes(&mut grp, body_json.as_bytes())?;
-            let ts = 1_770_000_100_000 + i;
+            let ts = now_ms + i;
             let mut nonce = [0u8; 16];
             nonce[..8].copy_from_slice(&i.to_be_bytes());
             let sign_bytes = canonical_channel_msg_v2_bytes(

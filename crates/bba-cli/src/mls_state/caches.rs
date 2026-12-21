@@ -215,6 +215,104 @@ pub fn is_dto_hard_or_wire_expired_on_server(
     hard_expiry_server_deadline_ms(dto).is_some_and(|hard| hard <= server_check_now)
 }
 
+/// Recover the receipt-time translated local hard cutoff for an older kept zero-delay
+/// burn-on-read (`delete_after_read_ms == Some(0)`) row whose persisted
+/// `hgy_server_retain_until_ms` stayed at the 15-minute retry window rather than clamping to
+/// `created_at_ms + expires_in_ms` (`kept_srv > hard_srv`). Subtracting the server-domain
+/// overshoot preserves the prior clock translation without ever comparing raw server timestamps
+/// against skewed local clocks.
+#[must_use]
+pub fn reconstructed_unclamped_dar0_hard_local_deadline_ms(
+    entry: &PersistedPendingUndecryptedMessage,
+    dto: &EncryptedGroupMessageViewDto,
+) -> Option<u64> {
+    if dto.delete_after_read_ms != Some(0) {
+        return None;
+    }
+    let hard_srv = hard_expiry_server_deadline_ms(dto)?;
+    let kept_srv = entry.kept_server_retain_until_ms()?;
+    if kept_srv <= hard_srv {
+        return None;
+    }
+    let overshoot = kept_srv.saturating_sub(hard_srv);
+    Some(entry.retain_until_ms.saturating_sub(overshoot))
+}
+
+/// Return `true` when transitioning an existing non-zero-delay timer entry from cleanly staged
+/// (`!was_hook_deferred`) to `new_hook_deferred == true` whose own server lifetime exceeds the
+/// 24-hour staged timer ceiling (`PENDING_SCHEDULED_DM_TTL_MS`), so failing `[post_decrypt]`
+/// promotes it to the message's longer lifetime (`<= MAX_HOOK_DEFERRED_RETAIN_MS`).
+#[must_use]
+pub fn is_long_hook_deferred_promotion(
+    dto: &EncryptedGroupMessageViewDto,
+    was_hook_deferred: bool,
+    new_hook_deferred: bool,
+) -> bool {
+    if was_hook_deferred || !new_hook_deferred || dto.delete_after_read_ms == Some(0) {
+        return false;
+    }
+    let exceeds_staged_cap = hard_expiry_server_deadline_ms(dto)
+        .or((dto.expires_at_ms > 0).then_some(dto.expires_at_ms))
+        .is_some_and(|dl| dl.saturating_sub(dto.created_at_ms) > PENDING_SCHEDULED_DM_TTL_MS);
+    exceeds_staged_cap
+        && dto
+            .delete_after_read_ms
+            .is_none_or(|dar| dar > PENDING_SCHEDULED_DM_TTL_MS)
+}
+
+/// Clamp both `existing.retain_until_ms` and the persisted `hgy_server_retain_until_ms` /
+/// `hgy_dlq_server_retain_until_ms` in `wire_dto_json` atomically when an upgraded `v0.1.13`
+/// unclamped `dar=0` row is tightened during an offline (`server_now_ms = None`) re-save, so a
+/// subsequent [`reconstructed_unclamped_dar0_hard_local_deadline_ms`] call never subtracts the
+/// same server-domain overshoot twice. Optionally marks `hgy_past_gen_unreadable` as well.
+fn clamp_unclamped_dar0_kept_entry_in_place(
+    existing: &mut PersistedPendingUndecryptedMessage,
+    dto: &EncryptedGroupMessageViewDto,
+    mark_past_gen_unreadable: bool,
+) {
+    let clamped_pair = reconstructed_unclamped_dar0_hard_local_deadline_ms(existing, dto)
+        .zip(hard_expiry_server_deadline_ms(dto));
+    if let Some((reconstructed_local, _)) = clamped_pair {
+        existing.retain_until_ms = existing.retain_until_ms.min(reconstructed_local);
+    }
+    if clamped_pair.is_none() && !mark_past_gen_unreadable {
+        return;
+    }
+    let Ok(mut val) = serde_json::from_slice::<serde_json::Value>(&existing.wire_dto_json) else {
+        return;
+    };
+    let Some(map) = val.as_object_mut() else {
+        return;
+    };
+    if let Some((_, hard_srv)) = clamped_pair {
+        let new_srv = existing
+            .kept_server_retain_until_ms()
+            .map_or(hard_srv, |s| s.min(hard_srv));
+        map.insert(
+            KEPT_SERVER_RETAIN_UNTIL_MS_KEY.to_string(),
+            serde_json::json!(new_srv),
+        );
+        if let Some(dlq_srv) = existing.kept_dlq_server_retain_until_ms() {
+            map.insert(
+                KEPT_DLQ_SERVER_RETAIN_UNTIL_MS_KEY.to_string(),
+                serde_json::json!(dlq_srv.min(hard_srv)),
+            );
+        }
+    }
+    if mark_past_gen_unreadable {
+        if dto.delete_after_read_ms.is_none() {
+            map.insert("ciphertext_b64".to_string(), serde_json::json!(""));
+        }
+        map.insert(
+            KEPT_PAST_GEN_UNREADABLE_KEY.to_string(),
+            serde_json::json!(true),
+        );
+    }
+    if let Ok(bytes) = serde_json::to_vec(&val) {
+        existing.wire_dto_json = bytes;
+    }
+}
+
 /// Return `true` when kept entry `entry` (with optional parsed `dto_opt`) has expired under local
 /// `retain_until_ms <= now_ms` or server-clock bounds.
 ///
@@ -222,8 +320,10 @@ pub fn is_dto_hard_or_wire_expired_on_server(
 /// `created_at_ms + expires_in_ms`) are compared strictly against a real server clock when
 /// `server_now_ms` is present. When `server_now_ms` is absent (such as pre-fetch checks or
 /// offline drains), entries saved with a server clock rely on their already clock-translated
-/// `entry.retain_until_ms`, falling back to `now_ms` only for legacy/synthetic entries that carry
-/// no saved `hgy_server_retain_until_ms`.
+/// `entry.retain_until_ms` — except unclamped zero-delay burn-on-read rows
+/// (`kept_server_retain_until_ms > created_at_ms + expires_in_ms`), whose prior clock translation
+/// is reconstructed via [`reconstructed_unclamped_dar0_hard_local_deadline_ms`], and legacy or
+/// synthetic entries carrying no `hgy_server_retain_until_ms`, which fall back to `now_ms`.
 #[must_use]
 pub fn is_kept_pending_entry_expired(
     entry: &PersistedPendingUndecryptedMessage,
@@ -243,9 +343,16 @@ pub fn is_kept_pending_entry_expired(
         {
             return true;
         }
-    } else if entry.kept_server_retain_until_ms().is_none()
-        && let Some(dto) = dto_opt
-        && is_dto_hard_or_wire_expired_on_server(dto, now_ms)
+    } else if entry.kept_server_retain_until_ms().is_none() {
+        if let Some(dto) = dto_opt
+            && is_dto_hard_or_wire_expired_on_server(dto, now_ms)
+        {
+            return true;
+        }
+    } else if let Some(dto) = dto_opt
+        && let Some(reconstructed_local) =
+            reconstructed_unclamped_dar0_hard_local_deadline_ms(entry, dto)
+        && reconstructed_local <= now_ms
     {
         return true;
     }
@@ -3096,6 +3203,25 @@ impl LocalMlsStateV2 {
         now_ms: u64,
         server_now_ms: Option<u64>,
     ) {
+        if server_now_ms.is_none()
+            && let Some(list) = self.pending_undecrypted_messages.get_mut(channel_id)
+            && let Some(existing) = list.iter_mut().find(|m| m.msg_id == dto.msg_id)
+            && existing.kept_server_retain_until_ms().is_some()
+            && !is_long_hook_deferred_promotion(dto, existing.hook_deferred, hook_deferred)
+        {
+            clamp_unclamped_dar0_kept_entry_in_place(existing, dto, false);
+            if existing.retain_until_ms <= now_ms {
+                let _ = self.remove_pending_undecrypted_message(channel_id, &dto.msg_id);
+                return;
+            }
+            let _ = self.pending_forward_distance_msg_ids.remove(&dto.msg_id);
+            existing.mls_epoch = dto.mls_epoch;
+            existing.decrypted_plaintext = Some(plaintext);
+            existing.decrypted_sender_device_id = sender_device_id;
+            existing.hook_deferred = hook_deferred;
+            self.prune_pending_undecrypted_messages_with_headroom(Some(channel_id), now_ms, 0, 0);
+            return;
+        }
         let mut stored_dto = dto.clone();
         if strip_ciphertext {
             stored_dto.ciphertext_b64.clear();
@@ -3237,6 +3363,24 @@ impl LocalMlsStateV2 {
         server_now_ms: Option<u64>,
     ) {
         let mut stored_dto = dto.clone();
+        if server_now_ms.is_none()
+            && let Some(list) = self.pending_undecrypted_messages.get_mut(channel_id)
+            && let Some(existing) = list.iter_mut().find(|m| m.msg_id == dto.msg_id)
+            && existing.kept_server_retain_until_ms().is_some()
+        {
+            clamp_unclamped_dar0_kept_entry_in_place(existing, dto, true);
+            if existing.retain_until_ms <= now_ms {
+                let _ = self.remove_pending_undecrypted_message(channel_id, &dto.msg_id);
+                return;
+            }
+            let _ = self.pending_forward_distance_msg_ids.remove(&dto.msg_id);
+            existing.mls_epoch = dto.mls_epoch;
+            existing.decrypted_plaintext = None;
+            existing.decrypted_sender_device_id = None;
+            existing.hook_deferred = false;
+            self.prune_pending_undecrypted_messages_with_headroom(Some(channel_id), now_ms, 0, 0);
+            return;
+        }
         if stored_dto.delete_after_read_ms.is_none() {
             stored_dto.ciphertext_b64.clear();
         }
@@ -3479,10 +3623,16 @@ impl LocalMlsStateV2 {
         let list = self.pending_undecrypted_messages.get(channel_id)?;
         list.iter()
             .filter(|m| {
-                m.retain_until_ms > now_ms
-                    && (m.decrypted_plaintext.is_none() || m.hook_deferred)
-                    && !is_staged_burned_pending_entry(m)
-                    && !is_past_gen_unreadable_pending_entry(m)
+                if m.retain_until_ms <= now_ms
+                    || (m.decrypted_plaintext.is_some() && !m.hook_deferred)
+                    || is_staged_burned_pending_entry(m)
+                    || is_past_gen_unreadable_pending_entry(m)
+                {
+                    return false;
+                }
+                let dto_opt =
+                    serde_json::from_slice::<EncryptedGroupMessageViewDto>(&m.wire_dto_json).ok();
+                !is_kept_pending_entry_expired(m, dto_opt.as_ref(), now_ms, None)
             })
             .min_by_key(|m| {
                 bba_proto::parse_typed_id(bba_proto::IdKind::Event, &m.msg_id).unwrap_or(u64::MAX)
@@ -3490,14 +3640,28 @@ impl LocalMlsStateV2 {
             .map(|m| (m.msg_id.clone(), m.hook_deferred))
     }
 
+    /// Update a kept entry's `hook_deferred` status in place without recomputing or disturbing
+    /// its stored deadlines (used when re-screening already-kept entries with no fresh server
+    /// clock). Returns whether `hook_deferred` changed.
+    pub fn set_kept_message_hook_deferred(
+        &mut self,
+        channel_id: &str,
+        msg_id: &str,
+        hook_deferred: bool,
+    ) -> bool {
+        self.pending_undecrypted_messages
+            .get_mut(channel_id)
+            .and_then(|list| list.iter_mut().find(|m| m.msg_id == msg_id))
+            .is_some_and(|m| {
+                std::mem::replace(&mut m.hook_deferred, hook_deferred) != hook_deferred
+            })
+    }
+
     /// A kept message (with plaintext) has passed its `[post_decrypt]` screen: it is no longer set
     /// aside, but stays kept, with its own deadline, until a reader emits it and flushes its
     /// output (Step 4). Returns whether the row changed.
     pub fn mark_kept_message_screened(&mut self, channel_id: &str, msg_id: &str) -> bool {
-        self.pending_undecrypted_messages
-            .get_mut(channel_id)
-            .and_then(|list| list.iter_mut().find(|m| m.msg_id == msg_id))
-            .is_some_and(|m| std::mem::replace(&mut m.hook_deferred, false))
+        self.set_kept_message_hook_deferred(channel_id, msg_id, false)
     }
 
     /// Remove a retained undecrypted message once it has been decrypted cleanly.
@@ -3591,7 +3755,14 @@ impl LocalMlsStateV2 {
         };
         list.iter()
             .filter(|m| m.retain_until_ms > now_ms && !is_past_gen_unreadable_pending_entry(m))
-            .filter_map(|m| serde_json::from_slice(&m.wire_dto_json).ok())
+            .filter_map(|m| {
+                let dto: EncryptedGroupMessageViewDto =
+                    serde_json::from_slice(&m.wire_dto_json).ok()?;
+                if is_kept_pending_entry_expired(m, Some(&dto), now_ms, None) {
+                    return None;
+                }
+                Some(dto)
+            })
             .collect()
     }
 }

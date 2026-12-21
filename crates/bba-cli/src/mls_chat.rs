@@ -2997,6 +2997,8 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
         server_retain_until_ms: Option<u64>,
         dlq_retain_until_ms: Option<u64>,
         dlq_server_retain_until_ms: Option<u64>,
+        reconstructed_hard_local_ms: Option<u64>,
+        hook_deferred: bool,
     }
     let kept_deadlines_by_id: HashMap<String, KeptEntryDeadlines> = session
         .state
@@ -3005,6 +3007,15 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
         .map(|list| {
             list.iter()
                 .map(|m| {
+                    let reconstructed_hard_local_ms = serde_json::from_slice::<
+                        EncryptedGroupMessageViewDto,
+                    >(&m.wire_dto_json)
+                    .ok()
+                    .and_then(|dto| {
+                        crate::mls_state::reconstructed_unclamped_dar0_hard_local_deadline_ms(
+                            m, &dto,
+                        )
+                    });
                     (
                         m.msg_id.clone(),
                         KeptEntryDeadlines {
@@ -3012,6 +3023,8 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
                             server_retain_until_ms: m.kept_server_retain_until_ms(),
                             dlq_retain_until_ms: m.kept_dlq_retain_until_ms(),
                             dlq_server_retain_until_ms: m.kept_dlq_server_retain_until_ms(),
+                            reconstructed_hard_local_ms,
+                            hook_deferred: m.hook_deferred,
                         },
                     )
                 })
@@ -4807,6 +4820,14 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
         {
             output_deadline =
                 Some(output_deadline.map_or(kept.retain_until_ms, |d| d.min(kept.retain_until_ms)));
+            if mls_server_clock.is_none()
+                && server_now_at_fetch.is_none()
+                && let Some(reconstructed_local) = kept.reconstructed_hard_local_ms
+            {
+                output_deadline = Some(
+                    output_deadline.map_or(reconstructed_local, |d| d.min(reconstructed_local)),
+                );
+            }
         }
         let rec_check_srv = mls_server_clock.map(|a| a.now_ms()).or(server_now_at_fetch);
         let hard_srv_dl = crate::mls_state::hard_expiry_server_deadline_ms(&entry.wire);
@@ -4926,9 +4947,26 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
                 //   explicit `expires_in_ms`) in the kept set until stdout flush (Step 4) removes
                 //   them, and remove ordinary messages from the kept set now.
                 if step1_failed_write_err.is_none() {
+                    let is_kept_re_screen = rec_deadline.is_none()
+                        && kept_decrypted_by_id.contains_key(&entry.wire.msg_id);
                     if hook_failed {
                         let _ = session.state.remove_cached_message(&entry.wire.msg_id);
-                        if let Some(raw_plain) = entry.raw_plaintext {
+                        let keep_existing_deadlines = is_kept_re_screen
+                            && server_now_at_fetch.is_none()
+                            && !crate::mls_state::is_long_hook_deferred_promotion(
+                                &entry.wire,
+                                kept_dl.is_some_and(|k| k.hook_deferred),
+                                true,
+                            );
+                        if keep_existing_deadlines {
+                            if session.state.set_kept_message_hook_deferred(
+                                channel_id,
+                                &entry.wire.msg_id,
+                                true,
+                            ) {
+                                state_mutated = true;
+                            }
+                        } else if let Some(raw_plain) = entry.raw_plaintext {
                             session.state.store_decrypted_kept_message(
                                 channel_id,
                                 &entry.wire,
@@ -4984,7 +5022,14 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
                             printed_timer_msg_ids.push(entry.wire.msg_id.clone());
                             retried_hook_deferred_ids.push(entry.wire.msg_id.clone());
                         } else if is_timer {
-                            if let Some(raw_plain) = entry.raw_plaintext {
+                            if is_kept_re_screen && server_now_at_fetch.is_none() {
+                                if session
+                                    .state
+                                    .mark_kept_message_screened(channel_id, &entry.wire.msg_id)
+                                {
+                                    state_mutated = true;
+                                }
+                            } else if let Some(raw_plain) = entry.raw_plaintext {
                                 session.state.store_decrypted_kept_message(
                                     channel_id,
                                     &entry.wire,

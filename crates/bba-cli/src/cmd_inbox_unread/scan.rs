@@ -1934,12 +1934,8 @@ pub(crate) async fn run_unread_scan(
                 }
                 let marker = state.groups.get(chn);
                 for entry in entries {
-                    if entry.retain_until_ms <= now_ms
-                        || crate::mls_state::is_staged_burned_pending_entry(entry)
+                    if crate::mls_state::is_staged_burned_pending_entry(entry)
                         || crate::mls_state::is_past_gen_unreadable_pending_entry(entry)
-                        || scan_server_now_ms
-                            .zip(entry.kept_server_retain_until_ms())
-                            .is_some_and(|(s, dl)| s > dl)
                         || marker.is_some_and(|m| m.is_acked(&entry.msg_id))
                     {
                         continue;
@@ -1951,9 +1947,12 @@ pub(crate) async fn run_unread_scan(
                     };
                     if !dto.silent
                         || !crate::mls_chat::is_timer_mls_message(&dto)
-                        || scan_server_now_ms.is_some_and(|s| {
-                            crate::mls_state::is_dto_hard_or_wire_expired_on_server(&dto, s)
-                        })
+                        || crate::mls_state::is_kept_pending_entry_expired(
+                            entry,
+                            Some(&dto),
+                            now_ms,
+                            scan_server_now_ms,
+                        )
                         || dto.sender_agent_id == identity.agent_id
                         || is_mls_item_muted(
                             &entry.msg_id,

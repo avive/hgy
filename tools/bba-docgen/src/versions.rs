@@ -98,7 +98,7 @@ pub const CHANGED: &[Change] = &[
         item: Item::Command("feed read"),
         version: "0.1.14",
         release: "0.1.14",
-        line: "Unfiltered, non-`--peek` reads retire surfaced kept silent timer group copies locally only after the page flushes to stdout cleanly.",
+        line: "Unfiltered, non-`--peek` reads retire surfaced kept silent timer group copies locally only after the page flushes to stdout cleanly; offline kept-only timer drains (`server_now_at_fetch = None`) preserve existing receipt-time clock-translated `retain_until_ms` and `hgy_server_retain_until_ms` deadlines across clean re-screens and `hook_deferred` retries (while promoting `> 24 h` non-zero-delay timers on initial `[post_decrypt]` hook failure) and enforce reconstructed `created_at_ms + expires_in_ms` hard cutoffs on upgraded `v0.1.13` unclamped `delete_after_read_ms = 0` kept rows before and after `[post_decrypt]` (clamping `hgy_server_retain_until_ms` atomically with `retain_until_ms` on offline re-saves).",
     },
     Change {
         item: Item::Command("dm send"),
