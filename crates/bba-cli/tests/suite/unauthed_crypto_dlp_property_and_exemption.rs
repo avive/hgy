@@ -15,6 +15,7 @@ use bba_crypto::{
     DeviceKeyMaterial, ML_DSA_87_SIGNATURE_BYTES, PROTOCOL_VERSION, RootIdentity,
     canonical_auth_challenge_bytes, canonical_device_bootstrap_bytes,
     canonical_device_recover_replace_v2_bytes, canonical_signup_verify_bytes,
+    canonical_signup_verify_confirmed_v2_bytes,
 };
 use bba_proto::{
     AuthSessionRequestDto, CipherSuiteId, IdKind, RecoverDeviceChallengeDto,
@@ -167,12 +168,28 @@ fn five_thousand_real_ml_dsa_87_signup_and_login_bodies_have_zero_dlp_hits() -> 
                 protocol_version: PROTOCOL_VERSION,
                 signature_suite: CipherSuiteId::MlDsa87,
                 signup_token: "sgt_test_token_00000001".to_string(),
-                verification_code: "ABCD1234".to_string(),
+                verification_code: Some("ABCD1234".to_string()),
                 device_signature_b64: b64_encode(&verify_sig),
             };
             let verify_json = serde_json::to_vec(&verify_req)?;
             scan_outbound_dlp(std::str::from_utf8(&verify_json)?)?;
             scan_unauthed_request_body_dlp(&Method::POST, "/v1/signup/verify", &verify_json)?;
+
+            let verify_v2_bytes = canonical_signup_verify_confirmed_v2_bytes(
+                CipherSuiteId::MlDsa87,
+                "sgt_test_token_00000001",
+            );
+            let verify_v2_sig = dev_signer.sign_bytes(&verify_v2_bytes)?;
+            let verify_v2_req = SignupVerifyDto {
+                protocol_version: WIRE_PROTOCOL_VERSION_V2,
+                signature_suite: CipherSuiteId::MlDsa87,
+                signup_token: "sgt_test_token_00000001".to_string(),
+                verification_code: None,
+                device_signature_b64: b64_encode(&verify_v2_sig),
+            };
+            let verify_v2_json = serde_json::to_vec(&verify_v2_req)?;
+            scan_outbound_dlp(std::str::from_utf8(&verify_v2_json)?)?;
+            scan_unauthed_request_body_dlp(&Method::POST, "/v1/signup/verify", &verify_v2_json)?;
 
             let rec_chal = RecoverDeviceChallengeDto {
                 agent_id: agent_id.clone(),
@@ -341,7 +358,7 @@ async fn failing_base64_signature_shape_passes_and_user_field_secrets_remain_blo
             protocol_version: PROTOCOL_VERSION,
             signature_suite: CipherSuiteId::MlDsa87,
             signup_token: format!("tok-{secret}"),
-            verification_code: "ABCD1234".to_string(),
+            verification_code: Some("ABCD1234".to_string()),
             device_signature_b64: crafted_sig_b64.clone(),
         })?;
         assert!(
@@ -350,6 +367,21 @@ async fn failing_base64_signature_shape_passes_and_user_field_secrets_remain_blo
                 Err(SafetyError::OutboundDlpBlocked { .. })
             ),
             "verify signup_token with `{secret}` must be blocked"
+        );
+
+        let bad_verify_v2 = serde_json::to_vec(&SignupVerifyDto {
+            protocol_version: WIRE_PROTOCOL_VERSION_V2,
+            signature_suite: CipherSuiteId::MlDsa87,
+            signup_token: format!("tok-{secret}"),
+            verification_code: None,
+            device_signature_b64: crafted_sig_b64.clone(),
+        })?;
+        assert!(
+            matches!(
+                scan_unauthed_request_body_dlp(&Method::POST, "/v1/signup/verify", &bad_verify_v2),
+                Err(SafetyError::OutboundDlpBlocked { .. })
+            ),
+            "v2 verify signup_token with `{secret}` must be blocked"
         );
 
         let bad_login = serde_json::to_vec(&AuthSessionRequestDto {

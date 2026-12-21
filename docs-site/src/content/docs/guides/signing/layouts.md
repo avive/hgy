@@ -23,6 +23,7 @@ The header is `HDR(label)` with `protocol_version` = `00 02`. Where a row lists 
 
 | Label | Fields after `HDR(label)` |
 |---|---|
+| [`bba-signup-verify-confirmed-v2`](/guides/signing/vectors/bba-signup-verify-confirmed-v2.json) *(planned)* | `LP(signup_token)`. Signed by Device #1 on no-code confirmation-link `POST /v1/signup/verify` (`verification_code` omitted). |
 | [`bba-device-recover-replace-v2`](/guides/signing/vectors/bba-device-recover-replace-v2.json) | agent `u64` · `LP(challenge_id)` · the 32 decoded challenge bytes · `LP(device_label)` · `LP(device signing public key)` · device HPKE suite `u16` · `LP(device HPKE public key)` · presence byte · `revoke_device_id` `u64` if present (Root key; freshness comes from the one-shot recovery challenge) |
 | [`bba-channel-create-full-v2`](/guides/signing/vectors/bba-channel-create-full-v2.json) | count of invited agents `u32` · each invited agent `u64` (request order) · `doc_edit_policy` `u8` (`0` admins_only, `1` all_members) · presence byte · `LP(public_directory_title)` if present · presence byte · `LP(public_directory_description)` if present · `slow_mode_secs` `u32` · presence byte · `auto_delete_ttl_ms` `u64` if present · `signed_at_ms` `u64` · `LP(16 nonce bytes)` |
 | [`bba-channel-invite-v2`](/guides/signing/vectors/bba-channel-invite-v2.json) | group `u64` · invitee agent `u64` · `signed_at_ms` `u64` · `LP(16 nonce bytes)` |

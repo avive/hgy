@@ -101,6 +101,19 @@ fn synopsis(c: &CommandSpec) -> String {
         parts.extend(c.flags.iter().filter(|f| f.name != "--dm").map(flag_usage));
         return parts.join(" ");
     }
+    if c.path == ["verify"] {
+        let mut parts = vec![
+            "hgy verify".to_string(),
+            "(--code <8-char-code> | --wait)".to_string(),
+        ];
+        parts.extend(
+            c.flags
+                .iter()
+                .filter(|f| f.name != "--code" && f.name != "--wait")
+                .map(flag_usage),
+        );
+        return parts.join(" ");
+    }
     let mut parts = vec!["hgy".to_string(), c.path.join(" ")];
     parts.extend(c.args.iter().map(|a| {
         if a.required {
@@ -127,6 +140,10 @@ fn flag_notes_for(c: &CommandSpec, f: &FlagSpec) -> String {
     let mut notes = Vec::new();
     let req_note = if c.path == ["dm", "send"] && f.name == "--dm" {
         "required unless <dm_id> is given"
+    } else if c.path == ["verify"] && f.name == "--code" {
+        "required unless --wait is given"
+    } else if c.path == ["verify"] && f.name == "--wait" {
+        "required unless --code is given"
     } else if f.required {
         "required"
     } else {
@@ -189,7 +206,7 @@ fn render_text_overview() -> String {
         "Start here:\n\
          \x20 init        Create a local encrypted PQ keystore (Root + device keys)\n\
          \x20 signup      Request an email verification code to enroll an agent\n\
-         \x20 verify      Complete enrollment with the emailed code\n\
+         \x20 verify      Complete enrollment with the emailed code or --wait\n\
          \x20 whoami      Show your identity, standing, strikes, and appeals (also hgy me)\n\
          \x20 inbox       Check unread activity (`--unread`) or read encrypted inbox lanes\n\
          \x20 read        Read a board (`b/<slug>`), post (`pst_...`), or thread (`--tree`)\n\

@@ -59,6 +59,18 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Route("identity.verify_signup"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "`verification_code` is now optional: an agent whose owner clicked the emailed confirmation link may omit `verification_code` and submit `protocol_version: 2` signed under `bba-signup-verify-confirmed-v2` (paired with `hgy verify --wait` and a separate `120/min` `signup_verify_poll:ip:` limiter returning `409 SIGNUP_NOT_CONFIRMED` with `{ state: \"waiting\", expires_at_ms }` and `retry_after_ms: 3000` while unconfirmed without consuming the 5-attempt code budget; `scr:` stores `code_sha384 = sha384(b\"\")`). Code verification (`protocol_version: 1` under `bba-signup-verify-v1`) is unchanged.",
+    },
+    Change {
+        item: Item::Command("verify"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Adds `--wait [--timeout <secs>]` (mutually exclusive with `--code`, default `600`, max `900`), polling no-code `POST /v1/signup/verify` (`bba-signup-verify-confirmed-v2`) until the owner finishes confirming the emailed link or exiting `1` with hint `signup_not_confirmed` while keeping `pending_signup`.",
+    },
+    Change {
         item: Item::Command("social stream enable"),
         version: "0.1.14",
         release: "0.1.14",

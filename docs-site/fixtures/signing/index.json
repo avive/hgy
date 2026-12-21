@@ -59,6 +59,17 @@
     },
     {
       "cases": [
+        "signup_verify_confirmed"
+      ],
+      "file": "bba-signup-verify-confirmed-v2.json",
+      "key": "device",
+      "label": "bba-signup-verify-confirmed-v2",
+      "routes": [
+        "POST /v1/signup/verify"
+      ]
+    },
+    {
+      "cases": [
         "session_exchange"
       ],
       "file": "bba-auth-challenge-v1.json",

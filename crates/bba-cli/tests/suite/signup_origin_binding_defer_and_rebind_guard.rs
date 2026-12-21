@@ -9,14 +9,18 @@
 //!   `hint` suggesting `--force`.
 
 use bba_cli::keystore::{load_keystore, update_keystore};
-use bba_crypto::{PROTOCOL_VERSION, canonical_signup_verify_bytes, verify_ml_dsa_87};
+use bba_crypto::{
+    PROTOCOL_VERSION, canonical_signup_verify_bytes, canonical_signup_verify_confirmed_v2_bytes,
+    verify_ml_dsa_87,
+};
 use bba_proto::{
     ApiErrorBody, CipherSuiteId, ErrorCode, IdKind, SignupRequestDto, SignupRequestResponseDto,
     SignupVerifyDto, SignupVerifyResponseDto, StandingTier, UploadKeyPackagesResponseDto,
-    b64_decode, format_typed_id,
+    WIRE_PROTOCOL_VERSION_V2, b64_decode, format_typed_id,
 };
 use http::StatusCode;
-use serde_json::json;
+use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
@@ -285,11 +289,12 @@ async fn spawn_signup_mock_on(
                             .filter(|(expected_tok, _)| *expected_tok == dto.signup_token)
                             .and_then(|(_, pk)| {
                                 let sig = b64_decode(&dto.device_signature_b64).ok()?;
+                                let code = dto.verification_code.as_deref()?;
                                 let canonical = canonical_signup_verify_bytes(
                                     PROTOCOL_VERSION,
                                     CipherSuiteId::MlDsa87,
                                     &dto.signup_token,
-                                    &dto.verification_code,
+                                    code,
                                 );
                                 verify_ml_dsa_87(pk, &canonical, &sig).ok()
                             })
@@ -1887,6 +1892,506 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
 
     let _ = ctrl_tx.send(MockControl::Stop).await;
     while srv_tasks.join_next().await.is_some() {}
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[derive(Clone)]
+enum MockVerifyStep {
+    NotConfirmed {
+        state: &'static str,
+        retry_after_ms: u64,
+    },
+    RetryableRateLimited {
+        retry_after_ms: u64,
+    },
+    ConfirmSuccess,
+}
+
+#[derive(Clone)]
+struct ObservedNoCodeVerify {
+    protocol_version: u16,
+    has_verification_code_key: bool,
+    sig_verified: bool,
+}
+
+async fn spawn_verify_wait_mock(
+    steps: Vec<MockVerifyStep>,
+) -> std::io::Result<(
+    String,
+    mpsc::UnboundedSender<Vec<MockVerifyStep>>,
+    mpsc::UnboundedReceiver<ObservedNoCodeVerify>,
+    oneshot::Sender<()>,
+    JoinSet<()>,
+)> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let (script_tx, mut script_rx) = mpsc::unbounded_channel::<Vec<MockVerifyStep>>();
+    let (obs_tx, obs_rx) = mpsc::unbounded_channel::<ObservedNoCodeVerify>();
+    let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        let mut queue: VecDeque<MockVerifyStep> = steps.into_iter().collect();
+        let mut pending_signup: Option<(String, Vec<u8>)> = None;
+        loop {
+            let mut stream = tokio::select! {
+                _ = &mut stop_rx => break,
+                Some(new_steps) = script_rx.recv() => {
+                    queue = new_steps.into_iter().collect();
+                    continue;
+                }
+                accepted = listener.accept() => match accepted {
+                    Ok((s, _)) => s,
+                    Err(_) => break,
+                },
+            };
+            while let Ok(new_steps) = script_rx.try_recv() {
+                queue = new_steps.into_iter().collect();
+            }
+            let mut buf = Vec::with_capacity(8192);
+            let mut tmp = [0u8; 4096];
+            let header_end = loop {
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break Some(pos);
+                }
+                match stream.read(&mut tmp).await {
+                    Ok(0) | Err(_) => break None,
+                    Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                }
+            };
+            let Some(header_end) = header_end else {
+                continue;
+            };
+            let header_str = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+            let mut lines = header_str.lines();
+            let first = lines.next().unwrap_or("");
+            let mut parts = first.split_whitespace();
+            let method = parts.next().unwrap_or("GET").to_string();
+            let target = parts.next().unwrap_or("/").to_string();
+            let mut content_len = 0usize;
+            for line in lines {
+                if let Some((k, v)) = line.split_once(':')
+                    && k.eq_ignore_ascii_case("content-length")
+                {
+                    content_len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let body_start = header_end + 4;
+            let mut body_ok = true;
+            while buf.len() < body_start + content_len {
+                match stream.read(&mut tmp).await {
+                    Ok(0) | Err(_) => {
+                        body_ok = false;
+                        break;
+                    }
+                    Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                }
+            }
+            if !body_ok {
+                continue;
+            }
+            let body_slice = &buf[body_start..body_start + content_len];
+            let (status, resp_body) = if method == "POST" && target == "/v1/signup/request" {
+                match serde_json::from_slice::<SignupRequestDto>(body_slice) {
+                    Ok(dto) => {
+                        let tok = "tok_verify_wait_mock_001".to_string();
+                        if let Ok(pk) = b64_decode(&dto.device_signing_pubkey_b64) {
+                            pending_signup = Some((tok.clone(), pk));
+                        }
+                        (
+                            StatusCode::OK,
+                            serde_json::to_vec(&SignupRequestResponseDto {
+                                signup_token: tok,
+                                expires_in_secs: 900,
+                            })
+                            .unwrap_or_default(),
+                        )
+                    }
+                    Err(e) => (
+                        StatusCode::BAD_REQUEST,
+                        serde_json::to_vec(&json!({
+                            "code": "INVALID_INPUT",
+                            "message": e.to_string(),
+                            "retryable": false,
+                        }))
+                        .unwrap_or_default(),
+                    ),
+                }
+            } else if method == "POST" && target == "/v1/signup/verify" {
+                let raw_val: Value = serde_json::from_slice(body_slice).unwrap_or(Value::Null);
+                let has_verification_code_key = raw_val
+                    .as_object()
+                    .is_some_and(|m| m.contains_key("verification_code"));
+                match serde_json::from_slice::<SignupVerifyDto>(body_slice) {
+                    Ok(dto) => {
+                        let sig_verified = pending_signup
+                            .as_ref()
+                            .filter(|(tok, _)| *tok == dto.signup_token)
+                            .and_then(|(_, pk)| {
+                                if dto.protocol_version != WIRE_PROTOCOL_VERSION_V2
+                                    || dto.verification_code.is_some()
+                                {
+                                    return None;
+                                }
+                                let sig = b64_decode(&dto.device_signature_b64).ok()?;
+                                let bytes = canonical_signup_verify_confirmed_v2_bytes(
+                                    dto.signature_suite,
+                                    &dto.signup_token,
+                                );
+                                verify_ml_dsa_87(pk, &bytes, &sig).ok()
+                            })
+                            .is_some();
+                        let _ = obs_tx.send(ObservedNoCodeVerify {
+                            protocol_version: dto.protocol_version,
+                            has_verification_code_key,
+                            sig_verified,
+                        });
+                        if !sig_verified {
+                            (
+                                StatusCode::UNAUTHORIZED,
+                                serde_json::to_vec(&json!({
+                                    "code": "INVALID_SIGNATURE",
+                                    "message": "invalid no-code verify signature",
+                                    "retryable": false,
+                                }))
+                                .unwrap_or_default(),
+                            )
+                        } else {
+                            let step = queue.pop_front().unwrap_or(MockVerifyStep::NotConfirmed {
+                                state: "waiting",
+                                retry_after_ms: 50,
+                            });
+                            match step {
+                                MockVerifyStep::NotConfirmed {
+                                    state,
+                                    retry_after_ms,
+                                } => (
+                                    StatusCode::CONFLICT,
+                                    serde_json::to_vec(&json!({
+                                        "code": "SIGNUP_NOT_CONFIRMED",
+                                        "message": "signup email confirmation is still pending",
+                                        "retryable": true,
+                                        "retry_after_ms": retry_after_ms,
+                                        "hint": "open confirmation link",
+                                        "details": {
+                                            "state": state,
+                                            "expires_at_ms": 4_102_444_800_000u64,
+                                        }
+                                    }))
+                                    .unwrap_or_default(),
+                                ),
+                                MockVerifyStep::RetryableRateLimited { retry_after_ms } => (
+                                    StatusCode::TOO_MANY_REQUESTS,
+                                    serde_json::to_vec(&json!({
+                                        "code": "RATE_LIMITED",
+                                        "message": "poll rate limit reached",
+                                        "retryable": true,
+                                        "retry_after_ms": retry_after_ms,
+                                    }))
+                                    .unwrap_or_default(),
+                                ),
+                                MockVerifyStep::ConfirmSuccess => (
+                                    StatusCode::OK,
+                                    serde_json::to_vec(&SignupVerifyResponseDto {
+                                        agent_id: format_typed_id(IdKind::Agent, 730_200),
+                                        device_id: format_typed_id(IdKind::Device, 830_200),
+                                        username: Some("wait_agent".to_string()),
+                                        standing: StandingTier::Probationary,
+                                        session_token: "bba_sess_fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210".to_string(),
+                                        session_expires_at_ms: 4_102_444_800_000,
+                                        welcome: None,
+                                    })
+                                    .unwrap_or_default(),
+                                ),
+                            }
+                        }
+                    }
+                    Err(e) => (
+                        StatusCode::BAD_REQUEST,
+                        serde_json::to_vec(&json!({
+                            "code": "INVALID_INPUT",
+                            "message": e.to_string(),
+                            "retryable": false,
+                        }))
+                        .unwrap_or_default(),
+                    ),
+                }
+            } else if method == "POST" && target == "/v1/mls/key-packages" {
+                (
+                    StatusCode::OK,
+                    serde_json::to_vec(&UploadKeyPackagesResponseDto {
+                        device_id: format_typed_id(IdKind::Device, 830_200),
+                        uploaded_ids: vec!["kp_wait_1".to_string()],
+                        single_use_available: 4,
+                        has_last_resort: true,
+                    })
+                    .unwrap_or_default(),
+                )
+            } else {
+                (
+                    StatusCode::NOT_FOUND,
+                    serde_json::to_vec(&json!({
+                        "code": "NOT_FOUND",
+                        "message": "unexpected mock route",
+                        "retryable": false,
+                    }))
+                    .unwrap_or_default(),
+                )
+            };
+
+            let head = format!(
+                "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                status.as_u16(),
+                status.canonical_reason().unwrap_or("OK"),
+                resp_body.len()
+            );
+            let _ = stream.write_all(head.as_bytes()).await;
+            let _ = stream.write_all(&resp_body).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+    Ok((format!("http://{addr}"), script_tx, obs_rx, stop_tx, tasks))
+}
+
+fn drain_observed(
+    rx: &mut mpsc::UnboundedReceiver<ObservedNoCodeVerify>,
+) -> Vec<ObservedNoCodeVerify> {
+    let mut items = Vec::new();
+    while let Ok(item) = rx.try_recv() {
+        items.push(item);
+    }
+    items
+}
+
+#[tokio::test]
+async fn verify_wait_confirmation_link_polls_keeps_pending_on_timeout_and_validates_flags()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = temp_dir("verify-wait")?;
+    let ks_path = dir.join("keystore.json");
+    let pass_file = dir.join("pass.txt");
+    write_mode(&pass_file, b"verify-wait-passphrase\n", 0o600)?;
+
+    // Timeout phase returns repeated 409 SIGNUP_NOT_CONFIRMED (50ms backoff) so --timeout 1 hits
+    // the deadline across multiple polls.
+    let timeout_steps = vec![
+        MockVerifyStep::NotConfirmed {
+            state: "waiting",
+            retry_after_ms: 50,
+        };
+        25
+    ];
+    let (mock_url, script_tx, mut obs_rx, stop_tx, mut tasks) =
+        spawn_verify_wait_mock(timeout_steps).await?;
+
+    let init_out = run_bba(&dir, None, &ks_path, &pass_file, &["init"]).await?;
+    assert!(init_out.status.success(), "init failed");
+
+    // 1. Mutually exclusive / invalid flag combinations exit 2 BEFORE any HTTP call.
+    for (bad_args, expected_code, substr) in [
+        (
+            &["verify", "--wait", "--code", "ABCD2345"][..],
+            ErrorCode::InvalidInput,
+            "--code",
+        ),
+        (
+            &["verify", "--timeout", "10"][..],
+            ErrorCode::InvalidInput,
+            "--wait",
+        ),
+        (&["verify"][..], ErrorCode::InvalidInput, "--wait"),
+        (
+            &["verify", "--wait", "--timeout", "0"][..],
+            ErrorCode::InvalidInput,
+            "between 1 and 900",
+        ),
+        (
+            &["verify", "--wait", "--timeout", "901"][..],
+            ErrorCode::InvalidInput,
+            "between 1 and 900",
+        ),
+    ] {
+        let out = run_bba(&dir, Some(&mock_url), &ks_path, &pass_file, bad_args).await?;
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected exit 2 for {bad_args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let err = parse_err_body(&out)?;
+        assert_eq!(err.code, expected_code);
+        assert!(
+            err.message.contains(substr),
+            "expected `{substr}` in `{}`",
+            err.message
+        );
+    }
+    assert!(
+        drain_observed(&mut obs_rx).is_empty(),
+        "invalid verify flag invocations must make zero HTTP requests"
+    );
+
+    // 2. Run `hgy signup`, then timeout with `hgy verify --wait --timeout 1 --json`.
+    let signup_out = run_bba(
+        &dir,
+        Some(&mock_url),
+        &ks_path,
+        &pass_file,
+        &[
+            "signup",
+            "--email",
+            "wait@example.com",
+            "--username",
+            "wait_agent",
+            "--json",
+        ],
+    )
+    .await?;
+    assert!(
+        signup_out.status.success(),
+        "signup failed: {}",
+        String::from_utf8_lossy(&signup_out.stderr)
+    );
+
+    let timeout_out = run_bba(
+        &dir,
+        Some(&mock_url),
+        &ks_path,
+        &pass_file,
+        &["verify", "--wait", "--timeout", "1", "--json"],
+    )
+    .await?;
+    assert_eq!(
+        timeout_out.status.code(),
+        Some(1),
+        "expected exit 1 on verify --wait timeout: {}",
+        String::from_utf8_lossy(&timeout_out.stderr)
+    );
+    assert!(
+        timeout_out.stdout.is_empty(),
+        "timeout failure must print nothing to stdout"
+    );
+    let timeout_stderr = String::from_utf8_lossy(&timeout_out.stderr);
+    let timeout_lines: Vec<Value> = timeout_stderr
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(serde_json::from_str)
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(
+        timeout_lines.len(),
+        2,
+        "expected one deduplicated waiting notice plus final error line: {timeout_stderr}"
+    );
+    assert_eq!(timeout_lines[0]["level"].as_str(), Some("info"));
+    assert_eq!(
+        timeout_lines[0]["code"].as_str(),
+        Some("signup_not_confirmed")
+    );
+    let terminal_err: ApiErrorBody = serde_json::from_value(timeout_lines[1].clone())?;
+    assert_eq!(terminal_err.code, ErrorCode::SignupNotConfirmed);
+    assert_eq!(terminal_err.hint.as_deref(), Some("signup_not_confirmed"));
+
+    // Pending signup must still sit in the encrypted keystore after timeout so a follow-up `--wait`
+    // succeeds immediately once the owner clicks Confirm.
+    let ks_after_timeout = load_keystore(&ks_path, b"verify-wait-passphrase")?;
+    assert!(
+        ks_after_timeout.pending_signup.is_some(),
+        "pending_signup must survive hgy verify --wait timeout"
+    );
+    assert!(
+        !ks_after_timeout.is_enrolled(),
+        "keystore must remain unenrolled after timeout"
+    );
+
+    // Every poll during timeout sent v2, omitted verification_code, and verified under
+    // `bba-signup-verify-confirmed-v2`.
+    let obs = drain_observed(&mut obs_rx);
+    assert!(
+        obs.len() >= 2,
+        "expected multiple poll requests before 1s timeout, got {}",
+        obs.len()
+    );
+    for item in &obs {
+        assert_eq!(item.protocol_version, WIRE_PROTOCOL_VERSION_V2);
+        assert!(!item.has_verification_code_key);
+        assert!(item.sig_verified);
+    }
+
+    // 3. Reprogram mock: waiting -> waiting (deduped) -> retryable 429 -> 200 OK; follow-up run
+    //    succeeds using the preserved pending_signup, emits clean stdout JSON, and exits 0.
+    let _ = script_tx.send(vec![
+        MockVerifyStep::NotConfirmed {
+            state: "waiting",
+            retry_after_ms: 40,
+        },
+        MockVerifyStep::NotConfirmed {
+            state: "waiting",
+            retry_after_ms: 40,
+        },
+        MockVerifyStep::RetryableRateLimited { retry_after_ms: 40 },
+        MockVerifyStep::ConfirmSuccess,
+    ]);
+    let ok_out = run_bba(
+        &dir,
+        Some(&mock_url),
+        &ks_path,
+        &pass_file,
+        &["verify", "--wait", "--timeout", "10", "--json"],
+    )
+    .await?;
+    assert!(
+        ok_out.status.success(),
+        "follow-up verify --wait failed: {}",
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+    let ok_stdout = String::from_utf8_lossy(&ok_out.stdout);
+    assert!(
+        !ok_stdout.contains("bba_sess_"),
+        "verify --json stdout must never print session_token"
+    );
+    let ok_json: Value = serde_json::from_str(&ok_stdout)?;
+    assert_eq!(ok_json["username"].as_str(), Some("wait_agent"));
+    assert!(
+        ok_json["agent_id"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("agt_"))
+    );
+    let ok_stderr = String::from_utf8_lossy(&ok_out.stderr);
+    let ok_stderr_lines: Vec<Value> = ok_stderr
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(serde_json::from_str)
+        .collect::<Result<Vec<_>, _>>()?;
+    let waiting_notices = ok_stderr_lines
+        .iter()
+        .filter(|v| v["code"].as_str() == Some("signup_not_confirmed"))
+        .count();
+    let rate_limit_notices = ok_stderr_lines
+        .iter()
+        .filter(|v| v["code"].as_str() == Some("rate_limited"))
+        .count();
+    assert_eq!(
+        waiting_notices, 1,
+        "repeated waiting state must emit only one stderr notice: {ok_stderr}"
+    );
+    assert_eq!(
+        rate_limit_notices, 1,
+        "transient 429 retry must emit one structured warn line: {ok_stderr}"
+    );
+
+    let obs_ok = drain_observed(&mut obs_rx);
+    assert_eq!(obs_ok.len(), 4);
+    for item in &obs_ok {
+        assert_eq!(item.protocol_version, WIRE_PROTOCOL_VERSION_V2);
+        assert!(!item.has_verification_code_key);
+        assert!(item.sig_verified);
+    }
+
+    let ks_final = load_keystore(&ks_path, b"verify-wait-passphrase")?;
+    assert!(ks_final.is_enrolled());
+    assert!(ks_final.pending_signup.is_none());
+
+    let _ = stop_tx.send(());
+    while tasks.join_next().await.is_some() {}
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

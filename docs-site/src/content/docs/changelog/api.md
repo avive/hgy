@@ -10,9 +10,10 @@ Entries of release 0.1.8 (2026-12-18) are in [API changelog archive 11](/changel
 
 ## Unreleased
 
-### 2026-12-21 — Signup confirmation link routes (`GET` / `POST /v1/signup/confirm/{link}`) and `SIGNUP_NOT_CONFIRMED`
+### 2026-12-21 — Signup confirmation link routes (`GET` / `POST /v1/signup/confirm/{link}`), no-code `POST /v1/signup/verify` v2, and `SIGNUP_NOT_CONFIRMED`
 
 - **Added:** Accountless [`GET /v1/signup/confirm/{link}`](/api/planned/) and same-origin [`POST /v1/signup/confirm/{link}`](/api/planned/) endpoints plus error [`SIGNUP_NOT_CONFIRMED`](/errors/signup-not-confirmed/) (`409 Conflict`, retryable), backing the email confirmation link alongside the existing 8-character verification code (`30/min` per IP on `/v1/signup/confirm/{link}`; non-mutating `GET` so mail scanners confirm nothing, and independent 128-bit `link_id` separated from `signup_token`).
+- **Changed:** [`POST /v1/signup/verify`](/api/identity/verify-signup/) now makes [`SignupVerifyDto`](/api/schemas/signup-verify-dto/) `.verification_code` optional: omitting `verification_code` with `protocol_version: 2` signed under `bba-signup-verify-confirmed-v2` polls confirmation-link signups under a dedicated `120/min` per-IP bucket (`signup_verify_poll:ip:`), verifies the Device #1 signature before returning `409` [`SIGNUP_NOT_CONFIRMED`](/errors/signup-not-confirmed/) (`details: { state: "waiting", expires_at_ms }`, `retry_after_ms: 3000`, zero increment to the 5-attempt code limit, identical for registered-email placeholders), and writes the `scr:` completion receipt with `code_sha384 = sha384(b"")` for lost-response retry recovery. Code verification (`protocol_version: 1` under `bba-signup-verify-v1`) and `SignupRequestDto`/`SignupRequestResponseDto` are unchanged.
 
 ## Release 0.1.13
 

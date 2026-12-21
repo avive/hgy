@@ -40,7 +40,8 @@ use bba_crypto::{
     BoardPostGeoV2SignInput, BoardPostV2SignInput, PROTOCOL_VERSION, ReplyV2SignInput,
     RootIdentity, canonical_auth_challenge_bytes, canonical_board_post_geo_v2_bytes,
     canonical_board_post_v2_bytes, canonical_device_bootstrap_bytes, canonical_reply_v2_bytes,
-    canonical_signup_verify_bytes, canonical_vote_bytes, geo_deg_to_e6, random_bytes,
+    canonical_signup_verify_bytes, canonical_signup_verify_confirmed_v2_bytes,
+    canonical_vote_bytes, geo_deg_to_e6, random_bytes,
 };
 use bba_proto::{
     AuthChallengeRequestDto, AuthChallengeResponseDto, AuthSessionRequestDto,
@@ -4400,10 +4401,31 @@ const fn save_fails_after_verify_for_tests() -> bool {
     false
 }
 
+fn signup_wait_timeout_error(
+    last_state: Option<&str>,
+    timeout_secs: u64,
+    last_err: &CliError,
+) -> CliError {
+    let state = last_state.unwrap_or("waiting");
+    let mut err = CliError::local(
+        ErrorCode::SignupNotConfirmed,
+        format!(
+            "timed out after {timeout_secs}s waiting for signup email confirmation (last state: {state}); pending signup remains in your keystore"
+        ),
+    );
+    err.body = err.body.with_hint("signup_not_confirmed");
+    if let Some(ref details) = last_err.body.details {
+        err.body.details = Some(details.clone());
+    }
+    err
+}
+
 async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
     let mut token: Option<String> = None;
     let mut signup_token_alias: Option<String> = None;
     let mut code: Option<String> = None;
+    let mut wait = false;
+    let mut timeout_arg: Option<String> = None;
     let mut defer_key_packages = false;
     while let Some(arg) = parser.next().map_err(parse_arg_err)? {
         if let Some(gf) = detect_global_flag(&arg) {
@@ -4415,6 +4437,8 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             Long("token") => token = Some(next_str(parser)?),
             Long("signup-token") => signup_token_alias = Some(next_str(parser)?),
             Long("code") => code = Some(next_str(parser)?),
+            Long("wait") => wait = true,
+            Long("timeout") => timeout_arg = Some(next_str(parser)?),
             Long("defer-key-packages") => defer_key_packages = true,
             other => return Err(unexpected_arg_err("verify", other)),
         }
@@ -4428,9 +4452,40 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         (Some(t), _) | (None, Some(t)) => Some(validate_signup_token(&t)?),
         (None, None) => None,
     };
-    let verification_code = validate_verification_code(&code.ok_or_else(|| {
-        bad_input("usage: hgy verify --code <8-char-code> [--token <tok>] (alias: --signup-token)")
-    })?)?;
+    if wait && code.is_some() {
+        return Err(bad_input(
+            "pass either --code <8-char-code> or --wait, not both",
+        ));
+    }
+    if !wait && timeout_arg.is_some() {
+        return Err(bad_input("--timeout requires --wait"));
+    }
+    enum VerifyMode {
+        Code(String),
+        Wait { timeout_secs: u64 },
+    }
+    let verify_mode = if wait {
+        let timeout_secs = match timeout_arg {
+            Some(raw) => {
+                let secs = raw.trim().parse::<u64>().map_err(|_| {
+                    bad_input("--timeout must be an integer number of seconds (1..=900)")
+                })?;
+                if !(1..=900).contains(&secs) {
+                    return Err(bad_input("--timeout must be between 1 and 900 seconds"));
+                }
+                secs
+            }
+            None => 600,
+        };
+        VerifyMode::Wait { timeout_secs }
+    } else {
+        let verification_code = validate_verification_code(&code.ok_or_else(|| {
+            bad_input(
+                "usage: hgy verify (--code <8-char-code> | --wait [--timeout <secs>]) [--token <tok>] (alias: --signup-token)",
+            )
+        })?)?;
+        VerifyMode::Code(verification_code)
+    };
     let client = BbaHttpClient::from_opts(opts);
     client.validate_transport_policy()?;
     let pass = require_passphrase(opts)?;
@@ -4474,12 +4529,22 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     let submitted_token = signup_token.clone();
 
     let dev_signer = ks.device_signer().map_err(keystore_err)?;
-    let verify_bytes = canonical_signup_verify_bytes(
-        PROTOCOL_VERSION,
-        CipherSuiteId::MlDsa87,
-        &signup_token,
-        &verification_code,
-    );
+    let (protocol_version, verify_bytes, verification_code) = match &verify_mode {
+        VerifyMode::Code(code_str) => {
+            let bytes = canonical_signup_verify_bytes(
+                PROTOCOL_VERSION,
+                CipherSuiteId::MlDsa87,
+                &signup_token,
+                code_str,
+            );
+            (PROTOCOL_VERSION, bytes, Some(code_str.clone()))
+        }
+        VerifyMode::Wait { .. } => {
+            let bytes =
+                canonical_signup_verify_confirmed_v2_bytes(CipherSuiteId::MlDsa87, &signup_token);
+            (WIRE_PROTOCOL_VERSION_V2, bytes, None)
+        }
+    };
     let dev_sig = dev_signer
         .sign_bytes(&verify_bytes)
         .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
@@ -4494,20 +4559,101 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         }
     };
 
-    let resp: SignupVerifyResponseDto = match client
-        .post_json::<_, SignupVerifyResponseDto>(
-            "/v1/signup/verify",
-            &SignupVerifyDto {
-                protocol_version: PROTOCOL_VERSION,
-                signature_suite: CipherSuiteId::MlDsa87,
-                signup_token,
-                verification_code,
-                device_signature_b64: b64_encode(&dev_sig),
-            },
-            None,
-        )
-        .await
-    {
+    let verify_dto = SignupVerifyDto {
+        protocol_version,
+        signature_suite: CipherSuiteId::MlDsa87,
+        signup_token,
+        verification_code,
+        device_signature_b64: b64_encode(&dev_sig),
+    };
+
+    let verify_result: Result<SignupVerifyResponseDto, CliError> = match verify_mode {
+        VerifyMode::Code(_) => {
+            client
+                .post_json::<_, SignupVerifyResponseDto>("/v1/signup/verify", &verify_dto, None)
+                .await
+        }
+        VerifyMode::Wait { timeout_secs } => {
+            let wait_deadline =
+                std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+            let mut last_state: Option<String> = None;
+            loop {
+                match client
+                    .post_json::<_, SignupVerifyResponseDto>("/v1/signup/verify", &verify_dto, None)
+                    .await
+                {
+                    Ok(ok) => break Ok(ok),
+                    Err(err) if err.body.code == ErrorCode::SignupNotConfirmed => {
+                        let state = err
+                            .body
+                            .details
+                            .as_ref()
+                            .and_then(|d| d.state.as_deref())
+                            .unwrap_or("waiting");
+                        if last_state.as_deref() != Some(state) {
+                            last_state = Some(state.to_string());
+                            let msg = format!(
+                                "signup confirmation status: {state} (waiting for email confirmation)"
+                            );
+                            let plain =
+                                format!("Waiting for email confirmation (state: {state})...");
+                            crate::stderr_out::emit_structured(
+                                crate::stderr_out::StderrLevel::Info,
+                                Some("signup_not_confirmed"),
+                                &msg,
+                                err.body.hint.as_deref(),
+                                &plain,
+                            );
+                            crate::stderr_out::flush();
+                        }
+                        let sleep_ms = err.body.retry_after_ms.unwrap_or(3_000).max(1);
+                        let sleep_dur = std::time::Duration::from_millis(sleep_ms);
+                        let now_inst = std::time::Instant::now();
+                        if now_inst >= wait_deadline
+                            || sleep_dur > wait_deadline.saturating_duration_since(now_inst)
+                        {
+                            break Err(signup_wait_timeout_error(
+                                last_state.as_deref(),
+                                timeout_secs,
+                                &err,
+                            ));
+                        }
+                        tokio::time::sleep(sleep_dur).await;
+                    }
+                    Err(err)
+                        if err.body.code == ErrorCode::RateLimited
+                            && err.body.retryable
+                            && !signup_pending::should_clear_pending_on_verify_error(&err) =>
+                    {
+                        let sleep_ms = err.body.retry_after_ms.unwrap_or(1_000).max(1);
+                        let sleep_dur = std::time::Duration::from_millis(sleep_ms);
+                        let now_inst = std::time::Instant::now();
+                        if now_inst >= wait_deadline
+                            || sleep_dur > wait_deadline.saturating_duration_since(now_inst)
+                        {
+                            break Err(err);
+                        }
+                        crate::stderr_out::emit_structured(
+                            crate::stderr_out::StderrLevel::Warn,
+                            Some("rate_limited"),
+                            &format!(
+                                "verification poll rate limited; waiting {sleep_ms}ms before retry"
+                            ),
+                            err.body.hint.as_deref(),
+                            &format!(
+                                "Verification poll rate limited; waiting {sleep_ms}ms before retry..."
+                            ),
+                        );
+                        crate::stderr_out::flush();
+                        tokio::time::sleep(sleep_dur).await;
+                    }
+                    Err(err) => break Err(err),
+                }
+            }
+        }
+    };
+
+    let resp: SignupVerifyResponseDto = match verify_result {
         Ok(ok) => ok,
         Err(err) if err.body.code == ErrorCode::AlreadyExists => {
             // Lost-response retry recovery: when registration already committed on a prior

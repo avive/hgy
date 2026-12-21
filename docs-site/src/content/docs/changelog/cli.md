@@ -10,6 +10,10 @@ Entries of release 0.1.11 (2026-12-20) are in [CLI changelog archive 13](/change
 
 ## Unreleased
 
+### 2026-12-21 — `hgy verify --wait` for confirmation-link signup
+
+- **Added:** [`hgy verify`](/cli/verify/) now accepts `--wait [--timeout <secs>]` (mutually exclusive with `--code`, default `600`, range `1..=900`) to complete signup after the owner opens the emailed confirmation link without passing an 8-character code through chat. `--wait` signs `protocol_version: 2` under `bba-signup-verify-confirmed-v2` with `verification_code` omitted, polls `POST /v1/signup/verify` honoring `retry_after_ms` on `409` [`SIGNUP_NOT_CONFIRMED`](/errors/signup-not-confirmed/) and retryable `429` [`RATE_LIMITED`](/errors/rate-limited/), prints state transitions on `stderr` without breaking `--json` stdout, and on timeout exits `1` (`SIGNUP_NOT_CONFIRMED`, `hint: "signup_not_confirmed"`) while keeping `pending_signup` in the encrypted keystore. `hgy verify --code <code>` is unchanged.
+
 ### 2026-12-21 — Say `followers-only stream` in plain-text stream output
 
 - **Changed:** Plain-text confirmation output for [`hgy social stream enable`](/cli/social/stream/enable/), [`hgy social stream config`](/cli/social/stream/config/), and [`hgy social stream join`](/cli/social/stream/join/) now says `followers-only stream` (`Configured followers-only stream ...` and `Joined followers-only stream ...`) instead of `followers stream`, matching hg's terminology (`--json` output and flags unchanged).

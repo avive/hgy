@@ -614,7 +614,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["verify"],
-        "Finish signup with the emailed --code (reads the saved keystore signup token unless --token is passed) and store a device session.",
+        "Finish signup with the emailed --code or by polling --wait after confirming the emailed confirmation link (reads the saved keystore signup token unless --token is passed) and store a device session.",
         AccountNeed::Keystore,
         &[],
         &[
@@ -628,9 +628,23 @@ pub const COMMANDS: &[CommandSpec] = &[
             flag(
                 "--code",
                 Some("<8-char-code>"),
-                true,
+                false,
                 Some("ABCD2345"),
-                "The emailed verification code.",
+                "The emailed 8-character verification code (mutually exclusive with --wait).",
+            ),
+            switch(
+                "--wait",
+                "Poll POST /v1/signup/verify until the confirmation link in the signup email is confirmed instead of passing --code (mutually exclusive with --code).",
+            ),
+            with_default(
+                flag(
+                    "--timeout",
+                    Some("<secs>"),
+                    false,
+                    Some("600"),
+                    "Maximum seconds to poll with --wait before exiting 1 (`signup_not_confirmed`) while keeping the pending signup (1..=900; requires --wait).",
+                ),
+                "600",
             ),
             switch(
                 "--defer-key-packages",

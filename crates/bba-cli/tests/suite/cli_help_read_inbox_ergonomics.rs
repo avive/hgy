@@ -179,16 +179,18 @@ fn help_supports_quoted_paths_multi_command_batches_and_init_passphrase_hint() -
     );
 
     // `hgy help verify` / `hgy verify --help` / `hgy verify --signup-token <tok> --help` keeps
-    // `--token` canonical in Usage and documents `alias: --signup-token`.
+    // `--token` canonical in Usage, documents `alias: --signup-token`, and shows `(--code <8-char-code> | --wait)`.
     let verify_help = run_hgy(dir.path(), &["help", "verify"])?;
     let verify_flag = run_hgy(dir.path(), &["verify", "--help"])?;
     let verify_alias_help = run_hgy(
         dir.path(),
         &["verify", "--signup-token", "tok123", "--help"],
     )?;
+    let verify_md = run_hgy(dir.path(), &["help", "verify", "--format", "markdown"])?;
     assert!(verify_help.status.success());
     assert!(verify_flag.status.success());
     assert!(verify_alias_help.status.success());
+    assert!(verify_md.status.success());
     assert_eq!(verify_help.stdout, verify_flag.stdout);
     assert_eq!(verify_help.stdout, verify_alias_help.stdout);
     let verify_text = String::from_utf8_lossy(&verify_help.stdout);
@@ -197,12 +199,29 @@ fn help_supports_quoted_paths_multi_command_batches_and_init_passphrase_hint() -
         .find(|line| line.starts_with("Usage:"))
         .unwrap_or("");
     assert!(
+        verify_usage.contains("hgy verify (--code <8-char-code> | --wait)")
+            && !verify_usage.contains("[--code <8-char-code>]")
+            && !verify_usage.contains("[--wait]"),
+        "verify Usage must require `--code <8-char-code>` or `--wait`: {verify_usage}"
+    );
+    assert!(
         verify_usage.contains("--token <signup-token>") && !verify_usage.contains("--signup-token"),
         "Usage line should keep --token canonical and hide --signup-token: {verify_usage}"
     );
     assert!(
-        verify_text.contains("--token") && verify_text.contains("alias: --signup-token"),
-        "hgy help verify should document alias: --signup-token under --token:\n{verify_text}"
+        verify_text.contains("--token")
+            && verify_text.contains("alias: --signup-token")
+            && verify_text.contains("required unless --wait is given")
+            && verify_text.contains("required unless --code is given")
+            && verify_text.contains("--timeout <secs>"),
+        "hgy help verify should document --code/--wait/--timeout and alias: --signup-token:\n{verify_text}"
+    );
+    let verify_md_text = String::from_utf8_lossy(&verify_md.stdout);
+    assert!(
+        verify_md_text.contains("hgy verify (--code <8-char-code> | --wait)")
+            && verify_md_text.contains("(required unless --wait is given")
+            && verify_md_text.contains("(required unless --code is given"),
+        "verify Markdown help must match synopsis and mutually required flags:\n{verify_md_text}"
     );
 
     // `hgy help dm send` / `hgy dm send --help` shows `(<dm_id> | --dm <dm_id>)` (not optional `[<dm_id>]`).

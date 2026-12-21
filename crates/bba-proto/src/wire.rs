@@ -86,8 +86,12 @@ pub struct SignupRequestResponseDto {
     pub expires_in_secs: u64,
 }
 
-/// Request to complete one-time signup verification using the emailed code plus a
-/// live Device #1 ML-DSA-87 possession signature over `(signup_token, verification_code)`.
+/// Request to complete one-time signup verification using either:
+/// - `protocol_version = 1` with the emailed `verification_code` and a live Device #1 ML-DSA-87
+///   possession signature under `bba-signup-verify-v1`, OR
+/// - `protocol_version = 2` with `verification_code` omitted (`None`) after confirming the
+///   emailed confirmation link (`POST /v1/signup/confirm/{link}`), signed by Device #1 under
+///   `bba-signup-verify-confirmed-v2`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct SignupVerifyDto {
@@ -96,7 +100,11 @@ pub struct SignupVerifyDto {
     #[serde(default = "default_sig_suite")]
     pub signature_suite: CipherSuiteId,
     pub signup_token: String,
-    pub verification_code: String,
+    /// Optional 8-character emailed Crockford Base32 code (`protocol_version = 1` under
+    /// `bba-signup-verify-v1`). Omit or pass `null` with `protocol_version = 2` under
+    /// `bba-signup-verify-confirmed-v2` after clicking the emailed confirmation link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_code: Option<String>,
     pub device_signature_b64: String,
 }
 

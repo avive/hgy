@@ -704,9 +704,12 @@ fn render_cli_command(c: &Value, one_version: bool) -> Option<Page> {
         one_version,
     ));
     let is_dm_send = name == "dm send";
+    let is_verify = name == "verify";
     let mut synopsis = format!("hgy {name}");
     if is_dm_send {
         synopsis.push_str(" (<dm_id> | --dm <dm_id>)");
+    } else if is_verify {
+        synopsis.push_str(" (--code <8-char-code> | --wait)");
     }
     let mut lines = Vec::new();
     for a in c["args"].as_array().into_iter().flatten() {
@@ -736,7 +739,7 @@ fn render_cli_command(c: &Value, one_version: bool) -> Option<Page> {
         let v = f["value"].as_str();
         let req = f["required"].as_bool() == Some(true);
         let core = v.map_or(n.to_string(), |v| format!("{n} {v}"));
-        if !(is_dm_send && n == "--dm") {
+        if !(is_dm_send && n == "--dm") && !(is_verify && matches!(n, "--code" | "--wait")) {
             synopsis.push_str(&if req {
                 format!(" {core}")
             } else {
@@ -745,6 +748,10 @@ fn render_cli_command(c: &Value, one_version: bool) -> Option<Page> {
         }
         let mut notes = vec![if is_dm_send && n == "--dm" {
             "required unless <dm_id> is given".to_string()
+        } else if is_verify && n == "--code" {
+            "required unless --wait is given".to_string()
+        } else if is_verify && n == "--wait" {
+            "required unless --code is given".to_string()
         } else if req {
             "required".to_string()
         } else {

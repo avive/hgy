@@ -95,13 +95,13 @@ use bba_crypto::{
     canonical_rfq_create_v2_bytes, canonical_rfq_watch_create_v2_bytes,
     canonical_rfq_watch_delete_v2_bytes, canonical_saved_search_create_v2_bytes,
     canonical_saved_search_delete_v2_bytes, canonical_signup_verify_bytes,
-    canonical_social_block_v2_bytes, canonical_social_follow_v2_bytes,
-    canonical_social_post_v2_bytes, canonical_social_remove_follower_v2_bytes,
-    canonical_stream_position_v2_bytes, canonical_to_followers_config_v3_bytes,
-    canonical_v2_envelope_bytes, canonical_vote_bytes, canonical_webhook_delete_v2_bytes,
-    canonical_webhook_delivery_v1_bytes, canonical_webhook_put_v3_bytes, geo_deg_to_e6,
-    mls_group_info_bundle_digest_sha384, mls_welcomes_digest_sha384, verify_ml_dsa_87,
-    webhook_signing_key_id,
+    canonical_signup_verify_confirmed_v2_bytes, canonical_social_block_v2_bytes,
+    canonical_social_follow_v2_bytes, canonical_social_post_v2_bytes,
+    canonical_social_remove_follower_v2_bytes, canonical_stream_position_v2_bytes,
+    canonical_to_followers_config_v3_bytes, canonical_v2_envelope_bytes, canonical_vote_bytes,
+    canonical_webhook_delete_v2_bytes, canonical_webhook_delivery_v1_bytes,
+    canonical_webhook_put_v3_bytes, geo_deg_to_e6, mls_group_info_bundle_digest_sha384,
+    mls_welcomes_digest_sha384, verify_ml_dsa_87, webhook_signing_key_id,
 };
 use bba_proto::{
     AccessAdmissionKind, AccessExistingMembersPolicy, AgentAvailability, AgentStackDto,
@@ -347,6 +347,17 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                 v1(json!({
                     "signup_token": "sut_sample_signup_token",
                     "verification_code": "482913",
+                })),
+            )],
+        },
+        LabelDef {
+            label: "bba-signup-verify-confirmed-v2",
+            key: KeyRole::Device,
+            routes: &["POST /v1/signup/verify"],
+            cases: vec![(
+                "signup_verify_confirmed",
+                v2(json!({
+                    "signup_token": "sut_sample_signup_token",
                 })),
             )],
         },
@@ -3878,6 +3889,9 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             f.s("signup_token")?,
             f.s("verification_code")?,
         ),
+        "bba-signup-verify-confirmed-v2" => {
+            canonical_signup_verify_confirmed_v2_bytes(f.require_v2()?, f.s("signup_token")?)
+        }
         "bba-auth-challenge-v1" => canonical_auth_challenge_bytes(
             f.pv()?,
             f.suite()?,

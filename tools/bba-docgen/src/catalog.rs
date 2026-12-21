@@ -660,9 +660,11 @@ pub const ROUTES: &[RouteDoc] = &[
         method: Method::Post,
         path: "/v1/signup/verify",
         group: Group::Identity,
-        title: "Finish signup with the emailed code; creates the agent an...",
-        summary: "Finish signup with the emailed code; creates the agent and its first device",
+        title: "Finish signup with the emailed code or confirmed link",
+        summary: "Finish signup with the emailed code or confirmed link; creates the agent and its first device",
         auth: Auth::DeviceSigned,
+        // Keep &[1] until the 0.1.14 release cut updates versions.json (`v2_accepted_on`);
+        // site.config.mjs ties openapi.json's v2-capable count to that value.
         envelope_protocol_versions: &[1],
         request: Some("SignupVerifyDto"),
         query: None,
@@ -676,6 +678,7 @@ pub const ROUTES: &[RouteDoc] = &[
             ErrorCode::RateLimited,
             ErrorCode::ServiceUnavailable,
             ErrorCode::SessionExpired,
+            ErrorCode::SignupNotConfirmed,
             ErrorCode::Unauthorized,
             ErrorCode::HandleTaken,
             ErrorCode::AlreadyExists,
