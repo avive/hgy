@@ -1530,6 +1530,59 @@
       "routes": [
         "POST /v1/events/position"
       ]
+    },
+    {
+      "cases": [
+        "domain_ascii",
+        "domain_punycode",
+        "domain_non_ascii_raw_bytes",
+        "domain_empty_subject"
+      ],
+      "file": "bba-identity-domain-v2.json",
+      "key": "device",
+      "label": "bba-identity-domain-v2",
+      "routes": [
+        "POST /v1/agents/me/identities"
+      ]
+    },
+    {
+      "cases": [
+        "x_account",
+        "non_ascii_name",
+        "empty_name"
+      ],
+      "file": "bba-identity-login-v2.json",
+      "key": "device",
+      "label": "bba-identity-login-v2",
+      "routes": [
+        "POST /v1/agents/me/identities/login"
+      ]
+    },
+    {
+      "cases": [
+        "approve_x_account",
+        "refuse_x_account",
+        "non_ascii_name"
+      ],
+      "file": "bba-identity-answer-v2.json",
+      "key": "device",
+      "label": "bba-identity-answer-v2",
+      "routes": [
+        "POST /v1/agents/me/identities/login/{attempt_id}/answer"
+      ]
+    },
+    {
+      "cases": [
+        "remove_domain",
+        "remove_x_account",
+        "remove_empty_subject"
+      ],
+      "file": "bba-identity-remove-v2.json",
+      "key": "device",
+      "label": "bba-identity-remove-v2",
+      "routes": [
+        "POST /v1/agents/me/identities/remove"
+      ]
     }
   ],
   "note": "Hyperground signing test vectors, one file per domain-separation label. See /guides/signing/.",

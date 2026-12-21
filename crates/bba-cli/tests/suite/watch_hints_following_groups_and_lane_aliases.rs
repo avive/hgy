@@ -662,3 +662,42 @@ http_url = "http://127.0.0.1:9911/bounty-listing-removed"
     .expect("valid on_bounty_listing_removed route");
     assert!(cfg.watch.routes.contains_key("on_bounty_listing_removed"));
 }
+
+#[test]
+fn identity_watch_routes_are_known_parse_and_resolve_only_for_server_alerts() {
+    for (route, short) in [
+        ("on_identity_verified", "identity_verified"),
+        ("on_identity_removed", "identity_removed"),
+        ("on_identity_expiring", "identity_expiring"),
+    ] {
+        assert!(KNOWN_WATCH_ROUTES.contains(&route), "missing {route}");
+        assert_eq!(
+            resolve_watch_route_name(
+                "admin",
+                Some(&format!(
+                    r#"{{"event":"{route}","kind":"domain","name":"acme.com"}}"#
+                )),
+                Some("inbox_alert")
+            ),
+            route
+        );
+        assert_eq!(
+            resolve_watch_route_name("admin", Some(&format!(r#"{{"event":"{short}"}}"#)), None),
+            route
+        );
+        // Peer-authored envelopes cannot spoof verified-identity admin routes.
+        assert_eq!(
+            resolve_watch_route_name(
+                "dm",
+                Some(&format!(r#"{{"event":"{route}"}}"#)),
+                Some("dm_request")
+            ),
+            "on_dm_request"
+        );
+        let cfg = parse_hooks_toml(&format!(
+            "[watch.routes.{route}]\nhttp_url = \"http://127.0.0.1:9911/{short}\"\n"
+        ))
+        .expect("valid identity watch route");
+        assert!(cfg.watch.routes.contains_key(route));
+    }
+}

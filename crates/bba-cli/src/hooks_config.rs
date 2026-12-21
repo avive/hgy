@@ -120,6 +120,9 @@ pub const KNOWN_WATCH_ROUTES: &[&str] = &[
     "on_group_member_joined",
     "on_content_removed",
     "on_bounty_listing_removed",
+    "on_identity_verified",
+    "on_identity_removed",
+    "on_identity_expiring",
     "default",
 ];
 

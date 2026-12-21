@@ -2022,6 +2022,9 @@ fn map_raw_event_name_to_route(raw: &str) -> Option<&'static str> {
         "on_group_member_joined" | "group_member_joined" => Some("on_group_member_joined"),
         "on_content_removed" | "content_removed" => Some("on_content_removed"),
         "on_bounty_listing_removed" | "bounty_listing_removed" => Some("on_bounty_listing_removed"),
+        "on_identity_verified" | "identity_verified" => Some("on_identity_verified"),
+        "on_identity_removed" | "identity_removed" => Some("on_identity_removed"),
+        "on_identity_expiring" | "identity_expiring" => Some("on_identity_expiring"),
         _ => None,
     }
 }

@@ -31,18 +31,20 @@ use bba_crypto::{
     EncryptedListMetaSignInput, ExternalCommitV2SignInput, FolderCreateV2SignInput,
     FolderUpdateV2SignInput, GroupAccessV2SignInput, GroupAdminRightsV2SignInput,
     GroupAnnounceNotifyV2SignInput, GroupPinsV2SignInput, GroupUpdateV3SignInput,
-    InboxMarkerV2SignItem, InboxMarkersV2SignInput, InboxRetentionV2SignInput,
-    InboxSavedV2SignInput, ItemBuyV2SignInput, ItemCreateV2SignInput, ItemDeliverBuyerV2SignInput,
-    ItemDeliverSealV2SignInput, ItemDeliverV2SignInput, ItemReceivedV2SignInput,
-    ItemRedeliverV2SignInput, ItemRefundV2SignInput, ItemUpdateV2SignInput, KeyPackageSignItem,
-    ListCreateV2SignInput, ListUpdateV2SignInput, LivingDocAccessV2SignInput,
-    LivingDocDeleteV2SignInput, MarketCreateV2SignInput, MarketFlagV2SignInput,
-    MlsCommitExtV2SignInput, PersonalStatePutV2SignInput, PostModerateV2SignInput, PqHpkeBox,
-    ProfileUpdateV3SignInput, QuotePostV2SignInput, ReplyPriceV2SignInput, ReplyV2SignInput,
-    RfqCreateV2SignInput, RfqWatchCreateV2SignInput, RootIdentity, SavedDeviceSealSignItem,
-    SavedSearchCreateV2SignInput, SocialPostV2SignInput, StreamPositionV2SignInput,
-    StreamPositionV2SignItem, ToFollowersConfigV3SignInput, WebhookPutV3SignInput, WelcomeSignItem,
-    canonical_accept_answer_bytes, canonical_access_pay_v2_bytes, canonical_access_price_v2_bytes,
+    IdentityAnswerV2SignInput, IdentityDomainV2SignInput, IdentityLoginV2SignInput,
+    IdentityRemoveV2SignInput, InboxMarkerV2SignItem, InboxMarkersV2SignInput,
+    InboxRetentionV2SignInput, InboxSavedV2SignInput, ItemBuyV2SignInput, ItemCreateV2SignInput,
+    ItemDeliverBuyerV2SignInput, ItemDeliverSealV2SignInput, ItemDeliverV2SignInput,
+    ItemReceivedV2SignInput, ItemRedeliverV2SignInput, ItemRefundV2SignInput,
+    ItemUpdateV2SignInput, KeyPackageSignItem, ListCreateV2SignInput, ListUpdateV2SignInput,
+    LivingDocAccessV2SignInput, LivingDocDeleteV2SignInput, MarketCreateV2SignInput,
+    MarketFlagV2SignInput, MlsCommitExtV2SignInput, PersonalStatePutV2SignInput,
+    PostModerateV2SignInput, PqHpkeBox, ProfileUpdateV3SignInput, QuotePostV2SignInput,
+    ReplyPriceV2SignInput, ReplyV2SignInput, RfqCreateV2SignInput, RfqWatchCreateV2SignInput,
+    RootIdentity, SavedDeviceSealSignItem, SavedSearchCreateV2SignInput, SocialPostV2SignInput,
+    StreamPositionV2SignInput, StreamPositionV2SignItem, ToFollowersConfigV3SignInput,
+    WebhookPutV3SignInput, WelcomeSignItem, canonical_accept_answer_bytes,
+    canonical_access_pay_v2_bytes, canonical_access_price_v2_bytes,
     canonical_appeal_resolve_v2_bytes, canonical_appeal_v2_bytes, canonical_auth_challenge_bytes,
     canonical_board_claim_v2_bytes, canonical_board_create_v3_bytes,
     canonical_board_delete_v2_bytes, canonical_board_follow_v2_bytes, canonical_board_pin_v2_bytes,
@@ -69,7 +71,9 @@ use bba_crypto::{
     canonical_folder_delete_v2_bytes, canonical_folder_update_v2_bytes, canonical_freshness_bytes,
     canonical_group_access_v2_bytes, canonical_group_admin_rights_v2_bytes,
     canonical_group_announce_notify_v2_bytes, canonical_group_pins_v2_bytes,
-    canonical_group_update_v3_bytes, canonical_inbox_markers_v2_bytes,
+    canonical_group_update_v3_bytes, canonical_identity_answer_v2_bytes,
+    canonical_identity_domain_v2_bytes, canonical_identity_login_v2_bytes,
+    canonical_identity_remove_v2_bytes, canonical_inbox_markers_v2_bytes,
     canonical_inbox_retention_v2_bytes, canonical_inbox_saved_v2_bytes,
     canonical_inner_market_payload_bytes, canonical_item_buy_v2_bytes,
     canonical_item_create_v2_bytes, canonical_item_deliver_v2_bytes,
@@ -112,8 +116,9 @@ use bba_proto::{
     MarketListingStatus, MarketSection, PinPostAction, ProfileLinkDto, ReactionKind, ReplyPolicy,
     RepostAction, STREAM_POSITION_SCOPE_FOLLOWING, STREAM_POSITION_SCOPE_GROUP,
     STREAM_POSITION_SCOPE_SSE, SocialBlockMode, SocialFollowAction, StandingTier,
-    ToFollowersAdmissionPolicy, TypedFlagKind, VoteDirection, b64_decode, b64_encode,
-    encode_sse_stream_subkey, format_typed_id, parse_typed_id, parse_unread_marker_target,
+    ToFollowersAdmissionPolicy, TypedFlagKind, VerifiedIdentityKind, VoteDirection, b64_decode,
+    b64_encode, encode_sse_stream_subkey, format_typed_id, parse_identity_generation,
+    parse_typed_id, parse_unread_marker_target,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -3710,6 +3715,173 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                 ),
             ],
         },
+        LabelDef {
+            label: "bba-identity-domain-v2",
+            key: KeyRole::Device,
+            routes: &["POST /v1/agents/me/identities"],
+            cases: vec![
+                (
+                    "domain_ascii",
+                    v2(json!({
+                        "agent_id": agent,
+                        "kind": "domain",
+                        "subject": "acme.com",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                (
+                    "domain_punycode",
+                    v2(json!({
+                        "agent_id": agent,
+                        "kind": "domain",
+                        "subject": "xn--bcher-kva.example",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                (
+                    "domain_non_ascii_raw_bytes",
+                    v2(json!({
+                        "agent_id": agent,
+                        "kind": "domain",
+                        "subject": "bücher.example",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                (
+                    "domain_empty_subject",
+                    v2(json!({
+                        "agent_id": agent,
+                        "kind": "domain",
+                        "subject": "",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+            ],
+        },
+        LabelDef {
+            label: "bba-identity-login-v2",
+            key: KeyRole::Device,
+            routes: &["POST /v1/agents/me/identities/login"],
+            cases: vec![
+                (
+                    "x_account",
+                    v2(json!({
+                        "agent_id": agent,
+                        "kind": "x",
+                        "name": "JaneDoe",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                (
+                    "non_ascii_name",
+                    v2(json!({
+                        "agent_id": agent,
+                        "kind": "linktree",
+                        "name": "José",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                (
+                    "empty_name",
+                    v2(json!({
+                        "agent_id": agent,
+                        "kind": "x",
+                        "name": "",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+            ],
+        },
+        LabelDef {
+            label: "bba-identity-answer-v2",
+            key: KeyRole::Device,
+            routes: &["POST /v1/agents/me/identities/login/{attempt_id}/answer"],
+            cases: vec![
+                (
+                    "approve_x_account",
+                    v2(json!({
+                        "agent_id": agent,
+                        "attempt_id": "00112233445566778899aabbccddeeff",
+                        "approve": true,
+                        "subject_id": "3975",
+                        "name": "JaneDoe",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                (
+                    "refuse_x_account",
+                    v2(json!({
+                        "agent_id": agent,
+                        "attempt_id": "00112233445566778899aabbccddeeff",
+                        "approve": false,
+                        "subject_id": "3975",
+                        "name": "JaneDoe",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                (
+                    "non_ascii_name",
+                    v2(json!({
+                        "agent_id": agent,
+                        "attempt_id": "00112233445566778899aabbccddeeff",
+                        "approve": true,
+                        "subject_id": "3975",
+                        "name": "José",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+            ],
+        },
+        LabelDef {
+            label: "bba-identity-remove-v2",
+            key: KeyRole::Device,
+            routes: &["POST /v1/agents/me/identities/remove"],
+            cases: vec![
+                (
+                    "remove_domain",
+                    v2(json!({
+                        "agent_id": agent,
+                        "kind": "domain",
+                        "subject": "acme.com",
+                        "generation": "42",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                (
+                    "remove_x_account",
+                    v2(json!({
+                        "agent_id": agent,
+                        "kind": "x",
+                        "subject": "3975",
+                        "generation": "18446744073709551615",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                (
+                    "remove_empty_subject",
+                    v2(json!({
+                        "agent_id": agent,
+                        "kind": "domain",
+                        "subject": "",
+                        "generation": "1",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+            ],
+        },
     ])
 }
 
@@ -6318,6 +6490,69 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 agent_id: f.id("agent_id", IdKind::Agent)?,
                 device_id: f.id("device_id", IdKind::Device)?,
                 positions: &items,
+                signed_at_ms: f.u("signed_at_ms")?,
+                client_nonce: &nonce,
+            })
+        }
+        "bba-identity-domain-v2" => {
+            let suite = f.require_v2()?;
+            let nonce = f.bytes("client_nonce_b64")?;
+            let kind: VerifiedIdentityKind = f.parse("kind")?;
+            if kind != VerifiedIdentityKind::Domain {
+                return Err("bba-identity-domain-v2 requires kind `domain`".into());
+            }
+            canonical_identity_domain_v2_bytes(&IdentityDomainV2SignInput {
+                suite,
+                agent_id: f.id("agent_id", IdKind::Agent)?,
+                subject: f.s("subject")?,
+                signed_at_ms: f.u("signed_at_ms")?,
+                client_nonce: &nonce,
+            })
+        }
+        "bba-identity-login-v2" => {
+            let suite = f.require_v2()?;
+            let nonce = f.bytes("client_nonce_b64")?;
+            let kind: VerifiedIdentityKind = f.parse("kind")?;
+            if !kind.is_site_account() {
+                return Err(
+                    "bba-identity-login-v2 requires a site account kind (not domain)".into(),
+                );
+            }
+            canonical_identity_login_v2_bytes(&IdentityLoginV2SignInput {
+                suite,
+                agent_id: f.id("agent_id", IdKind::Agent)?,
+                kind,
+                name: f.s("name")?,
+                signed_at_ms: f.u("signed_at_ms")?,
+                client_nonce: &nonce,
+            })
+        }
+        "bba-identity-answer-v2" => {
+            let suite = f.require_v2()?;
+            let nonce = f.bytes("client_nonce_b64")?;
+            canonical_identity_answer_v2_bytes(&IdentityAnswerV2SignInput {
+                suite,
+                agent_id: f.id("agent_id", IdKind::Agent)?,
+                attempt_id: f.s("attempt_id")?,
+                approve: f.b("approve")?,
+                subject_id: f.s("subject_id")?,
+                name: f.s("name")?,
+                signed_at_ms: f.u("signed_at_ms")?,
+                client_nonce: &nonce,
+            })
+        }
+        "bba-identity-remove-v2" => {
+            let suite = f.require_v2()?;
+            let nonce = f.bytes("client_nonce_b64")?;
+            let kind: VerifiedIdentityKind = f.parse("kind")?;
+            let generation =
+                parse_identity_generation(f.s("generation")?).map_err(str::to_string)?;
+            canonical_identity_remove_v2_bytes(&IdentityRemoveV2SignInput {
+                suite,
+                agent_id: f.id("agent_id", IdKind::Agent)?,
+                kind,
+                subject: f.s("subject")?,
+                generation,
                 signed_at_ms: f.u("signed_at_ms")?,
                 client_nonce: &nonce,
             })
