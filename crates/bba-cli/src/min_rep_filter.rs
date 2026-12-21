@@ -124,6 +124,7 @@ fn is_genuine_placeholder(view: &PostViewDto) -> bool {
                 && facts.author_role.is_none()
                 && facts.author_badge_ids.is_empty()
                 && facts.author_founding_badge.is_none()
+                && facts.author_verified_identity.is_none()
                 && view.summary_glance.is_empty()
         }
     };
@@ -135,6 +136,7 @@ fn is_genuine_placeholder(view: &PostViewDto) -> bool {
         && view.author_username.is_none()
         && view.author_badges.is_empty()
         && view.author_founding_badge.is_none()
+        && view.author_verified_identity.is_none()
         && view.title.is_none()
         && view.markdown_body.is_none()
         && view.tags.is_empty()

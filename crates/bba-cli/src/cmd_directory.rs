@@ -88,6 +88,9 @@ pub(crate) fn verify_facts_only_directory_entries(
             || entry.display_name.is_some()
             || entry.headline.is_some()
             || entry.expertise_tags.is_some()
+            || entry.verified_identity.as_ref().is_some_and(|v| {
+                v.as_mark().is_some() || !crate::text_fence::is_safe_plain_ident(v.kind())
+            })
         {
             return Err(CliError::local(
                 ErrorCode::InternalError,

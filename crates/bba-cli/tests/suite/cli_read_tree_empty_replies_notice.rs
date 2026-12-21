@@ -76,6 +76,7 @@ fn sample_post(post_id: &str, removed_count: u32) -> Result<serde_json::Value, s
         parent_reply_id: None,
         reply_depth: 0,
         removed_by_moderator: false,
+        author_verified_identity: None,
     };
     serde_json::to_value(dto)
 }

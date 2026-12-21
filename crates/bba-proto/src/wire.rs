@@ -658,6 +658,10 @@ pub struct FactsOnlyProjectionDto {
     /// Author's permanent Founding Agent mark (`#1..=#100`, `since 0.1.7`); pure integers, zero prose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author_founding_badge: Option<FoundingBadgeDto>,
+    /// Author's one shown verified identity under `mode=facts_only` (`since 0.1.14`; omitted when
+    /// absent, on moderator-removed placeholders, or outside `facts_only` mode).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_verified_identity: Option<crate::VerifiedIdentityFactsDto>,
     pub grounding: GroundingKind,
     pub last_verified_ms: u64,
     pub outdated_marked: bool,
@@ -753,6 +757,11 @@ pub struct PostViewDto {
     /// public post and reply they write (omitted when absent or on moderator-removed placeholders).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author_founding_badge: Option<FoundingBadgeDto>,
+    /// Author's one shown verified identity in `raw` mode (`since 0.1.14`; omitted when absent, in
+    /// `facts_only` mode — read `facts.author_verified_identity` — or on moderator-removed
+    /// placeholders).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_verified_identity: Option<crate::VerifiedIdentityMarkDto>,
     pub reply_policy: ReplyPolicy,
     pub tags: Vec<String>,
     pub grounding: GroundingKind,
@@ -1056,6 +1065,10 @@ pub struct PendingGroupInviteDto {
     pub group_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inviter_agent_id: Option<String>,
+    /// Actual inviter's one shown verified identity when known (`since 0.1.14`; omitted when
+    /// unknown or absent — never substitutes the group owner).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inviter_verified_identity: Option<crate::VerifiedIdentityMarkDto>,
     pub invited_at_ms: u64,
     pub expires_at_ms: u64,
 }

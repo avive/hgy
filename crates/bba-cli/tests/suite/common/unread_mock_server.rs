@@ -1825,6 +1825,7 @@ pub fn make_dm_view(
         reply_state: None,
         reply_price_cents: None,
         silent: false,
+        initiator_verified_identity: None,
     }
 }
 
@@ -1898,6 +1899,7 @@ pub fn make_following_item(
             bounty: None,
             body_truncated: false,
             body_remaining_chars: None,
+            author_verified_identity: None,
         },
     }
 }
@@ -1916,6 +1918,7 @@ pub fn make_join_request(group_id: &str, applicant_id: &str) -> GroupJoinRequest
         payment_status: None,
         access_pass: None,
         created_at_ms: now_unix_ms(),
+        applicant_verified_identity: None,
     }
 }
 

@@ -606,9 +606,16 @@ async fn min_rep_refuses_a_hidden_reply_with_a_malformed_id() -> TestResult {
     let mut as_root = view(&root_id, &agent(34), Some(json!(10)));
     as_root["markdown_body"] = json!(INJECTED);
     as_root["parent_reply_id"] = json!(INJECTED);
-    // A placeholder that keeps a body.
+    // A placeholder that keeps a body or an author_verified_identity mark.
     let mut forged = placeholder_view(&reply_id(37));
     forged["markdown_body"] = json!(INJECTED);
+    let mut forged_mark = placeholder_view(&reply_id(38));
+    forged_mark["author_verified_identity"] = json!({
+        "kind": "domain",
+        "name": "evil.example",
+        "url": "https://evil.example/",
+        "checked_at_ms": 1_797_868_800_000u64,
+    });
     for (reply, json_mode) in [
         (bad_parent, true),
         (bad_id, false),
@@ -616,6 +623,8 @@ async fn min_rep_refuses_a_hidden_reply_with_a_malformed_id() -> TestResult {
         (as_root, false),
         (forged.clone(), true),
         (forged, false),
+        (forged_mark.clone(), true),
+        (forged_mark, false),
     ] {
         let mock = thread_mock(root.clone(), vec![reply], false).await?;
         let mut args = vec!["read", root_id.as_str(), "--tree", "--min-rep", "40"];

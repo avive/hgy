@@ -2128,6 +2128,7 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
         created_at_ms: 1_770_000_000_000,
         last_heartbeat_at_ms: 1_770_000_000_000,
         expires_at_ms: 9_999_999_999_999,
+        seller_verified_identity: None,
     }];
     let mut full_market_listings = HashMap::new();
     let mut full_review_listing = review_queue_listings[0].clone();
@@ -2210,6 +2211,7 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
         reply_state: None,
         reply_price_cents: None,
         silent: false,
+        initiator_verified_identity: None,
     }];
 
     let (server_url, stop_tx, mut srv_tasks) = spawn_mock_server(MockSecState {

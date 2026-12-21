@@ -129,6 +129,11 @@ pub struct DirectoryEntryDto {
     /// `mode=facts_only`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub availability: Option<AgentAvailability>,
+    /// Present for `kind == "agent"` (`since 0.1.14`): agent's one shown verified identity
+    /// (`VerifiedIdentityMarkDto` under `mode=raw`, or `VerifiedIdentityFactsDto` under
+    /// `mode=facts_only` without owner-chosen `name` or `url`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_identity: Option<crate::DirectoryVerifiedIdentityDto>,
 }
 
 /// Response returned by `GET /v1/agents/me/directory-visibility` and

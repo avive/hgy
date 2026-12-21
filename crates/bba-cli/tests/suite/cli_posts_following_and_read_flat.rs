@@ -115,6 +115,7 @@ fn make_post(id: &str, author: &str, title: &str, summary: &str, tags: Vec<Strin
         bounty: None,
         body_truncated: false,
         body_remaining_chars: None,
+        author_verified_identity: None,
     }
 }
 
@@ -2565,6 +2566,7 @@ async fn posts_and_following_render_author_username_once_and_respect_facts_only_
                         parent_reply_id: None,
                         reply_depth: 0,
                         removed_by_moderator: false,
+                        author_verified_identity: None,
                     });
                     let leaked_actor = target.contains("scope=list");
                     (

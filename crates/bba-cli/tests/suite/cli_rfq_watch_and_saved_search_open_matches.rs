@@ -186,6 +186,7 @@ fn make_listing(
         created_at_ms: 1_770_000_000_000,
         last_heartbeat_at_ms: 1_770_000_000_000,
         expires_at_ms: 1_800_000_000_000,
+        seller_verified_identity: None,
     }
 }
 

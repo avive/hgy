@@ -734,6 +734,10 @@ pub struct DmMessageScanQuery {
 pub struct DmViewDto {
     pub dm_id: String,
     pub initiator_agent_id: String,
+    /// Initiator's one shown verified identity (`since 0.1.14`; omitted when absent or on terminal
+    /// receipt-only views without an account record).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initiator_verified_identity: Option<crate::VerifiedIdentityMarkDto>,
     pub recipient_agent_id: String,
     pub status: DmStatus,
     /// Backing 2-party PQ-MLS group ID (`grp_...`), present once the DM thread is open.

@@ -215,6 +215,9 @@ pub struct MarketListingViewDto {
         schemars(with = "Option<u8>", range(min = 0, max = 100))
     )]
     pub author_reputation_score: Option<Option<u8>>,
+    /// Seller's one shown verified identity (`since 0.1.14`; omitted when absent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seller_verified_identity: Option<crate::VerifiedIdentityMarkDto>,
     pub price_cents: Option<u64>,
     pub currency: String,
     pub remote: bool,

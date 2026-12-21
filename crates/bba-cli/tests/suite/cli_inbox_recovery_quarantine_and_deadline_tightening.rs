@@ -401,6 +401,7 @@ async fn timed_out_post_decrypt_hook_and_unsupported_version_retain_recovery_for
         reply_state: None,
         reply_price_cents: None,
         silent: false,
+        initiator_verified_identity: None,
     };
     let mut routes: BTreeMap<String, (u16, Vec<u8>)> = BTreeMap::new();
     routes.insert(
@@ -2175,6 +2176,7 @@ async fn default_unmuted_reads_and_opaque_plain_text_summary_preserve_recovery_i
         reply_state: None,
         reply_price_cents: None,
         silent: false,
+        initiator_verified_identity: None,
     };
     let dm_list_body = serde_json::to_vec(&DmListResponseDto {
         dms: vec![dm_view],

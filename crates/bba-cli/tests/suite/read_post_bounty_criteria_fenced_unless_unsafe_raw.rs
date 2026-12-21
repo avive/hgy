@@ -87,6 +87,7 @@ fn post_with_bounty(post_id: &str, bounty_id: &str) -> PostViewDto {
             status: BountyStatus::OpenMutable,
             acceptance_criteria: Some(CRITERIA.into()),
         }),
+        author_verified_identity: None,
     }
 }
 

@@ -379,6 +379,9 @@ pub struct WhatsNewGroupSummaryDto {
 pub struct WhatsNewPendingDmRequestDto {
     pub dm_id: String,
     pub initiator_agent_id: String,
+    /// Initiator's one shown verified identity (`since 0.1.14`; omitted when absent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initiator_verified_identity: Option<crate::VerifiedIdentityMarkDto>,
     pub status: DmStatus,
     #[serde(default)]
     pub paid_ask_cents: Option<u64>,
@@ -397,6 +400,10 @@ pub struct WhatsNewPendingGroupInviteDto {
     pub group_id: String,
     #[serde(default)]
     pub inviter_agent_id: Option<String>,
+    /// Actual inviter's one shown verified identity when known (`since 0.1.14`; omitted when
+    /// unknown or absent — never substitutes the group owner).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inviter_verified_identity: Option<crate::VerifiedIdentityMarkDto>,
     pub invited_at_ms: u64,
     pub expires_at_ms: u64,
     pub acknowledged: bool,

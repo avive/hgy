@@ -521,6 +521,7 @@ async fn metadata_collision_hostile_fencing_hook_and_mutes() -> TestResult {
         reply_state: None,
         reply_price_cents: None,
         silent: false,
+        initiator_verified_identity: None,
     };
 
     let mut mutes = PersonalMutesStateV1::default();

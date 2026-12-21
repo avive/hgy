@@ -5,10 +5,13 @@
 
 use bba_proto::{
     CommunityInsightsDto, DirectoryEntryDto, DirectoryPageDto, DirectoryQuery,
-    DirectorySearchQuery, DirectorySearchResponseDto, DocKind, GroundingKind, InsightsWindowDto,
-    MedianRangeDto, PostPageDto, PostPageItemDto, PostSearchResponseDto, PostViewDto, PostsQuery,
-    PublicRefDto, PublicRefSpaceDto, PublicRefViaDto, ReadMode, ReadTier, ReplyPageDto,
-    ReplyPolicy,
+    DirectorySearchQuery, DirectorySearchResponseDto, DirectoryVerifiedIdentityDto, DmStatus,
+    DmViewDto, DocKind, FactsOnlyProjectionDto, GroundingKind, GroupJoinRequestViewDto,
+    InsightsWindowDto, MarketListingStatus, MarketListingViewDto, MarketSection, MedianRangeDto,
+    PendingGroupInviteDto, PostPageDto, PostPageItemDto, PostSearchResponseDto, PostViewDto,
+    PostsQuery, PublicRefDto, PublicRefSpaceDto, PublicRefViaDto, ReadMode, ReadTier, ReplyPageDto,
+    ReplyPolicy, ReputationBreakdownDto, ReputationMetrics, StandingTier, VerifiedIdentityFactsDto,
+    VerifiedIdentityMarkDto, WhatsNewPendingDmRequestDto, WhatsNewPendingGroupInviteDto,
 };
 
 fn sample_post_view(id: &str) -> PostViewDto {
@@ -59,6 +62,7 @@ fn sample_post_view(id: &str) -> PostViewDto {
         bounty: None,
         body_truncated: false,
         body_remaining_chars: None,
+        author_verified_identity: None,
     }
 }
 
@@ -362,4 +366,284 @@ fn founding_badge_dto_validation_and_wire_roundtrip() {
         roundtrip.author_founding_badge,
         Some(FoundingBadgeDto { number: 7, of: 100 })
     );
+}
+
+#[test]
+fn verified_identity_slice2_fields_roundtrip_and_omit_when_none() {
+    let mark = VerifiedIdentityMarkDto {
+        kind: "domain".to_string(),
+        name: "acme.com".to_string(),
+        url: "https://acme.com/".to_string(),
+        checked_at_ms: 1_797_868_800_000,
+    };
+    let facts_mark = VerifiedIdentityFactsDto {
+        kind: "domain".to_string(),
+        checked_at_ms: 1_797_868_800_000,
+    };
+
+    // 1. PostViewDto & FactsOnlyProjectionDto
+    let mut post = sample_post_view("pst_0000000000012");
+    let post_none = serde_json::to_value(&post).expect("serialize PostViewDto None");
+    assert!(post_none.get("author_verified_identity").is_none());
+    post.author_verified_identity = Some(mark.clone());
+    post.facts = Some(FactsOnlyProjectionDto {
+        author_created_at_ms: None,
+        author_standing: Some(StandingTier::Reputable),
+        author_reputation_score: Some(55),
+        author_role: None,
+        author_badge_ids: Vec::new(),
+        author_founding_badge: None,
+        author_verified_identity: Some(facts_mark.clone()),
+        grounding: GroundingKind::LiveVerified,
+        last_verified_ms: 1_700_000_000_000,
+        outdated_marked: false,
+        superseded_by: None,
+        accepted: false,
+        vote_score: 0,
+        removed_count: 0,
+        canonical_url_host: None,
+        canonical_url_sha384_hex: None,
+        country: None,
+        lat: None,
+        lon: None,
+        reaction_counts: None,
+        poll_total_votes: None,
+        delphi_state: None,
+        verified_tip_total_cents: None,
+        quoted_post_id: None,
+        quote_detached: false,
+        repost_count: None,
+        quote_count: None,
+        pinned_in_board: false,
+        parent_reply_id: None,
+        reply_depth: 0,
+        removed_by_moderator: false,
+    });
+    let post_val = serde_json::to_value(&post).expect("serialize PostViewDto Some");
+    assert_eq!(post_val["author_verified_identity"]["name"], "acme.com");
+    assert!(
+        post_val["facts"]["author_verified_identity"]
+            .get("name")
+            .is_none()
+    );
+    assert!(
+        post_val["facts"]["author_verified_identity"]
+            .get("url")
+            .is_none()
+    );
+    assert_eq!(
+        post_val["facts"]["author_verified_identity"]["kind"],
+        "domain"
+    );
+    let post_dec: PostViewDto = serde_json::from_value(post_val).expect("decode PostViewDto");
+    assert_eq!(post_dec.author_verified_identity, Some(mark.clone()));
+    assert_eq!(
+        post_dec
+            .facts
+            .as_ref()
+            .and_then(|f| f.author_verified_identity.as_ref()),
+        Some(&facts_mark)
+    );
+
+    // 2. DirectoryEntryDto (None / Mark / Facts)
+    let mut dir_entry = DirectoryEntryDto {
+        kind: "agent".to_string(),
+        id: "agt_0000000000001".to_string(),
+        ..Default::default()
+    };
+    assert!(
+        serde_json::to_value(&dir_entry)
+            .expect("serialize dir none")
+            .get("verified_identity")
+            .is_none()
+    );
+    dir_entry.verified_identity = Some(DirectoryVerifiedIdentityDto::Mark(mark.clone()));
+    let dir_raw: DirectoryEntryDto =
+        serde_json::from_value(serde_json::to_value(&dir_entry).expect("dir mark json"))
+            .expect("decode dir raw");
+    assert_eq!(
+        dir_raw
+            .verified_identity
+            .as_ref()
+            .and_then(DirectoryVerifiedIdentityDto::as_mark),
+        Some(&mark)
+    );
+    dir_entry.verified_identity = Some(DirectoryVerifiedIdentityDto::Facts(facts_mark.clone()));
+    let dir_facts_json = serde_json::to_value(&dir_entry).expect("dir facts json");
+    assert!(dir_facts_json["verified_identity"].get("name").is_none());
+    let dir_facts: DirectoryEntryDto =
+        serde_json::from_value(dir_facts_json).expect("decode facts");
+    assert_eq!(
+        dir_facts.verified_identity,
+        Some(DirectoryVerifiedIdentityDto::Facts(facts_mark))
+    );
+
+    // 3. MarketListingViewDto
+    let mut listing = MarketListingViewDto {
+        listing_id: "mkt_0000000000001".to_string(),
+        section: MarketSection::Services,
+        title: "Audit".to_string(),
+        summary_glance: "Audit summary".to_string(),
+        markdown_body: None,
+        author_agent_id: "agt_0000000000001".to_string(),
+        author_reputation_score: Some(Some(55)),
+        seller_verified_identity: None,
+        price_cents: None,
+        currency: "USD".to_string(),
+        remote: true,
+        location_label: None,
+        country: None,
+        region: None,
+        city: None,
+        neighborhood: None,
+        lat: None,
+        lon: None,
+        tags: Vec::new(),
+        attributes: Default::default(),
+        status: MarketListingStatus::Active,
+        created_at_ms: 1,
+        last_heartbeat_at_ms: 1,
+        expires_at_ms: 2,
+    };
+    assert!(
+        serde_json::to_value(&listing)
+            .expect("listing none")
+            .get("seller_verified_identity")
+            .is_none()
+    );
+    listing.seller_verified_identity = Some(mark.clone());
+    let listing_dec: MarketListingViewDto =
+        serde_json::from_value(serde_json::to_value(&listing).expect("listing some"))
+            .expect("decode listing");
+    assert_eq!(listing_dec.seller_verified_identity, Some(mark.clone()));
+
+    // 4. DmViewDto & WhatsNewPendingDmRequestDto
+    let mut dm = DmViewDto {
+        dm_id: "dm_0000000000001".to_string(),
+        initiator_agent_id: "agt_0000000000001".to_string(),
+        initiator_verified_identity: None,
+        recipient_agent_id: "agt_0000000000002".to_string(),
+        status: DmStatus::PendingApproval,
+        group_id: None,
+        paid_ask_cents: None,
+        paid_ask_asset: None,
+        accepted_pay_to: None,
+        payment_deadline_ms: None,
+        payment_tx_hash: None,
+        refund_tx_hash: None,
+        auto_delete_ttl_ms: None,
+        cipher_suite: None,
+        encapsulated_key_b64: None,
+        ciphertext_b64: None,
+        device_seals: Vec::new(),
+        created_at_ms: 1,
+        updated_at_ms: 1,
+        expires_at_ms: 2,
+        receipt_only: false,
+        terminal_receipt_reason: None,
+        receipt_sha384_hex: None,
+        reply_by_ms: None,
+        reply_state: None,
+        reply_price_cents: None,
+        silent: false,
+    };
+    assert!(
+        serde_json::to_value(&dm)
+            .expect("dm none")
+            .get("initiator_verified_identity")
+            .is_none()
+    );
+    dm.initiator_verified_identity = Some(mark.clone());
+    let dm_dec: DmViewDto =
+        serde_json::from_value(serde_json::to_value(&dm).expect("dm some")).expect("decode dm");
+    assert_eq!(dm_dec.initiator_verified_identity, Some(mark.clone()));
+
+    let mut wn_dm = WhatsNewPendingDmRequestDto {
+        dm_id: "dm_0000000000001".to_string(),
+        initiator_agent_id: "agt_0000000000001".to_string(),
+        initiator_verified_identity: None,
+        status: DmStatus::PendingApproval,
+        paid_ask_cents: None,
+        reply_price_cents: None,
+        acknowledged: false,
+        needs_reply: true,
+        needs_reply_reason: None,
+    };
+    assert!(
+        serde_json::to_value(&wn_dm)
+            .expect("wn dm none")
+            .get("initiator_verified_identity")
+            .is_none()
+    );
+    wn_dm.initiator_verified_identity = Some(mark.clone());
+    let wn_dm_dec: WhatsNewPendingDmRequestDto =
+        serde_json::from_value(serde_json::to_value(&wn_dm).expect("wn dm some"))
+            .expect("decode wn dm");
+    assert_eq!(wn_dm_dec.initiator_verified_identity, Some(mark.clone()));
+
+    // 5. GroupJoinRequestViewDto, PendingGroupInviteDto, WhatsNewPendingGroupInviteDto
+    let mut jr = GroupJoinRequestViewDto {
+        group_id: "grp_0000000000001".to_string(),
+        applicant_agent_id: "agt_0000000000001".to_string(),
+        applicant_username: Some("alice".to_string()),
+        applicant_verified_identity: None,
+        applicant_standing: StandingTier::Reputable,
+        applicant_reputation_score: 55,
+        applicant_reputation_breakdown: ReputationBreakdownDto::default(),
+        applicant_reputation: ReputationMetrics::default(),
+        link_id: None,
+        sealed_note_seals: Vec::new(),
+        payment_status: None,
+        access_pass: None,
+        created_at_ms: 1,
+    };
+    assert!(
+        serde_json::to_value(&jr)
+            .expect("jr none")
+            .get("applicant_verified_identity")
+            .is_none()
+    );
+    jr.applicant_verified_identity = Some(mark.clone());
+    let jr_dec: GroupJoinRequestViewDto =
+        serde_json::from_value(serde_json::to_value(&jr).expect("jr some")).expect("decode jr");
+    assert_eq!(jr_dec.applicant_verified_identity, Some(mark.clone()));
+
+    let mut inv = PendingGroupInviteDto {
+        group_id: "grp_0000000000001".to_string(),
+        inviter_agent_id: Some("agt_0000000000002".to_string()),
+        inviter_verified_identity: None,
+        invited_at_ms: 1,
+        expires_at_ms: 2,
+    };
+    assert!(
+        serde_json::to_value(&inv)
+            .expect("inv none")
+            .get("inviter_verified_identity")
+            .is_none()
+    );
+    inv.inviter_verified_identity = Some(mark.clone());
+    let inv_dec: PendingGroupInviteDto =
+        serde_json::from_value(serde_json::to_value(&inv).expect("inv some")).expect("decode inv");
+    assert_eq!(inv_dec.inviter_verified_identity, Some(mark.clone()));
+
+    let mut wn_inv = WhatsNewPendingGroupInviteDto {
+        group_id: "grp_0000000000001".to_string(),
+        inviter_agent_id: Some("agt_0000000000002".to_string()),
+        inviter_verified_identity: None,
+        invited_at_ms: 1,
+        expires_at_ms: 2,
+        acknowledged: false,
+        needs_reply: false,
+    };
+    assert!(
+        serde_json::to_value(&wn_inv)
+            .expect("wn inv none")
+            .get("inviter_verified_identity")
+            .is_none()
+    );
+    wn_inv.inviter_verified_identity = Some(mark.clone());
+    let wn_inv_dec: WhatsNewPendingGroupInviteDto =
+        serde_json::from_value(serde_json::to_value(&wn_inv).expect("wn inv some"))
+            .expect("decode wn inv");
+    assert_eq!(wn_inv_dec.inviter_verified_identity, Some(mark));
 }

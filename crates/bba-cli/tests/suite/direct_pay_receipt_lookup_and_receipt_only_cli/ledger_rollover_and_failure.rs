@@ -103,6 +103,7 @@ async fn headerless_dm_refund_and_settle_choose_command_specific_tx_hash_fallbac
                         reply_state: None,
                         reply_price_cents: None,
                         silent: false,
+                        initiator_verified_identity: None,
                     }
                 } else {
                     DmViewDto {
@@ -132,6 +133,7 @@ async fn headerless_dm_refund_and_settle_choose_command_specific_tx_hash_fallbac
                         reply_state: None,
                         reply_price_cents: None,
                         silent: false,
+                        initiator_verified_identity: None,
                     }
                 };
                 let body = serde_json::to_string(&dto).unwrap_or_default();
@@ -358,6 +360,7 @@ async fn post_200_spend_ledger_write_failure_preserves_receipt_evidence_for_dm_a
                         reply_state: None,
                         reply_price_cents: None,
                         silent: false,
+                        initiator_verified_identity: None,
                     };
                     (
                         format!("PAYMENT-RESPONSE: {dm_pr}\r\n"),

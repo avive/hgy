@@ -1125,6 +1125,7 @@ pub(crate) fn validate_facts_only_view(post: &PostViewDto) -> Result<(), CliErro
         || post.lat.is_some()
         || post.lon.is_some()
         || post.moderation_status.is_some()
+        || post.author_verified_identity.is_some()
         || post.body_truncated
         || post.body_remaining_chars.is_some()
     {
@@ -1202,6 +1203,10 @@ pub(crate) fn validate_facts_only_view(post: &PostViewDto) -> Result<(), CliErro
             .is_some_and(|cc| !bba_proto::is_valid_iso3166_alpha2(cc))
         || !facts_geo_valid
         || facts.author_reputation_score.is_some_and(|s| s > 100)
+        || facts
+            .author_verified_identity
+            .as_ref()
+            .is_some_and(|v| !crate::text_fence::is_safe_plain_ident(&v.kind))
         || post
             .quoted_post_id
             .as_deref()

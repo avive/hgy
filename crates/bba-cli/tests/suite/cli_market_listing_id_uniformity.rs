@@ -140,6 +140,7 @@ async fn market_commands_accept_positional_id_and_listing_uniformly_and_reject_c
         created_at_ms: 1_765_000_000_000,
         last_heartbeat_at_ms: 1_765_000_000_000,
         expires_at_ms: 1_900_000_000_000,
+        seller_verified_identity: None,
     };
     let (server_url, stop_tx, mut tasks) = spawn_listing_get_mock(listing_view).await?;
 

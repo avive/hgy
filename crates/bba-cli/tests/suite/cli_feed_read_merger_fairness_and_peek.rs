@@ -204,6 +204,7 @@ fn make_post_item(
             bounty: None,
             body_truncated: false,
             body_remaining_chars: None,
+            author_verified_identity: None,
         },
     }
 }
@@ -2288,6 +2289,7 @@ async fn feed_read_h5_catchup_unexpired_timed_dm_prints_once_without_skipping_no
                             reply_state: None,
                             reply_price_cents: None,
                             silent: false,
+                            initiator_verified_identity: None,
                         }],
                         next_cursor: None,
                     })
@@ -5014,6 +5016,7 @@ async fn feed_read_screens_cached_group_messages_with_post_decrypt_and_fences_un
                             reply_state: None,
                             reply_price_cents: None,
                             silent: false,
+                            initiator_verified_identity: None,
                         }],
                         next_cursor: None,
                     })

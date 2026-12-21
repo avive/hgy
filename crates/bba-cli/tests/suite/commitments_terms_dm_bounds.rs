@@ -180,6 +180,7 @@ fn make_dm(
         reply_state: None,
         reply_price_cents: None,
         silent: false,
+        initiator_verified_identity: None,
     }
 }
 

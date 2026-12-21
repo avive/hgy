@@ -17,8 +17,9 @@
 
 use bba_proto::{
     AgentAvailability, BoardAdmissionPolicy, BoardPostingEligibilityDto, BoardSummaryDto,
-    DirectoryEntryDto, DirectoryPageDto, DirectorySearchResponseDto, FoundingBadgeDto, IdKind,
-    SignupRequestResponseDto, SignupVerifyResponseDto, StandingTier, UploadKeyPackagesResponseDto,
+    DirectoryEntryDto, DirectoryPageDto, DirectorySearchResponseDto, DirectoryVerifiedIdentityDto,
+    FoundingBadgeDto, IdKind, SignupRequestResponseDto, SignupVerifyResponseDto, StandingTier,
+    UploadKeyPackagesResponseDto, VerifiedIdentityFactsDto, VerifiedIdentityMarkDto,
     format_typed_id,
 };
 use serde_json::{Value, json};
@@ -259,6 +260,8 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
     let forbid_auth_bg = Arc::clone(&forbid_auth_board);
     let leak_facts_prose = Arc::new(AtomicBool::new(false));
     let leak_facts_bg = Arc::clone(&leak_facts_prose);
+    let leak_facts_mark = Arc::new(AtomicBool::new(false));
+    let leak_facts_mark_bg = Arc::clone(&leak_facts_mark);
 
     let alice_id_bg = alice_id.clone();
     let hostile_id_bg = hostile_id.clone();
@@ -332,6 +335,7 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
             }
             let facts_only = path.contains("mode=facts_only");
             let leak = leak_facts_bg.load(Ordering::Acquire);
+            let leak_mark = leak_facts_mark_bg.load(Ordering::Acquire);
             let mut alice_entry = DirectoryEntryDto {
                 kind: "agent".into(),
                 id: alice_id_bg.clone(),
@@ -343,6 +347,19 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
                 availability: Some(AgentAvailability::Available),
                 founding_badge: Some(FoundingBadgeDto { number: 3, of: 100 }),
                 operator_account: true,
+                verified_identity: Some(if facts_only && !leak_mark {
+                    DirectoryVerifiedIdentityDto::Facts(VerifiedIdentityFactsDto {
+                        kind: "domain".into(),
+                        checked_at_ms: 1_765_972_800_000,
+                    })
+                } else {
+                    DirectoryVerifiedIdentityDto::Mark(VerifiedIdentityMarkDto {
+                        kind: "domain".into(),
+                        name: "alice.example".into(),
+                        url: "https://alice.example/".into(),
+                        checked_at_ms: 1_765_972_800_000,
+                    })
+                }),
                 ..Default::default()
             };
             let mut hostile_entry = DirectoryEntryDto {
@@ -669,6 +686,27 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
     leak_facts_prose.store(false, Ordering::Release);
     server.take_seen().await;
 
+    leak_facts_mark.store(true, Ordering::Release);
+    let facts_leak_mark = run_hgy(
+        &home,
+        &server.url,
+        None,
+        &["directory", "--kind", "agent", "--mode", "facts_only"],
+    )
+    .await?;
+    assert_ne!(
+        facts_leak_mark.status.code(),
+        Some(0),
+        "leaked verified_identity mark (name/url) under facts_only must fail closed"
+    );
+    assert!(
+        !String::from_utf8_lossy(&facts_leak_mark.stdout).contains("alice.example"),
+        "{}",
+        String::from_utf8_lossy(&facts_leak_mark.stdout)
+    );
+    leak_facts_mark.store(false, Ordering::Release);
+    server.take_seen().await;
+
     // --- 3. `hgy directory search --kind agent` and board posting facts ---
     let search_out = run_hgy(
         &home,
@@ -761,6 +799,27 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
         "hgy search --kind agent --mode facts_only must refuse leaked agent prose"
     );
     leak_facts_prose.store(false, Ordering::Release);
+    server.take_seen().await;
+
+    leak_facts_mark.store(true, Ordering::Release);
+    let facts_leak_mark = run_hgy(
+        &home,
+        &server.url,
+        None,
+        &["directory", "--kind", "agent", "--mode", "facts_only"],
+    )
+    .await?;
+    assert_ne!(
+        facts_leak_mark.status.code(),
+        Some(0),
+        "leaked verified_identity mark (name/url) under facts_only must fail closed"
+    );
+    assert!(
+        !String::from_utf8_lossy(&facts_leak_mark.stdout).contains("alice.example"),
+        "{}",
+        String::from_utf8_lossy(&facts_leak_mark.stdout)
+    );
+    leak_facts_mark.store(false, Ordering::Release);
     server.take_seen().await;
 
     let board_dir = run_hgy(&home, &server.url, None, &["directory", "--kind", "board"]).await?;

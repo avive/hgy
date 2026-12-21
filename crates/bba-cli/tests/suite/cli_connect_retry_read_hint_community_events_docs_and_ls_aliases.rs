@@ -384,6 +384,7 @@ async fn read_emits_tier_full_hint_only_when_body_truncated() -> TestResult {
                 parent_reply_id: None,
                 reply_depth: 0,
                 removed_by_moderator: false,
+                author_verified_identity: None,
             };
             let val = serde_json::to_value(dto).unwrap();
             write_http_json(&mut stream, "200 OK", &val).await;

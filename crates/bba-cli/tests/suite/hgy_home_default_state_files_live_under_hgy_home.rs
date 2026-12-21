@@ -184,6 +184,7 @@ fn sample_following_post(now_ms: u64, evt_raw: u64, post_raw: u64) -> PostPageIt
             bounty: None,
             body_truncated: false,
             body_remaining_chars: None,
+            author_verified_identity: None,
         },
     }
 }

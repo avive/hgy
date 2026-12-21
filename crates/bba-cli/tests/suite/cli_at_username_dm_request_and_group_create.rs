@@ -296,6 +296,7 @@ async fn dm_request_and_group_create_resolve_at_username_and_sign_canonical_ids(
                         reply_state: None,
                         reply_price_cents: None,
                         silent: false,
+                        initiator_verified_identity: None,
                     };
                     (200u16, serde_json::to_vec(&view).unwrap_or_default())
                 }

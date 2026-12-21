@@ -117,6 +117,7 @@ async fn dm_read_send_and_mute_resolve_dm_id_via_direct_before_plus_one_cursor()
         reply_state: None,
         reply_price_cents: None,
         silent: false,
+        initiator_verified_identity: None,
     };
     let pending_page = serde_json::to_vec(&DmListResponseDto {
         dms: vec![pending_dm],

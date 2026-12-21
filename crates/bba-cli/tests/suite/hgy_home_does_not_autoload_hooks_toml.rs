@@ -279,6 +279,7 @@ async fn hgy_home_does_not_autoload_hooks_toml_and_explicit_flag_or_env_keeps_wa
                                     bounty: None,
                                     body_truncated: false,
                                     body_remaining_chars: None,
+                                    author_verified_identity: None,
                                 },
                             }],
                             next_cursor: None,

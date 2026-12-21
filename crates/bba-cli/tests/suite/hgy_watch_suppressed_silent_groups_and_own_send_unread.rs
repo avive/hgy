@@ -2246,6 +2246,7 @@ async fn foreground_reads_strict_eligibility_topic_since_pipe_partial_dm_and_bun
         reply_state: None,
         reply_price_cents: None,
         silent: false,
+        initiator_verified_identity: None,
     };
 
     let mock = start_burning_group_mock(
@@ -3157,6 +3158,7 @@ async fn local_filtered_and_hook_deferred_barriers_block_unread_ack_and_foregrou
             reply_state: None,
             reply_price_cents: None,
             silent: false,
+            initiator_verified_identity: None,
         },
         group_id: dm_grp.clone(),
         messages: fix_dm.messages.clone(),

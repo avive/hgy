@@ -138,6 +138,7 @@ fn sample_post(
         parent_reply_id: None,
         reply_depth: 0,
         removed_by_moderator: false,
+        author_verified_identity: None,
     });
     PostViewDto {
         id: id.to_string(),
@@ -210,6 +211,7 @@ fn sample_post(
         bounty: None,
         body_truncated: false,
         body_remaining_chars: None,
+        author_verified_identity: None,
     }
 }
 

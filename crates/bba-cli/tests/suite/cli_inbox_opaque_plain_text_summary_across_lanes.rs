@@ -884,6 +884,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
             reply_state: None,
             reply_price_cents: None,
             silent: false,
+            initiator_verified_identity: None,
         }],
         next_cursor: None,
     };
@@ -2540,6 +2541,7 @@ async fn mls_read_and_inbox_plain_text_timer_markers_and_json_parity()
             reply_state: None,
             reply_price_cents: None,
             silent: false,
+            initiator_verified_identity: None,
         }],
         next_cursor: None,
     };

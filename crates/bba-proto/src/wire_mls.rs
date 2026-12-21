@@ -1121,6 +1121,9 @@ pub struct GroupJoinRequestViewDto {
     pub applicant_agent_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub applicant_username: Option<String>,
+    /// Applicant's one shown verified identity (`since 0.1.14`; omitted when absent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applicant_verified_identity: Option<crate::VerifiedIdentityMarkDto>,
     pub applicant_standing: StandingTier,
     /// Applicant's live unified 0–100 reputation score computed strictly from `applicant_reputation`.
     #[cfg_attr(feature = "json-schema", schemars(range(min = 0, max = 100)))]

@@ -136,6 +136,7 @@ fn make_post_view(spec: SamplePost<'_>) -> PostViewDto {
         removed_by_moderator: false,
         body_truncated: false,
         body_remaining_chars: None,
+        author_verified_identity: None,
     }
 }
 

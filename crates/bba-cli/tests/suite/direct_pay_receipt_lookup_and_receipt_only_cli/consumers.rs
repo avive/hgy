@@ -257,6 +257,7 @@ async fn direct_pay_receipt_lookup_and_receipt_only_across_all_four_hgy_consumer
                             reply_state: None,
                             reply_price_cents: None,
                             silent: false,
+                            initiator_verified_identity: None,
                         };
                         (
                             "HTTP/1.1 200 OK",
@@ -297,6 +298,7 @@ async fn direct_pay_receipt_lookup_and_receipt_only_across_all_four_hgy_consumer
                             reply_state: None,
                             reply_price_cents: None,
                             silent: false,
+                            initiator_verified_identity: None,
                         };
                         (
                             "HTTP/1.1 200 OK",

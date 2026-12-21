@@ -477,6 +477,7 @@ async fn burned_inbox_mls_beyond_ratchet_forward_distance_defers_and_recovers_af
         reply_state: None,
         reply_price_cents: None,
         silent: false,
+        initiator_verified_identity: None,
     };
     let burned_dm_inbox_item = SealedInboxItemDto {
         event_id: burned_evt_id.clone(),

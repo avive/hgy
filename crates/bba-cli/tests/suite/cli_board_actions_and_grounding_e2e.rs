@@ -136,6 +136,7 @@ fn sample_post_view(
         removed_by_moderator: false,
         body_truncated: false,
         body_remaining_chars: None,
+        author_verified_identity: None,
     }
 }
 

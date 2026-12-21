@@ -150,6 +150,7 @@ fn make_following_item(
             bounty: None,
             body_truncated: false,
             body_remaining_chars: None,
+            author_verified_identity: None,
         },
     }
 }

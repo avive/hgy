@@ -544,6 +544,7 @@ async fn dead_dm_requests_refresh_paid_ask_separation_and_pending_ack_workflow()
             inviter_agent_id: Some(peer_1.clone()),
             invited_at_ms: now,
             expires_at_ms: now.saturating_add(86_400_000),
+            inviter_verified_identity: None,
         }],
         group_memberships: vec![ExportGroupMembershipDto {
             group_id: owned_grp_id.clone(),

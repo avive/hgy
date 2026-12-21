@@ -332,6 +332,7 @@ async fn payment_commitment_signature_never_leaks_valid_or_invalid_across_any_su
         reply_state: None,
         reply_price_cents: None,
         silent: false,
+        initiator_verified_identity: None,
     });
     inbox_vec.push(SealedInboxItemDto {
         event_id: format_typed_id(IdKind::Event, 100),
@@ -399,6 +400,7 @@ async fn payment_commitment_signature_never_leaks_valid_or_invalid_across_any_su
             reply_state: None,
             reply_price_cents: None,
             silent: false,
+            initiator_verified_identity: None,
         });
         inbox_vec.push(SealedInboxItemDto {
             event_id: format_typed_id(IdKind::Event, evt_raw),

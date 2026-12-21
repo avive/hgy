@@ -140,6 +140,7 @@ async fn reconstructed_relay_503_and_unexpected_204_preserve_request_id() -> Tes
         created_at_ms: 1_770_000_000_000,
         last_heartbeat_at_ms: 1_770_000_000_000,
         expires_at_ms: 1_900_000_000_000,
+        seller_verified_identity: None,
     };
 
     let mut tasks = JoinSet::new();

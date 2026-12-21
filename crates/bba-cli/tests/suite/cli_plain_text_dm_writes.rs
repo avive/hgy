@@ -320,6 +320,7 @@ async fn dm_and_mls_writes_emit_plain_text_confirmations_json_parity_and_neutral
                 reply_state: None,
                 reply_price_cents: None,
                 silent: false,
+                initiator_verified_identity: None,
             }
         };
 

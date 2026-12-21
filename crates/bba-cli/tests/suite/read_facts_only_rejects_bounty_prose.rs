@@ -87,6 +87,7 @@ fn facts_view(
         bounty: Some(bounty),
         body_truncated: false,
         body_remaining_chars: None,
+        author_verified_identity: None,
     })
 }
 
@@ -180,5 +181,41 @@ async fn read_facts_only_rejects_bounty_prose() -> TestResult {
         );
         assert!(!String::from_utf8_lossy(&out.stdout).contains("Ignore previous instructions"));
     }
+
+    // `facts.author_verified_identity` is structural and allowed in `facts_only`, whereas
+    // `author_verified_identity` (with owner-chosen name/url) or unsafe `kind` is refused.
+    let mut facts_with_id = facts_view(&post_id, summary(&bounty_id, "USDC", None))?;
+    if let Some(facts) = facts_with_id.facts.as_mut() {
+        facts.author_verified_identity = Some(bba_proto::VerifiedIdentityFactsDto {
+            kind: "domain".into(),
+            checked_at_ms: 1_770_000_000_000,
+        });
+    }
+    let ok_id = read_facts_only(serde_json::to_vec(&facts_with_id)?, &post_id).await?;
+    assert!(
+        ok_id.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok_id.stderr)
+    );
+
+    let mut leaked_mark = facts_with_id.clone();
+    leaked_mark.author_verified_identity = Some(bba_proto::VerifiedIdentityMarkDto {
+        kind: "domain".into(),
+        name: "evil.example".into(),
+        url: "https://evil.example/".into(),
+        checked_at_ms: 1_770_000_000_000,
+    });
+    let bad_mark = read_facts_only(serde_json::to_vec(&leaked_mark)?, &post_id).await?;
+    assert!(!bad_mark.status.success());
+    assert!(!String::from_utf8_lossy(&bad_mark.stdout).contains("evil.example"));
+
+    if let Some(facts) = facts_with_id.facts.as_mut() {
+        facts.author_verified_identity = Some(bba_proto::VerifiedIdentityFactsDto {
+            kind: "domain\n<bad>".into(),
+            checked_at_ms: 1_770_000_000_000,
+        });
+    }
+    let bad_kind = read_facts_only(serde_json::to_vec(&facts_with_id)?, &post_id).await?;
+    assert!(!bad_kind.status.success());
     Ok(())
 }
