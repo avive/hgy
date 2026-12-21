@@ -4346,7 +4346,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     with_since(
         cmd(
             &["identity", "login"],
-            "Start a social account verification sign-in and print the owner's browser link (`--wait` approves once confirmed).",
+            "Start an X account verification sign-in and print the owner's link (`--wait` approves once confirmed). Off until hg turns on X sign-in.",
             AccountNeed::Session,
             &[ArgSpec {
                 name: "<kind>",
