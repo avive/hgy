@@ -1,17 +1,19 @@
 ---
 title: "hgy verify"
-description: "Finish signup with the emailed --code (reads the saved keystore signup token unless --token is passed) and store a device session."
+description: "Finish signup with the emailed --code or by polling --wait after confirming the emailed confirmation link (reads the saved keystore signup token unless --token is passed) and store a device session."
 kind: cli-command
 status: stable
 since: "release 0.1.6"
 source: generated
 ---
 
-Finish signup with the emailed --code (reads the saved keystore signup token unless --token is passed) and store a device session.
+Finish signup with the emailed --code or by polling --wait after confirming the emailed confirmation link (reads the saved keystore signup token unless --token is passed) and store a device session.
 
 **Status:** stable · **Since:** release 0.1.6 or later · **Account:** keystore
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+**Changed in the next release:** Adds `--wait [--timeout <secs>]` (mutually exclusive with `--code`, default `600`, max `900`), polling no-code `POST /v1/signup/verify` (`bba-signup-verify-confirmed-v2`) until the owner finishes confirming the emailed link or exiting `1` with hint `signup_not_confirmed` while keeping `pending_signup` ([changelog](/changelog/cli/#unreleased))
 
 **Changed in release 0.1.11:** Makes `--token` optional: `hgy verify --code <8-char-code>` reads the origin-bound `pending_signup` entry from the encrypted keystore (returning exit `2` with hint `no_pending_signup` or `signup_expired` when absent or expired). Persists origin binding and a 24-hour post-attempt recovery deadline atomically before `POST /v1/signup/verify` (storing a differing explicit `--token` separately in `pending_signup_override` so a stale `--token` retry never overwrites the newest resend token), clearing both slots on enrollment and clearing strictly matching entries on terminal server errors ([changelog](/changelog/cli/#release-0111))
 
@@ -24,7 +26,7 @@ Finish signup with the emailed --code (reads the saved keystore signup token unl
 ## Synopsis
 
 ```sh
-hgy verify [--token <signup-token>] --code <8-char-code> [--defer-key-packages]
+hgy verify (--code <8-char-code> | --wait) [--token <signup-token>] [--timeout <secs>] [--defer-key-packages]
 ```
 
 Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
@@ -32,7 +34,9 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 ## Arguments and flags
 
 - `--token <signup-token>` (optional) — Optional signup token from hgy signup overriding the saved pending signup (alias: --signup-token).
-- `--code <8-char-code>` (required) — The emailed verification code.
+- `--code <8-char-code>` (required unless --wait is given) — The emailed 8-character verification code (mutually exclusive with --wait).
+- `--wait` (required unless --code is given) — Poll POST /v1/signup/verify until the confirmation link in the signup email is confirmed instead of passing --code (mutually exclusive with --code).
+- `--timeout <secs>` (optional, default `600`) — Maximum seconds to poll with --wait before exiting 1 (`signup_not_confirmed`) while keeping the pending signup (1..=900; requires --wait).
 - `--defer-key-packages` (optional) — Skip the immediate post-verify KeyPackage upload so ephemeral/state-bundle setups can stage and pack KeyPackages cleanly before publishing them.
 
 ## Calls

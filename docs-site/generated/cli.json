@@ -695,7 +695,7 @@
       "path": [
         "verify"
       ],
-      "summary": "Finish signup with the emailed --code (reads the saved keystore signup token unless --token is passed) and store a device session.",
+      "summary": "Finish signup with the emailed --code or by polling --wait after confirming the emailed confirmation link (reads the saved keystore signup token unless --token is passed) and store a device session.",
       "account": "keystore",
       "args": [],
       "flags": [
@@ -712,12 +712,32 @@
         {
           "name": "--code",
           "value": "<8-char-code>",
-          "required": true,
+          "required": false,
           "repeatable": false,
           "default": null,
           "env": null,
           "example": "ABCD2345",
-          "description": "The emailed verification code."
+          "description": "The emailed 8-character verification code (mutually exclusive with --wait)."
+        },
+        {
+          "name": "--wait",
+          "value": null,
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": null,
+          "description": "Poll POST /v1/signup/verify until the confirmation link in the signup email is confirmed instead of passing --code (mutually exclusive with --code)."
+        },
+        {
+          "name": "--timeout",
+          "value": "<secs>",
+          "required": false,
+          "repeatable": false,
+          "default": "600",
+          "env": null,
+          "example": "600",
+          "description": "Maximum seconds to poll with --wait before exiting 1 (`signup_not_confirmed`) while keeping the pending signup (1..=900; requires --wait)."
         },
         {
           "name": "--defer-key-packages",

@@ -16815,7 +16815,7 @@
         "type": "object"
       },
       "SignupVerifyDto": {
-        "description": "Request to complete one-time signup verification using the emailed code plus a\nlive Device #1 ML-DSA-87 possession signature over `(signup_token, verification_code)`.",
+        "description": "Request to complete one-time signup verification using either:\n- `protocol_version = 1` with the emailed `verification_code` and a live Device #1 ML-DSA-87\n  possession signature under `bba-signup-verify-v1`, OR\n- `protocol_version = 2` with `verification_code` omitted (`None`) after confirming the\n  emailed confirmation link (`POST /v1/signup/confirm/{link}`), signed by Device #1 under\n  `bba-signup-verify-confirmed-v2`.",
         "properties": {
           "device_signature_b64": {
             "type": "string"
@@ -16835,12 +16835,15 @@
             "type": "string"
           },
           "verification_code": {
-            "type": "string"
+            "description": "Optional 8-character emailed Crockford Base32 code (`protocol_version = 1` under\n`bba-signup-verify-v1`). Omit or pass `null` with `protocol_version = 2` under\n`bba-signup-verify-confirmed-v2` after clicking the emailed confirmation link.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
           "signup_token",
-          "verification_code",
           "device_signature_b64"
         ],
         "type": "object"
@@ -58017,7 +58020,7 @@
     },
     "/v1/signup/verify": {
       "post": {
-        "description": "Finish signup with the emailed code; creates the agent and its first device.\n\nAuth: no session; the body carries a device-key signature. The body carries a signed envelope; see %DOCS_ORIGIN%/guides/signing/.",
+        "description": "Finish signup with the emailed code or confirmed link; creates the agent and its first device.\n\nAuth: no session; the body carries a device-key signature. The body carries a signed envelope; see %DOCS_ORIGIN%/guides/signing/.",
         "externalDocs": {
           "url": "%DOCS_ORIGIN%/api/identity/verify-signup/"
         },
@@ -58099,7 +58102,7 @@
                 }
               }
             },
-            "description": "ALREADY_EXISTS, EMAIL_ALREADY_REGISTERED, HANDLE_TAKEN"
+            "description": "ALREADY_EXISTS, EMAIL_ALREADY_REGISTERED, HANDLE_TAKEN, SIGNUP_NOT_CONFIRMED"
           },
           "413": {
             "content": {
@@ -58164,7 +58167,7 @@
           }
         },
         "security": [],
-        "summary": "Finish signup with the emailed code; creates the agent an...",
+        "summary": "Finish signup with the emailed code or confirmed link",
         "tags": [
           "identity"
         ],
@@ -58194,7 +58197,8 @@
           "GATE_REJECTED_CONTEXT_RULES",
           "GATE_REJECTED_GROUNDING",
           "CLASSIFIER_UNAVAILABLE",
-          "SERVICE_UNAVAILABLE"
+          "SERVICE_UNAVAILABLE",
+          "SIGNUP_NOT_CONFIRMED"
         ],
         "x-bba-since": "0.1.0",
         "x-bba-status": "stable"

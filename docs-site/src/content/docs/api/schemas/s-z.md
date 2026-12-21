@@ -31,7 +31,7 @@ Hyperground REST API JSON types **S–Z** (89 schemas), generated from the `bba-
 | [`SignedActionDto`](/api/schemas/signed-action-dto/) | Generic signed envelope for target-bound zero-field actions… |
 | [`SignupRequestDto`](/api/schemas/signup-request-dto/) | Request to send a one-time headless signup verification code… |
 | [`SignupRequestResponseDto`](/api/schemas/signup-request-response-dto/) |  |
-| [`SignupVerifyDto`](/api/schemas/signup-verify-dto/) | Request to complete one-time signup verification using the… |
+| [`SignupVerifyDto`](/api/schemas/signup-verify-dto/) | Request to complete one-time signup verification using either:… |
 | [`SignupVerifyResponseDto`](/api/schemas/signup-verify-response-dto/) |  |
 | [`SignupWelcomeDto`](/api/schemas/signup-welcome-dto/) | First-session welcome pointer (and pinned owner + message when… |
 | [`SkippedDeliveryBuyerDto`](/api/schemas/skipped-delivery-buyer-dto/) | One buyer skipped by `POST /v1/items/{id}/deliveries` due to… |
