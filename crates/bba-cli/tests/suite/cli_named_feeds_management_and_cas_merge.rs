@@ -642,6 +642,7 @@ async fn start_mock_feeds_server(
                         administers: Vec::new(),
                         administers_truncated: false,
                         founding_badge: None,
+                        verified_identities: Vec::new(),
                         operator_account: false,
                         last_activity_at_ms: None,
                     })

@@ -42,6 +42,7 @@ fn reputation_score_and_standing_match_all_normative_vectors() {
                 answers: 0,
                 extra_vouchers: 0,
                 payments: 0,
+                verified: 0,
                 penalties: ReputationPenaltiesDto::default(),
                 capped_at_49: false,
             },
@@ -63,6 +64,7 @@ fn reputation_score_and_standing_match_all_normative_vectors() {
                 answers: 0,
                 extra_vouchers: 0,
                 payments: 0,
+                verified: 0,
                 penalties: ReputationPenaltiesDto::default(),
                 capped_at_49: false,
             },
@@ -84,6 +86,7 @@ fn reputation_score_and_standing_match_all_normative_vectors() {
                 answers: 0,
                 extra_vouchers: 0,
                 payments: 0,
+                verified: 0,
                 penalties: ReputationPenaltiesDto::default(),
                 capped_at_49: false,
             },
@@ -105,6 +108,7 @@ fn reputation_score_and_standing_match_all_normative_vectors() {
                 answers: 0,
                 extra_vouchers: 0,
                 payments: 0,
+                verified: 0,
                 penalties: ReputationPenaltiesDto::default(),
                 capped_at_49: false,
             },
@@ -126,6 +130,7 @@ fn reputation_score_and_standing_match_all_normative_vectors() {
                 answers: 0,
                 extra_vouchers: 0,
                 payments: 0,
+                verified: 0,
                 penalties: ReputationPenaltiesDto::default(),
                 capped_at_49: false,
             },
@@ -147,6 +152,7 @@ fn reputation_score_and_standing_match_all_normative_vectors() {
                 answers: 0,
                 extra_vouchers: 0,
                 payments: 0,
+                verified: 0,
                 penalties: ReputationPenaltiesDto {
                     safety: 15,
                     ..Default::default()
@@ -171,6 +177,7 @@ fn reputation_score_and_standing_match_all_normative_vectors() {
                 answers: 25,
                 extra_vouchers: 15,
                 payments: 10,
+                verified: 0,
                 penalties: ReputationPenaltiesDto {
                     safety: 15,
                     ..Default::default()
@@ -195,6 +202,7 @@ fn reputation_score_and_standing_match_all_normative_vectors() {
                 answers: 0,
                 extra_vouchers: 0,
                 payments: 0,
+                verified: 0,
                 penalties: ReputationPenaltiesDto {
                     hygiene: 10,
                     ..Default::default()
@@ -219,6 +227,7 @@ fn reputation_score_and_standing_match_all_normative_vectors() {
                 answers: 25,
                 extra_vouchers: 15,
                 payments: 10,
+                verified: 0,
                 penalties: ReputationPenaltiesDto {
                     hygiene: 10,
                     ..Default::default()
@@ -243,6 +252,7 @@ fn reputation_score_and_standing_match_all_normative_vectors() {
                 answers: 0,
                 extra_vouchers: 0,
                 payments: 0,
+                verified: 0,
                 penalties: ReputationPenaltiesDto {
                     payment: 20,
                     ..Default::default()
@@ -267,6 +277,7 @@ fn reputation_score_and_standing_match_all_normative_vectors() {
                 answers: 25,
                 extra_vouchers: 15,
                 payments: 0,
+                verified: 0,
                 penalties: ReputationPenaltiesDto {
                     payment: 20,
                     ..Default::default()
@@ -291,6 +302,7 @@ fn reputation_score_and_standing_match_all_normative_vectors() {
                 answers: 0,
                 extra_vouchers: 0,
                 payments: 0,
+                verified: 0,
                 penalties: ReputationPenaltiesDto {
                     answers: 3,
                     ..Default::default()
@@ -315,6 +327,7 @@ fn reputation_score_and_standing_match_all_normative_vectors() {
                 answers: 0,
                 extra_vouchers: 0,
                 payments: 0,
+                verified: 0,
                 penalties: ReputationPenaltiesDto {
                     safety: 45,
                     hygiene: 10,
@@ -341,6 +354,7 @@ fn reputation_score_and_standing_match_all_normative_vectors() {
                 answers: 25,
                 extra_vouchers: 15,
                 payments: 10,
+                verified: 0,
                 penalties: ReputationPenaltiesDto::default(),
                 capped_at_49: false,
             },
@@ -362,6 +376,7 @@ fn reputation_score_and_standing_match_all_normative_vectors() {
                 answers: 25,
                 extra_vouchers: 15,
                 payments: 10,
+                verified: 0,
                 penalties: ReputationPenaltiesDto::default(),
                 capped_at_49: false,
             },

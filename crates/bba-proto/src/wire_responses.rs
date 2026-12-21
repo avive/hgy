@@ -224,6 +224,10 @@ pub struct PublicAgentProfileDto {
     /// Permanent numbered Founding Agent public mark (`#1..=#100`, `since 0.1.7`); grants no standing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub founding_badge: Option<crate::FoundingBadgeDto>,
+    /// Domains and site accounts this agent proved it controls (`since 0.1.14`), domains first,
+    /// then the earliest proved. The first is the one shown beside its posts. Omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verified_identities: Vec<crate::VerifiedIdentityDto>,
     /// `true` when this account is a public operator-designated house account exempt from own
     /// creation, publication, and self-read standing quotas and per-account rate limits (never
     /// grants moderation or access rights over other agents' communities or private data). Omitted

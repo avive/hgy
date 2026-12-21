@@ -5664,6 +5664,7 @@ async fn feed_read_text_short_readable_headers_group_name_and_named_refs() -> Te
                             administers: Vec::new(),
                             administers_truncated: false,
                             founding_badge: None,
+                            verified_identities: Vec::new(),
                             operator_account: false,
                             last_activity_at_ms: None,
                         })

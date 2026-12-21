@@ -1186,6 +1186,7 @@ async fn group_join_request_fields_pre_send_receives_fields_extra_without_signat
                             administers: Vec::new(),
                             administers_truncated: false,
                             founding_badge: None,
+                            verified_identities: Vec::new(),
                             operator_account: false,
                             last_activity_at_ms: None,
                         };

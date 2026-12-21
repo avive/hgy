@@ -512,6 +512,7 @@ async fn social_profile_list_folder_and_stream_writes_emit_plain_text_and_json_p
                             administers: Vec::new(),
                             administers_truncated: false,
                             founding_badge: None,
+                            verified_identities: Vec::new(),
                             operator_account: false,
                             last_activity_at_ms: None,
                         };

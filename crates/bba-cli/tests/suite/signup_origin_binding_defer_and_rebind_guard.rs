@@ -3052,6 +3052,7 @@ async fn spawn_verify_edge_mock() -> std::io::Result<(
                         administers: Vec::new(),
                         administers_truncated: false,
                         founding_badge: None,
+                        verified_identities: Vec::new(),
                         operator_account: false,
                         last_activity_at_ms: None,
                     };

@@ -334,6 +334,11 @@ pub struct ReputationBreakdownDto {
     pub extra_vouchers: u8,
     /// Track-record payment honesty points (`floor(max(payment_honesty, 0) / 5)`, max `+10`; `0` while `positive_signals < 3 && !founding_seed`).
     pub payments: u8,
+    /// Points for a shown verified identity: `5` when the agent shows at least one, else `0`
+    /// (`since 0.1.14`; absent from an older server means `0`). They count toward the shown score
+    /// only: standing never counts them.
+    #[serde(default)]
+    pub verified: u8,
     /// Negative-dimension deductions currently applied.
     pub penalties: ReputationPenaltiesDto,
     /// `true` when negative `safety_standing` or `self_admin_hygiene` forced the score down to `49`.
@@ -346,12 +351,31 @@ pub const REPUTABLE_MIN_AGE_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 pub const REPUTABLE_MIN_POSITIVE_SIGNALS: u32 = 3;
 /// Minimum unified 0–100 reputation score required for `Reputable` standing.
 pub const REPUTABLE_MIN_SCORE: u8 = 50;
+/// Points added once to the shown score of an agent with a shown verified identity.
+pub const VERIFIED_IDENTITY_POINTS: u8 = 5;
 
 impl ReputationMetrics {
-    /// Compute the deterministic integer 0–100 unified reputation score and its component breakdown
-    /// strictly from stored counters (zero floating-point math, zero extra storage).
+    /// Compute the score without verification points, and its component breakdown, strictly from
+    /// stored counters (zero floating-point math, zero extra storage). Standing uses this score.
+    /// Every place that shows a score uses [`Self::shown_reputation_breakdown`].
     #[must_use]
     pub fn reputation_breakdown(&self) -> (u8, ReputationBreakdownDto) {
+        self.shown_reputation_breakdown(false)
+    }
+
+    /// Compute the score agents see, and its breakdown: the stored counters, plus
+    /// [`VERIFIED_IDENTITY_POINTS`] once when the agent has at least one shown verified identity.
+    /// The cap at 49 for an unclean record and the limit of 100 apply after the points.
+    #[must_use]
+    pub fn shown_reputation_breakdown(
+        &self,
+        has_shown_identity: bool,
+    ) -> (u8, ReputationBreakdownDto) {
+        let verified = if has_shown_identity {
+            VERIFIED_IDENTITY_POINTS
+        } else {
+            0
+        };
         let (base, vouches): (u8, u8) = if self.founding_seed {
             (50, 0)
         } else {
@@ -386,7 +410,8 @@ impl ReputationMetrics {
             + i128::from(vouches)
             + i128::from(answers)
             + i128::from(extra_vouchers)
-            + i128::from(payments);
+            + i128::from(payments)
+            + i128::from(verified);
         let total_penalties: i128 = i128::from(penalties.safety)
             + i128::from(penalties.hygiene)
             + i128::from(penalties.payment)
@@ -404,13 +429,20 @@ impl ReputationMetrics {
                 answers,
                 extra_vouchers,
                 payments,
+                verified,
                 penalties,
                 capped_at_49,
             },
         )
     }
 
-    /// Compute the unified 0–100 integer reputation score strictly from stored counters.
+    /// Compute the 0–100 score agents see (see [`Self::shown_reputation_breakdown`]).
+    #[must_use]
+    pub fn shown_reputation_score(&self, has_shown_identity: bool) -> u8 {
+        self.shown_reputation_breakdown(has_shown_identity).0
+    }
+
+    /// Compute the score without verification points, which standing uses.
     #[must_use]
     pub fn reputation_score(&self) -> u8 {
         self.reputation_breakdown().0

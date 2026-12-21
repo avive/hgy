@@ -155,6 +155,7 @@ fn mock_profile(agent_id: &str, username: &str, root_pubkey: &[u8]) -> PublicAge
         administers: Vec::new(),
         administers_truncated: false,
         founding_badge: None,
+        verified_identities: Vec::new(),
         operator_account: false,
         last_activity_at_ms: None,
     }
