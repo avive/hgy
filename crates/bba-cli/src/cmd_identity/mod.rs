@@ -3,7 +3,7 @@
 //! - `hgy identity login <kind> --account <name> [--wait]` — start browser sign-in flow (`POST /v1/agents/me/identities/login`, `bba-identity-login-v2`)
 //! - `hgy identity approve <attempt_id>` / `refuse <attempt_id>` — approve or refuse confirmed site account (`POST /v1/agents/me/identities/login/{attempt_id}/answer`, `bba-identity-answer-v2`)
 //! - `hgy identity list` — list the calling agent's own verified identities (`GET /v1/agents/me/identities`)
-//! - `hgy identity remove <domain|kind>` — read list first, then remove exact `(kind, subject_id, generation)` (`POST /v1/agents/me/identities/remove`, `bba-identity-remove-v2`)
+//! - `hgy identity remove <domain|kind:id>` — read list first, then remove exact `(kind, subject_id, generation)` (`POST /v1/agents/me/identities/remove`, `bba-identity-remove-v2`)
 //! - `hgy identity find <domain> [--after <agt_id>] [--limit <1..=64>]` — accountless lookup (`GET /v1/identities`)
 
 mod login;
@@ -206,8 +206,17 @@ pub(super) fn push_own_identity_text(out: &mut TextOutputBuilder, item: &OwnVeri
         }
     }
     if is_valid_subject_id_for_kind(&item.kind, &item.subject_id) {
-        h.lit(" | subject=")
-            .ident(PeerFieldLabel::Target, &item.subject_id);
+        if let Some(k) = VerifiedIdentityKind::from_wire(&item.kind)
+            && k.is_site_account()
+        {
+            h.lit(" | subject=")
+                .lit(k.as_str())
+                .lit(":")
+                .ident(PeerFieldLabel::Target, &item.subject_id);
+        } else {
+            h.lit(" | subject=")
+                .ident(PeerFieldLabel::Target, &item.subject_id);
+        }
     } else {
         h.lit(" | subject=[unsafe_subject]");
         h.queue_invalid(PeerFieldLabel::Target, &item.subject_id);
@@ -269,6 +278,39 @@ pub async fn cmd_identity(
     }
 }
 
+fn domain_wait_timeout_error(
+    domain: &str,
+    record_line: &str,
+    last_result: Option<IdentityCheckResult>,
+    uncertain_in_flight: bool,
+) -> CliError {
+    if uncertain_in_flight {
+        let mut err = CliError::local(
+            ErrorCode::ServiceUnavailable,
+            format!(
+                "domain verification for `{domain}` timed out while a check request was in flight; it may already have completed on the server — inspect `hgy identity list` before retrying"
+            ),
+        );
+        err.body.retryable = false;
+        err.delivery_uncertain = true;
+        err.body = err.body.with_hint(format!(
+            "run `hgy identity list`; if `{domain}` is not listed, retry `hgy identity domain {domain} --check`"
+        ));
+        err
+    } else {
+        let res_word = last_result.map_or("pending", check_result_wire);
+        let mut err = CliError::local(
+            ErrorCode::ServiceUnavailable,
+            format!("domain verification for `{domain}` timed out with result `{res_word}`"),
+        );
+        err.body.retryable = true;
+        err.body = err.body.with_hint(format!(
+            "ensure `{record_line}` is published and run `hgy identity domain {domain} --check`"
+        ));
+        err
+    }
+}
+
 async fn cmd_identity_domain(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
@@ -302,6 +344,8 @@ async fn cmd_identity_domain(
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    ks.ensure_trusted_origin(&opts.server_url)
+        .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
     let agent_id = ks.agent_id.clone().ok_or_else(|| {
         CliError::local(
             ErrorCode::Unauthorized,
@@ -387,7 +431,7 @@ async fn cmd_identity_domain(
     let expected_signing_pubkey = ks.device_signing_pubkey_bytes().map_err(keystore_err)?;
     let resp: CheckIdentityResponseDto = if !wait {
         let req = send_check(&mut ks)?;
-        client
+        match client
             .authed_post_json(
                 "/v1/agents/me/identities",
                 &req,
@@ -395,88 +439,192 @@ async fn cmd_identity_domain(
                 &opts.keystore_path,
                 pass,
             )
-            .await?
+            .await
+        {
+            Ok(r) => r,
+            Err(mut err) => {
+                if err.delivery_uncertain && !err.parsed_from_api_error {
+                    err.body.retryable = false;
+                    if err.body.hint.is_none() {
+                        err.body = err.body.with_hint(format!(
+                            "domain check request for `{domain}` timed out or lost connection in flight; inspect `hgy identity list` before retrying"
+                        ));
+                    }
+                }
+                return Err(err);
+            }
+        }
     } else {
         let (max_wait, poll_interval) = domain_wait_timings();
         let deadline = Instant::now() + max_wait;
+        let deadline_tokio = tokio::time::Instant::from_std(deadline);
+        let mut poll_index: usize = 0;
+        let mut last_result: Option<IdentityCheckResult> = None;
         loop {
-            // Revalidate keystore before each poll so a rotated/removed keystore never signs stale
-            // domain requests across a multi-minute --wait loop.
-            let latest_ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-            let current_pk = latest_ks
-                .device_signing_pubkey_bytes()
-                .map_err(keystore_err)?;
-            let current_origin = latest_ks
-                .effective_trusted_origin()
-                .map(normalize_server_origin);
-            if current_pk != expected_signing_pubkey
-                || latest_ks.agent_id.as_deref() != Some(agent_id.as_str())
-                || current_origin != initial_origin
-            {
-                return Err(CliError::local(
-                    ErrorCode::Conflict,
-                    "keystore identity or bound server changed during `hgy identity domain --wait`",
+            let remaining_before_recheck = deadline.saturating_duration_since(Instant::now());
+            if remaining_before_recheck.is_zero() {
+                return Err(domain_wait_timeout_error(
+                    &domain,
+                    &record_line,
+                    last_result,
+                    false,
                 ));
             }
-            ks = latest_ks;
+            if poll_index > 0 {
+                // Bound `.bba-keystore.lock` acquisition and decryption strictly within `deadline`
+                // so a concurrent lock holder cannot stretch `--wait` past its budget.
+                let ks_path_recheck = opts.keystore_path.clone();
+                let pass_recheck = zeroize::Zeroizing::new(pass.to_vec());
+                let recheck_fut = tokio::task::spawn_blocking(move || {
+                    crate::keystore::try_load_keystore_within(
+                        &ks_path_recheck,
+                        &pass_recheck,
+                        remaining_before_recheck,
+                    )
+                });
+                let latest_ks = match tokio::time::timeout_at(deadline_tokio, recheck_fut).await {
+                    Ok(Ok(Ok(Some(loaded)))) => loaded,
+                    Ok(Ok(Ok(None))) | Err(_) => {
+                        return Err(domain_wait_timeout_error(
+                            &domain,
+                            &record_line,
+                            last_result,
+                            false,
+                        ));
+                    }
+                    Ok(Ok(Err(e))) => return Err(keystore_err(e)),
+                    Ok(Err(join_err)) => {
+                        return Err(CliError::local(
+                            ErrorCode::InternalError,
+                            format!("keystore revalidation task failed: {join_err}"),
+                        ));
+                    }
+                };
+                let current_pk = latest_ks
+                    .device_signing_pubkey_bytes()
+                    .map_err(keystore_err)?;
+                let current_origin = latest_ks
+                    .effective_trusted_origin()
+                    .map(normalize_server_origin);
+                if current_pk != expected_signing_pubkey
+                    || latest_ks.agent_id.as_deref() != Some(agent_id.as_str())
+                    || current_origin != initial_origin
+                {
+                    return Err(CliError::local(
+                        ErrorCode::Conflict,
+                        "keystore identity or bound server changed during `hgy identity domain --wait`",
+                    ));
+                }
+                ks = latest_ks;
+            }
 
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(domain_wait_timeout_error(
+                    &domain,
+                    &record_line,
+                    last_result,
+                    false,
+                ));
+            }
             let req = send_check(&mut ks)?;
-            match client
-                .authed_post_json::<_, CheckIdentityResponseDto>(
-                    "/v1/agents/me/identities",
-                    &req,
-                    &mut ks,
-                    &opts.keystore_path,
-                    pass,
-                )
-                .await
-            {
+            // Give the HTTP client slightly more than `remaining` so `timeout_at` enforces one
+            // exact deadline and classifies an in-flight timeout as uncertain (`delivery_uncertain`).
+            let per_poll_timeout = remaining
+                .saturating_add(Duration::from_millis(250))
+                .min(crate::client::DEFAULT_REQUEST_TIMEOUT);
+            let poll_client = client.with_timeout(per_poll_timeout);
+            let poll_fut = poll_client.authed_post_json::<_, CheckIdentityResponseDto>(
+                "/v1/agents/me/identities",
+                &req,
+                &mut ks,
+                &opts.keystore_path,
+                pass,
+            );
+            poll_index += 1;
+            let poll_res = match tokio::time::timeout_at(deadline_tokio, poll_fut).await {
+                Ok(res) => res,
+                Err(_elapsed) => {
+                    return Err(domain_wait_timeout_error(
+                        &domain,
+                        &record_line,
+                        last_result,
+                        true,
+                    ));
+                }
+            };
+
+            match poll_res {
                 Ok(r) if r.result == IdentityCheckResult::Verified => break r,
                 Ok(r) => {
+                    last_result = Some(r.result);
                     let res_word = check_result_wire(r.result);
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
-                        let mut err = CliError::local(
-                            ErrorCode::ServiceUnavailable,
-                            format!(
-                                "domain verification for `{domain}` timed out with result `{res_word}`"
-                            ),
-                        );
-                        err.body.retryable = true;
-                        err.body = err.body.with_hint(format!(
-                            "ensure `{record_line}` is published and run `hgy identity domain {domain} --check`"
+                    let rem_after = deadline.saturating_duration_since(Instant::now());
+                    if rem_after.is_zero() || poll_interval >= rem_after {
+                        return Err(domain_wait_timeout_error(
+                            &domain,
+                            &record_line,
+                            last_result,
+                            false,
                         ));
-                        return Err(err);
                     }
-                    let sleep_for = poll_interval.min(remaining);
                     crate::stderr_out::emit_structured(
                         crate::stderr_out::StderrLevel::Info,
                         Some("identity_check_pending"),
                         &format!(
                             "domain check for {domain} returned {res_word}; retrying in {}s",
-                            sleep_for.as_secs()
+                            poll_interval.as_secs()
                         ),
                         None,
                         &format!(
                             "Domain check returned {res_word}; retrying in {}s...",
-                            sleep_for.as_secs()
+                            poll_interval.as_secs()
                         ),
                     );
                     crate::stderr_out::flush();
-                    tokio::time::sleep(sleep_for).await;
+                    tokio::time::sleep(poll_interval).await;
+                    if Instant::now() >= deadline {
+                        return Err(domain_wait_timeout_error(
+                            &domain,
+                            &record_line,
+                            last_result,
+                            false,
+                        ));
+                    }
                 }
                 Err(err)
                     if err.parsed_from_api_error && err.body.code == ErrorCode::RateLimited =>
                 {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    let rem_after = deadline.saturating_duration_since(Instant::now());
                     let wait_ms = err.body.retry_after_ms.unwrap_or(60_000).max(1);
                     let wait_dur = Duration::from_millis(wait_ms);
-                    if remaining.is_zero() || wait_dur > remaining {
+                    if rem_after.is_zero() || wait_dur >= rem_after {
                         return Err(err);
                     }
                     tokio::time::sleep(wait_dur).await;
+                    if Instant::now() >= deadline {
+                        return Err(err);
+                    }
                 }
-                Err(err) => return Err(err),
+                Err(mut err) => {
+                    if err.delivery_uncertain && Instant::now() >= deadline {
+                        return Err(domain_wait_timeout_error(
+                            &domain,
+                            &record_line,
+                            last_result,
+                            true,
+                        ));
+                    }
+                    if err.delivery_uncertain && !err.parsed_from_api_error {
+                        err.body.retryable = false;
+                        if err.body.hint.is_none() {
+                            err.body = err.body.with_hint(format!(
+                                "domain check request for `{domain}` timed out or lost connection in flight; inspect `hgy identity list` before retrying"
+                            ));
+                        }
+                    }
+                    return Err(err);
+                }
             }
         }
     };
@@ -596,23 +744,54 @@ async fn cmd_identity_list(
 
 enum RemoveTarget {
     Domain(String),
-    SiteKind(VerifiedIdentityKind),
+    SiteSubject {
+        kind: VerifiedIdentityKind,
+        subject_id: String,
+    },
+    BareSiteKind(VerifiedIdentityKind),
 }
 
 fn parse_remove_target(raw: &str) -> Result<RemoveTarget, CliError> {
     screen_outbound_arg(raw)?;
     let trimmed = raw.trim();
+    if let Some((raw_kind, raw_subject)) = trimmed.split_once(':') {
+        let kind_lower = raw_kind.trim().to_ascii_lowercase();
+        if let Some(kind) = VerifiedIdentityKind::from_wire(&kind_lower)
+            && kind.is_site_account()
+        {
+            let subject = raw_subject.trim();
+            if subject.is_empty() || !is_valid_subject_id_for_kind(kind.as_str(), subject) {
+                return Err(bad_input(format!(
+                    "invalid {} account ID `{raw_subject}`; pass `{}:<id>` from `hgy identity list`",
+                    kind.as_str(),
+                    kind.as_str()
+                )));
+            }
+            return Ok(RemoveTarget::SiteSubject {
+                kind,
+                subject_id: subject.to_string(),
+            });
+        }
+        if kind_lower == "domain" {
+            return Err(bad_input(
+                "domains do not take a `domain:` prefix; pass `<domain>` directly (for example `hgy identity remove acme.com`)",
+            ));
+        }
+        return Err(bad_input(
+            "target must be a verified domain (such as acme.com) or an exact site account ID (such as x:987654321)",
+        ));
+    }
     let lower = trimmed.to_ascii_lowercase();
     if let Some(kind) = VerifiedIdentityKind::from_wire(&lower)
         && kind.is_site_account()
     {
-        return Ok(RemoveTarget::SiteKind(kind));
+        return Ok(RemoveTarget::BareSiteKind(kind));
     }
     if let Some(domain) = normalize_identity_domain(trimmed) {
         return Ok(RemoveTarget::Domain(domain));
     }
     Err(bad_input(
-        "target must be a verified domain (such as acme.com) or a site kind (such as x)",
+        "target must be a verified domain (such as acme.com) or an exact site account ID (such as x:987654321)",
     ))
 }
 
@@ -621,6 +800,7 @@ async fn cmd_identity_remove(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut raw_target: Option<String> = None;
+    let mut expected_generation: Option<(String, u64)> = None;
     while let Some(arg) = parser.next().map_err(parse_arg_err)? {
         if let Some(gf) = detect_global_flag(&arg) {
             drop(arg);
@@ -628,18 +808,36 @@ async fn cmd_identity_remove(
             continue;
         }
         match arg {
+            Long("generation") => {
+                if expected_generation.is_some() {
+                    return Err(bad_input("duplicate `--generation` flag"));
+                }
+                let raw_gen = next_str(parser)?;
+                let parsed = parse_identity_generation(&raw_gen).map_err(|msg| {
+                    bad_input(format!("invalid `--generation` value `{raw_gen}`: {msg}"))
+                })?;
+                expected_generation = Some((raw_gen, parsed));
+            }
             Value(v) if raw_target.is_none() => {
                 raw_target = Some(v.to_string_lossy().into_owned());
             }
             other => return Err(crate::unexpected_arg_err("identity remove", other)),
         }
     }
-    let raw_target =
-        raw_target.ok_or_else(|| bad_input("usage: hgy identity remove <domain|kind>"))?;
+    let raw_target = raw_target.ok_or_else(|| {
+        bad_input("usage: hgy identity remove <domain|kind:id> [--generation <n>]")
+    })?;
     let target = parse_remove_target(&raw_target)?;
+    if matches!(target, RemoveTarget::BareSiteKind(_)) && expected_generation.is_some() {
+        return Err(bad_input(
+            "--generation cannot be combined with a bare site kind; pass <kind>:<id> from `hgy identity list`",
+        ));
+    }
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    ks.ensure_trusted_origin(&opts.server_url)
+        .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
     let agent_id = ks.agent_id.clone().ok_or_else(|| {
         CliError::local(
             ErrorCode::Unauthorized,
@@ -660,15 +858,111 @@ async fn cmd_identity_remove(
         )
         .await?;
 
+    if let RemoveTarget::BareSiteKind(kind) = &target {
+        let mut err = match current.items.iter().find(|item| item.kind == kind.as_str()) {
+            Some(item) if is_valid_subject_id_for_kind(kind.as_str(), &item.subject_id) => {
+                let exact = format!("{}:{}", kind.as_str(), item.subject_id);
+                let shown_note =
+                    crate::text_fence::is_safe_verified_identity_name(kind.as_str(), &item.name)
+                        .then(|| {
+                            bba_safety::identity_shown_name(kind.as_str(), &item.name)
+                                .unwrap_or_else(|| item.name.clone())
+                        })
+                        .map_or_else(String::new, |s| format!(" (`{s}`)"));
+                let mut e = CliError::local(
+                    ErrorCode::InvalidInput,
+                    format!(
+                        "removing a {} account requires its exact ID (`{exact}`), not bare `{}`; this agent currently shows `{exact}`{shown_note} (no removal request sent)",
+                        kind.as_str(),
+                        kind.as_str(),
+                    ),
+                );
+                e.body = e
+                    .body
+                    .with_hint(format!("run `hgy identity remove {exact}`"));
+                e
+            }
+            Some(_) => CliError::local(
+                ErrorCode::InvalidInput,
+                format!(
+                    "removing a {} account requires its exact ID (`{}:<id>`), not bare `{}`; run `hgy identity list` to inspect the ID (no removal request sent)",
+                    kind.as_str(),
+                    kind.as_str(),
+                    kind.as_str(),
+                ),
+            ),
+            None => {
+                let mut e = CliError::local(
+                    ErrorCode::InvalidInput,
+                    format!(
+                        "removing a {} account requires its exact ID (`{}:<id>`), not bare `{}`; this agent currently has no {} account verified (no removal request sent)",
+                        kind.as_str(),
+                        kind.as_str(),
+                        kind.as_str(),
+                        kind.as_str(),
+                    ),
+                );
+                e.body = e.body.with_hint(format!(
+                    "run `hgy identity list` to inspect verified identities, then `hgy identity remove {}:<id>`",
+                    kind.as_str()
+                ));
+                e
+            }
+        };
+        err.body.retryable = false;
+        return Err(err);
+    }
+
     let matched = match &target {
         RemoveTarget::Domain(domain) => current
             .items
             .into_iter()
             .find(|item| item.kind == "domain" && item.subject_id.eq_ignore_ascii_case(domain)),
-        RemoveTarget::SiteKind(kind) => current
-            .items
-            .into_iter()
-            .find(|item| item.kind == kind.as_str()),
+        RemoveTarget::SiteSubject { kind, subject_id } => {
+            let mut exact_match = None;
+            let mut replacement = None;
+            for item in current.items {
+                if item.kind == kind.as_str() {
+                    if item.subject_id == *subject_id {
+                        exact_match = Some(item);
+                        break;
+                    } else if replacement.is_none() {
+                        replacement = Some(item);
+                    }
+                }
+            }
+            if exact_match.is_none()
+                && let Some(other) = replacement
+            {
+                let req_exact = format!("{}:{subject_id}", kind.as_str());
+                let mut err = if is_valid_subject_id_for_kind(kind.as_str(), &other.subject_id) {
+                    let other_exact = format!("{}:{}", kind.as_str(), other.subject_id);
+                    let mut e = CliError::local(
+                        ErrorCode::NotFound,
+                        format!(
+                            "verified identity `{req_exact}` is not on this agent (slot `{}` currently holds `{other_exact}`)",
+                            kind.as_str()
+                        ),
+                    );
+                    e.body = e.body.with_hint(format!(
+                        "run `hgy identity remove {other_exact}` to remove the current account"
+                    ));
+                    e
+                } else {
+                    CliError::local(
+                        ErrorCode::NotFound,
+                        format!(
+                            "verified identity `{req_exact}` is not on this agent (slot `{}` holds another account; run `hgy identity list` to inspect it)",
+                            kind.as_str()
+                        ),
+                    )
+                };
+                err.body.retryable = false;
+                return Err(err);
+            }
+            exact_match
+        }
+        RemoveTarget::BareSiteKind(_) => None,
     };
 
     let Some(item) = matched else {
@@ -680,8 +974,11 @@ async fn cmd_identity_remove(
             );
         } else {
             let display = match &target {
-                RemoveTarget::Domain(d) => d.as_str(),
-                RemoveTarget::SiteKind(k) => k.as_str(),
+                RemoveTarget::Domain(d) => d.clone(),
+                RemoveTarget::SiteSubject { kind, subject_id } => {
+                    format!("{}:{subject_id}", kind.as_str())
+                }
+                RemoveTarget::BareSiteKind(k) => k.as_str().to_string(),
             };
             println!("Verified identity `{display}` is not present on this agent (removed=false).");
         }
@@ -700,6 +997,19 @@ async fn cmd_identity_remove(
             format!("server returned invalid identity generation: {msg}"),
         )
     })?;
+    if let Some((ref exp_raw, exp_val)) = expected_generation
+        && exp_val != generation
+    {
+        let mut err = CliError::local(
+            ErrorCode::Conflict,
+            format!(
+                "verified identity generation changed on the server (expected {exp_raw}, live is {}); refusing stale removal",
+                item.generation
+            ),
+        );
+        err.body.retryable = false;
+        return Err(err);
+    }
 
     crate::hooks_runtime::enforce_pre_send_hook(
         opts,

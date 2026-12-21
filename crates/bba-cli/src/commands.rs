@@ -4293,12 +4293,18 @@ pub const COMMANDS: &[CommandSpec] = &[
             "Read your identity list first and remove that exact domain or site identity (`POST /v1/agents/me/identities/remove`).",
             AccountNeed::Session,
             &[ArgSpec {
-                name: "<domain|kind>",
+                name: "<domain|kind:id>",
                 required: true,
                 example: "acme.com",
-                description: "Verified domain (such as `acme.com`) or site account kind (such as `x`).",
+                description: "Verified domain (such as `acme.com`) or exact site account ID (such as `x:987654321`; passing bare `x` prints your current `x:<id>` and removes nothing).",
             }],
-            &[],
+            &[flag(
+                "--generation",
+                Some("<n>"),
+                false,
+                Some("42"),
+                "Require the server's live generation to match `<n>` before signing removal.",
+            )],
             &[
                 "GET /v1/agents/me/identities",
                 "POST /v1/agents/me/identities/remove",

@@ -421,9 +421,46 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
         "{help_text}"
     );
 
-    // 2. `hgy identity domain acme.com` prints the DNS TXT record cleanly with zero HTTP calls.
+    // 2. `hgy identity domain acme.com` prints the DNS TXT record cleanly with zero HTTP calls,
+    //    and enforces `ensure_trusted_origin` locally before offline output when `--server` mismatches.
+    let wrong_origin = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "--server",
+            "https://other.example",
+            "identity",
+            "domain",
+            "Acme.COM",
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &keystore)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .output()
+        .await?;
+    assert_eq!(
+        wrong_origin.status.code(),
+        Some(3),
+        "origin mismatch (`FORBIDDEN`) must exit 3: {}",
+        String::from_utf8_lossy(&wrong_origin.stderr)
+    );
+    assert!(
+        wrong_origin.stdout.is_empty(),
+        "origin mismatch must leave stdout empty: {}",
+        String::from_utf8_lossy(&wrong_origin.stdout)
+    );
+    let wrong_stderr = String::from_utf8_lossy(&wrong_origin.stderr);
+    assert!(
+        wrong_stderr.contains("trust-origin") || wrong_stderr.contains("FORBIDDEN"),
+        "expected origin-mismatch error message on stderr: {wrong_stderr}"
+    );
+    assert!(
+        take_seen(&cmd_tx).await.is_empty(),
+        "offline origin mismatch must make zero network requests"
+    );
+
     let dns_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["identity", "domain", "Acme.COM"])
+        .args(["--server", &base_url, "identity", "domain", "Acme.COM"])
         .env_clear()
         .env("HOME", &home)
         .env("PATH", std::env::var("PATH").unwrap_or_default())
@@ -575,15 +612,21 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
     let list_stdout = String::from_utf8_lossy(&list_out.stdout);
     assert!(
         list_stdout.contains("acme.com (verified by hg)")
+            && list_stdout.contains("subject=acme.com")
             && list_stdout.contains("x.com/janedoe (verified by hg,")
+            && list_stdout.contains("subject=x:987654321")
             && list_stdout.contains("hidden=true")
             && list_stdout.contains("fail_state=unreachable"),
         "{list_stdout}"
     );
     let _ = take_seen(&cmd_tx).await;
 
-    // 5. `hgy identity remove acme.com` and `hgy identity remove x` read the list first and send
-    //    signed removals using exact `subject_id` and `generation` (`987654321` for X!).
+    // 5. `hgy identity remove` enforces exact `x:<id>` for site accounts:
+    //    - bare `x` fetches list, prints current `x:987654321` (`x.com/janedoe`), exits 2 with ZERO POSTs
+    //    - stale `x:1001` (when slot holds `x:987654321`) refuses with NotFound (exit 5), hint naming
+    //      `x:987654321`, and ZERO POSTs (never removes `987654321`)
+    //    - `--generation` mismatch refuses locally with Conflict and ZERO POSTs
+    //    - exact `x:987654321 --generation 42` signs and sends the exact removal
     let rm_domain = Command::new(env!("CARGO_BIN_EXE_hgy"))
         .args([
             "--server", &base_url, "--json", "identity", "remove", "acme.com",
@@ -598,8 +641,14 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
     assert!(rm_domain.status.success());
     let rm_domain_json: Value = serde_json::from_slice(&rm_domain.stdout)?;
     assert_eq!(rm_domain_json["removed"], true);
+    let rm_dom_seen = take_seen(&cmd_tx).await;
+    assert_eq!(rm_dom_seen.len(), 2);
+    let rm_dom_req: RemoveIdentityRequestDto = serde_json::from_slice(&rm_dom_seen[1].body)?;
+    assert_eq!(rm_dom_req.kind, VerifiedIdentityKind::Domain);
+    assert_eq!(rm_dom_req.subject, "acme.com");
+    assert_eq!(rm_dom_req.generation, "7");
 
-    let rm_x = Command::new(env!("CARGO_BIN_EXE_hgy"))
+    let rm_x_bare = Command::new(env!("CARGO_BIN_EXE_hgy"))
         .args(["--server", &base_url, "--json", "identity", "remove", "x"])
         .env_clear()
         .env("HOME", &home)
@@ -608,9 +657,141 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
         .env("HGY_PASSPHRASE_FILE", &pass_file)
         .output()
         .await?;
-    assert!(rm_x.status.success());
+    assert_eq!(rm_x_bare.status.code(), Some(2), "bare `x` must exit 2");
+    assert!(rm_x_bare.stdout.is_empty(), "bare `x` stdout must be empty");
+    let bare_err: Value = serde_json::from_slice(&rm_x_bare.stderr)?;
+    assert_eq!(bare_err["code"], "INVALID_INPUT");
+    assert!(
+        bare_err["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("x:987654321") && m.contains("x.com/janedoe")),
+        "bare `x` error must surface current x:<id> and shown name: {bare_err}"
+    );
+    assert!(
+        bare_err["hint"]
+            .as_str()
+            .is_some_and(|h| h.contains("x:987654321")),
+        "bare `x` hint must name `x:987654321`: {bare_err}"
+    );
+    let bare_seen = take_seen(&cmd_tx).await;
+    assert_eq!(bare_seen.len(), 1);
+    assert_eq!(bare_seen[0].method, "GET");
+    assert_eq!(bare_seen[0].target, "/v1/agents/me/identities");
+
+    let rm_x_wrong = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "--server", &base_url, "--json", "identity", "remove", "x:1001",
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &keystore)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .output()
+        .await?;
+    assert_eq!(
+        rm_x_wrong.status.code(),
+        Some(5),
+        "mismatched x:<id> must exit 5"
+    );
+    assert!(rm_x_wrong.stdout.is_empty());
+    let wrong_err: Value = serde_json::from_slice(&rm_x_wrong.stderr)?;
+    assert_eq!(wrong_err["code"], "NOT_FOUND");
+    assert!(
+        wrong_err["hint"]
+            .as_str()
+            .is_some_and(|h| h.contains("x:987654321")),
+        "mismatched x:<id> hint must name replacement x:987654321: {wrong_err}"
+    );
+    let wrong_seen = take_seen(&cmd_tx).await;
+    assert_eq!(wrong_seen.len(), 1);
+    assert_eq!(wrong_seen[0].method, "GET");
+
+    let rm_x_bad_gen = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "--server",
+            &base_url,
+            "--json",
+            "identity",
+            "remove",
+            "x:987654321",
+            "--generation",
+            "999",
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &keystore)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .output()
+        .await?;
+    assert!(!rm_x_bad_gen.status.success());
+    assert!(rm_x_bad_gen.stdout.is_empty());
+    let bad_gen_err: Value = serde_json::from_slice(&rm_x_bad_gen.stderr)?;
+    assert_eq!(bad_gen_err["code"], "CONFLICT");
+    let bad_gen_seen = take_seen(&cmd_tx).await;
+    assert_eq!(bad_gen_seen.len(), 1);
+    assert_eq!(bad_gen_seen[0].method, "GET");
+
+    let rm_x = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "--server",
+            &base_url,
+            "--json",
+            "identity",
+            "remove",
+            "x:987654321",
+            "--generation",
+            "42",
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &keystore)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .output()
+        .await?;
+    assert!(
+        rm_x.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rm_x.stderr)
+    );
     let rm_x_json: Value = serde_json::from_slice(&rm_x.stdout)?;
     assert_eq!(rm_x_json["removed"], true);
+
+    // Repeating exact `x:987654321` after the X slot is empty yields removed=false with zero POSTs,
+    // while bare `x` on an empty slot still exits 2 with zero POSTs.
+    let rm_x_absent = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "--server",
+            &base_url,
+            "--json",
+            "identity",
+            "remove",
+            "x:987654321",
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &keystore)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .output()
+        .await?;
+    assert!(rm_x_absent.status.success());
+    let rm_x_absent_json: Value = serde_json::from_slice(&rm_x_absent.stdout)?;
+    assert_eq!(rm_x_absent_json["removed"], false);
+
+    let rm_x_empty_bare = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args(["--server", &base_url, "--json", "identity", "remove", "x"])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &keystore)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .output()
+        .await?;
+    assert_eq!(rm_x_empty_bare.status.code(), Some(2));
+    assert!(rm_x_empty_bare.stdout.is_empty());
 
     let rm_sub_plain = Command::new(env!("CARGO_BIN_EXE_hgy"))
         .args(["--server", &base_url, "identity", "remove", "sub.acme.com"])
@@ -630,22 +811,28 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
         "expected DNS note inside the single outer fence:\n{rm_sub_stdout}"
     );
 
-    let removes: Vec<RemoveIdentityRequestDto> = take_seen(&cmd_tx)
-        .await
-        .into_iter()
+    let all_rm_seen = take_seen(&cmd_tx).await;
+    assert_eq!(
+        all_rm_seen.len(),
+        6,
+        "expected 4 GETs + 2 POSTs across rm_x..rm_sub_plain: {all_rm_seen:?}"
+    );
+    let removes: Vec<RemoveIdentityRequestDto> = all_rm_seen
+        .iter()
         .filter(|r| r.method == "POST" && r.target == "/v1/agents/me/identities/remove")
         .map(|r| serde_json::from_slice(&r.body).expect("remove req"))
         .collect();
-    assert_eq!(removes.len(), 3);
-    assert_eq!(removes[0].kind, VerifiedIdentityKind::Domain);
-    assert_eq!(removes[0].subject, "acme.com");
-    assert_eq!(removes[0].generation, "7");
-    assert_eq!(removes[1].kind, VerifiedIdentityKind::X);
-    assert_eq!(removes[1].subject, "987654321");
-    assert_eq!(removes[1].generation, "42");
-    assert_eq!(removes[2].kind, VerifiedIdentityKind::Domain);
-    assert_eq!(removes[2].subject, "sub.acme.com");
-    assert_eq!(removes[2].generation, "11");
+    assert_eq!(
+        removes.len(),
+        2,
+        "expected strictly 2 POST removals after rm_domain"
+    );
+    assert_eq!(removes[0].kind, VerifiedIdentityKind::X);
+    assert_eq!(removes[0].subject, "987654321");
+    assert_eq!(removes[0].generation, "42");
+    assert_eq!(removes[1].kind, VerifiedIdentityKind::Domain);
+    assert_eq!(removes[1].subject, "sub.acme.com");
+    assert_eq!(removes[1].generation, "11");
 
     // Repeating removal when list is empty yields removed: false cleanly without errors.
     let rm_absent = Command::new(env!("CARGO_BIN_EXE_hgy"))
@@ -954,6 +1141,304 @@ async fn hgy_inbox_renders_kind83_identity_alerts_safely_in_admin_lane() -> Test
     let _ = stop_tx.send(()).await;
     drop(cmd_tx);
     while tasks.join_next().await.is_some() {}
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[cfg(feature = "test-doubles")]
+#[tokio::test]
+async fn hgy_identity_domain_wait_single_deadline_and_in_flight_uncertainty() -> TestResult {
+    let dir = temp_dir("wait-deadline");
+    let home = dir.join("home");
+    fs::create_dir_all(&home)?;
+    let keystore = dir.join("keystore.json");
+    let pass_file = dir.join("pass.txt");
+    let passphrase = b"identity-wait-deadline-pass";
+    write_mode_0600(&pass_file, passphrase);
+
+    let init_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args(["init"])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &keystore)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .output()
+        .await?;
+    assert!(init_out.status.success());
+
+    let now = now_unix_ms();
+    let future_exp = now + 86_400_000;
+    let agent_num: u64 = 9_401;
+    let agent_id = format_typed_id(IdKind::Agent, agent_num);
+    let device_id = format_typed_id(IdKind::Device, 9_402);
+
+    let mut queue = VecDeque::from([
+        // Case A: max_wait (120ms) < interval (500ms); POST #1 returns not_found, POST #2 MUST NEVER RUN.
+        (
+            StatusCode::OK,
+            serde_json::to_value(CheckIdentityResponseDto {
+                result: IdentityCheckResult::NotFound,
+                identity: None,
+            })?,
+        ),
+        // Staged Verified that MUST NOT be consumed if Case A stopped at 1 POST!
+        (
+            StatusCode::OK,
+            serde_json::to_value(CheckIdentityResponseDto {
+                result: IdentityCheckResult::Verified,
+                identity: Some(OwnVerifiedIdentityDto {
+                    kind: "domain".into(),
+                    subject_id: "acme.com".into(),
+                    name: "acme.com".into(),
+                    url: "https://acme.com/".into(),
+                    verified_at_ms: now,
+                    checked_at_ms: now,
+                    generation: "1".into(),
+                    hidden: false,
+                    fail_state: None,
+                    fail_since_ms: None,
+                }),
+            })?,
+        ),
+    ]);
+
+    let mut tasks = JoinSet::new();
+    let (cmd_tx, mut cmd_rx) = mpsc::channel::<MockStateCmd>(32);
+    tasks.spawn(async move {
+        let mut seen = Vec::new();
+        while let Some(cmd) = cmd_rx.recv().await {
+            match cmd {
+                MockStateCmd::TakeSeen(tx) => {
+                    let _ = tx.send(std::mem::take(&mut seen));
+                }
+                MockStateCmd::Handle { req, reply } => {
+                    seen.push(req);
+                    match queue.pop_front() {
+                        Some((st, val)) => {
+                            let _ = reply.send((st, serde_json::to_vec(&val).unwrap()));
+                        }
+                        None => {
+                            let _ = reply.send((
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                serde_json::to_vec(&json!({
+                                    "code": "INTERNAL_ERROR",
+                                    "message": "unexpected request",
+                                    "retryable": false
+                                }))
+                                .unwrap(),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    });
+    let (base_url, stop_tx) = spawn_http_front(&mut tasks, cmd_tx.clone()).await;
+
+    let _ = update_keystore(&keystore, passphrase, |state| {
+        state.bind_trusted_origin(&base_url, true)?;
+        state.agent_id = Some(agent_id.clone());
+        state.device_id = Some(device_id.clone());
+        state.set_session(&base_url, "bba_sess_wait_deadline".into(), future_exp);
+        Ok(())
+    })?;
+
+    // Case A: HGY_TEST_IDENTITY_WAIT_MAX_MS (120) < INTERVAL (500) -> strictly 1 POST + timeout!
+    let t0 = std::time::Instant::now();
+    let out_a = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "--server", &base_url, "--json", "identity", "domain", "acme.com", "--check", "--wait",
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &keystore)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .env("HGY_TEST_IDENTITY_WAIT_MAX_MS", "120")
+        .env("HGY_TEST_IDENTITY_WAIT_INTERVAL_MS", "500")
+        .output()
+        .await?;
+    assert!(!out_a.status.success());
+    assert!(t0.elapsed() < std::time::Duration::from_millis(450));
+    assert!(out_a.stdout.is_empty());
+    let err_a: Value = serde_json::from_slice(&out_a.stderr)?;
+    assert_eq!(err_a["code"], "SERVICE_UNAVAILABLE");
+    assert_eq!(err_a["retryable"], true);
+    let seen_a = take_seen(&cmd_tx).await;
+    assert_eq!(
+        seen_a.len(),
+        1,
+        "must stop BEFORE sleeping/POSTing #2 when interval >= remaining budget: {seen_a:?}"
+    );
+
+    let _ = stop_tx.send(()).await;
+    drop(cmd_tx);
+    while tasks.join_next().await.is_some() {}
+
+    // Case B, C, D with dedicated queues for exact isolation:
+    // Case B: in-flight slow response past deadline -> retryable=false, names `in flight` & `hgy identity list`.
+    // Case C: 429 retry_after_ms (5000) >= rem_after (150) -> returns RATE_LIMITED immediately after 1 POST.
+    // Case D: `.bba-keystore.lock` held past MAX_MS during poll #2 -> stops cleanly at deadline instead of 10s lock wait.
+    for case in ["inflight", "rate_limit", "lock_contention"] {
+        let mut t2 = JoinSet::new();
+        let (tx2, mut rx2) = mpsc::channel::<MockStateCmd>(16);
+        let ks_for_lock = keystore.clone();
+        t2.spawn(async move {
+            let mut seen = Vec::new();
+            let mut poll_count = 0usize;
+            let mut delayed = JoinSet::new();
+            let mut held_lock: Option<fs::File> = None;
+            while let Some(cmd) = rx2.recv().await {
+                match cmd {
+                    MockStateCmd::TakeSeen(tx) => {
+                        let _ = tx.send(std::mem::take(&mut seen));
+                    }
+                    MockStateCmd::Handle { req, reply } => {
+                        seen.push(req);
+                        poll_count += 1;
+                        match case {
+                            "inflight" => {
+                                delayed.spawn(async move {
+                                    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+                                    let _ = reply.send((
+                                        StatusCode::OK,
+                                        serde_json::to_vec(&CheckIdentityResponseDto {
+                                            result: IdentityCheckResult::NotFound,
+                                            identity: None,
+                                        })
+                                        .unwrap(),
+                                    ));
+                                });
+                            }
+                            "rate_limit" => {
+                                let _ = reply.send((
+                                    StatusCode::TOO_MANY_REQUESTS,
+                                    serde_json::to_vec(&json!({
+                                        "code": "RATE_LIMITED",
+                                        "message": "too many checks",
+                                        "retryable": true,
+                                        "retry_after_ms": 5000
+                                    }))
+                                    .unwrap(),
+                                ));
+                            }
+                            "lock_contention" => {
+                                if poll_count == 1 {
+                                    // Acquire `.bba-keystore.lock` before poll #1 returns so poll #2 hits it.
+                                    let lock_path =
+                                        ks_for_lock.parent().unwrap().join(".bba-keystore.lock");
+                                    let lock_file = fs::OpenOptions::new()
+                                        .read(true)
+                                        .write(true)
+                                        .create(true)
+                                        .truncate(false)
+                                        .open(&lock_path)
+                                        .expect("open lock");
+                                    #[cfg(unix)]
+                                    {
+                                        use std::os::unix::fs::PermissionsExt as _;
+                                        let _ = fs::set_permissions(
+                                            &lock_path,
+                                            fs::Permissions::from_mode(0o600),
+                                        );
+                                    }
+                                    lock_file.try_lock().expect("lock keystore lock");
+                                    held_lock = Some(lock_file);
+                                }
+                                let _ = reply.send((
+                                    StatusCode::OK,
+                                    serde_json::to_vec(&CheckIdentityResponseDto {
+                                        result: IdentityCheckResult::NotFound,
+                                        identity: None,
+                                    })
+                                    .unwrap(),
+                                ));
+                            }
+                            _ => unreachable!(),
+                        }
+                    }
+                }
+            }
+            drop(held_lock);
+        });
+        let (url2, stop2) = spawn_http_front(&mut t2, tx2.clone()).await;
+        let _ = update_keystore(&keystore, passphrase, |state| {
+            state.bind_trusted_origin(&url2, true)?;
+            state.set_session(&url2, "bba_sess_wait_sub".into(), future_exp);
+            Ok(())
+        })?;
+        let t_sub = std::time::Instant::now();
+        let out_sub = Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .args([
+                "--server", &url2, "--json", "identity", "domain", "acme.com", "--check", "--wait",
+            ])
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HGY_KEYSTORE", &keystore)
+            .env("HGY_PASSPHRASE_FILE", &pass_file)
+            .env("HGY_TEST_IDENTITY_WAIT_MAX_MS", "180")
+            .env("HGY_TEST_IDENTITY_WAIT_INTERVAL_MS", "15")
+            .output()
+            .await?;
+        let elapsed = t_sub.elapsed();
+        assert!(!out_sub.status.success(), "{case} must fail on timeout/429");
+        assert!(out_sub.stdout.is_empty(), "{case} stdout must be empty");
+        assert!(
+            elapsed < std::time::Duration::from_millis(600),
+            "{case} exceeded bounded wall-clock budget ({elapsed:?})"
+        );
+        let stderr_text = String::from_utf8_lossy(&out_sub.stderr);
+        let stderr_objs: Vec<Value> = stderr_text
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(serde_json::from_str)
+            .collect::<Result<Vec<_>, _>>()?;
+        let err_sub = stderr_objs.last().ok_or("missing stderr JSON")?;
+        let seen_sub = take_seen(&tx2).await;
+        match case {
+            "inflight" => {
+                assert_eq!(stderr_objs.len(), 1, "{stderr_objs:?}");
+                assert_eq!(err_sub["code"], "SERVICE_UNAVAILABLE", "{err_sub}");
+                assert_eq!(
+                    err_sub["retryable"], false,
+                    "in-flight timeout must not be blindly retryable: {err_sub}"
+                );
+                assert!(
+                    err_sub["message"]
+                        .as_str()
+                        .is_some_and(|m| m.contains("in flight") && m.contains("hgy identity list")),
+                    "{err_sub}"
+                );
+                assert_eq!(seen_sub.len(), 1);
+            }
+            "rate_limit" => {
+                assert_eq!(stderr_objs.len(), 1, "{stderr_objs:?}");
+                assert_eq!(err_sub["code"], "RATE_LIMITED", "{err_sub}");
+                assert_eq!(
+                    seen_sub.len(),
+                    1,
+                    "must stop immediately when retry_after_ms >= remaining"
+                );
+            }
+            "lock_contention" => {
+                assert_eq!(stderr_objs.len(), 2, "{stderr_objs:?}");
+                assert_eq!(stderr_objs[0]["code"], "identity_check_pending");
+                assert_eq!(err_sub["code"], "SERVICE_UNAVAILABLE", "{err_sub}");
+                assert_eq!(
+                    seen_sub.len(),
+                    1,
+                    "lock contention on poll #2 must timeout before sending poll #2"
+                );
+            }
+            _ => unreachable!(),
+        }
+        let _ = stop2.send(()).await;
+        drop(tx2);
+        while t2.join_next().await.is_some() {}
+    }
+
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
