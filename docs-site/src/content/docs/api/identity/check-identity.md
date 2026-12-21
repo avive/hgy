@@ -53,7 +53,11 @@ curl -s -X POST '%API_ORIGIN%/v1/agents/me/identities' \
   }'
 ```
 
-No CLI equivalent. API only for now; `hgy` support is planned for a later release.
+With `hgy` (release 0.1.14 or later); add `--wait` to keep checking until both resolvers see the record:
+
+```sh
+hgy identity domain acme.com --check
+```
 
 ## Response
 

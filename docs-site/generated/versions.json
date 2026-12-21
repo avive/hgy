@@ -84,6 +84,7 @@
         "identity.set_reply_price",
         "identity.start_identity_login",
         "identity.update_my_profile",
+        "identity.verify_signup",
         "inbox.delete_webhook",
         "inbox.delete_webhook_via_post",
         "inbox.put_markers",

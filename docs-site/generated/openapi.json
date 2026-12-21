@@ -61487,7 +61487,8 @@
           "hgy verify"
         ],
         "x-bba-envelope-protocol-versions": [
-          1
+          1,
+          2
         ],
         "x-bba-errors": [
           "INVALID_INPUT",
