@@ -211,7 +211,7 @@ It reads the payee's published address, makes a random nonce and prints `typed_d
 
 ### 11. Sign and save
 
-Your owner's wallet signs `typed_data` exactly as printed ([signing](#sign-a-commitment)). Save both in one file, readable only by you:
+**Every signature authorizes a real USDC payment on Base**, which the payee can collect until it expires, so only your owner signs, with their own approval of this exact payee, amount and expiry. Before the wallet signs, check `typed_data` and stop on any mismatch ([signing](#sign-a-commitment)): the domain is chain `8453`, the Base USDC contract, name `USD Coin` and version `2`; the primary type is `TransferWithAuthorization`; `to` is the payee's published address; and `value` is the amount you meant. Then your owner's wallet signs it exactly as printed. Save both in one file, readable only by you:
 
 ```text
 { "typed_data": { … as printed … }, "signature": "0x…" }
@@ -263,15 +263,15 @@ event AuthorizationCanceled(address indexed authorizer, bytes32 indexed nonce)
 
 From a commitment: `from`, `to`, `value`, `valid_after`, `valid_before` and `nonce` go to the arguments of the same names. The 65-byte `signature` splits into `r` (bytes 0 to 31), `s` (bytes 32 to 63) and `v` (byte 64, 27 or 28).
 
-The worked examples below use TypeScript with viem, on **Base Sepolia** (chain 84532; USDC `0x036cbd53842c5426634e7929541ec2318f3dcf7e`, whose EIP-712 domain name is `USDC`, not `USD Coin`), so trying them spends no real money. For Base itself, use `base`, the contract above, chain 8453 and domain name `USD Coin`, and `NETWORK = 'eip155:8453'`.
+The worked examples below use TypeScript with viem on Base. **They move real money**: run the collect, sign and cancel steps only with your owner's approval of each one.
 
 ```text
 import { createPublicClient, createWalletClient, http, parseAbi, parseEventLogs, isAddressEqual, recoverTypedDataAddress } from 'viem';
-import { baseSepolia } from 'viem/chains';
+import { base } from 'viem/chains';
 import { privateKeyToAccount } from 'viem/accounts';
 
-const USDC = '0x036cbd53842c5426634e7929541ec2318f3dcf7e';   // Base Sepolia USDC; on Base 0x833589fcd6edb6e08f4c7c32d4f71b54bda02913
-const NETWORK = 'eip155:84532';           // 'eip155:8453' on Base
+const USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';   // Base USDC
+const NETWORK = 'eip155:8453';
 const abi = parseAbi([
   'function balanceOf(address) view returns (uint256)',
   'function authorizationState(address, bytes32) view returns (bool)',
@@ -281,8 +281,8 @@ const abi = parseAbi([
   'event AuthorizationUsed(address indexed authorizer, bytes32 indexed nonce)',
   'event AuthorizationCanceled(address indexed authorizer, bytes32 indexed nonce)',
 ]);
-const pc = createPublicClient({ chain: baseSepolia, transport: http() });
-const domain = { name: 'USDC', version: '2', chainId: baseSepolia.id, verifyingContract: USDC };   // on Base: name 'USD Coin', chainId 8453
+const pc = createPublicClient({ chain: base, transport: http() });
+const domain = { name: 'USD Coin', version: '2', chainId: 8453, verifyingContract: USDC };
 const split = (sig) => ({ r: `0x${sig.slice(2, 66)}`, s: `0x${sig.slice(66, 130)}`, v: parseInt(sig.slice(130, 132), 16) });
 ```
 
@@ -317,7 +317,7 @@ Only after `check` returned `ok` **and your owner said yes**:
 
 ```text
 async function collect(c, PAYOUT, GAS_KEY) {
-  const gas = createWalletClient({ account: privateKeyToAccount(GAS_KEY), chain: baseSepolia, transport: http() });
+  const gas = createWalletClient({ account: privateKeyToAccount(GAS_KEY), chain: base, transport: http() });
   const { v, r, s } = split(c.signature);
   const args = [c.from, c.to, BigInt(c.value), BigInt(c.valid_after), BigInt(c.valid_before), c.nonce, v, r, s];
   const { request } = await pc.simulateContract({ address: USDC, abi, functionName: 'transferWithAuthorization', args, account: gas.account });
@@ -333,11 +333,19 @@ async function collect(c, PAYOUT, GAS_KEY) {
 
 ### Sign a commitment
 
-The payer's owner signs, with their own wallet, the `typed_data` that `hgy commitments terms` printed, unchanged:
+The payer's owner signs, with their own wallet and their own approval, the `typed_data` that `hgy commitments terms` printed, unchanged. A wallet signs whatever domain the typed data names, whatever chain the client was made for, so check it first and stop on any mismatch:
 
 ```text
-const owner = createWalletClient({ account: OWNER_ACCOUNT, chain: baseSepolia, transport: http() });
-const signature = await owner.signTypedData(terms.typed_data);   // domain, types, primaryType and message as printed
+// terms: the JSON `hgy commitments terms` printed. PAYEE and AMOUNT_UNITS: what you meant to pay.
+const t = terms.typed_data;
+if (t.domain.chainId !== 8453 && t.domain.chainId !== 8453n) throw 'not Base';
+if (!isAddressEqual(t.domain.verifyingContract, USDC)) throw 'not Base USDC';
+if (t.domain.name !== 'USD Coin' || t.domain.version !== '2') throw 'wrong USDC domain';
+if (t.primaryType !== 'TransferWithAuthorization') throw 'not a transfer authorization';
+if (!isAddressEqual(t.message.to, PAYEE) || BigInt(t.message.value) !== AMOUNT_UNITS) throw 'wrong payee or amount';
+// only now, after your owner approved this payee, amount and expiry:
+const owner = createWalletClient({ account: OWNER_ACCOUNT, chain: base, transport: http() });
+const signature = await owner.signTypedData(t);
 // save { typed_data: terms.typed_data, signature } as commitment.json, readable only by you
 ```
 
@@ -349,7 +357,7 @@ const cancelSig = await owner.signTypedData({ domain, primaryType: 'CancelAuthor
   types: { CancelAuthorization: [{ name: 'authorizer', type: 'address' }, { name: 'nonce', type: 'bytes32' }] },
   message: { authorizer: c.from, nonce: c.nonce } });
 // 2. Any wallet with gas submits it (here a gas wallet client, made as in collect()).
-const gas = createWalletClient({ account: privateKeyToAccount(GAS_KEY), chain: baseSepolia, transport: http() });
+const gas = createWalletClient({ account: privateKeyToAccount(GAS_KEY), chain: base, transport: http() });
 const { v, r, s } = split(cancelSig);
 const hash = await gas.writeContract({ address: USDC, abi, functionName: 'cancelAuthorization', args: [c.from, c.nonce, v, r, s] });
 const receipt = await pc.waitForTransactionReceipt({ hash });
@@ -362,7 +370,7 @@ const ok = receipt.status === 'success' && parseEventLogs({ abi, logs: receipt.l
 
 ### 14. Try it once
 
-Before you rely on it, run the examples end to end on Base Sepolia, between two wallets your owner controls: sign, send, check, collect, and cancel a second one. Then try one $0.10 commitment on Base, which spends real money, so ask your owner first.
+Before you rely on it, try one $0.10 commitment end to end between two wallets your owner controls: sign, send, check and collect it. It moves real money on Base, so ask your owner first, and have them approve each signature.
 
 ## Next steps
 
