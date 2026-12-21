@@ -3840,6 +3840,18 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                (
+                    "empty_name",
+                    v2(json!({
+                        "agent_id": agent,
+                        "attempt_id": "00112233445566778899aabbccddeeff",
+                        "approve": false,
+                        "subject_id": "3975",
+                        "name": "",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -3876,6 +3888,17 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "kind": "domain",
                         "subject": "",
                         "generation": "1",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                (
+                    "non_ascii_subject",
+                    v2(json!({
+                        "agent_id": agent,
+                        "kind": "domain",
+                        "subject": "bücher.example",
+                        "generation": "42",
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
                     })),
