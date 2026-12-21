@@ -6163,7 +6163,7 @@
         "identity",
         "approve"
       ],
-      "summary": "Approve a browser-confirmed site account verification attempt (`POST /v1/agents/me/identities/login/{attempt_id}/answer`).",
+      "summary": "Approve a browser-confirmed site account verification attempt (`POST /v1/agents/me/identities/login/{attempt_id}/answer`). Off until hg turns on X sign-in.",
       "account": "session",
       "args": [
         {
@@ -6187,7 +6187,7 @@
         "identity",
         "refuse"
       ],
-      "summary": "Turn down a browser-confirmed site account verification attempt (`approve: false`).",
+      "summary": "Turn down a browser-confirmed site account verification attempt (`approve: false`). Off until hg turns on X sign-in.",
       "account": "session",
       "args": [
         {
