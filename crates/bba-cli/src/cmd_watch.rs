@@ -3771,6 +3771,8 @@ async fn cmd_watch_inner(
         let _ = stop_tx_sig.send(true);
         if let Some(c) = coalescer_sig {
             c.begin_bounded_shutdown().await;
+            tokio::time::sleep_until(sig_at + SHUTDOWN_DRAIN_TIMEOUT).await;
+            c.cutoff_now().await;
         }
     });
     #[cfg(not(feature = "test-doubles"))]
@@ -3781,6 +3783,8 @@ async fn cmd_watch_inner(
         let _ = stop_tx_sig.send(true);
         if let Some(c) = coalescer_sig {
             c.begin_bounded_shutdown().await;
+            tokio::time::sleep_until(sig_at + SHUTDOWN_DRAIN_TIMEOUT).await;
+            c.cutoff_now().await;
         }
     });
     let _shutdown_guard = AbortJoinSetOnDrop(shutdown_set);
@@ -6087,7 +6091,11 @@ async fn cmd_watch_inner(
                                     job_sidecars.burned_spooled.insert(job_id, sp);
                                 }
                                 spawned_job = true;
-                                if let Some(ref coalescer) = coalescer {
+                                if shutdown_rx.borrow().is_some() {
+                                    join_set.spawn(async move {
+                                        (job_id, WatchJobOutcome::ShutdownCancelled)
+                                    });
+                                } else if let Some(ref coalescer) = coalescer {
                                     job_sidecars.rate_limit_fallbacks.insert(
                                         job_id,
                                         CoalescedJobFallbackContext {
@@ -6131,10 +6139,6 @@ async fn cmd_watch_inner(
                                             | Err(_) => WatchJobOutcome::ShutdownCancelled,
                                         };
                                         (job_id, outcome)
-                                    });
-                                } else if shutdown_rx.borrow().is_some() {
-                                    join_set.spawn(async move {
-                                        (job_id, WatchJobOutcome::ShutdownCancelled)
                                     });
                                 } else {
                                     let sem_clone = Arc::clone(&sem);

@@ -5307,3 +5307,1097 @@ http_url = "{sink_url}"
     while tasks.join_next().await.is_some() {}
     Ok(())
 }
+
+#[tokio::test]
+async fn watch_coalesce_bounded_sigterm_same_msg_hung_poll_with_targeted_sse() -> TestResult {
+    // Codex W1 re-review Finding 1 regression test:
+    // Same `(group_id, msg_id)` across an already-running hung group poll callback and a
+    // subsequent targeted `mls_group` SSE delivery:
+    // 1. Poll 1 delivers `msg1`, then settles empty `since=msg1` tail.
+    // 2. Poll 2 fetches `msg2` and starts its `on_group_message` callback against a hung HTTP
+    //    sink (`timeout_ms = 20_000`), holding `(grp_id, msg2)` in `st.in_flight_poll`.
+    // 3. Targeted `mls_group` SSE copy of the SAME `(grp_id, msg2)` arrives and parks
+    //    `cmd_watch` on `InspectInboxMlsGroup(grp_id, msg2)` (`deferred_inspects`).
+    // 4. `SIGTERM` fires while both are hung: independent `sig_at + 5s` cutoff MUST abort the
+    //    hung callback (far earlier than the 20s route timeout), unblock `deferred_inspects`,
+    //    dead-letter `msg2` ONCE (`LocalSealed`), advance `watch-cursor.json` past `msg2`, keep
+    //    `.groups` `last_msg_id = msg1` + `above_handled: [msg2]`, replay `msg2` once via
+    //    `--replay-dlq`, and produce zero duplicates on a subsequent `hgy watch --once`!
+    let mut env = WatchTestEnv::new("f17-same-msg-hung-poll-sse", 93_101, 93_102)?;
+    let mut tasks = JoinSet::new();
+
+    let grp_id = format_typed_id(IdKind::Channel, 93_105);
+    let sender_raw = 93_109u64;
+    let sender_dev_raw = 93_108u64;
+    let sender_aid = format_typed_id(IdKind::Agent, sender_raw);
+    let alice_signer = bba_crypto::RootIdentity::generate()?;
+    let mut alice_mls = MlsAgentClient::new_bound(sender_raw, sender_dev_raw, &alice_signer)?;
+    let bob_signer = env.ks.device_signer()?;
+    let bob_expected = ExpectedMlsDeviceIdentity {
+        agent_id: 93_101,
+        device_id: 93_102,
+        device_signing_pubkey: bob_signer.public_key_bytes().to_vec(),
+    };
+    let alice_pk = alice_signer.public_key_bytes().to_vec();
+    let bob_pk = bob_signer.public_key_bytes().to_vec();
+    let mut bob_mls = MlsAgentClient::new_bound(93_101, 93_102, &bob_signer)?;
+    let bob_kp = bob_mls.create_key_package_bytes(false)?;
+    let mut alice_grp = alice_mls.create_group_for_ds()?;
+    let staged = alice_mls
+        .stage_add_members_from_key_package_bytes(&mut alice_grp, &[(&bob_kp, &bob_expected)])?;
+    alice_mls.merge_pending_commit(&mut alice_grp)?;
+    let gid = match bob_mls.join_from_welcome_bytes(
+        &staged.welcome_bytes,
+        Some(&staged.ratchet_tree_bytes),
+        |aid, did| {
+            if aid == sender_raw && did == sender_dev_raw {
+                Some(alice_pk.clone())
+            } else if aid == 93_101 && did == 93_102 {
+                Some(bob_pk.clone())
+            } else {
+                None
+            }
+        },
+    )? {
+        WelcomeJoinOutcome::Joined(g) => g.group_id().as_slice().to_vec(),
+        WelcomeJoinOutcome::AlreadyJoined { group_id, .. } => group_id,
+    };
+
+    let now_ms = now_unix_ms();
+    let msg1_raw = 7971u64;
+    let msg2_raw = 7972u64;
+    let msg1_id = format_typed_id(IdKind::Event, msg1_raw);
+    let msg2_id = format_typed_id(IdKind::Event, msg2_raw);
+
+    let ct1 = alice_mls.encrypt_application_bytes(
+        &mut alice_grp,
+        &encode_mls_app_payload_v2(&MlsAppPayloadV2::Message {
+            body: "F17_BASELINE_MSG1".to_string(),
+            reply_to: None,
+            quote: None,
+        })?,
+    )?;
+    let ct2 = alice_mls.encrypt_application_bytes(
+        &mut alice_grp,
+        &encode_mls_app_payload_v2(&MlsAppPayloadV2::Message {
+            body: "F17_SAME_MSG_HUNG_POLL_SSE".to_string(),
+            reply_to: None,
+            quote: None,
+        })?,
+    )?;
+
+    let view1 = EncryptedGroupMessageViewDto {
+        protocol_version: Some(WIRE_PROTOCOL_VERSION_V2),
+        msg_id: msg1_id.clone(),
+        sender_agent_id: sender_aid.clone(),
+        mls_epoch: 1,
+        cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
+        ciphertext_b64: b64_encode(&ct1),
+        author_signature_b64: b64_encode(&[0xCC; 64]),
+        silent: false,
+        created_at_ms: now_ms,
+        expires_at_ms: now_ms + 3_600_000,
+        expires_in_ms: None,
+        delete_after_read_ms: None,
+        signing_domain: None,
+        scheduled_id: None,
+        deliver_at_ms: None,
+        signed_at_ms: None,
+        client_nonce_b64: None,
+        topic: None,
+    };
+    let view2 = EncryptedGroupMessageViewDto {
+        msg_id: msg2_id.clone(),
+        ciphertext_b64: b64_encode(&ct2),
+        ..view1.clone()
+    };
+    let sse_item_msg2 = SealedInboxItemDto {
+        event_id: msg2_id.clone(),
+        lane: "dm".to_string(),
+        silent: false,
+        created_at_ms: now_ms,
+        expires_at_ms: now_ms + 120_000,
+        cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
+        encapsulated_key_b64: String::new(),
+        ciphertext_b64: b64_encode(&ct2),
+        device_seals: Vec::new(),
+        envelope_kind: Some("mls_group".to_string()),
+        context_id: Some(grp_id.clone()),
+        dm_initiator_agent_id: None,
+        dm_recipient_agent_id: None,
+        burned_on_read: Some(false),
+        disappearing: Some(true),
+        msg_id: Some(msg2_id.clone()),
+    };
+    let sse_frame_msg2 = format_sse_item(&sse_item_msg2)?;
+
+    let sink_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let sink_url = format!("http://{}/wake", sink_listener.local_addr()?);
+    let (sink_tx, mut sink_rx) = mpsc::unbounded_channel::<Value>();
+    let sink_hits = Arc::new(AtomicUsize::new(0));
+    let hang_armed = Arc::new(AtomicBool::new(true));
+    let msg2_hung_notify = Arc::new(Notify::new());
+    let (unblock_hang_tx, unblock_hang_rx) = tokio::sync::watch::channel(false);
+    {
+        let sink_hits_srv = Arc::clone(&sink_hits);
+        let hang_srv = Arc::clone(&hang_armed);
+        let msg2_match = msg2_id.clone();
+        let hung_notify_srv = Arc::clone(&msg2_hung_notify);
+        let unblock_orig = unblock_hang_rx.clone();
+        tasks.spawn(async move {
+            while let Ok((mut sock, _)) = sink_listener.accept().await {
+                let Some((head, body)) = read_http_head_and_body(&mut sock, true).await else {
+                    continue;
+                };
+                if head.contains("POST /wake")
+                    && let Ok(val) = serde_json::from_slice::<Value>(&body)
+                {
+                    if val["event_id"].as_str() == Some(msg2_match.as_str())
+                        && hang_srv.swap(false, Ordering::SeqCst)
+                    {
+                        hung_notify_srv.notify_one();
+                        let mut rx = unblock_orig.clone();
+                        let _ = tokio::time::timeout(Duration::from_secs(25), async {
+                            while !*rx.borrow_and_update() {
+                                if rx.changed().await.is_err() {
+                                    break;
+                                }
+                            }
+                        })
+                        .await;
+                        // Connection aborted by 5s cutoff or shut down after hang ends; do not count as delivered.
+                        continue;
+                    }
+                    sink_hits_srv.fetch_add(1, Ordering::SeqCst);
+                    let _ = sink_tx.send(val);
+                }
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+                let _ = sock.shutdown().await;
+            }
+        });
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let srv_url = format!("http://{}", listener.local_addr()?);
+    let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+    let (p2_go_tx, p2_go_rx) = tokio::sync::watch::channel(false);
+    let (p1_tail_done_tx, mut p1_tail_done_rx) = tokio::sync::watch::channel(false);
+    let allow_poll2 = Arc::new(AtomicBool::new(false));
+    let (sse_sent_tx, mut sse_sent_rx) = tokio::sync::watch::channel(false);
+
+    {
+        let agt = env.agent_id.clone();
+        let grp_srv = grp_id.clone();
+        let sse_frame = sse_frame_msg2.clone();
+        let view1 = view1.clone();
+        let view2 = view2.clone();
+        let allow_p2_srv = Arc::clone(&allow_poll2);
+        let p2_go_orig = p2_go_rx.clone();
+        let p1_tail_tx = p1_tail_done_tx.clone();
+        let hung_notify_srv = Arc::clone(&msg2_hung_notify);
+        let sse_sent_srv = sse_sent_tx.clone();
+        tasks.spawn(async move {
+            let mut conn_tasks = JoinSet::new();
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = &mut stop_rx => break,
+                    accepted = listener.accept() => {
+                        let Ok((mut sock, _)) = accepted else { break; };
+                        let agt = agt.clone();
+                        let grp_srv = grp_srv.clone();
+                        let sse_frame = sse_frame.clone();
+                        let view1 = view1.clone();
+                        let view2 = view2.clone();
+                        let allow_p2 = Arc::clone(&allow_p2_srv);
+                        let mut p2_go_rx = p2_go_orig.clone();
+                        let p1_tail = p1_tail_tx.clone();
+                        let hung_notify = Arc::clone(&hung_notify_srv);
+                        let sse_sent = sse_sent_srv.clone();
+                        conn_tasks.spawn(async move {
+                            let Some((head, _)) = read_http_head_and_body(&mut sock, false).await else {
+                                return;
+                            };
+                            let mut req_parts = head.lines().next().unwrap_or("").split_whitespace();
+                            let method = req_parts.next().unwrap_or("GET");
+                            let req_target = req_parts.next().unwrap_or("/");
+                            let (path_only, query) = req_target.split_once('?').unwrap_or((req_target, ""));
+                            let date_hdr = format_imf_fixdate(now_unix_ms());
+                            let version_hdrs = format!(
+                                "Date: {date_hdr}\r\nX-Hgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nX-Hgy-Latest-Version: {HGY_LATEST}\r\n"
+                            );
+                            if method == "HEAD" && path_only == "/v1" {
+                                let resp_head = format!(
+                                    "HTTP/1.1 200 OK\r\n{version_hdrs}Content-Length: 0\r\nConnection: close\r\n\r\n"
+                                );
+                                let _ = sock.write_all(resp_head.as_bytes()).await;
+                                let _ = sock.flush().await;
+                                let _ = sock.shutdown().await;
+                                return;
+                            }
+                            if path_only == "/v1/events/stream" {
+                                let resp_head = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n{version_hdrs}Connection: close\r\n\r\n"
+                                );
+                                if sock.write_all(resp_head.as_bytes()).await.is_ok()
+                                    && sock.flush().await.is_ok()
+                                {
+                                    let is_initial = !allow_p2.load(Ordering::SeqCst);
+                                    if is_initial {
+                                        wait_for_with_sse_keepalives(&mut sock, &mut p2_go_rx, Duration::from_secs(6)).await;
+                                        allow_p2.store(true, Ordering::SeqCst);
+                                        let _ = sock.write_all(b"event: groups\ndata: {\"groups\":[],\"all\":true}\n\n").await;
+                                        let _ = sock.flush().await;
+                                        let _ = tokio::time::timeout(Duration::from_secs(5), hung_notify.notified()).await;
+                                        let _ = sock.write_all(sse_frame.as_bytes()).await;
+                                        let _ = sock.flush().await;
+                                        let _ = sse_sent.send(true);
+                                        sleep_with_sse_keepalives(&mut sock, Duration::from_secs(12)).await;
+                                    } else {
+                                        // Second `hgy watch --once` verification run: no new events.
+                                        sleep_with_sse_keepalives(&mut sock, Duration::from_secs(3)).await;
+                                    }
+                                }
+                                let _ = sock.shutdown().await;
+                                return;
+                            }
+
+                            let commits_path = format!("/v1/groups/{grp_srv}/mls/commits");
+                            let msgs_path = format!("/v1/groups/{grp_srv}/messages");
+                            let mut mark_p1_tail = false;
+                            let (status, resp_body) = match path_only {
+                                "/v1/mls/key-packages/mine" => (
+                                    "200 OK",
+                                    r#"{"available_single_use":10,"has_last_resort":true}"#.to_string(),
+                                ),
+                                "/v1/agents/me/export" if query.contains("section=groups") => {
+                                    let page = AgentExportPageDto {
+                                        schema_version: 1,
+                                        section: ExportSection::Groups,
+                                        agent_id: agt,
+                                        exported_at_ms: now_ms,
+                                        data: serde_json::to_value(vec![ExportGroupMembershipDto {
+                                            group_id: grp_srv.clone(),
+                                            role: "member".to_string(),
+                                            mls_epoch: 1,
+                                            created_at_ms: now_ms,
+                                            is_to_followers: false,
+                                        }])
+                                        .unwrap_or(Value::Array(Vec::new())),
+                                        next_cursor: None,
+                                    };
+                                    ("200 OK", serde_json::to_string(&page).unwrap_or_default())
+                                }
+                                p if p == commits_path => ("200 OK", "[]".to_string()),
+                                p if p == msgs_path => {
+                                    let since_raw = query
+                                        .split('&')
+                                        .find_map(|kv| kv.strip_prefix("since="))
+                                        .and_then(|v| parse_typed_id(IdKind::Event, v).ok())
+                                        .unwrap_or(0);
+                                    let batch = if since_raw < msg1_raw {
+                                        vec![view1]
+                                    } else if allow_p2.load(Ordering::SeqCst) && since_raw < msg2_raw {
+                                        vec![view2]
+                                    } else {
+                                        if since_raw == msg1_raw && !allow_p2.load(Ordering::SeqCst) {
+                                            mark_p1_tail = true;
+                                        }
+                                        Vec::new()
+                                    };
+                                    ("200 OK", serde_json::to_string(&batch).unwrap_or_default())
+                                }
+                                _ => {
+                                    let msg = if path_only == "/v1/me/state/mutes" {
+                                        "no mutes slot"
+                                    } else {
+                                        "mock route not found"
+                                    };
+                                    (
+                                        "404 Not Found",
+                                        serde_json::to_string(&ApiErrorBody::new(ErrorCode::NotFound, msg))
+                                            .unwrap_or_default(),
+                                    )
+                                }
+                            };
+                            let resp_head = format!(
+                                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{version_hdrs}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                                resp_body.len()
+                            );
+                            let _ = sock.write_all(resp_head.as_bytes()).await;
+                            let _ = sock.write_all(resp_body.as_bytes()).await;
+                            let _ = sock.flush().await;
+                            let _ = sock.shutdown().await;
+                            if mark_p1_tail {
+                                let _ = p1_tail.send(true);
+                            }
+                        });
+                    }
+                }
+            }
+            conn_tasks.abort_all();
+            while conn_tasks.join_next().await.is_some() {}
+        });
+    }
+
+    let mls_path = env.hgy_home.join("mls-state.enc");
+    {
+        let lock = acquire_mls_state_lock(&mls_path)?;
+        let mut loaded = load_or_init_mls_state(
+            &mls_path,
+            env.pass.as_bytes(),
+            &env.agent_id,
+            env.ks.device_id.as_deref().unwrap_or_default(),
+            &srv_url,
+            &bob_signer,
+            now_unix_ms(),
+            &lock,
+        )?;
+        loaded.state.key_packages_uploaded = true;
+        let mut gmap = BTreeMap::new();
+        gmap.insert(grp_id.clone(), gid);
+        loaded.persist_groups_with_client_locked(
+            &bob_mls,
+            &gmap,
+            env.pass.as_bytes(),
+            now_unix_ms(),
+            &lock,
+        )?;
+    }
+
+    env.save_for_server(
+        &srv_url,
+        &format!(
+            r#"[watch]
+debounce_ms = 0
+coalesce_ms = 50
+max_concurrent_callbacks = 1
+max_callbacks_per_min = 60
+lanes = ["dm"]
+hints = ["groups"]
+
+[watch.routes.default]
+http_url = "{sink_url}"
+timeout_ms = 20000
+"#
+        ),
+    )?;
+    let child = env.spawn_cli(&srv_url, &["watch"])?;
+
+    let cb1 = tokio::time::timeout(Duration::from_secs(6), sink_rx.recv())
+        .await
+        .map_err(|_| "timed out waiting for F17 Poll 1 callback")?
+        .ok_or("missing F17 Poll 1 callback")?;
+    assert_eq!(cb1["event_id"].as_str(), Some(msg1_id.as_str()));
+    tokio::time::timeout(Duration::from_secs(6), async {
+        while !*p1_tail_done_rx.borrow_and_update() {
+            if p1_tail_done_rx.changed().await.is_err() {
+                break;
+            }
+        }
+    })
+    .await
+    .map_err(|_| "timed out waiting for F17 Poll 1 empty tail")?;
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let _ = p2_go_tx.send(true);
+
+    tokio::time::timeout(Duration::from_secs(6), async {
+        while !*sse_sent_rx.borrow_and_update() {
+            if sse_sent_rx.changed().await.is_err() {
+                break;
+            }
+        }
+    })
+    .await
+    .map_err(|_| "timed out waiting for targeted SSE msg2")?;
+    // Allow `cmd_watch` to enter deferred `InspectInboxMlsGroup(grp_id, msg2)`.
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    let term_started = Instant::now();
+    let pid = child.id().expect("child pid");
+    let kill_status = Command::new("/bin/kill")
+        .args(["-TERM", &pid.to_string()])
+        .status()
+        .await?;
+    assert!(kill_status.success());
+    let out = tokio::time::timeout(Duration::from_secs(9), child.wait_with_output())
+        .await
+        .map_err(|_| "sig_at+5s cutoff must unblock hung overlapping poll+SSE msg2 well before 20s timeout")??;
+    let _ = unblock_hang_tx.send(true);
+    let elapsed = term_started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(8),
+        "SIGTERM overlapped same-msg hung route took too long ({elapsed:?}): {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        out.status.success(),
+        "SIGTERM watch failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(sink_hits.load(Ordering::SeqCst), 1);
+
+    let cursor_raw = fs::read_to_string(env.hgy_home.join("watch-cursor.json"))?;
+    assert!(
+        cursor_raw.contains(&msg2_id),
+        "inbox cursor must advance past dead-lettered targeted msg2:\n{cursor_raw}"
+    );
+    let groups_cursor_raw = fs::read_to_string(env.hgy_home.join("watch-cursor.json.groups"))?;
+    let groups_cursor: Value = serde_json::from_str(&groups_cursor_raw)?;
+    let grp_entry = &groups_cursor["groups"][&grp_id];
+    assert_eq!(
+        grp_entry["last_msg_id"].as_str(),
+        Some(msg1_id.as_str()),
+        "groups last_msg_id must stay at msg1_id:\n{groups_cursor_raw}"
+    );
+    let above: Vec<&str> = grp_entry["above_handled"]
+        .as_array()
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    assert_eq!(
+        above,
+        vec![msg2_id.as_str()],
+        "groups cursor above_handled must record msg2:\n{groups_cursor_raw}"
+    );
+
+    let dlq_path = env.hgy_home.join("watch-dlq.jsonl");
+    let dlq_rows: Vec<Value> = fs::read_to_string(&dlq_path)?
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(serde_json::from_str)
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(dlq_rows.len(), 1, "dlq_rows={dlq_rows:?}");
+    assert_eq!(dlq_rows[0]["event_id"].as_str(), Some(msg2_id.as_str()));
+    assert_eq!(dlq_rows[0]["route"].as_str(), Some("on_group_message"));
+
+    env.run_watch_ok(&srv_url, "--replay-dlq").await?;
+    assert_eq!(sink_hits.load(Ordering::SeqCst), 2);
+    let cb_replay = sink_rx.try_recv()?;
+    assert_eq!(cb_replay["event_id"].as_str(), Some(msg2_id.as_str()));
+    assert!(
+        cb_replay["fenced_body"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("F17_SAME_MSG_HUNG_POLL_SSE"),
+        "replayed LocalSealed row must carry decrypted msg2 body"
+    );
+    assert!(
+        fs::read_to_string(&dlq_path)
+            .unwrap_or_default()
+            .trim()
+            .is_empty()
+    );
+
+    // Restart `hgy watch --once` to prove zero duplicate retry after `--replay-dlq`.
+    env.run_watch_ok(&srv_url, "--once").await?;
+    let _ = stop_tx.send(());
+    assert_eq!(
+        sink_hits.load(Ordering::SeqCst),
+        2,
+        "restarted watch must not duplicate already-replayed msg2"
+    );
+
+    tasks.abort_all();
+    while tasks.join_next().await.is_some() {}
+    Ok(())
+}
+
+#[cfg(feature = "test-doubles")]
+#[tokio::test]
+async fn watch_coalesce_handed_back_claim_while_later_poll_pending_retries_m1_without_duplicating_m2()
+-> TestResult {
+    // Codex W1 re-review Finding 2 regression test:
+    // 1. Startup polls `[grp_gate_id, grp_id]`. `grp_gate_id` hits sink first and holds in
+    //    `PendingGroupStep::CoalescedDispatch` (actively selecting on `cmd_rx`), proving `due_queue`
+    //    still holds `grp_id` next while targeted SSE `mls_group` `m1` arrives.
+    // 2. Targeted SSE `m1` arrives -> `cmd_watch` claims `(grp_id, m1)` via `InspectInboxMlsGroup`
+    //    and enters 2000ms `HGY_TEST_MLS_DECRYPT_DELAY_MS` sleep. Test releases `grp_gate_id` ->
+    //    `GroupsWatchPoller` immediately moves to `grp_id` and runs Poll `[m1, m2]` (BOTH
+    //    disappearing timers, served once by server so `m1` lives in `kept_decrypted_rows` unless
+    //    dropped by Step 4!): poller skips `m1`, dispatches `m2`, and parks waiting on `m2`.
+    // 3. Sink holds `m2` and notifies test -> test acquires `acquire_mls_state_lock(&mls_path)`.
+    //    `cmd_watch`'s 2000ms delay ends -> `never_waiting()` sees lock (`ClaimedMlsRead::Locked`),
+    //    calls `hand_back_group_msg_claim(grp_id, m1)` (`CompleteInboxMsg(handled = false)`)
+    //    WHILE `m2` IS STILL PENDING, and advances `watch-cursor.json` past `m1`.
+    // 4. Test drops `mls_lock` and releases `m2` -> `m2` succeeds (`above_handled: [m2]`).
+    //    Poller MUST keep `last_msg_id` before `m1`, preserve `m1` across Step 4 `keep_out`,
+    //    stop without advancing past `m1`, retry `m1` cleanly (`cb2 == m1`), never duplicate
+    //    `m2` (`sink_hits == 3`), and advance `.groups` cursor cleanly to `m1` with `above_handled: [m2]`!
+    let mut env = WatchTestEnv::new("f18-handback-while-m2-pending", 93_201, 93_202)?;
+    let mut tasks = JoinSet::new();
+
+    let grp_gate_id = format_typed_id(IdKind::Channel, 93_204);
+    let grp_id = format_typed_id(IdKind::Channel, 93_205);
+    let sender_raw = 93_209u64;
+    let sender_dev_raw = 93_208u64;
+    let sender_aid = format_typed_id(IdKind::Agent, sender_raw);
+    let alice_signer = bba_crypto::RootIdentity::generate()?;
+    let mut alice_mls = MlsAgentClient::new_bound(sender_raw, sender_dev_raw, &alice_signer)?;
+    let bob_signer = env.ks.device_signer()?;
+    let bob_expected = ExpectedMlsDeviceIdentity {
+        agent_id: 93_201,
+        device_id: 93_202,
+        device_signing_pubkey: bob_signer.public_key_bytes().to_vec(),
+    };
+    let alice_pk = alice_signer.public_key_bytes().to_vec();
+    let bob_pk = bob_signer.public_key_bytes().to_vec();
+    let mut bob_mls = MlsAgentClient::new_bound(93_201, 93_202, &bob_signer)?;
+    let bob_kp_gate = bob_mls.create_key_package_bytes(false)?;
+    let mut alice_gate_grp = alice_mls.create_group_for_ds()?;
+    let staged_gate = alice_mls.stage_add_members_from_key_package_bytes(
+        &mut alice_gate_grp,
+        &[(&bob_kp_gate, &bob_expected)],
+    )?;
+    alice_mls.merge_pending_commit(&mut alice_gate_grp)?;
+    let gid_gate = match bob_mls.join_from_welcome_bytes(
+        &staged_gate.welcome_bytes,
+        Some(&staged_gate.ratchet_tree_bytes),
+        |aid, did| {
+            if aid == sender_raw && did == sender_dev_raw {
+                Some(alice_pk.clone())
+            } else if aid == 93_201 && did == 93_202 {
+                Some(bob_pk.clone())
+            } else {
+                None
+            }
+        },
+    )? {
+        WelcomeJoinOutcome::Joined(g) => g.group_id().as_slice().to_vec(),
+        WelcomeJoinOutcome::AlreadyJoined { group_id, .. } => group_id,
+    };
+
+    let bob_kp = bob_mls.create_key_package_bytes(false)?;
+    let mut alice_grp = alice_mls.create_group_for_ds()?;
+    let staged = alice_mls
+        .stage_add_members_from_key_package_bytes(&mut alice_grp, &[(&bob_kp, &bob_expected)])?;
+    alice_mls.merge_pending_commit(&mut alice_grp)?;
+    let gid = match bob_mls.join_from_welcome_bytes(
+        &staged.welcome_bytes,
+        Some(&staged.ratchet_tree_bytes),
+        |aid, did| {
+            if aid == sender_raw && did == sender_dev_raw {
+                Some(alice_pk.clone())
+            } else if aid == 93_201 && did == 93_202 {
+                Some(bob_pk.clone())
+            } else {
+                None
+            }
+        },
+    )? {
+        WelcomeJoinOutcome::Joined(g) => g.group_id().as_slice().to_vec(),
+        WelcomeJoinOutcome::AlreadyJoined { group_id, .. } => group_id,
+    };
+
+    let now_ms = now_unix_ms();
+    let gate_raw = 7980u64;
+    let m1_raw = 7981u64;
+    let m2_raw = 7982u64;
+    let gate_msg_id = format_typed_id(IdKind::Event, gate_raw);
+    let m1_id = format_typed_id(IdKind::Event, m1_raw);
+    let m2_id = format_typed_id(IdKind::Event, m2_raw);
+
+    let ct_gate = alice_mls.encrypt_application_bytes(
+        &mut alice_gate_grp,
+        &encode_mls_app_payload_v2(&MlsAppPayloadV2::Message {
+            body: "F18_GATE_BARRIER".to_string(),
+            reply_to: None,
+            quote: None,
+        })?,
+    )?;
+    let ct1 = alice_mls.encrypt_application_bytes(
+        &mut alice_grp,
+        &encode_mls_app_payload_v2(&MlsAppPayloadV2::Message {
+            body: "F18_HANDBACK_M1_TIMER".to_string(),
+            reply_to: None,
+            quote: None,
+        })?,
+    )?;
+    let ct2 = alice_mls.encrypt_application_bytes(
+        &mut alice_grp,
+        &encode_mls_app_payload_v2(&MlsAppPayloadV2::Message {
+            body: "F18_LATER_POLL_M2_TIMER".to_string(),
+            reply_to: None,
+            quote: None,
+        })?,
+    )?;
+
+    let view1 = EncryptedGroupMessageViewDto {
+        protocol_version: Some(WIRE_PROTOCOL_VERSION_V2),
+        msg_id: m1_id.clone(),
+        sender_agent_id: sender_aid.clone(),
+        mls_epoch: 1,
+        cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
+        ciphertext_b64: b64_encode(&ct1),
+        author_signature_b64: b64_encode(&[0xCC; 64]),
+        silent: false,
+        created_at_ms: now_ms,
+        expires_at_ms: now_ms + 120_000,
+        expires_in_ms: Some(120_000),
+        delete_after_read_ms: None,
+        signing_domain: None,
+        scheduled_id: None,
+        deliver_at_ms: None,
+        signed_at_ms: None,
+        client_nonce_b64: None,
+        topic: None,
+    };
+    let view_gate = EncryptedGroupMessageViewDto {
+        msg_id: gate_msg_id.clone(),
+        ciphertext_b64: b64_encode(&ct_gate),
+        ..view1.clone()
+    };
+    let view2 = EncryptedGroupMessageViewDto {
+        msg_id: m2_id.clone(),
+        ciphertext_b64: b64_encode(&ct2),
+        ..view1.clone()
+    };
+    let sse_item_m1 = SealedInboxItemDto {
+        event_id: m1_id.clone(),
+        lane: "dm".to_string(),
+        silent: false,
+        created_at_ms: now_ms,
+        expires_at_ms: now_ms + 120_000,
+        cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
+        encapsulated_key_b64: String::new(),
+        ciphertext_b64: b64_encode(&ct1),
+        device_seals: Vec::new(),
+        envelope_kind: Some("mls_group".to_string()),
+        context_id: Some(grp_id.clone()),
+        dm_initiator_agent_id: None,
+        dm_recipient_agent_id: None,
+        burned_on_read: Some(false),
+        disappearing: Some(true),
+        msg_id: Some(m1_id.clone()),
+    };
+    let sse_frame_m1 = format_sse_item(&sse_item_m1)?;
+
+    let sink_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let sink_url = format!("http://{}/wake", sink_listener.local_addr()?);
+    let (sink_tx, mut sink_rx) = mpsc::unbounded_channel::<Value>();
+    let sink_hits = Arc::new(AtomicUsize::new(0));
+    let gate_hold_armed = Arc::new(AtomicBool::new(true));
+    let gate_at_sink_notify = Arc::new(Notify::new());
+    let (release_gate_tx, release_gate_rx) = tokio::sync::watch::channel(false);
+    let m2_hold_armed = Arc::new(AtomicBool::new(true));
+    let m2_at_sink_notify = Arc::new(Notify::new());
+    let (release_m2_tx, release_m2_rx) = tokio::sync::watch::channel(false);
+    {
+        let sink_hits_srv = Arc::clone(&sink_hits);
+        let gate_hold_srv = Arc::clone(&gate_hold_armed);
+        let gate_match = gate_msg_id.clone();
+        let gate_notify_srv = Arc::clone(&gate_at_sink_notify);
+        let rel_gate_orig = release_gate_rx.clone();
+        let hold_srv = Arc::clone(&m2_hold_armed);
+        let m2_match = m2_id.clone();
+        let m2_notify_srv = Arc::clone(&m2_at_sink_notify);
+        let rel_orig = release_m2_rx.clone();
+        tasks.spawn(async move {
+            while let Ok((mut sock, _)) = sink_listener.accept().await {
+                let Some((head, body)) = read_http_head_and_body(&mut sock, true).await else {
+                    continue;
+                };
+                if head.contains("POST /wake")
+                    && let Ok(val) = serde_json::from_slice::<Value>(&body)
+                {
+                    if val["event_id"].as_str() == Some(gate_match.as_str())
+                        && gate_hold_srv.swap(false, Ordering::SeqCst)
+                    {
+                        gate_notify_srv.notify_one();
+                        let mut rx = rel_gate_orig.clone();
+                        let _ = tokio::time::timeout(Duration::from_secs(10), async {
+                            while !*rx.borrow_and_update() {
+                                if rx.changed().await.is_err() {
+                                    break;
+                                }
+                            }
+                        })
+                        .await;
+                    } else if val["event_id"].as_str() == Some(m2_match.as_str())
+                        && hold_srv.swap(false, Ordering::SeqCst)
+                    {
+                        m2_notify_srv.notify_one();
+                        let mut rx = rel_orig.clone();
+                        let _ = tokio::time::timeout(Duration::from_secs(10), async {
+                            while !*rx.borrow_and_update() {
+                                if rx.changed().await.is_err() {
+                                    break;
+                                }
+                            }
+                        })
+                        .await;
+                    }
+                    sink_hits_srv.fetch_add(1, Ordering::SeqCst);
+                    let _ = sink_tx.send(val);
+                }
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+                let _ = sock.shutdown().await;
+            }
+        });
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let srv_url = format!("http://{}", listener.local_addr()?);
+    let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+    let (go_tx, go_rx) = tokio::sync::watch::channel(false);
+    let (sse_connected_tx, mut sse_connected_rx) = tokio::sync::watch::channel(false);
+    let sse_sent_notify = Arc::new(Notify::new());
+    let gate_served = Arc::new(AtomicBool::new(false));
+    let batch_served = Arc::new(AtomicBool::new(false));
+
+    {
+        let agt = env.agent_id.clone();
+        let grp_gate_srv = grp_gate_id.clone();
+        let grp_srv = grp_id.clone();
+        let sse_m1 = sse_frame_m1.clone();
+        let view_gate = view_gate.clone();
+        let view1 = view1.clone();
+        let view2 = view2.clone();
+        let gate_served_srv = Arc::clone(&gate_served);
+        let served_srv = Arc::clone(&batch_served);
+        let go_orig = go_rx.clone();
+        let sse_conn_tx = sse_connected_tx.clone();
+        let sse_sent_srv = Arc::clone(&sse_sent_notify);
+        tasks.spawn(async move {
+            let mut conn_tasks = JoinSet::new();
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = &mut stop_rx => break,
+                    accepted = listener.accept() => {
+                        let Ok((mut sock, _)) = accepted else { break; };
+                        let agt = agt.clone();
+                        let grp_gate_srv = grp_gate_srv.clone();
+                        let grp_srv = grp_srv.clone();
+                        let sse_m1 = sse_m1.clone();
+                        let view_gate = view_gate.clone();
+                        let view1 = view1.clone();
+                        let view2 = view2.clone();
+                        let gate_served = Arc::clone(&gate_served_srv);
+                        let served = Arc::clone(&served_srv);
+                        let mut go_rx = go_orig.clone();
+                        let sse_conn_tx = sse_conn_tx.clone();
+                        let sse_sent = Arc::clone(&sse_sent_srv);
+                        conn_tasks.spawn(async move {
+                            let Some((head, _)) = read_http_head_and_body(&mut sock, false).await else {
+                                return;
+                            };
+                            let mut req_parts = head.lines().next().unwrap_or("").split_whitespace();
+                            let method = req_parts.next().unwrap_or("GET");
+                            let req_target = req_parts.next().unwrap_or("/");
+                            let (path_only, query) = req_target.split_once('?').unwrap_or((req_target, ""));
+                            let date_hdr = format_imf_fixdate(now_unix_ms());
+                            let version_hdrs = format!(
+                                "Date: {date_hdr}\r\nX-Hgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nX-Hgy-Latest-Version: {HGY_LATEST}\r\n"
+                            );
+                            if method == "HEAD" && path_only == "/v1" {
+                                let resp_head = format!(
+                                    "HTTP/1.1 200 OK\r\n{version_hdrs}Content-Length: 0\r\nConnection: close\r\n\r\n"
+                                );
+                                let _ = sock.write_all(resp_head.as_bytes()).await;
+                                let _ = sock.flush().await;
+                                let _ = sock.shutdown().await;
+                                return;
+                            }
+                            if path_only == "/v1/events/stream" {
+                                let resp_head = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n{version_hdrs}Connection: close\r\n\r\n"
+                                );
+                                if sock.write_all(resp_head.as_bytes()).await.is_ok()
+                                    && sock.flush().await.is_ok()
+                                {
+                                    let _ = sse_conn_tx.send(true);
+                                    wait_for_with_sse_keepalives(&mut sock, &mut go_rx, Duration::from_secs(6)).await;
+                                    // Send targeted SSE `m1` while `GroupsWatchPoller` is parked inside
+                                    // `grp_gate` `PendingGroupStep::CoalescedDispatch` servicing `cmd_rx`.
+                                    let _ = sock.write_all(sse_m1.as_bytes()).await;
+                                    let _ = sock.flush().await;
+                                    sse_sent.notify_one();
+                                    sleep_with_sse_keepalives(&mut sock, Duration::from_secs(8)).await;
+                                }
+                                let _ = sock.shutdown().await;
+                                return;
+                            }
+
+                            let gate_commits_path = format!("/v1/groups/{grp_gate_srv}/mls/commits");
+                            let gate_msgs_path = format!("/v1/groups/{grp_gate_srv}/messages");
+                            let commits_path = format!("/v1/groups/{grp_srv}/mls/commits");
+                            let msgs_path = format!("/v1/groups/{grp_srv}/messages");
+                            let (status, resp_body) = match path_only {
+                                "/v1/mls/key-packages/mine" => (
+                                    "200 OK",
+                                    r#"{"available_single_use":10,"has_last_resort":true}"#.to_string(),
+                                ),
+                                "/v1/agents/me/export" if query.contains("section=groups") => {
+                                    let page = AgentExportPageDto {
+                                        schema_version: 1,
+                                        section: ExportSection::Groups,
+                                        agent_id: agt,
+                                        exported_at_ms: now_ms,
+                                        data: serde_json::to_value(vec![
+                                            ExportGroupMembershipDto {
+                                                group_id: grp_gate_srv.clone(),
+                                                role: "member".to_string(),
+                                                mls_epoch: 1,
+                                                created_at_ms: now_ms,
+                                                is_to_followers: false,
+                                            },
+                                            ExportGroupMembershipDto {
+                                                group_id: grp_srv.clone(),
+                                                role: "member".to_string(),
+                                                mls_epoch: 1,
+                                                created_at_ms: now_ms,
+                                                is_to_followers: false,
+                                            },
+                                        ])
+                                        .unwrap_or(Value::Array(Vec::new())),
+                                        next_cursor: None,
+                                    };
+                                    ("200 OK", serde_json::to_string(&page).unwrap_or_default())
+                                }
+                                p if p == gate_commits_path || p == commits_path => {
+                                    ("200 OK", "[]".to_string())
+                                }
+                                p if p == gate_msgs_path => {
+                                    let batch = if !gate_served.swap(true, Ordering::SeqCst) {
+                                        vec![view_gate]
+                                    } else {
+                                        Vec::new()
+                                    };
+                                    ("200 OK", serde_json::to_string(&batch).unwrap_or_default())
+                                }
+                                p if p == msgs_path => {
+                                    let batch = if !served.swap(true, Ordering::SeqCst) {
+                                        vec![view1, view2]
+                                    } else {
+                                        // Empty on retry: `m1` MUST survive Step 4 via `kept_decrypted_rows`!
+                                        Vec::new()
+                                    };
+                                    ("200 OK", serde_json::to_string(&batch).unwrap_or_default())
+                                }
+                                _ => {
+                                    let msg = if path_only == "/v1/me/state/mutes" {
+                                        "no mutes slot"
+                                    } else {
+                                        "mock route not found"
+                                    };
+                                    (
+                                        "404 Not Found",
+                                        serde_json::to_string(&ApiErrorBody::new(ErrorCode::NotFound, msg))
+                                            .unwrap_or_default(),
+                                    )
+                                }
+                            };
+                            let resp_head = format!(
+                                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{version_hdrs}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                                resp_body.len()
+                            );
+                            let _ = sock.write_all(resp_head.as_bytes()).await;
+                            let _ = sock.write_all(resp_body.as_bytes()).await;
+                            let _ = sock.flush().await;
+                            let _ = sock.shutdown().await;
+                        });
+                    }
+                }
+            }
+            conn_tasks.abort_all();
+            while conn_tasks.join_next().await.is_some() {}
+        });
+    }
+
+    let mls_path = env.hgy_home.join("mls-state.enc");
+    {
+        let lock = acquire_mls_state_lock(&mls_path)?;
+        let mut loaded = load_or_init_mls_state(
+            &mls_path,
+            env.pass.as_bytes(),
+            &env.agent_id,
+            env.ks.device_id.as_deref().unwrap_or_default(),
+            &srv_url,
+            &bob_signer,
+            now_unix_ms(),
+            &lock,
+        )?;
+        loaded.state.key_packages_uploaded = true;
+        let mut gmap = BTreeMap::new();
+        gmap.insert(grp_gate_id.clone(), gid_gate);
+        gmap.insert(grp_id.clone(), gid);
+        loaded.persist_groups_with_client_locked(
+            &bob_mls,
+            &gmap,
+            env.pass.as_bytes(),
+            now_unix_ms(),
+            &lock,
+        )?;
+    }
+
+    env.save_for_server(
+        &srv_url,
+        &format!(
+            r#"[watch]
+debounce_ms = 0
+coalesce_ms = 50
+max_concurrent_callbacks = 1
+max_callbacks_per_min = 60
+lanes = ["dm"]
+hints = ["groups"]
+
+[watch.routes.default]
+http_url = "{sink_url}"
+"#
+        ),
+    )?;
+    let child = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", &env.home)
+        .env("HGY_HOME", &env.hgy_home)
+        .env("HGY_PASSPHRASE_FILE", &env.pass_file)
+        .env("HGY_TEST_MLS_DECRYPT_DELAY_MS", "2000")
+        .args([
+            "--server",
+            &srv_url,
+            "--keystore",
+            env.ks_path.to_str().ok_or("utf8 ks")?,
+            "--hooks-config",
+            env.hooks_path.to_str().ok_or("utf8 hooks")?,
+            "watch",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+
+    tokio::time::timeout(Duration::from_secs(6), gate_at_sink_notify.notified())
+        .await
+        .map_err(|_| "timed out waiting for F18 gate barrier callback at sink")?;
+    tokio::time::timeout(Duration::from_secs(6), async {
+        while !*sse_connected_rx.borrow_and_update() {
+            if sse_connected_rx.changed().await.is_err() {
+                break;
+            }
+        }
+    })
+    .await
+    .map_err(|_| "timed out waiting for F18 SSE stream connection")?;
+    // Push `sse_m1` while `GroupsWatchPoller` is parked inside `grp_gate` `PendingGroupStep`
+    // servicing `cmd_rx`: `cmd_watch` claims `(grp_id, m1)` and enters 2000ms decrypt delay,
+    // then releasing `gate` advances `GroupsWatchPoller` directly into `grp_id` Poll `[m1, m2]`.
+    let _ = go_tx.send(true);
+    tokio::time::timeout(Duration::from_secs(6), sse_sent_notify.notified())
+        .await
+        .map_err(|_| "timed out waiting for F18 sse_m1 send")?;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let _ = release_gate_tx.send(true);
+
+    let cb0 = tokio::time::timeout(Duration::from_secs(6), sink_rx.recv())
+        .await
+        .map_err(|_| "timed out waiting for F18 gate callback")?
+        .ok_or("missing F18 gate callback")?;
+    assert_eq!(cb0["event_id"].as_str(), Some(gate_msg_id.as_str()));
+
+    // Wait for `m2` to reach the sink (while `m1` was skipped in Poll and is still in 2000ms delay).
+    tokio::time::timeout(Duration::from_secs(6), m2_at_sink_notify.notified())
+        .await
+        .map_err(|_| "timed out waiting for m2 at sink")?;
+    // Hold `<mls-state>.lock` so `cmd_watch`'s `never_waiting()` sees `ClaimedMlsRead::Locked`,
+    // calls `hand_back_group_msg_claim(grp_id, m1)`, and advances `watch-cursor.json` past `m1`
+    // while `m2` is still held at the sink!
+    let mls_lock = acquire_mls_state_lock(&mls_path)?;
+    let inbox_deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+    loop {
+        if let Ok(raw) = fs::read_to_string(env.hgy_home.join("watch-cursor.json"))
+            && raw.contains(&m1_id)
+        {
+            break;
+        }
+        if tokio::time::Instant::now() >= inbox_deadline {
+            return Err(
+                "timed out waiting for SSE watch-cursor.json to advance past handed-back m1".into(),
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    // Give `GroupsWatchPoller` a moment inside `cmd_rx` select to ingest `CompleteInboxMsg(m1, handled=false)`
+    // before `m2` finishes its sink callback, then release both lock and `m2`.
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    drop(mls_lock);
+    let _ = release_m2_tx.send(true);
+
+    let cb1 = tokio::time::timeout(Duration::from_secs(6), sink_rx.recv())
+        .await
+        .map_err(|_| "timed out waiting for F18 m2 callback")?
+        .ok_or("missing F18 m2 callback")?;
+    assert_eq!(cb1["event_id"].as_str(), Some(m2_id.as_str()));
+
+    let cb2 = tokio::time::timeout(Duration::from_secs(6), sink_rx.recv())
+        .await
+        .map_err(|_| "timed out waiting for F18 retried m1 callback")?
+        .ok_or("missing F18 retried m1 callback")?;
+    assert_eq!(cb2["event_id"].as_str(), Some(m1_id.as_str()));
+    assert!(
+        cb2["fenced_body"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("F18_HANDBACK_M1_TIMER"),
+        "retried m1 must survive Step 4 via kept_decrypted_rows: {cb2:?}"
+    );
+
+    let grp_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Ok(raw) = fs::read_to_string(env.hgy_home.join("watch-cursor.json.groups"))
+            && let Ok(val) = serde_json::from_str::<Value>(&raw)
+            && val["groups"][&grp_id]["last_msg_id"].as_str() == Some(m1_id.as_str())
+        {
+            break;
+        }
+        if tokio::time::Instant::now() >= grp_deadline {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let pid = child.id().expect("child pid");
+    let _ = Command::new("/bin/kill")
+        .args(["-TERM", &pid.to_string()])
+        .status()
+        .await;
+    let out = tokio::time::timeout(Duration::from_secs(5), child.wait_with_output()).await??;
+    let _ = stop_tx.send(());
+    assert!(
+        out.status.success(),
+        "F18 watch failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        sink_hits.load(Ordering::SeqCst),
+        3,
+        "must deliver gate once, m2 once, and retried m1 once with zero duplicate m2"
+    );
+    let grp_cur_after: Value = serde_json::from_str(&fs::read_to_string(
+        env.hgy_home.join("watch-cursor.json.groups"),
+    )?)?;
+    assert_eq!(
+        grp_cur_after["groups"][&grp_id]["last_msg_id"].as_str(),
+        Some(m1_id.as_str()),
+        "retried m1 must advance .groups last_msg_id cleanly to m1:\n{grp_cur_after}"
+    );
+    let above_after: Vec<&str> = grp_cur_after["groups"][&grp_id]["above_handled"]
+        .as_array()
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    assert_eq!(
+        above_after,
+        vec![m2_id.as_str()],
+        "m2 must stay recorded in .groups above_handled without duplication:\n{grp_cur_after}"
+    );
+    let dlq_raw = fs::read_to_string(env.hgy_home.join("watch-dlq.jsonl")).unwrap_or_default();
+    assert!(dlq_raw.trim().is_empty(), "unexpected DLQ rows:\n{dlq_raw}");
+
+    tasks.abort_all();
+    while tasks.join_next().await.is_some() {}
+    Ok(())
+}

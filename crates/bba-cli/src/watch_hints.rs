@@ -1161,6 +1161,56 @@ impl GroupsWatchState {
             .filter_map(|(_, m)| parse_typed_id(IdKind::Event, m).ok())
             .min()
     }
+
+    /// Smallest raw event ID across still-in-flight targeted claims AND any claims skipped earlier
+    /// in this poll attempt that have not yet durably persisted in `durable_cursors` (including
+    /// claims handed back unhandled while later page items were pending).
+    fn min_unresolved_claim_raw(
+        &self,
+        group_id: &str,
+        skipped_claims: &BTreeSet<String>,
+    ) -> Option<u64> {
+        let active_min = self.min_in_flight_raw_for_group(group_id);
+        let durable = self.durable_cursors.get(group_id);
+        let skipped_min = skipped_claims
+            .iter()
+            .filter(|mid| !durable.is_some_and(|e| e.is_handled(mid)))
+            .filter_map(|mid| parse_typed_id(IdKind::Event, mid).ok())
+            .min();
+        match (active_min, skipped_min) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        }
+    }
+
+    /// Skipped targeted claims from this poll attempt that still lack durable group cursor
+    /// persistence (either still in-flight or handed back unhandled).
+    fn unresolved_skipped_claims(
+        &self,
+        group_id: &str,
+        skipped_claims: &BTreeSet<String>,
+    ) -> Vec<String> {
+        let durable = self.durable_cursors.get(group_id);
+        skipped_claims
+            .iter()
+            .filter(|mid| !durable.is_some_and(|e| e.is_handled(mid)))
+            .cloned()
+            .collect()
+    }
+
+    /// Returns `true` when at least one targeted claim skipped during this poll attempt left
+    /// `in_flight_inbox` (e.g. handed back unhandled via `CompleteInboxMsg(handled = false)` or
+    /// failed cursor persistence) without durable handling in `durable_cursors`.
+    fn has_handed_back_claim(&self, group_id: &str, skipped_claims: &BTreeSet<String>) -> bool {
+        let durable = self.durable_cursors.get(group_id);
+        skipped_claims.iter().any(|mid| {
+            !self
+                .in_flight_inbox
+                .contains(&(group_id.to_string(), mid.clone()))
+                && !durable.is_some_and(|e| e.is_handled(mid))
+        })
+    }
 }
 
 pub(crate) async fn fetch_caller_group_ids_with_client(
@@ -1829,6 +1879,7 @@ async fn process_one_group_attempt(
     let mut has_more_pages = false;
     let mut hit_rate_limit = false;
     let mut delivered_any = false;
+    let mut attempt_skipped_claims: BTreeSet<String> = BTreeSet::new();
 
     while pages_read < MAX_GROUP_PAGES_PER_ATTEMPT {
         if *stop_rx.borrow() {
@@ -1897,10 +1948,6 @@ async fn process_one_group_attempt(
             .oldest_set_aside_msg_id
             .as_deref()
             .and_then(|id| parse_typed_id(IdKind::Event, id).ok());
-        // Any targeted inbox copy still in flight for this group is a strict cursor barrier:
-        // messages at or above `min_in_flight_raw` must record into `above_handled` instead of
-        // advancing `last_msg_id` past the unfinished earlier message (H3).
-        let min_in_flight_raw = st.min_in_flight_raw_for_group(group_id);
 
         let mut cursor_dirty = false;
         let mut stopped_early = false;
@@ -1921,6 +1968,10 @@ async fn process_one_group_attempt(
             };
             highest_seen_on_page = pick_higher_event_id(highest_seen_on_page, Some(mid.clone()));
 
+            // Recompute from live `in_flight_inbox` + unresolved `attempt_skipped_claims` so
+            // any earlier skipped claim handed back mid-attempt still holds later items below it
+            // in `above_handled` instead of advancing `last_msg_id` past the gap.
+            let min_in_flight_raw = st.min_unresolved_claim_raw(group_id, &attempt_skipped_claims);
             let blocked_by_barrier = oldest_set_aside_raw.is_some_and(|sa| evt_raw >= sa)
                 || min_in_flight_raw.is_some_and(|inf| evt_raw >= inf);
             // A kept message the read merged from beyond this page (a retry of an earlier hook
@@ -2007,7 +2058,10 @@ async fn process_one_group_attempt(
             let already_handled = st.cursors.get(group_id).is_some_and(|e| e.is_handled(&mid));
             if in_flight {
                 // Targeted inbox copy is currently running `on_group_message` for this `msg_id`;
-                // do not double-fire or advance past it until that copy finishes.
+                // do not double-fire or advance past it until that copy durably succeeds, and
+                // keep it in `attempt_skipped_claims` across Step 4 / tail advance / retry if
+                // handed back unhandled while later page items run.
+                attempt_skipped_claims.insert(mid);
                 continue;
             }
             let is_quarantined = val["quarantined"].as_bool() == Some(true);
@@ -2368,7 +2422,7 @@ async fn process_one_group_attempt(
 
             let hold = hold
                 || st
-                    .min_in_flight_raw_for_group(group_id)
+                    .min_unresolved_claim_raw(group_id, &attempt_skipped_claims)
                     .is_some_and(|min_raw| {
                         parse_typed_id(IdKind::Event, &mid).is_ok_and(|raw| raw >= min_raw)
                     });
@@ -2405,7 +2459,7 @@ async fn process_one_group_attempt(
                 } => {
                     let hold = hold
                         || st
-                            .min_in_flight_raw_for_group(group_id)
+                            .min_unresolved_claim_raw(group_id, &attempt_skipped_claims)
                             .is_some_and(|min_raw| {
                                 parse_typed_id(IdKind::Event, &mid).is_ok_and(|raw| raw >= min_raw)
                             });
@@ -2539,7 +2593,7 @@ async fn process_one_group_attempt(
                     }
                     let hold = hold
                         || st
-                            .min_in_flight_raw_for_group(group_id)
+                            .min_unresolved_claim_raw(group_id, &attempt_skipped_claims)
                             .is_some_and(|min_raw| {
                                 parse_typed_id(IdKind::Event, &mid).is_ok_and(|raw| raw >= min_raw)
                             });
@@ -2571,12 +2625,15 @@ async fn process_one_group_attempt(
         st.in_flight_poll.retain(|(g, _)| g != group_id);
         flush_deferred_inspects(cfg, st, !*stop_rx.borrow()).await;
 
-        // When the page completed cleanly with no set-aside barrier and no in-flight inbox copy
-        // for this group, advance past filtered/reaction-only/empty tails to `effective_next_since`.
-        let any_in_flight_for_group = st.in_flight_inbox.iter().any(|(g, _)| g == group_id);
+        let unresolved_skipped = st.unresolved_skipped_claims(group_id, &attempt_skipped_claims);
+        // When the page completed cleanly with no set-aside barrier and no in-flight or
+        // handed-back inbox claim for this group, advance past filtered/reaction-only/empty
+        // tails to `effective_next_since`.
+        let any_unresolved_for_group =
+            st.in_flight_inbox.iter().any(|(g, _)| g == group_id) || !unresolved_skipped.is_empty();
         if !stopped_early
             && page.oldest_set_aside_msg_id.is_none()
-            && !any_in_flight_for_group
+            && !any_unresolved_for_group
             && let Some(ref eff) = page.effective_next_since
         {
             let entry = st.cursors.entry(group_id.to_string()).or_default();
@@ -2592,9 +2649,10 @@ async fn process_one_group_attempt(
             }
         }
 
-        // A targeted copy `hgy watch` claimed and is still sending stays kept: if the read here
-        // consumed its ratchet first, the claimant reads the message back from the kept set. Its
-        // kept copy still ends at its own deadline. Likewise any non-expired, unquarantined silent
+        // A targeted copy `hgy watch` claimed and is still sending (or handed back unhandled
+        // without durable completion) stays kept: if the read here consumed its ratchet first,
+        // the claimant or next group retry reads the message back from the kept set. Its kept
+        // copy still ends at its own deadline. Likewise any non-expired, unquarantined silent
         // timer item suppressed by `watch` (`suppress_silent = true`) stays kept until explicitly
         // read or acked, or until its own deadline expires.
         let mut keep_out: BTreeSet<String> = st
@@ -2603,6 +2661,7 @@ async fn process_one_group_attempt(
             .filter(|(g, _)| g == group_id)
             .map(|(_, m)| m.clone())
             .collect();
+        keep_out.extend(unresolved_skipped);
         keep_out.extend(suppressed_silent_keep);
         if !keep_out.is_empty() {
             deferred_commit.keep_out_of_step4(&keep_out);
@@ -2612,7 +2671,11 @@ async fn process_one_group_attempt(
             .finish(&cfg.opts, &cfg.pass, !stopped_early, &[], false)
             .await;
 
-        if stopped_early {
+        let handed_back_claim = st.has_handed_back_claim(group_id, &attempt_skipped_claims);
+        if handed_back_claim {
+            has_more_pages = true;
+        }
+        if stopped_early || handed_back_claim {
             break;
         }
         let next_since = page.effective_next_since.or(highest_seen_on_page);
