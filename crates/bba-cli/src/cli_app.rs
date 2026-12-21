@@ -8247,11 +8247,18 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                             && !res.hook_quarantined
                             && !res.screened_text_parts.is_empty()
                         {
+                            let cb_parts =
+                                match res.screened {
+                                    Some(crate::screened_message::ScreenedMessage::Allowed(
+                                        ref a,
+                                    )) if !a.prose_parts.is_empty() => a.prose_parts.as_slice(),
+                                    _ => res.screened_text_parts.as_slice(),
+                                };
                             let fenced_body =
                                 crate::inbox_decrypt::fence_combined_mls_callback_text(
                                     &item.lane,
                                     &item.event_id,
-                                    &res.screened_text_parts,
+                                    cb_parts,
                                 )?;
                             let sender_agent_id = view
                                 .get("sender_agent_id")

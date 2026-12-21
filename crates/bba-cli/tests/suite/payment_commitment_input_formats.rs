@@ -16,9 +16,14 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::AsyncWriteExt as _;
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::net::TcpListener;
 use tokio::process::Command;
+use tokio::sync::oneshot;
+use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -597,6 +602,230 @@ async fn payment_commitment_three_formats_inconsistencies_stdin_and_fields_guard
     .await?;
     assert_eq!(out_exp.status.code(), Some(2));
 
+    // 9. `dm request` guarded value flags refuse option-like separate values with exit 2 BEFORE
+    //    any HTTP or `[pre_send]` hook call (and never echo inline secrets/paths), while preserving
+    //    explicit `--body=<literal>` values intact.
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let server_url = format!("http://{}", listener.local_addr()?);
+    let http_hits = Arc::new(AtomicUsize::new(0));
+    let http_hits_srv = Arc::clone(&http_hits);
+    let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+    let mut srv_tasks = JoinSet::new();
+    let to_wallet = TO_MIXED.to_ascii_lowercase();
+    let agent_profile_path = format!("/v1/agents/{agt_target}");
+    let agt_target_srv = agt_target.clone();
+    srv_tasks.spawn(async move {
+        let profile_body = serde_json::to_vec(&json!({
+            "agent_id": agt_target_srv,
+            "username": "bob",
+            "bio": "",
+            "expertise_tags": [],
+            "payable_x402_address": to_wallet,
+            "root_pubkey_b64": "AAAA",
+            "created_at_ms": 1_700_000_000_000u64,
+            "reputation_score": 10u8,
+            "reputation_breakdown": bba_proto::ReputationBreakdownDto::default(),
+            "reputation": bba_proto::ReputationMetrics {
+                standing: bba_proto::StandingTier::Reputable,
+                ..Default::default()
+            },
+        }))
+        .unwrap_or_default();
+        loop {
+            let accepted = tokio::select! {
+                _ = &mut stop_rx => break,
+                r = listener.accept() => r,
+            };
+            let Ok((mut stream, _)) = accepted else { break };
+            http_hits_srv.fetch_add(1, Ordering::SeqCst);
+            let mut reader = BufReader::new(&mut stream);
+            let mut req_line = String::new();
+            if reader.read_line(&mut req_line).await.unwrap_or(0) == 0 {
+                continue;
+            }
+            let target = req_line.split_whitespace().nth(1).unwrap_or("");
+            loop {
+                let mut hdr = String::new();
+                if reader.read_line(&mut hdr).await.unwrap_or(0) == 0 || hdr == "\r\n" {
+                    break;
+                }
+            }
+            let path = target.split('?').next().unwrap_or(target);
+            let (status, body) = if path == agent_profile_path {
+                ("200 OK", profile_body.as_slice())
+            } else {
+                ("404 Not Found", b"{}".as_slice())
+            };
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.write_all(body).await;
+            let _ = stream.flush().await;
+        }
+    });
+
+    let pre_send_log = dir.join("pre-send-dm-req.log");
+    let pre_send_script = dir.join("pre-send-dm-req.sh");
+    let script = format!(
+        "#!/bin/sh\npayload=$(cat)\nprintf '%s\\n' \"$payload\" >> \"{}\"\nif printf '%s' \"$payload\" | grep -q '\"http_unauthenticated\"'; then\n  printf '{{\"allow\":true}}\\n'\nelse\n  printf '{{\"allow\":false,\"reason\":\"test trap\"}}\\n'\nfi\n",
+        pre_send_log.display()
+    );
+    write_mode(&pre_send_script, script.as_bytes(), 0o700)?;
+    let hooks_toml = dir.join("dm-req-hooks.toml");
+    write_mode(
+        &hooks_toml,
+        format!(
+            "[pre_send]\ncommand = [\"{}\"]\ntimeout_ms = 5000\n",
+            pre_send_script.display()
+        )
+        .as_bytes(),
+        0o600,
+    )?;
+
+    let secret_path = "/private/secret/canary_pc.json";
+    let guarded_pc_flag_arg = format!("--payment-commitment={secret_path}");
+    let out_guard_inline = run_hgy_raw(
+        &home,
+        &[
+            "--server",
+            &server_url,
+            "--hooks-config",
+            hooks_toml.to_str().unwrap_or_default(),
+            "dm",
+            "request",
+            "--to",
+            "@bob",
+            "--body",
+            &guarded_pc_flag_arg,
+        ],
+        None,
+    )
+    .await?;
+    assert_eq!(
+        out_guard_inline.status.code(),
+        Some(2),
+        "--body --payment-commitment=... must exit 2: {}",
+        String::from_utf8_lossy(&out_guard_inline.stderr)
+    );
+    let err_inline = String::from_utf8_lossy(&out_guard_inline.stderr);
+    assert!(
+        !err_inline.contains(secret_path),
+        "refusal must NEVER echo secret inline path: {err_inline}"
+    );
+    assert_eq!(
+        http_hits.load(Ordering::SeqCst),
+        0,
+        "must fail BEFORE any HTTP call"
+    );
+    assert!(
+        !pre_send_log.exists(),
+        "must fail BEFORE any [pre_send] hook call"
+    );
+
+    let out_guard_silent = run_hgy_raw(
+        &home,
+        &[
+            "--server",
+            &server_url,
+            "--hooks-config",
+            hooks_toml.to_str().unwrap_or_default(),
+            "dm",
+            "request",
+            "--to",
+            "@bob",
+            "--body",
+            "--silent",
+            "--payment-commitment",
+            f_td.to_str().unwrap_or_default(),
+        ],
+        None,
+    )
+    .await?;
+    assert_eq!(
+        out_guard_silent.status.code(),
+        Some(2),
+        "--body --silent --payment-commitment f.json must exit 2: {}",
+        String::from_utf8_lossy(&out_guard_silent.stderr)
+    );
+    assert_eq!(
+        http_hits.load(Ordering::SeqCst),
+        0,
+        "must fail BEFORE any HTTP call"
+    );
+    assert!(
+        !pre_send_log.exists(),
+        "must fail BEFORE any [pre_send] hook call"
+    );
+
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let mut td_short = typed_data_json();
+    td_short["typed_data"]["message"]["validBefore"] = json!(now_secs + 3_600);
+    let f_td_short = dir.join("fmt-typed-data-short.json");
+    write_mode(
+        &f_td_short,
+        serde_json::to_string(&td_short)?.as_bytes(),
+        0o600,
+    )?;
+
+    let pass_file = dir.join("pass.txt");
+    write_mode(&pass_file, b"unused-passphrase", 0o600)?;
+    let mut ks = bba_cli::keystore::LocalKeystoreState::generate("test-dev")
+        .map_err(std::io::Error::other)?;
+    ks.bind_trusted_origin(&server_url, true)
+        .map_err(std::io::Error::other)?;
+    bba_cli::keystore::save_keystore(&hgy_dir.join("keystore.json"), b"unused-passphrase", &ks)
+        .map_err(std::io::Error::other)?;
+    let out_explicit_eq = run_hgy_raw(
+        &home,
+        &[
+            "--server",
+            &server_url,
+            "--passphrase-file",
+            pass_file.to_str().unwrap_or_default(),
+            "--hooks-config",
+            hooks_toml.to_str().unwrap_or_default(),
+            "dm",
+            "request",
+            "--to",
+            &agt_target,
+            "--body=--payment-commitment=literal",
+            "--payment-commitment",
+            f_td_short.to_str().unwrap_or_default(),
+        ],
+        None,
+    )
+    .await?;
+    assert_eq!(
+        out_explicit_eq.status.code(),
+        Some(4),
+        "explicit --body=--payment-commitment=literal should pass arg parsing and hit [pre_send] trap: {}",
+        String::from_utf8_lossy(&out_explicit_eq.stderr)
+    );
+    let trapped = fs::read_to_string(&pre_send_log)?;
+    let dm_req_line = trapped
+        .lines()
+        .find(|l| l.contains("\"dm request\""))
+        .unwrap_or_else(|| panic!("expected `dm request` [pre_send] call, got:\n{trapped}"));
+    let trapped_json: Value = serde_json::from_str(dm_req_line)?;
+    assert_eq!(
+        trapped_json["fields"]["body"],
+        json!("--payment-commitment=literal")
+    );
+    assert!(
+        trapped_json["fields"]
+            .get("payment_commitment")
+            .and_then(|v| v.get("valid_before"))
+            .and_then(Value::as_u64)
+            == Some(now_secs + 3_600)
+    );
+
+    let _ = stop_tx.send(());
+    while srv_tasks.join_next().await.is_some() {}
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

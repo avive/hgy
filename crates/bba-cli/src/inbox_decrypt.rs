@@ -2266,12 +2266,17 @@ impl InboxDecryptContext {
                         });
                     }
                     ScreenedMessage::Allowed(a) => {
-                        let screened_kept_copy = (!a.text_parts_for_dlq.is_empty())
+                        let cb_parts = if !a.prose_parts.is_empty() {
+                            &a.prose_parts
+                        } else {
+                            &a.text_parts_for_dlq
+                        };
+                        let screened_kept_copy = (!cb_parts.is_empty())
                             .then(|| {
                                 let fenced_body_for_cb = fence_combined_mls_callback_text(
                                     &item.lane,
                                     &item.event_id,
-                                    &a.text_parts_for_dlq,
+                                    cb_parts,
                                 )?;
                                 let pi_warnings_owned: Vec<String> =
                                     pi_warnings.iter().map(|s| (*s).to_string()).collect();
@@ -3011,6 +3016,14 @@ impl MlsInboxDecrypted {
         self.rendered.mute_text_parts()
     }
 
+    /// Prose-only Stage-0-sanitized text parts (`body`, `reply_to.excerpt`, `quote.quoted_text`)
+    /// excluding `extra_fields` metadata, for fenced/decrypted `inbox`, `export`, and callback
+    /// bodies while `extra_fields` stays in its separate field.
+    #[must_use]
+    pub fn prose_parts(&self) -> Vec<&str> {
+        self.rendered.text_parts_without_metadata()
+    }
+
     /// Screen with `[post_decrypt]` and fence, returning the full [`MlsInboxPlaintext`] carrying
     /// the unified [`ScreenedOutcome`].
     pub async fn screen_and_fence(
@@ -3021,7 +3034,7 @@ impl MlsInboxDecrypted {
         fence_source: &str,
     ) -> Result<MlsInboxPlaintext, CliError> {
         let sender_agent_id = self.sender_agent_id.take();
-        let combined = self.rendered.mute_text_parts().join("\n---\n");
+        let combined = self.prose_parts().join("\n---\n");
         let pi_warnings = self.rendered.pi_warnings.clone();
         // Replace `self.rendered` with an empty placeholder before moving out so `Drop` safely
         // zeroizes nothing sensitive twice.
@@ -3050,8 +3063,12 @@ impl MlsInboxDecrypted {
         let (fenced_body, quarantined_by_hook, hook_failed) = match &outcome.primary {
             ScreenedMessage::Quarantined(q) => (q.notice_fenced.clone(), true, q.hook_failed),
             ScreenedMessage::Allowed(a) => {
-                let fb = if !a.text_parts_for_dlq.is_empty() {
-                    fence_combined_mls_callback_text(lane, event_id, &a.text_parts_for_dlq)?
+                let fb = if !a.is_reaction
+                    && !a.is_malformed_notice
+                    && a.unsupported_schema.is_none()
+                    && !a.prose_parts.is_empty()
+                {
+                    fence_combined_mls_callback_text(lane, event_id, &a.prose_parts)?
                 } else {
                     a.fenced_body.clone()
                 };
@@ -3113,6 +3130,16 @@ impl MlsInboxPlaintext {
         self.screened
             .primary
             .apply_to_json(obj, ScreenedBodyTarget::Fenced, unsafe_raw);
+        if let ScreenedMessage::Allowed(ref a) = self.screened.primary
+            && !a.is_reaction
+            && !a.is_malformed_notice
+            && a.unsupported_schema.is_none()
+        {
+            obj.insert("fenced".into(), json!(self.fenced_body));
+            if unsafe_raw && !self.sanitized_text.is_empty() {
+                obj.insert("decrypted".into(), json!(self.sanitized_text.as_str()));
+            }
+        }
     }
 
     /// Put the decrypted message on the `hgy watch` item: its `fenced_body`, sender, warnings, and

@@ -4864,6 +4864,7 @@ async fn cmd_watch_inner(
                 // Set once this MLS item's text is shown: a failed callback's row then keeps a
                 // sealed copy of what was sent, not the envelope.
                 let mut shown_mls_text_parts: Option<Vec<String>> = None;
+                let mut shown_mls_prose_parts: Option<Vec<String>> = None;
                 let mut kept_for_dlq: Option<crate::screened_message::ScreenedKeptForRetry> = None;
                 // Live `[post_decrypt]` failed to run on a decrypted MLS message: the text as it
                 // would be sent. Nothing is sent; the row keeps it sealed for a screened replay.
@@ -5032,6 +5033,11 @@ async fn cmd_watch_inner(
                                     .iter()
                                     .map(|p| (*p).to_string())
                                     .collect();
+                                let prose: Vec<String> = decrypted
+                                    .prose_parts()
+                                    .iter()
+                                    .map(|p| (*p).to_string())
+                                    .collect();
                                 match decrypted
                                     .screen_and_fence(
                                         post_decrypt_cfg.as_ref(),
@@ -5054,12 +5060,14 @@ async fn cmd_watch_inner(
                                         if explicit_quarantine {
                                             live_hook_quarantined = true;
                                             shown_mls_text_parts = Some(Vec::new());
+                                            shown_mls_prose_parts = Some(Vec::new());
                                         } else {
                                             if !plain.hook_failed {
                                                 kept_for_dlq =
                                                     plain.screened.primary.to_kept_for_retry(false);
                                             }
                                             shown_mls_text_parts = Some(parts);
+                                            shown_mls_prose_parts = Some(prose);
                                         }
                                         plain.apply_to_watch_item(&mut dec);
                                     }
@@ -5647,17 +5655,23 @@ async fn cmd_watch_inner(
                         // A decrypted MLS message's row keeps a sealed copy of what is sent now:
                         // its ratchet may be gone, and the cached copy may not last.
                         if let Some(parts) = shown_mls_text_parts.take() {
+                            let prose_parts = shown_mls_prose_parts.take().unwrap_or_default();
+                            let cb_parts = if !prose_parts.is_empty() {
+                                prose_parts.as_slice()
+                            } else {
+                                parts.as_slice()
+                            };
                             let mut dlq_payload = payload.clone();
                             if let Some(ref kept) = kept_for_dlq
                                 && let Some(obj) = dlq_payload.as_object_mut()
                             {
                                 if kept.screening_pending
-                                    && !parts.is_empty()
+                                    && !cb_parts.is_empty()
                                     && let Ok(combined_fb) =
                                         crate::inbox_decrypt::fence_combined_mls_callback_text(
                                             &dec.lane,
                                             &dec.event_id,
-                                            &parts,
+                                            cb_parts,
                                         )
                                 {
                                     obj.insert("fenced_body".into(), json!(combined_fb));

@@ -28,8 +28,8 @@ use crate::payment_commitment_cli::{
 use crate::screened_message::{ScreenedBodyTarget, ScreenedMessage, screen_mls_message};
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
-    next_str, parse_arg_err, require_passphrase,
+    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
+    parse_arg_err, require_passphrase,
 };
 use bba_crypto::{
     DmRequestV3SignInput, SavedDeviceSealSignItem, canonical_dm_action_v2_bytes,
@@ -139,15 +139,42 @@ async fn cmd_dm_request(
             continue;
         }
         match arg {
-            Long("to") => to = Some(next_str(parser)?),
-            Long("body") => body = Some(next_str(parser)?),
-            Long("offer-cents") => offer_cents = Some(next_parse(parser)?),
-            Long("asset") => asset = Some(next_str(parser)?),
-            Long("reply-cents") => reply_cents = Some(next_parse(parser)?),
-            Long("reply-within-hours") => reply_within_hours = Some(next_parse(parser)?),
-            Long("auto-delete-ttl-ms") => auto_delete_ttl_ms = Some(next_parse(parser)?),
-            Long("fields") => fields_arg = Some(next_str(parser)?),
-            Long("payment-commitment") => payment_commitment_arg = Some(next_str(parser)?),
+            Long("to") => to = Some(next_guarded_option_value(parser, "--to")?),
+            Long("body") => body = Some(next_guarded_option_value(parser, "--body")?),
+            Long("offer-cents") => {
+                offer_cents = Some(
+                    next_guarded_option_value(parser, "--offer-cents")?
+                        .parse()
+                        .map_err(parse_arg_err)?,
+                );
+            }
+            Long("asset") => asset = Some(next_guarded_option_value(parser, "--asset")?),
+            Long("reply-cents") => {
+                reply_cents = Some(
+                    next_guarded_option_value(parser, "--reply-cents")?
+                        .parse()
+                        .map_err(parse_arg_err)?,
+                );
+            }
+            Long("reply-within-hours") => {
+                reply_within_hours = Some(
+                    next_guarded_option_value(parser, "--reply-within-hours")?
+                        .parse()
+                        .map_err(parse_arg_err)?,
+                );
+            }
+            Long("auto-delete-ttl-ms") => {
+                auto_delete_ttl_ms = Some(
+                    next_guarded_option_value(parser, "--auto-delete-ttl-ms")?
+                        .parse()
+                        .map_err(parse_arg_err)?,
+                );
+            }
+            Long("fields") => fields_arg = Some(next_guarded_option_value(parser, "--fields")?),
+            Long("payment-commitment") => {
+                payment_commitment_arg =
+                    Some(next_guarded_option_value(parser, "--payment-commitment")?);
+            }
             Long("silent") => silent = true,
             other => return Err(crate::unexpected_arg_err("dm request", other)),
         }

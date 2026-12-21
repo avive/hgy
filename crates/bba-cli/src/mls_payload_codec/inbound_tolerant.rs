@@ -240,6 +240,31 @@ impl RenderedMlsMessageTolerant {
         .collect()
     }
 
+    /// Prose-only Stage-0-sanitized text parts (`body`, `reply_to.excerpt`, `quote.quoted_text`),
+    /// keeping `extra_fields` metadata separate so `inbox` / `export` / callback bodies fence
+    /// only message prose, reply excerpts, and quotes without duplicating metadata.
+    #[must_use]
+    pub fn text_parts_without_metadata(&self) -> Vec<&str> {
+        [
+            self.sanitized_body.as_deref(),
+            self.sanitized_reply_excerpt.as_deref(),
+            self.sanitized_quoted_text.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// Owned prose-only text parts (`body`, `reply_to.excerpt`, `quote.quoted_text`) excluding
+    /// `extra_fields` metadata.
+    #[must_use]
+    pub fn prose_text_parts(&self) -> Vec<String> {
+        self.text_parts_without_metadata()
+            .into_iter()
+            .map(str::to_string)
+            .collect()
+    }
+
     /// Combined Stage-0-sanitized text passed to `[post_decrypt]` hooks (`mute_text_parts` plus
     /// signature-free commitment terms when present).
     #[must_use]

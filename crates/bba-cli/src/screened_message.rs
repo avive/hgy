@@ -59,6 +59,7 @@ pub struct ScreenedAllowed {
     pub is_reaction: bool,
     pub reaction_target: Option<(String, Option<bba_proto::ReactionKind>)>,
     pub pi_warnings: Vec<&'static str>,
+    pub prose_parts: Vec<String>,
     pub text_parts_for_dlq: Vec<String>,
     pub screening_text_for_hook: Option<Zeroizing<String>>,
 }
@@ -181,6 +182,9 @@ impl Drop for ScreenedAllowed {
             pc.terms_compact_json.zeroize();
             pc.text_line.zeroize();
         }
+        for part in &mut self.prose_parts {
+            part.zeroize();
+        }
         for part in &mut self.text_parts_for_dlq {
             part.zeroize();
         }
@@ -189,6 +193,7 @@ impl Drop for ScreenedAllowed {
 
 fn build_allowed_from_tolerant(rendered: RenderedMlsMessageTolerant) -> ScreenedAllowed {
     let pi_warnings = rendered.pi_warnings.clone();
+    let prose_parts = rendered.prose_text_parts();
     let text_parts_for_dlq = rendered.safe_kept_text_parts();
     let screening_text_for_hook = rendered.post_decrypt_text();
     let sanitized_body = rendered.sanitized_body;
@@ -210,6 +215,7 @@ fn build_allowed_from_tolerant(rendered: RenderedMlsMessageTolerant) -> Screened
             is_reaction: false,
             reaction_target: None,
             pi_warnings,
+            prose_parts,
             text_parts_for_dlq,
             screening_text_for_hook,
         },
@@ -231,6 +237,7 @@ fn build_allowed_from_tolerant(rendered: RenderedMlsMessageTolerant) -> Screened
             is_reaction: false,
             reaction_target: None,
             pi_warnings,
+            prose_parts,
             text_parts_for_dlq,
             screening_text_for_hook,
         },
@@ -249,6 +256,7 @@ fn build_allowed_from_tolerant(rendered: RenderedMlsMessageTolerant) -> Screened
             is_reaction: false,
             reaction_target: None,
             pi_warnings,
+            prose_parts: Vec::new(),
             text_parts_for_dlq: Vec::new(),
             screening_text_for_hook: None,
         },
@@ -270,6 +278,7 @@ fn build_allowed_from_tolerant(rendered: RenderedMlsMessageTolerant) -> Screened
             is_reaction: true,
             reaction_target: Some((target_msg_id, reaction)),
             pi_warnings: Vec::new(),
+            prose_parts: Vec::new(),
             text_parts_for_dlq: Vec::new(),
             screening_text_for_hook: None,
         },
