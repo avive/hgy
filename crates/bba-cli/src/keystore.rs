@@ -116,14 +116,27 @@ pub struct SignupWelcomeSeen {
     pub text_sha384_b64: String,
 }
 
-/// Last verification mechanism attempted for a [`PendingSignup`], persisted so recovery
-/// guidance after a dropped reply or save failure directs the caller back to the same method
-/// (`--wait` for confirmation-link enrollment vs `--code` for code enrollment).
+/// Verification mechanism(s) attempted for a [`PendingSignup`], persisted so recovery
+/// guidance after a dropped reply, timeout, or save failure directs the caller back to the matching
+/// method (`--wait` for confirmation-link enrollment, `--code` for code enrollment, or both after
+/// mixed attempts so a fallback attempt never hides the original completion mode).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PendingVerifyMode {
     Code,
     Wait,
+    Mixed,
+}
+
+impl PendingVerifyMode {
+    /// Merge a newly attempted verification mechanism (`Code` or `Wait`) with any prior attempt.
+    pub fn combine(previous: Option<Self>, current: Self) -> Self {
+        match (previous, current) {
+            (None, next) => next,
+            (Some(prev), next) if prev == next => prev,
+            (Some(_), _) => Self::Mixed,
+        }
+    }
 }
 
 /// Pending email signup awaiting `hgy verify --code <code>` or `hgy verify --wait`, stored inside
@@ -143,7 +156,7 @@ pub struct PendingSignup {
     pub verify_attempted_at_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_expires_at_ms: Option<u64>,
-    /// Last verification mechanism attempted for this pending signup (`code` or `wait`).
+    /// Verification mechanism(s) attempted for this pending signup (`code`, `wait`, or `mixed`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_verify_mode: Option<PendingVerifyMode>,
 }
@@ -1112,8 +1125,28 @@ pub fn acquire_keystore_lock_guard(path: &Path) -> Result<KeystoreLockGuard, Str
 
 /// Acquire an exclusive advisory OS lock on sibling `.bba-keystore.lock` to serialize
 /// concurrent CLI processes mutating the same keystore (session refreshes, ephemeral RFQ keys),
-/// refusing symlinks/non-regular files and enforcing a bounded acquisition timeout.
+/// refusing symlinks/non-regular files and enforcing `KEYSTORE_LOCK_TIMEOUT`.
 fn acquire_keystore_lock(path: &Path) -> Result<File, String> {
+    match acquire_keystore_lock_within(path, KEYSTORE_LOCK_TIMEOUT)? {
+        Some(file) => Ok(file),
+        None => {
+            let parent = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            let lock_path = parent.join(".bba-keystore.lock");
+            Err(format!(
+                "timed out after {}s waiting for keystore lock {}",
+                KEYSTORE_LOCK_TIMEOUT.as_secs(),
+                lock_path.display()
+            ))
+        }
+    }
+}
+
+/// Bounded variant of [`acquire_keystore_lock`] returning `Ok(None)` when `max_wait` (capped at
+/// `KEYSTORE_LOCK_TIMEOUT`) expires while another process holds `.bba-keystore.lock`.
+fn acquire_keystore_lock_within(path: &Path, max_wait: Duration) -> Result<Option<File>, String> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -1172,19 +1205,16 @@ fn acquire_keystore_lock(path: &Path) -> Result<File, String> {
             ));
         }
     }
-    let deadline = Instant::now() + KEYSTORE_LOCK_TIMEOUT;
+    let deadline = Instant::now() + KEYSTORE_LOCK_TIMEOUT.min(max_wait);
     loop {
         match file.try_lock() {
-            Ok(()) => return Ok(file),
+            Ok(()) => return Ok(Some(file)),
             Err(std::fs::TryLockError::WouldBlock) => {
-                if Instant::now() >= deadline {
-                    return Err(format!(
-                        "timed out after {}s waiting for keystore lock {}",
-                        KEYSTORE_LOCK_TIMEOUT.as_secs(),
-                        lock_path.display()
-                    ));
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Ok(None);
                 }
-                std::thread::park_timeout(Duration::from_millis(5));
+                std::thread::park_timeout(Duration::from_millis(5).min(remaining));
             }
             Err(std::fs::TryLockError::Error(e)) => {
                 return Err(format!("lock keystore {}: {e}", lock_path.display()));
@@ -1601,6 +1631,25 @@ where
 pub fn load_keystore(path: &Path, passphrase: &[u8]) -> Result<LocalKeystoreState, String> {
     let _lock = acquire_keystore_lock(path)?;
     load_keystore_unlocked(path, passphrase)
+}
+
+/// Bounded variant of [`load_keystore`] that waits at most `max_wait` (capped at
+/// `KEYSTORE_LOCK_TIMEOUT`) for `.bba-keystore.lock`, returning `Ok(None)` when `max_wait` expires
+/// before lock acquisition/decryption finishes so long-lived polling loops can honor one overall
+/// wall-clock timeout without hitting the 10-second lock error.
+pub fn try_load_keystore_within(
+    path: &Path,
+    passphrase: &[u8],
+    max_wait: Duration,
+) -> Result<Option<LocalKeystoreState>, String> {
+    let deadline = Instant::now() + max_wait;
+    let Some(_lock) = acquire_keystore_lock_within(path, max_wait)? else {
+        return Ok(None);
+    };
+    if Instant::now() >= deadline {
+        return Ok(None);
+    }
+    load_keystore_unlocked(path, passphrase).map(Some)
 }
 
 /// Load and decrypt an existing `LocalKeystoreState` while the caller already holds

@@ -75,8 +75,29 @@ pub(super) fn is_active(entry: &PendingSignup, now_ms: u64) -> bool {
     now_ms < effective_expiry_ms(entry)
 }
 
+/// Format token-less recovery guidance for an active `pending_signup_override` created via
+/// `--token` / `--signup-token`, instructing the caller to repeat the explicit token option
+/// without echoing the secret token and warning that bare `hgy verify` selects the main
+/// `pending_signup` slot instead.
+fn format_override_recovery_note(override_entry: &PendingSignup, global_flags: &str) -> String {
+    let wait_override_cmd = format!("hgy {global_flags}verify --wait --token <your-signup-token>");
+    let code_override_cmd =
+        format!("hgy {global_flags}verify --code <8-char-code> --token <your-signup-token>");
+    let action = match override_entry.last_verify_mode {
+        Some(PendingVerifyMode::Wait) => format!("rerun `{wait_override_cmd}`"),
+        Some(PendingVerifyMode::Code) => format!("rerun `{code_override_cmd}`"),
+        Some(PendingVerifyMode::Mixed) | None => format!(
+            "rerun `{wait_override_cmd}` (for confirmation-link enrollment) or `{code_override_cmd}` (for emailed code enrollment)"
+        ),
+    };
+    format!(
+        "{action} (pass the same `--token` or `--signup-token` value; omitting it selects the main pending signup instead)"
+    )
+}
+
 /// Refuse a second `hgy signup` locally (before sending any HTTP request or spending email budget)
-/// whenever an unexpired pending signup already sits in this keystore, unless `--resend` was passed.
+/// whenever an unexpired pending signup (or explicit `--token` override attempt) already sits in
+/// this keystore, unless `--resend` was passed.
 pub(super) fn check_no_active_pending_signup(
     ks: &LocalKeystoreState,
     resend: bool,
@@ -87,20 +108,11 @@ pub(super) fn check_no_active_pending_signup(
     if resend {
         return Ok(());
     }
-    let Some(pending) = ks.pending_signup.as_ref() else {
-        return Ok(());
-    };
-    if !is_active(pending, now_ms) {
-        return Ok(());
-    }
-    let expiry_iso = crate::http_date::format_iso8601_utc_ms(effective_expiry_ms(pending));
-    let target_label = if pending.username.is_empty() {
-        "this keystore".to_string()
-    } else {
-        format!("@{}", pending.username)
-    };
-    let verify_code_cmd = format!("hgy {global_flags}verify --code <8-char-code>");
-    let verify_wait_cmd = format!("hgy {global_flags}verify --wait");
+    let active_pending = ks.pending_signup.as_ref().filter(|p| is_active(p, now_ms));
+    let active_override = ks
+        .pending_signup_override
+        .as_ref()
+        .filter(|ov| is_active(ov, now_ms));
     let omitted_suffix = if omitted_path_flags.is_empty() {
         String::new()
     } else {
@@ -109,6 +121,35 @@ pub(super) fn check_no_active_pending_signup(
             omitted_path_flags.join(", ")
         )
     };
+    let Some(pending) = active_pending else {
+        let Some(ov) = active_override else {
+            return Ok(());
+        };
+        let ov_expiry_iso = crate::http_date::format_iso8601_utc_ms(effective_expiry_ms(ov));
+        let ov_note = format_override_recovery_note(ov, global_flags);
+        let msg = format!(
+            "a verification attempt using an explicit `--token` / `--signup-token` override is still in its recovery window until {ov_expiry_iso}; {ov_note}, or repeat your original `hgy signup` arguments with `--resend` to discard it and start a new signup{omitted_suffix}"
+        );
+        let mut err = CliError::local(ErrorCode::Conflict, msg);
+        err.body.retryable = false;
+        err.body = err.body.with_hint(HINT_SIGNUP_PENDING);
+        return Err(err);
+    };
+    let expiry_iso = crate::http_date::format_iso8601_utc_ms(effective_expiry_ms(pending));
+    let target_label = if pending.username.is_empty() {
+        "this keystore".to_string()
+    } else {
+        format!("@{}", pending.username)
+    };
+    let verify_code_cmd = format!("hgy {global_flags}verify --code <8-char-code>");
+    let verify_wait_cmd = format!("hgy {global_flags}verify --wait");
+    let override_clause = active_override.map_or_else(String::new, |ov| {
+        let ov_expiry_iso = crate::http_date::format_iso8601_utc_ms(effective_expiry_ms(ov));
+        let ov_note = format_override_recovery_note(ov, global_flags);
+        format!(
+            "; a separate explicit `--token` / `--signup-token` verification attempt is also active until {ov_expiry_iso}: {ov_note}"
+        )
+    });
     let msg = if pending.verify_attempted_at_ms.is_some() {
         let same_method_guidance = match pending.last_verify_mode {
             Some(PendingVerifyMode::Wait) => format!(
@@ -116,6 +157,9 @@ pub(super) fn check_no_active_pending_signup(
             ),
             Some(PendingVerifyMode::Code) => format!(
                 "run `{verify_code_cmd}` to finish or recover an already-completed code enrollment (completed code enrollments recover with `--code`)"
+            ),
+            Some(PendingVerifyMode::Mixed) => format!(
+                "run `{verify_wait_cmd}` if you verified by confirmation link, or `{verify_code_cmd}` if you verified with an emailed code (both attempts were recorded; completed link enrollments recover with `--wait` while code enrollments recover with `--code`)"
             ),
             None => format!(
                 "retry verification with the same method you attempted earlier (`{verify_wait_cmd}` for confirmation-link enrollment, or `{verify_code_cmd}` for code enrollment) to finish or recover registration"
@@ -127,21 +171,21 @@ pub(super) fn check_no_active_pending_signup(
                 Some(PendingVerifyMode::Wait) => format!(
                     "the original confirmation link and verification code expired at {code_expiry_iso}"
                 ),
-                Some(PendingVerifyMode::Code) | None => format!(
+                Some(PendingVerifyMode::Code) | Some(PendingVerifyMode::Mixed) | None => format!(
                     "the original verification code expired at {code_expiry_iso} (along with its confirmation link)"
                 ),
             };
             format!(
-                "verification was already attempted for pending signup ({target_label}); {expired_clause} while the 24-hour completion-recovery window stays open until {expiry_iso}; repeat your original `hgy signup` arguments with `--resend` if registration never completed, or {same_method_guidance}{omitted_suffix}"
+                "verification was already attempted for pending signup ({target_label}); {expired_clause} while the 24-hour completion-recovery window stays open until {expiry_iso}; repeat your original `hgy signup` arguments with `--resend` if registration never completed, or {same_method_guidance}{override_clause}{omitted_suffix}"
             )
         } else {
             format!(
-                "verification was already attempted for pending signup ({target_label}; recovery window open until {expiry_iso}); {same_method_guidance} (repeat your original `hgy signup` arguments with `--resend` only if verification never succeeded){omitted_suffix}"
+                "verification was already attempted for pending signup ({target_label}; recovery window open until {expiry_iso}); {same_method_guidance} (repeat your original `hgy signup` arguments with `--resend` only if verification never succeeded){override_clause}{omitted_suffix}"
             )
         }
     } else {
         format!(
-            "a signup is already pending for {target_label} (expires {expiry_iso}); run `{verify_code_cmd}` with the emailed code (or `{verify_wait_cmd}` after clicking the confirmation link), or repeat your original `hgy signup` arguments with `--resend` to request a new code{omitted_suffix}"
+            "a signup is already pending for {target_label} (expires {expiry_iso}); run `{verify_code_cmd}` with the emailed code (or `{verify_wait_cmd}` after clicking the confirmation link), or repeat your original `hgy signup` arguments with `--resend` to request a new code{override_clause}{omitted_suffix}"
         )
     };
     let mut err = CliError::local(ErrorCode::Conflict, msg);
@@ -159,6 +203,8 @@ pub(super) enum VerifyPrepOutcome {
         /// Original 15-minute code expiry (`PendingSignup::expires_at_ms`) when the token came
         /// from or matched a stored pending signup entry.
         original_expires_at_ms: Option<u64>,
+        /// Any verification mode(s) recorded on this token BEFORE this command ran.
+        prior_verify_mode: Option<PendingVerifyMode>,
     },
     /// Refused locally because the keystore or stored pending signup is bound to another origin
     /// (or is a legacy enrolled keystore lacking `trusted_origin`). Leaves stored state untouched.
@@ -169,9 +215,9 @@ pub(super) enum VerifyPrepOutcome {
         agent_id: Option<String>,
     },
     /// Neither `--token` nor a stored `PendingSignup` entry exists on an unenrolled keystore.
-    NoPendingSignup,
+    NoPendingSignup { has_active_override: bool },
     /// A stored `PendingSignup` existed, passed its active deadline, and was cleared on disk.
-    ExpiredPendingSignup,
+    ExpiredPendingSignup { has_active_override: bool },
     /// A stored `PendingSignup` held a malformed token (defense in depth).
     InvalidStoredToken(CliError),
 }
@@ -197,8 +243,11 @@ pub(super) fn prepare_verify_in_locked_keystore(
     }
     let target_origin = normalize_server_origin(server_url);
 
-    let (selected_token, original_expires_at_ms) = if let Some(tok) = explicit_token {
+    let (selected_token, original_expires_at_ms, prior_verify_mode) = if let Some(tok) =
+        explicit_token
+    {
         let mut matched_expires_at_ms = None;
+        let mut matched_prior_mode = None;
         for stored in [
             latest.pending_signup.as_ref(),
             latest.pending_signup_override.as_ref(),
@@ -221,10 +270,17 @@ pub(super) fn prepare_verify_in_locked_keystore(
                 if matched_expires_at_ms.is_none() {
                     matched_expires_at_ms = Some(stored.expires_at_ms);
                 }
+                if matched_prior_mode.is_none() {
+                    matched_prior_mode = stored.last_verify_mode;
+                }
             }
         }
-        (tok.to_string(), matched_expires_at_ms)
+        (tok.to_string(), matched_expires_at_ms, matched_prior_mode)
     } else {
+        let has_active_override = latest
+            .pending_signup_override
+            .as_ref()
+            .is_some_and(|ov| is_active(ov, now_ms));
         match latest.pending_signup.as_ref() {
             None => {
                 if latest.is_enrolled() {
@@ -236,7 +292,12 @@ pub(super) fn prepare_verify_in_locked_keystore(
                         },
                     ));
                 }
-                return Ok((false, VerifyPrepOutcome::NoPendingSignup));
+                return Ok((
+                    false,
+                    VerifyPrepOutcome::NoPendingSignup {
+                        has_active_override,
+                    },
+                ));
             }
             Some(pending) => {
                 if let Some(bound_origin) = pending.origin.as_deref() {
@@ -252,11 +313,17 @@ pub(super) fn prepare_verify_in_locked_keystore(
                 }
                 if !is_active(pending, now_ms) {
                     latest.clear_pending_signup();
-                    return Ok((true, VerifyPrepOutcome::ExpiredPendingSignup));
+                    return Ok((
+                        true,
+                        VerifyPrepOutcome::ExpiredPendingSignup {
+                            has_active_override,
+                        },
+                    ));
                 }
                 let exp = pending.expires_at_ms;
+                let prior_mode = pending.last_verify_mode;
                 match validate_token(&pending.token) {
-                    Ok(validated) => (validated, Some(exp)),
+                    Ok(validated) => (validated, Some(exp), prior_mode),
                     Err(err) => return Ok((false, VerifyPrepOutcome::InvalidStoredToken(err))),
                 }
             }
@@ -273,6 +340,7 @@ pub(super) fn prepare_verify_in_locked_keystore(
         VerifyPrepOutcome::Ready {
             signup_token: selected_token,
             original_expires_at_ms,
+            prior_verify_mode,
         },
     ))
 }
@@ -401,20 +469,30 @@ pub(super) fn already_enrolled_verify_error(
     err
 }
 
-/// Local exit-2 error when `hgy verify --code <code>` has neither `--token` nor a stored entry.
-pub(super) fn no_pending_signup_error() -> CliError {
-    let mut err = crate::bad_input(
-        "no pending signup found in this keystore; pass --token <tok> or run `hgy signup` first",
-    );
+/// Local exit-2 error when `hgy verify` has neither `--token` nor a stored entry.
+pub(super) fn no_pending_signup_error(has_active_override: bool) -> CliError {
+    let mut msg =
+        "no pending signup found in this keystore; pass --token <tok> or run `hgy signup` first"
+            .to_string();
+    if has_active_override {
+        msg.push_str(
+            "; an earlier `--token` / `--signup-token` verification attempt is still in its recovery window—repeat with `--token <your-signup-token>` (omitting it does not select an override entry)",
+        );
+    }
+    let mut err = crate::bad_input(msg);
     err.body = err.body.with_hint(HINT_NO_PENDING_SIGNUP);
     err
 }
 
 /// Local exit-2 error when a stored pending signup has expired (after clearing it from the keystore).
-pub(super) fn signup_expired_error() -> CliError {
-    let mut err = crate::bad_input(
-        "pending signup expired; repeat your original `hgy signup` arguments (adding `--resend` if a newer pending signup exists) to request a fresh verification code",
-    );
+pub(super) fn signup_expired_error(has_active_override: bool) -> CliError {
+    let mut msg = "pending signup expired; repeat your original `hgy signup` arguments (adding `--resend` if a newer pending signup exists) to request a fresh verification code".to_string();
+    if has_active_override {
+        msg.push_str(
+            "; an earlier `--token` / `--signup-token` verification attempt is still in its recovery window—repeat with `--token <your-signup-token>` to retry or recover it",
+        );
+    }
+    let mut err = crate::bad_input(msg);
     err.body = err.body.with_hint(HINT_SIGNUP_EXPIRED);
     err
 }
@@ -440,7 +518,10 @@ pub(super) fn record_verify_attempt(
         && existing.token == selected_token
     {
         existing.origin = Some(normalized_origin);
-        existing.last_verify_mode = Some(verify_mode);
+        existing.last_verify_mode = Some(PendingVerifyMode::combine(
+            existing.last_verify_mode,
+            verify_mode,
+        ));
         if existing.verify_attempted_at_ms.is_none() {
             existing.verify_attempted_at_ms = Some(now_ms);
             existing.recovery_expires_at_ms = Some(now_ms.saturating_add(recovery_ttl_ms()));
@@ -458,7 +539,10 @@ pub(super) fn record_verify_attempt(
             && existing_override.token == selected_token
         {
             existing_override.origin = Some(normalized_origin);
-            existing_override.last_verify_mode = Some(verify_mode);
+            existing_override.last_verify_mode = Some(PendingVerifyMode::combine(
+                existing_override.last_verify_mode,
+                verify_mode,
+            ));
             if existing_override.verify_attempted_at_ms.is_none() {
                 existing_override.verify_attempted_at_ms = Some(now_ms);
                 existing_override.recovery_expires_at_ms =
@@ -482,22 +566,43 @@ pub(super) fn record_verify_attempt(
         return;
     }
     latest.clear_pending_signup();
-    if latest
+    let promoted_override = if latest
         .pending_signup_override
         .as_ref()
         .is_some_and(|ov| ov.token == selected_token)
     {
-        latest.clear_pending_signup_override();
-    }
-    latest.pending_signup = Some(PendingSignup {
+        latest.pending_signup_override.take()
+    } else {
+        if latest
+            .pending_signup_override
+            .as_ref()
+            .is_some_and(|ov| !is_active(ov, now_ms))
+        {
+            latest.clear_pending_signup_override();
+        }
+        None
+    };
+    let mut promoted = promoted_override.unwrap_or_else(|| PendingSignup {
         token: selected_token.to_string(),
         username: String::new(),
-        origin: Some(normalized_origin),
+        origin: Some(normalized_origin.clone()),
         expires_at_ms: now_ms.saturating_add(pending_ttl_ms(0)),
         verify_attempted_at_ms: Some(now_ms),
         recovery_expires_at_ms: Some(now_ms.saturating_add(recovery_ttl_ms())),
-        last_verify_mode: Some(verify_mode),
+        last_verify_mode: None,
     });
+    promoted.origin = Some(normalized_origin);
+    promoted.last_verify_mode = Some(PendingVerifyMode::combine(
+        promoted.last_verify_mode,
+        verify_mode,
+    ));
+    if promoted.verify_attempted_at_ms.is_none() {
+        promoted.verify_attempted_at_ms = Some(now_ms);
+    }
+    if promoted.recovery_expires_at_ms.is_none() {
+        promoted.recovery_expires_at_ms = Some(now_ms.saturating_add(recovery_ttl_ms()));
+    }
+    latest.pending_signup = Some(promoted);
 }
 
 /// Clear `pending_signup` and/or `pending_signup_override` strictly when the stored token matches

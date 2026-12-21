@@ -8,7 +8,9 @@
 //! - An enrolled keystore bound to another origin refuses `hgy signup` with neither `message` nor
 //!   `hint` suggesting `--force`.
 
-use bba_cli::keystore::{PendingVerifyMode, load_keystore, update_keystore};
+use bba_cli::keystore::{
+    PendingVerifyMode, acquire_keystore_lock_guard, load_keystore, update_keystore,
+};
 use bba_crypto::{
     PROTOCOL_VERSION, canonical_auth_challenge_bytes, canonical_signup_verify_bytes,
     canonical_signup_verify_confirmed_v2_bytes, verify_ml_dsa_87,
@@ -2422,6 +2424,7 @@ enum MockEdgeAction {
         delay: Duration,
     },
     DropAfterNoCodeCommit,
+    DropAfterCodeCommit,
 }
 
 #[derive(Clone)]
@@ -2454,6 +2457,7 @@ async fn spawn_verify_edge_mock() -> std::io::Result<(
         let mut tokens_by_email: HashMap<String, String> = HashMap::new();
         let mut signup_meta: HashMap<String, (Vec<u8>, String, String)> = HashMap::new();
         let mut no_code_completed: HashSet<String> = HashSet::new();
+        let mut code_completed: HashMap<String, String> = HashMap::new();
         let mut agent_meta: HashMap<String, (String, Vec<u8>, String)> = HashMap::new();
         let mut active_challenges: HashMap<String, (String, String, [u8; 32])> = HashMap::new();
         let mut next_chal_seq: u64 = 1;
@@ -2605,9 +2609,102 @@ async fn spawn_verify_edge_mock() -> std::io::Result<(
                     has_verification_code_key,
                 });
 
-                // Receipt enforcement on already-completed no-code tokens:
-                // - `--code` against a no-code `scr:` receipt fails `401 UNAUTHORIZED`
-                // - `--wait` against a no-code `scr:` receipt returns `409 ALREADY_EXISTS`
+                // Receipt enforcement on already-completed tokens:
+                // - no-code `scr:` rejects `--code` with `401 UNAUTHORIZED` and recovers `--wait` via `409 ALREADY_EXISTS`
+                // - code `scr:` returns `404 NOT_FOUND` on `--wait` and recovers matching `--code` via `409 ALREADY_EXISTS`
+                if let Some(expected_code) = code_completed.get(&dto.signup_token).cloned() {
+                    let (status, resp_body) = if let Some(ref raw_code) = dto.verification_code {
+                        let norm = raw_code.trim().to_ascii_uppercase();
+                        let sig_ok = agent_meta
+                            .get(&fixed_agent)
+                            .and_then(|(_, pk, _)| {
+                                let sig = b64_decode(&dto.device_signature_b64).ok()?;
+                                let bytes = canonical_signup_verify_bytes(
+                                    dto.protocol_version,
+                                    dto.signature_suite,
+                                    &dto.signup_token,
+                                    &norm,
+                                );
+                                verify_ml_dsa_87(pk, &bytes, &sig).ok()
+                            })
+                            .is_some();
+                        if !sig_ok {
+                            (
+                                StatusCode::UNAUTHORIZED,
+                                serde_json::to_vec(&json!({
+                                    "code": "INVALID_SIGNATURE",
+                                    "message": "bad device signature",
+                                    "retryable": false,
+                                }))
+                                .unwrap_or_default(),
+                            )
+                        } else if norm != expected_code {
+                            (
+                                StatusCode::UNAUTHORIZED,
+                                serde_json::to_vec(&json!({
+                                    "code": "UNAUTHORIZED",
+                                    "message": "invalid verification code",
+                                    "retryable": false,
+                                }))
+                                .unwrap_or_default(),
+                            )
+                        } else {
+                            (
+                                StatusCode::CONFLICT,
+                                serde_json::to_vec(&json!({
+                                    "code": "ALREADY_EXISTS",
+                                    "message": "signup already completed for this token; obtain a fresh Bearer session via POST /v1/auth/challenge and POST /v1/auth/session",
+                                    "retryable": false,
+                                    "hint": format!("agent_id={fixed_agent};device_id={fixed_device}"),
+                                }))
+                                .unwrap_or_default(),
+                            )
+                        }
+                    } else {
+                        let sig_ok = agent_meta
+                            .get(&fixed_agent)
+                            .and_then(|(_, pk, _)| {
+                                let sig = b64_decode(&dto.device_signature_b64).ok()?;
+                                let bytes = canonical_signup_verify_confirmed_v2_bytes(
+                                    dto.signature_suite,
+                                    &dto.signup_token,
+                                );
+                                verify_ml_dsa_87(pk, &bytes, &sig).ok()
+                            })
+                            .is_some();
+                        if !sig_ok {
+                            (
+                                StatusCode::UNAUTHORIZED,
+                                serde_json::to_vec(&json!({
+                                    "code": "INVALID_SIGNATURE",
+                                    "message": "bad device signature",
+                                    "retryable": false,
+                                }))
+                                .unwrap_or_default(),
+                            )
+                        } else {
+                            (
+                                StatusCode::NOT_FOUND,
+                                serde_json::to_vec(&json!({
+                                    "code": "NOT_FOUND",
+                                    "message": "signup token not found or already used",
+                                    "retryable": false,
+                                }))
+                                .unwrap_or_default(),
+                            )
+                        }
+                    };
+                    let head = format!(
+                        "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        status.as_u16(),
+                        status.canonical_reason().unwrap_or("Error"),
+                        resp_body.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes()).await;
+                    let _ = stream.write_all(&resp_body).await;
+                    let _ = stream.shutdown().await;
+                    continue;
+                }
                 if no_code_completed.contains(&dto.signup_token) {
                     let (status, resp_body) = if dto.verification_code.is_some() {
                         (
@@ -2831,6 +2928,16 @@ async fn spawn_verify_edge_mock() -> std::io::Result<(
                     MockEdgeAction::DropAfterNoCodeCommit => {
                         if let Some((pk, uname, root_pk)) = meta {
                             no_code_completed.insert(dto.signup_token);
+                            agent_meta.insert(fixed_agent.clone(), (uname, pk, root_pk));
+                        }
+                        let _ = stream.shutdown().await;
+                    }
+                    MockEdgeAction::DropAfterCodeCommit => {
+                        if let Some((pk, uname, root_pk)) = meta
+                            && let Some(raw_code) = dto.verification_code
+                        {
+                            code_completed
+                                .insert(dto.signup_token, raw_code.trim().to_ascii_uppercase());
                             agent_meta.insert(fixed_agent.clone(), (uname, pk, root_pk));
                         }
                         let _ = stream.shutdown().await;
@@ -3588,7 +3695,9 @@ async fn verify_wait_lost_response_pending_signup_guides_wait_and_recovers_recei
     );
 
     // 3. Even trying `--code` against a no-code `scr:` receipt fails `401` while keeping `pending_signup`,
-    //    and rerunning `hgy verify --wait` recovers the completion receipt cleanly (`200` + session).
+    //    attaches a `--wait` recovery hint on the `401`, keeps `--wait` available in subsequent duplicate
+    //    `hgy signup` guidance (`PendingVerifyMode::Mixed`), and rerunning `hgy verify --wait` recovers
+    //    the completion receipt cleanly (`200` + session).
     let bad_code_out = run_bba(
         &dir,
         Some(&mock_url),
@@ -3598,6 +3707,52 @@ async fn verify_wait_lost_response_pending_signup_guides_wait_and_recovers_recei
     )
     .await?;
     assert!(!bad_code_out.status.success());
+    let bad_code_err: ApiErrorBody = serde_json::from_slice(&bad_code_out.stderr)?;
+    assert_eq!(bad_code_err.code, ErrorCode::Unauthorized);
+    assert!(
+        bad_code_err
+            .hint
+            .as_deref()
+            .is_some_and(|h| h.contains("verify --wait")),
+        "401 on --code after --wait must point back to `verify --wait`: {:?}",
+        bad_code_err.hint
+    );
+    let ks_after_bad_code = load_keystore(&ks_path, pass)?;
+    assert_eq!(
+        ks_after_bad_code
+            .pending_signup
+            .as_ref()
+            .and_then(|p| p.last_verify_mode),
+        Some(PendingVerifyMode::Mixed)
+    );
+
+    let dup_after_mixed = run_bba(
+        &dir,
+        Some(&mock_url),
+        &ks_path,
+        &pass_file,
+        &[
+            "signup",
+            "--email",
+            "recover@example.com",
+            "--username",
+            "wait_recover",
+            "--json",
+        ],
+    )
+    .await?;
+    assert_eq!(dup_after_mixed.status.code(), Some(1));
+    let dup_mixed_err: ApiErrorBody = serde_json::from_slice(&dup_after_mixed.stderr)?;
+    assert_eq!(dup_mixed_err.code, ErrorCode::Conflict);
+    assert_eq!(dup_mixed_err.hint.as_deref(), Some("signup_pending"));
+    assert!(
+        dup_mixed_err.message.contains("verify --wait")
+            && dup_mixed_err
+                .message
+                .contains("verify --code <8-char-code>"),
+        "mixed-mode signup_pending must preserve both `verify --wait` and `verify --code` recovery paths: {}",
+        dup_mixed_err.message
+    );
 
     let recover_out = run_bba(
         &dir,
@@ -3626,5 +3781,470 @@ async fn verify_wait_lost_response_pending_signup_guides_wait_and_recovers_recei
     let _ = stop_tx.send(());
     while tasks.join_next().await.is_some() {}
     let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn verify_wait_bounds_keystore_lock_recheck_within_deadline()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = temp_dir("verify-wait-lock-deadline")?;
+    let ks_path = dir.join("keystore.json");
+    let pass_file = dir.join("pass.txt");
+    write_mode(&pass_file, b"verify-wait-lock-pass\n", 0o600)?;
+    let pass = b"verify-wait-lock-pass";
+
+    let (mock_url, ctrl_tx, mut obs_rx, stop_tx, mut tasks) = spawn_verify_edge_mock().await?;
+    assert!(
+        run_bba(&dir, None, &ks_path, &pass_file, &["init"])
+            .await?
+            .status
+            .success()
+    );
+    assert!(
+        run_bba(
+            &dir,
+            Some(&mock_url),
+            &ks_path,
+            &pass_file,
+            &[
+                "signup",
+                "--email",
+                "lock@example.com",
+                "--username",
+                "wait_lock",
+                "--json",
+            ],
+        )
+        .await?
+        .status
+        .success()
+    );
+
+    let _ = ctrl_tx.send(MockEdgeControl::EnqueueAction(
+        MockEdgeAction::NotConfirmed {
+            state: "waiting",
+            retry_after_ms: 400,
+        },
+    ));
+    let _ = ctrl_tx.send(MockEdgeControl::EnqueueAction(
+        MockEdgeAction::ConfirmSuccess,
+    ));
+
+    let started = Instant::now();
+    let mut wait_child = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("HOME", &dir)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &ks_path)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .args([
+            "--server",
+            &mock_url,
+            "verify",
+            "--wait",
+            "--timeout",
+            "2",
+            "--json",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+
+    let mut stderr_lines = BufReader::new(wait_child.stderr.take().expect("stderr")).lines();
+    let mut saw_waiting = false;
+    let first_notice = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Ok(Some(line)) = stderr_lines.next_line().await {
+            if let Ok(v) = serde_json::from_str::<Value>(&line)
+                && v["code"].as_str() == Some("signup_not_confirmed")
+            {
+                saw_waiting = true;
+                break;
+            }
+        }
+    })
+    .await;
+    assert!(
+        first_notice.is_ok() && saw_waiting,
+        "waiter never emitted waiting notice after Poll 1"
+    );
+
+    // Hold `.bba-keystore.lock` past `--timeout 2` across Poll 2's revalidation: waiter must honor
+    // its 2s deadline instead of blocking 10s or returning `UNAUTHORIZED`/3.
+    let lock_guard = acquire_keystore_lock_guard(&ks_path)
+        .map_err(|e| format!("acquire keystore lock guard across Poll 2: {e}"))?;
+
+    let mut rest_stderr = String::new();
+    while let Ok(Some(line)) = stderr_lines.next_line().await {
+        rest_stderr.push_str(&line);
+        rest_stderr.push('\n');
+    }
+    let out = wait_child.wait_with_output().await?;
+    let elapsed = started.elapsed();
+    drop(lock_guard);
+
+    assert_eq!(out.status.code(), Some(1), "stderr={rest_stderr}");
+    assert!(out.stdout.is_empty());
+    assert!(
+        elapsed < Duration::from_millis(4_000),
+        "lock-held Poll 2 recheck must bound by 2s timeout, not 10s lock wait (took {elapsed:?})"
+    );
+    let err: ApiErrorBody = serde_json::from_str(
+        rest_stderr
+            .lines()
+            .rfind(|l| !l.trim().is_empty())
+            .ok_or("missing terminal error when lock held across Poll 2")?,
+    )?;
+    assert_eq!(err.code, ErrorCode::SignupNotConfirmed);
+    assert_eq!(err.hint.as_deref(), Some("signup_not_confirmed"));
+
+    let obs = drain_edge_observed(&mut obs_rx);
+    assert_eq!(
+        obs.len(),
+        1,
+        "must not issue a second HTTP verify poll while lock recheck timed out"
+    );
+    let ks_after = load_keystore(&ks_path, pass)?;
+    assert!(ks_after.pending_signup.is_some());
+    assert!(!ks_after.is_enrolled());
+
+    let _ = stop_tx.send(());
+    while tasks.join_next().await.is_some() {}
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn verify_code_then_wait_and_token_override_preserve_recovery_guidance()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Part A: Reverse code-then-wait preserves `--code` recovery after `404` on mismatched `--wait`.
+    let dir_a = temp_dir("verify-code-then-wait")?;
+    let ks_a = dir_a.join("keystore.json");
+    let pass_file_a = dir_a.join("pass.txt");
+    write_mode(&pass_file_a, b"verify-code-wait-pass\n", 0o600)?;
+    let pass_a = b"verify-code-wait-pass";
+
+    let (mock_url, ctrl_tx, _obs_rx, stop_tx, mut tasks) = spawn_verify_edge_mock().await?;
+    assert!(
+        run_bba(&dir_a, None, &ks_a, &pass_file_a, &["init"])
+            .await?
+            .status
+            .success()
+    );
+    assert!(
+        run_bba(
+            &dir_a,
+            Some(&mock_url),
+            &ks_a,
+            &pass_file_a,
+            &[
+                "signup",
+                "--email",
+                "codefirst@example.com",
+                "--username",
+                "code_first",
+                "--json",
+            ],
+        )
+        .await?
+        .status
+        .success()
+    );
+
+    let _ = ctrl_tx.send(MockEdgeControl::EnqueueAction(
+        MockEdgeAction::DropAfterCodeCommit,
+    ));
+    let drop_code = run_bba(
+        &dir_a,
+        Some(&mock_url),
+        &ks_a,
+        &pass_file_a,
+        &["verify", "--code", "ABCD2345", "--json"],
+    )
+    .await?;
+    assert_eq!(drop_code.status.code(), Some(1));
+    assert_eq!(
+        load_keystore(&ks_a, pass_a)?
+            .pending_signup
+            .as_ref()
+            .and_then(|p| p.last_verify_mode),
+        Some(PendingVerifyMode::Code)
+    );
+
+    // Trying `--wait` against a code-only `scr:` receipt receives `404 NOT_FOUND` (preserving
+    // `pending_signup`), hints `verify --code`, and records `PendingVerifyMode::Mixed`.
+    let mismatch_wait = run_bba(
+        &dir_a,
+        Some(&mock_url),
+        &ks_a,
+        &pass_file_a,
+        &["verify", "--wait", "--timeout", "5", "--json"],
+    )
+    .await?;
+    assert!(!mismatch_wait.status.success());
+    let wait_err: ApiErrorBody = serde_json::from_slice(&mismatch_wait.stderr)?;
+    assert_eq!(wait_err.code, ErrorCode::NotFound);
+    assert!(
+        wait_err
+            .hint
+            .as_deref()
+            .is_some_and(|h| h.contains("verify --code <8-char-code>")),
+        "404 on --wait after --code must guide `verify --code`: {:?}",
+        wait_err.hint
+    );
+    let ks_mid_a = load_keystore(&ks_a, pass_a)?;
+    assert_eq!(
+        ks_mid_a
+            .pending_signup
+            .as_ref()
+            .and_then(|p| p.last_verify_mode),
+        Some(PendingVerifyMode::Mixed)
+    );
+
+    // Subsequent duplicate `hgy signup` still shows `--code <8-char-code>` alongside `--wait`.
+    let dup_a = run_bba(
+        &dir_a,
+        Some(&mock_url),
+        &ks_a,
+        &pass_file_a,
+        &[
+            "signup",
+            "--email",
+            "codefirst@example.com",
+            "--username",
+            "code_first",
+            "--json",
+        ],
+    )
+    .await?;
+    assert_eq!(dup_a.status.code(), Some(1));
+    let dup_a_err: ApiErrorBody = serde_json::from_slice(&dup_a.stderr)?;
+    assert_eq!(dup_a_err.code, ErrorCode::Conflict);
+    assert_eq!(dup_a_err.hint.as_deref(), Some("signup_pending"));
+    assert!(
+        dup_a_err.message.contains("verify --code <8-char-code>")
+            && dup_a_err.message.contains("verify --wait"),
+        "reverse code-then-wait signup_pending must preserve both recovery paths: {}",
+        dup_a_err.message
+    );
+
+    // Rerunning `hgy verify --code ABCD2345` recovers cleanly via `409 ALREADY_EXISTS`.
+    let rec_a = run_bba(
+        &dir_a,
+        Some(&mock_url),
+        &ks_a,
+        &pass_file_a,
+        &["verify", "--code", "ABCD2345", "--json"],
+    )
+    .await?;
+    assert!(
+        rec_a.status.success(),
+        "verify --code recovery after mismatched --wait failed: {}",
+        String::from_utf8_lossy(&rec_a.stderr)
+    );
+    assert!(load_keystore(&ks_a, pass_a)?.is_enrolled());
+
+    // Part B: Explicit `--token` overrides instruct repeating `--token <your-signup-token>`
+    // without printing the secret token and stay recoverable alongside an active `pending_signup`.
+    let dir_b = temp_dir("verify-token-override")?;
+    let ks_b = dir_b.join("keystore.json");
+    let pass_file_b = dir_b.join("pass.txt");
+    write_mode(&pass_file_b, b"verify-token-ov-pass\n", 0o600)?;
+    let pass_b = b"verify-token-ov-pass";
+
+    assert!(
+        run_bba(&dir_b, None, &ks_b, &pass_file_b, &["init"])
+            .await?
+            .status
+            .success()
+    );
+    assert!(
+        run_bba(
+            &dir_b,
+            Some(&mock_url),
+            &ks_b,
+            &pass_file_b,
+            &[
+                "signup",
+                "--email",
+                "ov_one@example.com",
+                "--username",
+                "ov_one",
+                "--json",
+            ],
+        )
+        .await?
+        .status
+        .success()
+    );
+    let tok_ov = load_keystore(&ks_b, pass_b)?
+        .pending_signup
+        .as_ref()
+        .map(|p| p.token.clone())
+        .ok_or("tok_ov missing")?;
+    assert!(
+        run_bba(
+            &dir_b,
+            Some(&mock_url),
+            &ks_b,
+            &pass_file_b,
+            &[
+                "signup",
+                "--resend",
+                "--email",
+                "ov_two@example.com",
+                "--username",
+                "ov_two",
+                "--json",
+            ],
+        )
+        .await?
+        .status
+        .success()
+    );
+    let tok_main = load_keystore(&ks_b, pass_b)?
+        .pending_signup
+        .as_ref()
+        .map(|p| p.token.clone())
+        .ok_or("tok_main missing")?;
+
+    // 1. Timeout while `--wait --token <tok_ov>` request is in flight names `--token <your-signup-token>`
+    //    and never echoes the raw token value.
+    let _ = ctrl_tx.send(MockEdgeControl::ClearActions);
+    let _ = ctrl_tx.send(MockEdgeControl::EnqueueAction(
+        MockEdgeAction::DelayHeadersThenSuccess {
+            delay: Duration::from_secs(3),
+        },
+    ));
+    let ov_timeout = run_bba(
+        &dir_b,
+        Some(&mock_url),
+        &ks_b,
+        &pass_file_b,
+        &[
+            "verify",
+            "--wait",
+            "--token",
+            &tok_ov,
+            "--timeout",
+            "1",
+            "--json",
+        ],
+    )
+    .await?;
+    assert_eq!(ov_timeout.status.code(), Some(1));
+    let ov_to_err: ApiErrorBody = serde_json::from_slice(&ov_timeout.stderr)?;
+    assert_eq!(ov_to_err.code, ErrorCode::SignupNotConfirmed);
+    assert!(
+        ov_to_err
+            .message
+            .contains("verify --wait --token <your-signup-token>")
+            && !ov_to_err.message.contains(&tok_ov)
+            && !ov_to_err.message.contains(&tok_main),
+        "override wait timeout must advise repeating `--token <your-signup-token>` without printing token: {}",
+        ov_to_err.message
+    );
+
+    // 2. Dropped `--wait --token <tok_ov>` commit followed by `--code --token <tok_ov>` (`401`):
+    //    `401` hint and duplicate `hgy signup` both direct `--token <your-signup-token>` without
+    //    leaking secrets, and `verify --wait --token <tok_ov>` recovers cleanly.
+    let _ = ctrl_tx.send(MockEdgeControl::ClearActions);
+    let _ = ctrl_tx.send(MockEdgeControl::EnqueueAction(
+        MockEdgeAction::DropAfterNoCodeCommit,
+    ));
+    let ov_drop = run_bba(
+        &dir_b,
+        Some(&mock_url),
+        &ks_b,
+        &pass_file_b,
+        &[
+            "verify",
+            "--wait",
+            "--token",
+            &tok_ov,
+            "--timeout",
+            "5",
+            "--json",
+        ],
+    )
+    .await?;
+    assert_eq!(ov_drop.status.code(), Some(1));
+
+    let ov_code_401 = run_bba(
+        &dir_b,
+        Some(&mock_url),
+        &ks_b,
+        &pass_file_b,
+        &["verify", "--code", "ABCD2345", "--token", &tok_ov, "--json"],
+    )
+    .await?;
+    assert!(!ov_code_401.status.success());
+    let ov_401_err: ApiErrorBody = serde_json::from_slice(&ov_code_401.stderr)?;
+    assert_eq!(ov_401_err.code, ErrorCode::Unauthorized);
+    assert!(
+        ov_401_err.hint.as_deref().is_some_and(|h| h
+            .contains("verify --wait --token <your-signup-token>")
+            && !h.contains(&tok_ov)),
+        "override 401 mismatch hint must direct `verify --wait --token <your-signup-token>` without token value: {:?}",
+        ov_401_err.hint
+    );
+
+    let dup_b = run_bba(
+        &dir_b,
+        Some(&mock_url),
+        &ks_b,
+        &pass_file_b,
+        &[
+            "signup",
+            "--email",
+            "ov_two@example.com",
+            "--username",
+            "ov_two",
+            "--json",
+        ],
+    )
+    .await?;
+    assert_eq!(dup_b.status.code(), Some(1));
+    let dup_b_err: ApiErrorBody = serde_json::from_slice(&dup_b.stderr)?;
+    assert!(
+        dup_b_err
+            .message
+            .contains("verify --wait --token <your-signup-token>")
+            && !dup_b_err.message.contains(&tok_ov)
+            && !dup_b_err.message.contains(&tok_main),
+        "signup_pending with active override must advise repeating `--token <your-signup-token>` without printing tokens: {}",
+        dup_b_err.message
+    );
+
+    let ov_rec = run_bba(
+        &dir_b,
+        Some(&mock_url),
+        &ks_b,
+        &pass_file_b,
+        &[
+            "verify",
+            "--wait",
+            "--token",
+            &tok_ov,
+            "--timeout",
+            "5",
+            "--json",
+        ],
+    )
+    .await?;
+    assert!(
+        ov_rec.status.success(),
+        "verify --wait --token override recovery failed: {}",
+        String::from_utf8_lossy(&ov_rec.stderr)
+    );
+    let ks_b_done = load_keystore(&ks_b, pass_b)?;
+    assert!(ks_b_done.is_enrolled());
+    assert!(ks_b_done.pending_signup.is_none());
+    assert!(ks_b_done.pending_signup_override.is_none());
+
+    let _ = stop_tx.send(());
+    while tasks.join_next().await.is_some() {}
+    let _ = fs::remove_dir_all(&dir_a);
+    let _ = fs::remove_dir_all(&dir_b);
     Ok(())
 }

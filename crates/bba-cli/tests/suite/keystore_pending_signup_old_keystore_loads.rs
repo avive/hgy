@@ -6,7 +6,8 @@
 //! pending signup entry.
 
 use bba_cli::keystore::{
-    LocalKeystoreState, PendingSignup, PendingVerifyMode, load_keystore, save_keystore,
+    LocalKeystoreState, PendingSignup, PendingVerifyMode, acquire_keystore_lock_guard,
+    load_keystore, save_keystore, try_load_keystore_within,
 };
 use bba_crypto::seal_keystore;
 use std::path::PathBuf;
@@ -128,6 +129,36 @@ fn old_0110_keystore_loads_without_pending_signup_and_new_fields_round_trip() ->
         "omitted last_verify_mode must deserialize as None"
     );
 
+    assert_eq!(
+        PendingVerifyMode::combine(Some(PendingVerifyMode::Wait), PendingVerifyMode::Code),
+        PendingVerifyMode::Mixed
+    );
+    assert_eq!(
+        PendingVerifyMode::combine(Some(PendingVerifyMode::Code), PendingVerifyMode::Wait),
+        PendingVerifyMode::Mixed
+    );
+    assert_eq!(
+        PendingVerifyMode::combine(Some(PendingVerifyMode::Code), PendingVerifyMode::Code),
+        PendingVerifyMode::Code
+    );
+    let mut mixed_state = reloaded2.clone();
+    mixed_state
+        .pending_signup
+        .as_mut()
+        .expect("pending")
+        .last_verify_mode = Some(PendingVerifyMode::Mixed);
+    save_keystore(&rt_path, pass, &mixed_state).map_err(|e| format!("save mixed: {e}"))?;
+    let reloaded_mixed = load_keystore(&rt_path, pass).map_err(|e| format!("reload mixed: {e}"))?;
+    assert_eq!(
+        reloaded_mixed
+            .pending_signup
+            .as_ref()
+            .and_then(|p| p.last_verify_mode),
+        Some(PendingVerifyMode::Mixed)
+    );
+    // Restore `attempted` fixture before step 3 assertions.
+    save_keystore(&rt_path, pass, &reloaded2).map_err(|e| format!("restore attempted: {e}"))?;
+
     // 3. `pending_signup_override` round-trips, redacts its token in `Debug`, and token-matched
     //    clearing clears strictly the entry whose token matches without clobbering the other slot.
     let override_entry = PendingSignup {
@@ -194,6 +225,28 @@ fn old_0110_keystore_loads_without_pending_signup_and_new_fields_round_trip() ->
         forced.pending_signup_override.is_none(),
         "trust-origin --force must clear pending_signup_override"
     );
+
+    // 5. `try_load_keystore_within` returns `Ok(None)` quickly while `.bba-keystore.lock` is held
+    //    and loads cleanly once the guard drops.
+    let lock_guard = acquire_keystore_lock_guard(&rt_path)
+        .map_err(|e| format!("acquire keystore lock guard: {e}"))?;
+    let bounded_start = std::time::Instant::now();
+    let bounded_blocked =
+        try_load_keystore_within(&rt_path, pass, std::time::Duration::from_millis(60))
+            .map_err(|e| format!("bounded load while locked: {e}"))?;
+    let bounded_elapsed = bounded_start.elapsed();
+    assert!(
+        bounded_blocked.is_none(),
+        "locked keystore must return Ok(None) instead of blocking 10s"
+    );
+    assert!(
+        bounded_elapsed < std::time::Duration::from_millis(500),
+        "bounded load took too long under lock: {bounded_elapsed:?}"
+    );
+    drop(lock_guard);
+    let bounded_ok = try_load_keystore_within(&rt_path, pass, std::time::Duration::from_secs(2))
+        .map_err(|e| format!("bounded load after unlock: {e}"))?;
+    assert!(bounded_ok.is_some());
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

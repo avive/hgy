@@ -4408,11 +4408,39 @@ fn signup_wait_timeout_error(
     timeout_secs: u64,
     last_409_details: Option<&bba_proto::ErrorDetailsDto>,
     in_flight_uncertain: bool,
+    explicit_token_used: bool,
+    prior_verify_mode: Option<PendingVerifyMode>,
 ) -> CliError {
     let state = last_state.unwrap_or("waiting");
+    let token_flag = if explicit_token_used {
+        " --token <your-signup-token>"
+    } else {
+        ""
+    };
+    let wait_cmd = format!("hgy verify --wait{token_flag}");
+    let code_cmd = format!("hgy verify --code <8-char-code>{token_flag}");
+    let token_note = if explicit_token_used {
+        " (pass the same `--token` or `--signup-token` value; bare `hgy verify --wait` selects the main pending signup instead)"
+    } else {
+        ""
+    };
+    let code_fallback_note = if matches!(
+        prior_verify_mode,
+        Some(PendingVerifyMode::Code | PendingVerifyMode::Mixed)
+    ) {
+        format!(
+            "; if you already verified using an emailed 8-character code, rerun `{code_cmd}` instead"
+        )
+    } else {
+        String::new()
+    };
     let msg = if in_flight_uncertain {
         format!(
-            "timed out after {timeout_secs}s while a verification request was in flight (last state: {state}); registration may have completed on the server—rerun `hgy verify --wait` to finish or recover; pending signup remains in your keystore"
+            "timed out after {timeout_secs}s while a verification request was in flight (last state: {state}); registration may have completed on the server—rerun `{wait_cmd}`{token_note} to finish or recover{code_fallback_note}; pending signup remains in your keystore"
+        )
+    } else if explicit_token_used || !code_fallback_note.is_empty() {
+        format!(
+            "timed out after {timeout_secs}s waiting for signup email confirmation (last state: {state}); rerun `{wait_cmd}`{token_note} after confirming{code_fallback_note}; pending signup remains in your keystore"
         )
     } else {
         format!(
@@ -4515,11 +4543,12 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         )
     })
     .map_err(keystore_err)?;
-    let (signup_token, original_expires_at_ms) = match prep {
+    let (signup_token, original_expires_at_ms, prior_verify_mode) = match prep {
         signup_pending::VerifyPrepOutcome::Ready {
             signup_token,
             original_expires_at_ms,
-        } => (signup_token, original_expires_at_ms),
+            prior_verify_mode,
+        } => (signup_token, original_expires_at_ms, prior_verify_mode),
         signup_pending::VerifyPrepOutcome::OriginForbidden(msg) => {
             return Err(CliError::local(ErrorCode::Forbidden, msg));
         }
@@ -4532,11 +4561,15 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 &omitted_path_flags,
             ));
         }
-        signup_pending::VerifyPrepOutcome::NoPendingSignup => {
-            return Err(signup_pending::no_pending_signup_error());
+        signup_pending::VerifyPrepOutcome::NoPendingSignup {
+            has_active_override,
+        } => {
+            return Err(signup_pending::no_pending_signup_error(has_active_override));
         }
-        signup_pending::VerifyPrepOutcome::ExpiredPendingSignup => {
-            return Err(signup_pending::signup_expired_error());
+        signup_pending::VerifyPrepOutcome::ExpiredPendingSignup {
+            has_active_override,
+        } => {
+            return Err(signup_pending::signup_expired_error(has_active_override));
         }
         signup_pending::VerifyPrepOutcome::InvalidStoredToken(err) => return Err(err),
     };
@@ -4609,9 +4642,52 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 .as_ref()
                 .map(|(a, d)| (a.as_str(), d.as_str()));
             loop {
+                let remaining_before_recheck =
+                    wait_deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining_before_recheck.is_zero() {
+                    break Err(signup_wait_timeout_error(
+                        last_state.as_deref(),
+                        timeout_secs,
+                        last_409_details.as_deref(),
+                        false,
+                        explicit_token_used,
+                        prior_verify_mode,
+                    ));
+                }
                 if poll_index > 0 {
+                    // Bound both `.bba-keystore.lock` acquisition and keystore decryption strictly
+                    // within `wait_deadline` so a lock-holding peer process cannot stretch `--timeout`
+                    // up to the 10-second keystore lock ceiling or convert timeout into UNAUTHORIZED/3.
+                    let ks_path_recheck = opts.keystore_path.clone();
+                    let pass_recheck = zeroize::Zeroizing::new(pass.to_vec());
+                    let recheck_fut = tokio::task::spawn_blocking(move || {
+                        crate::keystore::try_load_keystore_within(
+                            &ks_path_recheck,
+                            &pass_recheck,
+                            remaining_before_recheck,
+                        )
+                    });
                     let current_ks =
-                        load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+                        match tokio::time::timeout_at(wait_deadline_tokio, recheck_fut).await {
+                            Ok(Ok(Ok(Some(ks)))) => ks,
+                            Ok(Ok(Ok(None))) | Err(_) => {
+                                break Err(signup_wait_timeout_error(
+                                    last_state.as_deref(),
+                                    timeout_secs,
+                                    last_409_details.as_deref(),
+                                    false,
+                                    explicit_token_used,
+                                    prior_verify_mode,
+                                ));
+                            }
+                            Ok(Ok(Err(e))) => break Err(keystore_err(e)),
+                            Ok(Err(join_err)) => {
+                                break Err(CliError::local(
+                                    ErrorCode::InternalError,
+                                    format!("keystore revalidation task failed: {join_err}"),
+                                ));
+                            }
+                        };
                     if let signup_pending::StaleVerifyCheck::Stale(hint, msg) =
                         signup_pending::check_verify_state_current(
                             &current_ks,
@@ -4635,6 +4711,8 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                         timeout_secs,
                         last_409_details.as_deref(),
                         false,
+                        explicit_token_used,
+                        prior_verify_mode,
                     ));
                 }
                 // Give the HTTP client slightly more than `remaining` so `timeout_at` enforces one
@@ -4659,6 +4737,8 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                             timeout_secs,
                             last_409_details.as_deref(),
                             true,
+                            explicit_token_used,
+                            prior_verify_mode,
                         ));
                     }
                 };
@@ -4704,6 +4784,8 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                                 timeout_secs,
                                 last_409_details.as_deref(),
                                 false,
+                                explicit_token_used,
+                                prior_verify_mode,
                             ));
                         }
                         tokio::time::sleep(sleep_dur).await;
@@ -4713,6 +4795,8 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                                 timeout_secs,
                                 last_409_details.as_deref(),
                                 false,
+                                explicit_token_used,
+                                prior_verify_mode,
                             ));
                         }
                     }
@@ -4732,6 +4816,8 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                                 timeout_secs,
                                 last_409_details.as_deref(),
                                 false,
+                                explicit_token_used,
+                                prior_verify_mode,
                             ));
                         }
                         crate::stderr_out::emit_structured(
@@ -4757,6 +4843,8 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                                 timeout_secs,
                                 last_409_details.as_deref(),
                                 false,
+                                explicit_token_used,
+                                prior_verify_mode,
                             ));
                         }
                         tokio::time::sleep(sleep_dur).await;
@@ -4766,6 +4854,8 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                                 timeout_secs,
                                 last_409_details.as_deref(),
                                 false,
+                                explicit_token_used,
+                                prior_verify_mode,
                             ));
                         }
                     }
@@ -4776,12 +4866,17 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                                 timeout_secs,
                                 last_409_details.as_deref(),
                                 true,
+                                explicit_token_used,
+                                prior_verify_mode,
                             ));
                         }
                         if err.delivery_uncertain && err.body.hint.is_none() {
-                            err.body = err.body.with_hint(
-                                "verification request timed out or lost connection in flight; rerun `hgy verify --wait` to complete or recover",
-                            );
+                            let rerun_hint = if explicit_token_used {
+                                "verification request timed out or lost connection in flight; rerun `hgy verify --wait --token <your-signup-token>` (pass the same `--token` or `--signup-token` value; bare `hgy verify --wait` selects the main pending signup instead) to complete or recover"
+                            } else {
+                                "verification request timed out or lost connection in flight; rerun `hgy verify --wait` to complete or recover"
+                            };
+                            err.body = err.body.with_hint(rerun_hint);
                         }
                         break Err(err);
                     }
@@ -4923,39 +5018,95 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         }
         Err(mut err) => {
             clear_pending_if_terminal(&err);
-            if err.parsed_from_api_error
-                && err.body.code == ErrorCode::NotFound
-                && original_expires_at_ms.is_some_and(|exp| hooks_runtime::now_unix_ms() >= exp)
-            {
-                let expired_hint = match prep_verify_mode {
-                    PendingVerifyMode::Wait => {
-                        "the original confirmation link and verification code have expired (while the 24-hour completion-recovery window remains open in case an earlier `hgy verify --wait` succeeded); if registration never completed, repeat your original `hgy signup` arguments with `--resend` to request a new link"
+            let token_flag = if explicit_token_used {
+                " --token <your-signup-token>"
+            } else {
+                ""
+            };
+            let wait_cmd = format!("hgy verify --wait{token_flag}");
+            let code_cmd = format!("hgy verify --code <8-char-code>{token_flag}");
+            let token_repeat_note = if explicit_token_used {
+                " (pass the same `--token` or `--signup-token` value)"
+            } else {
+                ""
+            };
+            let append_hint = |err: &mut CliError, extra: String| {
+                let existing = err.body.hint.take();
+                err.body = match existing {
+                    Some(prev) if !prev.trim().is_empty() => {
+                        err.body.clone().with_hint(format!("{prev}; {extra}"))
                     }
-                    PendingVerifyMode::Code => {
-                        "the original verification code has expired (while the 24-hour completion-recovery window remains open in case an earlier verify attempt succeeded); if registration never completed, repeat your original `hgy signup` arguments with `--resend` to request a new code"
-                    }
+                    _ => err.body.clone().with_hint(extra),
                 };
-                err.body = match err.body.hint.take() {
-                    Some(existing) if !existing.trim().is_empty() => {
-                        err.body.with_hint(format!("{existing}; {expired_hint}"))
-                    }
-                    _ => err.body.with_hint(expired_hint),
+            };
+            if err.parsed_from_api_error && err.body.code == ErrorCode::Unauthorized {
+                if matches!(prep_verify_mode, PendingVerifyMode::Code)
+                    && matches!(
+                        prior_verify_mode,
+                        Some(PendingVerifyMode::Wait | PendingVerifyMode::Mixed)
+                    )
+                {
+                    append_hint(
+                        &mut err,
+                        format!(
+                            "if registration already completed via confirmation link (`--wait`), recover with `{wait_cmd}`{token_repeat_note} (completed link enrollments recover with `--wait`, not `--code`)"
+                        ),
+                    );
+                }
+            } else if err.parsed_from_api_error && err.body.code == ErrorCode::NotFound {
+                let mixed_code_note = if matches!(prep_verify_mode, PendingVerifyMode::Wait)
+                    && matches!(
+                        prior_verify_mode,
+                        Some(PendingVerifyMode::Code | PendingVerifyMode::Mixed)
+                    ) {
+                    Some(format!(
+                        "if registration already completed using the 8-character code, recover with `{code_cmd}`{token_repeat_note} (completed code enrollments recover with `--code`, not `--wait`)"
+                    ))
+                } else {
+                    None
                 };
+                if original_expires_at_ms.is_some_and(|exp| hooks_runtime::now_unix_ms() >= exp) {
+                    let expired_hint = match prep_verify_mode {
+                        PendingVerifyMode::Wait => {
+                            if let Some(code_note) = mixed_code_note {
+                                format!(
+                                    "the original confirmation link and verification code have expired (while the 24-hour completion-recovery window remains open in case `{wait_cmd}` or `{code_cmd}` already succeeded); {code_note}; otherwise repeat your original `hgy signup` arguments with `--resend`"
+                                )
+                            } else {
+                                format!(
+                                    "the original confirmation link and verification code have expired (while the 24-hour completion-recovery window remains open in case an earlier `{wait_cmd}`{token_repeat_note} succeeded); if registration never completed, repeat your original `hgy signup` arguments with `--resend` to request a new link"
+                                )
+                            }
+                        }
+                        PendingVerifyMode::Code | PendingVerifyMode::Mixed => {
+                            if matches!(
+                                prior_verify_mode,
+                                Some(PendingVerifyMode::Wait | PendingVerifyMode::Mixed)
+                            ) {
+                                format!(
+                                    "the original verification code has expired (while the 24-hour completion-recovery window remains open in case `{code_cmd}` or `{wait_cmd}`{token_repeat_note} already succeeded); if registration never completed, repeat your original `hgy signup` arguments with `--resend` to request a new code"
+                                )
+                            } else {
+                                format!(
+                                    "the original verification code has expired (while the 24-hour completion-recovery window remains open in case an earlier `{code_cmd}`{token_repeat_note} succeeded); if registration never completed, repeat your original `hgy signup` arguments with `--resend` to request a new code"
+                                )
+                            }
+                        }
+                    };
+                    append_hint(&mut err, expired_hint);
+                } else if let Some(code_note) = mixed_code_note {
+                    append_hint(&mut err, code_note);
+                }
             } else if err.parsed_from_api_error && err.body.code == ErrorCode::SessionExpired {
                 let session_expired_hint = match prep_verify_mode {
                     PendingVerifyMode::Wait => {
                         "the signup verification session has expired; repeat your original `hgy signup` arguments (adding `--resend` if a newer pending signup exists) to request a fresh confirmation link and code"
                     }
-                    PendingVerifyMode::Code => {
+                    PendingVerifyMode::Code | PendingVerifyMode::Mixed => {
                         "the signup verification session has expired; repeat your original `hgy signup` arguments (adding `--resend` if a newer pending signup exists) to request a fresh verification code"
                     }
                 };
-                err.body = match err.body.hint.take() {
-                    Some(existing) if !existing.trim().is_empty() => err
-                        .body
-                        .with_hint(format!("{existing}; {session_expired_hint}")),
-                    _ => err.body.with_hint(session_expired_hint),
-                };
+                append_hint(&mut err, session_expired_hint.to_string());
             }
             return Err(err);
         }
