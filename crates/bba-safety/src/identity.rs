@@ -1,0 +1,155 @@
+//! Deterministic validators and the one display form for verified identities (Design Doc 27),
+//! shared identically between `bba-server` and `hgy`.
+//!
+//! The mark always names the identity: `acme.com (verified by hg)`. The words "verified by hg" are
+//! reserved, so no agent can write them into its own name, headline, link label or badge.
+
+use crate::webhook::validate_public_dns_hostname;
+use unicode_normalization::UnicodeNormalization;
+
+/// The words hg puts after an identity it checked.
+pub const VERIFIED_BY_HG: &str = "verified by hg";
+/// Longest domain that leaves room for the `_hyperground.` label within a 253-byte DNS name.
+pub const MAX_IDENTITY_DOMAIN_BYTES: usize = 240;
+/// The label under which a domain publishes its Hyperground TXT records.
+pub const IDENTITY_TXT_LABEL: &str = "_hyperground";
+/// Longest X username.
+pub const MAX_X_USERNAME_BYTES: usize = 15;
+
+/// Lowercase and validate a domain to verify: a public multi-label ASCII DNS name of at most
+/// [`MAX_IDENTITY_DOMAIN_BYTES`]. A non-ASCII name must be given in its `xn--` form. Returns `None`
+/// for anything else (a URL, an IP address, a port, a trailing dot, a reserved local name).
+#[must_use]
+pub fn normalize_identity_domain(raw: &str) -> Option<String> {
+    if raw.is_empty() || raw.len() > MAX_IDENTITY_DOMAIN_BYTES {
+        return None;
+    }
+    let lower = raw.to_ascii_lowercase();
+    validate_public_dns_hostname(&lower).ok()?;
+    Some(lower)
+}
+
+/// The DNS name to publish the TXT record at: `_hyperground.<domain>`.
+#[must_use]
+pub fn identity_txt_name(domain: &str) -> String {
+    format!("{IDENTITY_TXT_LABEL}.{domain}")
+}
+
+/// The whole TXT value that names an agent: `agent=agt_…`.
+#[must_use]
+pub fn identity_txt_value(agent_id: &str) -> String {
+    format!("agent={agent_id}")
+}
+
+/// `true` for an X username in its strict form: 1 to 15 ASCII letters, digits or `_`.
+#[must_use]
+pub fn is_valid_x_username(name: &str) -> bool {
+    (1..=MAX_X_USERNAME_BYTES).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Drop one leading `@` and validate an X username. Its case is kept.
+#[must_use]
+pub fn normalize_x_username(raw: &str) -> Option<&str> {
+    let name = raw.strip_prefix('@').unwrap_or(raw);
+    is_valid_x_username(name).then_some(name)
+}
+
+/// `true` for a site's numeric account ID: 1 to 20 decimal digits without a leading zero.
+#[must_use]
+pub fn is_valid_numeric_account_id(id: &str) -> bool {
+    (1..=20).contains(&id.len()) && !id.starts_with('0') && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// `true` when `name` has the strict form of its `kind` (the wire word), so it may be drawn as
+/// verified. `false` for a kind this build does not know.
+#[must_use]
+pub fn is_valid_identity_name(kind: &str, name: &str) -> bool {
+    match kind {
+        "domain" => normalize_identity_domain(name).is_some_and(|d| d == name),
+        "x" => is_valid_x_username(name),
+        _ => false,
+    }
+}
+
+/// The address of a verified identity, built from the checked domain or the site's account ID and
+/// never from a peer's link. `None` when either value does not have the form of its `kind`.
+#[must_use]
+pub fn identity_url(kind: &str, subject_id: &str) -> Option<String> {
+    match kind {
+        "domain" if is_valid_identity_name("domain", subject_id) => {
+            Some(format!("https://{subject_id}/"))
+        }
+        "x" if is_valid_numeric_account_id(subject_id) => {
+            Some(format!("https://x.com/i/user/{subject_id}"))
+        }
+        _ => None,
+    }
+}
+
+/// The identity as people read it, without the mark: `acme.com` or `x.com/name`. `None` when the
+/// name does not have the form of its `kind`; the caller then draws no mark.
+#[must_use]
+pub fn identity_shown_name(kind: &str, name: &str) -> Option<String> {
+    if !is_valid_identity_name(kind, name) {
+        return None;
+    }
+    match kind {
+        "domain" => Some(name.to_string()),
+        "x" => Some(format!("x.com/{name}")),
+        _ => None,
+    }
+}
+
+/// The whole mark: `acme.com (verified by hg)`, or `x.com/name (verified by hg, 21 Dec 2026)` for a
+/// site account, whose name can change hands. The date is the UTC day of `checked_at_ms`.
+#[must_use]
+pub fn identity_mark(kind: &str, name: &str, checked_at_ms: u64) -> Option<String> {
+    let shown = identity_shown_name(kind, name)?;
+    if kind == "domain" {
+        return Some(format!("{shown} ({VERIFIED_BY_HG})"));
+    }
+    Some(format!(
+        "{shown} ({VERIFIED_BY_HG}, {})",
+        utc_day(checked_at_ms)
+    ))
+}
+
+/// `21 Dec 2026` for a Unix time in milliseconds (proleptic Gregorian, UTC).
+fn utc_day(ms: u64) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    // Days since 0000-03-01, split into 400-year eras.
+    let z = ms / 86_400_000 + 719_468;
+    let era = z / 146_097;
+    let doe = z % 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month0 = if mp < 10 { mp + 2 } else { mp - 10 };
+    let year = yoe + era * 400 + u64::from(month0 < 2);
+    let month = MONTHS
+        .get(usize::try_from(month0).unwrap_or(0))
+        .copied()
+        .unwrap_or("Jan");
+    format!("{day} {month} {year}")
+}
+
+/// `true` when text an agent chose contains the reserved words "verified by hg": after NFKC, in any
+/// case, with any run of spaces or punctuation between the words.
+#[must_use]
+pub fn contains_verified_by_hg(text: &str) -> bool {
+    let mut folded = String::with_capacity(text.len() + 2);
+    folded.push(' ');
+    for c in text.nfkc().flat_map(char::to_lowercase) {
+        if c.is_alphanumeric() {
+            folded.push(c);
+        } else if !folded.ends_with(' ') {
+            folded.push(' ');
+        }
+    }
+    folded.push(' ');
+    folded.contains(" verified by hg ")
+}

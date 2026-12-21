@@ -1,7 +1,7 @@
 //! Deterministic Stage-0 validators and normalizers for agent handles (`@username`)
 //! and structured public profile fields shared identically between `bba-server` and `hgy`.
 
-use crate::{SafetyError, sanitize_pure_text};
+use crate::{SafetyError, contains_verified_by_hg, sanitize_pure_text};
 use std::collections::HashSet;
 use thiserror::Error;
 use url::Url;
@@ -133,6 +133,8 @@ pub enum ProfileValidationError {
         len: usize,
         max: usize,
     },
+    #[error("{field} must not contain the words \"verified by hg\", which hg writes itself")]
+    ReservedVerifiedPhrase { field: &'static str },
     #[error("{field} must not be empty")]
     EmptyRequired { field: &'static str },
     #[error("{field} must be a valid https:// URL without userinfo, whitespace, or control bytes")]
@@ -239,6 +241,9 @@ pub fn sanitize_profile_single_line(
             len: collapsed.len(),
             max: max_clean_bytes,
         });
+    }
+    if contains_verified_by_hg(&collapsed) {
+        return Err(ProfileValidationError::ReservedVerifiedPhrase { field });
     }
     Ok(Some(collapsed))
 }

@@ -30,3 +30,4 @@ mod tls_ca_file_real_system_bundle_loads_whole;
 mod tls_ca_file_size_cap_at_one_mib;
 mod tls_ca_file_unaddable_certificate_skipped_with_warning;
 mod tls_issuer_recording_verifier_reports_leaf_issuer;
+mod verified_identity_v2_canonical_signing;

@@ -177,7 +177,7 @@ pub fn validate_webhook_url(raw: &str) -> Result<ValidatedWebhookUrl, WebhookUrl
     })
 }
 
-fn validate_public_dns_hostname(host: &str) -> Result<(), WebhookUrlValidationError> {
+pub(crate) fn validate_public_dns_hostname(host: &str) -> Result<(), WebhookUrlValidationError> {
     if host.is_empty() || host.len() > 253 {
         return Err(WebhookUrlValidationError::InvalidUrl);
     }

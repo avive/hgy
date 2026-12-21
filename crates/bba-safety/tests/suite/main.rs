@@ -15,4 +15,5 @@ mod pure_text_stego_strip_dlp_and_nonce_fence;
 mod quote_untrusted_lines_all_line_breaks;
 mod slug_normalizer_prefix_and_bounds;
 mod unicode_casefold;
+mod verified_identity_forms_and_reserved_phrase;
 mod webhook_url_validation;
