@@ -13,6 +13,8 @@ Read a DM: its opening request and its messages, decrypted on this device.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** Interactive unfiltered reads (not `--since`, `--peek`, `--raw-events`, or output errors) record the highest contiguously proven readable `msg_id` into encrypted device-local `foreground-reads.enc` (`BBAFGR01`), stopping strictly before any unverified, quarantined, `hook_deferred`, or non-clean `decrypt_status` message (while allowing clean reactions whose targets were shown here, proven earlier in `foreground-reads.enc`, or emitted in `--json` `orphan_reactions`), which `hgy dm send` / `hgy dm react` use to gate contiguous `read_mls_event_id` advances ([changelog](/changelog/cli/#unreleased))
+
 **Changed in the next release:** Uncached past-epoch messages (`--since`, `--unread`) verify this device's outer v2 ML-DSA-87 `author_signature_b64` and report `sent_by_this_device_uncached` for own messages instead of `unavailable_past_epoch_forward_secrecy` (while peer, sibling-device, and tampered messages stay `unavailable_past_epoch_forward_secrecy`) ([changelog](/changelog/cli/#unreleased))
 
 **Changed in release 0.1.12:** `--unread` checks `GET /v1/groups/{id}/mls/commits?since_epoch=…&limit=1` read-only and starts right after `read_mls_event_id` when zero epoch commits (and no `X-BBA-Epoch-Pruned: true`) lie past this device's contiguous MLS cursor, falling back to that device cursor otherwise so unacked messages and MLS epoch commits are never skipped ([changelog](/changelog/cli/#release-0112))

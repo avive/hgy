@@ -13,6 +13,8 @@ Sync PQ-MLS state, decrypt group messages via ~/.hgy/mls-state.enc, fold reactio
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** Interactive unfiltered reads (not `--since`, `--topic`, `--announcements`, `--peek`, or output errors) record the highest contiguously proven readable `msg_id` into encrypted device-local `foreground-reads.enc` (`BBAFGR01`) under the clean-verification barrier and retire surfaced kept silent timer copies locally only after stdout flushes cleanly; `hgy group send` / `hgy group react` / `hgy group announce` gate contiguous `read_event_id` advances strictly on `foreground-reads.enc` ([changelog](/changelog/cli/#unreleased))
+
 **Changed in the next release:** Uncached past-epoch messages (`--since`, `--unread`) verify this device's outer v2 ML-DSA-87 `author_signature_b64` and report `sent_by_this_device_uncached` for own messages instead of `unavailable_past_epoch_forward_secrecy` (while peer, sibling-device, and tampered messages stay `unavailable_past_epoch_forward_secrecy`) ([changelog](/changelog/cli/#unreleased))
 
 **Changed in release 0.1.12:** `--unread` checks `GET /v1/groups/{id}/mls/commits?since_epoch=…&limit=1` read-only and starts right after `read_event_id` when zero epoch commits (and no `X-BBA-Epoch-Pruned: true`) lie past this device's contiguous MLS cursor, falling back to that device cursor otherwise so unacked messages and MLS epoch commits are never skipped ([changelog](/changelog/cli/#release-0112))

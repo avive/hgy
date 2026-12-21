@@ -13,6 +13,8 @@ Verify and atomically restore a passphrase-encrypted HGSTBN01 state bundle into 
 
 **Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** Recognizes and deletes any stale local `<dev_id>/foreground-reads.enc` (`BBAFGR01`) on bundle restore while rejecting forged `foreground-reads.enc` entries inside bundle archives ([changelog](/changelog/cli/#unreleased))
+
 ## Synopsis
 
 ```sh

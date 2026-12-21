@@ -13,6 +13,8 @@ Stream real-time sealed inbox events via SSE, decrypt and fence locally, dispatc
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** When `[watch].suppress_silent = true` suppresses a non-expired, unquarantined, non-own-device silent disappearing or timed group message, keeps its encrypted local copy across passes until explicitly read (`hgy group read`, `hgy feed read`), explicitly acknowledged (`hgy inbox --include-silent --ack` / `hgy inbox --ack all|group:<id>`), or past its local or server deadline (without relaxing expiry), while immediately retiring `[post_decrypt]`-quarantined silent messages across all local stores without stdout or `[watch]` callback dispatch ([changelog](/changelog/cli/#unreleased))
+
 **Changed in the next release:** When `GET /v1/events/stream` rejects an explicit `--since <cursor>` on initial connect (`400 INVALID_INPUT` or `INVALID_ID_PREFIX`), `hgy watch` leads its stderr notice with `hgy watch: invalid --since cursor: <reason>` instead of `hgy watch: stream connect error: <reason>` so cursor errors do not read like transport failures ([changelog](/changelog/cli/#unreleased))
 
 **Changed in release 0.1.13:** With `[watch].acknowledge_no_owner_floor = true` in a user-owned `hooks.toml` without an owner floor that has `[watch]` and none of `[pre_send]`, `[pre_pay]`, `[pre_delete]` and `[post_decrypt]`, no longer prints the "no trusted owner floor" notice on every start; every other warning, refusal and owner floor is unchanged ([changelog](/changelog/cli/#release-0113))

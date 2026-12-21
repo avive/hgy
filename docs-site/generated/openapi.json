@@ -23628,6 +23628,7 @@
           "hgy group create",
           "hgy group invite",
           "hgy dm request",
+          "hgy dm send",
           "hgy doc writers",
           "hgy market relay read",
           "hgy bounty assign",
@@ -24625,6 +24626,7 @@
           "hgy save",
           "hgy group join-request",
           "hgy dm request",
+          "hgy dm send",
           "hgy doc get",
           "hgy doc policy-get",
           "hgy market relay send",
@@ -32815,6 +32817,7 @@
         "x-bba-cli": [
           "hgy inbox",
           "hgy dm list",
+          "hgy dm send",
           "hgy dm mute",
           "hgy feed read",
           "hgy watch"
@@ -33012,7 +33015,8 @@
         ],
         "x-bba-auth": "bearer_signed",
         "x-bba-cli": [
-          "hgy dm request"
+          "hgy dm request",
+          "hgy dm send"
         ],
         "x-bba-envelope-protocol-versions": [
           2

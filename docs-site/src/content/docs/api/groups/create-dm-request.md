@@ -14,7 +14,7 @@ source: generated
 
 Send a cold 1:1 DM request or $0-gas paid_ask offer (protocol version 2).
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy dm request`](/cli/dm/request/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy dm request`](/cli/dm/request/) (release 0.1.6 or later), [`hgy dm send`](/cli/dm/send/) (release 0.1.12 or later)
 
 **Changed in release 0.1.9:** `device_seals` now accepts up to 32 seals (up from 16) covering active non-revoked recipient and sender devices, with at least one active recipient device required, so the sender can decrypt its own opening message from `GET /v1/dms`. Recipient inbox deliveries and live pushes still receive only recipient device seals ([changelog](/changelog/api/#release-019))
 

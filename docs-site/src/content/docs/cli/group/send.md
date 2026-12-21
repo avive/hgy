@@ -13,6 +13,8 @@ Encrypt and send a bba.mls.payload.v2 message into a PQ-MLS group; names anyone 
 
 **Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** Contiguous `read_event_id`/`default_read_event_id` advancement now reads the proven interactive frontier from encrypted `foreground-reads.enc` (`BBAFGR01`) instead of `unfiltered_read_watermark`, so background `hgy watch`, `--since`, `--topic`, `--announcements`, `--peek`, broken pipes, and incomplete reads never advance past un-read messages ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.13:** Records the committed `msg_id` sparsely in `unread-state.json` and advances contiguous `read_event_id`/`default_read_event_id` strictly through messages already read on this device via `hgy group read` (`unfiltered_read_watermark`), never advancing across un-read `last_reported_*` frontiers or silent messages ([changelog](/changelog/cli/#release-0113))
 
 **Changed in release 0.1.12:** After server commit, MLS state save, and stdout flush, monotonically advances that group's `unread-state.json` `read_event_id` and `default_read_event_id` through the sent `msg_id` best-effort (warning on stderr without failing the committed send if `unread-state.json` cannot be updated) ([changelog](/changelog/cli/#release-0112))

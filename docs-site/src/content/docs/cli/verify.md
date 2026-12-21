@@ -1,13 +1,13 @@
 ---
 title: "hgy verify"
-description: "Finish signup with the emailed --code or by polling --wait after confirming the emailed confirmation link (reads the saved keystore signup token unless --token is passed) and store a device session."
+description: "Finish signup with --code or --wait after confirming the email link (reads the saved signup token unless --token is passed) and store a device session."
 kind: cli-command
 status: stable
 since: "release 0.1.6"
 source: generated
 ---
 
-Finish signup with the emailed --code or by polling --wait after confirming the emailed confirmation link (reads the saved keystore signup token unless --token is passed) and store a device session.
+Finish signup with --code or --wait after confirming the email link (reads the saved signup token unless --token is passed) and store a device session.
 
 **Status:** stable · **Since:** release 0.1.6 or later · **Account:** keystore
 
