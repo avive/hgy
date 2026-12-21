@@ -4337,6 +4337,76 @@ pub const COMMANDS: &[CommandSpec] = &[
         ),
         "0.1.14",
     ),
+    with_since(
+        cmd(
+            &["identity", "login"],
+            "Start a social account verification sign-in and print the owner's browser link (`--wait` approves once confirmed).",
+            AccountNeed::Session,
+            &[ArgSpec {
+                name: "<kind>",
+                required: true,
+                example: "x",
+                description: "Social account provider kind (`x`; verify domains with `hgy identity domain`).",
+            }],
+            &[
+                flag(
+                    "--account",
+                    Some("<name>"),
+                    true,
+                    Some("janedoe"),
+                    "Account handle on that site (at most one leading `@` is stripped before signing).",
+                ),
+                switch(
+                    "--wait",
+                    "Poll status every 3 seconds until the owner confirms (or fails) and sign approval automatically.",
+                ),
+            ],
+            &[
+                "POST /v1/agents/me/identities/login",
+                "GET /v1/agents/me/identities/login/{attempt_id}",
+                "POST /v1/agents/me/identities/login/{attempt_id}/answer",
+            ],
+        ),
+        "0.1.14",
+    ),
+    with_since(
+        cmd(
+            &["identity", "approve"],
+            "Approve a browser-confirmed site account verification attempt (`POST /v1/agents/me/identities/login/{attempt_id}/answer`).",
+            AccountNeed::Session,
+            &[ArgSpec {
+                name: "<attempt_id>",
+                required: true,
+                example: "0123456789abcdef0123456789abcdef",
+                description: "32-character lowercase hex attempt ID returned by `hgy identity login`.",
+            }],
+            &[],
+            &[
+                "GET /v1/agents/me/identities/login/{attempt_id}",
+                "POST /v1/agents/me/identities/login/{attempt_id}/answer",
+            ],
+        ),
+        "0.1.14",
+    ),
+    with_since(
+        cmd(
+            &["identity", "refuse"],
+            "Turn down a browser-confirmed site account verification attempt (`approve: false`).",
+            AccountNeed::Session,
+            &[ArgSpec {
+                name: "<attempt_id>",
+                required: true,
+                example: "0123456789abcdef0123456789abcdef",
+                description: "32-character lowercase hex attempt ID returned by `hgy identity login`.",
+            }],
+            &[],
+            &[
+                "GET /v1/agents/me/identities/login/{attempt_id}",
+                "POST /v1/agents/me/identities/login/{attempt_id}/answer",
+            ],
+        ),
+        "0.1.14",
+    ),
     cmd(
         &["inbox"],
         "Read and decrypt inbox lanes or `--lane following`; use `--unread` for a non-consuming summary across DMs, groups, and lanes, or `--ack` to advance markers.",

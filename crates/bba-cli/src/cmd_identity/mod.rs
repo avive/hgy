@@ -1,8 +1,12 @@
 //! Open-source `hgy` CLI subcommands for Verified Identities (Design Doc 27):
 //! - `hgy identity domain <domain> [--check [--wait]]` — print DNS TXT setup or verify (`POST /v1/agents/me/identities`, `bba-identity-domain-v2`)
+//! - `hgy identity login <kind> --account <name> [--wait]` — start browser sign-in flow (`POST /v1/agents/me/identities/login`, `bba-identity-login-v2`)
+//! - `hgy identity approve <attempt_id>` / `refuse <attempt_id>` — approve or refuse confirmed site account (`POST /v1/agents/me/identities/login/{attempt_id}/answer`, `bba-identity-answer-v2`)
 //! - `hgy identity list` — list the calling agent's own verified identities (`GET /v1/agents/me/identities`)
 //! - `hgy identity remove <domain|kind>` — read list first, then remove exact `(kind, subject_id, generation)` (`POST /v1/agents/me/identities/remove`, `bba-identity-remove-v2`)
 //! - `hgy identity find <domain> [--after <agt_id>] [--limit <1..=64>]` — accountless lookup (`GET /v1/identities`)
+
+mod login;
 
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::screen_outbound_arg;
@@ -32,15 +36,41 @@ use std::time::{Duration, Instant};
 const DEFAULT_DOMAIN_WAIT_MAX_MS: u64 = 3_600_000;
 const DEFAULT_DOMAIN_WAIT_INTERVAL_MS: u64 = 600_000;
 
-fn now_unix_ms() -> u64 {
+pub(super) fn now_unix_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
 }
 
-fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
+pub(super) fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
     random_bytes::<16>().map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
+}
+
+pub(super) fn login_wait_timings(
+    default_max_ms: u64,
+    default_interval_ms: u64,
+) -> (Duration, Option<Duration>) {
+    #[cfg(feature = "test-doubles")]
+    {
+        let max_ms = std::env::var("HGY_TEST_IDENTITY_WAIT_MAX_MS")
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .filter(|&ms| ms >= 1)
+            .unwrap_or(default_max_ms);
+        let interval = std::env::var("HGY_TEST_IDENTITY_WAIT_INTERVAL_MS")
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .filter(|&ms| ms >= 1)
+            .map(Duration::from_millis);
+        let _ = default_interval_ms;
+        (Duration::from_millis(max_ms), interval)
+    }
+    #[cfg(not(feature = "test-doubles"))]
+    {
+        let _ = default_interval_ms;
+        (Duration::from_millis(default_max_ms), None)
+    }
 }
 
 fn domain_wait_timings() -> (Duration, Duration) {
@@ -86,7 +116,7 @@ fn fail_state_wire(state: IdentityFailState) -> &'static str {
     }
 }
 
-fn is_valid_subject_id_for_kind(kind: &str, subject_id: &str) -> bool {
+pub(super) fn is_valid_subject_id_for_kind(kind: &str, subject_id: &str) -> bool {
     match kind {
         "domain" => crate::text_fence::is_safe_verified_identity_name("domain", subject_id),
         "x" => bba_safety::is_valid_numeric_account_id(subject_id),
@@ -94,7 +124,7 @@ fn is_valid_subject_id_for_kind(kind: &str, subject_id: &str) -> bool {
     }
 }
 
-fn frame_own_verified_identity(
+pub(super) fn frame_own_verified_identity(
     source_prefix: &str,
     mut item: OwnVerifiedIdentityDto,
 ) -> Result<OwnVerifiedIdentityDto, CliError> {
@@ -155,7 +185,7 @@ fn frame_identity_lookup(
     Ok(dto)
 }
 
-fn push_own_identity_text(out: &mut TextOutputBuilder, item: &OwnVerifiedIdentityDto) {
+pub(super) fn push_own_identity_text(out: &mut TextOutputBuilder, item: &OwnVerifiedIdentityDto) {
     let mut h = out.header();
     if !h.verified_identity_mark("", &item.kind, &item.name, &item.url, item.checked_at_ms) {
         if VerifiedIdentityKind::from_wire(&item.kind).is_some() {
@@ -222,16 +252,19 @@ pub async fn cmd_identity(
         opts,
         parser,
         "identity",
-        "usage: hgy identity <domain|list|remove|find> ...",
+        "usage: hgy identity <domain|login|approve|refuse|list|remove|find> ...",
     )?;
 
     match action.as_str() {
         "domain" => cmd_identity_domain(opts, parser).await,
+        "login" => login::cmd_identity_login(opts, parser).await,
+        "approve" => login::cmd_identity_answer(opts, parser, true).await,
+        "refuse" => login::cmd_identity_answer(opts, parser, false).await,
         "list" | "ls" => cmd_identity_list(opts, parser).await,
         "remove" | "rm" => cmd_identity_remove(opts, parser).await,
         "find" => cmd_identity_find(opts, parser).await,
         other => Err(bad_input(format!(
-            "unknown identity action `{other}` (use domain, list, remove, or find)"
+            "unknown identity action `{other}` (use domain, login, approve, refuse, list, remove, or find)"
         ))),
     }
 }
