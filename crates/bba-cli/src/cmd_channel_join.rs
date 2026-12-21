@@ -495,7 +495,31 @@ pub(crate) async fn cmd_channel_join_request(
             "price unknown: group directory card does not show a price; the group owner will check your commitment amount before executing it"
         );
     }
+    let mut resp = resp;
     if opts.json_output {
+        if !opts.unsafe_raw
+            && let Some(map) = resp.as_object_mut()
+            && let Some(raw_vid) = map
+                .get("applicant_verified_identity")
+                .filter(|v| !v.is_null())
+                .cloned()
+        {
+            let src_id = map
+                .get("applicant_agent_id")
+                .and_then(Value::as_str)
+                .unwrap_or(&canonical_channel);
+            let src = format!("{src_id}:applicant_verified_identity");
+            let framed =
+                match serde_json::from_value::<bba_proto::VerifiedIdentityMarkDto>(raw_vid.clone())
+                {
+                    Ok(mark) => json!(crate::cli_app::frame_verified_identity_mark(&src, mark)?),
+                    Err(_) => Value::String(crate::cli_app::frame_untrusted_field(
+                        &src,
+                        &raw_vid.to_string(),
+                    )?),
+                };
+            map.insert("applicant_verified_identity".into(), framed);
+        }
         println!(
             "{}",
             serde_json::to_string_pretty(&resp).unwrap_or_default()

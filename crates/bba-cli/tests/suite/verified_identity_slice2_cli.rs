@@ -53,8 +53,18 @@ use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-/// `2026-12-21T16:00:00Z` -> UTC date `21 Dec 2026`.
+/// `2026-12-21T16:00:00Z` -> UTC date `21 Dec 2026` (used for fixed `checked_at_ms` date
+/// rendering assertions).
 const DEC_21_2026_MS: u64 = 1_797_868_800_000;
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock")
+        .as_millis()
+        .try_into()
+        .unwrap_or(u64::MAX)
+}
 
 fn is_fenced(s: &str) -> bool {
     s.starts_with("<bba-untrusted-data nonce=\"") && s.contains("</bba-untrusted-data nonce=\"")
@@ -268,7 +278,7 @@ fn make_market_listing(
         status,
         created_at_ms: DEC_21_2026_MS,
         last_heartbeat_at_ms: DEC_21_2026_MS,
-        expires_at_ms: DEC_21_2026_MS + 86_400_000,
+        expires_at_ms: now_unix_ms() + 86_400_000,
     }
 }
 
@@ -612,15 +622,12 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
     })
     .await;
 
+    let now_ms = now_unix_ms();
     let _ = update_keystore(&keystore, pass, |s| {
         s.bind_trusted_origin(&base_url, true)?;
         s.agent_id = Some(self_agent);
         s.device_id = Some(self_device);
-        s.set_session(
-            &base_url,
-            "bba_sess_slice2".into(),
-            DEC_21_2026_MS + 86_400_000,
-        );
+        s.set_session(&base_url, "bba_sess_slice2".into(), now_ms + 86_400_000);
         Ok(())
     })?;
 
@@ -962,15 +969,12 @@ async fn slice2_market_surfaces_render_seller_verified_identity_and_fence_hostil
     })
     .await;
 
+    let now_ms = now_unix_ms();
     let _ = update_keystore(&keystore, pass, |s| {
         s.bind_trusted_origin(&base_url, true)?;
         s.agent_id = Some(self_agent);
         s.device_id = Some(self_device);
-        s.set_session(
-            &base_url,
-            "bba_sess_slice2_mkt".into(),
-            DEC_21_2026_MS + 86_400_000,
-        );
+        s.set_session(&base_url, "bba_sess_slice2_mkt".into(), now_ms + 86_400_000);
         Ok(())
     })?;
 
@@ -1242,6 +1246,7 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
         &[],
     )?;
 
+    let now_ms = now_unix_ms();
     let mut tasks = JoinSet::new();
     let all_dms = vec![d_pend_x.clone(), d_pend_bad.clone(), d_active.clone()];
     let (
@@ -1255,6 +1260,7 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
         peer_alice_s,
         peer_bad_s,
         peer_bob_s,
+        self_agent_s,
     ) = (
         dm_pending_x.clone(),
         dm_pending_bad.clone(),
@@ -1266,6 +1272,7 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
         peer_alice.clone(),
         peer_bad.clone(),
         peer_bob.clone(),
+        self_agent.clone(),
     );
     let (base_url, stop_tx) = spawn_route_server(&mut tasks, move |method, target, _body| {
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
@@ -1354,6 +1361,18 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
             ("GET", p) if p == format!("/v1/groups/{active_grp_s}/messages") => {
                 (StatusCode::OK, b"[]".to_vec())
             }
+            ("POST", p) if p == format!("/v1/groups/{join_grp_s}/join-requests") => {
+                let mut body =
+                    serde_json::to_value(make_join_request(&join_grp_s, &self_agent_s)).unwrap();
+                let obj = body.as_object_mut().unwrap();
+                obj.insert("payment_status".into(), json!("paid"));
+                obj.insert("custom_extra".into(), json!("kept"));
+                obj.insert(
+                    "applicant_verified_identity".into(),
+                    serde_json::to_value(hostile_mark()).unwrap(),
+                );
+                (StatusCode::OK, serde_json::to_vec(&body).unwrap())
+            }
             ("GET", p) if p == format!("/v1/groups/{join_grp_s}/join-requests") => {
                 let mut r_ok: GroupJoinRequestViewDto =
                     make_join_request(&join_grp_s, &peer_alice_s);
@@ -1379,8 +1398,8 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
                             group_id: invite_known_s.clone(),
                             inviter_agent_id: Some(peer_alice_s.clone()),
                             inviter_verified_identity: Some(domain_mark("acme.com")),
-                            invited_at_ms: DEC_21_2026_MS,
-                            expires_at_ms: DEC_21_2026_MS + 86_400_000,
+                            invited_at_ms: now_ms,
+                            expires_at_ms: now_ms + 86_400_000,
                         },
                         // Unknown inviter: even if a hostile server injects a mark, CLI must
                         // strip/omit it and never attribute a group owner or bystander.
@@ -1388,16 +1407,25 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
                             group_id: invite_unknown_s.clone(),
                             inviter_agent_id: None,
                             inviter_verified_identity: Some(domain_mark("spoofed-owner.example")),
-                            invited_at_ms: DEC_21_2026_MS,
-                            expires_at_ms: DEC_21_2026_MS + 86_400_000,
+                            invited_at_ms: now_ms,
+                            expires_at_ms: now_ms + 86_400_000,
                         },
                         // Known inviter with malformed mark -> must fence in `--json` & omit in text.
                         PendingGroupInviteDto {
                             group_id: join_grp_s.clone(),
                             inviter_agent_id: Some(peer_bad_s.clone()),
                             inviter_verified_identity: Some(hostile_mark()),
-                            invited_at_ms: DEC_21_2026_MS,
-                            expires_at_ms: DEC_21_2026_MS + 86_400_000,
+                            invited_at_ms: now_ms,
+                            expires_at_ms: now_ms + 86_400_000,
+                        },
+                        // Non-conforming `group_id` trying to smuggle verified-by-hg prose ->
+                        // replaced with `[unsafe_id]` and actionable invite commands omitted.
+                        PendingGroupInviteDto {
+                            group_id: "bad_grp evil.verified (verified by hg)".into(),
+                            inviter_agent_id: None,
+                            inviter_verified_identity: None,
+                            invited_at_ms: now_ms,
+                            expires_at_ms: now_ms + 86_400_000,
                         },
                     ],
                 };
@@ -1415,13 +1443,9 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
 
     let _ = update_keystore(&keystore, pass, |s| {
         s.bind_trusted_origin(&base_url, true)?;
-        s.agent_id = Some(self_agent);
+        s.agent_id = Some(self_agent.clone());
         s.device_id = Some(self_device);
-        s.set_session(
-            &base_url,
-            "bba_sess_slice2_dm".into(),
-            DEC_21_2026_MS + 86_400_000,
-        );
+        s.set_session(&base_url, "bba_sess_slice2_dm".into(), now_ms + 86_400_000);
         Ok(())
     })?;
     let ks_reloaded = load_keystore(&keystore, pass)?;
@@ -1637,7 +1661,72 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
             .unwrap()
     ));
 
-    // 5. `hgy group invites`: known inviter prints mark, unknown inviter omits & strips it!
+    // Singular `hgy group join-request --json` frames hostile `applicant_verified_identity`,
+    // preserves unrelated fields, and leaves `--unsafe-raw` raw.
+    let single_jr_json = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "--server",
+            &base_url,
+            "--json",
+            "group",
+            "join-request",
+            &join_grp,
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &keystore)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .output()
+        .await?;
+    assert!(
+        single_jr_json.status.success(),
+        "{}",
+        String::from_utf8_lossy(&single_jr_json.stderr)
+    );
+    let sjrj: Value = serde_json::from_slice(&single_jr_json.stdout)?;
+    assert_eq!(sjrj["group_id"], join_grp);
+    assert_eq!(sjrj["applicant_agent_id"], self_agent);
+    assert_eq!(sjrj["payment_status"], "paid");
+    assert_eq!(sjrj["custom_extra"], "kept");
+    assert!(is_fenced(
+        sjrj["applicant_verified_identity"]["kind"]
+            .as_str()
+            .unwrap()
+    ));
+    assert!(is_fenced(
+        sjrj["applicant_verified_identity"]["name"]
+            .as_str()
+            .unwrap()
+    ));
+    assert!(is_fenced(
+        sjrj["applicant_verified_identity"]["url"].as_str().unwrap()
+    ));
+
+    let single_jr_raw = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "--server",
+            &base_url,
+            "--json",
+            "--unsafe-raw",
+            "group",
+            "join-request",
+            &join_grp,
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &keystore)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .output()
+        .await?;
+    assert!(single_jr_raw.status.success());
+    let sjrr: Value = serde_json::from_slice(&single_jr_raw.stdout)?;
+    assert_eq!(sjrr["applicant_verified_identity"]["kind"], "evil.example");
+    assert_eq!(sjrr["custom_extra"], "kept");
+
+    // 5. `hgy group invites`: known inviter prints mark, unknown inviter omits & strips it, and
+    //    malformed group_id renders `[unsafe_id]` without actionable commands or smuggled prose!
     let inv_plain = Command::new(env!("CARGO_BIN_EXE_hgy"))
         .args(["--server", &base_url, "group", "invites"])
         .env_clear()
@@ -1652,7 +1741,10 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
     assert!(
         inv_s.contains(&format!(
             "{invite_known_grp} inviter={peer_alice} | acme.com (verified by hg) "
-        )) && !inv_s.contains("spoofed-owner.example")
+        )) && inv_s.contains("[unsafe_id] inviter=unknown ")
+            && !inv_s.contains("evil.verified")
+            && !inv_s.contains("accept-invite bad_grp")
+            && !inv_s.contains("spoofed-owner.example")
             && !inv_s.contains("Fake (verified by hg)"),
         "{inv_s}"
     );
@@ -1739,6 +1831,7 @@ async fn slice2_inbox_unread_pending_dms_and_group_invites_mark_and_fencing() ->
     );
     d3.initiator_verified_identity = Some(domain_mark("self-domain.example"));
 
+    let now_ms = now_unix_ms();
     let cfg = UnreadMockConfig {
         agent_id: self_agent,
         device_id: self_device,
@@ -1748,15 +1841,15 @@ async fn slice2_inbox_unread_pending_dms_and_group_invites_mark_and_fencing() ->
                 group_id: inv_known.clone(),
                 inviter_agent_id: Some(peer_alice.clone()),
                 inviter_verified_identity: Some(domain_mark("acme.com")),
-                invited_at_ms: DEC_21_2026_MS,
-                expires_at_ms: DEC_21_2026_MS + 86_400_000,
+                invited_at_ms: now_ms,
+                expires_at_ms: now_ms + 86_400_000,
             },
             PendingGroupInviteDto {
                 group_id: inv_unknown.clone(),
                 inviter_agent_id: None,
                 inviter_verified_identity: Some(domain_mark("spoofed-owner.example")),
-                invited_at_ms: DEC_21_2026_MS,
-                expires_at_ms: DEC_21_2026_MS + 86_400_000,
+                invited_at_ms: now_ms,
+                expires_at_ms: now_ms + 86_400_000,
             },
         ],
         ..UnreadMockConfig::default()
@@ -1819,6 +1912,16 @@ async fn slice2_inbox_unread_pending_dms_and_group_invites_mark_and_fencing() ->
             .as_str()
             .unwrap()
     ));
+    let req_self = jv["pending"]["dm_requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["dm_id"] == dm_out_self)
+        .unwrap();
+    assert!(
+        req_self.get("initiator_verified_identity").is_none(),
+        "outgoing AcceptedPendingPayment must not surface self initiator_verified_identity in pending.dm_requests: {req_self}"
+    );
     let invs = jv["pending"]["group_invites"].as_array().unwrap();
     assert_eq!(
         invs.iter().find(|i| i["group_id"] == inv_known).unwrap()["inviter_verified_identity"]["name"],
@@ -1857,7 +1960,8 @@ async fn slice2_inbox_unread_pending_dms_and_group_invites_mark_and_fencing() ->
         "plain unread output mismatch:\n{pa_s}"
     );
 
-    // 3. Re-running after `--ack` renders `Still pending` with valid marks intact.
+    // 3. Re-running after `--ack` renders `Still pending` with valid marks intact, and post-ack
+    //    `--json` continues omitting self's badge from outgoing `pending.dm_requests`.
     let still_pending = run_unread_hgy(
         &dir,
         &url,
@@ -1877,6 +1981,38 @@ async fn slice2_inbox_unread_pending_dms_and_group_invites_mark_and_fencing() ->
         )) && !sp_s.contains("self-domain.example")
             && !sp_s.contains("spoofed-owner.example"),
         "Still pending output mismatch:\n{sp_s}"
+    );
+
+    let post_ack_json = run_unread_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread"],
+        &[],
+    )
+    .await?;
+    assert!(post_ack_json.status.success());
+    let paj: Value = serde_json::from_slice(&post_ack_json.stdout)?;
+    let post_req_self = paj["pending"]["dm_requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["dm_id"] == dm_out_self)
+        .unwrap();
+    assert!(
+        post_req_self.get("initiator_verified_identity").is_none(),
+        "post-ack outgoing AcceptedPendingPayment must omit self initiator_verified_identity in pending.dm_requests: {post_req_self}"
+    );
+    let post_req_x = paj["pending"]["dm_requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["dm_id"] == dm_in_x)
+        .unwrap();
+    assert_eq!(
+        post_req_x["initiator_verified_identity"]["name"],
+        "AliceUnread"
     );
 
     srv.shutdown().await;

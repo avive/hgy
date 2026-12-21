@@ -1002,7 +1002,9 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
         let mut obj = serde_json::Map::new();
         obj.insert("dm_id".into(), json!(r.dm_id));
         obj.insert("initiator_agent_id".into(), json!(r.initiator_agent_id));
-        if let Some(ref vid) = r.initiator_verified_identity {
+        if r.is_incoming
+            && let Some(ref vid) = r.initiator_verified_identity
+        {
             let out_vid = if unsafe_raw {
                 vid.clone()
             } else {

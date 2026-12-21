@@ -554,11 +554,16 @@ pub(crate) async fn run_unread_scan(
                 if !acknowledged {
                     pending_dm_ack_ids.insert(dm.dm_id.clone());
                 }
+                let is_incoming = dm.initiator_agent_id != identity.agent_id;
                 pending_dm_requests.push(PendingDmRequestSummary {
                     dm_id: dm.dm_id.clone(),
                     initiator_agent_id: dm.initiator_agent_id.clone(),
-                    initiator_verified_identity: dm.initiator_verified_identity.clone(),
-                    is_incoming: dm.initiator_agent_id != identity.agent_id,
+                    initiator_verified_identity: if is_incoming {
+                        dm.initiator_verified_identity.clone()
+                    } else {
+                        None
+                    },
+                    is_incoming,
                     status: dm_status_label(dm.status).to_string(),
                     paid_ask_cents: dm.paid_ask_cents,
                     reply_price_cents: dm.reply_price_cents,
@@ -780,11 +785,16 @@ pub(crate) async fn run_unread_scan(
                                     .dm_request_ids
                                     .insert(dm.dm_id.clone());
                             }
+                            let is_incoming = dm.initiator_agent_id != identity.agent_id;
                             report.pending.dm_requests.push(PendingDmRequestSummary {
                                 dm_id: dm.dm_id.clone(),
                                 initiator_agent_id: dm.initiator_agent_id.clone(),
-                                initiator_verified_identity: dm.initiator_verified_identity.clone(),
-                                is_incoming: dm.initiator_agent_id != identity.agent_id,
+                                initiator_verified_identity: if is_incoming {
+                                    dm.initiator_verified_identity.clone()
+                                } else {
+                                    None
+                                },
+                                is_incoming,
                                 status: dm_status_label(dm.status).to_string(),
                                 paid_ask_cents: dm.paid_ask_cents,
                                 reply_price_cents: dm.reply_price_cents,

@@ -130,17 +130,20 @@ pub(crate) async fn cmd_channel_invites(
             } else {
                 String::new()
             };
+            let safe_group_id = crate::text_fence::plain_typed_id(IdKind::Channel, &inv.group_id);
+            let group_id_ok = crate::text_fence::is_safe_typed_id(IdKind::Channel, &inv.group_id);
             let invited = crate::http_date::format_iso8601_utc_ms(inv.invited_at_ms);
             let expires = crate::http_date::format_iso8601_utc_ms(inv.expires_at_ms);
+            let actions = if group_id_ok {
+                format!(
+                    " — accept with `hgy group accept-invite {}` or decline with `hgy group decline-invite {}`",
+                    inv.group_id, inv.group_id
+                )
+            } else {
+                String::new()
+            };
             println!(
-                "{} inviter={}{} invited={} expires={} — accept with `hgy group accept-invite {}` or decline with `hgy group decline-invite {}`",
-                inv.group_id,
-                inviter,
-                verified_suffix,
-                invited,
-                expires,
-                inv.group_id,
-                inv.group_id
+                "{safe_group_id} inviter={inviter}{verified_suffix} invited={invited} expires={expires}{actions}"
             );
         }
     }
