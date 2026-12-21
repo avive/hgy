@@ -37267,6 +37267,7 @@
           "hgy group rename",
           "hgy group accept-invite",
           "hgy group announce",
+          "hgy group remove-member",
           "hgy group send"
         ],
         "x-bba-envelope-protocol-versions": [],

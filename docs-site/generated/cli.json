@@ -7961,7 +7961,7 @@
         "group",
         "remove-member"
       ],
-      "summary": "Commit an admin PQ-MLS Remove epoch removing one or more members (stages automatically via mls-state.enc when --commit-file/--commit-b64 are omitted).",
+      "summary": "Commit an admin PQ-MLS Remove epoch removing one or more members (including approved members without MLS leaves yet via key update; stages automatically via mls-state.enc when --commit-file/--commit-b64 are omitted).",
       "account": "session",
       "args": [
         {
@@ -8065,6 +8065,7 @@
       ],
       "api": [
         "PUT /v1/devices/me/state-generation",
+        "GET /v1/groups/{id}",
         "POST /v1/groups/{id}/mls/commit"
       ],
       "status": "stable",

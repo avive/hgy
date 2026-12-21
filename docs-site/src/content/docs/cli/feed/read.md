@@ -13,7 +13,7 @@ Read unread items across all sources of an encrypted named feed with two-share p
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Unfiltered, non-`--peek` reads retire surfaced kept silent timer group copies locally only after the page flushes to stdout cleanly ([changelog](/changelog/cli/#unreleased))
+**Changed in the next release:** Unfiltered, non-`--peek` reads retire surfaced kept silent timer group copies locally only after the page flushes to stdout cleanly; offline kept-only timer drains (`server_now_at_fetch = None`) preserve existing receipt-time clock-translated `retain_until_ms` and `hgy_server_retain_until_ms` deadlines across clean re-screens and `hook_deferred` retries (while promoting `> 24 h` non-zero-delay timers on initial `[post_decrypt]` hook failure) and enforce reconstructed `created_at_ms + expires_in_ms` hard cutoffs on upgraded `v0.1.13` unclamped `delete_after_read_ms = 0` kept rows before and after `[post_decrypt]` (clamping `hgy_server_retain_until_ms` atomically with `retain_until_ms` on offline re-saves) ([changelog](/changelog/cli/#unreleased))
 
 **Changed in the next release:** Uncached past-epoch private messages classify verified own messages as `sent_by_this_device_uncached` instead of `unavailable_past_epoch_forward_secrecy` ([changelog](/changelog/cli/#unreleased))
 
