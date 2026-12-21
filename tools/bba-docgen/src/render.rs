@@ -534,6 +534,9 @@ fn render_endpoint(
     if r.method == Method::Get && r.path == "/v1/groups/{id}/mls/group-info" {
         header_lines.push("- `X-BBA-Invite-Token` (optional) — non-revoked, non-expired `direct_join` group invite-link bearer token (`grpinv_...`) authorizing GroupInfo retrieval for a non-member joiner.");
     }
+    if r.method == Method::Post && r.path == "/v1/signup/confirm/{link}" {
+        header_lines.push("- `Origin` (required) — exact API origin matching `%API_ORIGIN%`; missing, `null`, or cross-origin values return `403 Forbidden` plain text before looking up `{link}`.");
+    }
     if is_idempotent {
         if is_required_idempotent {
             header_lines.push("- `Idempotency-Key` (required, 1–64 visible ASCII chars `[!-~]`, 24-hour retention) — mandatory on this route (omitting it returns `400 INVALID_INPUT`, hint `idempotency_key_required`); safely retry an ambiguous write with the same payload (`Idempotency-Replayed: true` on replay; `409 CONFLICT` if reused with a different payload).");

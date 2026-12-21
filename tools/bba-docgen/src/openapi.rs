@@ -658,6 +658,15 @@ fn operation(
             "schema": { "type": "string", "minLength": 1 }
         }));
     }
+    if r.method == Method::Post && r.path == "/v1/signup/confirm/{link}" {
+        parameters.push(json!({
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "description": "Exact API origin matching the active server origin (`%API_ORIGIN%`); missing, `null`, or cross-origin values return `403 Forbidden` plain text before looking up `{link}`. Native browser form POSTs from `GET /v1/signup/confirm/{link}` (`200 OK`) send this header because only that page sets `Referrer-Policy: strict-origin`.",
+            "schema": { "type": "string", "minLength": 1 }
+        }));
+    }
     if is_idempotent_post(r) {
         parameters.push(idempotency_key_param(is_required_idempotent_post(r)));
     }
