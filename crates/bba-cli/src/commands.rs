@@ -5557,7 +5557,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["group", "remove-member"],
-        "Commit an admin PQ-MLS Remove epoch removing one or more members (including approved members without MLS leaves yet via key update; stages automatically via mls-state.enc when --commit-file/--commit-b64 are omitted).",
+        "Commit an admin PQ-MLS Remove epoch removing members (including unjoined ones); stages via mls-state.enc unless --commit-file/--commit-b64 is set.",
         AccountNeed::Session,
         &[ArgSpec {
             name: "<grp_id>",

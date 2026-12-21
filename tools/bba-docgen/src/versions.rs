@@ -62,7 +62,7 @@ pub const CHANGED: &[Change] = &[
         item: Item::Command("group remove-member"),
         version: "0.1.14",
         release: "0.1.14",
-        line: "Now also removes approved members who hold no MLS device leaf yet (for example applicants approved via `hgy group approve-join` who never ran `hgy group join`): checks `GET /v1/groups/{id}` (`member_agent_ids`) on entry and on every `409 Conflict` retry, advances the group key with an update-only `PublicMessage(Commit)` naming them in `remove_agent_ids` without requiring peers to rejoin, and fails with `NOT_FOUND` (exit `5`) before committing if any keyless target is not a member.",
+        line: "Now also removes approved or lapsed members who hold no MLS device leaf yet: ordinary moderation removals (and `hgy community ban` follow-ups) verify `GET /v1/groups/{id}` (`member_agent_ids`) on entry and on every `409 Conflict` retry and fail with `NOT_FOUND` (exit `5`) before committing if any keyless target is not a member; `--expired-only` skips that active-roster check and relies on the server's signed expiry-cleanup validation (`409 CONFLICT` on renewed/ineligible targets) so mixed joined + never-joined or solo never-joined lapsed subscribers clean up cleanly with zero moderation ban; commits an update-only `PublicMessage(Commit)` naming them in `remove_agent_ids` without requiring peers to rejoin.",
     },
     Change {
         item: Item::Command("dm send"),

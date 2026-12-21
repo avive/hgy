@@ -2311,14 +2311,19 @@ impl MlsSession {
     /// `ensure_channel_group_with_policy` catch-up so total hook time and hang budget span the
     /// entire removal command.
     ///
-    /// When `allow_keyless_group_members` is `true` (used by `hgy group remove-member` and
-    /// `hgy community ban`; `false` on `hgy social stream evict-pending`), targets that hold no
-    /// MLS device leaf yet (for example approved applicants who never ran `hgy group join`) are
-    /// verified against `GET /v1/groups/{id}` (`GroupDto.member_agent_ids`) on entry AND again on
-    /// every `409 Conflict` retry: if every keyless target is still a server-side group member,
-    /// `hgy` advances the epoch with a key-update commit naming `remove_agent_ids` so the server
-    /// removes and bans them; if any keyless target is not a member, `hgy` fails with
-    /// `ErrorCode::NotFound` before staging or posting a commit.
+    /// When `allow_keyless_group_members` is `true` and `remove_if_expired_only` is `false` (used
+    /// by regular moderation `hgy group remove-member` and `hgy community ban`; `false` on
+    /// `hgy social stream evict-pending`), targets that hold no MLS device leaf yet (for example
+    /// approved applicants who never ran `hgy group join`) are verified against `GET /v1/groups/{id}`
+    /// (`GroupDto.member_agent_ids`) on entry AND again on every `409 Conflict` retry: if every
+    /// keyless target is still a server-side group member, `hgy` advances the epoch with a
+    /// key-update commit naming `remove_agent_ids` so the server removes and bans them; if any
+    /// keyless target is not a member, `hgy` fails with `ErrorCode::NotFound` before staging or
+    /// posting a commit. When `remove_if_expired_only` is `true`, `hgy` skips that active-roster
+    /// check and allows zero-leaf targets because auto-dropped lapsed subscribers are already
+    /// removed from `member_agent_ids`; the server's signed `bba-mls-commit-expiry-cleanup-v2`
+    /// transaction atomically validates every target, clears lapsed pending removals even without
+    /// a leaf, refuses renewed/ineligible targets with `409 Conflict`, and writes no moderation ban.
     ///
     /// Once the `Remove` commit has been accepted by the server and merged locally, any post-commit
     /// doc re-seal failure is returned in `RemoveCommitOutcome::rewrap_error` (never as `Err`) so
@@ -2465,20 +2470,24 @@ impl MlsSession {
                     rewrap_error: rewrap_err,
                 });
             }
-            if !allow_keyless_group_members {
+            if !allow_keyless_group_members && !remove_if_expired_only {
                 if targets.is_empty() {
                     return Err(hook_breaker.attach_skipped_capture_hint(CliError::local(
                         ErrorCode::NotFound,
                         "none of the specified agents hold active device leaves in this MLS group",
                     )));
                 }
-            } else if !missing_leaf_agents.is_empty() {
+            } else if !remove_if_expired_only && !missing_leaf_agents.is_empty() {
                 // An approved applicant becomes a server-side group member before running
                 // `hgy group join`, so it holds zero MLS leaves until first join. Verify on
                 // entry AND again after every `409 Conflict` catch-up retry via `GET /v1/groups/{id}`
                 // that every keyless target is still in `member_agent_ids`, failing with
                 // `NOT_FOUND` otherwise before staging or submitting an epoch commit (since the
-                // server bans any agent named in `remove_agent_ids`).
+                // server bans any agent named in `remove_agent_ids`). For `remove_if_expired_only`
+                // cleanup, skip this preflight and allow keyless targets because the expiry sweep
+                // already dropped lapsed subscribers from `member_agent_ids`, and the server's
+                // signed expiry-cleanup transaction atomically validates every target and never
+                // writes a moderation ban.
                 let group_path = format!("/v1/groups/{}", percent_encode(channel_id));
                 let server_group: GroupDto = client
                     .authed_get_json(&group_path, ks, &opts.keystore_path, passphrase)
