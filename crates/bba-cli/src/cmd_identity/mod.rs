@@ -812,10 +812,9 @@ async fn cmd_identity_remove(
                 if expected_generation.is_some() {
                     return Err(bad_input("duplicate `--generation` flag"));
                 }
-                let raw_gen = next_str(parser)?;
-                let parsed = parse_identity_generation(&raw_gen).map_err(|msg| {
-                    bad_input(format!("invalid `--generation` value `{raw_gen}`: {msg}"))
-                })?;
+                let raw_gen = crate::cli_app::next_guarded_option_value(parser, "--generation")?;
+                let parsed = parse_identity_generation(&raw_gen)
+                    .map_err(|msg| bad_input(format!("invalid `--generation`: {msg}")))?;
                 expected_generation = Some((raw_gen, parsed));
             }
             Value(v) if raw_target.is_none() => {

@@ -485,7 +485,8 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
         "domain without --check must make zero network requests"
     );
 
-    // Validation guards: invalid domain, `--wait` without `--check`, and out-of-range `--limit`.
+    // Validation guards: invalid domain, `--wait` without `--check`, out-of-range `--limit`,
+    // and `--generation` with missing/option-like or malformed values (never echoing values).
     for bad_args in [
         vec!["identity", "domain", "https://acme.com"],
         vec!["identity", "domain", "acme.com."],
@@ -506,6 +507,59 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
             out.status.code(),
             Some(2),
             "expected exit 2 for {bad_args:?}"
+        );
+    }
+    for (bad_args, secret_sentinel) in [
+        (
+            vec![
+                "identity",
+                "remove",
+                "x:987654321",
+                "--generation",
+                "--passphrase=GEN_SECRET_SENTINEL",
+            ],
+            "GEN_SECRET_SENTINEL",
+        ),
+        (
+            vec![
+                "identity",
+                "remove",
+                "x:987654321",
+                "--generation",
+                "--passphrase-file=/private/sentinel_path",
+            ],
+            "sentinel_path",
+        ),
+        (
+            vec![
+                "identity",
+                "remove",
+                "x:987654321",
+                "--generation",
+                "GEN_BAD_VALUE_SENTINEL",
+            ],
+            "GEN_BAD_VALUE_SENTINEL",
+        ),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .args(&bad_args)
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HGY_KEYSTORE", &keystore)
+            .env("HGY_PASSPHRASE_FILE", &pass_file)
+            .output()
+            .await?;
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected exit 2 for {bad_args:?}"
+        );
+        assert!(out.stdout.is_empty());
+        let stderr_str = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !stderr_str.contains(secret_sentinel),
+            "--generation error must never echo `{secret_sentinel}`: {stderr_str}"
         );
     }
     assert!(take_seen(&cmd_tx).await.is_empty());
