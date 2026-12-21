@@ -861,8 +861,9 @@ async fn hgy_dm_send_guides_agent_targets_and_never_shows_unknown_placeholder() 
         "hook-denied self @username must say you can't DM yourself: {err_self_hooked}"
     );
 
-    // 7. Malformed `@...` (`INVALID_INPUT`), malformed `agt_1`, and unknown prefixes (`foo_bar`)
-    //    on `dm send` and `dm read` (`INVALID_ID_PREFIX`): zero `<unknown>`, zero raw input reflection.
+    // 7. Malformed `@...` (`INVALID_INPUT`), malformed `agt_1`, unknown prefixes (`foo_bar`), and
+    //    multibyte non-ASCII targets (`阿明`, whose UTF-8 len >= 4 must not panic on `[..4]`) on
+    //    `dm send` and `dm read` (`INVALID_ID_PREFIX`): zero `<unknown>`, zero raw input reflection.
     for (args, expected_code, forbidden) in [
         (
             vec![
@@ -887,6 +888,11 @@ async fn hgy_dm_send_guides_agent_targets_and_never_shows_unknown_placeholder() 
             "agt_1",
         ),
         (
+            vec!["--json", "dm", "send", "阿明", "--body", "Hi!"],
+            "INVALID_ID_PREFIX",
+            "阿明",
+        ),
+        (
             vec!["--json", "dm", "send", "foo_SECRET_TOKEN", "--body", "Hi!"],
             "INVALID_ID_PREFIX",
             "foo_SECRET_TOKEN",
@@ -904,6 +910,202 @@ async fn hgy_dm_send_guides_agent_targets_and_never_shows_unknown_placeholder() 
         assert!(
             !raw_stderr.contains(forbidden) && !raw_stderr.contains("<unknown>"),
             "forbidden token `{forbidden}` or `<unknown>` leaked for {args:?}:\n{raw_stderr}"
+        );
+    }
+
+    // 8. Missing flag values followed by another `--option` MUST NOT swallow that following option
+    //    as the preceding flag's string value (`next_guarded_option_value`, exit 2 `INVALID_INPUT`,
+    //    zero keystore/HTTP traffic, zero DM creation, zero inline `=secret` leakage). Covers both
+    //    `@username` and `agt_...` targets across `--idempotency-key`, `--body`, `--reply-to`,
+    //    `--reply-excerpt`, `--quote-*`, `--expires-in-ms`, `--delete-after-read-ms`, and `--dm`.
+    let dm_posts_before_guard = dm_request_posts.load(Ordering::SeqCst);
+    for target in ["@peer_d8", peer_agent_id.as_str()] {
+        for (args, expected_missing_flag, expected_got_opt, forbidden_inline) in [
+            (
+                vec![
+                    "--json",
+                    "dm",
+                    "send",
+                    target,
+                    "--body",
+                    "hello",
+                    "--idempotency-key",
+                    "--delete-after-read-ms=0",
+                ],
+                "--idempotency-key",
+                "--delete-after-read-ms",
+                "=0",
+            ),
+            (
+                vec![
+                    "--json",
+                    "dm",
+                    "send",
+                    target,
+                    "--body",
+                    "hello",
+                    "--idempotency-key",
+                    "--silent",
+                ],
+                "--idempotency-key",
+                "--silent",
+                "",
+            ),
+            (
+                vec![
+                    "--json",
+                    "dm",
+                    "send",
+                    target,
+                    "--body",
+                    "--silent",
+                    "--delete-after-read-ms=0",
+                ],
+                "--body",
+                "--silent",
+                "",
+            ),
+            (
+                vec![
+                    "--json",
+                    "dm",
+                    "send",
+                    target,
+                    "--body",
+                    "hello",
+                    "--reply-excerpt",
+                    "--forwarded",
+                ],
+                "--reply-excerpt",
+                "--forwarded",
+                "",
+            ),
+            (
+                vec![
+                    "--json",
+                    "dm",
+                    "send",
+                    target,
+                    "--body",
+                    "hello",
+                    "--expires-in-ms",
+                    "--silent",
+                ],
+                "--expires-in-ms",
+                "--silent",
+                "",
+            ),
+            (
+                vec![
+                    "--json",
+                    "dm",
+                    "send",
+                    target,
+                    "--body",
+                    "hello",
+                    "--idempotency-key",
+                    "--reply-to=SECRET_INLINE_VAL",
+                ],
+                "--idempotency-key",
+                "--reply-to",
+                "SECRET_INLINE_VAL",
+            ),
+        ] {
+            let hits_before = hits.load(Ordering::SeqCst);
+            let out = run_hgy(
+                &home,
+                &server_url,
+                Some(&keystore),
+                Some(&pass_file),
+                None,
+                &args,
+            )
+            .await;
+            let err = parse_err_with_code(&out, 2);
+            assert_eq!(
+                err["code"].as_str(),
+                Some("INVALID_INPUT"),
+                "swallowed flag guard must return INVALID_INPUT for {args:?}: {err}"
+            );
+            let msg = err["message"].as_str().unwrap_or("");
+            assert!(
+                msg.contains(&format!("`{expected_missing_flag}` is missing a value"))
+                    && msg.contains(&format!("(got option `{expected_got_opt}`)"))
+                    && msg.contains(&format!("pass `{expected_missing_flag}=<value>`")),
+                "expected guarded missing-value diagnostic for {args:?}, got: {err}"
+            );
+            if !forbidden_inline.is_empty() {
+                assert!(
+                    !String::from_utf8_lossy(&out.stderr).contains(forbidden_inline),
+                    "must not echo inline `=` secret value for {args:?}"
+                );
+            }
+            assert_eq!(
+                hits.load(Ordering::SeqCst),
+                hits_before,
+                "omitted-value refusal must perform zero HTTP traffic for {args:?}"
+            );
+        }
+    }
+    let hits_before_dm_guard = hits.load(Ordering::SeqCst);
+    let out_dm_guard = run_hgy(
+        &home,
+        &server_url,
+        Some(&keystore),
+        Some(&pass_file),
+        None,
+        &["--json", "dm", "send", "--dm", "--body", "hello"],
+    )
+    .await;
+    let err_dm_guard = parse_err_with_code(&out_dm_guard, 2);
+    assert_eq!(err_dm_guard["code"].as_str(), Some("INVALID_INPUT"));
+    assert!(
+        err_dm_guard["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("`--dm` is missing a value (got option `--body`)"),
+        "expected `--dm` missing-value error: {err_dm_guard}"
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), hits_before_dm_guard);
+    assert_eq!(
+        dm_request_posts.load(Ordering::SeqCst),
+        dm_posts_before_guard
+    );
+
+    // 9. Explicit `--body=<literal starting with ->` syntax remains accepted as a literal body
+    //    (here verified reaching `/v1/dms` pending conflict cleanly rather than failing argv parsing).
+    state_tx.send_modify(|s| {
+        s.dms = vec![json!({
+            "dm_id": dm_pending_out,
+            "initiator_agent_id": self_agent_id,
+            "recipient_agent_id": peer_agent_id,
+            "status": "pending_approval",
+            "created_at_ms": now,
+            "updated_at_ms": now,
+            "expires_at_ms": now + 86_400_000,
+        })];
+    });
+    for target in ["@peer_d8", peer_agent_id.as_str()] {
+        let out_lit = run_hgy(
+            &home,
+            &server_url,
+            Some(&keystore),
+            Some(&pass_file),
+            None,
+            &[
+                "--json",
+                "dm",
+                "send",
+                target,
+                "--body=--delete-after-read-ms=0",
+            ],
+        )
+        .await;
+        let err_lit = parse_err_with_code(&out_lit, 1);
+        assert_eq!(
+            err_lit["code"].as_str(),
+            Some("CONFLICT"),
+            "explicit `--body=...` literal must pass flag parser cleanly for {target}: {err_lit}"
         );
     }
 

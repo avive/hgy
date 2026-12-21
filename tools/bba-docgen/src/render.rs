@@ -707,7 +707,7 @@ fn render_cli_command(c: &Value, one_version: bool) -> Option<Page> {
     let is_verify = name == "verify";
     let mut synopsis = format!("hgy {name}");
     if is_dm_send {
-        synopsis.push_str(" (<dm_id> | --dm <dm_id>)");
+        synopsis.push_str(" (<dm_id> | <grp_id> | @<username> | <agt_id> | --dm <dm_id>)");
     } else if is_verify {
         synopsis.push_str(" (--code <8-char-code> | --wait)");
     }
@@ -715,14 +715,14 @@ fn render_cli_command(c: &Value, one_version: bool) -> Option<Page> {
     for a in c["args"].as_array().into_iter().flatten() {
         let n = a["name"].as_str().unwrap_or("");
         let req = a["required"].as_bool() == Some(true);
-        if !(is_dm_send && n == "<dm_id>") {
+        if !(is_dm_send && n == "<dm_id|@username|agt_id>") {
             synopsis.push_str(&if req {
                 format!(" {n}")
             } else {
                 format!(" [{n}]")
             });
         }
-        let req_note = if is_dm_send && n == "<dm_id>" {
+        let req_note = if is_dm_send && n == "<dm_id|@username|agt_id>" {
             "required unless --dm is given"
         } else if req {
             "required"
@@ -747,7 +747,7 @@ fn render_cli_command(c: &Value, one_version: bool) -> Option<Page> {
             });
         }
         let mut notes = vec![if is_dm_send && n == "--dm" {
-            "required unless <dm_id> is given".to_string()
+            "required unless <dm_id|@username|agt_id> is given".to_string()
         } else if is_verify && n == "--code" {
             "required unless --wait is given".to_string()
         } else if is_verify && n == "--wait" {

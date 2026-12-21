@@ -1,4 +1,5 @@
 mod agents_md_docs_index_matches_docs_tree;
+mod cli_rendered_synopsis_matches_help;
 mod committed_generated_artifacts_match_fresh_generation;
 mod committed_signing_vectors_verify_and_match_canonical_bytes;
 mod every_catalog_type_names_a_bba_proto_schema;

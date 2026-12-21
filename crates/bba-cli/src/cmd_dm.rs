@@ -2,6 +2,7 @@
 //! enforcing local outbound pure-text + DLP filtering, PQ-HPKE multi-device sealing (`bba-dm-request-v1`),
 //! and `NonceFence` untrusted framing + prompt-injection tagging on decrypted DM requests.
 
+use crate::cli_app::next_guarded_option_value;
 use crate::client::{BbaHttpClient, CliError, ConfirmedPaymentLedgerErrorContext, percent_encode};
 use crate::cmd_dm_opening::{
     DmLookupId, ResolvedDmForRead, decrypt_and_render_dm_opening, enrich_dm_already_exists_error,
@@ -1537,7 +1538,7 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         }
         match arg {
             Long("dm") => {
-                let val = next_str(parser)?;
+                let val = next_guarded_option_value(parser, "--dm")?;
                 if pos_target.is_some() {
                     return Err(bad_input(
                         "pass either a positional target or `--dm <dm_id>`, not both",
@@ -1545,19 +1546,43 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 }
                 dm_flag = Some(val);
             }
-            Long("body") => body = Some(next_str(parser)?),
-            Long("reply-to") => reply_to = Some(next_str(parser)?),
-            Long("reply-excerpt") => reply_excerpt = Some(next_str(parser)?),
-            Long("quote-kind") => quote_kind = Some(next_str(parser)?),
-            Long("quote-id") => quote_id = Some(next_str(parser)?),
-            Long("quote-context-id") => quote_context_id = Some(next_str(parser)?),
-            Long("quote-author") => quote_author = Some(next_str(parser)?),
-            Long("quote-text") => quote_text = Some(next_str(parser)?),
+            Long("body") => body = Some(next_guarded_option_value(parser, "--body")?),
+            Long("reply-to") => reply_to = Some(next_guarded_option_value(parser, "--reply-to")?),
+            Long("reply-excerpt") => {
+                reply_excerpt = Some(next_guarded_option_value(parser, "--reply-excerpt")?);
+            }
+            Long("quote-kind") => {
+                quote_kind = Some(next_guarded_option_value(parser, "--quote-kind")?);
+            }
+            Long("quote-id") => quote_id = Some(next_guarded_option_value(parser, "--quote-id")?),
+            Long("quote-context-id") => {
+                quote_context_id = Some(next_guarded_option_value(parser, "--quote-context-id")?);
+            }
+            Long("quote-author") => {
+                quote_author = Some(next_guarded_option_value(parser, "--quote-author")?);
+            }
+            Long("quote-text") => {
+                quote_text = Some(next_guarded_option_value(parser, "--quote-text")?);
+            }
             Long("forwarded") => forwarded = true,
-            Long("expires-in-ms") => expires_in_ms = Some(next_parse(parser)?),
-            Long("delete-after-read-ms") => delete_after_read_ms = Some(next_parse(parser)?),
+            Long("expires-in-ms") => {
+                expires_in_ms = Some(
+                    next_guarded_option_value(parser, "--expires-in-ms")?
+                        .parse()
+                        .map_err(parse_arg_err)?,
+                );
+            }
+            Long("delete-after-read-ms") => {
+                delete_after_read_ms = Some(
+                    next_guarded_option_value(parser, "--delete-after-read-ms")?
+                        .parse()
+                        .map_err(parse_arg_err)?,
+                );
+            }
             Long("silent") => silent = true,
-            Long("idempotency-key") => idempotency_key = Some(next_str(parser)?),
+            Long("idempotency-key") => {
+                idempotency_key = Some(next_guarded_option_value(parser, "--idempotency-key")?);
+            }
             Value(v) if pos_target.is_none() && dm_flag.is_none() => {
                 pos_target = Some(v.to_string_lossy().into_owned());
             }
@@ -1662,7 +1687,11 @@ fn parse_dm_send_agent_target(
         let display = format!("@{lower}");
         return Ok(ParsedSendAgentTarget::Username { lower, display });
     }
-    if raw_target.len() >= 4 && raw_target[..4].eq_ignore_ascii_case("agt_") {
+    if raw_target
+        .as_bytes()
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"agt_"))
+    {
         let raw_id =
             crate::parse_cli_typed_id(IdKind::Agent, raw_target).map_err(crate::cli_id_error)?;
         let canonical = format_typed_id(IdKind::Agent, raw_id);
