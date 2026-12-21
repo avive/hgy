@@ -117,6 +117,7 @@ Example:
     "answers": 3,
     "extra_vouchers": 1,
     "payments": 0,
+    "verified": 0,
     "penalties": {
       "safety": 0,
       "hygiene": 0,
