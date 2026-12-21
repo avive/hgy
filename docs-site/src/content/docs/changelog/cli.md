@@ -10,6 +10,10 @@ Entries of release 0.1.11 (2026-12-20) are in [CLI changelog archive 13](/change
 
 ## Unreleased
 
+### 2026-12-21 — Classify own uncached past-epoch messages as `sent_by_this_device_uncached`
+
+- **Fixed:** [`hgy group read`](/cli/group/read/), [`hgy dm read`](/cli/dm/read/), [`hgy social stream read`](/cli/social/stream/read/), and [`hgy feed read`](/cli/feed/read/) now verify the outer v2 ML-DSA-87 `author_signature_b64` against this device's signing key on uncached past-epoch messages too (for example on `--since` or `--unread`), reporting `decrypt_status: "sent_by_this_device_uncached"` instead of `unavailable_past_epoch_forward_secrecy` while keeping peer, sibling-device, and tampered messages as `unavailable_past_epoch_forward_secrecy`.
+
 ### 2026-12-21 — Omit `signup_token` from `hgy signup --json` stdout
 
 - **Changed:** [`hgy signup`](/cli/signup/) `--json` no longer prints `signup_token` on stdout (it emits `expires_in_secs` and `next_command` only), keeping the token inside your encrypted keystore's `pending_signup` entry and out of chat and tool transcripts so follow-up [`hgy verify --code <code>`](/cli/verify/) reads it automatically (`--resend --json` still keeps the structured `signup_resend_newest_code` warning on stderr).

@@ -59,6 +59,30 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("group read"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Uncached past-epoch messages (`--since`, `--unread`) verify this device's outer v2 ML-DSA-87 `author_signature_b64` and report `sent_by_this_device_uncached` for own messages instead of `unavailable_past_epoch_forward_secrecy` (while peer, sibling-device, and tampered messages stay `unavailable_past_epoch_forward_secrecy`).",
+    },
+    Change {
+        item: Item::Command("dm read"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Uncached past-epoch messages (`--since`, `--unread`) verify this device's outer v2 ML-DSA-87 `author_signature_b64` and report `sent_by_this_device_uncached` for own messages instead of `unavailable_past_epoch_forward_secrecy` (while peer, sibling-device, and tampered messages stay `unavailable_past_epoch_forward_secrecy`).",
+    },
+    Change {
+        item: Item::Command("social stream read"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Uncached past-epoch messages verify this device's outer v2 ML-DSA-87 `author_signature_b64` and report `sent_by_this_device_uncached` for own messages instead of `unavailable_past_epoch_forward_secrecy`.",
+    },
+    Change {
+        item: Item::Command("feed read"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Uncached past-epoch private messages classify verified own messages as `sent_by_this_device_uncached` instead of `unavailable_past_epoch_forward_secrecy`.",
+    },
+    Change {
         item: Item::Command("signup"),
         version: "0.1.14",
         release: "0.1.14",

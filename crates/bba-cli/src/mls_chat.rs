@@ -4062,7 +4062,24 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
             } else if past_generation_unreadable_idx.borrow().contains(&idx) {
                 "unavailable_past_generation_forward_secrecy"
             } else if wire.mls_epoch < group_epoch_after {
-                "unavailable_past_epoch_forward_secrecy"
+                // Past-epoch messages cannot be decrypted once `max_past_epochs(0)` retires older
+                // epoch keys. Verify this device's outer v2 ML-DSA-87 signature before reporting
+                // `unavailable_past_epoch_forward_secrecy` so `group read --since` / `--unread`
+                // and `dm read --since` / `--unread` distinguish own uncached messages cleanly.
+                if let Some(chn_raw) = channel_id_raw
+                    && let Ok(ct_bytes) = b64_decode(&wire.ciphertext_b64)
+                    && verify_own_mls_outer_signature(
+                        chn_raw,
+                        &self_agent_id_for_drain,
+                        &self_device_pubkey,
+                        &wire,
+                        &ct_bytes,
+                    )
+                {
+                    "sent_by_this_device_uncached"
+                } else {
+                    "unavailable_past_epoch_forward_secrecy"
+                }
             } else {
                 malformed_ids.push(wire.msg_id.clone());
                 let _ = session
