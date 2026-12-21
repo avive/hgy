@@ -215,6 +215,43 @@ pub fn is_dto_hard_or_wire_expired_on_server(
     hard_expiry_server_deadline_ms(dto).is_some_and(|hard| hard <= server_check_now)
 }
 
+/// Return `true` when kept entry `entry` (with optional parsed `dto_opt`) has expired under local
+/// `retain_until_ms <= now_ms` or server-clock bounds.
+///
+/// Server-domain timestamps (`kept_server_retain_until_ms`, `dto.expires_at_ms`, and raw
+/// `created_at_ms + expires_in_ms`) are compared strictly against a real server clock when
+/// `server_now_ms` is present. When `server_now_ms` is absent (such as pre-fetch checks or
+/// offline drains), entries saved with a server clock rely on their already clock-translated
+/// `entry.retain_until_ms`, falling back to `now_ms` only for legacy/synthetic entries that carry
+/// no saved `hgy_server_retain_until_ms`.
+#[must_use]
+pub fn is_kept_pending_entry_expired(
+    entry: &PersistedPendingUndecryptedMessage,
+    dto_opt: Option<&EncryptedGroupMessageViewDto>,
+    now_ms: u64,
+    server_now_ms: Option<u64>,
+) -> bool {
+    if entry.retain_until_ms <= now_ms {
+        return true;
+    }
+    if let Some(srv_now) = server_now_ms {
+        if is_kept_entry_expired_on_server(entry, Some(srv_now)) {
+            return true;
+        }
+        if let Some(dto) = dto_opt
+            && is_dto_hard_or_wire_expired_on_server(dto, srv_now)
+        {
+            return true;
+        }
+    } else if entry.kept_server_retain_until_ms().is_none()
+        && let Some(dto) = dto_opt
+        && is_dto_hard_or_wire_expired_on_server(dto, now_ms)
+    {
+        return true;
+    }
+    false
+}
+
 fn compute_kept_dlq_deadlines(
     dto: &EncryptedGroupMessageViewDto,
     now_ms: u64,
@@ -3315,7 +3352,6 @@ impl LocalMlsStateV2 {
         let Some(list) = self.pending_undecrypted_messages.get(channel_id) else {
             return Vec::new();
         };
-        let server_check_now = server_now_ms.unwrap_or(now_ms);
         list.iter()
             .filter(|m| {
                 m.retain_until_ms > now_ms
@@ -3325,7 +3361,7 @@ impl LocalMlsStateV2 {
             .filter_map(|m| {
                 let dto: EncryptedGroupMessageViewDto =
                     serde_json::from_slice(&m.wire_dto_json).ok()?;
-                if is_dto_hard_or_wire_expired_on_server(&dto, server_check_now) {
+                if is_kept_pending_entry_expired(m, Some(&dto), now_ms, server_now_ms) {
                     return None;
                 }
                 Some(dto)
@@ -3346,7 +3382,6 @@ impl LocalMlsStateV2 {
         let Some(list) = self.pending_undecrypted_messages.get(channel_id) else {
             return Vec::new();
         };
-        let server_check_now = server_now_ms.unwrap_or(now_ms);
         list.iter()
             .filter(|m| {
                 m.retain_until_ms > now_ms
@@ -3356,7 +3391,7 @@ impl LocalMlsStateV2 {
             .filter_map(|m| {
                 let dto: EncryptedGroupMessageViewDto =
                     serde_json::from_slice(&m.wire_dto_json).ok()?;
-                if is_dto_hard_or_wire_expired_on_server(&dto, server_check_now) {
+                if is_kept_pending_entry_expired(m, Some(&dto), now_ms, server_now_ms) {
                     return None;
                 }
                 Some((
@@ -3395,18 +3430,11 @@ impl LocalMlsStateV2 {
         let Some(list) = self.pending_undecrypted_messages.get_mut(channel_id) else {
             return expired_undecrypted;
         };
-        let server_check_now = server_now_ms.unwrap_or(now_ms);
         let fd_ids = &self.pending_forward_distance_msg_ids;
         list.retain(|m| {
-            let mut expired =
-                m.retain_until_ms <= now_ms || is_kept_entry_expired_on_server(m, server_now_ms);
-            if !expired
-                && let Ok(dto) =
-                    serde_json::from_slice::<EncryptedGroupMessageViewDto>(&m.wire_dto_json)
-                && is_dto_hard_or_wire_expired_on_server(&dto, server_check_now)
-            {
-                expired = true;
-            }
+            let dto_opt =
+                serde_json::from_slice::<EncryptedGroupMessageViewDto>(&m.wire_dto_json).ok();
+            let expired = is_kept_pending_entry_expired(m, dto_opt.as_ref(), now_ms, server_now_ms);
             if expired {
                 if m.decrypted_plaintext.is_none()
                     && !fd_ids.contains(&m.msg_id)
@@ -3518,9 +3546,10 @@ impl LocalMlsStateV2 {
     }
 
     /// Server-clock-aware variant of [`Self::pending_undecrypted_for_channel`]: checks BOTH local
-    /// `retain_until_ms > now_ms` AND server-clock `dto.expires_at_ms > server_now_ms` (falling
-    /// back to `now_ms` only when `server_now_ms` is absent) so skewed clocks neither drop live
-    /// timed retries nor resurrect rows expired on the server after an NTP clock correction.
+    /// `retain_until_ms > now_ms` AND server-clock expiry when `server_now_ms` is present (falling
+    /// back to local `now_ms` only for entries lacking a saved server-clock cutoff) so skewed
+    /// clocks neither drop live timed retries nor resurrect rows expired on the server after an NTP
+    /// clock correction.
     #[must_use]
     pub fn pending_undecrypted_for_channel_at_server_time(
         &self,
@@ -3531,7 +3560,6 @@ impl LocalMlsStateV2 {
         let Some(list) = self.pending_undecrypted_messages.get(channel_id) else {
             return Vec::new();
         };
-        let server_check_now = server_now_ms.unwrap_or(now_ms);
         list.iter()
             .filter(|m| {
                 m.retain_until_ms > now_ms
@@ -3541,7 +3569,7 @@ impl LocalMlsStateV2 {
             .filter_map(|m| {
                 let dto: EncryptedGroupMessageViewDto =
                     serde_json::from_slice(&m.wire_dto_json).ok()?;
-                if is_dto_hard_or_wire_expired_on_server(&dto, server_check_now) {
+                if is_kept_pending_entry_expired(m, Some(&dto), now_ms, server_now_ms) {
                     return None;
                 }
                 Some(dto)

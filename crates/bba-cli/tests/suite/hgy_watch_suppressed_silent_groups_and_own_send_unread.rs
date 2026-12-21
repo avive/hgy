@@ -434,12 +434,14 @@ type BurningMockResponse = (&'static str, Vec<(&'static str, String)>, String);
 
 enum BurningMockCmd {
     AppendGroupMsgs(Vec<EncryptedGroupMessageViewDto>),
+    SetGroupMsgs(Vec<EncryptedGroupMessageViewDto>),
     UpsertExtraGroup {
         group_id: String,
         messages: Vec<EncryptedGroupMessageViewDto>,
         group_info: GroupInfoViewDto,
     },
     AppendExtraGroupMsgs(String, Vec<EncryptedGroupMessageViewDto>),
+    SetExtraGroupMsgs(String, Vec<EncryptedGroupMessageViewDto>),
     AppendDmMsgs(Vec<EncryptedGroupMessageViewDto>),
     SetMutes(Option<Value>),
     SetNeverBurn(HashSet<String>),
@@ -531,6 +533,10 @@ async fn start_burning_group_mock(
                     let Some(cmd) = maybe_cmd else { break; };
                     match cmd {
                         BurningMockCmd::AppendGroupMsgs(msgs) => state.messages.extend(msgs),
+                        BurningMockCmd::SetGroupMsgs(msgs) => {
+                            state.messages = msgs;
+                            state.burned_ids.clear();
+                        }
                         BurningMockCmd::UpsertExtraGroup {
                             group_id,
                             messages,
@@ -549,6 +555,12 @@ async fn start_burning_group_mock(
                         BurningMockCmd::AppendExtraGroupMsgs(gid, msgs) => {
                             if let Some(g) = state.extra_groups.get_mut(&gid) {
                                 g.messages.extend(msgs);
+                            }
+                        }
+                        BurningMockCmd::SetExtraGroupMsgs(gid, msgs) => {
+                            if let Some(g) = state.extra_groups.get_mut(&gid) {
+                                g.messages = msgs;
+                                g.burned_ids.clear();
                             }
                         }
                         BurningMockCmd::AppendDmMsgs(msgs) => {
@@ -978,10 +990,21 @@ fn dispatch_burning_req(
                         burn_on_read: (m.delete_after_read_ms == Some(0)).then_some(true),
                     });
                 }
+                let limit = query_param(query, "limit")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .filter(|&n| n > 0)
+                    .unwrap_or(usize::MAX);
+                let has_more = items.len() > limit;
+                if has_more {
+                    items.truncate(limit);
+                }
+                let next_cursor = has_more
+                    .then(|| items.last().map(|it| it.event_id.clone()))
+                    .flatten();
                 let body = UnreadMetaPageDto {
                     items,
-                    next_cursor: None,
-                    has_more: false,
+                    next_cursor,
+                    has_more,
                 };
                 (
                     "200 OK",
@@ -2832,6 +2855,180 @@ suppress_silent = true
         "group read must NOT retain dar=0 past 10s hard expiry for 15 minutes: {rle_json}"
     );
 
+    // 4. Inverse skew: server `Date` and `created_at_ms` 30 s BEHIND device wall clock!
+    //    Reading within 2 s must NOT prune the still-live row during pre-fetch before the
+    //    authoritative server clock arrives, while once the server clock advances past
+    //    `created_at_ms + expires_in_ms` the real server-clock check prunes and persists removal.
+    let m_inv_live = format_typed_id(IdKind::Event, 98_004);
+    let m_inv_drop = format_typed_id(IdKind::Event, 98_005);
+    let t_dev_inv = now_unix_ms();
+    let t_srv_inv = t_dev_inv.saturating_sub(30_000);
+    mock.send_cmd(BurningMockCmd::SetServerClockMs(Some(t_srv_inv)))
+        .await?;
+    let m_inv_live_dto = fix.sender.encrypt_spec_at(
+        &GroupMessageSpec::text(
+            &m_inv_live,
+            "HARD_EXP_INV_SKEW_LIVE",
+            true,
+            Some(0),
+            Some(10_000),
+        ),
+        t_srv_inv,
+    )?;
+    let m_inv_drop_dto = fix.sender.encrypt_spec_at(
+        &GroupMessageSpec::text(
+            &m_inv_drop,
+            "HARD_EXP_INV_SKEW_DROP",
+            true,
+            Some(0),
+            Some(10_000),
+        ),
+        t_srv_inv,
+    )?;
+    mock.send_cmd(BurningMockCmd::AppendGroupMsgs(vec![m_inv_live_dto]))
+        .await?;
+    let w4 = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &[
+            "--hooks-config",
+            hooks_toml.to_str().ok_or("hooks path")?,
+            "watch",
+            "--once",
+            "--stdout",
+        ],
+        &[],
+    )
+    .await?;
+    assert!(w4.status.success());
+
+    // Second `watch` pass while device clock is >20 s past raw `t_srv_inv + 10_000`:
+    let w4_again = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &[
+            "--hooks-config",
+            hooks_toml.to_str().ok_or("hooks path")?,
+            "watch",
+            "--once",
+            "--stdout",
+        ],
+        &[],
+    )
+    .await?;
+    assert!(w4_again.status.success());
+
+    let inb_inv_live = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread", "--include-silent"],
+        &[],
+    )
+    .await?;
+    assert!(inb_inv_live.status.success());
+    let v_inv_live: Value = serde_json::from_slice(&inb_inv_live.stdout)?;
+    assert_eq!(
+        v_inv_live["groups"][0]["first_unread_id"], m_inv_live,
+        "inverse skew (+30s fast device clock) must preserve live kept item before real 10s expiry: {v_inv_live}"
+    );
+
+    let read_inv_live = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &["--json", "group", "read", &grp_id],
+        &[],
+    )
+    .await?;
+    assert!(read_inv_live.status.success());
+    let ril_json: Value = serde_json::from_slice(&read_inv_live.stdout)?;
+    assert!(
+        ril_json["messages"][0]["body"]
+            .as_str()
+            .is_some_and(|b| b.contains("HARD_EXP_INV_SKEW_LIVE")),
+        "group read pre-fetch prune under +30s device skew must NOT drop live kept item: {ril_json}"
+    );
+
+    // Keep another inverse-skewed row (`m_inv_drop`) and verify it survives within 2 s, then
+    // vanishes as soon as the authoritative server clock passes `t_srv_inv + 10_000`.
+    mock.send_cmd(BurningMockCmd::AppendGroupMsgs(vec![m_inv_drop_dto]))
+        .await?;
+    let w5 = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &[
+            "--hooks-config",
+            hooks_toml.to_str().ok_or("hooks path")?,
+            "watch",
+            "--once",
+            "--stdout",
+        ],
+        &[],
+    )
+    .await?;
+    assert!(w5.status.success());
+    let inb_inv_before_exp = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread", "--include-silent"],
+        &[],
+    )
+    .await?;
+    assert!(inb_inv_before_exp.status.success());
+    let vib_json: Value = serde_json::from_slice(&inb_inv_before_exp.stdout)?;
+    assert_eq!(
+        vib_json["groups"][0]["first_unread_id"], m_inv_drop,
+        "m_inv_drop must remain live under inverse skew before server 10s cutoff: {vib_json}"
+    );
+
+    mock.send_cmd(BurningMockCmd::SetServerClockMs(Some(
+        t_srv_inv.saturating_add(12_000),
+    )))
+    .await?;
+    let inb_inv_after_exp = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread", "--include-silent"],
+        &[],
+    )
+    .await?;
+    assert!(inb_inv_after_exp.status.success());
+    let via_json: Value = serde_json::from_slice(&inb_inv_after_exp.stdout)?;
+    assert_eq!(
+        via_json["has_new"],
+        json!(false),
+        "inbox --unread --include-silent must hide m_inv_drop once server clock passes 10s cutoff: {via_json}"
+    );
+    let read_inv_after_exp = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &["--json", "group", "read", &grp_id],
+        &[],
+    )
+    .await?;
+    assert!(read_inv_after_exp.status.success());
+    let riae_json: Value = serde_json::from_slice(&read_inv_after_exp.stdout)?;
+    assert_eq!(
+        riae_json["messages"],
+        json!([]),
+        "group read post-fetch server clock check must drop & purge m_inv_drop after actual hard expiry: {riae_json}"
+    );
+
     mock.shutdown().await;
     let _ = fs::remove_dir_all(&dir);
     Ok(())
@@ -3983,6 +4180,559 @@ suppress_silent = true
         r3_json["messages"], r2_json["messages"],
         "inline --ack and standalone --ack must leave identical filtered-recovery post-state"
     );
+
+    mock.shutdown().await;
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// Holding `.bba-mls-state.lock` across `hgy inbox --unread` / `--unread --ack` past the lock
+/// timeout causes `MlsSession::open_if_exists` to fail; `inbox --unread` must NOT treat that
+/// failure as empty kept storage. Server-visible items (`M2`, `M4`) must be recorded strictly
+/// sparsely without advancing `read_event_id` or `default_read_event_id` or enabling two-step
+/// `--ack all` deletion, so locally kept burned silent items (`M1`, `M3`) survive and reappear
+/// cleanly once the MLS lock releases.
+#[tokio::test]
+async fn mls_lock_contention_during_inbox_unread_preserves_kept_silent_message() -> TestResult {
+    let dir = unread_temp_dir("codex-mls-lock-gap")?;
+    let peer_id = format_typed_id(IdKind::Agent, 78_641);
+    let peer_dev_id = format_typed_id(IdKind::Device, 78_642);
+    let grp_id = format_typed_id(IdKind::Channel, 78_951);
+
+    let m1_sil_burn = format_typed_id(IdKind::Event, 98_601);
+    let m2_loud = format_typed_id(IdKind::Event, 98_602);
+    let m3_sil_burn = format_typed_id(IdKind::Event, 98_603);
+    let m4_loud = format_typed_id(IdKind::Event, 98_604);
+
+    let (_, _, mut ks) =
+        seed_enrolled_agent(&dir, "http://127.0.0.1:1", "c-lock-pass", "bob_lock")?;
+    let self_agent = ks.agent_id.clone().ok_or("missing agent_id")?;
+
+    let mut fix = build_two_party_group_fixture(
+        &ks,
+        &grp_id,
+        &peer_id,
+        &peer_dev_id,
+        &[GroupMessageSpec::text(
+            &m1_sil_burn,
+            "LOCK_CONTENTION_KEPT_M1",
+            true,
+            Some(0),
+            None,
+        )],
+    )?;
+    let mock = start_burning_group_mock(self_agent, grp_id.clone(), &fix, &peer_id, 98_900).await?;
+    let (ks_path, pass_path) = repin_and_save_keystore(&dir, &mut ks, &mock.url, "c-lock-pass")?;
+    install_group_snapshots(&ks_path, &ks, &mock.url, "c-lock-pass", &[(&grp_id, &fix)])?;
+
+    let hooks_toml = dir.join("hooks.toml");
+    write_private(
+        &hooks_toml,
+        br#"[watch]
+hints = ["groups"]
+suppress_silent = true
+"#,
+    )?;
+
+    // 1. Watch consumes burned silent `M1` into `mls-state.enc`.
+    let w1 = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &[
+            "--hooks-config",
+            hooks_toml.to_str().ok_or("hooks")?,
+            "watch",
+            "--once",
+            "--stdout",
+        ],
+        &[],
+    )
+    .await?;
+    assert!(w1.status.success());
+
+    // Add server-visible loud `M2`.
+    let m2_dto = fix.sender.encrypt_spec(&GroupMessageSpec::text(
+        &m2_loud,
+        "LOCK_CONTENTION_LOUD_M2",
+        false,
+        None,
+        None,
+    ))?;
+    mock.send_cmd(BurningMockCmd::AppendGroupMsgs(vec![m2_dto]))
+        .await?;
+
+    // Hold `.bba-mls-state.lock` across default `inbox --unread` (exceeding its 10s lock timeout).
+    let mls_path = resolve_mls_state_path(None, &ks_path);
+    let mls_lock = acquire_mls_state_lock(&mls_path)
+        .map_err(|e| std::io::Error::other(format!("acquire mls lock: {}", e.message)))?;
+    let inb_contended = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread"],
+        &[],
+    )
+    .await?;
+    drop(mls_lock);
+    assert!(inb_contended.status.success());
+    let inb_stderr = String::from_utf8_lossy(&inb_contended.stderr);
+    assert!(
+        inb_stderr.contains("could not read local MLS state"),
+        "expected stderr warning when local MLS state lock times out: {inb_stderr}"
+    );
+    let inb_json: Value = serde_json::from_slice(&inb_contended.stdout)?;
+    assert_eq!(inb_json["groups"][0]["unread_count"], 1, "{inb_json}");
+    assert_eq!(
+        inb_json["groups"][0]["first_unread_id"], m2_loud,
+        "{inb_json}"
+    );
+
+    // Contended scan must report `M2` strictly sparsely (NO `last_reported_event_id` and NO
+    // `default_read_event_id` compaction!).
+    let st_after_scan: Value = serde_json::from_slice(&fs::read(dir.join("unread-state.json"))?)?;
+    assert!(
+        st_after_scan["groups"][&grp_id]["last_reported_event_id"].is_null(),
+        "MLS lock failure must NOT record contiguous last_reported_event_id: {st_after_scan}"
+    );
+    assert!(
+        st_after_scan["groups"][&grp_id]["default_read_event_id"].is_null(),
+        "MLS lock failure must NOT compact default_read_event_id: {st_after_scan}"
+    );
+    assert_eq!(
+        st_after_scan["groups"][&grp_id]["last_reported_event_ids"],
+        json!([m2_loud]),
+        "{st_after_scan}"
+    );
+
+    // Two-step `inbox --ack all` after lock release commits `M2` sparsely ONLY; kept silent `M1`
+    // must NOT be retired!
+    let ack_all = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--ack", "all"],
+        &[],
+    )
+    .await?;
+    assert!(ack_all.status.success());
+
+    let inb_reappear = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread", "--include-silent"],
+        &[],
+    )
+    .await?;
+    assert!(inb_reappear.status.success());
+    let v_reappear: Value = serde_json::from_slice(&inb_reappear.stdout)?;
+    assert_eq!(
+        v_reappear["groups"][0]["unread_count"], 1,
+        "kept burned M1 must survive & reappear while already-acked M2 stays acked: {v_reappear}"
+    );
+    assert_eq!(
+        v_reappear["groups"][0]["first_unread_id"], m1_sil_burn,
+        "{v_reappear}"
+    );
+
+    // Retire M1/M2 cleanly via `group read` (`M1` prints cleanly from kept storage!).
+    let gr1 = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &["--json", "group", "read", &grp_id],
+        &[],
+    )
+    .await?;
+    assert!(gr1.status.success());
+    let gr1_json: Value = serde_json::from_slice(&gr1.stdout)?;
+    let bodies: Vec<&str> = gr1_json["messages"]
+        .as_array()
+        .map(|arr| arr.iter().filter_map(|m| m["body"].as_str()).collect())
+        .unwrap_or_default();
+    assert!(
+        bodies.iter().any(|b| b.contains("LOCK_CONTENTION_KEPT_M1")),
+        "M1 must survive & decrypt after unlock: {gr1_json}"
+    );
+
+    // 2. Also verify direct `hgy inbox --unread --ack` under `.bba-mls-state.lock` contention:
+    let m3_dto = fix.sender.encrypt_spec(&GroupMessageSpec::text(
+        &m3_sil_burn,
+        "LOCK_CONTENTION_KEPT_M3",
+        true,
+        Some(0),
+        None,
+    ))?;
+    let m4_dto = fix.sender.encrypt_spec(&GroupMessageSpec::text(
+        &m4_loud,
+        "LOCK_CONTENTION_LOUD_M4",
+        false,
+        None,
+        None,
+    ))?;
+    mock.send_cmd(BurningMockCmd::AppendGroupMsgs(vec![m3_dto]))
+        .await?;
+    let w2 = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &[
+            "--hooks-config",
+            hooks_toml.to_str().ok_or("hooks")?,
+            "watch",
+            "--once",
+            "--stdout",
+        ],
+        &[],
+    )
+    .await?;
+    assert!(w2.status.success());
+    mock.send_cmd(BurningMockCmd::AppendGroupMsgs(vec![m4_dto]))
+        .await?;
+
+    let mls_lock2 = acquire_mls_state_lock(&mls_path)
+        .map_err(|e| std::io::Error::other(format!("acquire mls lock 2: {}", e.message)))?;
+    let inb_inline_ack = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread", "--ack"],
+        &[],
+    )
+    .await?;
+    drop(mls_lock2);
+    assert!(inb_inline_ack.status.success());
+
+    let st_after_inline: Value = serde_json::from_slice(&fs::read(dir.join("unread-state.json"))?)?;
+    assert!(
+        st_after_inline["groups"][&grp_id]["read_event_id"].is_null(),
+        "inline --unread --ack under MLS lock contention must NOT advance read_event_id: {st_after_inline}"
+    );
+    assert!(
+        st_after_inline["groups"][&grp_id]["default_read_event_id"].is_null(),
+        "inline --unread --ack under MLS lock contention must NOT advance default_read_event_id: {st_after_inline}"
+    );
+
+    let inb_m3 = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread", "--include-silent"],
+        &[],
+    )
+    .await?;
+    assert!(inb_m3.status.success());
+    let v_m3: Value = serde_json::from_slice(&inb_m3.stdout)?;
+    assert_eq!(
+        v_m3["groups"][0]["unread_count"], 1,
+        "kept burned M3 must still surface cleanly once lock frees: {v_m3}"
+    );
+    assert_eq!(v_m3["groups"][0]["first_unread_id"], m3_sil_burn, "{v_m3}");
+
+    mock.shutdown().await;
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// When a bounded 8-page (`8 x 200 = 1,600`) `/v1/inbox/unread-meta` scan sets `has_more = true`,
+/// a locally kept silent burn (`1602`) strictly beyond the scanned server boundary (`1600`) MUST
+/// NOT pull `default_read_event_id` (neither compaction on a plain `--unread` over an all-hidden
+/// prefix nor `--ack` frontier on `--unread --ack`) past `1600`, so unseen loud item `1601` on
+/// page 9 always remains visible on the follow-up scan.
+#[tokio::test]
+async fn truncated_group_scan_keeps_default_cursor_and_ack_below_server_boundary() -> TestResult {
+    let dir = unread_temp_dir("codex-trunc-default")?;
+    let peer_id = format_typed_id(IdKind::Agent, 78_651);
+    let peer_dev_id = format_typed_id(IdKind::Device, 78_652);
+    let grp_a = format_typed_id(IdKind::Channel, 78_961);
+    let grp_b = format_typed_id(IdKind::Channel, 78_962);
+
+    let base_raw: u64 = 99_001;
+    let a_1601_loud = format_typed_id(IdKind::Event, base_raw + 1_600);
+    let a_1602_sil_burn = format_typed_id(IdKind::Event, base_raw + 1_601);
+
+    let b_base_raw: u64 = 102_001;
+    let b_1_loud = format_typed_id(IdKind::Event, b_base_raw);
+    let b_1601_loud = format_typed_id(IdKind::Event, b_base_raw + 1_600);
+    let b_1602_sil_burn = format_typed_id(IdKind::Event, b_base_raw + 1_601);
+
+    let (_, _, mut ks) = seed_enrolled_agent(&dir, "http://127.0.0.1:1", "c-trunc-pass", "bob_tr")?;
+    let self_agent = ks.agent_id.clone().ok_or("missing agent_id")?;
+
+    let mut fix_a = build_two_party_group_fixture(
+        &ks,
+        &grp_a,
+        &peer_id,
+        &peer_dev_id,
+        &[GroupMessageSpec::text(
+            &a_1602_sil_burn,
+            "TRUNC_KEPT_SILENT_1602_A",
+            true,
+            Some(0),
+            None,
+        )],
+    )?;
+    let mut fix_b = build_two_party_group_fixture(
+        &ks,
+        &grp_b,
+        &peer_id,
+        &peer_dev_id,
+        &[GroupMessageSpec::text(
+            &b_1602_sil_burn,
+            "TRUNC_KEPT_SILENT_1602_B",
+            true,
+            Some(0),
+            None,
+        )],
+    )?;
+
+    let mock =
+        start_burning_group_mock(self_agent, grp_a.clone(), &fix_a, &peer_id, 105_000).await?;
+    mock.send_cmd(BurningMockCmd::UpsertExtraGroup {
+        group_id: grp_b.clone(),
+        messages: fix_b.messages.clone(),
+        group_info: fix_b.group_info.clone(),
+    })
+    .await?;
+
+    let (ks_path, pass_path) = repin_and_save_keystore(&dir, &mut ks, &mock.url, "c-trunc-pass")?;
+    install_group_snapshots(
+        &ks_path,
+        &ks,
+        &mock.url,
+        "c-trunc-pass",
+        &[(&grp_a, &fix_a), (&grp_b, &fix_b)],
+    )?;
+
+    let hooks_toml = dir.join("hooks.toml");
+    write_private(
+        &hooks_toml,
+        br#"[watch]
+hints = ["groups"]
+suppress_silent = true
+"#,
+    )?;
+
+    // Watch consumes both kept silent burn items (`1602` in grp_a and grp_b) locally first.
+    let w1 = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &[
+            "--hooks-config",
+            hooks_toml.to_str().ok_or("hooks")?,
+            "watch",
+            "--once",
+            "--stdout",
+        ],
+        &[],
+    )
+    .await?;
+    assert!(w1.status.success());
+
+    let make_meta_stub = |raw: u64, silent: bool| EncryptedGroupMessageViewDto {
+        msg_id: format_typed_id(IdKind::Event, raw),
+        mls_epoch: 1,
+        sender_agent_id: peer_id.clone(),
+        silent,
+        cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
+        ciphertext_b64: String::new(),
+        author_signature_b64: String::new(),
+        created_at_ms: 1_700_000_000_000,
+        expires_at_ms: 0,
+        expires_in_ms: None,
+        delete_after_read_ms: None,
+        protocol_version: Some(2),
+        signed_at_ms: None,
+        client_nonce_b64: None,
+        topic: None,
+        signing_domain: None,
+        scheduled_id: None,
+        deliver_at_ms: None,
+    };
+
+    // Case A (`grp_a`): all 1,600 prefix items are hidden (`silent: true`), page 9 holds unseen
+    // loud `1601`, and local `mls-state.enc` holds kept silent `1602`. Scan WITHOUT `--ack`.
+    let mut msgs_a: Vec<EncryptedGroupMessageViewDto> = (0..1_600u64)
+        .map(|i| make_meta_stub(base_raw + i, true))
+        .collect();
+    let a_1601_dto = fix_a.sender.encrypt_spec(&GroupMessageSpec::text(
+        &a_1601_loud,
+        "PAGE9_LOUD_1601_A",
+        false,
+        None,
+        None,
+    ))?;
+    msgs_a.push(a_1601_dto);
+    mock.send_cmd(BurningMockCmd::SetGroupMsgs(msgs_a)).await?;
+
+    // Check `grp_a` cleanly first via `--max-groups 1`: without `--ack`, `default_read_event_id`
+    // must advance at most to the scanned server boundary `1600`, NEVER jumping over `1601` to
+    // local `1602`.
+    let scan_a1 = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread", "--max-groups", "1"],
+        &[],
+    )
+    .await?;
+    assert!(scan_a1.status.success());
+    let va1: Value = serde_json::from_slice(&scan_a1.stdout)?;
+    assert_eq!(va1["has_new"], json!(false), "{va1}");
+    let a_1600_id = format_typed_id(IdKind::Event, base_raw + 1_599);
+    let st_a1: Value = serde_json::from_slice(&fs::read(dir.join("unread-state.json"))?)?;
+    assert_eq!(
+        st_a1["groups"][&grp_a]["default_read_event_id"],
+        json!(a_1600_id),
+        "truncated plain scan must compact default_read_event_id at most to 1600, never 1602: {st_a1}"
+    );
+    assert!(
+        st_a1["groups"][&grp_a]["read_event_id"].is_null(),
+        "{st_a1}"
+    );
+
+    // Follow-up default scan catches page 9 (`a_1601_loud`)!
+    // Reset `grp_a` to still be priority / oldest checked or scan `--max-groups 2`!
+    // First prepare `grp_b` (with loud `1` + silent `2..=1600` + page-9 loud `1601`, local kept
+    // silent `1602`), then run `--max-groups 2 --unread --ack` cleanly!
+    let mut msgs_b: Vec<EncryptedGroupMessageViewDto> = Vec::with_capacity(1_601);
+    msgs_b.push(fix_b.sender.encrypt_spec(&GroupMessageSpec::text(
+        &b_1_loud,
+        "PAGE1_LOUD_1_B",
+        false,
+        None,
+        None,
+    ))?);
+    for i in 1..1_600u64 {
+        msgs_b.push(make_meta_stub(b_base_raw + i, true));
+    }
+    msgs_b.push(fix_b.sender.encrypt_spec(&GroupMessageSpec::text(
+        &b_1601_loud,
+        "PAGE9_LOUD_1601_B",
+        false,
+        None,
+        None,
+    ))?);
+    mock.send_cmd(BurningMockCmd::SetExtraGroupMsgs(grp_b.clone(), msgs_b))
+        .await?;
+
+    // Wait: `--max-groups 2` checks `grp_b` (never checked yet, page 1 has `b_1_loud`) AND `grp_a`
+    // (checked previously, resumes from `a_1600_id` and sees page 9 `a_1601_loud`)!
+    let scan_2 = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread", "--max-groups", "2", "--ack"],
+        &[],
+    )
+    .await?;
+    assert!(scan_2.status.success());
+    let v2: Value = serde_json::from_slice(&scan_2.stdout)?;
+    let grp_a_row = v2["groups"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|g| g["group_id"] == grp_a))
+        .cloned()
+        .ok_or("expected grp_a summary showing page-9 loud item 1601")?;
+    assert_eq!(
+        grp_a_row["first_unread_id"], a_1601_loud,
+        "page-9 loud item 1601 in grp_a must surface on follow-up scan: {v2}"
+    );
+    let grp_b_row = v2["groups"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|g| g["group_id"] == grp_b))
+        .cloned()
+        .ok_or("expected grp_b summary showing page-1 loud item 1")?;
+    assert_eq!(grp_b_row["first_unread_id"], b_1_loud, "{v2}");
+
+    // Verify `--unread --ack` kept `grp_b`'s `default_read_event_id` strictly at scanned server
+    // boundary `b_1600` (NEVER jumping to local `b_1602_sil_burn`), so follow-up scan discovers
+    // page-9 `b_1601_loud`!
+    let b_1600_id = format_typed_id(IdKind::Event, b_base_raw + 1_599);
+    let st_2: Value = serde_json::from_slice(&fs::read(dir.join("unread-state.json"))?)?;
+    assert_eq!(
+        st_2["groups"][&grp_b]["default_read_event_id"],
+        json!(b_1600_id),
+        "truncated --unread --ack must keep default_read_event_id <= 1600, never 1602: {st_2}"
+    );
+    assert_eq!(
+        st_2["groups"][&grp_b]["read_event_id"],
+        json!(b_1_loud),
+        "truncated --unread --ack must keep read_event_id strictly at page-1 loud item (never past silent gaps or 1600/1602): {st_2}"
+    );
+    assert!(
+        st_2["groups"][&grp_b]["acked_event_ids"].is_null(),
+        "no sparse acks should be recorded beyond 1600 here: {st_2}"
+    );
+
+    let scan_3 = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &["--json", "inbox", "--unread", "--max-groups", "2"],
+        &[],
+    )
+    .await?;
+    assert!(scan_3.status.success());
+    let v3: Value = serde_json::from_slice(&scan_3.stdout)?;
+    let grp_b_p9 = v3["groups"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|g| g["group_id"] == grp_b))
+        .cloned()
+        .ok_or("expected grp_b summary showing page-9 loud item 1601 after 1600 ack")?;
+    assert_eq!(
+        grp_b_p9["first_unread_id"], b_1601_loud,
+        "page-9 loud item 1601 in grp_b must surface cleanly and never disappear: {v3}"
+    );
+
+    // Local kept silent 1602 items must also remain unacked & preserved for `--include-silent`:
+    mock.send_cmd(BurningMockCmd::SetGroupMsgs(Vec::new()))
+        .await?;
+    mock.send_cmd(BurningMockCmd::SetExtraGroupMsgs(grp_b.clone(), Vec::new()))
+        .await?;
+    let scan_sil = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &[
+            "--json",
+            "inbox",
+            "--unread",
+            "--max-groups",
+            "2",
+            "--include-silent",
+        ],
+        &[],
+    )
+    .await?;
+    assert!(scan_sil.status.success());
+    let vsil: Value = serde_json::from_slice(&scan_sil.stdout)?;
+    let grp_a_sil = vsil["groups"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|g| g["group_id"] == grp_a))
+        .cloned()
+        .ok_or("expected grp_a still holding unacked local silent 1602")?;
+    assert_eq!(grp_a_sil["first_unread_id"], a_1602_sil_burn, "{vsil}");
+    let grp_b_sil = vsil["groups"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|g| g["group_id"] == grp_b))
+        .cloned()
+        .ok_or("expected grp_b still holding unacked local silent 1602")?;
+    assert_eq!(grp_b_sil["first_unread_id"], b_1602_sil_burn, "{vsil}");
 
     mock.shutdown().await;
     let _ = fs::remove_dir_all(&dir);

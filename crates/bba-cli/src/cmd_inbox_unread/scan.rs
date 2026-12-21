@@ -1713,9 +1713,22 @@ pub(crate) async fn run_unread_scan(
         report.ack_plan.pending.live_dm_request_ids = Some(live_pending_dm_ids);
     }
 
-    // Best-effort read-only open of local `mls-state.enc` (only if it already exists; never runs
-    // OpenMLS decryption or advances receive ratchets) to read cached group names.
-    let readonly_mls_session = MlsSession::open_if_exists(opts, ks, pass).ok().flatten();
+    // Open any existing local `mls-state.enc` strictly read-only without advancing receive
+    // ratchets; distinguish absence (`Ok(None)`) from lock/decrypt errors (`Err`) so an
+    // unreadable local MLS store blocks contiguous advances and compaction just like recovery
+    // load failures instead of looking like zero kept items.
+    let (readonly_mls_session, mls_state_load_failed) = match MlsSession::open_if_exists(
+        opts, ks, pass,
+    ) {
+        Ok(sess) => (sess, false),
+        Err(err) => {
+            crate::cli_eprintln!(
+                "warning: could not read local MLS state ({}); keeping contiguous unread markers anchored behind uninspected gaps",
+                err.body.message
+            );
+            (None, true)
+        }
+    };
 
     // Build DM summaries and per-DM exact ack plans.
     for (dm_id, acc) in dm_acc {
@@ -2297,13 +2310,16 @@ pub(crate) async fn run_unread_scan(
         let mut latest_event_id: Option<String> = None;
         let mut has_burned_on_read = false;
         let mut grp_delta = StreamAckDelta::default();
-        let mut grp_gap = grp_fetched_past_read_gap || recovery_load_failed;
+        let mut grp_gap =
+            grp_fetched_past_read_gap || recovery_load_failed || mls_state_load_failed;
         let mut compaction = StreamCompaction {
             invalidate_default: default_invalidated,
             ..StreamCompaction::default()
         };
-        let mut compact_blocked = grp_fetched_past_read_gap || recovery_load_failed;
-        let mut default_compact_blocked = false;
+        let mut compact_blocked =
+            grp_fetched_past_read_gap || recovery_load_failed || mls_state_load_failed;
+        let mut default_compact_blocked = recovery_load_failed || mls_state_load_failed;
+        let mut default_ack_blocked = recovery_load_failed || mls_state_load_failed;
         let mut skipped_silent_unacked = false;
         let mut retire_group_silent_ids: Vec<String> = Vec::new();
 
@@ -2311,12 +2327,16 @@ pub(crate) async fn run_unread_scan(
             let item = &candidate.dto;
             if group_has_more
                 && candidate.from_local_only
-                && max_server_raw.is_some_and(|max_s| *evt_raw > max_s)
+                && max_server_raw.is_none_or(|max_s| *evt_raw > max_s)
             {
                 // Unscanned server pages may lie between `max_server_raw` and this local item;
-                // hold contiguous `read_event_id` strictly behind the truncated boundary.
+                // hold BOTH contiguous `read_event_id` and default cursor (`default_read_event_id`
+                // compaction and ack frontier) at or below the scanned server boundary while
+                // permitting sparse acknowledgments beyond it.
                 grp_gap = true;
                 compact_blocked = true;
+                default_compact_blocked = true;
+                default_ack_blocked = true;
             }
             if grp_marker.is_acked(&item.event_id) {
                 if !compact_blocked {
@@ -2334,7 +2354,7 @@ pub(crate) async fn run_unread_scan(
                 if !grp_gap && unread_count > 0 {
                     grp_delta.advance_contiguous_only(&item.event_id);
                 }
-                if is_default_mode && !default_compact_blocked && unread_count > 0 {
+                if is_default_mode && !default_ack_blocked && unread_count > 0 {
                     grp_delta.advance_default_contiguous_only(&item.event_id);
                 }
                 continue;
@@ -2357,7 +2377,7 @@ pub(crate) async fn run_unread_scan(
                 if !grp_gap && unread_count > 0 {
                     grp_delta.advance_contiguous_only(&item.event_id);
                 }
-                if is_default_mode && !default_compact_blocked && unread_count > 0 {
+                if is_default_mode && !default_ack_blocked && unread_count > 0 {
                     grp_delta.advance_default_contiguous_only(&item.event_id);
                 }
                 continue;
@@ -2381,7 +2401,7 @@ pub(crate) async fn run_unread_scan(
                             compaction.default_crossed_muted = true;
                         }
                     }
-                    if unread_count > 0 {
+                    if !default_ack_blocked && unread_count > 0 {
                         grp_delta.advance_default_contiguous_only(&item.event_id);
                         if candidate.barrier_is_filtered {
                             grp_delta.default_crossed_muted = true;
@@ -2389,6 +2409,7 @@ pub(crate) async fn run_unread_scan(
                     }
                 } else {
                     default_compact_blocked = true;
+                    default_ack_blocked = true;
                 }
                 continue;
             }
@@ -2403,7 +2424,7 @@ pub(crate) async fn run_unread_scan(
                             Some(&item.event_id),
                         );
                     }
-                    if unread_count > 0 {
+                    if !default_ack_blocked && unread_count > 0 {
                         grp_delta.advance_default_contiguous_only(&item.event_id);
                     }
                 }
@@ -2427,7 +2448,7 @@ pub(crate) async fn run_unread_scan(
                         );
                         compaction.default_crossed_muted = true;
                     }
-                    if unread_count > 0 {
+                    if !default_ack_blocked && unread_count > 0 {
                         grp_delta.advance_default_contiguous_only(&item.event_id);
                         grp_delta.default_crossed_muted = true;
                     }
@@ -2450,7 +2471,7 @@ pub(crate) async fn run_unread_scan(
             } else {
                 grp_delta.record_shown_contiguous(&item.event_id);
             }
-            if is_default_mode {
+            if is_default_mode && !default_ack_blocked {
                 grp_delta.advance_default_contiguous_only(&item.event_id);
             }
             if candidate.local_retirable && item.silent {

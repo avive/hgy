@@ -1771,7 +1771,6 @@ impl MlsReadCommitHandle {
 
         let eval_now = self.now_ms.max(now_unix_ms());
         let eval_srv = self.mls_server_clock.map(|a| a.now_ms());
-        let eval_srv_or_local = eval_srv.unwrap_or(eval_now);
 
         if let Some(kept_rows) = self
             .session
@@ -1782,30 +1781,24 @@ impl MlsReadCommitHandle {
             for m in kept_rows {
                 if crate::mls_state::is_staged_burned_pending_entry(m)
                     || eval.clean_displayed_ids.contains(&m.msg_id)
-                    || m.retain_until_ms <= eval_now
                 {
                     continue;
                 }
-                if let Some(srv_now) = eval_srv
-                    && m.kept_server_retain_until_ms()
-                        .is_some_and(|dl| srv_now > dl)
-                {
+                let wire_opt =
+                    serde_json::from_slice::<EncryptedGroupMessageViewDto>(&m.wire_dto_json).ok();
+                if crate::mls_state::is_kept_pending_entry_expired(
+                    m,
+                    wire_opt.as_ref(),
+                    eval_now,
+                    eval_srv,
+                ) {
                     continue;
                 }
-                if let Ok(wire) =
-                    serde_json::from_slice::<EncryptedGroupMessageViewDto>(&m.wire_dto_json)
+                if let Some(ref wire) = wire_opt
+                    && !wire.sender_agent_id.is_empty()
+                    && wire.sender_agent_id == self.session.self_agent_id
                 {
-                    if crate::mls_state::is_dto_hard_or_wire_expired_on_server(
-                        &wire,
-                        eval_srv_or_local,
-                    ) {
-                        continue;
-                    }
-                    if !wire.sender_agent_id.is_empty()
-                        && wire.sender_agent_id == self.session.self_agent_id
-                    {
-                        continue;
-                    }
+                    continue;
                 }
                 if let Ok(m_raw) = parse_typed_id(IdKind::Event, &m.msg_id)
                     && !is_acked_id(m_raw, &m.msg_id)
@@ -2120,6 +2113,11 @@ fn cache_decrypted_mls_message_if_eligible(
 /// separate 15-minute local recovery rule for zero-delay burn-on-read (`delete_after_read_ms == 0`)
 /// and recovered muted items while enforcing `expires_at_ms` / `delete_after_read_ms` on every
 /// non-zero-delay message so slow `[post_decrypt]` hooks never emit a message past its expiry.
+///
+/// When `has_saved_server_clock` is true and neither `mls_server_clock` nor
+/// `server_now_at_fetch` supplied a real server clock for this run, raw server timestamps are not
+/// compared against untranslated local wall clock time because the kept entry's `retain_until_ms`
+/// already holds its clock-translated deadline.
 fn compute_effective_output_deadline(
     wire: &EncryptedGroupMessageViewDto,
     rec_deadline: Option<u64>,
@@ -2127,28 +2125,32 @@ fn compute_effective_output_deadline(
     rec_check_now: u64,
     server_now_at_fetch: Option<u64>,
     mls_server_clock: Option<crate::client::ServerClockAnchor>,
+    has_saved_server_clock: bool,
 ) -> Option<u64> {
     if rec_deadline.is_some() {
         return rec_deadline;
     }
     let translate_srv = |srv_ts: u64| match mls_server_clock {
-        Some(anchor) => crate::inbox_recovery::translate_server_deadline_to_local(
+        Some(anchor) => Some(crate::inbox_recovery::translate_server_deadline_to_local(
             srv_ts,
             anchor.now_ms(),
             rec_check_now,
-        ),
+        )),
         None => match server_now_at_fetch {
-            Some(srv_now) => {
-                crate::inbox_recovery::translate_server_deadline_to_local(srv_ts, srv_now, now)
-            }
-            None => srv_ts,
+            Some(srv_now) => Some(crate::inbox_recovery::translate_server_deadline_to_local(
+                srv_ts, srv_now, now,
+            )),
+            None if has_saved_server_clock => None,
+            None => Some(srv_ts),
         },
     };
-    let hard_exp = crate::mls_state::hard_expiry_server_deadline_ms(wire).map(translate_srv);
+    let hard_exp = crate::mls_state::hard_expiry_server_deadline_ms(wire).and_then(translate_srv);
     if wire.delete_after_read_ms == Some(0) {
         return hard_exp;
     }
-    let base_exp = (wire.expires_at_ms > 0).then(|| translate_srv(wire.expires_at_ms));
+    let base_exp = (wire.expires_at_ms > 0)
+        .then(|| translate_srv(wire.expires_at_ms))
+        .flatten();
     let min_base_hard = match (base_exp, hard_exp) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (Some(a), None) => Some(a),
@@ -4794,6 +4796,7 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
                 rec_check_now,
                 server_now_at_fetch,
                 mls_server_clock,
+                kept_server_dl.is_some(),
             )
         } else {
             None

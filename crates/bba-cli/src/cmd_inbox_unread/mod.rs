@@ -272,44 +272,55 @@ fn retire_silent_kept_after_ack(
     retire_by_group: &BTreeMap<String, Vec<String>>,
     retire_recovered_ids: &[String],
 ) {
-    if !retire_by_group.is_empty()
-        && let Ok(Some(mut session)) = crate::mls_sync::MlsSession::open_if_exists(opts, ks, pass)
-    {
-        let mut mutated = false;
-        for (grp_id, ids) in retire_by_group {
-            for msg_id in ids {
-                let eligible = session
-                    .state
-                    .pending_undecrypted_messages
-                    .get(grp_id)
-                    .and_then(|list| list.iter().find(|e| e.msg_id == *msg_id))
-                    .is_some_and(|entry| {
-                        !crate::mls_state::is_staged_burned_pending_entry(entry)
-                            && !crate::mls_state::is_past_gen_unreadable_pending_entry(entry)
-                            && !entry.hook_deferred
-                            && entry.decrypted_plaintext.is_some()
-                            && serde_json::from_slice::<EncryptedGroupMessageViewDto>(
-                                &entry.wire_dto_json,
-                            )
-                            .ok()
-                            .is_some_and(|wire| {
-                                wire.silent && crate::mls_chat::is_timer_mls_message(&wire)
-                            })
-                    });
-                if eligible
-                    && session
-                        .state
-                        .remove_pending_undecrypted_message(grp_id, msg_id)
-                {
-                    mutated = true;
+    if !retire_by_group.is_empty() {
+        match crate::mls_sync::MlsSession::open_if_exists(opts, ks, pass) {
+            Ok(Some(mut session)) => {
+                let mut mutated = false;
+                for (grp_id, ids) in retire_by_group {
+                    for msg_id in ids {
+                        let eligible = session
+                            .state
+                            .pending_undecrypted_messages
+                            .get(grp_id)
+                            .and_then(|list| list.iter().find(|e| e.msg_id == *msg_id))
+                            .is_some_and(|entry| {
+                                !crate::mls_state::is_staged_burned_pending_entry(entry)
+                                    && !crate::mls_state::is_past_gen_unreadable_pending_entry(
+                                        entry,
+                                    )
+                                    && !entry.hook_deferred
+                                    && entry.decrypted_plaintext.is_some()
+                                    && serde_json::from_slice::<EncryptedGroupMessageViewDto>(
+                                        &entry.wire_dto_json,
+                                    )
+                                    .ok()
+                                    .is_some_and(|wire| {
+                                        wire.silent && crate::mls_chat::is_timer_mls_message(&wire)
+                                    })
+                            });
+                        if eligible
+                            && session
+                                .state
+                                .remove_pending_undecrypted_message(grp_id, msg_id)
+                        {
+                            mutated = true;
+                        }
+                    }
+                }
+                if mutated && let Err(err) = session.save_core_only(pass) {
+                    crate::cli_eprintln!(
+                        "warning: failed to retire acknowledged silent message(s) from kept set: {}",
+                        err.body.message
+                    );
                 }
             }
-        }
-        if mutated && let Err(err) = session.save_core_only(pass) {
-            crate::cli_eprintln!(
-                "warning: failed to retire acknowledged silent message(s) from kept set: {}",
-                err.body.message
-            );
+            Ok(None) => {}
+            Err(err) => {
+                crate::cli_eprintln!(
+                    "warning: failed to open local MLS state while retiring acknowledged silent message(s): {}",
+                    err.body.message
+                );
+            }
         }
     }
     if !retire_recovered_ids.is_empty()
@@ -352,29 +363,40 @@ fn retire_acked_silent_kept_for_markers(
         return;
     }
     let mut retire_by_group: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    if let Ok(Some(session)) = crate::mls_sync::MlsSession::open_if_exists(opts, ks, pass) {
-        for (grp_id, (read_id, acked_ids)) in acked_markers {
-            let Some(entries) = session.state.pending_undecrypted_messages.get(grp_id) else {
-                continue;
-            };
-            for entry in entries {
-                if !crate::mls_state::is_staged_burned_pending_entry(entry)
-                    && !crate::mls_state::is_past_gen_unreadable_pending_entry(entry)
-                    && !entry.hook_deferred
-                    && entry.decrypted_plaintext.is_some()
-                    && is_event_acked(read_id.as_deref(), acked_ids, &entry.msg_id)
-                    && serde_json::from_slice::<EncryptedGroupMessageViewDto>(&entry.wire_dto_json)
+    match crate::mls_sync::MlsSession::open_if_exists(opts, ks, pass) {
+        Ok(Some(session)) => {
+            for (grp_id, (read_id, acked_ids)) in acked_markers {
+                let Some(entries) = session.state.pending_undecrypted_messages.get(grp_id) else {
+                    continue;
+                };
+                for entry in entries {
+                    if !crate::mls_state::is_staged_burned_pending_entry(entry)
+                        && !crate::mls_state::is_past_gen_unreadable_pending_entry(entry)
+                        && !entry.hook_deferred
+                        && entry.decrypted_plaintext.is_some()
+                        && is_event_acked(read_id.as_deref(), acked_ids, &entry.msg_id)
+                        && serde_json::from_slice::<EncryptedGroupMessageViewDto>(
+                            &entry.wire_dto_json,
+                        )
                         .ok()
                         .is_some_and(|wire| {
                             wire.silent && crate::mls_chat::is_timer_mls_message(&wire)
                         })
-                {
-                    retire_by_group
-                        .entry(grp_id.clone())
-                        .or_default()
-                        .push(entry.msg_id.clone());
+                    {
+                        retire_by_group
+                            .entry(grp_id.clone())
+                            .or_default()
+                            .push(entry.msg_id.clone());
+                    }
                 }
             }
+        }
+        Ok(None) => {}
+        Err(err) => {
+            crate::cli_eprintln!(
+                "warning: could not read local MLS state while checking acknowledged silent message(s): {}",
+                err.body.message
+            );
         }
     }
     let mut retire_recovered_ids: Vec<String> = Vec::new();
