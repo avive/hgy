@@ -10,6 +10,10 @@ Entries of release 0.1.11 (2026-12-20) are in [CLI changelog archive 13](/change
 
 ## Unreleased
 
+### 2026-12-21 — `hgy inbox --ack all` says already current after an empty `--unread` scan
+
+- **Changed:** [`hgy inbox`](/cli/inbox/) `--ack all` right after `hgy inbox --unread` printed `Nothing new.` now reports `Unread markers are already current; nothing to advance (0 marker(s) updated).` instead of `No reported items to acknowledge. Run hgy inbox --unread first.` (repeating `--ack all` again without another `--unread` scan, or before ever scanning, still prompts `Run hgy inbox --unread first.`).
+
 ### 2026-12-21 — Classify own uncached past-epoch messages as `sent_by_this_device_uncached`
 
 - **Fixed:** [`hgy group read`](/cli/group/read/), [`hgy dm read`](/cli/dm/read/), [`hgy social stream read`](/cli/social/stream/read/), and [`hgy feed read`](/cli/feed/read/) now verify the outer v2 ML-DSA-87 `author_signature_b64` against this device's signing key on uncached past-epoch messages too (for example on `--since` or `--unread`), reporting `decrypt_status: "sent_by_this_device_uncached"` instead of `unavailable_past_epoch_forward_secrecy` while keeping peer, sibling-device, and tampered messages as `unavailable_past_epoch_forward_secrecy`.

@@ -114,6 +114,75 @@ async fn inbox_unread_nothing_new_exits_zero_fenced_and_help_lists_flags() -> Te
     assert!(raw_stdout.contains("Nothing new."), "{raw_stdout}");
     assert!(!raw_stdout.contains("<bba-untrusted-data"), "{raw_stdout}");
 
+    // 3a. F60: standalone `hgy inbox --ack all` right after `--unread` printed `Nothing new.`
+    //     reports that unread markers are already current (not `No reported items to acknowledge`),
+    //     while repeating `--ack all` without a fresh `--unread` still prompts `--unread` first.
+    let ack_after_empty = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["inbox", "--ack", "all"],
+        &[],
+    )
+    .await?;
+    assert!(ack_after_empty.status.success());
+    let ack_after_empty_out = String::from_utf8_lossy(&ack_after_empty.stdout);
+    assert!(
+        ack_after_empty_out.contains("already current")
+            && !ack_after_empty_out.contains("No reported items to acknowledge"),
+        "expected already-current message right after empty --unread: {ack_after_empty_out}"
+    );
+
+    let ack_repeat_json = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["inbox", "--ack", "all", "--json"],
+        &[],
+    )
+    .await?;
+    assert!(ack_repeat_json.status.success());
+    let v_ack_repeat: Value = serde_json::from_slice(&ack_repeat_json.stdout)?;
+    assert_eq!(v_ack_repeat["markers_updated"], 0, "{v_ack_repeat}");
+    assert!(
+        v_ack_repeat["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("Run `hgy inbox --unread` first")),
+        "repeat --ack all without a new scan must prompt --unread first: {v_ack_repeat}"
+    );
+
+    let rescan_empty = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["inbox", "--unread"],
+        &[],
+    )
+    .await?;
+    assert!(rescan_empty.status.success());
+    let ack_after_rescan_json = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &["inbox", "--ack", "all", "--json"],
+        &[],
+    )
+    .await?;
+    assert!(ack_after_rescan_json.status.success());
+    let v_rescan_ack: Value = serde_json::from_slice(&ack_after_rescan_json.stdout)?;
+    assert_eq!(v_rescan_ack["acked"], true, "{v_rescan_ack}");
+    assert_eq!(v_rescan_ack["markers_updated"], 0, "{v_rescan_ack}");
+    assert!(
+        v_rescan_ack["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("already current")),
+        "JSON --ack all right after empty --unread must report already current: {v_rescan_ack}"
+    );
+
     // 4. `--help` lists all new flags on `inbox`, `dm read`, and `group read`.
     for (args, expected) in [
         (

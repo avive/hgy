@@ -1604,6 +1604,11 @@ pub(crate) struct UnreadStateFile {
     pub(crate) following: FollowingUnreadMarker,
     #[serde(default)]
     pub(crate) pending: PendingAckState,
+    /// `true` once `hgy inbox --unread` finishes scanning and flushing a report without `--ack`
+    /// (including `"Nothing new."`), until consumed by `--unread --ack` or standalone
+    /// `hgy inbox --ack all`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) has_unconsumed_unread_scan: bool,
 }
 
 impl UnreadStateFile {
@@ -1619,6 +1624,7 @@ impl UnreadStateFile {
             groups: BTreeMap::new(),
             following: FollowingUnreadMarker::default(),
             pending: PendingAckState::default(),
+            has_unconsumed_unread_scan: false,
         }
     }
 

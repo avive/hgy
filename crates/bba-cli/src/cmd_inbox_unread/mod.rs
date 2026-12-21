@@ -299,6 +299,7 @@ fn apply_unread_scan_persistence(
     );
 
     if do_ack {
+        disk.has_unconsumed_unread_scan = false;
         let mut markers_updated = 0usize;
         for lane in STORED_INBOX_LANES {
             let mut lane_changed = false;
@@ -417,6 +418,7 @@ fn apply_unread_scan_persistence(
             disk.following.clear_reported();
         }
         disk.pending.record_reported(&plan.pending);
+        disk.has_unconsumed_unread_scan = true;
         0
     }
 }
@@ -455,10 +457,12 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
 
     let mut updated_count = 0usize;
     let mut dirty = false;
+    let mut had_unconsumed_scan = false;
     let mut missing_frontier = false;
     save_unread_state_merged(&state_path, &identity, None, |disk, now_ms| {
         match &args.target {
             InboxAckTarget::All => {
+                had_unconsumed_scan = std::mem::take(&mut disk.has_unconsumed_unread_scan);
                 for slot in disk.inbox_lanes.values_mut() {
                     let (had, adv) = slot.commit_last_reported_for_all();
                     dirty |= had;
@@ -600,7 +604,7 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
                 }
             }
         }
-        dirty
+        dirty || had_unconsumed_scan
     })?;
 
     if missing_frontier {
@@ -636,7 +640,7 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
     }
 
     if args.through.is_none() && updated_count == 0 {
-        let msg = if !dirty {
+        let msg = if !dirty && !had_unconsumed_scan {
             "No reported items to acknowledge. Run `hgy inbox --unread` first.".to_string()
         } else if matches!(args.target, InboxAckTarget::All) {
             "Unread markers are already current; nothing to advance (0 marker(s) updated)."

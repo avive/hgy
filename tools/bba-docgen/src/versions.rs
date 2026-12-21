@@ -59,6 +59,12 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("inbox"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "`hgy inbox --ack all` right after `hgy inbox --unread` printed `Nothing new.` now reports `Unread markers are already current; nothing to advance (0 marker(s) updated).` instead of telling you to run `hgy inbox --unread` first (repeating `--ack all` without a fresh scan still prompts `hgy inbox --unread`).",
+    },
+    Change {
         item: Item::Command("group read"),
         version: "0.1.14",
         release: "0.1.14",
