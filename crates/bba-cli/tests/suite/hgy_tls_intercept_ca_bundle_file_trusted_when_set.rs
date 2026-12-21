@@ -124,12 +124,31 @@ async fn hgy_tls_ca_file_trusts_full_system_sized_bundle_behind_intercepting_pro
         "signup through intercepting proxy with full bundle failed: {}",
         String::from_utf8_lossy(&signup_out.stderr)
     );
+    let signup_stdout = String::from_utf8_lossy(&signup_out.stdout);
     let signup_json: Value = serde_json::from_slice(&signup_out.stdout)?;
     assert!(
-        signup_json["signup_token"]
-            .as_str()
-            .is_some_and(|s| !s.is_empty()),
-        "expected signup_token from origin through intercepting proxy: {signup_json}"
+        signup_json.get("signup_token").is_none(),
+        "hgy signup --json must omit signup_token through intercepting proxy: {signup_json}"
+    );
+    assert!(
+        !signup_stdout.contains("sgn_proxy_test_token_01"),
+        "hgy signup --json stdout must not expose token: {signup_stdout}"
+    );
+    assert_eq!(signup_json["expires_in_secs"], 900);
+    assert!(
+        signup_json["next_command"].as_str().is_some_and(
+            |s| s.contains("https://hg.test") && s.contains("verify --code <8-char-code>")
+        ),
+        "expected next_command from origin through intercepting proxy: {signup_json}"
+    );
+    let loaded_ks = bba_cli::keystore::load_keystore(&ks_path, b"h5-bundle-pass")
+        .map_err(|e| format!("reload keystore: {e}"))?;
+    assert!(
+        loaded_ks
+            .pending_signup
+            .as_ref()
+            .is_some_and(|p| !p.token.is_empty()),
+        "expected pending_signup token stored in keystore through intercepting proxy"
     );
 
     proxy.shutdown().await;

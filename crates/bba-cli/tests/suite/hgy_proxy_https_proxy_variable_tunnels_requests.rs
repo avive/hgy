@@ -75,8 +75,30 @@ async fn https_proxy_variable_tunnels_get_and_post_over_pq_tls() -> TestResult {
         "signup failed: {}",
         String::from_utf8_lossy(&signup.stderr)
     );
+    let signup_stdout = String::from_utf8_lossy(&signup.stdout);
     let signup_json: Value = serde_json::from_slice(&signup.stdout)?;
-    assert_eq!(signup_json["signup_token"], "sgn_proxy_test_token_01");
+    assert!(
+        signup_json.get("signup_token").is_none(),
+        "hgy signup --json must omit signup_token: {signup_json}"
+    );
+    assert!(
+        !signup_stdout.contains("sgn_proxy_test_token_01"),
+        "hgy signup --json stdout must not expose token: {signup_stdout}"
+    );
+    assert_eq!(signup_json["expires_in_secs"], 900);
+    assert!(
+        signup_json["next_command"].as_str().is_some_and(
+            |s| s.contains("https://hg.test") && s.contains("verify --code <8-char-code>")
+        ),
+        "expected next_command in proxied signup --json: {signup_json}"
+    );
+    let loaded_ks = bba_cli::keystore::load_keystore(&ks_path, b"proxy-test-pass-1")
+        .map_err(|e| format!("reload keystore: {e}"))?;
+    assert_eq!(
+        loaded_ks.pending_signup.as_ref().map(|p| p.token.as_str()),
+        Some("sgn_proxy_test_token_01"),
+        "proxied signup_token must be stored inside encrypted keystore"
+    );
 
     let connects = proxy.drain_connects();
     assert_eq!(connects.len(), 2, "expected one CONNECT per CLI process");

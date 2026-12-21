@@ -294,14 +294,27 @@ async fn assert_init_signup_verify_non_tty(
         String::from_utf8_lossy(&signup_out.stdout),
         String::from_utf8_lossy(&signup_out.stderr)
     );
+    let signup_stdout = String::from_utf8_lossy(&signup_out.stdout);
     let signup_json: serde_json::Value = serde_json::from_slice(&signup_out.stdout)?;
-    let tok = signup_json["signup_token"]
-        .as_str()
-        .ok_or("missing signup_token")?;
+    assert!(
+        signup_json.get("signup_token").is_none(),
+        "hgy signup --json must omit signup_token: {signup_json}"
+    );
+    assert!(
+        !signup_stdout.contains("tok_"),
+        "hgy signup --json stdout must not leak pending signup token: {signup_stdout}"
+    );
+    assert!(signup_json["expires_in_secs"].as_u64().is_some());
+    assert!(
+        signup_json["next_command"]
+            .as_str()
+            .is_some_and(|s| s.contains("verify --code <8-char-code>")),
+        "expected next_command in signup --json: {signup_json}"
+    );
 
     let mut verify_args = extra_global_flags.to_vec();
     verify_args.extend([
-        "--server", server_url, "--json", "verify", "--token", tok, "--code", "ABCD1234",
+        "--server", server_url, "--json", "verify", "--code", "ABCD1234",
     ]);
     let verify_out = run_hgy_non_tty(home, keystore, mls_state, auth_envs, &verify_args).await?;
     assert!(
@@ -472,9 +485,21 @@ async fn cli_auto_non_interactive_passphrase_and_stdin() -> Result<(), Box<dyn s
                 .ok_or("missing JSON closing brace in PTY signup output")?;
             let signup_val: serde_json::Value =
                 serde_json::from_str(&out_signup[signup_json_start..=signup_json_end])?;
-            let tok = signup_val["signup_token"]
-                .as_str()
-                .ok_or("missing PTY signup_token")?;
+            assert!(
+                signup_val.get("signup_token").is_none(),
+                "PTY hgy signup --json must omit signup_token: {signup_val}"
+            );
+            assert!(
+                !out_signup.contains("tok_"),
+                "PTY hgy signup --json output must not leak pending signup token: {out_signup}"
+            );
+            assert!(signup_val["expires_in_secs"].as_u64().is_some());
+            assert!(
+                signup_val["next_command"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("verify --code <8-char-code>")),
+                "expected PTY next_command in signup --json: {signup_val}"
+            );
 
             let (rc_verify, out_verify) = run_hgy_in_pty(
                 &home,
@@ -486,8 +511,6 @@ async fn cli_auto_non_interactive_passphrase_and_stdin() -> Result<(), Box<dyn s
                     &server_url,
                     "--json",
                     "verify",
-                    "--token",
-                    tok,
                     "--code",
                     "ABCD1234",
                 ],

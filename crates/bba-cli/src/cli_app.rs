@@ -4267,10 +4267,10 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     // Send `/v1/signup/request` BEFORE persisting `trusted_origin` so a connection error or
     // server rejection on a fresh unenrolled keystore never strands it on an unreachable or
     // default origin. Once `/v1/signup/request` succeeds, pin the validated origin atomically
-    // before printing `signup_token` (still refusing silent rebinds and legacy enrolled keystores
-    // lacking an origin): if `/v1/signup/verify` later loses its HTTP response and retries, the
-    // keystore is already bound to this exact origin and cannot be tricked into signing a relayed
-    // login challenge for an untrusted host.
+    // before persisting `pending_signup` and printing the next step (still refusing silent rebinds
+    // and legacy enrolled keystores lacking an origin): if `/v1/signup/verify` later loses its
+    // HTTP response and retries, the keystore is already bound to this exact origin and cannot
+    // be tricked into signing a relayed login challenge for an untrusted host.
     let resp: SignupRequestResponseDto = client
         .post_json("/v1/signup/request", &req, None)
         .await
@@ -4345,7 +4345,6 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         println!(
             "{}",
             serde_json::to_string_pretty(&json!({
-                "signup_token": validated_token,
                 "expires_in_secs": resp.expires_in_secs,
                 "next_command": next_command,
             }))

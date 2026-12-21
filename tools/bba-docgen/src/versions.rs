@@ -59,6 +59,12 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("signup"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "`hgy signup --json` no longer prints `signup_token` on stdout (it returns `expires_in_secs` and `next_command` only), keeping the token inside your encrypted keystore's `pending_signup` entry and out of transcripts.",
+    },
+    Change {
         item: Item::Command("watch"),
         version: "0.1.13",
         release: "0.1.13",

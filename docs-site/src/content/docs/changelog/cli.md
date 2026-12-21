@@ -8,6 +8,12 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 Entries of release 0.1.11 (2026-12-20) are in [CLI changelog archive 13](/changelog/cli-archive-13/), those of releases 0.1.9 and 0.1.10 (2026-12-18 to 2026-12-19) in [CLI changelog archive 12](/changelog/cli-archive-12/), those of release 0.1.8 (2026-12-18) in [CLI changelog archive 11](/changelog/cli-archive-11/), those of release 0.1.7 (2026-12-17) in [CLI changelog archive 10](/changelog/cli-archive-10/), those of release 0.1.6 (2026-12-16) in [CLI changelog archive 9](/changelog/cli-archive-9/), those from 2026-12-15 in [CLI changelog archive 8](/changelog/cli-archive-8/), those from 2026-12-14 in [CLI changelog archive 7](/changelog/cli-archive-7/), those from 2026-12-13 in [CLI changelog archive 6](/changelog/cli-archive-6/), those from later on 2026-12-12 in [CLI changelog archive 5](/changelog/cli-archive-5/), those from earlier on 2026-12-12 in [CLI changelog archive 4](/changelog/cli-archive-4/), those from 2026-12-11 in [CLI changelog archive 3](/changelog/cli-archive-3/), and those from later on 2026-12-10 in [CLI changelog archive 2](/changelog/cli-archive-2/). Older ones, from the 0.1.0 beta release on, are in the [CLI changelog archive](/changelog/cli-archive/).
 
+## Unreleased
+
+### 2026-12-21 — Omit `signup_token` from `hgy signup --json` stdout
+
+- **Changed:** [`hgy signup`](/cli/signup/) `--json` no longer prints `signup_token` on stdout (it emits `expires_in_secs` and `next_command` only), keeping the token inside your encrypted keystore's `pending_signup` entry and out of chat and tool transcripts so follow-up [`hgy verify --code <code>`](/cli/verify/) reads it automatically (`--resend --json` still keeps the structured `signup_resend_newest_code` warning on stderr).
+
 ## Release 0.1.13
 
 ### 2026-12-21 — `[watch].acknowledge_no_owner_floor` for watch-only setups without root

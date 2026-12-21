@@ -888,8 +888,9 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
         err_race.hint
     );
 
-    // 7. `hgy signup --json` includes the exact same `next_command` that plain-text `hgy signup`
-    //    prints for the exact token issued for each request (with deterministic token comparison).
+    // 7. `hgy signup --json` omits `signup_token` (keeping it encrypted in `pending_signup` inside
+    //    the keystore) while emitting `expires_in_secs` and the exact same `next_command` that
+    //    plain-text `hgy signup` prints.
     let fixed_token = "tok_exact_match_777";
     let ks_json = dir.join("ks_json.json");
     let init_json = run_bba(
@@ -918,14 +919,33 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
     )
     .await?;
     assert_eq!(signup_json_out.status.code(), Some(0));
+    let signup_json_stdout = String::from_utf8_lossy(&signup_json_out.stdout);
+    let signup_json_stderr = String::from_utf8_lossy(&signup_json_out.stderr);
+    assert!(
+        !signup_json_stdout.contains(fixed_token) && !signup_json_stderr.contains(fixed_token),
+        "hgy signup --json must not expose signup_token on stdout or stderr: stdout={signup_json_stdout} stderr={signup_json_stderr}"
+    );
     let signup_json: serde_json::Value = serde_json::from_slice(&signup_json_out.stdout)?;
-    assert_eq!(signup_json["signup_token"].as_str(), Some(fixed_token));
+    assert!(
+        signup_json.get("signup_token").is_none(),
+        "hgy signup --json must omit signup_token: {signup_json}"
+    );
     assert_eq!(signup_json["expires_in_secs"].as_u64(), Some(900));
     let expected_next = format!("hgy --server {mock_url} verify --code <8-char-code>");
     assert_eq!(
         signup_json["next_command"].as_str(),
         Some(expected_next.as_str()),
         "hgy signup --json must include exact next_command"
+    );
+    let loaded_json_ks =
+        load_keystore(&ks_json, pass_str.as_bytes()).map_err(|e| format!("reload ks_json: {e}"))?;
+    assert_eq!(
+        loaded_json_ks
+            .pending_signup
+            .as_ref()
+            .map(|p| p.token.as_str()),
+        Some(fixed_token),
+        "signup_token must remain stored in encrypted keystore pending_signup"
     );
 
     let ks_text = dir.join("ks_text.json");
@@ -1446,6 +1466,16 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
     )
     .await?;
     assert_eq!(signup_ctrl_env.status.code(), Some(0));
+    let ctrl_env_stdout = String::from_utf8_lossy(&signup_ctrl_env.stdout);
+    assert!(
+        !ctrl_env_stdout.contains("tok_ctrl_env_9012"),
+        "hgy signup --resend --json must not print signup_token: {ctrl_env_stdout}"
+    );
+    let ctrl_env_json: serde_json::Value = serde_json::from_slice(&signup_ctrl_env.stdout)?;
+    assert!(
+        ctrl_env_json.get("signup_token").is_none(),
+        "hgy signup --resend --json must omit signup_token: {ctrl_env_json}"
+    );
     let ctrl_env_stderr = String::from_utf8_lossy(&signup_ctrl_env.stderr);
     let ctrl_env_warn: serde_json::Value = serde_json::from_str(ctrl_env_stderr.trim())?;
     assert_eq!(
