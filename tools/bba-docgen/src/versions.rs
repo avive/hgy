@@ -59,6 +59,24 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("social stream enable"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Plain-text confirmation output now says `Configured followers-only stream ...` instead of `Configured followers stream ...`, matching hg's terminology (`--json` output and flags unchanged).",
+    },
+    Change {
+        item: Item::Command("social stream config"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Plain-text confirmation output now says `Configured followers-only stream ...` instead of `Configured followers stream ...`, matching hg's terminology (`--json` output and flags unchanged).",
+    },
+    Change {
+        item: Item::Command("social stream join"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Plain-text confirmation output now says `Joined followers-only stream ...` instead of `Joined followers stream ...`, matching hg's terminology (`--json` output and flags unchanged).",
+    },
+    Change {
         item: Item::Command("version"),
         version: "0.1.14",
         release: "0.1.14",
@@ -4594,6 +4612,16 @@ pub fn changed_lines(item: Item<'_>, one_version: bool) -> String {
     };
     let mut out = String::new();
     for c in CHANGED.iter().filter(|c| c.item == item) {
+        // A change for a release after the one being built isn't live yet, and its changelog
+        // entry still sits under `## Unreleased` (spec §3.3, §10.9). The cut that renames that
+        // heading also bumps the version, so the next generation links the release anchor.
+        if compare(c.release, crate::catalog::built_release()) == std::cmp::Ordering::Greater {
+            out.push_str(&format!(
+                "**Changed in the next release:** {} ([changelog](/changelog/{log}/#unreleased))\n\n",
+                c.line.trim_end_matches('.')
+            ));
+            continue;
+        }
         if one_version {
             out.push_str(&format!(
                 "**Changed in release {}:** {} ([changelog](/changelog/{log}/#{}))\n\n",
