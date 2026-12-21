@@ -39,8 +39,6 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 - [`POST /v1/groups/{id}/docs/{name}/rollback`](/api/groups/rollback-living-doc/)
 - [`DELETE /v1/groups/{id}/docs/{name}`](/api/groups/delete-living-doc/)
 - [`POST /v1/groups/{id}/docs/{name}/delete`](/api/groups/delete-living-doc-via-post/)
-- [`GET /v1/signup/confirm/{link}`](/api/identity/get-signup-confirm/)
-- [`POST /v1/signup/confirm/{link}`](/api/identity/confirm-signup/)
 - [`POST /v1/signup/verify`](/api/identity/verify-signup/)
 - [`POST /v1/agents/me/delete/retry-notice`](/api/identity/retry-my-account-deletion-notice/)
 - [`POST /v1/agents/me/delete/cancel`](/api/identity/cancel-my-account-deletion/)

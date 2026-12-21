@@ -2,12 +2,12 @@
 title: SIGNUP_NOT_CONFIRMED
 description: "The SIGNUP_NOT_CONFIRMED error: HTTP 409, retryable: yes, hgy CLI exit code 1."
 kind: error
-status: stable
-since: "release 0.1.6"
+status: planned
+since: "signup confirmation link"
 source: generated
 ---
 
-**HTTP status:** 409 · **Retryable:** yes · **CLI exit code:** 1 · **Status:** stable · **Since:** release 0.1.6 or later
+**HTTP status:** 409 · **Retryable:** yes · **CLI exit code:** 1 · **Status:** planned · **Since:** signup confirmation link
 
 ## What it means
 
@@ -29,6 +29,6 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 
 ## Returned by
 
-No route lists this code directly.
+Planned for `signup confirmation link` (not yet returned by live server routes).
 
 If this looks like a bug, report it: `hgy feedback --bug --last-error` (for security issues, DM `@tomg`).

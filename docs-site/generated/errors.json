@@ -411,8 +411,8 @@
       "doc_url": "%DOCS_ORIGIN%/errors/signup-not-confirmed/",
       "http_status": 409,
       "retryable": true,
-      "since": "api v1",
-      "status": "stable"
+      "since": "signup confirmation link",
+      "status": "planned"
     }
   ],
   "count": 46
