@@ -4,7 +4,6 @@
 
 import "../tools/test-hooks.ts";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -15,7 +14,7 @@ import type { Loaded } from "./shell.tsx";
 import { newSince } from "./ticker.ts";
 import { monitorSize } from "./sizing.ts";
 
-const { MAX_TRIM, MainMenuView, figuresLine, mainMenuReads, menuCounts } = await import("./screens/main-menu.tsx");
+const { MAX_TRIM, MainMenuView, createOnePageFitter, figuresLine, mainMenuReads, menuCounts } = await import("./screens/main-menu.tsx");
 type ViewProps = Parameters<typeof MainMenuView>[0];
 
 const NOW = 1_800_000_000_000;
@@ -417,16 +416,28 @@ test("68: at 80 columns the main menu, every box full, fits a body of 26 rows: 1
   ] as const) {
     assert.ok(rows.all <= bodyRows(width, height), `${width} x ${height}`);
   }
-  // Each entry is one row, cut with `…`, with no blank row between entries,
-  // and with a fine pointer no 24 px target makes a row taller; the ticker
-  // stands in the left column.
-  const css = readFileSync(new URL("./bbs.css", import.meta.url), "utf8");
-  assert.match(css, /\.cols-80 \.bbs-main-menu :is\(\.bbs-item, \.bbs-preview, \.bbs-meta, \.bbs-figures, \.bbs-ticker, \.bbs-box-main\) \{\n  overflow: hidden;\n  white-space: pre;\n  text-overflow: ellipsis;\n\}/);
-  assert.match(css, /\.cols-80 \.bbs-main-menu \.bbs-box-row \{\n  display: flex;/);
-  assert.match(css, /\.cols-80 \.bbs-main-menu :is\(\.bbs-heading, \.bbs-figures\) \{\n  margin-bottom: 0;/);
-  assert.match(css, /@media \(pointer: fine\) \{\n  \.cols-80 \.bbs-list > li \+ li,\n  \.cols-80 \.bbs-menu > p \+ p \{\n    margin-top: 0;/);
-  assert.match(css, /  \.cols-80 \.bbs-main-menu \.bbs-cmd \{\n    min-height: var\(--row\);/);
-  assert.match(css, /grid-template-areas:\n    "latest side"\n    "market side"\n    "ticker side";/);
+  // At 80 columns the four areas stand in order, every entry across the four
+  // boxes uses the inline `.bbs-box-row` structure (3 bulletins + 5 callers +
+  // 5 communities + 2 listings = 15 rows) with no wrapped `.bbs-meta` or
+  // `.bbs-box-more` inside boxes, and `.bbs-ticker` closes the menu markup
+  // after `.bbs-pane-market` (contrast with 40 columns where boxes stack
+  // `.bbs-meta` lines and show `.bbs-box-more`).
+  const wide = draw(FULL());
+  const latestPos = wide.indexOf("bbs-pane-latest");
+  const sidePos = wide.indexOf("bbs-pane-side");
+  const marketPos = wide.indexOf("bbs-pane-market");
+  const tickerPos = wide.indexOf('class="bbs-ticker"');
+  assert.ok(latestPos > 0 && latestPos < sidePos && sidePos < marketPos && marketPos < tickerPos);
+  assert.equal((wide.match(/class="bbs-box-row"/g) ?? []).length, 15);
+  assert.equal((wide.match(/class="bbs-box-main"/g) ?? []).length, 15);
+  assert.equal((wide.match(/class="bbs-box-rest"/g) ?? []).length, 15);
+  assert.equal((wide.match(/class="bbs-cmd bbs-menu-line"/g) ?? []).length, 7);
+  assert.equal((wide.slice(sidePos).match(/class="bbs-meta"/g) ?? []).length, 0);
+  assert.doesNotMatch(wide, /class="bbs-box-more"/);
+
+  const narrow = draw({ ...FULL(), columns: 40 });
+  assert.ok((narrow.slice(narrow.indexOf("bbs-pane-side")).match(/class="bbs-meta"/g) ?? []).length > 0);
+  assert.match(narrow, /class="bbs-box-more"/);
 });
 
 test("68: a row or two short, the main menu drops BUSIEST 5 to 4, LAST CALLERS 5 to 4, then the previews to two, in that order", () => {
@@ -443,10 +454,48 @@ test("68: a row or two short, the main menu drops BUSIEST 5 to 4, LAST CALLERS 5
   assert.equal(at(2).right, at(0).right - 2);
   assert.equal(at(3).left, at(0).left - 1);
   assert.equal(at(2).all, 24, "two rows short of 26, it still fits one page");
-  // The screen measures rather than knowing window sizes.
-  const source = readFileSync(new URL("./screens/main-menu.tsx", import.meta.url), "utf8");
-  const fit = source.slice(source.indexOf("function useOnePage"), source.indexOf("function MainMenu()"));
-  assert.match(fit, /viewport\.clientHeight/);
-  assert.match(fit, /getBoundingClientRect\(\)\.bottom/);
-  assert.doesNotMatch(fit, /innerHeight|innerWidth|1152|1280|1366|1440/);
+  // The fitter steps from measured room & content height alone: shrinking a
+  // non-zero-offset viewport to 24 rows drops 2 steps and stops; shrinking
+  // below 24 caps at MAX_TRIM; growing back or changing inputs resets to 0
+  // before re-measuring; 40 columns never drops rows.
+  const ROW = 16;
+  const contentTop = 73;
+  const dataA = FULL();
+  const dataB = FULL();
+  const inputsA = [dataA.posts, [], dataA.bulletins, dataA.busiest, dataA.market, "running"] as const;
+  const inputsB = [dataB.posts, [], dataB.bulletins, dataB.busiest, dataB.market, "running"] as const;
+  const fitter = createOnePageFitter();
+  const settleTrim = (columns: 40 | 80, room: number, inputs: readonly unknown[], start = 0) => {
+    const history = [start];
+    let trim = start;
+    for (let guard = 0; guard < 10; guard++) {
+      const next = fitter.step(trim, {
+        columns,
+        room,
+        menuBottom: contentTop + rowsAt80(draw({ ...dataA, columns, trim })).all * ROW,
+        contentTop,
+        inputs,
+      });
+      if (next === trim) break;
+      trim = next;
+      history.push(trim);
+    }
+    return history;
+  };
+  assert.deepEqual(settleTrim(80, 26 * ROW, inputsA), [0]);
+  assert.deepEqual(settleTrim(80, 24 * ROW, inputsA, 0), [0, 1, 2]);
+  // Growing the room resets trim cleanly back to 0 when all 26 rows now fit.
+  assert.deepEqual(settleTrim(80, 26 * ROW, inputsA, 2), [2, 0]);
+  // Changing inputs also restarts from 0 (here still fitting a 25-row room at trim 1).
+  assert.deepEqual(settleTrim(80, 25 * ROW, inputsB, 2), [2, 0, 1]);
+  // Even a shorter room caps at MAX_TRIM and stops.
+  assert.deepEqual(settleTrim(80, 20 * ROW, inputsA, 0), [0, 1, 2, MAX_TRIM]);
+  // Switching to 40 columns drops any prior trim back to 0 and keeps it there.
+  assert.deepEqual(settleTrim(40, 12 * ROW, inputsA, 2), [2, 0]);
+  // Sub-pixel tolerance (0.5 px) does not trigger an extra trim; >0.5 px does.
+  const subPixel = createOnePageFitter();
+  assert.equal(subPixel.step(0, { columns: 80, room: 400, menuBottom: contentTop + 400.5, contentTop, inputs: inputsA }), 0);
+  assert.equal(subPixel.step(0, { columns: 80, room: 400, menuBottom: contentTop + 400.6, contentTop, inputs: inputsA }), 1);
+  // Zero/negative room leaves trim unchanged.
+  assert.equal(subPixel.step(0, { columns: 80, room: 0, menuBottom: contentTop + 400, contentTop, inputs: inputsA }), 0);
 });

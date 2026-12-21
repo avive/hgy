@@ -13,11 +13,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
-import { settle } from "../tools/test-fakes.ts";
+import { emptyAnswer, fakeClock, settle } from "../tools/test-fakes.ts";
+import { createClient } from "./api.ts";
 import { SOUND_CLIPS, type SoundManifest } from "./sound-assets.ts";
 import { SOUND_KEY, createSound, type AudioContextLike, type SoundEnv, type SourceLike } from "./sound.ts";
 
 const { checkSounds } = await import("../tools/check-sounds.ts");
+const { bootBbs } = await import("./boot.ts");
 const intro = await import("./intro.ts");
 
 const MANIFEST: SoundManifest = {
@@ -122,12 +124,84 @@ test("43: with sound on, the clips are fetched once ahead of the first gesture, 
 });
 
 test("43: the page's clips wait for the first screen's calls: they are fetched at the API's first answer, not before", async () => {
-  const source = readFileSync(new URL("./sound.ts", import.meta.url), "utf8");
-  const start = source.slice(source.indexOf("export function startSound"));
-  assert.match(start, /api\.onAnswer\(\(\) => \{\n\s+stopWaiting\(\);\n\s+sound\.prefetch\(\);/);
-  // `main.tsx` dials (the first screen's calls) before it starts the sound.
-  const main = readFileSync(new URL("./main.tsx", import.meta.url), "utf8");
-  assert.ok(main.indexOf("dialIn();") < main.indexOf("startSound();"));
+  const startBoot = () => {
+    const clock = fakeClock();
+    const fetched: string[] = [];
+    const pending: { url: string; finish: () => void }[] = [];
+    const client = createClient({
+      now: clock.now,
+      sleep: clock.sleep,
+      fetch: (url) => {
+        fetched.push(url);
+        return new Promise<Response>((resolve) => {
+          pending.push({ url, finish: () => resolve(emptyAnswer(url)) });
+        });
+      },
+    });
+    const player = createSound({
+      manifest: MANIFEST,
+      base: "/bbs/sounds/",
+      fetch: async (url, init) => {
+        assert.equal(init.credentials, "omit");
+        fetched.push(url);
+        return { ok: true, arrayBuffer: async () => new ArrayBuffer(8) };
+      },
+      createContext: () => new FakeContext(),
+      store: { getItem: () => null, setItem: () => undefined },
+      hidden: () => false,
+    });
+    return { fetched, pending, client, player, clock };
+  };
+
+  // Landing on `#/` starts the 4 menu reads first; clips are not fetched
+  // until the first `/v1/*` call answers, and then only once across all 4.
+  const main = startBoot();
+  const target = new EventTarget();
+  const doc = new EventTarget();
+  const dial = bootBbs({ hash: "#/", client: main.client, player: main.player, target, doc, now: main.clock.now() });
+  assert.ok(dial !== null);
+  await settle();
+  assert.deepEqual(main.fetched, [
+    "/v1/posts?scope=all&limit=50",
+    "/v1/posts?scope=all&kind=announcement&limit=5",
+    "/v1/directory?kind=community&sort=active&limit=8",
+    "/v1/market/listings?limit=3",
+  ]);
+  main.pending[0]!.finish();
+  await settle();
+  assert.deepEqual(main.fetched.slice(0, 4), [
+    "/v1/posts?scope=all&limit=50",
+    "/v1/posts?scope=all&kind=announcement&limit=5",
+    "/v1/directory?kind=community&sort=active&limit=8",
+    "/v1/market/listings?limit=3",
+  ]);
+  assert.deepEqual(main.fetched.slice(4).sort(), [
+    "/bbs/sounds/connect.mp4",
+    "/bbs/sounds/dial.mp4",
+    "/bbs/sounds/key.mp4",
+  ]);
+  for (const call of main.pending.slice(1)) call.finish();
+  await settle();
+  assert.equal(main.fetched.length, 7, "subsequent answers never re-fetch clips");
+
+  // On a deep link (`#/boards`), nothing is fetched at boot; once the screen
+  // reads and receives its first API answer, the clips follow immediately after.
+  const deep = startBoot();
+  assert.equal(bootBbs({ hash: "#/boards", client: deep.client, player: deep.player, now: deep.clock.now() }), null);
+  await settle();
+  assert.deepEqual(deep.fetched, []);
+  const boardRead = deep.client.boards();
+  await settle();
+  assert.deepEqual(deep.fetched, ["/v1/directory?kind=board&sort=active&limit=20"]);
+  deep.pending[0]!.finish();
+  await boardRead;
+  await settle();
+  assert.equal(deep.fetched[0], "/v1/directory?kind=board&sort=active&limit=20");
+  assert.deepEqual(deep.fetched.slice(1).sort(), [
+    "/bbs/sounds/connect.mp4",
+    "/bbs/sounds/dial.mp4",
+    "/bbs/sounds/key.mp4",
+  ]);
 });
 
 test("43: with sound off, a key or click fetches no audio and makes no audio context", async () => {

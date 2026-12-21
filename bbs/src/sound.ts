@@ -22,7 +22,7 @@
 // The clip URLs come only from the compiled-in manifest, never from an API
 // answer, and they are fetched with no credentials.
 
-import { api } from "./api.ts";
+import { api, type Client } from "./api.ts";
 import { PAGE } from "./page.ts";
 import { SOUND_CLIPS, SOUND_EVENTS, type SoundEvent, type SoundManifest } from "./sound-assets.ts";
 
@@ -256,25 +256,42 @@ export const sound: Sound = createSound({
   hidden: () => typeof document !== "undefined" && document.visibilityState === "hidden",
 });
 
-/** Wires the page's player: the clips are fetched once the first screen's
- *  calls have an answer, the first key, click or tap unlocks it (and is left
- *  to do what it does), a hidden tab silences it, and `LINE BUSY` plays its
- *  busy signal. Does nothing while there are no clips. */
-export function startSound(target: Pick<EventTarget, "addEventListener"> = window): void {
-  if (!sound.available) return;
-  const unlock = () => sound.unlock();
-  target.addEventListener("keydown", unlock, { capture: true });
-  target.addEventListener("pointerdown", unlock, { capture: true });
-  if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => sound.visibility());
+export interface StartSoundOptions {
+  player?: Sound;
+  client?: Pick<Client, "onAnswer" | "onLine">;
+  target?: Pick<EventTarget, "addEventListener"> | null;
+  doc?: Pick<EventTarget, "addEventListener"> | null;
+}
+
+/** Wires a player: the clips are fetched once the first screen's calls have
+ *  an answer, the first key, click or tap unlocks it (and is left to do what
+ *  it does), a hidden tab silences it, and `LINE BUSY` plays its busy signal.
+ *  Does nothing while there are no clips. */
+export function startSound(
+  targetOrOptions: Pick<EventTarget, "addEventListener"> | StartSoundOptions = typeof window === "undefined"
+    ? {}
+    : window,
+): void {
+  const opts: StartSoundOptions =
+    "addEventListener" in targetOrOptions ? { target: targetOrOptions } : targetOrOptions;
+  const player = opts.player ?? sound;
+  const client = opts.client ?? api;
+  const target = opts.target === undefined ? (typeof window === "undefined" ? null : window) : opts.target;
+  const doc = opts.doc === undefined ? (typeof document === "undefined" ? null : document) : opts.doc;
+  if (!player.available) return;
+  const unlock = () => player.unlock();
+  target?.addEventListener("keydown", unlock, { capture: true });
+  target?.addEventListener("pointerdown", unlock, { capture: true });
+  doc?.addEventListener("visibilitychange", () => player.visibility());
   // The clips come once the first screen's calls are under way: at their
   // first answer, so no clip ever goes ahead of the data.
-  const stopWaiting = api.onAnswer(() => {
+  const stopWaiting = client.onAnswer(() => {
     stopWaiting();
-    sound.prefetch();
+    player.prefetch();
   });
   let busy = false;
-  api.onLine((line) => {
-    if (line.busy && !busy) sound.play("busy");
+  client.onLine((line) => {
+    if (line.busy && !busy) player.play("busy");
     busy = line.busy;
   });
 }

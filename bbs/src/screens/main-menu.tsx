@@ -506,6 +506,39 @@ export function MainMenuView(props: MainMenuViewProps) {
 
 // ---- The screen ----
 
+export interface OnePageSample {
+  columns: 40 | 80;
+  room: number;
+  menuBottom: number;
+  contentTop: number;
+  inputs: readonly unknown[];
+}
+
+/** Stepping state for `useOnePage`: starts again from nothing dropped whenever
+ *  the body's height (`room`), width mode, or menu data changes, then drops
+ *  one row at a time (`0..MAX_TRIM`) while `menuBottom - contentTop` exceeds
+ *  `room`, reading only the measured geometry (never window dimensions). */
+export function createOnePageFitter() {
+  let last: { room: number; columns: 40 | 80; inputs: readonly unknown[] } | null = null;
+  return {
+    step(trim: number, sample: OnePageSample): number {
+      const { columns, room, inputs } = sample;
+      if (
+        !last ||
+        last.room !== room ||
+        last.columns !== columns ||
+        inputs.some((input, at) => input !== last!.inputs[at])
+      ) {
+        last = { room, columns, inputs };
+        if (trim !== 0) return 0;
+      }
+      if (columns !== 80 || room <= 0 || trim >= MAX_TRIM) return trim;
+      const bottom = sample.menuBottom - sample.contentTop;
+      return bottom > room + 0.5 ? trim + 1 : trim;
+    },
+  };
+}
+
 /** How many rows the menu drops (`menuCounts`) so it fits the body's one
  *  page at 80 columns, from what the screen measures, never from the
  *  window's size: the body's height and the menu's own. Whenever the body or
@@ -515,7 +548,8 @@ export function MainMenuView(props: MainMenuViewProps) {
 function useOnePage(root: RefObject<HTMLDivElement | null>, columns: 40 | 80, inputs: readonly unknown[]): number {
   const [trim, setTrim] = useState(0);
   const [, remeasure] = useState(0);
-  const last = useRef<{ room: number; columns: number; inputs: readonly unknown[] } | null>(null);
+  const fitter = useRef<ReturnType<typeof createOnePageFitter> | null>(null);
+  if (!fitter.current) fitter.current = createOnePageFitter();
 
   // A resize of the body measures again.
   useLayoutEffect(() => {
@@ -531,18 +565,14 @@ function useOnePage(root: RefObject<HTMLDivElement | null>, columns: 40 | 80, in
     const viewport = menu?.closest(".bbs-viewport");
     const content = menu?.closest(".bbs-content");
     if (!menu || !viewport || !content) return;
-    const room = viewport.clientHeight;
-    const before = last.current;
-    if (!before || before.room !== room || before.columns !== columns || inputs.some((input, at) => input !== before.inputs[at])) {
-      last.current = { room, columns, inputs };
-      if (trim !== 0) {
-        setTrim(0);
-        return;
-      }
-    }
-    if (columns !== 80 || room <= 0 || trim >= MAX_TRIM) return;
-    const bottom = menu.getBoundingClientRect().bottom - content.getBoundingClientRect().top;
-    if (bottom > room + 0.5) setTrim(trim + 1);
+    const next = fitter.current!.step(trim, {
+      columns,
+      room: viewport.clientHeight,
+      menuBottom: menu.getBoundingClientRect().bottom,
+      contentTop: content.getBoundingClientRect().top,
+      inputs,
+    });
+    if (next !== trim) setTrim(next);
   });
 
   return trim;

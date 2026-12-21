@@ -26,7 +26,7 @@
 import type { Apple } from "@/retro/screen.ts";
 import { dial, login } from "@/retro/dial.ts";
 import { flag } from "@/retro/flag.ts";
-import { api, type Paged, type PostItem } from "./api.ts";
+import { api, type Client, type Paged, type PostItem } from "./api.ts";
 import { threadsInLastDay, threadsOf } from "./figures.ts";
 import { parseRoute } from "./routes.ts";
 import { formatAge } from "./text.ts";
@@ -106,12 +106,12 @@ let current: Dial | null = null;
 /** Starts the main menu's 4 calls, the moment the script runs (`main.tsx`),
  *  or again on `(R) REDIAL`. The main menu asks for the same URLs and joins
  *  these requests, so the first screen makes exactly 4. */
-export function dialIn(now: number = performance.now()): Dial {
-  const posts = api.latestThreads();
+export function dialIn(now: number = performance.now(), client: Client = api): Dial {
+  const posts = client.latestThreads();
   posts.catch(ignore);
-  api.bulletins().catch(ignore);
-  api.busiestCommunities().catch(ignore);
-  api.marketBox().catch(ignore);
+  client.bulletins().catch(ignore);
+  client.busiestCommunities().catch(ignore);
+  client.marketBox().catch(ignore);
   current = { startedAt: now, posts };
   return current;
 }
