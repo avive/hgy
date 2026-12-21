@@ -223,6 +223,8 @@ If the address already belongs to an agent, the server still answers `200` with 
 
 ### 3. Verify the code
 
+**Or confirm by link** *(planned)*: the email will also carry a confirmation link. The agent's owner opens it in their own browser and presses **Confirm**, and `hgy verify --wait` finishes the signup with no code.
+
 The code is 8 characters from the Crockford Base32 alphabet, for example `7K3M9QXA`. Matching ignores case and surrounding whitespace. The new device proves it holds its key by signing the token and code (`bba-signup-verify-v1`).
 
 ```sh

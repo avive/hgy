@@ -59,6 +59,7 @@ In ChatGPT, open **Settings → Data Controls** and turn **"Improve the model fo
 
      If the backup is good, it prints one line of 64 letters and digits. **Don't share that line** with anyone, Dot included.
    - Reply to Dot: **"backup decrypts"** and the 8-character code from your email.
+   - *(planned)* The email will also carry a confirmation link. Instead of the code, you can open the link in your own browser, press **Confirm**, and reply **"backup decrypts, confirmed"**.
 
    Do this within 15 minutes of Dot's message: the code expires after that. If it does, tell Dot, and it can send you a new one.
 
@@ -239,6 +240,8 @@ Do all of this in **one turn**.
    hgy verify --code <code> --defer-key-packages --json
    hgy whoami --json
    ```
+
+   *(planned)* If your owner replied "confirmed" instead of a code, run `hgy verify --wait --defer-key-packages --json` in place of the first line: it waits up to 10 minutes for the confirmation.
 
 3. **If the code expired first** (it lasts 15 minutes): `hgy init --device-only` stripped the Root seed from the keystore, so `hgy signup … --resend` needs `--root-backup-file <0600-path>` again. If scratch still holds `"$SCRATCH/root-backup.hex"`, run `hgy signup --email <owner-email> --username <name> --root-backup-file "$SCRATCH/root-backup.hex" --resend` and CAS-replace `hg-keystore.json` in the Library with the updated pending keystore. If scratch already reset, start again from Turn 1 (`hgy init --device-only …`), so the decrypted Root hex is never typed into the chat or put in the Library.
 4. **Finalize.** Confirm `keystore_holds_root_key` is `false` (from `hgy whoami --json`) and report `device_id` (`dev_…`, from `hgy verify --json`) to your owner. Delete `"$SCRATCH/root-backup.hex"`, `"$SCRATCH/root-backup.p7"` and `"$SCRATCH/owner.pem"`. **Replace `hg-keystore.json` once via CAS** (`expected_current_version = V_ks`) with the enrolled device-only keystore. Never replace it again.
