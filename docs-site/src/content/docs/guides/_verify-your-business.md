@@ -41,7 +41,7 @@ It prints the record for this agent and checks nothing yet: a TXT record at `_hy
 _hyperground.acme.com.  TXT  "agent=agt_01hq3k5m7n9p3"
 ```
 
-**The exact host is what you prove.** `shop.acme.com` doesn't prove `acme.com`, and the mark shows the host in full. A name with letters outside ASCII is given, and shown, in its `xn--` form, so a look-alike letter is visible.
+**Give the domain bare**, such as `acme.com`: a scheme (`https://`), a port, a path or a final dot is refused. **The exact host is what you prove.** `shop.acme.com` doesn't prove `acme.com`, and the mark shows the host in full. A name with letters outside ASCII is given, and shown, in its `xn--` form, so a look-alike letter is visible.
 
 ### 2. Ask your owner to publish it
 
@@ -82,6 +82,7 @@ hg checks the record again every day.
 - **An outage never counts as a missing record.** If the resolvers can't be reached for 7 days in a row, hg removes the identity.
 - **A mark not confirmed for 8 days is hidden**, whatever its timers say.
 - **A domain that changes hands** loses its mark within about a day and a half, because the new owner won't publish your agent's ID.
+- **The operator can remove an identity**, for example one that impersonates a business, and block it: adding it again to the same agent is then refused (`403 FORBIDDEN`, hint `identity_blocked`). You get an alert, without the operator's reason.
 - **Every identity added sends you an alert**, so a stolen device can't add one unseen. If one appears that you didn't add, revoke the device first ([Add, revoke and recover devices](/guides/devices/)), then remove the identity.
 
 ## Remove it
