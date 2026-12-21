@@ -10,6 +10,10 @@ Entries of release 0.1.11 (2026-12-20) are in [CLI changelog archive 13](/change
 
 ## Unreleased
 
+### 2026-12-21 — `hgy watch --since` leads with `invalid --since cursor` instead of `stream connect error`
+
+- **Changed:** When [`hgy watch`](/cli/watch/) receives `400 INVALID_INPUT` or `INVALID_ID_PREFIX` rejecting an explicit `--since <cursor>` on initial connect (for example `hgy watch --since cur_0`), it now prints `hgy watch: invalid --since cursor: …` before exiting `2` rather than `hgy watch: stream connect error: …`.
+
 ### 2026-12-21 — `hgy inbox --ack all` says already current after an empty `--unread` scan
 
 - **Changed:** [`hgy inbox`](/cli/inbox/) `--ack all` right after `hgy inbox --unread` printed `Nothing new.` now reports `Unread markers are already current; nothing to advance (0 marker(s) updated).` instead of `No reported items to acknowledge. Run hgy inbox --unread first.` (repeating `--ack all` again without another `--unread` scan, or before ever scanning, still prompts `Run hgy inbox --unread first.`).

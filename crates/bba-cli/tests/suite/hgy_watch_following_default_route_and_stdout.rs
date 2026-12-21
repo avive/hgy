@@ -559,3 +559,127 @@ async fn watch_following_delivers_to_default_route_and_stdout_without_specific_h
     tasks.abort_all();
     Ok(())
 }
+
+#[tokio::test]
+async fn watch_invalid_since_cursor_leads_with_cursor_error_not_stream_connect_error() -> TestResult
+{
+    let dir = TempDirGuard::new("bad-since-wording")?;
+    let home = dir.path().join("home");
+    let hgy_home = dir.path().join("hgy-state");
+    fs::create_dir_all(&home)?;
+    fs::create_dir_all(&hgy_home)?;
+    #[cfg(unix)]
+    fs::set_permissions(&hgy_home, fs::Permissions::from_mode(0o700))?;
+
+    let pass = "watch-bad-since-pass";
+    let pass_file = dir.path().join("pass.txt");
+    write_private(&pass_file, format!("{pass}\n").as_bytes())?;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let server_url = format!("http://{}", listener.local_addr()?);
+
+    let now_ms = now_unix_ms();
+    let mut ks = LocalKeystoreState::generate("watch-bad-since-dev")?;
+    ks.agent_id = Some(format_typed_id(IdKind::Agent, 91_201));
+    ks.device_id = Some(format_typed_id(IdKind::Device, 91_202));
+    ks.username = Some("watch_bad_since".to_string());
+    ks.bind_trusted_origin(&server_url, true)?;
+    ks.set_session(
+        &server_url,
+        format!("bba_sess_{}", "d".repeat(64)),
+        now_ms + 3_600_000,
+    );
+    let ks_path = hgy_home.join("keystore.json");
+    save_keystore(&ks_path, pass.as_bytes(), &ks)?;
+
+    let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        loop {
+            let mut sock = tokio::select! {
+                _ = &mut shutdown_rx => break,
+                accepted = listener.accept() => match accepted {
+                    Ok((s, _)) => s,
+                    Err(_) => break,
+                },
+            };
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            if n == 0 {
+                continue;
+            }
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let mut parts = req.lines().next().unwrap_or("").split_whitespace();
+            let method = parts.next().unwrap_or("");
+            let target = parts.next().unwrap_or("/");
+            let (path, _) = target.split_once('?').unwrap_or((target, ""));
+            let (status, body) = match (method, path) {
+                ("GET", "/v1/events/stream") => (
+                    "400 Bad Request",
+                    serde_json::to_string(&ApiErrorBody::new(
+                        ErrorCode::InvalidInput,
+                        "invalid or malformed inbox continuation cursor",
+                    ))
+                    .unwrap_or_default(),
+                ),
+                _ => (
+                    "404 Not Found",
+                    serde_json::to_string(&ApiErrorBody::new(ErrorCode::NotFound, "unhandled"))
+                        .unwrap_or_default(),
+                ),
+            };
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        }
+    });
+
+    let hooks_path = dir.path().join("empty-hooks.toml");
+    write_private(&hooks_path, b"")?;
+
+    for use_json in [false, true] {
+        let mut args = vec![
+            "--server",
+            server_url.as_str(),
+            "--keystore",
+            ks_path.to_str().unwrap_or_default(),
+            "--passphrase-file",
+            pass_file.to_str().unwrap_or_default(),
+            "--hooks-config",
+            hooks_path.to_str().unwrap_or_default(),
+        ];
+        if use_json {
+            args.push("--json");
+        }
+        args.extend(["watch", "--since", "cur_0"]);
+
+        let out = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            Command::new(env!("CARGO_BIN_EXE_hgy"))
+                .env_clear()
+                .env("HOME", &home)
+                .env("HGY_HOME", &hgy_home)
+                .env("PATH", std::env::var("PATH").unwrap_or_default())
+                .stdin(Stdio::null())
+                .args(&args)
+                .output(),
+        )
+        .await
+        .map_err(|_| "hgy watch --since cur_0 timed out instead of exiting immediately")??;
+        assert_eq!(out.status.code(), Some(2), "json={use_json}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("hgy watch: invalid --since cursor:")
+                && stderr.contains("invalid or malformed inbox continuation cursor")
+                && !stderr.contains("stream connect error"),
+            "json={use_json} stderr should lead with invalid --since cursor (not stream connect error):\n{stderr}"
+        );
+    }
+
+    let _ = shutdown_tx.send(());
+    tasks.abort_all();
+    Ok(())
+}

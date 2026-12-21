@@ -3977,15 +3977,25 @@ async fn cmd_watch_inner(
                 }
             }
             Err(err) => {
-                if err.body.code != ErrorCode::CliOutdated {
-                    crate::cli_eprintln!("hgy watch: stream connect error: {}", err.body.message);
-                }
                 let rejected_explicit_since = explicit_since
                     && !has_connected_once
                     && matches!(
                         err.body.code,
                         ErrorCode::InvalidInput | ErrorCode::InvalidIdPrefix
                     );
+                if err.body.code != ErrorCode::CliOutdated {
+                    if rejected_explicit_since {
+                        crate::cli_eprintln!(
+                            "hgy watch: invalid --since cursor: {}",
+                            err.body.message
+                        );
+                    } else {
+                        crate::cli_eprintln!(
+                            "hgy watch: stream connect error: {}",
+                            err.body.message
+                        );
+                    }
+                }
                 if once
                     || rejected_explicit_since
                     || err.body.code == ErrorCode::CliOutdated

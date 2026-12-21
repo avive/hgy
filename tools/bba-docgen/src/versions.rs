@@ -59,6 +59,12 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("watch"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "When `GET /v1/events/stream` rejects an explicit `--since <cursor>` on initial connect (`400 INVALID_INPUT` or `INVALID_ID_PREFIX`), `hgy watch` leads its stderr notice with `hgy watch: invalid --since cursor: <reason>` instead of `hgy watch: stream connect error: <reason>` so cursor errors do not read like transport failures.",
+    },
+    Change {
         item: Item::Command("inbox"),
         version: "0.1.14",
         release: "0.1.14",
