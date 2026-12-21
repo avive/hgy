@@ -1093,10 +1093,20 @@ pub(crate) struct GroupsWatchConfig {
     pub(crate) coalescer: Option<WatchCoalescerHandle>,
 }
 
+struct DeferredGroupInspect {
+    group_id: String,
+    msg_id: String,
+    reply: oneshot::Sender<InboxMlsGroupDisposition>,
+}
+
 struct GroupsWatchState {
     cursors: BTreeMap<String, GroupWatchCursorEntry>,
+    durable_cursors: BTreeMap<String, GroupWatchCursorEntry>,
     known_groups: HashSet<String>,
     in_flight_inbox: HashSet<(String, String)>,
+    in_flight_poll: HashSet<(String, String)>,
+    deferred_inspects: Vec<DeferredGroupInspect>,
+    hint_all_pending: bool,
     due_queue: VecDeque<String>,
     due_set: HashSet<String>,
     last_attempted: HashMap<String, Instant>,
@@ -1198,11 +1208,115 @@ async fn fetch_caller_group_ids(cfg: &GroupsWatchConfig) -> Result<Vec<String>, 
     fetch_caller_group_ids_with_client(&client, &mut ks, &cfg.opts.keystore_path, &cfg.pass).await
 }
 
+async fn wait_for_group_stop(stop_rx: &mut tokio_watch::Receiver<bool>) {
+    while !*stop_rx.borrow_and_update() {
+        if stop_rx.changed().await.is_err() {
+            break;
+        }
+    }
+}
+
+fn persist_groups_cursor_or_revert(cfg: &GroupsWatchConfig, st: &mut GroupsWatchState) -> bool {
+    match save_groups_cursor(
+        &cfg.watch_cfg.groups_cursor_path,
+        &cfg.opts.server_url,
+        &cfg.agent_id,
+        &cfg.device_id,
+        &st.cursors,
+    ) {
+        Ok(()) => {
+            st.durable_cursors = st.cursors.clone();
+            true
+        }
+        Err(e) => {
+            crate::cli_eprintln!("hgy watch: failed saving groups cursor: {e}");
+            st.cursors = st.durable_cursors.clone();
+            false
+        }
+    }
+}
+
+async fn resolve_inspect_inbox_mls_group(
+    cfg: &GroupsWatchConfig,
+    st: &mut GroupsWatchState,
+    group_id: String,
+    msg_id: String,
+    reply: oneshot::Sender<InboxMlsGroupDisposition>,
+    allow_network_lookup: bool,
+) {
+    if st
+        .in_flight_poll
+        .contains(&(group_id.clone(), msg_id.clone()))
+    {
+        st.deferred_inspects.push(DeferredGroupInspect {
+            group_id,
+            msg_id,
+            reply,
+        });
+        return;
+    }
+    if allow_network_lookup
+        && !st.known_groups.contains(&group_id)
+        && let Ok(ids) = fetch_caller_group_ids(cfg).await
+    {
+        st.known_groups = ids.into_iter().collect();
+    }
+    if !st.known_groups.contains(&group_id) {
+        let _ = reply.send(InboxMlsGroupDisposition::NotAGroup);
+        return;
+    }
+    let already_handled = st
+        .cursors
+        .get(&group_id)
+        .is_some_and(|entry| entry.is_handled(&msg_id))
+        || st
+            .in_flight_inbox
+            .contains(&(group_id.clone(), msg_id.clone()));
+    if already_handled {
+        st.enqueue_group(group_id);
+        let _ = reply.send(InboxMlsGroupDisposition::AlreadyHandled);
+    } else {
+        st.in_flight_inbox.insert((group_id, msg_id));
+        let _ = reply.send(InboxMlsGroupDisposition::DispatchAsGroup);
+    }
+}
+
+async fn flush_deferred_inspects(
+    cfg: &GroupsWatchConfig,
+    st: &mut GroupsWatchState,
+    allow_network_lookup: bool,
+) {
+    if st.deferred_inspects.is_empty() {
+        return;
+    }
+    let pending = std::mem::take(&mut st.deferred_inspects);
+    for req in pending {
+        if st
+            .in_flight_poll
+            .contains(&(req.group_id.clone(), req.msg_id.clone()))
+        {
+            st.deferred_inspects.push(req);
+        } else {
+            resolve_inspect_inbox_mls_group(
+                cfg,
+                st,
+                req.group_id,
+                req.msg_id,
+                req.reply,
+                allow_network_lookup,
+            )
+            .await;
+        }
+    }
+}
+
 async fn handle_group_cmd(
     cmd: GroupWatchCmd,
     cfg: &GroupsWatchConfig,
     st: &mut GroupsWatchState,
     finish_reply: &mut Option<oneshot::Sender<()>>,
+    defer_hint_all: bool,
+    allow_network_lookup: bool,
 ) {
     match cmd {
         GroupWatchCmd::HintGroups(ids) => {
@@ -1213,45 +1327,32 @@ async fn handle_group_cmd(
                 }
             }
         }
-        GroupWatchCmd::HintAll => match fetch_caller_group_ids(cfg).await {
-            Ok(ids) => {
-                st.known_groups = ids.iter().cloned().collect();
-                for gid in ids {
-                    st.enqueue_group(gid);
+        GroupWatchCmd::HintAll => {
+            if defer_hint_all {
+                st.hint_all_pending = true;
+            } else {
+                match fetch_caller_group_ids(cfg).await {
+                    Ok(ids) => {
+                        st.known_groups = ids.iter().cloned().collect();
+                        for gid in ids {
+                            st.enqueue_group(gid);
+                        }
+                    }
+                    Err(err) => {
+                        crate::cli_eprintln!(
+                            "hgy watch: failed listing groups for hint sweep: {err}"
+                        );
+                    }
                 }
             }
-            Err(err) => {
-                crate::cli_eprintln!("hgy watch: failed listing groups for hint sweep: {err}");
-            }
-        },
+        }
         GroupWatchCmd::InspectInboxMlsGroup {
             group_id,
             msg_id,
             reply,
         } => {
-            if !st.known_groups.contains(&group_id)
-                && let Ok(ids) = fetch_caller_group_ids(cfg).await
-            {
-                st.known_groups = ids.into_iter().collect();
-            }
-            if !st.known_groups.contains(&group_id) {
-                let _ = reply.send(InboxMlsGroupDisposition::NotAGroup);
-                return;
-            }
-            let already_handled = st
-                .cursors
-                .get(&group_id)
-                .is_some_and(|entry| entry.is_handled(&msg_id))
-                || st
-                    .in_flight_inbox
-                    .contains(&(group_id.clone(), msg_id.clone()));
-            if already_handled {
-                st.enqueue_group(group_id);
-                let _ = reply.send(InboxMlsGroupDisposition::AlreadyHandled);
-            } else {
-                st.in_flight_inbox.insert((group_id, msg_id));
-                let _ = reply.send(InboxMlsGroupDisposition::DispatchAsGroup);
-            }
+            resolve_inspect_inbox_mls_group(cfg, st, group_id, msg_id, reply, allow_network_lookup)
+                .await;
         }
         GroupWatchCmd::CompleteInboxMsg {
             group_id,
@@ -1269,19 +1370,7 @@ async fn handle_group_cmd(
             let durably_saved = if handled {
                 let entry = st.cursors.entry(group_id.clone()).or_default();
                 if entry.record_above_handled(&msg_id) {
-                    match save_groups_cursor(
-                        &cfg.watch_cfg.groups_cursor_path,
-                        &cfg.opts.server_url,
-                        &cfg.agent_id,
-                        &cfg.device_id,
-                        &st.cursors,
-                    ) {
-                        Ok(()) => true,
-                        Err(e) => {
-                            crate::cli_eprintln!("hgy watch: failed saving groups cursor: {e}");
-                            false
-                        }
-                    }
+                    persist_groups_cursor_or_revert(cfg, st)
                 } else {
                     true
                 }
@@ -1314,15 +1403,20 @@ pub(crate) fn spawn_groups_watch_worker(
             return;
         };
         rt.block_on(async move {
+        let initial_cursors = load_groups_cursor(
+            &cfg.watch_cfg.groups_cursor_path,
+            &cfg.opts.server_url,
+            &cfg.agent_id,
+            &cfg.device_id,
+        );
         let mut st = GroupsWatchState {
-            cursors: load_groups_cursor(
-                &cfg.watch_cfg.groups_cursor_path,
-                &cfg.opts.server_url,
-                &cfg.agent_id,
-                &cfg.device_id,
-            ),
+            durable_cursors: initial_cursors.clone(),
+            cursors: initial_cursors,
             known_groups: HashSet::new(),
             in_flight_inbox: HashSet::new(),
+            in_flight_poll: HashSet::new(),
+            deferred_inspects: Vec::new(),
+            hint_all_pending: false,
             due_queue: VecDeque::new(),
             due_set: HashSet::new(),
             last_attempted: HashMap::new(),
@@ -1332,7 +1426,15 @@ pub(crate) fn spawn_groups_watch_worker(
 
         // Startup sweep queues every group the caller belongs to (Doc 05 §5).
         let mut finish_reply: Option<oneshot::Sender<()>> = None;
-        handle_group_cmd(GroupWatchCmd::HintAll, &cfg, &mut st, &mut finish_reply).await;
+        handle_group_cmd(
+            GroupWatchCmd::HintAll,
+            &cfg,
+            &mut st,
+            &mut finish_reply,
+            false,
+            true,
+        )
+        .await;
 
         let mut periodic =
             tokio::time::interval_at(Instant::now() + HINT_POLL_INTERVAL, HINT_POLL_INTERVAL);
@@ -1342,9 +1444,21 @@ pub(crate) fn spawn_groups_watch_worker(
             if *stop_rx.borrow() {
                 break;
             }
+            if st.hint_all_pending {
+                st.hint_all_pending = false;
+                handle_group_cmd(
+                    GroupWatchCmd::HintAll,
+                    &cfg,
+                    &mut st,
+                    &mut finish_reply,
+                    false,
+                    true,
+                )
+                .await;
+            }
             // Always service waiting commands (such as `InspectInboxMlsGroup`) first.
             while let Ok(cmd) = rx.try_recv() {
-                handle_group_cmd(cmd, &cfg, &mut st, &mut finish_reply).await;
+                handle_group_cmd(cmd, &cfg, &mut st, &mut finish_reply, false, true).await;
             }
 
             let paused_now = st
@@ -1359,7 +1473,8 @@ pub(crate) fn spawn_groups_watch_worker(
                     // Service any incoming inbox claim/completion between groups so targeted
                     // inbox deliveries never wait behind a multi-group sweep.
                     while let Ok(cmd) = rx.try_recv() {
-                        handle_group_cmd(cmd, &cfg, &mut st, &mut finish_reply).await;
+                        handle_group_cmd(cmd, &cfg, &mut st, &mut finish_reply, false, true)
+                            .await;
                     }
                     // Dequeue only on attempt so a rate-limit pause on busy group A leaves all
                     // remaining due groups (such as quiet group B) queued for immediate pickup
@@ -1367,7 +1482,15 @@ pub(crate) fn spawn_groups_watch_worker(
                     let Some(gid) = st.pop_next_due_group() else {
                         break;
                     };
-                    let outcome = process_one_group_attempt(&cfg, &mut st, &gid, &stop_rx).await;
+                    let outcome = process_one_group_attempt(
+                        &cfg,
+                        &mut st,
+                        &gid,
+                        &stop_rx,
+                        &mut rx,
+                        &mut finish_reply,
+                    )
+                    .await;
                     // Only bump `last_attempted` when this group either completed its attempt or
                     // consumed rate-limit slots before pausing. A quiet group that hit an already-
                     // full window with zero deliveries keeps its place ahead of the busy group
@@ -1411,7 +1534,7 @@ pub(crate) fn spawn_groups_watch_worker(
                     }
                     cmd = rx.recv() => {
                         match cmd {
-                            Some(c) => handle_group_cmd(c, &cfg, &mut st, &mut finish_reply).await,
+                            Some(c) => handle_group_cmd(c, &cfg, &mut st, &mut finish_reply, false, true).await,
                             None => break,
                         }
                     }
@@ -1419,7 +1542,7 @@ pub(crate) fn spawn_groups_watch_worker(
                         st.rate_paused_until = None;
                     }
                     _ = periodic.tick(), if !cfg.once => {
-                        handle_group_cmd(GroupWatchCmd::HintAll, &cfg, &mut st, &mut finish_reply)
+                        handle_group_cmd(GroupWatchCmd::HintAll, &cfg, &mut st, &mut finish_reply, false, true)
                             .await;
                     }
                 }
@@ -1433,12 +1556,12 @@ pub(crate) fn spawn_groups_watch_worker(
                     }
                     cmd = rx.recv() => {
                         match cmd {
-                            Some(c) => handle_group_cmd(c, &cfg, &mut st, &mut finish_reply).await,
+                            Some(c) => handle_group_cmd(c, &cfg, &mut st, &mut finish_reply, false, true).await,
                             None => break,
                         }
                     }
                     _ = periodic.tick(), if !cfg.once => {
-                        handle_group_cmd(GroupWatchCmd::HintAll, &cfg, &mut st, &mut finish_reply)
+                        handle_group_cmd(GroupWatchCmd::HintAll, &cfg, &mut st, &mut finish_reply, false, true)
                             .await;
                     }
                 }
@@ -1447,10 +1570,12 @@ pub(crate) fn spawn_groups_watch_worker(
         if let Some(reply) = finish_reply.take() {
             let _ = reply.send(());
         }
+        st.in_flight_poll.clear();
+        flush_deferred_inspects(&cfg, &mut st, false).await;
         // Shutdown acknowledgement drain: stop polling new group pages, but stay alive servicing
-        // `CompleteInboxMsg` until `cmd_watch` drains in-flight callbacks and drops `groups_tx`
-        // so the inbox cursor never advances past a targeted group copy without durable group
-        // cursor persistence (H3).
+        // `InspectInboxMlsGroup` (for already-parsed SSE chunks) and `CompleteInboxMsg` until
+        // `cmd_watch` drains in-flight callbacks and drops `groups_tx` so the inbox cursor never
+        // advances past a targeted group copy without durable group cursor persistence (H3).
         while let Some(cmd) = rx.recv().await {
             match cmd {
                 GroupWatchCmd::CompleteInboxMsg {
@@ -1471,11 +1596,15 @@ pub(crate) fn spawn_groups_watch_worker(
                                 &cfg.device_id,
                                 &st.cursors,
                             ) {
-                                Ok(()) => true,
+                                Ok(()) => {
+                                    st.durable_cursors = st.cursors.clone();
+                                    true
+                                }
                                 Err(e) => {
                                     crate::cli_eprintln!(
                                         "hgy watch: failed saving groups cursor during shutdown: {e}"
                                     );
+                                    st.cursors = st.durable_cursors.clone();
                                     false
                                 }
                             }
@@ -1487,8 +1616,13 @@ pub(crate) fn spawn_groups_watch_worker(
                     };
                     let _ = reply.send(durably_saved);
                 }
-                GroupWatchCmd::InspectInboxMlsGroup { reply, .. } => {
-                    let _ = reply.send(InboxMlsGroupDisposition::NotAGroup);
+                GroupWatchCmd::InspectInboxMlsGroup {
+                    group_id,
+                    msg_id,
+                    reply,
+                } => {
+                    resolve_inspect_inbox_mls_group(&cfg, &mut st, group_id, msg_id, reply, false)
+                        .await;
                 }
                 GroupWatchCmd::FinishOnce(reply) => {
                     let _ = reply.send(());
@@ -1683,6 +1817,8 @@ async fn process_one_group_attempt(
     st: &mut GroupsWatchState,
     group_id: &str,
     stop_rx: &tokio_watch::Receiver<bool>,
+    cmd_rx: &mut mpsc::Receiver<GroupWatchCmd>,
+    finish_reply: &mut Option<oneshot::Sender<()>>,
 ) -> GroupAttemptOutcome {
     let origin_key = normalize_origin_key(&cfg.opts.server_url);
     let target = MlsChatTarget::Channel {
@@ -2026,6 +2162,8 @@ async fn process_one_group_attempt(
                             page_group_id,
                         })
                         .await;
+                    st.in_flight_poll
+                        .insert((group_id.to_string(), mid.clone()));
                     pending_group_steps.push(PendingGroupStep::CoalescedDispatch(Box::new(
                         PendingGroupDispatch {
                             mid,
@@ -2040,26 +2178,149 @@ async fn process_one_group_attempt(
                     )));
                     continue;
                 }
+                if *stop_rx.borrow() {
+                    stopped_early = true;
+                    break;
+                }
                 let Some(debounce_wait) = cfg.rate_gate.try_acquire("on_group_message").await
                 else {
                     hit_rate_limit = true;
                     stopped_early = true;
                     break;
                 };
+                st.in_flight_poll
+                    .insert((group_id.to_string(), mid.clone()));
                 if !debounce_wait.is_zero() {
-                    tokio::time::sleep(debounce_wait).await;
+                    let mut stop_wait_rx = stop_rx.clone();
+                    let sleep_fut = tokio::time::sleep(debounce_wait);
+                    tokio::pin!(sleep_fut);
+                    let interrupted = loop {
+                        tokio::select! {
+                            biased;
+                            () = wait_for_group_stop(&mut stop_wait_rx) => break true,
+                            () = &mut sleep_fut => break false,
+                            maybe_cmd = cmd_rx.recv() => {
+                                match maybe_cmd {
+                                    Some(cmd) => {
+                                        handle_group_cmd(
+                                            cmd,
+                                            cfg,
+                                            st,
+                                            finish_reply,
+                                            true,
+                                            !*stop_rx.borrow(),
+                                        )
+                                        .await;
+                                    }
+                                    None => break true,
+                                }
+                            }
+                        }
+                    };
+                    if interrupted {
+                        st.in_flight_poll
+                            .remove(&(group_id.to_string(), mid.clone()));
+                        flush_deferred_inspects(cfg, st, false).await;
+                        stopped_early = true;
+                        break;
+                    }
                 }
-                let Ok(_permit) = cfg.sem.acquire().await else {
+                let permit_res = {
+                    let mut stop_wait_rx = stop_rx.clone();
+                    let sem_fut = Arc::clone(&cfg.sem).acquire_owned();
+                    tokio::pin!(sem_fut);
+                    loop {
+                        tokio::select! {
+                            biased;
+                            () = wait_for_group_stop(&mut stop_wait_rx) => break None,
+                            res = &mut sem_fut => break Some(res),
+                            maybe_cmd = cmd_rx.recv() => {
+                                match maybe_cmd {
+                                    Some(cmd) => {
+                                        handle_group_cmd(
+                                            cmd,
+                                            cfg,
+                                            st,
+                                            finish_reply,
+                                            true,
+                                            !*stop_rx.borrow(),
+                                        )
+                                        .await;
+                                    }
+                                    None => break None,
+                                }
+                            }
+                        }
+                    }
+                };
+                let Some(Ok(_permit)) = permit_res else {
+                    st.in_flight_poll
+                        .remove(&(group_id.to_string(), mid.clone()));
+                    flush_deferred_inspects(cfg, st, !*stop_rx.borrow()).await;
                     stopped_early = true;
                     break;
                 };
+                if *stop_rx.borrow() {
+                    st.in_flight_poll
+                        .remove(&(group_id.to_string(), mid.clone()));
+                    flush_deferred_inspects(cfg, st, false).await;
+                    stopped_early = true;
+                    break;
+                }
                 if is_expired_now() {
                     crate::cli_eprintln!(
                         "hgy watch: group message {mid} expired before callback dispatch; skipped"
                     );
                 } else {
                     delivered_any = true;
-                    if let Err(err) = dispatch_watch_route(&route, &payload).await
+                    let dispatch_outcome = {
+                        let mut stop_wait_rx = stop_rx.clone();
+                        let dispatch_fut = dispatch_watch_route(&route, &payload);
+                        tokio::pin!(dispatch_fut);
+                        let mut shutdown_cutoff: Option<std::pin::Pin<Box<tokio::time::Sleep>>> =
+                            (*stop_wait_rx.borrow())
+                                .then(|| Box::pin(tokio::time::sleep(Duration::from_secs(5))));
+                        loop {
+                            tokio::select! {
+                                biased;
+                                res = &mut dispatch_fut => break Some(res),
+                                () = wait_for_group_stop(&mut stop_wait_rx), if shutdown_cutoff.is_none() => {
+                                    shutdown_cutoff = Some(Box::pin(tokio::time::sleep(Duration::from_secs(5))));
+                                }
+                                () = async {
+                                    if let Some(ref mut sleep_box) = shutdown_cutoff {
+                                        sleep_box.as_mut().await;
+                                    }
+                                }, if shutdown_cutoff.is_some() => {
+                                    break None;
+                                }
+                                maybe_cmd = cmd_rx.recv() => {
+                                    match maybe_cmd {
+                                        Some(cmd) => {
+                                            handle_group_cmd(
+                                                cmd,
+                                                cfg,
+                                                st,
+                                                finish_reply,
+                                                true,
+                                                !*stop_rx.borrow(),
+                                            )
+                                            .await;
+                                        }
+                                        None => break None,
+                                    }
+                                }
+                            }
+                        }
+                    };
+                    let Some(dispatch_res) = dispatch_outcome else {
+                        st.in_flight_poll
+                            .remove(&(group_id.to_string(), mid.clone()));
+                        flush_deferred_inspects(cfg, st, false).await;
+                        stopped_early = true;
+                        break;
+                    };
+                    if let Err(err) = dispatch_res
                         && !persist_group_callback_failure_dlq(
                             cfg,
                             st,
@@ -2077,6 +2338,9 @@ async fn process_one_group_attempt(
                         )
                         .await
                     {
+                        st.in_flight_poll
+                            .remove(&(group_id.to_string(), mid.clone()));
+                        flush_deferred_inspects(cfg, st, !*stop_rx.borrow()).await;
                         stopped_early = true;
                         break;
                     }
@@ -2102,26 +2366,34 @@ async fn process_one_group_attempt(
                 break;
             }
 
+            let hold = hold
+                || st
+                    .min_in_flight_raw_for_group(group_id)
+                    .is_some_and(|min_raw| {
+                        parse_typed_id(IdKind::Event, &mid).is_ok_and(|raw| raw >= min_raw)
+                    });
             let entry = st.cursors.entry(group_id.to_string()).or_default();
             let changed = if hold {
                 entry.record_above_handled(&mid)
             } else {
                 entry.advance_last_msg_id(&mid)
             };
+            st.in_flight_poll
+                .remove(&(group_id.to_string(), mid.clone()));
             if changed {
-                if let Err(e) = save_groups_cursor(
-                    &cfg.watch_cfg.groups_cursor_path,
-                    &cfg.opts.server_url,
-                    &cfg.agent_id,
-                    &cfg.device_id,
-                    &st.cursors,
-                ) {
-                    crate::cli_eprintln!("hgy watch: failed saving groups cursor: {e}");
-                    cursor_dirty = true;
+                if persist_groups_cursor_or_revert(cfg, st) {
+                    cursor_dirty = false;
                 } else {
                     cursor_dirty = false;
+                    stopped_early = true;
+                    flush_deferred_inspects(cfg, st, !*stop_rx.borrow()).await;
+                    if let (Some(coalescer), Some(pid)) = (&cfg.coalescer, page_group_id) {
+                        coalescer.cancel_page_group(pid).await;
+                    }
+                    break;
                 }
             }
+            flush_deferred_inspects(cfg, st, !*stop_rx.borrow()).await;
         }
 
         for step in pending_group_steps {
@@ -2131,6 +2403,12 @@ async fn process_one_group_attempt(
                     hold,
                     only_advance_if_not_hold,
                 } => {
+                    let hold = hold
+                        || st
+                            .min_in_flight_raw_for_group(group_id)
+                            .is_some_and(|min_raw| {
+                                parse_typed_id(IdKind::Event, &mid).is_ok_and(|raw| raw >= min_raw)
+                            });
                     let entry = st.cursors.entry(group_id.to_string()).or_default();
                     let changed = if only_advance_if_not_hold {
                         !hold && entry.advance_last_msg_id(&mid)
@@ -2154,9 +2432,35 @@ async fn process_one_group_attempt(
                         payload,
                         rx,
                     } = *dispatch;
-                    let outcome = rx
-                        .await
-                        .unwrap_or(CoalesceDispatchOutcome::ShutdownCancelled);
+                    let outcome = {
+                        tokio::pin!(rx);
+                        loop {
+                            tokio::select! {
+                                biased;
+                                res = &mut rx => {
+                                    break res.unwrap_or(CoalesceDispatchOutcome::ShutdownCancelled);
+                                }
+                                maybe_cmd = cmd_rx.recv() => {
+                                    match maybe_cmd {
+                                        Some(cmd) => {
+                                            handle_group_cmd(
+                                                cmd,
+                                                cfg,
+                                                st,
+                                                finish_reply,
+                                                true,
+                                                !*stop_rx.borrow(),
+                                            )
+                                            .await;
+                                        }
+                                        None => {
+                                            break CoalesceDispatchOutcome::ShutdownCancelled;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    };
                     match outcome {
                         CoalesceDispatchOutcome::RateLimited => {
                             hit_rate_limit = true;
@@ -2233,29 +2537,39 @@ async fn process_one_group_attempt(
                             }
                         }
                     }
+                    let hold = hold
+                        || st
+                            .min_in_flight_raw_for_group(group_id)
+                            .is_some_and(|min_raw| {
+                                parse_typed_id(IdKind::Event, &mid).is_ok_and(|raw| raw >= min_raw)
+                            });
                     let entry = st.cursors.entry(group_id.to_string()).or_default();
                     let changed = if hold {
                         entry.record_above_handled(&mid)
                     } else {
                         entry.advance_last_msg_id(&mid)
                     };
+                    st.in_flight_poll
+                        .remove(&(group_id.to_string(), mid.clone()));
                     if changed {
-                        if let Err(e) = save_groups_cursor(
-                            &cfg.watch_cfg.groups_cursor_path,
-                            &cfg.opts.server_url,
-                            &cfg.agent_id,
-                            &cfg.device_id,
-                            &st.cursors,
-                        ) {
-                            crate::cli_eprintln!("hgy watch: failed saving groups cursor: {e}");
-                            cursor_dirty = true;
+                        if persist_groups_cursor_or_revert(cfg, st) {
+                            cursor_dirty = false;
                         } else {
                             cursor_dirty = false;
+                            stopped_early = true;
+                            flush_deferred_inspects(cfg, st, !*stop_rx.borrow()).await;
+                            if let (Some(coalescer), Some(pid)) = (&cfg.coalescer, page_group_id) {
+                                coalescer.cancel_page_group(pid).await;
+                            }
+                            break;
                         }
                     }
+                    flush_deferred_inspects(cfg, st, !*stop_rx.borrow()).await;
                 }
             }
         }
+        st.in_flight_poll.retain(|(g, _)| g != group_id);
+        flush_deferred_inspects(cfg, st, !*stop_rx.borrow()).await;
 
         // When the page completed cleanly with no set-aside barrier and no in-flight inbox copy
         // for this group, advance past filtered/reaction-only/empty tails to `effective_next_since`.
@@ -2271,16 +2585,11 @@ async fn process_one_group_attempt(
             }
         }
 
-        if cursor_dirty
-            && let Err(e) = save_groups_cursor(
-                &cfg.watch_cfg.groups_cursor_path,
-                &cfg.opts.server_url,
-                &cfg.agent_id,
-                &cfg.device_id,
-                &st.cursors,
-            )
-        {
-            crate::cli_eprintln!("hgy watch: failed saving groups cursor: {e}");
+        if cursor_dirty && !persist_groups_cursor_or_revert(cfg, st) {
+            stopped_early = true;
+            if let (Some(coalescer), Some(pid)) = (&cfg.coalescer, page_group_id) {
+                coalescer.cancel_page_group(pid).await;
+            }
         }
 
         // A targeted copy `hgy watch` claimed and is still sending stays kept: if the read here

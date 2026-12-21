@@ -425,6 +425,35 @@ async fn wait_for_shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
+async fn wait_for_shutdown_signal_value(
+    rx: &mut tokio_watch::Receiver<Option<Instant>>,
+) -> Instant {
+    loop {
+        if let Some(ts) = *rx.borrow_and_update() {
+            return ts;
+        }
+        if rx.changed().await.is_err() {
+            return Instant::now();
+        }
+    }
+}
+
+async fn wait_for_stop_flag(rx: &mut tokio_watch::Receiver<bool>) {
+    while !*rx.borrow_and_update() {
+        if rx.changed().await.is_err() {
+            break;
+        }
+    }
+}
+
+struct AbortJoinSetOnDrop(JoinSet<()>);
+
+impl Drop for AbortJoinSetOnDrop {
+    fn drop(&mut self) {
+        self.0.abort_all();
+    }
+}
+
 enum InboxHookTaskOutcome {
     Succeeded {
         burned_spool: Option<(String, String)>,
@@ -3723,8 +3752,12 @@ async fn cmd_watch_inner(
     let mut tracker = WatchAckTracker::default();
     let mut backoff_ms = MIN_RECONNECT_BACKOFF_MS;
 
+    let (shutdown_tx, mut shutdown_rx) = tokio_watch::channel::<Option<Instant>>(None);
+    let stop_tx_sig = stop_tx.clone();
+    let coalescer_sig = coalescer.clone();
+    let mut shutdown_set: JoinSet<()> = JoinSet::new();
     #[cfg(feature = "test-doubles")]
-    let shutdown_fut = async move {
+    shutdown_set.spawn(async move {
         if let Some(rx) = external_shutdown {
             tokio::select! {
                 _ = wait_for_shutdown_signal() => {}
@@ -3733,10 +3766,24 @@ async fn cmd_watch_inner(
         } else {
             wait_for_shutdown_signal().await;
         }
-    };
+        let sig_at = Instant::now();
+        let _ = shutdown_tx.send(Some(sig_at));
+        let _ = stop_tx_sig.send(true);
+        if let Some(c) = coalescer_sig {
+            c.begin_bounded_shutdown().await;
+        }
+    });
     #[cfg(not(feature = "test-doubles"))]
-    let shutdown_fut = wait_for_shutdown_signal();
-    tokio::pin!(shutdown_fut);
+    shutdown_set.spawn(async move {
+        wait_for_shutdown_signal().await;
+        let sig_at = Instant::now();
+        let _ = shutdown_tx.send(Some(sig_at));
+        let _ = stop_tx_sig.send(true);
+        if let Some(c) = coalescer_sig {
+            c.begin_bounded_shutdown().await;
+        }
+    });
+    let _shutdown_guard = AbortJoinSetOnDrop(shutdown_set);
 
     let mut exit_loop = false;
     let mut signaled_shutdown = false;
@@ -3744,6 +3791,10 @@ async fn cmd_watch_inner(
     let mut has_connected_once = false;
     let mut sse_clock_skew_warned = false;
     while !exit_loop {
+        if shutdown_rx.borrow().is_some() {
+            signaled_shutdown = true;
+            break;
+        }
         if reap_completed_callbacks(
             &mut join_set,
             &mut tracker,
@@ -3840,6 +3891,7 @@ async fn cmd_watch_inner(
                     &canonical_lanes,
                     exclude_silent,
                     true,
+                    *shutdown_rx.borrow(),
                 )
                 .await;
                 return Err(err);
@@ -3912,6 +3964,7 @@ async fn cmd_watch_inner(
                         &canonical_lanes,
                         exclude_silent,
                         true,
+                        *shutdown_rx.borrow(),
                     )
                     .await;
                     return Err(err);
@@ -3922,7 +3975,7 @@ async fn cmd_watch_inner(
 
         let stream_resp = tokio::select! {
             biased;
-            () = &mut shutdown_fut => {
+            _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => {
                 signaled_shutdown = true;
                 break;
             }
@@ -3984,6 +4037,7 @@ async fn cmd_watch_inner(
                                 &canonical_lanes,
                                 exclude_silent,
                                 true,
+                                *shutdown_rx.borrow(),
                             )
                             .await;
                             return Err(auth_err);
@@ -3992,7 +4046,7 @@ async fn cmd_watch_inner(
                         backoff_ms = (backoff_ms.saturating_mul(2)).min(MAX_RECONNECT_BACKOFF_MS);
                         tokio::select! {
                             biased;
-                            () = &mut shutdown_fut => {
+                            _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => {
                                 signaled_shutdown = true;
                                 break;
                             }
@@ -4042,6 +4096,7 @@ async fn cmd_watch_inner(
                         &canonical_lanes,
                         exclude_silent,
                         true,
+                        *shutdown_rx.borrow(),
                     )
                     .await;
                     return Err(err);
@@ -4050,7 +4105,7 @@ async fn cmd_watch_inner(
                 backoff_ms = (backoff_ms.saturating_mul(2)).min(MAX_RECONNECT_BACKOFF_MS);
                 tokio::select! {
                     biased;
-                    () = &mut shutdown_fut => {
+                    _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => {
                         signaled_shutdown = true;
                         break;
                     }
@@ -4137,6 +4192,7 @@ async fn cmd_watch_inner(
                             &canonical_lanes,
                             exclude_silent,
                             true,
+                            *shutdown_rx.borrow(),
                         )
                         .await;
                         return Err(CliError::local(
@@ -4163,6 +4219,7 @@ async fn cmd_watch_inner(
                             &canonical_lanes,
                             exclude_silent,
                             true,
+                            *shutdown_rx.borrow(),
                         )
                         .await;
                         return Err(CliError::local(
@@ -4264,7 +4321,7 @@ async fn cmd_watch_inner(
                 }
                 tokio::select! {
                     biased;
-                    () = &mut shutdown_fut => {
+                    _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => {
                         signaled_shutdown = true;
                         break;
                     }
@@ -4276,7 +4333,7 @@ async fn cmd_watch_inner(
             } else if once {
                 tokio::select! {
                     biased;
-                    () = &mut shutdown_fut => {
+                    _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => {
                         signaled_shutdown = true;
                         exit_loop = true;
                         break;
@@ -4319,7 +4376,7 @@ async fn cmd_watch_inner(
                 let idle_deadline = last_stream_activity + STREAM_READ_IDLE_TIMEOUT;
                 tokio::select! {
                     biased;
-                    () = &mut shutdown_fut => {
+                    _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => {
                         signaled_shutdown = true;
                         exit_loop = true;
                         break;
@@ -5876,7 +5933,7 @@ async fn cmd_watch_inner(
                                     Some(("watch pending callback queue full", "overflow")),
                                     None,
                                 )
-                            } else if coalescer.is_some() {
+                            } else if coalescer.is_some() || shutdown_rx.borrow().is_some() {
                                 (None, None)
                             } else if let Some(debounce_wait) =
                                 rate_gate.try_acquire(dec.route).await
@@ -5893,6 +5950,7 @@ async fn cmd_watch_inner(
                             };
                             if let Some((reason, dlq_label)) = overflow_reason {
                                 template.error = reason.into();
+                                template.failed_at_ms = now_unix_ms();
                                 match append_watch_dlq_with_retry(
                                     &watch_cfg.dead_letter_path,
                                     &template,
@@ -5999,8 +6057,10 @@ async fn cmd_watch_inner(
                                             && live_hook_unscreened.is_none()
                                             && !targeted_group_expiry
                                                 .is_some_and(|ctx| ctx.is_expired_at(wall_now_ms()))
+                                            && let Err(stdout_err) = write_watch_stdout(&payload)
                                         {
-                                            let _ = write_watch_stdout(&payload);
+                                            job_sidecars.stdout_broken_reason =
+                                                Some(stdout_err.to_string());
                                         }
                                         if let Some((gid, mid)) = claimed_group_msg.take() {
                                             let _ = await_group_msg_job_done(
@@ -6072,15 +6132,39 @@ async fn cmd_watch_inner(
                                         };
                                         (job_id, outcome)
                                     });
+                                } else if shutdown_rx.borrow().is_some() {
+                                    join_set.spawn(async move {
+                                        (job_id, WatchJobOutcome::ShutdownCancelled)
+                                    });
                                 } else {
                                     let sem_clone = Arc::clone(&sem);
                                     let payload_clone = payload.clone();
                                     let event_id_for_job = dec.event_id.clone();
+                                    let mut task_stop_rx = stop_rx.clone();
                                     let abort_handle = join_set.spawn(async move {
                                         if !debounce_wait.is_zero() {
-                                            tokio::time::sleep(debounce_wait).await;
+                                            tokio::select! {
+                                                biased;
+                                                () = wait_for_stop_flag(&mut task_stop_rx) => {
+                                                    return (
+                                                        job_id,
+                                                        WatchJobOutcome::ShutdownCancelled,
+                                                    );
+                                                }
+                                                () = tokio::time::sleep(debounce_wait) => {}
+                                            }
                                         }
-                                        let Ok(_permit) = sem_clone.acquire_owned().await else {
+                                        let permit = tokio::select! {
+                                            biased;
+                                            () = wait_for_stop_flag(&mut task_stop_rx) => {
+                                                return (
+                                                    job_id,
+                                                    WatchJobOutcome::ShutdownCancelled,
+                                                );
+                                            }
+                                            res = sem_clone.acquire_owned() => res,
+                                        };
+                                        let Ok(_permit) = permit else {
                                             return (
                                                 job_id,
                                                 WatchJobOutcome::Dispatched(Err(
@@ -6088,6 +6172,9 @@ async fn cmd_watch_inner(
                                                 )),
                                             );
                                         };
+                                        if *task_stop_rx.borrow() {
+                                            return (job_id, WatchJobOutcome::ShutdownCancelled);
+                                        }
                                         if targeted_group_expiry
                                             .is_some_and(TargetedGroupExpiryCtx::is_expired_now)
                                         {
@@ -6259,6 +6346,11 @@ async fn cmd_watch_inner(
                 }
             }
 
+            if shutdown_rx.borrow().is_some() {
+                signaled_shutdown = true;
+                exit_loop = true;
+            }
+
             // Reset the read-idle timer AFTER processing this frame batch so slow local
             // decrypt/filter work never falsely triggers a stream read-idle reconnect.
             last_stream_activity = Instant::now();
@@ -6299,12 +6391,16 @@ async fn cmd_watch_inner(
         backoff_ms = (backoff_ms.saturating_mul(2)).min(MAX_RECONNECT_BACKOFF_MS);
         tokio::select! {
             biased;
-            () = &mut shutdown_fut => {
+            _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => {
                 signaled_shutdown = true;
                 break;
             }
             () = tokio::time::sleep(wait) => {}
         }
+    }
+
+    if shutdown_rx.borrow().is_some() {
+        signaled_shutdown = true;
     }
 
     // For clean `--once` completion (no OS signal), first finish queued inbox callbacks (so any
@@ -6315,7 +6411,7 @@ async fn cmd_watch_inner(
         while !join_set.is_empty() {
             tokio::select! {
                 biased;
-                () = &mut shutdown_fut => {
+                _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => {
                     signaled_shutdown = true;
                     break;
                 }
@@ -6352,7 +6448,7 @@ async fn cmd_watch_inner(
                 {
                     tokio::select! {
                         biased;
-                        () = &mut shutdown_fut => { signaled_shutdown = true; }
+                        _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => { signaled_shutdown = true; }
                         _ = done_rx => {}
                     }
                 }
@@ -6362,7 +6458,7 @@ async fn cmd_watch_inner(
                 if tx.send(GroupWatchCmd::FinishOnce(done_tx)).await.is_ok() {
                     tokio::select! {
                         biased;
-                        () = &mut shutdown_fut => { signaled_shutdown = true; }
+                        _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => { signaled_shutdown = true; }
                         _ = done_rx => {}
                     }
                 }
@@ -6378,7 +6474,7 @@ async fn cmd_watch_inner(
         while !join_set.is_empty() {
             tokio::select! {
                 biased;
-                () = &mut shutdown_fut => {
+                _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => {
                     crate::cli_eprintln!("hgy watch: stopping, draining in-flight callbacks");
                     drain_and_flush(
                         &mut join_set,
@@ -6395,6 +6491,7 @@ async fn cmd_watch_inner(
                         &canonical_lanes,
                         exclude_silent,
                         true,
+                        *shutdown_rx.borrow(),
                     )
                     .await;
                     break;
@@ -6428,7 +6525,7 @@ async fn cmd_watch_inner(
         while !hb_set.is_empty() {
             tokio::select! {
                 biased;
-                () = &mut shutdown_fut => {
+                _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => {
                     hb_set.abort_all();
                     while hb_set.join_next().await.is_some() {}
                     break;
@@ -6466,6 +6563,7 @@ async fn cmd_watch_inner(
             &canonical_lanes,
             exclude_silent,
             true,
+            *shutdown_rx.borrow(),
         )
         .await;
     }
@@ -6630,6 +6728,77 @@ async fn ack_job_group_msg(
     false
 }
 
+async fn complete_rate_limited_expired_fallback(
+    job_id: u64,
+    entry: &WatchDlqEntry,
+    tracker: &mut WatchAckTracker,
+    sidecars: &mut WatchInFlightSidecars,
+) -> bool {
+    if let Some(sp) = sidecars.burned_spooled.remove(&job_id) {
+        sidecars.release_burned(vec![sp]).await;
+    }
+    let fallback_opt = sidecars.rate_limit_fallbacks.remove(&job_id);
+    let is_targeted_group = fallback_opt.as_ref().is_some_and(|fb| fb.is_targeted_group);
+    let is_live_hook_unscreened = fallback_opt
+        .as_ref()
+        .is_some_and(|fb| fb.is_live_hook_unscreened);
+    if is_targeted_group || is_live_hook_unscreened {
+        let what = if is_live_hook_unscreened {
+            "expired event with failed [post_decrypt]"
+        } else {
+            "expired targeted group message"
+        };
+        crate::cli_eprintln!(
+            "hgy watch: max_callbacks_per_min rate limit exceeded for {what} {}; omitted from DLQ and stdout",
+            entry.event_id
+        );
+        let _ = tracker.finish_not_persisted_done(job_id);
+        false
+    } else if fallback_opt
+        .as_ref()
+        .is_some_and(|fb| fb.stdout_already_mirrored)
+    {
+        crate::cli_eprintln!(
+            "hgy watch: max_callbacks_per_min rate limit exceeded for expired disappearing event {}; omitted from DLQ (already emitted via --stdout mirror)",
+            entry.event_id
+        );
+        let _ = tracker.finish_not_persisted_done(job_id);
+        false
+    } else {
+        let fallback_payload_opt = fallback_opt.map(|fb| fb.payload);
+        let stdout_err = if let Some(ref broken) = sidecars.stdout_broken_reason {
+            Some(broken.clone())
+        } else if let Some(ref fb_payload) = fallback_payload_opt {
+            match write_watch_stdout(fb_payload) {
+                Ok(()) => None,
+                Err(e) => {
+                    let err_str = e.to_string();
+                    sidecars.stdout_broken_reason = Some(err_str.clone());
+                    Some(err_str)
+                }
+            }
+        } else {
+            Some("missing rate-limited stdout fallback payload".to_string())
+        };
+        if let Some(err_str) = stdout_err {
+            crate::cli_eprintln!(
+                "hgy watch: failed stdout fallback for rate-limit expired event {}: {err_str}",
+                entry.event_id
+            );
+            tracker.stdout_write_failed = true;
+            tracker.fail_job_permanent_barrier(job_id);
+            true
+        } else {
+            crate::cli_eprintln!(
+                "hgy watch: max_callbacks_per_min rate limit exceeded for expired disappearing event {}; omitted from DLQ and delivering once on stdout",
+                entry.event_id
+            );
+            let _ = tracker.finish_not_persisted_done(job_id);
+            false
+        }
+    }
+}
+
 async fn complete_and_ack_job(
     job_id: u64,
     outcome: WatchJobOutcome,
@@ -6714,87 +6883,48 @@ async fn complete_and_ack_job(
             };
             entry.error = "max_callbacks_per_min rate limit exceeded".to_string();
             entry.failed_at_ms = now_unix_ms();
-            let mut fatal_stop = false;
-            match append_watch_dlq_with_retry(dlq_path, &entry).await {
-                Ok(append_out) if append_out.skipped_expired > 0 => {
-                    if let Some(sp) = sidecars.burned_spooled.remove(&job_id) {
-                        sidecars.release_burned(vec![sp]).await;
+            let mut fatal_stop = if crate::hooks_state::is_expired_dlq_entry_at_server_time(
+                &entry,
+                entry.failed_at_ms,
+                None,
+            ) {
+                complete_rate_limited_expired_fallback(job_id, &entry, tracker, sidecars).await
+            } else {
+                match append_watch_dlq_with_retry(dlq_path, &entry).await {
+                    Ok(append_out) if append_out.skipped_expired > 0 => {
+                        complete_rate_limited_expired_fallback(job_id, &entry, tracker, sidecars)
+                            .await
                     }
-                    let fallback_opt = sidecars.rate_limit_fallbacks.remove(&job_id);
-                    let is_targeted_group =
-                        fallback_opt.as_ref().is_some_and(|fb| fb.is_targeted_group);
-                    let is_live_hook_unscreened = fallback_opt
-                        .as_ref()
-                        .is_some_and(|fb| fb.is_live_hook_unscreened);
-                    if is_targeted_group || is_live_hook_unscreened {
-                        let what = if is_live_hook_unscreened {
-                            "expired event with failed [post_decrypt]"
-                        } else {
-                            "expired targeted group message"
-                        };
-                        crate::cli_eprintln!(
-                            "hgy watch: max_callbacks_per_min rate limit exceeded for {what} {}; omitted from DLQ and stdout",
-                            entry.event_id
-                        );
-                        let _ = tracker.finish_not_persisted_done(job_id);
-                    } else if fallback_opt
-                        .as_ref()
-                        .is_some_and(|fb| fb.stdout_already_mirrored)
-                    {
-                        crate::cli_eprintln!(
-                            "hgy watch: max_callbacks_per_min rate limit exceeded for expired disappearing event {}; omitted from DLQ (already emitted via --stdout mirror)",
-                            entry.event_id
-                        );
-                        let _ = tracker.finish_not_persisted_done(job_id);
-                    } else {
-                        let fallback_payload_opt = fallback_opt.map(|fb| fb.payload);
-                        let stdout_err = if let Some(ref broken) = sidecars.stdout_broken_reason {
-                            Some(broken.clone())
-                        } else if let Some(ref fb_payload) = fallback_payload_opt {
-                            match write_watch_stdout(fb_payload) {
-                                Ok(()) => None,
-                                Err(e) => {
-                                    let err_str = e.to_string();
-                                    sidecars.stdout_broken_reason = Some(err_str.clone());
-                                    Some(err_str)
-                                }
-                            }
-                        } else {
-                            Some("missing rate-limited stdout fallback payload".to_string())
-                        };
-                        if let Some(err_str) = stdout_err {
-                            crate::cli_eprintln!(
-                                "hgy watch: failed stdout fallback for rate-limit expired event {}: {err_str}",
-                                entry.event_id
-                            );
-                            tracker.stdout_write_failed = true;
-                            tracker.fail_job_permanent_barrier(job_id);
-                            fatal_stop = true;
-                        } else {
-                            crate::cli_eprintln!(
-                                "hgy watch: max_callbacks_per_min rate limit exceeded for expired disappearing event {}; omitted from DLQ and delivering once on stdout",
-                                entry.event_id
-                            );
-                            let _ = tracker.finish_not_persisted_done(job_id);
+                    Ok(append_out) => {
+                        sidecars.rate_limit_fallbacks.remove(&job_id);
+                        let dlq_state = tracker.finish_dlq_persisted(job_id, append_out.appended);
+                        if let Some(sp) = sidecars.burned_spooled.remove(&job_id)
+                            && dlq_state != CompleteJobDlqState::PersistedToDlq
+                        {
+                            sidecars.release_burned(vec![sp]).await;
                         }
+                        false
+                    }
+                    Err(dlq_err) => {
+                        crate::cli_eprintln!("hgy watch: failed writing rate-limit DLQ: {dlq_err}");
+                        if let Some(sp) = sidecars.burned_spooled.remove(&job_id) {
+                            sidecars.release_burned(vec![sp]).await;
+                        }
+                        if let Some(fb) = sidecars.rate_limit_fallbacks.remove(&job_id)
+                            && sidecars.stdout_broken_reason.is_none()
+                            && !fb.is_targeted_group
+                            && !fb.is_live_hook_unscreened
+                            && !fb.stdout_already_mirrored
+                            && let Err(e) = write_watch_stdout(&fb.payload)
+                        {
+                            sidecars.stdout_broken_reason = Some(e.to_string());
+                        }
+                        tracker.dlq_write_failed = true;
+                        tracker.fail_job_permanent_barrier(job_id);
+                        true
                     }
                 }
-                Ok(append_out) => {
-                    sidecars.rate_limit_fallbacks.remove(&job_id);
-                    let dlq_state = tracker.finish_dlq_persisted(job_id, append_out.appended);
-                    if let Some(sp) = sidecars.burned_spooled.remove(&job_id)
-                        && dlq_state != CompleteJobDlqState::PersistedToDlq
-                    {
-                        sidecars.release_burned(vec![sp]).await;
-                    }
-                }
-                Err(dlq_err) => {
-                    sidecars.rate_limit_fallbacks.remove(&job_id);
-                    crate::cli_eprintln!("hgy watch: failed writing rate-limit DLQ: {dlq_err}");
-                    tracker.record_dlq_write_failure(job_id, entry);
-                    fatal_stop = true;
-                }
-            }
+            };
             fatal_stop |= ack_job_group_msg(job_id, tracker, sidecars, groups_tx).await;
             fatal_stop
         }
@@ -6855,6 +6985,7 @@ async fn drain_and_flush(
     canonical_lanes: &[String],
     exclude_silent: bool,
     bound_timeout: bool,
+    shutdown_started_at: Option<Instant>,
 ) {
     if bound_timeout && let Some(ref c) = coalescer {
         // Cancel open, debounced, and permit-waiting coalescer bursts right away so bounded
@@ -6885,7 +7016,14 @@ async fn drain_and_flush(
         }
     };
     if bound_timeout {
-        let _ = tokio::time::timeout(SHUTDOWN_DRAIN_TIMEOUT, drain_fut).await;
+        let drain_timeout = shutdown_started_at.map_or(SHUTDOWN_DRAIN_TIMEOUT, |sig_at| {
+            SHUTDOWN_DRAIN_TIMEOUT.saturating_sub(sig_at.elapsed())
+        });
+        if !drain_timeout.is_zero() {
+            let _ = tokio::time::timeout(drain_timeout, drain_fut).await;
+        } else {
+            drop(drain_fut);
+        }
     } else {
         drain_fut.await;
     }

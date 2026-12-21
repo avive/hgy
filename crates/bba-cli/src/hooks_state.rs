@@ -2438,6 +2438,16 @@ pub fn append_watch_dlq_entries(
             skipped_expired: 0,
         });
     }
+    let pre_lock_now_ms = dlq_now_unix_ms();
+    if new_entries
+        .iter()
+        .all(|entry| is_expired_dlq_entry(entry, pre_lock_now_ms))
+    {
+        return Ok(WatchDlqAppendOutcome {
+            appended: 0,
+            skipped_expired: new_entries.len(),
+        });
+    }
     with_private_file_lock(path, || {
         let now_ms = dlq_now_unix_ms();
         let existing_raw = read_watch_dlq_unlocked(path)?;

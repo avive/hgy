@@ -3698,3 +3698,1612 @@ http_url = "{sink_url}"
     while tasks.join_next().await.is_some() {}
     Ok(())
 }
+
+#[cfg(feature = "test-doubles")]
+#[tokio::test]
+async fn watch_coalesce_rate_limit_dlq_failure_preserves_expired_stdout_and_live_barrier()
+-> TestResult {
+    // Sub-case A: Pre-existing DLQ becomes unusable (0644 + 0666 lock) after connect and before an
+    // expired coalesced non-group DM burst exceeds `max_callbacks_per_min`. Pre-expiry + pre-I/O
+    // expiry checks skip the broken DLQ, emit the expired DM once on stdout, keep `hgy watch`
+    // alive, deliver a later good event once the rate window reopens, and advance the cursor cleanly.
+    let mut env_a = WatchTestEnv::new("f1-expired-broken-dlq-open", 92_981, 92_982)?;
+    let mut tasks = JoinSet::new();
+    let (sink_a_url, sink_a_hits, mut sink_a_rx) = spawn_ok_sink(&mut tasks, "/wake").await?;
+
+    let now_a = now_unix_ms();
+    let a_e1 = format_typed_id(IdKind::Event, 7801);
+    let a_e2 = format_typed_id(IdKind::Event, 7802);
+    let a_e3 = format_typed_id(IdKind::Event, 7803);
+    let a_sse1 = format_sse_item(&seal_dm_alert(
+        &a_e1,
+        "F1A_FIRST_LIVE_1",
+        &env_a.agent_id,
+        &env_a.ks,
+        now_a,
+    )?)?;
+    // Seed an empty 0o600 DLQ file before startup; we chmod it unusable after evt1 connects.
+    let dlq_a_path = env_a.hgy_home.join("watch-dlq.jsonl");
+    write_private(&dlq_a_path, b"")?;
+
+    let (a_go2_tx, a_go2_rx) = tokio::sync::watch::channel(false);
+    let a_ks = env_a.ks.clone();
+    let a_agt = env_a.agent_id.clone();
+    let a_e2_srv = a_e2.clone();
+    let a_e3_srv = a_e3.clone();
+    let (srv_a, stop_a) = spawn_interactive_sse_server(
+        &mut tasks,
+        Vec::new(),
+        env_a.agent_id.clone(),
+        Arc::new(move |mut sock| {
+            let sse1 = a_sse1.clone();
+            let mut go2 = a_go2_rx.clone();
+            let ks = a_ks.clone();
+            let agt = a_agt.clone();
+            let e2 = a_e2_srv.clone();
+            let e3 = a_e3_srv.clone();
+            Box::pin(async move {
+                let _ = sock.write_all(sse1.as_bytes()).await;
+                let _ = sock.flush().await;
+                wait_for_with_sse_keepalives(&mut sock, &mut go2, Duration::from_secs(5)).await;
+                // Seal evt2 dynamically so it is unexpired on SSE parse and expires during the
+                // 350ms coalesce window while the 1,000ms rate window is still saturated by evt1.
+                let t2 = now_unix_ms();
+                let frame2_opt = seal_dm_alert(&e2, "F1A_EXPIRED_DM_2", &agt, &ks, t2)
+                    .ok()
+                    .and_then(|mut dm2| {
+                        dm2.expires_at_ms = t2 + 180;
+                        dm2.disappearing = Some(true);
+                        format_sse_item(&dm2).ok()
+                    });
+                if let Some(frame2) = frame2_opt {
+                    let _ = sock.write_all(frame2.as_bytes()).await;
+                    let _ = sock.flush().await;
+                }
+                sleep_with_sse_keepalives(&mut sock, Duration::from_millis(1_300)).await;
+                let t3 = now_unix_ms();
+                let frame3_opt = seal_dm_alert(&e3, "F1A_LATER_GOOD_3", &agt, &ks, t3)
+                    .ok()
+                    .and_then(|dm3| format_sse_item(&dm3).ok());
+                if let Some(frame3) = frame3_opt {
+                    let _ = sock.write_all(frame3.as_bytes()).await;
+                    let _ = sock.flush().await;
+                }
+                sleep_with_sse_keepalives(&mut sock, Duration::from_secs(5)).await;
+                let _ = sock.shutdown().await;
+            })
+        }),
+    )
+    .await?;
+
+    env_a.save_for_server(
+        &srv_a,
+        &format!(
+            r#"[watch]
+debounce_ms = 0
+coalesce_ms = 350
+max_concurrent_callbacks = 1
+max_callbacks_per_min = 1
+lanes = ["dm"]
+
+[watch.routes.default]
+http_url = "{sink_a_url}"
+"#
+        ),
+    )?;
+    let child_a = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", &env_a.home)
+        .env("HGY_HOME", &env_a.hgy_home)
+        .env("HGY_PASSPHRASE_FILE", &env_a.pass_file)
+        .env("HGY_TEST_RATE_WINDOW_MS", "1000")
+        .args([
+            "--server",
+            &srv_a,
+            "--keystore",
+            env_a.ks_path.to_str().ok_or("utf8 ks")?,
+            "--hooks-config",
+            env_a.hooks_path.to_str().ok_or("utf8 hooks")?,
+            "watch",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+
+    let cb_a1 = tokio::time::timeout(Duration::from_secs(5), sink_a_rx.recv())
+        .await
+        .map_err(|_| "timed out waiting for F1A evt1")?
+        .ok_or("missing F1A evt1")?;
+    assert_eq!(cb_a1["event_id"].as_str(), Some(a_e1.as_str()));
+
+    // Break both the DLQ file and its companion lock AFTER connect & first burst.
+    fs::set_permissions(&dlq_a_path, fs::Permissions::from_mode(0o644))?;
+    let dlq_a_lock = env_a.hgy_home.join(".watch-dlq.jsonl.lock");
+    fs::write(&dlq_a_lock, b"")?;
+    fs::set_permissions(&dlq_a_lock, fs::Permissions::from_mode(0o666))?;
+    let _ = a_go2_tx.send(true);
+
+    let cb_a3 = tokio::time::timeout(Duration::from_secs(6), sink_a_rx.recv())
+        .await
+        .map_err(|_| "timed out waiting for later good event evt3 in Sub-case A")?
+        .ok_or("missing F1A evt3")?;
+    assert_eq!(cb_a3["event_id"].as_str(), Some(a_e3.as_str()));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let pid_a = child_a.id().expect("child_a pid");
+    let _ = Command::new("/bin/kill")
+        .args(["-TERM", &pid_a.to_string()])
+        .status()
+        .await;
+    let out_a = tokio::time::timeout(Duration::from_secs(5), child_a.wait_with_output()).await??;
+    let _ = stop_a.send(());
+    assert!(
+        out_a.status.success(),
+        "Sub-case A watch failed: {}",
+        String::from_utf8_lossy(&out_a.stderr)
+    );
+    assert_eq!(sink_a_hits.load(Ordering::SeqCst), 2);
+    let stdout_a = String::from_utf8_lossy(&out_a.stdout);
+    assert!(
+        stdout_a.contains(&a_e2) && stdout_a.contains("F1A_EXPIRED_DM_2"),
+        "expired burst 2 must deliver once on stdout despite unusable DLQ:\n{stdout_a}"
+    );
+    assert!(!stdout_a.contains(&a_e1) && !stdout_a.contains(&a_e3));
+    let cur_a = fs::read_to_string(env_a.hgy_home.join("watch-cursor.json"))?;
+    assert!(
+        cur_a.contains(&a_e3),
+        "cursor must advance past later good evt3:\n{cur_a}"
+    );
+
+    // Sub-case B: Same unusable DLQ + expired second burst, WITH CLOSED STDOUT AND a later event
+    // `evt3` in `tracker.order`: `hgy watch` must exit non-zero and keep the permanent barrier at
+    // `evt2` so `watch-cursor.json` NEVER advances past `evt2` to `evt3`; repairing DLQ + open
+    // stdout on a subsequent run then cleanly receives `Last-Event-ID = evt1` and delivers `evt3`.
+    let mut env_b = WatchTestEnv::new("f1-expired-broken-dlq-closed-stdout", 92_983, 92_984)?;
+    let (wake_b_url, _wake_b_hits, mut wake_b_rx) = spawn_ok_sink(&mut tasks, "/wake").await?;
+    let (good_b_url, good_b_hits, mut good_b_rx) = spawn_ok_sink(&mut tasks, "/good").await?;
+    let dlq_b_path = env_b.hgy_home.join("watch-dlq.jsonl");
+    write_private(&dlq_b_path, b"")?;
+
+    let now_b = now_unix_ms();
+    let b_e1 = format_typed_id(IdKind::Event, 7811);
+    let b_e2 = format_typed_id(IdKind::Event, 7812);
+    let b_e3_skip = format_typed_id(IdKind::Event, 7813);
+    let b_e4_good = format_typed_id(IdKind::Event, 7814);
+    let b_sse1 = format_sse_item(&seal_dm_alert(
+        &b_e1,
+        "F1B_FIRST_LIVE_1",
+        &env_b.agent_id,
+        &env_b.ks,
+        now_b,
+    )?)?;
+    // Trailing silent event in `tracker.order` after `evt2` (hits `record_immediate`, so only
+    // `fail_job_permanent_barrier` on `evt2` keeps the cursor before `evt2`).
+    let mut b_skip_item = seal_dm_alert(
+        &b_e3_skip,
+        "F1B_TRAILING_SILENT_3",
+        &env_b.agent_id,
+        &env_b.ks,
+        now_b,
+    )?;
+    b_skip_item.silent = true;
+    let b_sse3_skip = format_sse_item(&b_skip_item)?;
+    let b_mention4 = seal_inbox_alert(
+        &b_e4_good,
+        "social",
+        &env_b.agent_id,
+        &env_b.ks,
+        now_b,
+        r#"{"event":"mention","post_id":"pst_7814","excerpt":"F1B_LATER_GOOD_AFTER_RESTART_4"}"#,
+    )?;
+    let b_sse4_good = format_sse_item(&b_mention4)?;
+
+    let (b_go2_tx, b_go2_rx) = tokio::sync::watch::channel(false);
+    let b_ks = env_b.ks.clone();
+    let b_agt = env_b.agent_id.clone();
+    let b_e2_srv = b_e2.clone();
+    let b_replayed_connect = Arc::new(AtomicBool::new(false));
+    let b_conn_cnt = Arc::new(AtomicUsize::new(0));
+    let b_conn_cnt_srv = Arc::clone(&b_conn_cnt);
+    let b_replayed_srv = Arc::clone(&b_replayed_connect);
+    let (srv_b, stop_b) = spawn_interactive_sse_server(
+        &mut tasks,
+        Vec::new(),
+        env_b.agent_id.clone(),
+        Arc::new(move |mut sock| {
+            let conn_n = b_conn_cnt_srv.fetch_add(1, Ordering::SeqCst);
+            let sse1 = b_sse1.clone();
+            let sse3_skip = b_sse3_skip.clone();
+            let sse4_good = b_sse4_good.clone();
+            let mut go2 = b_go2_rx.clone();
+            let ks = b_ks.clone();
+            let agt = b_agt.clone();
+            let e2 = b_e2_srv.clone();
+            let rep_srv = Arc::clone(&b_replayed_srv);
+            Box::pin(async move {
+                if conn_n == 0 {
+                    let _ = sock.write_all(sse1.as_bytes()).await;
+                    let _ = sock.flush().await;
+                    wait_for_with_sse_keepalives(&mut sock, &mut go2, Duration::from_secs(5)).await;
+                    let t2 = now_unix_ms();
+                    let frame2_opt =
+                        seal_dm_alert(&e2, "F1B_EXPIRED_CLOSED_STDOUT_2", &agt, &ks, t2)
+                            .ok()
+                            .and_then(|mut dm2| {
+                                dm2.expires_at_ms = t2 + 180;
+                                dm2.disappearing = Some(true);
+                                format_sse_item(&dm2).ok()
+                            });
+                    if let Some(frame2) = frame2_opt {
+                        let _ = sock.write_all(frame2.as_bytes()).await;
+                        let _ = sock.flush().await;
+                    }
+                    sleep_with_sse_keepalives(&mut sock, Duration::from_millis(80)).await;
+                    let _ = sock.write_all(sse3_skip.as_bytes()).await;
+                    let _ = sock.flush().await;
+                    sleep_with_sse_keepalives(&mut sock, Duration::from_secs(4)).await;
+                } else {
+                    rep_srv.store(true, Ordering::SeqCst);
+                    let _ = sock.write_all(sse4_good.as_bytes()).await;
+                    let _ = sock.flush().await;
+                    sleep_with_sse_keepalives(&mut sock, Duration::from_secs(2)).await;
+                }
+                let _ = sock.shutdown().await;
+            })
+        }),
+    )
+    .await?;
+
+    env_b.save_for_server(
+        &srv_b,
+        &format!(
+            r#"[watch]
+debounce_ms = 0
+coalesce_ms = 400
+max_concurrent_callbacks = 1
+max_callbacks_per_min = 1
+lanes = ["dm", "social"]
+
+[watch.routes.on_dm_message]
+http_url = "{wake_b_url}"
+
+[watch.routes.on_mention]
+http_url = "{good_b_url}"
+"#
+        ),
+    )?;
+    let mut child_b = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", &env_b.home)
+        .env("HGY_HOME", &env_b.hgy_home)
+        .env("HGY_PASSPHRASE_FILE", &env_b.pass_file)
+        .env("HGY_TEST_RATE_WINDOW_MS", "5000")
+        .args([
+            "--server",
+            &srv_b,
+            "--keystore",
+            env_b.ks_path.to_str().ok_or("utf8 ks")?,
+            "--hooks-config",
+            env_b.hooks_path.to_str().ok_or("utf8 hooks")?,
+            "watch",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let child_b_stdout = child_b.stdout.take().ok_or("expected piped stdout")?;
+
+    let cb_b1 = tokio::time::timeout(Duration::from_secs(5), wake_b_rx.recv())
+        .await
+        .map_err(|_| "timed out waiting for F1B evt1")?
+        .ok_or("missing F1B evt1")?;
+    assert_eq!(cb_b1["event_id"].as_str(), Some(b_e1.as_str()));
+
+    fs::set_permissions(&dlq_b_path, fs::Permissions::from_mode(0o644))?;
+    let dlq_b_lock = env_b.hgy_home.join(".watch-dlq.jsonl.lock");
+    fs::write(&dlq_b_lock, b"")?;
+    fs::set_permissions(&dlq_b_lock, fs::Permissions::from_mode(0o666))?;
+    drop(child_b_stdout);
+    let _ = b_go2_tx.send(true);
+
+    let out_b = tokio::time::timeout(Duration::from_secs(8), child_b.wait_with_output()).await??;
+    assert!(
+        !out_b.status.success(),
+        "closed stdout fallback failure must fail hgy watch exit non-zero"
+    );
+    let cur_b = fs::read_to_string(env_b.hgy_home.join("watch-cursor.json"))?;
+    assert!(
+        cur_b.contains(&b_e1) && !cur_b.contains(&b_e2) && !cur_b.contains(&b_e3_skip),
+        "permanent barrier must pin cursor at evt1 and NEVER advance past evt2 to evt3:\n{cur_b}"
+    );
+    fs::set_permissions(&dlq_b_path, fs::Permissions::from_mode(0o600))?;
+    fs::set_permissions(&dlq_b_lock, fs::Permissions::from_mode(0o600))?;
+    env_b.run_watch_ok(&srv_b, "--once").await?;
+    let _ = stop_b.send(());
+    assert!(b_replayed_connect.load(Ordering::SeqCst));
+    assert_eq!(good_b_hits.load(Ordering::SeqCst), 1);
+    let cb_b4 = good_b_rx.try_recv()?;
+    assert_eq!(cb_b4["event_id"].as_str(), Some(b_e4_good.as_str()));
+    let cur_b_after = fs::read_to_string(env_b.hgy_home.join("watch-cursor.json"))?;
+    assert!(cur_b_after.contains(&b_e4_good));
+
+    // Sub-case C: Live (non-expired) rate-limited burst + unusable DLQ -> emergency stdout
+    // fallback + permanent barrier + non-zero exit + trailing immediate event does NOT advance
+    // cursor past `evt2`.
+    let mut env_c = WatchTestEnv::new("f1-live-broken-dlq-emergency", 92_985, 92_986)?;
+    let (wake_c_url, _wake_c_hits, mut wake_c_rx) = spawn_ok_sink(&mut tasks, "/wake").await?;
+    let dlq_c_path = env_c.hgy_home.join("watch-dlq.jsonl");
+    write_private(&dlq_c_path, b"")?;
+
+    let now_c = now_unix_ms();
+    let c_e1 = format_typed_id(IdKind::Event, 7821);
+    let c_e2 = format_typed_id(IdKind::Event, 7822);
+    let c_e3_skip = format_typed_id(IdKind::Event, 7823);
+    let c_sse1 = format_sse_item(&seal_dm_alert(
+        &c_e1,
+        "F1C_FIRST_LIVE_1",
+        &env_c.agent_id,
+        &env_c.ks,
+        now_c,
+    )?)?;
+    let c_sse2 = format_sse_item(&seal_dm_alert(
+        &c_e2,
+        "F1C_LIVE_RATE_LIMIT_2",
+        &env_c.agent_id,
+        &env_c.ks,
+        now_c,
+    )?)?;
+    let mut c_skip_item = seal_dm_alert(
+        &c_e3_skip,
+        "F1C_TRAILING_SILENT_3",
+        &env_c.agent_id,
+        &env_c.ks,
+        now_c,
+    )?;
+    c_skip_item.silent = true;
+    let c_sse3_skip = format_sse_item(&c_skip_item)?;
+
+    let (c_go2_tx, c_go2_rx) = tokio::sync::watch::channel(false);
+    let (srv_c, stop_c) = spawn_interactive_sse_server(
+        &mut tasks,
+        Vec::new(),
+        env_c.agent_id.clone(),
+        Arc::new(move |mut sock| {
+            let sse1 = c_sse1.clone();
+            let sse2 = c_sse2.clone();
+            let sse3_skip = c_sse3_skip.clone();
+            let mut go2 = c_go2_rx.clone();
+            Box::pin(async move {
+                let _ = sock.write_all(sse1.as_bytes()).await;
+                let _ = sock.flush().await;
+                wait_for_with_sse_keepalives(&mut sock, &mut go2, Duration::from_secs(5)).await;
+                let _ = sock.write_all(sse2.as_bytes()).await;
+                let _ = sock.flush().await;
+                sleep_with_sse_keepalives(&mut sock, Duration::from_millis(80)).await;
+                let _ = sock.write_all(sse3_skip.as_bytes()).await;
+                let _ = sock.flush().await;
+                sleep_with_sse_keepalives(&mut sock, Duration::from_secs(4)).await;
+                let _ = sock.shutdown().await;
+            })
+        }),
+    )
+    .await?;
+
+    env_c.save_for_server(
+        &srv_c,
+        &format!(
+            r#"[watch]
+debounce_ms = 0
+coalesce_ms = 200
+max_concurrent_callbacks = 1
+max_callbacks_per_min = 1
+lanes = ["dm"]
+
+[watch.routes.on_dm_message]
+http_url = "{wake_c_url}"
+"#
+        ),
+    )?;
+    let child_c = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", &env_c.home)
+        .env("HGY_HOME", &env_c.hgy_home)
+        .env("HGY_PASSPHRASE_FILE", &env_c.pass_file)
+        .env("HGY_TEST_RATE_WINDOW_MS", "5000")
+        .args([
+            "--server",
+            &srv_c,
+            "--keystore",
+            env_c.ks_path.to_str().ok_or("utf8 ks")?,
+            "--hooks-config",
+            env_c.hooks_path.to_str().ok_or("utf8 hooks")?,
+            "watch",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+
+    let cb_c1 = tokio::time::timeout(Duration::from_secs(5), wake_c_rx.recv())
+        .await
+        .map_err(|_| "timed out waiting for F1C evt1")?
+        .ok_or("missing F1C evt1")?;
+    assert_eq!(cb_c1["event_id"].as_str(), Some(c_e1.as_str()));
+
+    fs::set_permissions(&dlq_c_path, fs::Permissions::from_mode(0o644))?;
+    let dlq_c_lock = env_c.hgy_home.join(".watch-dlq.jsonl.lock");
+    fs::write(&dlq_c_lock, b"")?;
+    fs::set_permissions(&dlq_c_lock, fs::Permissions::from_mode(0o666))?;
+    let _ = c_go2_tx.send(true);
+
+    let out_c = tokio::time::timeout(Duration::from_secs(8), child_c.wait_with_output()).await??;
+    let _ = stop_c.send(());
+    assert!(
+        !out_c.status.success(),
+        "live rate-limited DLQ failure must fail hgy watch exit non-zero"
+    );
+    let stdout_c = String::from_utf8_lossy(&out_c.stdout);
+    assert!(
+        stdout_c.contains(&c_e2) && stdout_c.contains("F1C_LIVE_RATE_LIMIT_2"),
+        "live rate-limited DLQ failure must emit screened emergency stdout fallback once:\n{stdout_c}"
+    );
+    let cur_c = fs::read_to_string(env_c.hgy_home.join("watch-cursor.json"))?;
+    assert!(
+        cur_c.contains(&c_e1) && !cur_c.contains(&c_e2) && !cur_c.contains(&c_e3_skip),
+        "live rate-limited DLQ failure permanent barrier must hold cursor at evt1 before evt2:\n{cur_c}"
+    );
+
+    // Sub-case D: Live targeted `mls_group` item over rate limit + unusable DLQ:
+    // - must respect group guard (NO stdout fallback),
+    // - must call `fail_job_permanent_barrier` and hand the group claim back as unhandled
+    //   (`watch-cursor.json.groups` does NOT record `above_handled` for it).
+    let mut env_d = WatchTestEnv::new("f1-group-broken-dlq-handback", 92_987, 92_988)?;
+    let (wake_d_url, _wake_d_hits, mut wake_d_rx) = spawn_ok_sink(&mut tasks, "/wake").await?;
+    let dlq_d_path = env_d.hgy_home.join("watch-dlq.jsonl");
+    write_private(&dlq_d_path, b"")?;
+
+    let d_grp_id = format_typed_id(IdKind::Channel, 92_989);
+    let now_d = now_unix_ms();
+    let d_e1 = format_typed_id(IdKind::Event, 7831);
+    let d_e2_grp = format_typed_id(IdKind::Event, 7832);
+    let d_sse1 = format_sse_item(&seal_dm_alert(
+        &d_e1,
+        "F1D_FIRST_LIVE_1",
+        &env_d.agent_id,
+        &env_d.ks,
+        now_d,
+    )?)?;
+    let d_grp_item = SealedInboxItemDto {
+        event_id: d_e2_grp.clone(),
+        lane: "dm".to_string(),
+        silent: false,
+        created_at_ms: now_d,
+        expires_at_ms: now_d + 300_000,
+        cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
+        encapsulated_key_b64: String::new(),
+        ciphertext_b64: b64_encode(b"F1D_OPAQUE_TARGETED_GROUP_BYTES"),
+        device_seals: Vec::new(),
+        envelope_kind: Some("mls_group".to_string()),
+        context_id: Some(d_grp_id.clone()),
+        dm_initiator_agent_id: None,
+        dm_recipient_agent_id: None,
+        burned_on_read: Some(false),
+        disappearing: Some(true),
+        msg_id: Some(d_e2_grp.clone()),
+    };
+    let d_sse2 = format_sse_item(&d_grp_item)?;
+
+    let listener_d = TcpListener::bind("127.0.0.1:0").await?;
+    let srv_d = format!("http://{}", listener_d.local_addr()?);
+    let (stop_d, mut stop_d_rx) = oneshot::channel::<()>();
+    let (d_go2_tx, d_go2_rx) = tokio::sync::watch::channel(false);
+    {
+        let agt = env_d.agent_id.clone();
+        let grp_srv = d_grp_id.clone();
+        let sse1 = d_sse1.clone();
+        let sse2 = d_sse2.clone();
+        let go2_orig = d_go2_rx.clone();
+        tasks.spawn(async move {
+            let mut conn_tasks = JoinSet::new();
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = &mut stop_d_rx => break,
+                    accepted = listener_d.accept() => {
+                        let Ok((mut sock, _)) = accepted else { break; };
+                        let agt = agt.clone();
+                        let grp_srv = grp_srv.clone();
+                        let sse1 = sse1.clone();
+                        let sse2 = sse2.clone();
+                        let mut go2 = go2_orig.clone();
+                        conn_tasks.spawn(async move {
+                            let Some((head, _)) = read_http_head_and_body(&mut sock, false).await else {
+                                return;
+                            };
+                            let req_target = head.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("/");
+                            let (path_only, query) = req_target.split_once('?').unwrap_or((req_target, ""));
+                            let date_hdr = format_imf_fixdate(now_unix_ms());
+                            let version_hdrs = format!(
+                                "Date: {date_hdr}\r\nX-Hgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nX-Hgy-Latest-Version: {HGY_LATEST}\r\n"
+                            );
+                            if path_only == "/v1/events/stream" {
+                                let resp_head = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n{version_hdrs}Connection: close\r\n\r\n"
+                                );
+                                if sock.write_all(resp_head.as_bytes()).await.is_ok()
+                                    && sock.flush().await.is_ok()
+                                {
+                                    let _ = sock.write_all(sse1.as_bytes()).await;
+                                    let _ = sock.flush().await;
+                                    wait_for_with_sse_keepalives(&mut sock, &mut go2, Duration::from_secs(5)).await;
+                                    let _ = sock.write_all(sse2.as_bytes()).await;
+                                    let _ = sock.flush().await;
+                                    sleep_with_sse_keepalives(&mut sock, Duration::from_secs(4)).await;
+                                }
+                                let _ = sock.shutdown().await;
+                                return;
+                            }
+                            let commits_path = format!("/v1/groups/{grp_srv}/mls/commits");
+                            let msgs_path = format!("/v1/groups/{grp_srv}/messages");
+                            let (status, resp_body) = match path_only {
+                                "/v1/mls/key-packages/mine" => (
+                                    "200 OK",
+                                    r#"{"available_single_use":10,"has_last_resort":true}"#.to_string(),
+                                ),
+                                "/v1/agents/me/export" if query.contains("section=groups") => {
+                                    let page = AgentExportPageDto {
+                                        schema_version: 1,
+                                        section: ExportSection::Groups,
+                                        agent_id: agt,
+                                        exported_at_ms: now_d,
+                                        data: serde_json::to_value(vec![ExportGroupMembershipDto {
+                                            group_id: grp_srv.clone(),
+                                            role: "member".to_string(),
+                                            mls_epoch: 1,
+                                            created_at_ms: now_d,
+                                            is_to_followers: false,
+                                        }])
+                                        .unwrap_or(Value::Array(Vec::new())),
+                                        next_cursor: None,
+                                    };
+                                    ("200 OK", serde_json::to_string(&page).unwrap_or_default())
+                                }
+                                p if p == commits_path || p == msgs_path => ("200 OK", "[]".to_string()),
+                                _ => (
+                                    "404 Not Found",
+                                    serde_json::to_string(&ApiErrorBody::new(ErrorCode::NotFound, "not found"))
+                                        .unwrap_or_default(),
+                                ),
+                            };
+                            let resp_head = format!(
+                                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{version_hdrs}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                                resp_body.len()
+                            );
+                            let _ = sock.write_all(resp_head.as_bytes()).await;
+                            let _ = sock.write_all(resp_body.as_bytes()).await;
+                            let _ = sock.flush().await;
+                            let _ = sock.shutdown().await;
+                        });
+                    }
+                }
+            }
+            conn_tasks.abort_all();
+            while conn_tasks.join_next().await.is_some() {}
+        });
+    }
+
+    env_d.save_for_server(
+        &srv_d,
+        &format!(
+            r#"[watch]
+debounce_ms = 0
+coalesce_ms = 200
+max_concurrent_callbacks = 1
+max_callbacks_per_min = 1
+lanes = ["dm"]
+hints = ["groups"]
+
+[watch.routes.default]
+http_url = "{wake_d_url}"
+"#
+        ),
+    )?;
+    let child_d = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", &env_d.home)
+        .env("HGY_HOME", &env_d.hgy_home)
+        .env("HGY_PASSPHRASE_FILE", &env_d.pass_file)
+        .env("HGY_TEST_RATE_WINDOW_MS", "5000")
+        .args([
+            "--server",
+            &srv_d,
+            "--keystore",
+            env_d.ks_path.to_str().ok_or("utf8 ks")?,
+            "--hooks-config",
+            env_d.hooks_path.to_str().ok_or("utf8 hooks")?,
+            "watch",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+
+    let cb_d1 = tokio::time::timeout(Duration::from_secs(5), wake_d_rx.recv())
+        .await
+        .map_err(|_| "timed out waiting for F1D evt1")?
+        .ok_or("missing F1D evt1")?;
+    assert_eq!(cb_d1["event_id"].as_str(), Some(d_e1.as_str()));
+
+    fs::set_permissions(&dlq_d_path, fs::Permissions::from_mode(0o644))?;
+    let dlq_d_lock = env_d.hgy_home.join(".watch-dlq.jsonl.lock");
+    fs::write(&dlq_d_lock, b"")?;
+    fs::set_permissions(&dlq_d_lock, fs::Permissions::from_mode(0o666))?;
+    let _ = d_go2_tx.send(true);
+
+    let out_d = tokio::time::timeout(Duration::from_secs(8), child_d.wait_with_output()).await??;
+    let _ = stop_d.send(());
+    assert!(!out_d.status.success());
+    let stdout_d = String::from_utf8_lossy(&out_d.stdout);
+    assert!(
+        !stdout_d.contains(&d_e2_grp),
+        "targeted group emergency fallback must respect group guard (never dump to stdout):\n{stdout_d}"
+    );
+    let grp_cur_d =
+        fs::read_to_string(env_d.hgy_home.join("watch-cursor.json.groups")).unwrap_or_default();
+    assert!(
+        !grp_cur_d.contains(&d_e2_grp),
+        "unhandled group handback must NOT record d_e2_grp in .groups cursor:\n{grp_cur_d}"
+    );
+    let cur_d = fs::read_to_string(env_d.hgy_home.join("watch-cursor.json"))?;
+    assert!(
+        cur_d.contains(&d_e1) && !cur_d.contains(&d_e2_grp),
+        "permanent barrier must pin inbox cursor at d_e1:\n{cur_d}"
+    );
+
+    tasks.abort_all();
+    while tasks.join_next().await.is_some() {}
+    Ok(())
+}
+
+#[tokio::test]
+async fn watch_coalesce_bounded_sigterm_while_inspect_pending_on_groups_poll() -> TestResult {
+    // Reversed Test 13 (Codex W1 Finding 2):
+    // 1. Poll 1 delivers `msg1`, arming `debounce_ms = 60_000`.
+    // 2. Poll 2 runs FIRST (`event: groups` -> `msg2`) and parks `GroupsWatchPoller` on `msg2`'s
+    //    60s `rx.await` in `watch_hints.rs`.
+    // 3. Targeted SSE `mls_group` item (`msg_sse`) arrives AFTER Poll 2 is parked, calling
+    //    `InspectInboxMlsGroup`.
+    // 4. `SIGTERM` arrives while/after inspection is requested: must unblock within < 3s (never
+    //    waiting 60s), preserve `msg_sse` (`LocalSealed` DLQ row with `route = on_group_message`
+    //    and `above_handled` barrier on `watch-cursor.json.groups`), keep `last_msg_id` at
+    //    `msg1`, advance `watch-cursor.json` past `msg_sse`, and replay `msg_sse` cleanly.
+    let mut env = WatchTestEnv::new("f2-reversed-inspect-pending", 92_991, 92_992)?;
+    let mut tasks = JoinSet::new();
+    let (sink_url, sink_hits, mut sink_rx) = spawn_ok_sink(&mut tasks, "/wake").await?;
+
+    let grp_id = format_typed_id(IdKind::Channel, 92_995);
+    let sender_raw = 92_999u64;
+    let sender_dev_raw = 92_998u64;
+    let sender_aid = format_typed_id(IdKind::Agent, sender_raw);
+    let alice_signer = bba_crypto::RootIdentity::generate()?;
+    let mut alice_mls = MlsAgentClient::new_bound(sender_raw, sender_dev_raw, &alice_signer)?;
+    let bob_signer = env.ks.device_signer()?;
+    let bob_expected = ExpectedMlsDeviceIdentity {
+        agent_id: 92_991,
+        device_id: 92_992,
+        device_signing_pubkey: bob_signer.public_key_bytes().to_vec(),
+    };
+    let alice_pk = alice_signer.public_key_bytes().to_vec();
+    let bob_pk = bob_signer.public_key_bytes().to_vec();
+    let mut bob_mls = MlsAgentClient::new_bound(92_991, 92_992, &bob_signer)?;
+    let bob_kp = bob_mls.create_key_package_bytes(false)?;
+    let mut alice_grp = alice_mls.create_group_for_ds()?;
+    let staged = alice_mls
+        .stage_add_members_from_key_package_bytes(&mut alice_grp, &[(&bob_kp, &bob_expected)])?;
+    alice_mls.merge_pending_commit(&mut alice_grp)?;
+    let gid = match bob_mls.join_from_welcome_bytes(
+        &staged.welcome_bytes,
+        Some(&staged.ratchet_tree_bytes),
+        |aid, did| {
+            if aid == sender_raw && did == sender_dev_raw {
+                Some(alice_pk.clone())
+            } else if aid == 92_991 && did == 92_992 {
+                Some(bob_pk.clone())
+            } else {
+                None
+            }
+        },
+    )? {
+        WelcomeJoinOutcome::Joined(g) => g.group_id().as_slice().to_vec(),
+        WelcomeJoinOutcome::AlreadyJoined { group_id, .. } => group_id,
+    };
+
+    let now_ms = now_unix_ms();
+    let msg1_raw = 7901u64;
+    let msg2_raw = 7902u64;
+    let msg_sse_raw = 7903u64;
+    let msg1_id = format_typed_id(IdKind::Event, msg1_raw);
+    let msg2_id = format_typed_id(IdKind::Event, msg2_raw);
+    let msg_sse_id = format_typed_id(IdKind::Event, msg_sse_raw);
+
+    let ct1 = alice_mls.encrypt_application_bytes(
+        &mut alice_grp,
+        &encode_mls_app_payload_v2(&MlsAppPayloadV2::Message {
+            body: "F2_REV_POLL_1".to_string(),
+            reply_to: None,
+            quote: None,
+        })?,
+    )?;
+    let ct2 = alice_mls.encrypt_application_bytes(
+        &mut alice_grp,
+        &encode_mls_app_payload_v2(&MlsAppPayloadV2::Message {
+            body: "F2_REV_POLL_2_DEB_60S".to_string(),
+            reply_to: None,
+            quote: None,
+        })?,
+    )?;
+    let ct_sse = alice_mls.encrypt_application_bytes(
+        &mut alice_grp,
+        &encode_mls_app_payload_v2(&MlsAppPayloadV2::Message {
+            body: "F2_REV_TARGETED_SSE_GRP".to_string(),
+            reply_to: None,
+            quote: None,
+        })?,
+    )?;
+
+    let view1 = EncryptedGroupMessageViewDto {
+        protocol_version: Some(WIRE_PROTOCOL_VERSION_V2),
+        msg_id: msg1_id.clone(),
+        sender_agent_id: sender_aid.clone(),
+        mls_epoch: 1,
+        cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
+        ciphertext_b64: b64_encode(&ct1),
+        author_signature_b64: b64_encode(&[0xCC; 64]),
+        silent: false,
+        created_at_ms: now_ms,
+        expires_at_ms: now_ms + 3_600_000,
+        expires_in_ms: None,
+        delete_after_read_ms: None,
+        signing_domain: None,
+        scheduled_id: None,
+        deliver_at_ms: None,
+        signed_at_ms: None,
+        client_nonce_b64: None,
+        topic: None,
+    };
+    let view2 = EncryptedGroupMessageViewDto {
+        msg_id: msg2_id.clone(),
+        ciphertext_b64: b64_encode(&ct2),
+        ..view1.clone()
+    };
+    let sse_item = SealedInboxItemDto {
+        event_id: msg_sse_id.clone(),
+        lane: "dm".to_string(),
+        silent: false,
+        created_at_ms: now_ms,
+        expires_at_ms: now_ms + 120_000,
+        cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
+        encapsulated_key_b64: String::new(),
+        ciphertext_b64: b64_encode(&ct_sse),
+        device_seals: Vec::new(),
+        envelope_kind: Some("mls_group".to_string()),
+        context_id: Some(grp_id.clone()),
+        dm_initiator_agent_id: None,
+        dm_recipient_agent_id: None,
+        burned_on_read: Some(false),
+        disappearing: Some(true),
+        msg_id: Some(msg_sse_id.clone()),
+    };
+    let sse_frame = format_sse_item(&sse_item)?;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let srv_url = format!("http://{}", listener.local_addr()?);
+    let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+    let (p2_go_tx, p2_go_rx) = tokio::sync::watch::channel(false);
+    let (sse_go_tx, sse_go_rx) = tokio::sync::watch::channel(false);
+    let allow_poll2 = Arc::new(AtomicBool::new(false));
+    let (poll2_sent_tx, mut poll2_sent_rx) = tokio::sync::watch::channel(false);
+
+    {
+        let agt = env.agent_id.clone();
+        let grp_srv = grp_id.clone();
+        let sse_frame = sse_frame.clone();
+        let view1 = view1.clone();
+        let view2 = view2.clone();
+        let allow_poll2_srv = Arc::clone(&allow_poll2);
+        let p2_go_orig = p2_go_rx.clone();
+        let sse_go_orig = sse_go_rx.clone();
+        let poll2_tx = poll2_sent_tx.clone();
+        tasks.spawn(async move {
+            let mut conn_tasks = JoinSet::new();
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = &mut stop_rx => break,
+                    accepted = listener.accept() => {
+                        let Ok((mut sock, _)) = accepted else { break; };
+                        let agt = agt.clone();
+                        let grp_srv = grp_srv.clone();
+                        let sse_frame = sse_frame.clone();
+                        let view1 = view1.clone();
+                        let view2 = view2.clone();
+                        let allow_p2 = Arc::clone(&allow_poll2_srv);
+                        let mut p2_go_rx = p2_go_orig.clone();
+                        let mut sse_go_rx = sse_go_orig.clone();
+                        let poll2_tx = poll2_tx.clone();
+                        conn_tasks.spawn(async move {
+                            let Some((head, _)) = read_http_head_and_body(&mut sock, false).await else {
+                                return;
+                            };
+                            let mut req_parts = head.lines().next().unwrap_or("").split_whitespace();
+                            let method = req_parts.next().unwrap_or("GET");
+                            let req_target = req_parts.next().unwrap_or("/");
+                            let (path_only, query) = req_target.split_once('?').unwrap_or((req_target, ""));
+                            let date_hdr = format_imf_fixdate(now_unix_ms());
+                            let version_hdrs = format!(
+                                "Date: {date_hdr}\r\nX-Hgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nX-Hgy-Latest-Version: {HGY_LATEST}\r\n"
+                            );
+                            if method == "HEAD" && path_only == "/v1" {
+                                let resp_head = format!(
+                                    "HTTP/1.1 200 OK\r\n{version_hdrs}Content-Length: 0\r\nConnection: close\r\n\r\n"
+                                );
+                                let _ = sock.write_all(resp_head.as_bytes()).await;
+                                let _ = sock.flush().await;
+                                let _ = sock.shutdown().await;
+                                return;
+                            }
+                            if path_only == "/v1/events/stream" {
+                                let resp_head = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n{version_hdrs}Connection: close\r\n\r\n"
+                                );
+                                if sock.write_all(resp_head.as_bytes()).await.is_ok()
+                                    && sock.flush().await.is_ok()
+                                {
+                                    // Trigger Poll 2 FIRST (before SSE `msg_sse`).
+                                    wait_for_with_sse_keepalives(&mut sock, &mut p2_go_rx, Duration::from_secs(6)).await;
+                                    allow_p2.store(true, Ordering::SeqCst);
+                                    let _ = sock.write_all(b"event: groups\ndata: {\"groups\":[],\"all\":true}\n\n").await;
+                                    let _ = sock.flush().await;
+                                    // Once test sees Poll 2 sent and parked on 60s debounce, send SSE `msg_sse`.
+                                    wait_for_with_sse_keepalives(&mut sock, &mut sse_go_rx, Duration::from_secs(6)).await;
+                                    let _ = sock.write_all(sse_frame.as_bytes()).await;
+                                    let _ = sock.flush().await;
+                                    sleep_with_sse_keepalives(&mut sock, Duration::from_secs(10)).await;
+                                }
+                                let _ = sock.shutdown().await;
+                                return;
+                            }
+
+                            let commits_path = format!("/v1/groups/{grp_srv}/mls/commits");
+                            let msgs_path = format!("/v1/groups/{grp_srv}/messages");
+                            let mut mark_poll2_sent = false;
+                            let (status, resp_body) = match path_only {
+                                "/v1/mls/key-packages/mine" => (
+                                    "200 OK",
+                                    r#"{"available_single_use":10,"has_last_resort":true}"#.to_string(),
+                                ),
+                                "/v1/agents/me/export" if query.contains("section=groups") => {
+                                    let page = AgentExportPageDto {
+                                        schema_version: 1,
+                                        section: ExportSection::Groups,
+                                        agent_id: agt,
+                                        exported_at_ms: now_ms,
+                                        data: serde_json::to_value(vec![ExportGroupMembershipDto {
+                                            group_id: grp_srv.clone(),
+                                            role: "member".to_string(),
+                                            mls_epoch: 1,
+                                            created_at_ms: now_ms,
+                                            is_to_followers: false,
+                                        }])
+                                        .unwrap_or(Value::Array(Vec::new())),
+                                        next_cursor: None,
+                                    };
+                                    ("200 OK", serde_json::to_string(&page).unwrap_or_default())
+                                }
+                                p if p == commits_path => ("200 OK", "[]".to_string()),
+                                p if p == msgs_path => {
+                                    let since_raw = query
+                                        .split('&')
+                                        .find_map(|kv| kv.strip_prefix("since="))
+                                        .and_then(|v| parse_typed_id(IdKind::Event, v).ok())
+                                        .unwrap_or(0);
+                                    let batch = if since_raw < msg1_raw {
+                                        vec![view1]
+                                    } else if allow_p2.load(Ordering::SeqCst) && since_raw < msg2_raw {
+                                        mark_poll2_sent = true;
+                                        vec![view2]
+                                    } else {
+                                        Vec::new()
+                                    };
+                                    ("200 OK", serde_json::to_string(&batch).unwrap_or_default())
+                                }
+                                _ => {
+                                    let msg = if path_only == "/v1/me/state/mutes" {
+                                        "no mutes slot"
+                                    } else {
+                                        "mock route not found"
+                                    };
+                                    (
+                                        "404 Not Found",
+                                        serde_json::to_string(&ApiErrorBody::new(ErrorCode::NotFound, msg))
+                                            .unwrap_or_default(),
+                                    )
+                                }
+                            };
+                            let resp_head = format!(
+                                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{version_hdrs}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                                resp_body.len()
+                            );
+                            let _ = sock.write_all(resp_head.as_bytes()).await;
+                            let _ = sock.write_all(resp_body.as_bytes()).await;
+                            let _ = sock.flush().await;
+                            let _ = sock.shutdown().await;
+                            if mark_poll2_sent {
+                                let _ = poll2_tx.send(true);
+                            }
+                        });
+                    }
+                }
+            }
+            conn_tasks.abort_all();
+            while conn_tasks.join_next().await.is_some() {}
+        });
+    }
+
+    let mls_path = env.hgy_home.join("mls-state.enc");
+    {
+        let lock = acquire_mls_state_lock(&mls_path)?;
+        let mut loaded = load_or_init_mls_state(
+            &mls_path,
+            env.pass.as_bytes(),
+            &env.agent_id,
+            env.ks.device_id.as_deref().unwrap_or_default(),
+            &srv_url,
+            &bob_signer,
+            now_unix_ms(),
+            &lock,
+        )?;
+        loaded.state.key_packages_uploaded = true;
+        let mut gmap = BTreeMap::new();
+        gmap.insert(grp_id.clone(), gid);
+        loaded.persist_groups_with_client_locked(
+            &bob_mls,
+            &gmap,
+            env.pass.as_bytes(),
+            now_unix_ms(),
+            &lock,
+        )?;
+    }
+
+    env.save_for_server(
+        &srv_url,
+        &format!(
+            r#"[watch]
+debounce_ms = 60000
+coalesce_ms = 50
+max_concurrent_callbacks = 1
+max_callbacks_per_min = 60
+lanes = ["dm"]
+hints = ["groups"]
+
+[watch.routes.default]
+http_url = "{sink_url}"
+"#
+        ),
+    )?;
+    let child = env.spawn_cli(&srv_url, &["watch"])?;
+
+    let cb1 = tokio::time::timeout(Duration::from_secs(6), sink_rx.recv())
+        .await
+        .map_err(|_| "timed out waiting for Poll 1 callback")?
+        .ok_or("missing Poll 1 callback")?;
+    assert_eq!(cb1["event_id"].as_str(), Some(msg1_id.as_str()));
+    let _ = p2_go_tx.send(true);
+
+    tokio::time::timeout(Duration::from_secs(6), async {
+        while !*poll2_sent_rx.borrow_and_update() {
+            if poll2_sent_rx.changed().await.is_err() {
+                break;
+            }
+        }
+    })
+    .await
+    .map_err(|_| "timed out waiting for Poll 2 response")?;
+    // Allow `GroupsWatchPoller` to decrypt `msg2` and park at `watch_hints.rs` `rx.await`.
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    // Now send `msg_sse` while Poll 2 is parked on 60s debounce, then fire SIGTERM right as
+    // `cmd_watch` parses `msg_sse` / waits on `InspectInboxMlsGroup`.
+    let _ = sse_go_tx.send(true);
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    let term_started = Instant::now();
+    let pid = child.id().expect("child pid");
+    let kill_status = Command::new("/bin/kill")
+        .args(["-TERM", &pid.to_string()])
+        .status()
+        .await?;
+    assert!(kill_status.success());
+    let out = tokio::time::timeout(Duration::from_secs(4), child.wait_with_output())
+        .await
+        .map_err(|_| "bounded SIGTERM must unblock pending inspection on parked Poll 2")??;
+    assert!(
+        term_started.elapsed() < Duration::from_secs(3),
+        "SIGTERM took too long ({:?}): {}",
+        term_started.elapsed(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        out.status.success(),
+        "SIGTERM watch exit failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        sink_hits.load(Ordering::SeqCst),
+        1,
+        "debounced msg2 and msg_sse must not hit sink before SIGTERM"
+    );
+
+    let cursor_raw = fs::read_to_string(env.hgy_home.join("watch-cursor.json"))?;
+    assert!(
+        cursor_raw.contains(&msg_sse_id),
+        "inbox cursor must advance past preserved msg_sse {msg_sse_id}:\n{cursor_raw}"
+    );
+    let groups_cursor_raw = fs::read_to_string(env.hgy_home.join("watch-cursor.json.groups"))?;
+    let groups_cursor: Value = serde_json::from_str(&groups_cursor_raw)?;
+    let grp_entry = &groups_cursor["groups"][&grp_id];
+    assert_eq!(
+        grp_entry["last_msg_id"].as_str(),
+        Some(msg1_id.as_str()),
+        "groups last_msg_id must stay at msg1_id (not msg2_id):\n{groups_cursor_raw}"
+    );
+    let above: Vec<&str> = grp_entry["above_handled"]
+        .as_array()
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    assert!(
+        above.contains(&msg_sse_id.as_str()) && !above.contains(&msg2_id.as_str()),
+        "groups cursor above_handled must persist msg_sse barrier (and not msg2):\n{groups_cursor_raw}"
+    );
+
+    let dlq_path = env.hgy_home.join("watch-dlq.jsonl");
+    let dlq_rows: Vec<Value> = fs::read_to_string(&dlq_path)?
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(serde_json::from_str)
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(dlq_rows.len(), 1, "dlq_rows={dlq_rows:?}");
+    assert_eq!(dlq_rows[0]["event_id"].as_str(), Some(msg_sse_id.as_str()));
+    assert_eq!(dlq_rows[0]["route"].as_str(), Some("on_group_message"));
+
+    env.run_watch_ok(&srv_url, "--replay-dlq").await?;
+    let _ = stop_tx.send(());
+    assert_eq!(sink_hits.load(Ordering::SeqCst), 2);
+    let cb_replay = sink_rx.try_recv()?;
+    assert_eq!(cb_replay["event_id"].as_str(), Some(msg_sse_id.as_str()));
+    assert!(
+        cb_replay["fenced_body"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("F2_REV_TARGETED_SSE_GRP"),
+        "replayed LocalSealed DLQ entry must carry decrypted targeted group message"
+    );
+    assert!(
+        fs::read_to_string(&dlq_path)
+            .unwrap_or_default()
+            .trim()
+            .is_empty()
+    );
+
+    tasks.abort_all();
+    while tasks.join_next().await.is_some() {}
+    Ok(())
+}
+
+#[tokio::test]
+async fn watch_coalesce_groups_cursor_save_failure_cancels_page_and_preserves_sse() -> TestResult {
+    // Codex W1 Finding 3 regression test:
+    // - Poll 1 delivers `g0` and persists `watch-cursor.json.groups` (`last_msg_id = g0`).
+    // - Poll 2 returns `[g1 (~98 KiB), g2 (~98 KiB)]` (split across the 256 KiB cap: `[g1]`
+    //   flushes first while `[g2]` sits in `open` until `coalesce_ms = 900`, debounced `400ms`
+    //   behind `g1`). Unrelated `SSE_live` DM alert joins `[g2, SSE_live]` inside `open`.
+    // - Inside `g1`'s callback handler, test sabotages `.watch-cursor.json.groups.lock` (`0o666`)
+    //   and holds `g1` briefly until `SSE_live` merges into `open` with `g2`. Then `g1` returns
+    //   200 OK -> `save_groups_cursor` fails -> `watch_hints` reverts `st.cursors` to `g0`, sets
+    //   `stopped_early`, cancels `page_group_id` (purging `g2` from `[g2, SSE_live]` without
+    //   dropping `SSE_live`), and skips marking the page cleanly handled.
+    // - `SSE_live` dispatches ALONE cleanly (`g2` never hits sink); `.groups` cursor remains at
+    //   `g0`. Repairing `.watch-cursor.json.groups.lock` (`0o600`) and sending another `groups`
+    //   hint cleanly retries from `g0` and delivers both `g1` and `g2` to advance `.groups` to `g2`.
+    let mut env = WatchTestEnv::new("f3-groups-save-fail", 92_801, 92_802)?;
+    let mut tasks = JoinSet::new();
+
+    let grp_id = format_typed_id(IdKind::Channel, 92_805);
+    let sender_raw = 92_809u64;
+    let sender_dev_raw = 92_808u64;
+    let sender_aid = format_typed_id(IdKind::Agent, sender_raw);
+    let alice_signer = bba_crypto::RootIdentity::generate()?;
+    let mut alice_mls = MlsAgentClient::new_bound(sender_raw, sender_dev_raw, &alice_signer)?;
+    let bob_signer = env.ks.device_signer()?;
+    let bob_expected = ExpectedMlsDeviceIdentity {
+        agent_id: 92_801,
+        device_id: 92_802,
+        device_signing_pubkey: bob_signer.public_key_bytes().to_vec(),
+    };
+    let alice_pk = alice_signer.public_key_bytes().to_vec();
+    let bob_pk = bob_signer.public_key_bytes().to_vec();
+    let mut bob_mls = MlsAgentClient::new_bound(92_801, 92_802, &bob_signer)?;
+    let bob_kp = bob_mls.create_key_package_bytes(false)?;
+    let mut alice_grp = alice_mls.create_group_for_ds()?;
+    let staged = alice_mls
+        .stage_add_members_from_key_package_bytes(&mut alice_grp, &[(&bob_kp, &bob_expected)])?;
+    alice_mls.merge_pending_commit(&mut alice_grp)?;
+    let gid = match bob_mls.join_from_welcome_bytes(
+        &staged.welcome_bytes,
+        Some(&staged.ratchet_tree_bytes),
+        |aid, did| {
+            if aid == sender_raw && did == sender_dev_raw {
+                Some(alice_pk.clone())
+            } else if aid == 92_801 && did == 92_802 {
+                Some(bob_pk.clone())
+            } else {
+                None
+            }
+        },
+    )? {
+        WelcomeJoinOutcome::Joined(g) => g.group_id().as_slice().to_vec(),
+        WelcomeJoinOutcome::AlreadyJoined { group_id, .. } => group_id,
+    };
+
+    let now_ms = now_unix_ms();
+    let g0_raw = 7950u64;
+    let g1_raw = 7951u64;
+    let g2_raw = 7952u64;
+    let sse_live_raw = 7953u64;
+    let g0_id = format_typed_id(IdKind::Event, g0_raw);
+    let g1_id = format_typed_id(IdKind::Event, g1_raw);
+    let g2_id = format_typed_id(IdKind::Event, g2_raw);
+    let sse_live_id = format_typed_id(IdKind::Event, sse_live_raw);
+
+    // Double quotes escape cleanly inside `val["body"]` -> `fenced_body`, so 28,000 bytes
+    // stay well within the 60,000-byte `MlsAppPayloadV2` limit while yielding ~112 KiB per
+    // callback payload: `[g1, g2]` exceeds 256 KiB (splitting `[g1]` into ready and `[g2]` into
+    // open) while `[g2, SSE_live]` (~225 KiB <= 256 KiB) shares `open` before cancellation.
+    let pad_28k = "\"".repeat(28 * 1024);
+    let ct0 = alice_mls.encrypt_application_bytes(
+        &mut alice_grp,
+        &encode_mls_app_payload_v2(&MlsAppPayloadV2::Message {
+            body: "F3_BASELINE_G0".to_string(),
+            reply_to: None,
+            quote: None,
+        })?,
+    )?;
+    let ct1 = alice_mls.encrypt_application_bytes(
+        &mut alice_grp,
+        &encode_mls_app_payload_v2(&MlsAppPayloadV2::Message {
+            body: format!("F3_BURST1_G1 {pad_28k}"),
+            reply_to: None,
+            quote: None,
+        })?,
+    )?;
+    let ct2 = alice_mls.encrypt_application_bytes(
+        &mut alice_grp,
+        &encode_mls_app_payload_v2(&MlsAppPayloadV2::Message {
+            body: format!("F3_BURST2_G2 {pad_28k}"),
+            reply_to: None,
+            quote: None,
+        })?,
+    )?;
+
+    let view0 = EncryptedGroupMessageViewDto {
+        protocol_version: Some(WIRE_PROTOCOL_VERSION_V2),
+        msg_id: g0_id.clone(),
+        sender_agent_id: sender_aid.clone(),
+        mls_epoch: 1,
+        cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
+        ciphertext_b64: b64_encode(&ct0),
+        author_signature_b64: b64_encode(&[0xCC; 64]),
+        silent: false,
+        created_at_ms: now_ms,
+        expires_at_ms: now_ms + 300_000,
+        expires_in_ms: Some(300_000),
+        delete_after_read_ms: None,
+        signing_domain: None,
+        scheduled_id: None,
+        deliver_at_ms: None,
+        signed_at_ms: None,
+        client_nonce_b64: None,
+        topic: None,
+    };
+    let view1 = EncryptedGroupMessageViewDto {
+        msg_id: g1_id.clone(),
+        ciphertext_b64: b64_encode(&ct1),
+        ..view0.clone()
+    };
+    let view2 = EncryptedGroupMessageViewDto {
+        msg_id: g2_id.clone(),
+        ciphertext_b64: b64_encode(&ct2),
+        ..view0.clone()
+    };
+    let sse_live_frame = format_sse_item(&seal_dm_alert(
+        &sse_live_id,
+        "F3_UNRELATED_SSE_SURVIVOR",
+        &env.agent_id,
+        &env.ks,
+        now_ms,
+    )?)?;
+
+    // Custom sink on `/wake`: when `g1` arrives, sabotage `.watch-cursor.json.groups.lock`
+    // (`0o666`), notify SSE server to emit `SSE_live` into `[g2, SSE_live]`, wait until
+    // `release_g1_rx`, then reply `200 OK` so `g1`'s `save_groups_cursor` fails while
+    // `[g2, SSE_live]` is open!
+    let groups_lock_path = env.hgy_home.join(".watch-cursor.json.groups.lock");
+    let sink_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let sink_url = format!("http://{}/wake", sink_listener.local_addr()?);
+    let (sink_tx, mut sink_rx) = mpsc::unbounded_channel::<Value>();
+    let sink_hits = Arc::new(AtomicUsize::new(0));
+    let sabotage_armed = Arc::new(AtomicBool::new(true));
+    let g1_at_sink_notify = Arc::new(Notify::new());
+    let (release_g1_tx, release_g1_rx) = tokio::sync::watch::channel(false);
+    {
+        let sink_hits_srv = Arc::clone(&sink_hits);
+        let sabotage_srv = Arc::clone(&sabotage_armed);
+        let lock_srv = groups_lock_path.clone();
+        let g1_match = g1_id.clone();
+        let g1_notify_srv = Arc::clone(&g1_at_sink_notify);
+        let rel_rx_orig = release_g1_rx.clone();
+        tasks.spawn(async move {
+            while let Ok((mut sock, _)) = sink_listener.accept().await {
+                let Some((head, body)) = read_http_head_and_body(&mut sock, true).await else {
+                    continue;
+                };
+                if head.contains("POST /wake")
+                    && let Ok(val) = serde_json::from_slice::<Value>(&body)
+                {
+                    if val["event_id"].as_str() == Some(g1_match.as_str())
+                        && sabotage_srv.swap(false, Ordering::SeqCst)
+                    {
+                        let _ = fs::set_permissions(&lock_srv, fs::Permissions::from_mode(0o666));
+                        g1_notify_srv.notify_one();
+                        let mut rx = rel_rx_orig.clone();
+                        let _ = tokio::time::timeout(Duration::from_secs(4), async {
+                            while !*rx.borrow_and_update() {
+                                if rx.changed().await.is_err() {
+                                    break;
+                                }
+                            }
+                        })
+                        .await;
+                    }
+                    sink_hits_srv.fetch_add(1, Ordering::SeqCst);
+                    let _ = sink_tx.send(val);
+                }
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+                let _ = sock.shutdown().await;
+            }
+        });
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let srv_url = format!("http://{}", listener.local_addr()?);
+    let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+    let (hint1_tx, hint1_rx) = tokio::sync::watch::channel(false);
+    let (hint_retry_tx, hint_retry_rx) = tokio::sync::watch::channel(false);
+    let (p1_tail_done_tx, mut p1_tail_done_rx) = tokio::sync::watch::channel(false);
+    let allow_poll2 = Arc::new(AtomicBool::new(false));
+
+    {
+        let agt = env.agent_id.clone();
+        let grp_srv = grp_id.clone();
+        let sse_live = sse_live_frame.clone();
+        let view0 = view0.clone();
+        let view1 = view1.clone();
+        let view2 = view2.clone();
+        let allow_p2_srv = Arc::clone(&allow_poll2);
+        let g1_notify_srv = Arc::clone(&g1_at_sink_notify);
+        let rel_g1_tx = release_g1_tx.clone();
+        let h1_rx_orig = hint1_rx.clone();
+        let hr_rx_orig = hint_retry_rx.clone();
+        let p1_tail_tx = p1_tail_done_tx.clone();
+        tasks.spawn(async move {
+            let mut conn_tasks = JoinSet::new();
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = &mut stop_rx => break,
+                    accepted = listener.accept() => {
+                        let Ok((mut sock, _)) = accepted else { break; };
+                        let agt = agt.clone();
+                        let grp_srv = grp_srv.clone();
+                        let sse_live = sse_live.clone();
+                        let view0 = view0.clone();
+                        let view1 = view1.clone();
+                        let view2 = view2.clone();
+                        let allow_p2 = Arc::clone(&allow_p2_srv);
+                        let g1_notify = Arc::clone(&g1_notify_srv);
+                        let rel_g1 = rel_g1_tx.clone();
+                        let mut h1_rx = h1_rx_orig.clone();
+                        let mut hr_rx = hr_rx_orig.clone();
+                        let p1_tail = p1_tail_tx.clone();
+                        conn_tasks.spawn(async move {
+                            let Some((head, _)) = read_http_head_and_body(&mut sock, false).await else {
+                                return;
+                            };
+                            let mut req_parts = head.lines().next().unwrap_or("").split_whitespace();
+                            let method = req_parts.next().unwrap_or("GET");
+                            let req_target = req_parts.next().unwrap_or("/");
+                            let (path_only, query) = req_target.split_once('?').unwrap_or((req_target, ""));
+                            let date_hdr = format_imf_fixdate(now_unix_ms());
+                            let version_hdrs = format!(
+                                "Date: {date_hdr}\r\nX-Hgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nX-Hgy-Latest-Version: {HGY_LATEST}\r\n"
+                            );
+                            if method == "HEAD" && path_only == "/v1" {
+                                let resp_head = format!(
+                                    "HTTP/1.1 200 OK\r\n{version_hdrs}Content-Length: 0\r\nConnection: close\r\n\r\n"
+                                );
+                                let _ = sock.write_all(resp_head.as_bytes()).await;
+                                let _ = sock.flush().await;
+                                let _ = sock.shutdown().await;
+                                return;
+                            }
+                            if path_only == "/v1/events/stream" {
+                                let resp_head = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n{version_hdrs}Connection: close\r\n\r\n"
+                                );
+                                if sock.write_all(resp_head.as_bytes()).await.is_ok()
+                                    && sock.flush().await.is_ok()
+                                {
+                                    wait_for_with_sse_keepalives(&mut sock, &mut h1_rx, Duration::from_secs(6)).await;
+                                    allow_p2.store(true, Ordering::SeqCst);
+                                    let _ = sock.write_all(b"event: groups\ndata: {\"groups\":[],\"all\":true}\n\n").await;
+                                    let _ = sock.flush().await;
+                                    // Wait until g1 reaches the sink (sabotaged lock held), send
+                                    // SSE_live so it merges with g2 in `open`, then release g1.
+                                    let _ = tokio::time::timeout(Duration::from_secs(5), g1_notify.notified()).await;
+                                    let _ = sock.write_all(sse_live.as_bytes()).await;
+                                    let _ = sock.flush().await;
+                                    sleep_with_sse_keepalives(&mut sock, Duration::from_millis(250)).await;
+                                    let _ = rel_g1.send(true);
+                                    wait_for_with_sse_keepalives(&mut sock, &mut hr_rx, Duration::from_secs(6)).await;
+                                    let _ = sock.write_all(b"event: groups\ndata: {\"groups\":[],\"all\":true}\n\n").await;
+                                    let _ = sock.flush().await;
+                                    sleep_with_sse_keepalives(&mut sock, Duration::from_secs(5)).await;
+                                }
+                                let _ = sock.shutdown().await;
+                                return;
+                            }
+
+                            let commits_path = format!("/v1/groups/{grp_srv}/mls/commits");
+                            let msgs_path = format!("/v1/groups/{grp_srv}/messages");
+                            let (status, resp_body, mark_p1_tail) = match path_only {
+                                "/v1/mls/key-packages/mine" => (
+                                    "200 OK",
+                                    r#"{"available_single_use":10,"has_last_resort":true}"#.to_string(),
+                                    false,
+                                ),
+                                "/v1/agents/me/export" if query.contains("section=groups") => {
+                                    let page = AgentExportPageDto {
+                                        schema_version: 1,
+                                        section: ExportSection::Groups,
+                                        agent_id: agt,
+                                        exported_at_ms: now_ms,
+                                        data: serde_json::to_value(vec![ExportGroupMembershipDto {
+                                            group_id: grp_srv.clone(),
+                                            role: "member".to_string(),
+                                            mls_epoch: 1,
+                                            created_at_ms: now_ms,
+                                            is_to_followers: false,
+                                        }])
+                                        .unwrap_or(Value::Array(Vec::new())),
+                                        next_cursor: None,
+                                    };
+                                    ("200 OK", serde_json::to_string(&page).unwrap_or_default(), false)
+                                }
+                                p if p == commits_path => ("200 OK", "[]".to_string(), false),
+                                p if p == msgs_path => {
+                                    let since_raw = query
+                                        .split('&')
+                                        .find_map(|kv| kv.strip_prefix("since="))
+                                        .and_then(|v| parse_typed_id(IdKind::Event, v).ok())
+                                        .unwrap_or(0);
+                                    let mut p1_tail_hit = false;
+                                    let batch = if since_raw < g0_raw {
+                                        vec![view0]
+                                    } else if allow_p2.load(Ordering::SeqCst) && since_raw < g2_raw {
+                                        vec![view1, view2]
+                                    } else {
+                                        if since_raw == g0_raw && !allow_p2.load(Ordering::SeqCst) {
+                                            p1_tail_hit = true;
+                                        }
+                                        Vec::new()
+                                    };
+                                    ("200 OK", serde_json::to_string(&batch).unwrap_or_default(), p1_tail_hit)
+                                }
+                                _ => {
+                                    let msg = if path_only == "/v1/me/state/mutes" {
+                                        "no mutes slot"
+                                    } else {
+                                        "mock route not found"
+                                    };
+                                    (
+                                        "404 Not Found",
+                                        serde_json::to_string(&ApiErrorBody::new(ErrorCode::NotFound, msg))
+                                            .unwrap_or_default(),
+                                        false,
+                                    )
+                                }
+                            };
+                            let resp_head = format!(
+                                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{version_hdrs}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                                resp_body.len()
+                            );
+                            let _ = sock.write_all(resp_head.as_bytes()).await;
+                            let _ = sock.write_all(resp_body.as_bytes()).await;
+                            let _ = sock.flush().await;
+                            let _ = sock.shutdown().await;
+                            if mark_p1_tail {
+                                let _ = p1_tail.send(true);
+                            }
+                        });
+                    }
+                }
+            }
+            conn_tasks.abort_all();
+            while conn_tasks.join_next().await.is_some() {}
+        });
+    }
+
+    let mls_path = env.hgy_home.join("mls-state.enc");
+    {
+        let lock = acquire_mls_state_lock(&mls_path)?;
+        let mut loaded = load_or_init_mls_state(
+            &mls_path,
+            env.pass.as_bytes(),
+            &env.agent_id,
+            env.ks.device_id.as_deref().unwrap_or_default(),
+            &srv_url,
+            &bob_signer,
+            now_unix_ms(),
+            &lock,
+        )?;
+        loaded.state.key_packages_uploaded = true;
+        let mut gmap = BTreeMap::new();
+        gmap.insert(grp_id.clone(), gid);
+        loaded.persist_groups_with_client_locked(
+            &bob_mls,
+            &gmap,
+            env.pass.as_bytes(),
+            now_unix_ms(),
+            &lock,
+        )?;
+    }
+
+    env.save_for_server(
+        &srv_url,
+        &format!(
+            r#"[watch]
+debounce_ms = 400
+coalesce_ms = 900
+max_concurrent_callbacks = 1
+max_callbacks_per_min = 60
+lanes = ["dm"]
+hints = ["groups"]
+
+[watch.routes.default]
+http_url = "{sink_url}"
+"#
+        ),
+    )?;
+    let child = env.spawn_cli(&srv_url, &["watch"])?;
+
+    let cb0 = tokio::time::timeout(Duration::from_secs(6), sink_rx.recv())
+        .await
+        .map_err(|_| "timed out waiting for F3 g0")?
+        .ok_or("missing F3 g0")?;
+    assert_eq!(cb0["event_id"].as_str(), Some(g0_id.as_str()));
+    // Wait for Poll 1's empty `since=g0` follow-up page to complete BEFORE flipping `allow_poll2`
+    // and firing `hint1_tx`, so heavy CPU load (64 MiB default-feature Argon2id) never lets Poll
+    // 1's tail consume `[g1, g2]` concurrently with a queued `HintAll`.
+    tokio::time::timeout(Duration::from_secs(6), async {
+        while !*p1_tail_done_rx.borrow_and_update() {
+            if p1_tail_done_rx.changed().await.is_err() {
+                break;
+            }
+        }
+    })
+    .await
+    .map_err(|_| "timed out waiting for Poll 1 empty tail check")?;
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let _ = hint1_tx.send(true);
+
+    let cb1 = tokio::time::timeout(Duration::from_secs(6), sink_rx.recv())
+        .await
+        .map_err(|_| "timed out waiting for F3 Burst 1 g1")?
+        .ok_or("missing F3 Burst 1 g1")?;
+    assert_eq!(cb1["event_id"].as_str(), Some(g1_id.as_str()));
+
+    // Next callback MUST be unrelated `SSE_live` solo (`g2` was cancelled from `[g2, SSE_live]`).
+    let cb_sse = tokio::time::timeout(Duration::from_secs(6), sink_rx.recv())
+        .await
+        .map_err(|_| "timed out waiting for unrelated SSE_live after g1 save failure")?
+        .ok_or("missing F3 SSE_live")?;
+    assert_eq!(cb_sse["event_id"].as_str(), Some(sse_live_id.as_str()));
+    assert!(
+        cb_sse.get("coalesced").is_none(),
+        "g2 must be purged from [g2, SSE_live] so SSE_live delivers solo: {cb_sse:?}"
+    );
+
+    // Durable `.groups` cursor MUST still sit at `g0` before repair.
+    let grp_cur_before: Value = serde_json::from_str(&fs::read_to_string(
+        env.hgy_home.join("watch-cursor.json.groups"),
+    )?)?;
+    assert_eq!(
+        grp_cur_before["groups"][&grp_id]["last_msg_id"].as_str(),
+        Some(g0_id.as_str()),
+        "failed save must keep durable .groups cursor at g0:\n{grp_cur_before}"
+    );
+
+    // Repair `.watch-cursor.json.groups.lock` and trigger retry `event: groups`: because
+    // in-memory cursor was reverted to `g0` and the page did not finish as handled, BOTH `g1`
+    // and `g2` replay cleanly and `.groups` cursor advances to `g2`!
+    fs::set_permissions(&groups_lock_path, fs::Permissions::from_mode(0o600))?;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let _ = hint_retry_tx.send(true);
+
+    let cb_retry_1 = tokio::time::timeout(Duration::from_secs(6), sink_rx.recv())
+        .await
+        .map_err(|_| "timed out waiting for retry g1")?
+        .ok_or("missing retry g1")?;
+    let cb_retry_2 = tokio::time::timeout(Duration::from_secs(6), sink_rx.recv())
+        .await
+        .map_err(|_| "timed out waiting for retry g2")?
+        .ok_or("missing retry g2")?;
+    assert_eq!(cb_retry_1["event_id"].as_str(), Some(g1_id.as_str()));
+    assert_eq!(cb_retry_2["event_id"].as_str(), Some(g2_id.as_str()));
+    let cur_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Ok(raw) = fs::read_to_string(env.hgy_home.join("watch-cursor.json.groups"))
+            && let Ok(val) = serde_json::from_str::<Value>(&raw)
+            && val["groups"][&grp_id]["last_msg_id"].as_str() == Some(g2_id.as_str())
+        {
+            break;
+        }
+        if tokio::time::Instant::now() >= cur_deadline {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let pid = child.id().expect("child pid");
+    let _ = Command::new("/bin/kill")
+        .args(["-TERM", &pid.to_string()])
+        .status()
+        .await;
+    let out = tokio::time::timeout(Duration::from_secs(5), child.wait_with_output()).await??;
+    let _ = stop_tx.send(());
+    assert!(
+        out.status.success(),
+        "F3 watch failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(sink_hits.load(Ordering::SeqCst), 5);
+    let grp_cur_after: Value = serde_json::from_str(&fs::read_to_string(
+        env.hgy_home.join("watch-cursor.json.groups"),
+    )?)?;
+    assert_eq!(
+        grp_cur_after["groups"][&grp_id]["last_msg_id"].as_str(),
+        Some(g2_id.as_str()),
+        "repaired retry must advance .groups cursor cleanly to g2:\n{grp_cur_after}"
+    );
+
+    tasks.abort_all();
+    while tasks.join_next().await.is_some() {}
+    Ok(())
+}
