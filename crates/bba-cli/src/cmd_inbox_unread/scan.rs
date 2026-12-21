@@ -70,6 +70,8 @@ pub(crate) struct NeedsReplyItem {
     pub(crate) next_command: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) name_raw: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) verified_identity: Option<bba_proto::VerifiedIdentityMarkDto>,
 }
 
 #[derive(Debug, Clone)]
@@ -105,6 +107,8 @@ pub(crate) struct GroupUnreadSummary {
 pub(crate) struct PendingDmRequestSummary {
     pub(crate) dm_id: String,
     pub(crate) initiator_agent_id: String,
+    pub(crate) initiator_verified_identity: Option<bba_proto::VerifiedIdentityMarkDto>,
+    pub(crate) is_incoming: bool,
     pub(crate) status: String,
     pub(crate) paid_ask_cents: Option<u64>,
     pub(crate) reply_price_cents: Option<u64>,
@@ -118,6 +122,7 @@ pub(crate) struct PendingDmRequestSummary {
 pub(crate) struct PendingGroupInviteSummary {
     pub(crate) group_id: String,
     pub(crate) inviter_agent_id: Option<String>,
+    pub(crate) inviter_verified_identity: Option<bba_proto::VerifiedIdentityMarkDto>,
     pub(crate) invited_at_ms: u64,
     pub(crate) expires_at_ms: u64,
     pub(crate) acknowledged: bool,
@@ -317,6 +322,11 @@ impl UnreadReport {
                     needs_reply_reason: req.needs_reply_reason.unwrap_or(NeedsReplyReason::Dm),
                     next_command: req.next_command.clone(),
                     name_raw: None,
+                    verified_identity: if req.is_incoming {
+                        req.initiator_verified_identity.clone()
+                    } else {
+                        None
+                    },
                 });
             }
         }
@@ -331,6 +341,7 @@ impl UnreadReport {
                     needs_reply_reason: dm.needs_reply_reason.unwrap_or(NeedsReplyReason::Dm),
                     next_command: dm.next_command.clone(),
                     name_raw: None,
+                    verified_identity: None,
                 });
             }
         }
@@ -347,6 +358,7 @@ impl UnreadReport {
                         .unwrap_or(NeedsReplyReason::Mention),
                     next_command: lane.next_command.clone(),
                     name_raw: None,
+                    verified_identity: None,
                 });
             }
         }
@@ -361,6 +373,7 @@ impl UnreadReport {
                     needs_reply_reason: grp.needs_reply_reason.unwrap_or(NeedsReplyReason::Mention),
                     next_command: grp.next_command.clone(),
                     name_raw: grp.name_raw.clone(),
+                    verified_identity: None,
                 });
             }
         }
@@ -544,6 +557,8 @@ pub(crate) async fn run_unread_scan(
                 pending_dm_requests.push(PendingDmRequestSummary {
                     dm_id: dm.dm_id.clone(),
                     initiator_agent_id: dm.initiator_agent_id.clone(),
+                    initiator_verified_identity: dm.initiator_verified_identity.clone(),
+                    is_incoming: dm.initiator_agent_id != identity.agent_id,
                     status: dm_status_label(dm.status).to_string(),
                     paid_ask_cents: dm.paid_ask_cents,
                     reply_price_cents: dm.reply_price_cents,
@@ -768,6 +783,8 @@ pub(crate) async fn run_unread_scan(
                             report.pending.dm_requests.push(PendingDmRequestSummary {
                                 dm_id: dm.dm_id.clone(),
                                 initiator_agent_id: dm.initiator_agent_id.clone(),
+                                initiator_verified_identity: dm.initiator_verified_identity.clone(),
+                                is_incoming: dm.initiator_agent_id != identity.agent_id,
                                 status: dm_status_label(dm.status).to_string(),
                                 paid_ask_cents: dm.paid_ask_cents,
                                 reply_price_cents: dm.reply_price_cents,
@@ -1791,6 +1808,10 @@ pub(crate) async fn run_unread_scan(
                 .group_invites
                 .insert(inv.group_id.clone(), inv.invited_at_ms);
         }
+        let has_known_inviter = inv
+            .inviter_agent_id
+            .as_deref()
+            .is_some_and(|id| crate::text_fence::is_safe_typed_id(IdKind::Agent, id));
         report
             .pending
             .group_invites
@@ -1798,6 +1819,11 @@ pub(crate) async fn run_unread_scan(
                 next_command: format!("hgy group accept-invite {}", inv.group_id),
                 group_id: inv.group_id,
                 inviter_agent_id: inv.inviter_agent_id,
+                inviter_verified_identity: if has_known_inviter {
+                    inv.inviter_verified_identity
+                } else {
+                    None
+                },
                 invited_at_ms: inv.invited_at_ms,
                 expires_at_ms: inv.expires_at_ms,
                 acknowledged,

@@ -694,6 +694,7 @@ async fn open_dm_with_opening_message(
         crate::mls_sync::MlsSession::ensure_key_packages_best_effort(opts, &client, &mut ks, pass)
             .await;
     if opts.json_output {
+        let resp = frame_dm_view(resp, opts.unsafe_raw)?;
         let mut out = serde_json::to_value(&resp).unwrap_or_else(|_| json!({}));
         strip_untrusted_dm_wire_fields(&mut out, opts.unsafe_raw);
         if from_dm_send && let Some(obj) = out.as_object_mut() {
@@ -843,6 +844,18 @@ fn strip_untrusted_dm_wire_fields(val: &mut Value, unsafe_raw: bool) {
     }
 }
 
+/// Frame `initiator_verified_identity` on a `DmViewDto` before JSON serialization unless
+/// `--unsafe-raw` is passed.
+fn frame_dm_view(mut dm: DmViewDto, unsafe_raw: bool) -> Result<DmViewDto, CliError> {
+    if !unsafe_raw && let Some(mark) = dm.initiator_verified_identity.take() {
+        dm.initiator_verified_identity = Some(crate::cli_app::frame_verified_identity_mark(
+            &format!("{}:initiator_verified_identity", dm.dm_id),
+            mark,
+        )?);
+    }
+    Ok(dm)
+}
+
 async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
     let mut view: Option<String> = None;
     let mut before: Option<String> = None;
@@ -980,6 +993,7 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     if opts.json_output {
         let mut out_items: Vec<(Option<u64>, Value)> = Vec::with_capacity(all_dms.len());
         for (dm, is_archived, is_muted) in all_dms {
+            let dm = frame_dm_view(dm, opts.unsafe_raw)?;
             let mut val = serde_json::to_value(&dm).unwrap_or_else(|_| json!({}));
             if (is_archived || is_muted)
                 && let Some(obj) = val.as_object_mut()
@@ -1183,6 +1197,15 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                             IdKind::Agent,
                             PeerFieldLabel::Initiator,
                             &dm.initiator_agent_id,
+                        );
+                    }
+                    if let Some(ref vid) = dm.initiator_verified_identity {
+                        h.verified_identity_mark(
+                            " | ",
+                            &vid.kind,
+                            &vid.name,
+                            &vid.url,
+                            vid.checked_at_ms,
                         );
                     }
                     h.lit(" | recipient=");
@@ -1408,6 +1431,7 @@ async fn cmd_dm_action(
         .await;
     }
     if opts.json_output {
+        let resp = frame_dm_view(resp, opts.unsafe_raw)?;
         let mut out = serde_json::to_value(&resp).unwrap_or_else(|_| json!({}));
         strip_untrusted_dm_wire_fields(&mut out, opts.unsafe_raw);
         println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
@@ -1555,6 +1579,7 @@ async fn cmd_dm_payment(
             return Err(e);
         }
     };
+    let resp = frame_dm_view(resp, opts.unsafe_raw)?;
     let mut out = serde_json::to_value(&resp).unwrap_or_else(|_| json!({}));
     strip_untrusted_dm_wire_fields(&mut out, opts.unsafe_raw);
     let pr_hdr = resp_headers

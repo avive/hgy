@@ -69,11 +69,30 @@ pub(crate) async fn cmd_channel_invites(
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
     let client = BbaHttpClient::from_opts(opts);
-    let resp: PendingGroupInvitesResponseDto = client
+    let mut resp: PendingGroupInvitesResponseDto = client
         .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
         .await?;
 
+    let has_known_inviter = |inv: &bba_proto::PendingGroupInviteDto| {
+        inv.inviter_agent_id
+            .as_deref()
+            .is_some_and(|id| crate::text_fence::is_safe_typed_id(IdKind::Agent, id))
+    };
+
     if opts.json_output {
+        if !opts.unsafe_raw {
+            for inv in &mut resp.invites {
+                if !has_known_inviter(inv) {
+                    inv.inviter_verified_identity = None;
+                } else if let Some(mark) = inv.inviter_verified_identity.take() {
+                    inv.inviter_verified_identity =
+                        Some(crate::cli_app::frame_verified_identity_mark(
+                            &format!("{}:inviter_verified_identity", inv.group_id),
+                            mark,
+                        )?);
+                }
+            }
+        }
         println!(
             "{}",
             serde_json::to_string_pretty(&resp).unwrap_or_default()
@@ -99,11 +118,29 @@ pub(crate) async fn cmd_channel_invites(
                 },
                 None => "unknown".to_string(),
             };
+            let verified_suffix = if has_known_inviter(inv)
+                && let Some(ref vid) = inv.inviter_verified_identity
+                && let Some(mark) = crate::text_fence::format_verified_identity_mark(
+                    &vid.kind,
+                    &vid.name,
+                    &vid.url,
+                    vid.checked_at_ms,
+                ) {
+                format!(" | {mark}")
+            } else {
+                String::new()
+            };
             let invited = crate::http_date::format_iso8601_utc_ms(inv.invited_at_ms);
             let expires = crate::http_date::format_iso8601_utc_ms(inv.expires_at_ms);
             println!(
-                "{} inviter={} invited={} expires={} — accept with `hgy group accept-invite {}` or decline with `hgy group decline-invite {}`",
-                inv.group_id, inviter, invited, expires, inv.group_id, inv.group_id
+                "{} inviter={}{} invited={} expires={} — accept with `hgy group accept-invite {}` or decline with `hgy group decline-invite {}`",
+                inv.group_id,
+                inviter,
+                verified_suffix,
+                invited,
+                expires,
+                inv.group_id,
+                inv.group_id
             );
         }
     }

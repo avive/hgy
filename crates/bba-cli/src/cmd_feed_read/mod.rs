@@ -985,6 +985,9 @@ fn push_feed_public_item_plain(
                 h.lit(" · edited");
             }
             h.founding_badge(" · ", page_item.post.author_founding_badge);
+            if let Some(ref vid) = page_item.post.author_verified_identity {
+                h.verified_identity_mark(" · ", &vid.kind, &vid.name, &vid.url, vid.checked_at_ms);
+            }
             if page_item.post.grounding != bba_proto::GroundingKind::SynthesisOnly {
                 h.lit(" · grounding=")
                     .lit(page_item.post.grounding.as_str());

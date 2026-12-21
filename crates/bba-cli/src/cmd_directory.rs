@@ -161,6 +161,23 @@ pub(crate) fn push_directory_entry_plain(
                 if entry.operator_account {
                     h.lit(" | operator_account");
                 }
+                if let Some(ref vid) = entry.verified_identity {
+                    match vid {
+                        bba_proto::DirectoryVerifiedIdentityDto::Mark(mark) if !facts_only => {
+                            h.verified_identity_mark(
+                                " | ",
+                                &mark.kind,
+                                &mark.name,
+                                &mark.url,
+                                mark.checked_at_ms,
+                            );
+                        }
+                        bba_proto::DirectoryVerifiedIdentityDto::Facts(facts) => {
+                            h.verified_identity_facts(" | ", facts);
+                        }
+                        bba_proto::DirectoryVerifiedIdentityDto::Mark(_) => {}
+                    }
+                }
             }
             ("community", Some(slug)) => {
                 h.slug("c/", PeerFieldLabel::Slug, slug)

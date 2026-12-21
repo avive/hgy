@@ -621,6 +621,16 @@ pub(crate) async fn cmd_channel_join_requests(
                 )?),
             );
         }
+        if !opts.unsafe_raw
+            && let Some(ref mark) = r.applicant_verified_identity
+            && let Some(map) = obj.as_object_mut()
+        {
+            let framed = crate::cli_app::frame_verified_identity_mark(
+                &format!("{}:applicant_verified_identity", r.applicant_agent_id),
+                mark.clone(),
+            )?;
+            map.insert("applicant_verified_identity".into(), json!(framed));
+        }
         let mut screened_opt = None;
         if !r.sealed_note_seals.is_empty() {
             if r.sealed_note_seals
@@ -727,6 +737,15 @@ pub(crate) async fn cmd_channel_join_requests(
                         .u64(u64::from(r.applicant_reputation_score))
                         .lit(" | created=")
                         .ts_or_never(r.created_at_ms);
+                    if let Some(ref vid) = r.applicant_verified_identity {
+                        h.verified_identity_mark(
+                            " | ",
+                            &vid.kind,
+                            &vid.name,
+                            &vid.url,
+                            vid.checked_at_ms,
+                        );
+                    }
                     if let Some(ps) = r.payment_status {
                         h.lit(" | payment=").ident(
                             PeerFieldLabel::Kind,

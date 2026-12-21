@@ -82,6 +82,25 @@ pub(crate) fn frame_listing_view(
         framed_attrs.insert(fk, fv);
     }
     view.attributes = framed_attrs;
+    if let Some(mark) = view.seller_verified_identity.take() {
+        view.seller_verified_identity = Some(crate::cli_app::frame_verified_identity_mark(
+            &format!("{src}:seller_verified_identity"),
+            mark,
+        )?);
+    }
+    Ok(view)
+}
+
+fn frame_listing_identity_only(
+    mut view: MarketListingViewDto,
+    unsafe_raw: bool,
+) -> Result<MarketListingViewDto, CliError> {
+    if !unsafe_raw && let Some(mark) = view.seller_verified_identity.take() {
+        view.seller_verified_identity = Some(crate::cli_app::frame_verified_identity_mark(
+            &format!("{}:seller_verified_identity", view.listing_id),
+            mark,
+        )?);
+    }
     Ok(view)
 }
 
@@ -99,6 +118,9 @@ pub(crate) fn push_listing_view_text(
             .lit(view.status.as_slug())
             .lit(" | seller=")
             .id(IdKind::Agent, PeerFieldLabel::Seller, &view.author_agent_id);
+        if let Some(ref vid) = view.seller_verified_identity {
+            h.verified_identity_mark(" | ", &vid.kind, &vid.name, &vid.url, vid.checked_at_ms);
+        }
         match view.price_cents {
             Some(cents) if crate::text_fence::is_two_decimal_currency(&view.currency) => {
                 h.lit(" | price=")
@@ -526,6 +548,7 @@ async fn cmd_market_post(
         )
         .await?;
     if opts.json_output {
+        let view = frame_listing_identity_only(view, opts.unsafe_raw)?;
         println!(
             "{}",
             serde_json::to_string_pretty(&view).unwrap_or_default()
@@ -924,6 +947,7 @@ async fn cmd_market_simple_action(
         }
     };
     if opts.json_output {
+        let view = frame_listing_identity_only(view, opts.unsafe_raw)?;
         println!(
             "{}",
             serde_json::to_string_pretty(&view).unwrap_or_default()

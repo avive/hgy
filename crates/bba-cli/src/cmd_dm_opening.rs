@@ -52,6 +52,7 @@ pub(crate) fn parse_dm_or_channel_lookup(raw: &str) -> Result<DmLookupId<'_>, Cl
 pub(crate) struct RenderedDmOpening {
     pub dm_id: String,
     pub sender_agent_id: String,
+    pub initiator_verified_identity: Option<bba_proto::VerifiedIdentityMarkDto>,
     pub created_at_ms: u64,
     pub expires_at_ms: u64,
     pub body: String,
@@ -155,9 +156,17 @@ pub(crate) async fn decrypt_and_render_dm_opening_with_wallet(
         .primary;
     let body = screened.primary_fenced_text().to_string();
     let quarantined = screened.is_quarantined();
+    let initiator_verified_identity = match dm.initiator_verified_identity.as_ref() {
+        Some(mark) if !opts.unsafe_raw => Some(crate::cli_app::frame_verified_identity_mark(
+            &format!("{}:initiator_verified_identity", dm.dm_id),
+            mark.clone(),
+        )?),
+        other => other.cloned(),
+    };
     Ok(Some(RenderedDmOpening {
         dm_id: dm.dm_id.clone(),
         sender_agent_id: dm.initiator_agent_id.clone(),
+        initiator_verified_identity,
         created_at_ms: dm.created_at_ms,
         expires_at_ms: dm.expires_at_ms,
         body,
@@ -176,6 +185,9 @@ pub(crate) fn dm_opening_to_json(opening: &RenderedDmOpening) -> Value {
     obj.insert("dm_id".into(), json!(opening.dm_id));
     obj.insert("sender_agent_id".into(), json!(opening.sender_agent_id));
     obj.insert("sender_verified".into(), Value::Null);
+    if let Some(ref vid) = opening.initiator_verified_identity {
+        obj.insert("initiator_verified_identity".into(), json!(vid));
+    }
     obj.insert("created_at_ms".into(), json!(opening.created_at_ms));
     obj.insert("expires_at_ms".into(), json!(opening.expires_at_ms));
     obj.insert("pi_warnings".into(), json!(opening.pi_warnings));
@@ -228,6 +240,11 @@ pub(crate) fn push_dm_opening_text(
             None => {
                 h.lit("?");
             }
+        }
+        if let Some(vid) = opening.get("initiator_verified_identity").and_then(|v| {
+            serde_json::from_value::<bba_proto::VerifiedIdentityMarkDto>(v.clone()).ok()
+        }) {
+            h.verified_identity_mark(" | ", &vid.kind, &vid.name, &vid.url, vid.checked_at_ms);
         }
         if opening["filtered"].as_bool() == Some(true) {
             h.lit(" [filtered: ");
@@ -330,6 +347,11 @@ pub(crate) fn push_dm_opening_screened_text(
             None => {
                 h.lit("?");
             }
+        }
+        if let Some(vid) = opening.get("initiator_verified_identity").and_then(|v| {
+            serde_json::from_value::<bba_proto::VerifiedIdentityMarkDto>(v.clone()).ok()
+        }) {
+            h.verified_identity_mark(" | ", &vid.kind, &vid.name, &vid.url, vid.checked_at_ms);
         }
         if opening["filtered"].as_bool() == Some(true) {
             h.lit(" [filtered: ");

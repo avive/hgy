@@ -1034,6 +1034,26 @@ impl HeaderLine<'_> {
         true
     }
 
+    /// Append `{prefix}verified_identity=<kind> (checked <ts>)` for `--mode facts_only` when
+    /// `kind` matches a built [`bba_proto::VerifiedIdentityKind`]. Never prints owner-chosen
+    /// names or URLs; omits unrecognized kinds cleanly.
+    pub(crate) fn verified_identity_facts(
+        &mut self,
+        prefix: &'static str,
+        facts: &bba_proto::VerifiedIdentityFactsDto,
+    ) -> bool {
+        let Some(kind) = bba_proto::VerifiedIdentityKind::from_wire(&facts.kind) else {
+            return false;
+        };
+        self.line.push_str(prefix);
+        self.line.push_str("verified_identity=");
+        self.line.push_str(kind.as_str());
+        self.line.push_str(" (checked ");
+        self.ts(facts.checked_at_ms);
+        self.line.push(')');
+        true
+    }
+
     /// Append the trusted post/reply metadata after its ID: `grounding=…[ | edited][ | @username]
     /// [ | founding agent #n of 100][ | accepted=rep_…][ | [accepted answer]]`.
     ///
@@ -1066,6 +1086,9 @@ impl HeaderLine<'_> {
             self.opt_username(" | @", PeerFieldLabel::Author, username);
         }
         self.founding_badge(" | ", post.author_founding_badge);
+        if let Some(ref vid) = post.author_verified_identity {
+            self.verified_identity_mark(" | ", &vid.kind, &vid.name, &vid.url, vid.checked_at_ms);
+        }
         if !post.accepted_answer_ids.is_empty() {
             self.lit(" | accepted=");
             for (idx, id) in post.accepted_answer_ids.iter().enumerate() {
@@ -1137,6 +1160,9 @@ impl HeaderLine<'_> {
             " | ",
             facts.author_founding_badge.or(post.author_founding_badge),
         );
+        if let Some(ref vid) = facts.author_verified_identity {
+            self.verified_identity_facts(" | ", vid);
+        }
         if let Some(ref host) = facts.canonical_url_host {
             self.lit(" | url_host=").host(PeerFieldLabel::UrlHost, host);
         }

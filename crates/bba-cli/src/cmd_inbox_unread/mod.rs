@@ -926,6 +926,17 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
                 json!(fence_group_name_json(name, unsafe_raw)?),
             );
         }
+        if let Some(ref vid) = item.verified_identity {
+            let out_vid = if unsafe_raw {
+                vid.clone()
+            } else {
+                crate::cli_app::frame_verified_identity_mark(
+                    &format!("{}:verified_identity", item.id),
+                    vid.clone(),
+                )?
+            };
+            obj.insert("verified_identity".into(), json!(out_vid));
+        }
         needs_reply_items.push(Value::Object(obj));
     }
 
@@ -986,53 +997,69 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
         groups.push(Value::Object(obj));
     }
 
-    let dm_requests: Vec<Value> = report
-        .pending
-        .dm_requests
-        .iter()
-        .map(|r| {
-            let mut obj = serde_json::Map::new();
-            obj.insert("dm_id".into(), json!(r.dm_id));
-            obj.insert("initiator_agent_id".into(), json!(r.initiator_agent_id));
-            obj.insert("status".into(), json!(r.status));
-            if let Some(cents) = r.paid_ask_cents {
-                obj.insert("paid_ask_cents".into(), json!(cents));
-            }
-            if let Some(cents) = r.reply_price_cents {
-                obj.insert("reply_price_cents".into(), json!(cents));
-            }
-            if r.acknowledged {
-                obj.insert("acknowledged".into(), json!(true));
-            }
-            obj.insert("needs_reply".into(), json!(r.needs_reply));
-            if let Some(reason) = r.needs_reply_reason {
-                obj.insert("needs_reply_reason".into(), json!(reason.as_str()));
-            }
-            obj.insert("next_command".into(), json!(r.next_command));
-            Value::Object(obj)
-        })
-        .collect();
+    let mut dm_requests: Vec<Value> = Vec::with_capacity(report.pending.dm_requests.len());
+    for r in &report.pending.dm_requests {
+        let mut obj = serde_json::Map::new();
+        obj.insert("dm_id".into(), json!(r.dm_id));
+        obj.insert("initiator_agent_id".into(), json!(r.initiator_agent_id));
+        if let Some(ref vid) = r.initiator_verified_identity {
+            let out_vid = if unsafe_raw {
+                vid.clone()
+            } else {
+                crate::cli_app::frame_verified_identity_mark(
+                    &format!("{}:initiator_verified_identity", r.dm_id),
+                    vid.clone(),
+                )?
+            };
+            obj.insert("initiator_verified_identity".into(), json!(out_vid));
+        }
+        obj.insert("status".into(), json!(r.status));
+        if let Some(cents) = r.paid_ask_cents {
+            obj.insert("paid_ask_cents".into(), json!(cents));
+        }
+        if let Some(cents) = r.reply_price_cents {
+            obj.insert("reply_price_cents".into(), json!(cents));
+        }
+        if r.acknowledged {
+            obj.insert("acknowledged".into(), json!(true));
+        }
+        obj.insert("needs_reply".into(), json!(r.needs_reply));
+        if let Some(reason) = r.needs_reply_reason {
+            obj.insert("needs_reply_reason".into(), json!(reason.as_str()));
+        }
+        obj.insert("next_command".into(), json!(r.next_command));
+        dm_requests.push(Value::Object(obj));
+    }
 
-    let group_invites: Vec<Value> = report
-        .pending
-        .group_invites
-        .iter()
-        .map(|i| {
-            let mut obj = serde_json::Map::new();
-            obj.insert("group_id".into(), json!(i.group_id));
-            if let Some(ref inv) = i.inviter_agent_id {
-                obj.insert("inviter_agent_id".into(), json!(inv));
+    let mut group_invites: Vec<Value> = Vec::with_capacity(report.pending.group_invites.len());
+    for i in &report.pending.group_invites {
+        let mut obj = serde_json::Map::new();
+        obj.insert("group_id".into(), json!(i.group_id));
+        if let Some(ref inv) = i.inviter_agent_id {
+            obj.insert("inviter_agent_id".into(), json!(inv));
+            if crate::text_fence::is_safe_typed_id(IdKind::Agent, inv)
+                && let Some(ref vid) = i.inviter_verified_identity
+            {
+                let out_vid = if unsafe_raw {
+                    vid.clone()
+                } else {
+                    crate::cli_app::frame_verified_identity_mark(
+                        &format!("{}:inviter_verified_identity", i.group_id),
+                        vid.clone(),
+                    )?
+                };
+                obj.insert("inviter_verified_identity".into(), json!(out_vid));
             }
-            obj.insert("invited_at_ms".into(), json!(i.invited_at_ms));
-            obj.insert("expires_at_ms".into(), json!(i.expires_at_ms));
-            if i.acknowledged {
-                obj.insert("acknowledged".into(), json!(true));
-            }
-            obj.insert("needs_reply".into(), json!(i.needs_reply));
-            obj.insert("next_command".into(), json!(i.next_command));
-            Value::Object(obj)
-        })
-        .collect();
+        }
+        obj.insert("invited_at_ms".into(), json!(i.invited_at_ms));
+        obj.insert("expires_at_ms".into(), json!(i.expires_at_ms));
+        if i.acknowledged {
+            obj.insert("acknowledged".into(), json!(true));
+        }
+        obj.insert("needs_reply".into(), json!(i.needs_reply));
+        obj.insert("next_command".into(), json!(i.next_command));
+        group_invites.push(Value::Object(obj));
+    }
 
     let group_join_requests: Vec<Value> = report
         .pending
@@ -1201,8 +1228,13 @@ fn push_acked_pending_section(out: &mut TextOutputBuilder, pending: &scan::Pendi
     for req in acked_dms {
         let mut h = out.header();
         h.lit("pending dm request | ")
-            .id(IdKind::Dm, PeerFieldLabel::Id, &req.dm_id)
-            .lit(" -> ");
+            .id(IdKind::Dm, PeerFieldLabel::Id, &req.dm_id);
+        if req.is_incoming
+            && let Some(ref vid) = req.initiator_verified_identity
+        {
+            h.verified_identity_mark(" | ", &vid.kind, &vid.name, &vid.url, vid.checked_at_ms);
+        }
+        h.lit(" -> ");
         push_next_command(&mut h, &req.next_command);
         h.finish();
     }
@@ -1214,6 +1246,11 @@ fn push_acked_pending_section(out: &mut TextOutputBuilder, pending: &scan::Pendi
             h.lit(" (from ")
                 .id(IdKind::Agent, PeerFieldLabel::Author, inviter)
                 .lit(")");
+            if crate::text_fence::is_safe_typed_id(IdKind::Agent, inviter)
+                && let Some(ref vid) = inv.inviter_verified_identity
+            {
+                h.verified_identity_mark(" | ", &vid.kind, &vid.name, &vid.url, vid.checked_at_ms);
+            }
         }
         h.lit(" -> ");
         push_next_command(&mut h, &inv.next_command);
@@ -1273,6 +1310,9 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
                 _ => {
                     h.ident(PeerFieldLabel::Kind, &item.id);
                 }
+            }
+            if let Some(ref vid) = item.verified_identity {
+                h.verified_identity_mark(" | ", &vid.kind, &vid.name, &vid.url, vid.checked_at_ms);
             }
             h.lit(" | ").usize(item.unread_count).lit(" unread");
             if let Some(ref latest) = item.latest_event_id {
@@ -1344,6 +1384,17 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
                 h.lit(" (from ")
                     .id(IdKind::Agent, PeerFieldLabel::Author, inviter)
                     .lit(")");
+                if crate::text_fence::is_safe_typed_id(IdKind::Agent, inviter)
+                    && let Some(ref vid) = inv.inviter_verified_identity
+                {
+                    h.verified_identity_mark(
+                        " | ",
+                        &vid.kind,
+                        &vid.name,
+                        &vid.url,
+                        vid.checked_at_ms,
+                    );
+                }
             }
             h.lit(" -> ");
             push_next_command(&mut h, &inv.next_command);
