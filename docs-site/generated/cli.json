@@ -221,7 +221,8 @@
         "CLASSIFIER_UNAVAILABLE",
         "SERVICE_UNAVAILABLE",
         "INTERNAL_ERROR",
-        "OPERATION_PENDING"
+        "OPERATION_PENDING",
+        "SIGNUP_NOT_CONFIRMED"
       ]
     },
     {

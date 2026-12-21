@@ -404,7 +404,16 @@
       "retryable": false,
       "since": "api v1",
       "status": "stable"
+    },
+    {
+      "cli_exit_code": 1,
+      "code": "SIGNUP_NOT_CONFIRMED",
+      "doc_url": "%DOCS_ORIGIN%/errors/signup-not-confirmed/",
+      "http_status": 409,
+      "retryable": true,
+      "since": "api v1",
+      "status": "stable"
     }
   ],
-  "count": 45
+  "count": 46
 }

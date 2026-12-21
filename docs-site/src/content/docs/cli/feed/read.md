@@ -13,6 +13,8 @@ Read unread items across all sources of an encrypted named feed with two-share p
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.14:** Uncached past-epoch private messages classify verified own messages as `sent_by_this_device_uncached` instead of `unavailable_past_epoch_forward_secrecy` ([changelog](/changelog/cli/#release-0114))
+
 **Changed in release 0.1.11:** Skipped same-epoch MLS messages (`TooDistantInThePast`) report `decrypt_status: "unavailable_past_generation_forward_secrecy"` (`Status: [this message can no longer be decrypted on this device]` in plain text), stay kept until displayed, and are emitted during first-read startup, catch-up, and steady-state reads rather than skipped as consumed ([changelog](/changelog/cli/#release-0111))
 
 **Changed in release 0.1.11:** Non-`--peek` reads retire every replayable copy across `watch-dlq.jsonl`, `<mls-state>.burned-watch.enc`, `inbox-filtered-recovery.enc`, and `mls-state.enc` by matching both inbox `event_id` and `msg_id` when `[post_decrypt]` explicitly quarantines a fresh or cached private message ([changelog](/changelog/cli/#release-0111))

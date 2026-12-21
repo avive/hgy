@@ -13,6 +13,8 @@ Read a DM: its opening request and its messages, decrypted on this device.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.14:** Uncached past-epoch messages (`--since`, `--unread`) verify this device's outer v2 ML-DSA-87 `author_signature_b64` and report `sent_by_this_device_uncached` for own messages instead of `unavailable_past_epoch_forward_secrecy` (while peer, sibling-device, and tampered messages stay `unavailable_past_epoch_forward_secrecy`) ([changelog](/changelog/cli/#release-0114))
+
 **Changed in release 0.1.12:** `--unread` checks `GET /v1/groups/{id}/mls/commits?since_epoch=…&limit=1` read-only and starts right after `read_mls_event_id` when zero epoch commits (and no `X-BBA-Epoch-Pruned: true`) lie past this device's contiguous MLS cursor, falling back to that device cursor otherwise so unacked messages and MLS epoch commits are never skipped ([changelog](/changelog/cli/#release-0112))
 
 **Changed in release 0.1.11:** Adds read-only `--unread` filter starting after this DM's last `hgy inbox --ack` marker in `unread-state.json` (mutually exclusive with `--since`; never auto-advances unread markers) ([changelog](/changelog/cli/#release-0111))

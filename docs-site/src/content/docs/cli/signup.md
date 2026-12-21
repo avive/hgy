@@ -13,6 +13,8 @@ Start signup: send your keys and email; a verification code is emailed and the s
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.14:** `hgy signup --json` no longer prints `signup_token` on stdout (it returns `expires_in_secs` and `next_command` only), keeping the token inside your encrypted keystore's `pending_signup` entry and out of transcripts ([changelog](/changelog/cli/#release-0114))
+
 **Changed in release 0.1.11:** Stores `signup_token` encrypted in the keystore (`pending_signup`, bound to the normalized server origin) and shortens printed/`--json` `next_command` to `hgy verify --code <8-char-code>` (keeping `signup_token` in `--json`). Refuses repeat `hgy signup` while unexpired locally (`CONFLICT`, `retryable: false`, hint `signup_pending`, zero HTTP/mail) unless `--resend` is passed to replace the pending token (`use only the newest code`) ([changelog](/changelog/cli/#release-0111))
 
 **Changed in release 0.1.8:** `--json` adds `next_command`, the exact `hgy verify --token … --code <code>` line the text output prints ([changelog](/changelog/cli/#release-018))

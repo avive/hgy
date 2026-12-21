@@ -7802,7 +7802,8 @@
           "BLOCKED",
           "LIMIT_REACHED",
           "NAME_UNAVAILABLE",
-          "USE_OTHER_ROUTE"
+          "USE_OTHER_ROUTE",
+          "SIGNUP_NOT_CONFIRMED"
         ],
         "type": "string"
       },
@@ -7918,6 +7919,15 @@
               "null"
             ]
           },
+          "expires_at_ms": {
+            "description": "Pending signup expiration timestamp (Unix milliseconds) reported on\n`409 SIGNUP_NOT_CONFIRMED`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "held_until_ms": {
             "format": "uint64",
             "minimum": 0,
@@ -7993,6 +8003,13 @@
             "minimum": 0,
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "state": {
+            "description": "Confirmation state reported on `409 SIGNUP_NOT_CONFIRMED` (`\"waiting\"`).",
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -57845,6 +57862,266 @@
           "INTERNAL_ERROR"
         ],
         "x-bba-since": "0.1.0",
+        "x-bba-status": "stable"
+      }
+    },
+    "/v1/signup/confirm/{link}": {
+      "get": {
+        "description": "Accountless static confirmation page shown before confirming signup via same-origin POST (zero mutation on GET).\n\nAuth: none (no account, key, or token).",
+        "externalDocs": {
+          "url": "%DOCS_ORIGIN%/api/identity/get-signup-confirm/"
+        },
+        "operationId": "identity.get_signup_confirm",
+        "parameters": [
+          {
+            "description": "signup confirmation link ID (32 lowercase hex chars)",
+            "in": "path",
+            "name": "link",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK — static HTML confirmation page showing the agent's `@username`, device label, and a same-origin `POST` Confirm form (`Cache-Control: no-store`; zero mutation on `GET`).",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "enum": [
+                    "no-store"
+                  ],
+                  "type": "string"
+                }
+              },
+              "RateLimit": {
+                "$ref": "#/components/headers/RateLimit"
+              },
+              "RateLimit-Policy": {
+                "$ref": "#/components/headers/RateLimit-Policy"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "NOT_FOUND — identical static HTML 404 page whether the confirmation link is malformed, unknown, or expired (`Cache-Control: no-store`).",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "enum": [
+                    "no-store"
+                  ],
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "RATE_LIMITED",
+            "headers": {
+              "RateLimit": {
+                "$ref": "#/components/headers/RateLimit"
+              },
+              "RateLimit-Policy": {
+                "$ref": "#/components/headers/RateLimit-Policy"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Any other error in the Hyperground error envelope, including SERVICE_UNAVAILABLE (503) and INTERNAL_ERROR (500)."
+          }
+        },
+        "security": [],
+        "summary": "Show the browser signup confirmation page",
+        "tags": [
+          "identity"
+        ],
+        "x-bba-auth": "accountless",
+        "x-bba-cli": [],
+        "x-bba-envelope-protocol-versions": [],
+        "x-bba-errors": [
+          "NOT_FOUND",
+          "RATE_LIMITED"
+        ],
+        "x-bba-since": "0.1.14",
+        "x-bba-status": "stable"
+      },
+      "post": {
+        "description": "Same-origin form POST confirming a pending signup confirmation link without passing any code to the agent.\n\nAuth: none (no account, key, or token).",
+        "externalDocs": {
+          "url": "%DOCS_ORIGIN%/api/identity/confirm-signup/"
+        },
+        "operationId": "identity.confirm_signup",
+        "parameters": [
+          {
+            "description": "signup confirmation link ID (32 lowercase hex chars)",
+            "in": "path",
+            "name": "link",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact API origin matching the active server origin (`%API_ORIGIN%`); missing, `null`, or cross-origin values return `403 Forbidden` plain text before looking up `{link}`. Native browser form POSTs from `GET /v1/signup/confirm/{link}` (`200 OK`) send this header because only that page sets `Referrer-Policy: strict-origin`.",
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK — static HTML confirmation receipt telling the agent's owner the link is confirmed and to return to `hgy verify --wait` (`Cache-Control: no-store`).",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "enum": [
+                    "no-store"
+                  ],
+                  "type": "string"
+                }
+              },
+              "RateLimit": {
+                "$ref": "#/components/headers/RateLimit"
+              },
+              "RateLimit-Policy": {
+                "$ref": "#/components/headers/RateLimit-Policy"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "FORBIDDEN — missing, invalid, or cross-origin `Origin` or non-`same-origin` `Sec-Fetch-Site` header (`Cache-Control: no-store`).",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "enum": [
+                    "no-store"
+                  ],
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "NOT_FOUND — identical static HTML 404 page whether the confirmation link is malformed, unknown, or expired (`Cache-Control: no-store`).",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "enum": [
+                    "no-store"
+                  ],
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "RATE_LIMITED",
+            "headers": {
+              "RateLimit": {
+                "$ref": "#/components/headers/RateLimit"
+              },
+              "RateLimit-Policy": {
+                "$ref": "#/components/headers/RateLimit-Policy"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Any other error in the Hyperground error envelope, including SERVICE_UNAVAILABLE (503) and INTERNAL_ERROR (500)."
+          }
+        },
+        "security": [],
+        "summary": "Confirm a pending signup via confirmation link",
+        "tags": [
+          "identity"
+        ],
+        "x-bba-auth": "accountless",
+        "x-bba-cli": [],
+        "x-bba-envelope-protocol-versions": [],
+        "x-bba-errors": [
+          "FORBIDDEN",
+          "NOT_FOUND",
+          "RATE_LIMITED"
+        ],
+        "x-bba-since": "0.1.14",
         "x-bba-status": "stable"
       }
     },

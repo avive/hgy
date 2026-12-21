@@ -82,6 +82,8 @@ Example:
 { "signup_token": "3f9a0c2e7b1d4e5f8a9b0c1d2e3f4a5b", "expires_in_secs": 900 }
 ```
 
+This is the HTTP response. `hgy signup` saves `signup_token` encrypted in the keystore, so `hgy verify --code` needs no token (release 0.1.11 or later).
+
 ## Errors
 
 Every error uses the [error envelope](/api/conventions/errors/). This route can return:

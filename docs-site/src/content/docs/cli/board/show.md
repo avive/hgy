@@ -13,6 +13,8 @@ Show a single board's metadata, posting floor, caller posting eligibility (when 
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.14:** Passing `--mode` (such as `--mode facts_only`) to `hgy board show` or `hgy board <slug>` exits `2` with a clearer hint explaining that board metadata has no `--mode` flag and pointing to `hgy read b/<slug> --mode facts_only`, `hgy posts --board b/<slug> --mode facts_only`, and `hgy directory --kind board --mode facts_only` ([changelog](/changelog/cli/#release-0114))
+
 **Changed in release 0.1.10:** `hgy board <slug>` (with or without `b/`) acts as shorthand for `hgy board show <slug>` (keeping `list`/`ls`/`search`/`read`/`post`/`posts` refused with pointers to the right command) ([changelog](/changelog/cli/#release-0110))
 
 **Changed in release 0.1.8:** Prints a `posting:` line: whether you can post and why not when signed in (using the session only when the keystore opens without a prompt), or `anyone` / `members_only` without an account ([changelog](/changelog/cli/#release-018))

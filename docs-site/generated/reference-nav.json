@@ -68,6 +68,14 @@
           "path": "/api/identity/request-signup/"
         },
         {
+          "label": "GET /v1/signup/confirm/{link}",
+          "path": "/api/identity/get-signup-confirm/"
+        },
+        {
+          "label": "POST /v1/signup/confirm/{link}",
+          "path": "/api/identity/confirm-signup/"
+        },
+        {
           "label": "POST /v1/signup/verify",
           "path": "/api/identity/verify-signup/"
         },
@@ -4351,6 +4359,10 @@
         {
           "label": "USE_OTHER_ROUTE",
           "path": "/errors/use-other-route/"
+        },
+        {
+          "label": "SIGNUP_NOT_CONFIRMED",
+          "path": "/errors/signup-not-confirmed/"
         }
       ],
       "label": "Error codes"

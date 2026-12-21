@@ -60,6 +60,7 @@ Sent as a JSON string, one of:
 - `LIMIT_REACHED`
 - `NAME_UNAVAILABLE`
 - `USE_OTHER_ROUTE`
+- `SIGNUP_NOT_CONFIRMED`
 
 ## Used by
 
