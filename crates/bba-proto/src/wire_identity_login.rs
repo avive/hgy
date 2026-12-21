@@ -55,7 +55,8 @@ pub struct StartIdentityLoginRequestDto {
     pub signature_suite: CipherSuiteId,
     /// Site provider kind (`x` and future login providers; `domain` is refused).
     pub kind: VerifiedIdentityKind,
-    /// Account handle given by the agent's owner (exact bytes signed; one leading `@` is accepted).
+    /// Account handle given by the agent's owner in the site's strict form (exact bytes signed;
+    /// clients strip any leading `@` once before signing and sending).
     pub name: String,
     pub signed_at_ms: u64,
     pub client_nonce_b64: String,
@@ -77,7 +78,7 @@ impl Default for StartIdentityLoginRequestDto {
 }
 
 /// Response of `POST /v1/agents/me/identities/login`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct StartIdentityLoginResponseDto {
     /// 32 lowercase hex chars identifying this login attempt on poll and answer routes.
@@ -85,6 +86,16 @@ pub struct StartIdentityLoginResponseDto {
     /// Single-use browser URL opened by the agent's owner (`{api_origin}/v1/identities/login/{link}`).
     pub login_url: String,
     pub expires_at_ms: u64,
+}
+
+impl std::fmt::Debug for StartIdentityLoginResponseDto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StartIdentityLoginResponseDto")
+            .field("attempt_id", &self.attempt_id)
+            .field("login_url", &"<redacted>")
+            .field("expires_at_ms", &self.expires_at_ms)
+            .finish()
+    }
 }
 
 /// Observable lifecycle state of a site login verification attempt (`GET .../login/{attempt_id}`).

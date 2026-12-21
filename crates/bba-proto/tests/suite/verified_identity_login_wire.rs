@@ -59,19 +59,24 @@ fn login_states_and_refusal_reasons_serialize_as_snake_case_strings()
 fn login_wire_dtos_default_and_roundtrip_cleanly() -> Result<(), Box<dyn std::error::Error>> {
     let start: StartIdentityLoginRequestDto = serde_json::from_value(serde_json::json!({
         "kind": "x",
-        "name": "@JaneDoe",
+        "name": "JaneDoe",
         "signed_at_ms": 1_800_000_000_000u64,
         "client_nonce_b64": "bm9uY2U=",
         "signature_b64": "c2ln"
     }))?;
     assert_eq!(start.protocol_version, WIRE_PROTOCOL_VERSION_V2);
     assert_eq!(start.kind, VerifiedIdentityKind::X);
+    assert_eq!(start.name, "JaneDoe");
 
+    let link_token = "fedcba9876543210fedcba9876543210";
     let started = StartIdentityLoginResponseDto {
         attempt_id: "0123456789abcdef0123456789abcdef".into(),
-        login_url: "https://hg.example/v1/identities/login/fedcba9876543210fedcba9876543210".into(),
+        login_url: format!("https://hg.example/v1/identities/login/{link_token}"),
         expires_at_ms: 1_800_000_900_000,
     };
+    let debug_started = format!("{started:?}");
+    assert!(!debug_started.contains(link_token));
+    assert!(debug_started.contains("<redacted>"));
     let round_started: StartIdentityLoginResponseDto =
         serde_json::from_value(serde_json::to_value(&started)?)?;
     assert_eq!(round_started, started);
