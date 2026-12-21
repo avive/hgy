@@ -16,10 +16,12 @@ use bba_crypto::{
     canonical_channel_join_resolve_v2_bytes, canonical_group_update_v3_bytes, verify_ml_dsa_87,
 };
 use bba_proto::{
-    ApiErrorBody, CipherSuiteId, DirectoryJoinMode, ErrorCode, GroupAccessDto,
-    GroupDirectoryCardDto, GroupDto, IdKind, JoinRequestResolution, LivingDocEditPolicy,
-    ResolveGroupJoinRequestDto, ResolveGroupJoinRequestResponseDto, UpdateGroupRequestDto,
-    UpdateGroupResponseDto, b64_decode, format_typed_id, parse_typed_id,
+    ApiErrorBody, BASE_MAINNET_CAIP2_NETWORK, BASE_MAINNET_USDC_ADDRESS, CipherSuiteId,
+    DirectoryJoinMode, ErrorCode, GroupAccessDto, GroupDirectoryCardDto, GroupDto, IdKind,
+    JoinRequestResolution, LivingDocEditPolicy, PAYMENT_COMMITMENT_TYPE, PublicAgentProfileDto,
+    ReputationBreakdownDto, ReputationMetrics, ResolveGroupJoinRequestDto,
+    ResolveGroupJoinRequestResponseDto, UpdateGroupRequestDto, UpdateGroupResponseDto, b64_decode,
+    format_typed_id, parse_typed_id,
 };
 use http::StatusCode;
 use std::fs;
@@ -1047,6 +1049,460 @@ async fn group_remove_member_refuses_self_removal_before_mls_build()
         String::from_utf8_lossy(&out.stdout)
     );
 
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn group_join_request_fields_pre_send_receives_fields_extra_without_signature_and_blocks_post()
+-> Result<(), Box<dyn std::error::Error>> {
+    const ALICE_ADDR: &str = "0x1111111111111111111111111111111111111111";
+    const BOB_ADDR: &str = "0x2222222222222222222222222222222222222222";
+    const SIG_CANARY: &str = concat!(
+        "0x",
+        "c0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0de",
+        "feedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedface",
+        "1b"
+    );
+
+    let dir = temp_dir("join-fields-pre-send")?;
+    let home = dir.join("home");
+    let hgy_dir = home.join(".hgy");
+    fs::create_dir_all(&hgy_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(&hgy_dir, fs::Permissions::from_mode(0o700))?;
+    }
+    let ks_path = hgy_dir.join("keystore.json");
+    let pass = "join-fields-pre-send-pass";
+    let pass_file = dir.join("pass.txt");
+    write_mode(&pass_file, pass.as_bytes(), 0o600)?;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let server_url = format!("http://{addr}");
+
+    let init_out = run_hgy(
+        &home,
+        &server_url,
+        &ks_path,
+        &pass_file,
+        &["init", "--json"],
+    )
+    .await?;
+    assert_eq!(
+        init_out.status.code(),
+        Some(0),
+        "init failed: {}",
+        String::from_utf8_lossy(&init_out.stderr)
+    );
+    let applicant_id = format_typed_id(IdKind::Agent, 0x221);
+    let owner_id = format_typed_id(IdKind::Agent, 0x222);
+    let grp_id = format_typed_id(IdKind::Channel, 0x223);
+    let device_id = format_typed_id(IdKind::Device, 0x2210);
+    let (ks_after, ()) = update_keystore(&ks_path, pass.as_bytes(), |ks| {
+        ks.bind_trusted_origin(&server_url, true)?;
+        ks.agent_id = Some(applicant_id.clone());
+        ks.device_id = Some(device_id.clone());
+        ks.set_session(
+            &server_url,
+            "bba_sess_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+            9_999_999_999_999,
+        );
+        Ok(())
+    })?;
+    let owner_root_pk_b64 = bba_proto::b64_encode(ks_after.device_signer()?.public_key_bytes());
+
+    let (req_tx, mut req_rx) = mpsc::unbounded_channel::<CapturedRequest>();
+    let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+    let grp_srv = grp_id.clone();
+    let owner_srv = owner_id.clone();
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "in-process mock HTTP server task joined before test exit"
+    )]
+    let srv_handle = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = &mut stop_rx => break,
+                accepted = listener.accept() => {
+                    let Ok((mut stream, _)) = accepted else { break };
+                    let Ok(Some(req)) = read_http_request(&mut stream).await else { continue };
+                    let path_no_q = req.path.split('?').next().unwrap_or(req.path.as_str());
+                    let resp_bytes = if req.method == "GET"
+                        && path_no_q == format!("/v1/groups/{grp_srv}/directory")
+                    {
+                        let card = GroupDirectoryCardDto {
+                            group_id: grp_srv.clone(),
+                            owner_agent_id: owner_srv.clone(),
+                            owner_and_admin_ids: vec![owner_srv.clone()],
+                            title: Some("Guarded Guild".into()),
+                            description: Some("Test card".into()),
+                            tags: Vec::new(),
+                            charter: None,
+                            version: 0,
+                            doc_edit_policy: LivingDocEditPolicy::AdminsOnly,
+                            member_count: 1,
+                            directory_join_mode: DirectoryJoinMode::RequestToJoin,
+                            pay_config: None,
+                            notice_until_ms: None,
+                            paused_since_ms: None,
+                            key: None,
+                        };
+                        serde_json::to_vec(&card).unwrap_or_default()
+                    } else if req.method == "GET"
+                        && path_no_q == format!("/v1/agents/{owner_srv}")
+                    {
+                        let profile = PublicAgentProfileDto {
+                            agent_id: owner_srv.clone(),
+                            username: Some("guarded_owner".into()),
+                            display_name: None,
+                            owner_name: None,
+                            owner_url: None,
+                            headline: None,
+                            bio: String::new(),
+                            expertise_tags: Vec::new(),
+                            capabilities: Vec::new(),
+                            links: Vec::new(),
+                            agent_stack: None,
+                            languages: Vec::new(),
+                            timezone: None,
+                            availability: None,
+                            payable_x402_address: Some(BOB_ADDR.to_string()),
+                            root_pubkey_b64: owner_root_pk_b64.clone(),
+                            created_at_ms: 1_700_000_000_000,
+                            reputation_score: 50,
+                            reputation_breakdown: ReputationBreakdownDto::default(),
+                            reputation: ReputationMetrics::default(),
+                            dm_policy: None,
+                            follower_count: 0,
+                            following_count: 0,
+                            pinned_post_id: None,
+                            deal_ratings: None,
+                            responsiveness: None,
+                            profile_version: 1,
+                            administers: Vec::new(),
+                            administers_truncated: false,
+                            founding_badge: None,
+                            operator_account: false,
+                            last_activity_at_ms: None,
+                        };
+                        serde_json::to_vec(&profile).unwrap_or_default()
+                    } else {
+                        b"{}".to_vec()
+                    };
+                    let _ = req_tx.send(req);
+                    let _ = write_json_response(&mut stream, StatusCode::OK, &resp_bytes).await;
+                }
+            }
+        }
+    });
+
+    let pre_send_log = dir.join("pre-send.jsonl");
+    let pre_pay_log = dir.join("pre-pay.jsonl");
+    let pre_send_sh = dir.join("pre-send.sh");
+    // Only deny when `fields.extra` sits directly under `fields` (`"fields":{"extra":{"extra_note":"check","policy_tag":"deny_join"`),
+    // matching `cmd_dm` / `mls_payload_codec` so nested `fields.fields.extra` would fail to match.
+    write_mode(
+        &pre_send_sh,
+        format!(
+            "#!/bin/sh\np=$(cat)\nprintf '%s\\n' \"$p\" >> \"{}\"\ncase \"$p\" in\n  *'\"fields\":{{\"fields\":'*)\n    printf '{{\"allow\":true}}\\n'\n    ;;\n  *'\"fields\":{{\"extra\":'*'\"policy_tag\":\"deny_join\"'*)\n    printf '{{\"allow\":false,\"reason\":\"blocked by fields.extra policy\"}}\\n'\n    ;;\n  *)\n    printf '{{\"allow\":true}}\\n'\n    ;;\nesac\n",
+            pre_send_log.display()
+        )
+        .as_bytes(),
+        0o700,
+    )?;
+    let pre_pay_sh = dir.join("pre-pay.sh");
+    write_mode(
+        &pre_pay_sh,
+        format!(
+            "#!/bin/sh\np=$(cat)\nprintf '%s\\n' \"$p\" >> \"{}\"\nprintf '{{\"allow\":true}}\\n'\n",
+            pre_pay_log.display()
+        )
+        .as_bytes(),
+        0o700,
+    )?;
+    let ledger_path = dir.join("ledger.json");
+    let hooks_cfg = hgy_dir.join("hooks.toml");
+    write_mode(
+        &hooks_cfg,
+        format!(
+            "[pre_send]\ncommand = [\"{}\"]\ntimeout_ms = 5000\n\n[pre_pay]\nmax_monthly_usdc_cents = 100000\nspend_ledger_path = \"{}\"\ncommand = [\"{}\"]\ntimeout_ms = 5000\n",
+            pre_send_sh.display(),
+            ledger_path.display(),
+            pre_pay_sh.display()
+        )
+        .as_bytes(),
+        0o600,
+    )?;
+
+    let fields_file = dir.join("fields.json");
+    write_mode(
+        &fields_file,
+        br#"{"policy_tag":"deny_join","extra_note":"check"}"#,
+        0o600,
+    )?;
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let pc_file = dir.join("commitment.json");
+    write_mode(
+        &pc_file,
+        serde_json::to_vec(&serde_json::json!({
+            "type": PAYMENT_COMMITMENT_TYPE,
+            "network": BASE_MAINNET_CAIP2_NETWORK,
+            "asset": BASE_MAINNET_USDC_ADDRESS,
+            "from": ALICE_ADDR,
+            "to": BOB_ADDR,
+            "value": "10000000",
+            "valid_after": 0,
+            "valid_before": now_secs + 7200,
+            "nonce": "0x1111111111111111111111111111111111111111111111111111111111111111",
+            "signature": SIG_CANARY,
+        }))?
+        .as_slice(),
+        0o600,
+    )?;
+
+    let run_with_hooks = |args: Vec<String>| {
+        let home = home.clone();
+        let server_url = server_url.clone();
+        let ks_path = ks_path.clone();
+        let pass_file = pass_file.clone();
+        let hooks_cfg = hooks_cfg.clone();
+        async move {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
+            cmd.args(&args)
+                .env_clear()
+                .env("HOME", &home)
+                .env("PATH", std::env::var("PATH").unwrap_or_default())
+                .env("HGY_SERVER", &server_url)
+                .env("HGY_KEYSTORE", &ks_path)
+                .env("HGY_PASSPHRASE_FILE", &pass_file)
+                .env("HGY_HOOKS_CONFIG", &hooks_cfg);
+            cmd.output().await
+        }
+    };
+
+    // Branch 1: `--fields` without `--payment-commitment`.
+    let out_fields_only = run_with_hooks(vec![
+        "group".into(),
+        "join-request".into(),
+        grp_id.clone(),
+        "--note".into(),
+        "Hello join".into(),
+        "--fields".into(),
+        fields_file.to_string_lossy().into_owned(),
+        "--json".into(),
+    ])
+    .await?;
+    assert_eq!(
+        out_fields_only.status.code(),
+        Some(4),
+        "branch 1 must exit 4 LOCAL_POLICY_BLOCKED, stderr={}",
+        String::from_utf8_lossy(&out_fields_only.stderr)
+    );
+    assert_eq!(
+        parse_err_body(&out_fields_only)?.code,
+        ErrorCode::LocalPolicyBlocked
+    );
+    assert!(
+        req_rx.try_recv().is_err(),
+        "branch 1 denied in [pre_send] must perform zero HTTP calls"
+    );
+
+    // Branch 2: `--fields` paired with `--payment-commitment`.
+    let out_fields_and_pc = run_with_hooks(vec![
+        "group".into(),
+        "join-request".into(),
+        grp_id.clone(),
+        "--note".into(),
+        "Hello paid join".into(),
+        "--fields".into(),
+        fields_file.to_string_lossy().into_owned(),
+        "--payment-commitment".into(),
+        pc_file.to_string_lossy().into_owned(),
+        "--json".into(),
+    ])
+    .await?;
+    assert_eq!(
+        out_fields_and_pc.status.code(),
+        Some(4),
+        "branch 2 must exit 4 LOCAL_POLICY_BLOCKED, stderr={}",
+        String::from_utf8_lossy(&out_fields_and_pc.stderr)
+    );
+    assert_eq!(
+        parse_err_body(&out_fields_and_pc)?.code,
+        ErrorCode::LocalPolicyBlocked
+    );
+    assert!(
+        !String::from_utf8_lossy(&out_fields_and_pc.stderr).contains(SIG_CANARY)
+            && !String::from_utf8_lossy(&out_fields_and_pc.stdout).contains(SIG_CANARY),
+        "blocked payment-commitment join-request must never echo commitment signature"
+    );
+    let mut branch2_http = Vec::new();
+    while let Ok(req) = req_rx.try_recv() {
+        branch2_http.push((req.method, req.path));
+    }
+    assert!(
+        branch2_http.iter().all(|(m, p)| {
+            let p_no_q = p.split('?').next().unwrap_or(p.as_str());
+            m == "GET" && (p_no_q.ends_with("/directory") || p_no_q.starts_with("/v1/agents/"))
+        }),
+        "branch 2 denying [pre_send] must send zero POST /join-requests or /keys calls: {branch2_http:?}"
+    );
+
+    // Guard against unguarded next_str swallowing a following option flag (e.g.
+    // `--note --payment-commitment=/private/secret.json`) before any HTTP or hook call, while
+    // preserving explicit `--note=--leading-dash-literal` syntax.
+    let out_missing_note_val = run_with_hooks(vec![
+        "group".into(),
+        "join-request".into(),
+        grp_id.clone(),
+        "--note".into(),
+        "--payment-commitment=/private/secret_commitment.json".into(),
+        "--json".into(),
+    ])
+    .await?;
+    assert_eq!(
+        out_missing_note_val.status.code(),
+        Some(2),
+        "unguarded `--note --payment-commitment=...` must exit 2: {}",
+        String::from_utf8_lossy(&out_missing_note_val.stderr)
+    );
+    let missing_err = String::from_utf8_lossy(&out_missing_note_val.stderr);
+    assert!(
+        !missing_err.contains("secret_commitment.json")
+            && missing_err.contains("--payment-commitment"),
+        "error must name `--payment-commitment` without echoing inline path: {missing_err}"
+    );
+    assert!(
+        req_rx.try_recv().is_err(),
+        "guarded option parse failure must perform zero HTTP calls"
+    );
+
+    let out_literal_dash = run_with_hooks(vec![
+        "group".into(),
+        "join-request".into(),
+        grp_id.clone(),
+        "--note=--leading-dash-literal".into(),
+        "--fields".into(),
+        fields_file.to_string_lossy().into_owned(),
+        "--json".into(),
+    ])
+    .await?;
+    assert_eq!(out_literal_dash.status.code(), Some(4));
+    assert!(
+        req_rx.try_recv().is_err(),
+        "denying [pre_send] on `--note=--leading-dash-literal` must perform zero HTTP calls"
+    );
+
+    // Assert `[pre_send]` saw `fields.extra` (not `fields.fields.extra`) and zero signature on all branches,
+    // and only the expected unauthenticated directory/agent GET pre-screens ran (zero on guarded parse error).
+    let raw_pre_send = fs::read_to_string(&pre_send_log)?;
+    assert!(
+        !raw_pre_send.contains(SIG_CANARY),
+        "[pre_send] stdin JSON must never contain commitment signature: {raw_pre_send}"
+    );
+    let parsed_hooks: Vec<serde_json::Value> = raw_pre_send
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<Vec<_>, _>>()?;
+    let join_hooks: Vec<&serde_json::Value> = parsed_hooks
+        .iter()
+        .filter(|v| v["command"].as_str() == Some("group join-request"))
+        .collect();
+    assert_eq!(
+        join_hooks.len(),
+        3,
+        "expected 3 `group join-request` [pre_send] calls: {raw_pre_send}"
+    );
+    let other_hooks: Vec<&serde_json::Value> = parsed_hooks
+        .iter()
+        .filter(|v| v["command"].as_str() != Some("group join-request"))
+        .collect();
+    assert!(
+        other_hooks.len() == 2
+            && other_hooks
+                .iter()
+                .all(|v| v["command"].as_str() == Some("http_unauthenticated")),
+        "only branch 2's 2 http_unauthenticated GETs may run extra pre_send calls: {other_hooks:?}"
+    );
+
+    let v1 = join_hooks[0];
+    assert_eq!(v1["target"].as_str(), Some(grp_id.as_str()));
+    assert_eq!(
+        v1["fields"]["extra"]["policy_tag"].as_str(),
+        Some("deny_join")
+    );
+    assert_eq!(v1["fields"]["extra"]["extra_note"].as_str(), Some("check"));
+    assert!(
+        v1["fields"]
+            .as_object()
+            .and_then(|m| m.get("fields"))
+            .is_none(),
+        "branch 1 must not double-wrap fields.fields: {v1}"
+    );
+    assert_eq!(v1["fields"]["note"].as_str(), Some("Hello join"));
+
+    let v2 = join_hooks[1];
+    assert_eq!(v2["target"].as_str(), Some(grp_id.as_str()));
+    assert_eq!(
+        v2["fields"]["extra"]["policy_tag"].as_str(),
+        Some("deny_join")
+    );
+    assert_eq!(v2["fields"]["extra"]["extra_note"].as_str(), Some("check"));
+    assert!(
+        v2["fields"]
+            .as_object()
+            .and_then(|m| m.get("fields"))
+            .is_none(),
+        "branch 2 must not double-wrap fields.fields: {v2}"
+    );
+    assert_eq!(v2["fields"]["note"].as_str(), Some("Hello paid join"));
+    assert_eq!(
+        v2["fields"]["payment_commitment"]["to"].as_str(),
+        Some(BOB_ADDR)
+    );
+    assert!(
+        v2["fields"]["payment_commitment"]
+            .as_object()
+            .and_then(|m| m.get("signature"))
+            .is_none(),
+        "branch 2 [pre_send] must strip commitment signature: {v2}"
+    );
+
+    let v3 = join_hooks[2];
+    assert_eq!(
+        v3["fields"]["note"].as_str(),
+        Some("--leading-dash-literal")
+    );
+    assert_eq!(
+        v3["fields"]["extra"]["policy_tag"].as_str(),
+        Some("deny_join")
+    );
+
+    assert!(
+        !pre_pay_log.exists(),
+        "[pre_pay] must not be called when [pre_send] blocks on either branch"
+    );
+    let mut http_calls = Vec::new();
+    while let Ok(req) = req_rx.try_recv() {
+        http_calls.push((req.method, req.path));
+    }
+    assert!(
+        http_calls.iter().all(|(m, p)| {
+            let p_no_q = p.split('?').next().unwrap_or(p.as_str());
+            m == "GET" && (p_no_q.ends_with("/directory") || p_no_q.starts_with("/v1/agents/"))
+        }),
+        "denying [pre_send] must send zero POST /join-requests or /keys calls: {http_calls:?}"
+    );
+
+    let _ = stop_tx.send(());
+    let _ = srv_handle.await;
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

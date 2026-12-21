@@ -2,6 +2,7 @@
 //! enforcing PQ-HPKE multi-device admin sealing on join notes (owner-first dual sealing for payment
 //! commitments) and `NonceFence` + prompt-injection scanning on review.
 
+use crate::cli_app::next_guarded_option_value;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_channel::set_channel_arg;
 use crate::keystore::load_keystore;
@@ -18,8 +19,8 @@ use crate::payment_commitment_cli::{
 use crate::screened_message::{ScreenedBodyTarget, ScreenedMessage, screen_mls_message};
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
-    parse_arg_err, require_passphrase,
+    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, parse_arg_err,
+    require_passphrase,
 };
 use bba_crypto::{
     CHANNEL_JOIN_NOTE_HPKE_INFO, HpkePrivateKey, HpkePublicKey, PqHpkeBox, SavedDeviceSealSignItem,
@@ -48,6 +49,27 @@ fn now_unix_ms() -> u64 {
 
 fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
     random_bytes::<16>().map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
+}
+
+fn build_join_request_pre_send_fields(
+    server_origin: &str,
+    plain_note: &str,
+    outbound_fields: Option<&OutboundMetadataFields>,
+    payment_commitment: Option<&PaymentCommitment>,
+) -> Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert("server_origin".into(), json!(server_origin));
+    obj.insert("note".into(), json!(plain_note));
+    if let Some(f) = outbound_fields {
+        obj.insert("extra".into(), f.pre_send_json.clone());
+    }
+    if let Some(pc) = payment_commitment {
+        obj.insert(
+            "payment_commitment".into(),
+            payment_commitment_pre_send_terms(pc),
+        );
+    }
+    Value::Object(obj)
 }
 
 /// Strictly shape-check and DLP-screen a channel invite link bearer token (`grpinv_<alnum/_/-`).
@@ -88,11 +110,18 @@ pub(crate) async fn cmd_channel_join_request(
             continue;
         }
         match arg {
-            Long("group") => set_channel_arg(&mut channel, next_str(parser)?)?,
-            Long("invite-token") => invite_token = Some(next_str(parser)?),
-            Long("note") => note = Some(next_str(parser)?),
-            Long("fields") => fields_arg = Some(next_str(parser)?),
-            Long("payment-commitment") => payment_commitment_arg = Some(next_str(parser)?),
+            Long("group") => {
+                set_channel_arg(&mut channel, next_guarded_option_value(parser, "--group")?)?
+            }
+            Long("invite-token") => {
+                invite_token = Some(next_guarded_option_value(parser, "--invite-token")?)
+            }
+            Long("note") => note = Some(next_guarded_option_value(parser, "--note")?),
+            Long("fields") => fields_arg = Some(next_guarded_option_value(parser, "--fields")?),
+            Long("payment-commitment") => {
+                payment_commitment_arg =
+                    Some(next_guarded_option_value(parser, "--payment-commitment")?)
+            }
             Value(v) => set_channel_arg(&mut channel, v.to_string_lossy().into_owned())?,
             other => return Err(crate::unexpected_arg_err("group join-request", other)),
         }
@@ -168,15 +197,12 @@ pub(crate) async fn cmd_channel_join_request(
     if let Some(ref plain_note) = clean_note
         && payment_commitment.is_none()
     {
-        let mut hook_fields = json!({
-            "server_origin": canonical_origin,
-            "note": plain_note,
-        });
-        if let Some(ref f) = outbound_fields
-            && let Some(obj) = hook_fields.as_object_mut()
-        {
-            obj.insert("fields".into(), json!({ "extra": f.pre_send_json }));
-        }
+        let hook_fields = build_join_request_pre_send_fields(
+            &canonical_origin,
+            plain_note,
+            outbound_fields.as_ref(),
+            None,
+        );
         crate::hooks_runtime::enforce_pre_send_hook(
             opts,
             "group join-request",
@@ -242,16 +268,12 @@ pub(crate) async fn cmd_channel_join_request(
                 now_secs,
             )?;
 
-            let mut hook_fields = json!({
-                "server_origin": canonical_origin,
-                "note": plain_note,
-                "payment_commitment": payment_commitment_pre_send_terms(pc),
-            });
-            if let Some(ref f) = outbound_fields
-                && let Some(obj) = hook_fields.as_object_mut()
-            {
-                obj.insert("fields".into(), json!({ "extra": f.pre_send_json }));
-            }
+            let hook_fields = build_join_request_pre_send_fields(
+                &canonical_origin,
+                plain_note,
+                outbound_fields.as_ref(),
+                Some(pc),
+            );
             crate::hooks_runtime::enforce_pre_send_hook(
                 opts,
                 "group join-request",
@@ -504,8 +526,10 @@ pub(crate) async fn cmd_channel_join_requests(
             continue;
         }
         match arg {
-            Long("group") => set_channel_arg(&mut channel, next_str(parser)?)?,
-            Long("after") => after = Some(next_str(parser)?),
+            Long("group") => {
+                set_channel_arg(&mut channel, next_guarded_option_value(parser, "--group")?)?
+            }
+            Long("after") => after = Some(next_guarded_option_value(parser, "--after")?),
             Long("limit") => limit.parse_next(parser)?,
             Value(v) => set_channel_arg(&mut channel, v.to_string_lossy().into_owned())?,
             other => return Err(crate::unexpected_arg_err("group join-requests", other)),
@@ -769,8 +793,10 @@ pub(crate) async fn cmd_channel_resolve_join(
             continue;
         }
         match arg {
-            Long("group") => set_channel_arg(&mut channel, next_str(parser)?)?,
-            Long("agent") => agent = Some(next_str(parser)?),
+            Long("group") => {
+                set_channel_arg(&mut channel, next_guarded_option_value(parser, "--group")?)?
+            }
+            Long("agent") => agent = Some(next_guarded_option_value(parser, "--agent")?),
             Long("comp") => {
                 if resolution != JoinRequestResolution::Approve {
                     return Err(bad_input(

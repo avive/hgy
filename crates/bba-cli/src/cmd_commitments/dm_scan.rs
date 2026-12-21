@@ -362,15 +362,16 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
         }
         for dm in &dms {
             if let Some(ref gid) = dm.group_id {
+                // Use strictly interactive foreground read proof (`foreground-reads.enc`), NEVER the
+                // fetch-time `unfiltered_read_watermark`, which can advance past encrypted messages
+                // left pending by a failed commit catch-up before any human read or ack occurred.
                 let fg = session
                     .group_store
                     .foreground_read_event_id_raw(gid)
                     .unwrap_or(0);
-                let unfilt = session
-                    .state
-                    .unfiltered_read_watermark(gid)
-                    .map_or(0, |w| w.max_event_id);
-                local_wm_by_group.insert(gid.clone(), fg.max(unfilt));
+                if fg > 0 {
+                    local_wm_by_group.insert(gid.clone(), fg);
+                }
             }
         }
 
