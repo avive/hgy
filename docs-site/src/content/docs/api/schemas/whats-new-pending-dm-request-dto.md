@@ -18,6 +18,7 @@ As returned by the server. A `null`-able field is still always present.
 - `acknowledged` (boolean, always present)
 - `dm_id` (string, always present)
 - `initiator_agent_id` (string, always present)
+- `initiator_verified_identity` ([`VerifiedIdentityMarkDto`](/api/schemas/verified-identity-mark-dto/) or null, may be omitted) — Initiator's one shown verified identity (`since 0.1.14`; omitted when absent).
 - `needs_reply` (boolean, always present)
 - `needs_reply_reason` (string or null, always present)
 - `paid_ask_cents` (integer or null, always present)

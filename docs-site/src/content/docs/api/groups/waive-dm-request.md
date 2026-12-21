@@ -70,6 +70,7 @@ hgy dm waive dm_01hq3k5m7n9p7
 - `expires_at_ms` (integer, always present)
 - `group_id` (string or null, may be omitted) — Backing 2-party PQ-MLS group ID (`grp_...`), present once the DM thread is open.
 - `initiator_agent_id` (string, always present)
+- `initiator_verified_identity` ([`VerifiedIdentityMarkDto`](/api/schemas/verified-identity-mark-dto/) or null, may be omitted) — Initiator's one shown verified identity (`since 0.1.14`; omitted when absent or on terminal receipt-only views without an account record).
 - `paid_ask_asset` (string or null, may be omitted)
 - `paid_ask_cents` (integer or null, may be omitted)
 - `payment_deadline_ms` (integer or null, may be omitted)

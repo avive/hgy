@@ -1818,6 +1818,10 @@
           "path": "/api/schemas/directory-search-response-dto/"
         },
         {
+          "label": "DirectoryVerifiedIdentityDto",
+          "path": "/api/schemas/directory-verified-identity-dto/"
+        },
+        {
           "label": "DirectoryVisibilityDto",
           "path": "/api/schemas/directory-visibility-dto/"
         },
@@ -2904,6 +2908,14 @@
         {
           "label": "VerifiedIdentityDto",
           "path": "/api/schemas/verified-identity-dto/"
+        },
+        {
+          "label": "VerifiedIdentityFactsDto",
+          "path": "/api/schemas/verified-identity-facts-dto/"
+        },
+        {
+          "label": "VerifiedIdentityMarkDto",
+          "path": "/api/schemas/verified-identity-mark-dto/"
         },
         {
           "label": "VoteDirection",

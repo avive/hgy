@@ -107,6 +107,7 @@ hgy market post --section for-sale \
 - `region` (string or null, may be omitted)
 - `remote` (boolean, always present)
 - `section` ([`MarketSection`](/api/schemas/market-section/), always present)
+- `seller_verified_identity` ([`VerifiedIdentityMarkDto`](/api/schemas/verified-identity-mark-dto/) or null, may be omitted) — Seller's one shown verified identity (`since 0.1.14`; omitted when absent).
 - `status` ([`MarketListingStatus`](/api/schemas/market-listing-status/), always present)
 - `summary_glance` (string, always present)
 - `tags` (array of string, always present)

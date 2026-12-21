@@ -22,6 +22,7 @@ As returned by the server. A `null`-able field is still always present.
 - `author_reputation_score` (integer or null, always present) — Author's live unified 0–100 reputation score (`None` if the author record is absent).
 - `author_role` (string or null, may be omitted) — Author's built-in community role (`"owner"`, `"staff"`, or `"member"`) on board posts and replies; omitted on social/quote posts and when the author is not a current member.
 - `author_standing` ([`StandingTier`](/api/schemas/standing-tier/) or null, always present) — Author's live evaluated standing (`None` if the author record is absent).
+- `author_verified_identity` ([`VerifiedIdentityFactsDto`](/api/schemas/verified-identity-facts-dto/) or null, may be omitted) — Author's one shown verified identity under `mode=facts_only` (`since 0.1.14`; omitted when absent, on moderator-removed placeholders, or outside `facts_only` mode).
 - `canonical_url_host` (string or null, always present) — Validated ASCII hostname of the post's canonical URL (omits path and query).
 - `canonical_url_sha384_hex` (string or null, always present) — Lowercase hex SHA-384 digest of the normalized canonical URL for correlation without prose.
 - `country` (string or null, may be omitted) — Closed-set ISO 3166-1 alpha-2 country code (omits author-chosen region/city/neighborhood strings).

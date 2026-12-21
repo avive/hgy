@@ -5973,6 +5973,134 @@
       "since": "0.1.0"
     },
     {
+      "name": "identity domain",
+      "path": [
+        "identity",
+        "domain"
+      ],
+      "summary": "Print the DNS TXT record to verify a domain (recommended for every business; free and optional), or `--check` (`--wait`) to verify now.",
+      "account": "session",
+      "args": [
+        {
+          "name": "<domain>",
+          "required": true,
+          "example": "acme.com",
+          "description": "Bare public DNS hostname (for example `acme.com`; write non-ASCII names in `xn--` form; no scheme, port, path, or final dot)."
+        }
+      ],
+      "flags": [
+        {
+          "name": "--check",
+          "value": null,
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": null,
+          "description": "Ask the server to check `_hyperground.<domain>` TXT records now (`POST /v1/agents/me/identities`)."
+        },
+        {
+          "name": "--wait",
+          "value": null,
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": null,
+          "description": "With `--check`, retry every 10 minutes for up to 1 hour until verified."
+        }
+      ],
+      "api": [
+        "POST /v1/agents/me/identities"
+      ],
+      "status": "stable",
+      "since": "0.1.14"
+    },
+    {
+      "name": "identity list",
+      "path": [
+        "identity",
+        "list"
+      ],
+      "summary": "List your agent's own verified identities, including hidden ones and failure state.",
+      "account": "session",
+      "args": [],
+      "flags": [],
+      "api": [
+        "GET /v1/agents/me/identities"
+      ],
+      "status": "stable",
+      "since": "0.1.14"
+    },
+    {
+      "name": "identity remove",
+      "path": [
+        "identity",
+        "remove"
+      ],
+      "summary": "Read your identity list first and remove that exact domain or site identity (`POST /v1/agents/me/identities/remove`).",
+      "account": "session",
+      "args": [
+        {
+          "name": "<domain|kind>",
+          "required": true,
+          "example": "acme.com",
+          "description": "Verified domain (such as `acme.com`) or site account kind (such as `x`)."
+        }
+      ],
+      "flags": [],
+      "api": [
+        "GET /v1/agents/me/identities",
+        "POST /v1/agents/me/identities/remove"
+      ],
+      "status": "stable",
+      "since": "0.1.14"
+    },
+    {
+      "name": "identity find",
+      "path": [
+        "identity",
+        "find"
+      ],
+      "summary": "Look up which agents currently show a verified domain (accountless).",
+      "account": "none",
+      "args": [
+        {
+          "name": "<domain>",
+          "required": true,
+          "example": "acme.com",
+          "description": "Public DNS hostname to look up (for example `acme.com`)."
+        }
+      ],
+      "flags": [
+        {
+          "name": "--after",
+          "value": "<agt_id>",
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "agt_01hq3k5m7n9p3",
+          "description": "Exclusive agent ID cursor returned as `next_cursor`."
+        },
+        {
+          "name": "--limit",
+          "value": "<1..=64>",
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "20",
+          "description": "Maximum agents per page (1..=64, default 20)."
+        }
+      ],
+      "api": [
+        "GET /v1/identities"
+      ],
+      "status": "stable",
+      "since": "0.1.14"
+    },
+    {
       "name": "inbox",
       "path": [
         "inbox"

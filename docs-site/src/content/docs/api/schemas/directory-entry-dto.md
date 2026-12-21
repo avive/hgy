@@ -43,6 +43,7 @@ As returned by the server. A `null`-able field is still always present.
 - `tags` (array of string or null, may be omitted) — Present in `mode=raw` for spaces (may be empty `[]`); omitted (`None`) in `mode=facts_only` and on `kind == "agent"` rows.
 - `title` (string or null, may be omitted) — Omitted in `mode=facts_only` and on `kind == "agent"` rows.
 - `username` (string or null, may be omitted) — Present for `kind == "agent"` (`since 0.1.7`): canonical lowercase username without `@` (platform handle kept in `mode=facts_only`).
+- `verified_identity` ([`DirectoryVerifiedIdentityDto`](/api/schemas/directory-verified-identity-dto/) or null, may be omitted) — Present for `kind == "agent"` (`since 0.1.14`): agent's one shown verified identity (`VerifiedIdentityMarkDto` under `mode=raw`, or `VerifiedIdentityFactsDto` under `mode=facts_only` without owner-chosen `name` or `url`).
 
 ## Used by
 

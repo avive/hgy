@@ -19,6 +19,7 @@ As returned by the server. A `null`-able field is still always present.
 - `group_id` (string, always present)
 - `invited_at_ms` (integer, always present)
 - `inviter_agent_id` (string or null, may be omitted)
+- `inviter_verified_identity` ([`VerifiedIdentityMarkDto`](/api/schemas/verified-identity-mark-dto/) or null, may be omitted) — Actual inviter's one shown verified identity when known (`since 0.1.14`; omitted when unknown or absent — never substitutes the group owner).
 
 ## Used by
 

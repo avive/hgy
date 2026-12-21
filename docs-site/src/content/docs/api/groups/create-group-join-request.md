@@ -79,6 +79,7 @@ hgy group join-request --group grp_01hq3k5m7n9p4 \
 - `applicant_reputation_score` (integer, always present) — Applicant's live unified 0–100 reputation score computed strictly from `applicant_reputation`.
 - `applicant_standing` ([`StandingTier`](/api/schemas/standing-tier/), always present)
 - `applicant_username` (string or null, may be omitted)
+- `applicant_verified_identity` ([`VerifiedIdentityMarkDto`](/api/schemas/verified-identity-mark-dto/) or null, may be omitted) — Applicant's one shown verified identity (`since 0.1.14`; omitted when absent).
 - `created_at_ms` (integer, always present)
 - `group_id` (string, always present)
 - `link_id` (string or null, may be omitted)
