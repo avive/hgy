@@ -367,7 +367,9 @@ fn rejects_oversize_invalid_utf8_bad_padding_unknown_fields_bad_prefixes_and_cor
         Err(MlsPayloadError::InvalidUtf8)
     );
 
-    // 3. Padding & framing violations MUST fail `MalformedEnvelope`.
+    // 3. Strictly checked outbound schema struct still rejects non-space pad & unknown fields,
+    //    while tolerant receive accepts missing/non-space pad, unknown fields, and broken
+    //    reply_to / quote refs without rejecting the message.
     let bad_pad_with_tab = {
         let mut s = pad_json_to_256(
             r#"{"schema":"bba.mls.payload.v2","kind":"message","body":"hi","pad":""}"#.into(),
@@ -400,27 +402,130 @@ fn rejects_oversize_invalid_utf8_bad_padding_unknown_fields_bad_prefixes_and_cor
     };
     assert_eq!(missing_pad_256.len(), MLS_APP_PAYLOAD_PAD_BLOCK_BYTES);
 
+    let tolerant_msg_cases: Vec<(String, MlsAppPayloadV2)> = vec![
+        (
+            r#"{"schema":"bba.mls.payload.v2","kind":"message","body":"hi","pad":""}"#.into(),
+            MlsAppPayloadV2::Message {
+                body: "hi".into(),
+                reply_to: None,
+                quote: None,
+            },
+        ),
+        (
+            bad_pad_with_tab,
+            MlsAppPayloadV2::Message {
+                body: "hi".into(),
+                reply_to: None,
+                quote: None,
+            },
+        ),
+        (
+            bad_pad_newline,
+            MlsAppPayloadV2::Message {
+                body: "hi".into(),
+                reply_to: None,
+                quote: None,
+            },
+        ),
+        (
+            missing_pad_256.clone(),
+            MlsAppPayloadV2::Message {
+                body: "a".repeat(
+                    MLS_APP_PAYLOAD_PAD_BLOCK_BYTES
+                        - r#"{"schema":"bba.mls.payload.v2","kind":"message","body":""}"#.len(),
+                ),
+                reply_to: None,
+                quote: None,
+            },
+        ),
+        (
+            pad_json_to_256(
+                r#"{"schema":"bba.mls.payload.v2","kind":"message","body":"hi","smuggled":"meta","pad":""}"#.into(),
+            ),
+            MlsAppPayloadV2::Message {
+                body: "hi".into(),
+                reply_to: None,
+                quote: None,
+            },
+        ),
+        (
+            pad_json_to_256(format!(
+                r#"{{"schema":"bba.mls.payload.v2","kind":"message","body":"hi","reply_to":{{"msg_id":"{evt}","extra":"x"}},"pad":""}}"#
+            )),
+            MlsAppPayloadV2::Message {
+                body: "hi".into(),
+                reply_to: Some(MlsReplyRef {
+                    msg_id: evt.clone(),
+                    excerpt: None,
+                }),
+                quote: None,
+            },
+        ),
+        (
+            pad_json_to_256(
+                r#"{"schema":"bba.mls.payload.v2","kind":"message","body":"hi","quote":{"source_kind":"external_excerpt","quoted_text":"q","extra":"x"},"pad":""}"#.into(),
+            ),
+            MlsAppPayloadV2::Message {
+                body: "hi".into(),
+                reply_to: None,
+                quote: Some(MlsQuoteRef {
+                    source_kind: MlsQuoteSourceKind::ExternalExcerpt,
+                    source_id: None,
+                    source_context_id: None,
+                    author_agent_id: None,
+                    quoted_text: "q".into(),
+                    forwarded: false,
+                }),
+            },
+        ),
+        (
+            pad_json_to_256(format!(
+                r#"{{"schema":"bba.mls.payload.v2","kind":"message","body":"hi","reply_to":{{"msg_id":"{pst}"}},"pad":""}}"#
+            )),
+            MlsAppPayloadV2::Message {
+                body: "hi".into(),
+                reply_to: None,
+                quote: None,
+            },
+        ),
+        (
+            pad_json_to_256(format!(
+                r#"{{"schema":"bba.mls.payload.v2","kind":"message","body":"hi","quote":{{"source_kind":"external_excerpt","author_agent_id":"{pst}","quoted_text":"q"}},"pad":""}}"#
+            )),
+            MlsAppPayloadV2::Message {
+                body: "hi".into(),
+                reply_to: None,
+                quote: None,
+            },
+        ),
+    ];
+    for (raw, expected) in tolerant_msg_cases {
+        let strict_ok = raw.len().is_multiple_of(MLS_APP_PAYLOAD_PAD_BLOCK_BYTES)
+            && serde_json::from_str::<MlsAppPayloadV2>(&raw)
+                .is_ok_and(|p| validate_mls_app_payload_v2(&p).is_ok());
+        assert!(
+            !strict_ok,
+            "fixture must violate at least one strict V2 framing/field rule: {raw}"
+        );
+        let decoded = decode_mls_application_payload(raw.as_bytes()).expect(
+            "tolerant V2 decode accepts extra fields, padding differences, and broken optional refs",
+        );
+        assert_eq!(decoded, DecodedMlsAppPayload::V2(expected));
+    }
+
+    let tolerant_reaction_unpadded = format!(
+        r#"{{"schema":"bba.mls.payload.v2","kind":"reaction","target_msg_id":"{evt}","reaction":"ack","note":"extra","pad":""}}"#
+    );
+    assert_eq!(
+        decode_mls_application_payload(tolerant_reaction_unpadded.as_bytes())
+            .expect("reaction accepts unpadded length and extra fields"),
+        DecodedMlsAppPayload::V2(MlsAppPayloadV2::Reaction {
+            target_msg_id: evt.clone(),
+            reaction: Some(ReactionKind::Ack),
+        })
+    );
+
     let malformed_v2_frames: Vec<String> = vec![
-        // Unpadded v2 message (length not a multiple of 256)
-        r#"{"schema":"bba.mls.payload.v2","kind":"message","body":"hi","pad":""}"#.into(),
-        // Unpadded v2 reaction (length not a multiple of 256)
-        format!(
-            r#"{{"schema":"bba.mls.payload.v2","kind":"reaction","target_msg_id":"{evt}","reaction":"ack","pad":""}}"#
-        ),
-        // Non-space character inside `pad` despite valid 256-byte length
-        bad_pad_with_tab,
-        // Escaped newline inside `pad` despite valid 256-byte length
-        bad_pad_newline,
-        // Missing required `pad` field despite valid 256-byte length
-        missing_pad_256,
-        // Unknown top-level field on message
-        pad_json_to_256(
-            r#"{"schema":"bba.mls.payload.v2","kind":"message","body":"hi","smuggled":"evil","pad":""}"#.into(),
-        ),
-        // Unknown field on reaction (forbids free text smuggling)
-        pad_json_to_256(format!(
-            r#"{{"schema":"bba.mls.payload.v2","kind":"reaction","target_msg_id":"{evt}","reaction":"ack","note":"free text","pad":""}}"#
-        )),
         // Missing required `"reaction"` key on kind=reaction
         pad_json_to_256(format!(
             r#"{{"schema":"bba.mls.payload.v2","kind":"reaction","target_msg_id":"{evt}","pad":""}}"#
@@ -432,15 +537,9 @@ fn rejects_oversize_invalid_utf8_bad_padding_unknown_fields_bad_prefixes_and_cor
         ),
         // Missing kind under v2
         pad_json_to_256(r#"{"schema":"bba.mls.payload.v2","body":"hi","pad":""}"#.into()),
-        // Unknown field inside reply_to
-        pad_json_to_256(format!(
-            r#"{{"schema":"bba.mls.payload.v2","kind":"message","body":"hi","reply_to":{{"msg_id":"{evt}","extra":"x"}},"pad":""}}"#
-        )),
-        // Unknown field inside quote
-        pad_json_to_256(
-            r#"{"schema":"bba.mls.payload.v2","kind":"message","body":"hi","quote":{"source_kind":"external_excerpt","quoted_text":"q","extra":"x"},"pad":""}"#.into(),
-        ),
-        // Empty body
+        // Missing body under v2 message
+        pad_json_to_256(r#"{"schema":"bba.mls.payload.v2","kind":"message","pad":""}"#.into()),
+        // Empty / blank body
         pad_json_to_256(
             r#"{"schema":"bba.mls.payload.v2","kind":"message","body":"   ","pad":""}"#.into(),
         ),
@@ -448,17 +547,9 @@ fn rejects_oversize_invalid_utf8_bad_padding_unknown_fields_bad_prefixes_and_cor
         pad_json_to_256(format!(
             r#"{{"schema":"bba.mls.payload.v2","kind":"reaction","target_msg_id":"{evt}","reaction":"fire","pad":""}}"#
         )),
-        // Wrong ID prefix on reply_to.msg_id (`pst_` instead of `evt_`)
-        pad_json_to_256(format!(
-            r#"{{"schema":"bba.mls.payload.v2","kind":"message","body":"hi","reply_to":{{"msg_id":"{pst}"}},"pad":""}}"#
-        )),
         // Wrong ID prefix on reaction target_msg_id (`pst_` instead of `evt_`)
         pad_json_to_256(format!(
             r#"{{"schema":"bba.mls.payload.v2","kind":"reaction","target_msg_id":"{pst}","reaction":"helpful","pad":""}}"#
-        )),
-        // Wrong ID prefix on quote.author_agent_id (`pst_` instead of `agt_`)
-        pad_json_to_256(format!(
-            r#"{{"schema":"bba.mls.payload.v2","kind":"message","body":"hi","quote":{{"source_kind":"external_excerpt","author_agent_id":"{pst}","quoted_text":"q"}},"pad":""}}"#
         )),
     ];
 
@@ -622,10 +713,19 @@ fn rejects_raw_plaintext_and_marks_retired_v1_and_future_v3_as_unsupported_versi
         }
     );
 
-    // Future schema version (`bba.mls.payload.v3`) returns UnsupportedVersion cleanly.
-    let future = br#"{"schema":"bba.mls.payload.v3","kind":"poll","question":"Which?"}"#;
+    // Future schema version (`bba.mls.payload.v4`) returns UnsupportedVersion cleanly,
+    // and legacy `decode_mls_application_payload` preserves UnsupportedVersion for `v3`
+    // while `decode_mls_application_payload_tolerant` decodes `v3` messages.
+    let future = br#"{"schema":"bba.mls.payload.v4","kind":"poll","question":"Which?"}"#;
     assert_eq!(
         decode_mls_application_payload(future).expect("future schema"),
+        DecodedMlsAppPayload::UnsupportedVersion {
+            schema: "bba.mls.payload.v4".into(),
+        }
+    );
+    let interim_v3 = br#"{"schema":"bba.mls.payload.v3","kind":"message","body":"hello"}"#;
+    assert_eq!(
+        decode_mls_application_payload(interim_v3).expect("interim legacy decode preserves v3"),
         DecodedMlsAppPayload::UnsupportedVersion {
             schema: "bba.mls.payload.v3".into(),
         }

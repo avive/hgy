@@ -1,0 +1,643 @@
+//! Payment commitment DTOs and format validation for EIP-3009 USDC transfers attached to
+//! client-side encrypted DMs and group join-request notes.
+//!
+//! Hyperground and `hgy` validate only structure and field formatting here; they never check
+//! balances, verify ECDSA signatures, or execute transfers. Base mainnet (`eip155:8453`) is the
+//! sole accepted network in default/release builds; Base Sepolia (`eip155:84532`) is accepted
+//! strictly behind the opt-in `test-doubles` feature.
+
+use crate::mls_payload::MlsMetadataValue;
+use crate::mls_payload::json_raw::is_plain_decimal_u64;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fmt;
+
+/// Required `payment_commitment.type` wire value.
+pub const PAYMENT_COMMITMENT_TYPE: &str = "eip3009_transfer";
+
+/// Production CAIP-2 network identifier for Base mainnet.
+pub const BASE_MAINNET_CAIP2_NETWORK: &str = "eip155:8453";
+/// EIP-155 numeric chain ID for Base mainnet.
+pub const BASE_MAINNET_CHAIN_ID: u64 = 8453;
+/// Canonical lowercase Base mainnet USDC token contract address (6 decimals).
+pub const BASE_MAINNET_USDC_ADDRESS: &str = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
+/// EIP-712 domain name for Base mainnet USDC (`version` `"2"`).
+pub const BASE_MAINNET_USDC_EIP712_NAME: &str = "USD Coin";
+/// EIP-712 domain version for Base mainnet USDC.
+pub const BASE_MAINNET_USDC_EIP712_VERSION: &str = "2";
+
+/// Test-only CAIP-2 network identifier for Base Sepolia (`test-doubles` builds only).
+#[cfg(feature = "test-doubles")]
+pub const BASE_SEPOLIA_CAIP2_NETWORK: &str = "eip155:84532";
+/// Test-only EIP-155 numeric chain ID for Base Sepolia (`test-doubles` builds only).
+#[cfg(feature = "test-doubles")]
+pub const BASE_SEPOLIA_CHAIN_ID: u64 = 84532;
+/// Test-only canonical lowercase Base Sepolia USDC token contract address (6 decimals).
+#[cfg(feature = "test-doubles")]
+pub const BASE_SEPOLIA_USDC_ADDRESS: &str = "0x036cbd53842c5426634e7929541ec2318f3dcf7e";
+/// Test-only EIP-712 domain name for Base Sepolia USDC (`version` `"2"`).
+#[cfg(feature = "test-doubles")]
+pub const BASE_SEPOLIA_USDC_EIP712_NAME: &str = "USDC";
+/// Test-only EIP-712 domain version for Base Sepolia USDC.
+#[cfg(feature = "test-doubles")]
+pub const BASE_SEPOLIA_USDC_EIP712_VERSION: &str = "2";
+
+/// Minimum USDC transfer commitment in base units (`100_000` = $0.10).
+pub const MIN_PAYMENT_COMMITMENT_VALUE_ATOMIC: u64 = 100_000;
+/// Maximum USDC transfer commitment in base units (`1_000_000_000_000` = $1,000,000).
+pub const MAX_PAYMENT_COMMITMENT_VALUE_ATOMIC: u64 = 1_000_000_000_000;
+/// USDC base units (`10^-6`) per US cent (`10^-2`).
+pub const PAYMENT_COMMITMENT_ATOMIC_PER_CENT: u64 = 10_000;
+
+const ZERO_EVM_ADDRESS: &str = "0x0000000000000000000000000000000000000000";
+
+/// Network-specific EIP-712 domain and USDC asset parameters for `TransferWithAuthorization`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Eip712AssetDomain {
+    pub network: &'static str,
+    pub chain_id: u64,
+    pub asset: &'static str,
+    pub name: &'static str,
+    pub version: &'static str,
+}
+
+/// Resolve the supported USDC EIP-712 domain for `network`.
+///
+/// Only `eip155:8453` (Base mainnet) is enabled in default builds. Base Sepolia
+/// (`eip155:84532`) is returned strictly when the `test-doubles` feature is active.
+#[must_use]
+pub fn eip712_domain_for_payment_network(network: &str) -> Option<Eip712AssetDomain> {
+    if network == BASE_MAINNET_CAIP2_NETWORK {
+        return Some(Eip712AssetDomain {
+            network: BASE_MAINNET_CAIP2_NETWORK,
+            chain_id: BASE_MAINNET_CHAIN_ID,
+            asset: BASE_MAINNET_USDC_ADDRESS,
+            name: BASE_MAINNET_USDC_EIP712_NAME,
+            version: BASE_MAINNET_USDC_EIP712_VERSION,
+        });
+    }
+    #[cfg(feature = "test-doubles")]
+    if network == BASE_SEPOLIA_CAIP2_NETWORK {
+        return Some(Eip712AssetDomain {
+            network: BASE_SEPOLIA_CAIP2_NETWORK,
+            chain_id: BASE_SEPOLIA_CHAIN_ID,
+            asset: BASE_SEPOLIA_USDC_ADDRESS,
+            name: BASE_SEPOLIA_USDC_EIP712_NAME,
+            version: BASE_SEPOLIA_USDC_EIP712_VERSION,
+        });
+    }
+    None
+}
+
+/// Closed reason code emitted when a `payment_commitment` fails local format validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum PaymentCommitmentReason {
+    UnsupportedType,
+    UnsupportedNetwork,
+    UnsupportedAsset,
+    BadAddress,
+    BadValue,
+    BadValidity,
+    BadNonce,
+    BadSignatureFormat,
+}
+
+impl PaymentCommitmentReason {
+    /// Canonical lowercase snake_case wire label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::UnsupportedType => "unsupported_type",
+            Self::UnsupportedNetwork => "unsupported_network",
+            Self::UnsupportedAsset => "unsupported_asset",
+            Self::BadAddress => "bad_address",
+            Self::BadValue => "bad_value",
+            Self::BadValidity => "bad_validity",
+            Self::BadNonce => "bad_nonce",
+            Self::BadSignatureFormat => "bad_signature_format",
+        }
+    }
+}
+
+impl fmt::Display for PaymentCommitmentReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::error::Error for PaymentCommitmentReason {}
+
+/// Format an atomic 6-decimal USDC quantity (e.g. `10_000_000` -> `"10.00"`) with 2 to 6
+/// exact decimal places and zero floating-point rounding.
+#[must_use]
+pub fn format_usdc_amount(value_atomic: u64) -> String {
+    let whole = value_atomic / 1_000_000;
+    let frac = format!("{:06}", value_atomic % 1_000_000);
+    let trimmed = frac.trim_end_matches('0');
+    let decimals = if trimmed.len() < 2 {
+        frac.get(..2).unwrap_or("00")
+    } else {
+        trimmed
+    };
+    format!("{whole}.{decimals}")
+}
+
+/// Normalize a strict `0x`-prefixed fixed-byte hexadecimal string into lowercase `0x...`.
+fn normalize_fixed_hex(raw: &str, expected_hex_digits: usize) -> Option<String> {
+    let hex = raw.strip_prefix("0x")?;
+    if hex.len() != expected_hex_digits || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("0x{}", hex.to_ascii_lowercase()))
+}
+
+fn validate_non_zero_address(raw: &str) -> Option<String> {
+    let norm = normalize_fixed_hex(raw, 40)?;
+    if norm == ZERO_EVM_ADDRESS {
+        return None;
+    }
+    Some(norm)
+}
+
+fn validate_value_string(raw: &str) -> Option<String> {
+    if raw.is_empty() || raw.starts_with('0') || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let atomic: u64 = raw.parse().ok()?;
+    if !(MIN_PAYMENT_COMMITMENT_VALUE_ATOMIC..=MAX_PAYMENT_COMMITMENT_VALUE_ATOMIC)
+        .contains(&atomic)
+    {
+        return None;
+    }
+    Some(raw.to_string())
+}
+
+fn validate_signature_hex(raw: &str) -> Option<String> {
+    let norm = normalize_fixed_hex(raw, 130)?;
+    // Last 2 hex characters encode EIP-712 `v` (65th byte); only EOA values 27 (0x1b) and 28 (0x1c)
+    // pass format validation.
+    let v_hex = norm.get(130..132)?;
+    let v = u8::from_str_radix(v_hex, 16).ok()?;
+    if v != 27 && v != 28 {
+        return None;
+    }
+    Some(norm)
+}
+
+struct ValidatedCommitmentTerms {
+    commitment_type: String,
+    network: String,
+    asset: String,
+    from: String,
+    to: String,
+    value: String,
+    valid_after: u64,
+    valid_before: u64,
+    nonce: String,
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "validates all nine common commitment term fields in exact specification priority order"
+)]
+fn validate_common_terms(
+    commitment_type: &str,
+    network: &str,
+    asset: &str,
+    from: &str,
+    to: &str,
+    value: &str,
+    valid_after: u64,
+    valid_before: u64,
+    nonce: &str,
+) -> Result<ValidatedCommitmentTerms, PaymentCommitmentReason> {
+    if commitment_type != PAYMENT_COMMITMENT_TYPE {
+        return Err(PaymentCommitmentReason::UnsupportedType);
+    }
+    let Some(domain) = eip712_domain_for_payment_network(network) else {
+        return Err(PaymentCommitmentReason::UnsupportedNetwork);
+    };
+    let Some(norm_asset) = normalize_fixed_hex(asset, 40) else {
+        return Err(PaymentCommitmentReason::UnsupportedAsset);
+    };
+    if norm_asset != domain.asset {
+        return Err(PaymentCommitmentReason::UnsupportedAsset);
+    }
+    let (Some(norm_from), Some(norm_to)) = (
+        validate_non_zero_address(from),
+        validate_non_zero_address(to),
+    ) else {
+        return Err(PaymentCommitmentReason::BadAddress);
+    };
+    if norm_from == norm_to {
+        return Err(PaymentCommitmentReason::BadAddress);
+    }
+    let Some(norm_value) = validate_value_string(value) else {
+        return Err(PaymentCommitmentReason::BadValue);
+    };
+    if valid_after >= valid_before {
+        return Err(PaymentCommitmentReason::BadValidity);
+    }
+    let Some(norm_nonce) = normalize_fixed_hex(nonce, 64) else {
+        return Err(PaymentCommitmentReason::BadNonce);
+    };
+    Ok(ValidatedCommitmentTerms {
+        commitment_type: PAYMENT_COMMITMENT_TYPE.to_string(),
+        network: domain.network.to_string(),
+        asset: norm_asset,
+        from: norm_from,
+        to: norm_to,
+        value: norm_value,
+        valid_after,
+        valid_before,
+        nonce: norm_nonce,
+    })
+}
+
+/// Validated EIP-3009 USDC `TransferWithAuthorization` payment commitment carried inside an
+/// encrypted DM message, DM opening request, or group-owner join-request note.
+///
+/// Custom `Debug` redacts `signature` so error logs and diagnostics never echo spendable proofs.
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize, zeroize::Zeroize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct PaymentCommitment {
+    #[serde(rename = "type")]
+    pub commitment_type: String,
+    pub network: String,
+    pub asset: String,
+    pub from: String,
+    pub to: String,
+    pub value: String,
+    pub valid_after: u64,
+    pub valid_before: u64,
+    pub nonce: String,
+    pub signature: String,
+}
+
+impl fmt::Debug for PaymentCommitment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PaymentCommitment")
+            .field("type", &self.commitment_type)
+            .field("network", &self.network)
+            .field("asset", &self.asset)
+            .field("from", &self.from)
+            .field("to", &self.to)
+            .field("value", &self.value)
+            .field("valid_after", &self.valid_after)
+            .field("valid_before", &self.valid_before)
+            .field("nonce", &self.nonce)
+            .field(
+                "signature",
+                &format_args!("<redacted {} B>", self.signature.len()),
+            )
+            .finish()
+    }
+}
+
+impl PaymentCommitment {
+    /// Validate every field of `self` and return a lowercase hex-normalized copy.
+    pub fn validate(&self) -> Result<Self, PaymentCommitmentReason> {
+        let terms = validate_common_terms(
+            &self.commitment_type,
+            &self.network,
+            &self.asset,
+            &self.from,
+            &self.to,
+            &self.value,
+            self.valid_after,
+            self.valid_before,
+            &self.nonce,
+        )?;
+        let Some(norm_sig) = validate_signature_hex(&self.signature) else {
+            return Err(PaymentCommitmentReason::BadSignatureFormat);
+        };
+        Ok(Self {
+            commitment_type: terms.commitment_type,
+            network: terms.network,
+            asset: terms.asset,
+            from: terms.from,
+            to: terms.to,
+            value: terms.value,
+            valid_after: terms.valid_after,
+            valid_before: terms.valid_before,
+            nonce: terms.nonce,
+            signature: norm_sig,
+        })
+    }
+
+    /// Parse and validate a `payment_commitment` from an [`MlsMetadataValue`] tree, ignoring any
+    /// unrelated extra fields inside the object and mapping wrong types to their matching reasons.
+    pub fn from_metadata_value(val: &MlsMetadataValue) -> Result<Self, PaymentCommitmentReason> {
+        let MlsMetadataValue::Object(entries) = val else {
+            return Err(PaymentCommitmentReason::UnsupportedType);
+        };
+        let fields = index_object_fields(entries);
+        let commitment_type =
+            get_str(&fields, "type").ok_or(PaymentCommitmentReason::UnsupportedType)?;
+        if commitment_type != PAYMENT_COMMITMENT_TYPE {
+            return Err(PaymentCommitmentReason::UnsupportedType);
+        }
+        let network =
+            get_str(&fields, "network").ok_or(PaymentCommitmentReason::UnsupportedNetwork)?;
+        let Some(domain) = eip712_domain_for_payment_network(network) else {
+            return Err(PaymentCommitmentReason::UnsupportedNetwork);
+        };
+        let asset = get_str(&fields, "asset").ok_or(PaymentCommitmentReason::UnsupportedAsset)?;
+        let norm_asset =
+            normalize_fixed_hex(asset, 40).ok_or(PaymentCommitmentReason::UnsupportedAsset)?;
+        if norm_asset != domain.asset {
+            return Err(PaymentCommitmentReason::UnsupportedAsset);
+        }
+        let from = get_str(&fields, "from").ok_or(PaymentCommitmentReason::BadAddress)?;
+        let to = get_str(&fields, "to").ok_or(PaymentCommitmentReason::BadAddress)?;
+        let (Some(norm_from), Some(norm_to)) = (
+            validate_non_zero_address(from),
+            validate_non_zero_address(to),
+        ) else {
+            return Err(PaymentCommitmentReason::BadAddress);
+        };
+        if norm_from == norm_to {
+            return Err(PaymentCommitmentReason::BadAddress);
+        }
+        let value = get_str(&fields, "value").ok_or(PaymentCommitmentReason::BadValue)?;
+        let norm_value = validate_value_string(value).ok_or(PaymentCommitmentReason::BadValue)?;
+        let valid_after =
+            get_u64_exact(&fields, "valid_after").ok_or(PaymentCommitmentReason::BadValidity)?;
+        let valid_before =
+            get_u64_exact(&fields, "valid_before").ok_or(PaymentCommitmentReason::BadValidity)?;
+        if valid_after >= valid_before {
+            return Err(PaymentCommitmentReason::BadValidity);
+        }
+        let nonce = get_str(&fields, "nonce").ok_or(PaymentCommitmentReason::BadNonce)?;
+        let norm_nonce = normalize_fixed_hex(nonce, 64).ok_or(PaymentCommitmentReason::BadNonce)?;
+        let signature =
+            get_str(&fields, "signature").ok_or(PaymentCommitmentReason::BadSignatureFormat)?;
+        let norm_sig =
+            validate_signature_hex(signature).ok_or(PaymentCommitmentReason::BadSignatureFormat)?;
+        Ok(Self {
+            commitment_type: PAYMENT_COMMITMENT_TYPE.to_string(),
+            network: domain.network.to_string(),
+            asset: norm_asset,
+            from: norm_from,
+            to: norm_to,
+            value: norm_value,
+            valid_after,
+            valid_before,
+            nonce: norm_nonce,
+            signature: norm_sig,
+        })
+    }
+
+    /// Parse the validated atomic USDC amount (`100_000..=1_000_000_000_000`).
+    pub fn value_atomic(&self) -> Result<u64, PaymentCommitmentReason> {
+        validate_value_string(&self.value)
+            .and_then(|s| s.parse::<u64>().ok())
+            .ok_or(PaymentCommitmentReason::BadValue)
+    }
+
+    /// Exact human-readable USDC decimal string (`2..=6` decimals, e.g. `"10.00"`).
+    #[must_use]
+    pub fn amount_usdc(&self) -> String {
+        self.value_atomic()
+            .map_or_else(|_| self.value.clone(), format_usdc_amount)
+    }
+
+    /// Build the non-owner admin `payment_commitment_summary` (terms without `signature`,
+    /// `for_group_owner: true`).
+    #[must_use]
+    pub fn to_summary(&self) -> PaymentCommitmentSummary {
+        PaymentCommitmentSummary {
+            commitment_type: self.commitment_type.clone(),
+            network: self.network.clone(),
+            asset: self.asset.clone(),
+            from: self.from.clone(),
+            to: self.to.clone(),
+            value: self.value.clone(),
+            valid_after: self.valid_after,
+            valid_before: self.valid_before,
+            nonce: self.nonce.clone(),
+            for_group_owner: true,
+        }
+    }
+
+    /// Convert to an [`MlsMetadataValue`] object containing all validated terms WITHOUT
+    /// `signature` (for group and followers-only stream metadata rendering).
+    #[must_use]
+    pub fn to_metadata_without_signature(&self) -> MlsMetadataValue {
+        MlsMetadataValue::Object(vec![
+            (
+                "type".into(),
+                MlsMetadataValue::String(self.commitment_type.clone()),
+            ),
+            (
+                "network".into(),
+                MlsMetadataValue::String(self.network.clone()),
+            ),
+            ("asset".into(), MlsMetadataValue::String(self.asset.clone())),
+            ("from".into(), MlsMetadataValue::String(self.from.clone())),
+            ("to".into(), MlsMetadataValue::String(self.to.clone())),
+            ("value".into(), MlsMetadataValue::String(self.value.clone())),
+            (
+                "valid_after".into(),
+                MlsMetadataValue::Number(self.valid_after.to_string()),
+            ),
+            (
+                "valid_before".into(),
+                MlsMetadataValue::Number(self.valid_before.to_string()),
+            ),
+            ("nonce".into(), MlsMetadataValue::String(self.nonce.clone())),
+        ])
+    }
+
+    /// Serialize into a full [`MlsMetadataValue`] object (used by outbound `v3` message encoding).
+    #[must_use]
+    pub(crate) fn to_metadata_value(&self) -> MlsMetadataValue {
+        let MlsMetadataValue::Object(mut entries) = self.to_metadata_without_signature() else {
+            return MlsMetadataValue::Null;
+        };
+        entries.push((
+            "signature".into(),
+            MlsMetadataValue::String(self.signature.clone()),
+        ));
+        MlsMetadataValue::Object(entries)
+    }
+}
+
+/// Non-executable summary sealed to non-owner group admins in join-request notes so they see
+/// the payment terms without receiving the spendable signature.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zeroize::Zeroize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct PaymentCommitmentSummary {
+    #[serde(rename = "type")]
+    pub commitment_type: String,
+    pub network: String,
+    pub asset: String,
+    pub from: String,
+    pub to: String,
+    pub value: String,
+    pub valid_after: u64,
+    pub valid_before: u64,
+    pub nonce: String,
+    pub for_group_owner: bool,
+}
+
+impl PaymentCommitmentSummary {
+    /// Validate every commitment term and require `for_group_owner == true`, returning a lowercase
+    /// hex-normalized copy.
+    pub fn validate(&self) -> Result<Self, PaymentCommitmentReason> {
+        let terms = validate_common_terms(
+            &self.commitment_type,
+            &self.network,
+            &self.asset,
+            &self.from,
+            &self.to,
+            &self.value,
+            self.valid_after,
+            self.valid_before,
+            &self.nonce,
+        )?;
+        if !self.for_group_owner {
+            return Err(PaymentCommitmentReason::UnsupportedType);
+        }
+        Ok(Self {
+            commitment_type: terms.commitment_type,
+            network: terms.network,
+            asset: terms.asset,
+            from: terms.from,
+            to: terms.to,
+            value: terms.value,
+            valid_after: terms.valid_after,
+            valid_before: terms.valid_before,
+            nonce: terms.nonce,
+            for_group_owner: true,
+        })
+    }
+
+    /// Parse and validate a `payment_commitment_summary` from an [`MlsMetadataValue`] tree.
+    pub fn from_metadata_value(val: &MlsMetadataValue) -> Result<Self, PaymentCommitmentReason> {
+        let MlsMetadataValue::Object(entries) = val else {
+            return Err(PaymentCommitmentReason::UnsupportedType);
+        };
+        let fields = index_object_fields(entries);
+        let commitment_type =
+            get_str(&fields, "type").ok_or(PaymentCommitmentReason::UnsupportedType)?;
+        if commitment_type != PAYMENT_COMMITMENT_TYPE {
+            return Err(PaymentCommitmentReason::UnsupportedType);
+        }
+        let network =
+            get_str(&fields, "network").ok_or(PaymentCommitmentReason::UnsupportedNetwork)?;
+        let Some(domain) = eip712_domain_for_payment_network(network) else {
+            return Err(PaymentCommitmentReason::UnsupportedNetwork);
+        };
+        let asset = get_str(&fields, "asset").ok_or(PaymentCommitmentReason::UnsupportedAsset)?;
+        let norm_asset =
+            normalize_fixed_hex(asset, 40).ok_or(PaymentCommitmentReason::UnsupportedAsset)?;
+        if norm_asset != domain.asset {
+            return Err(PaymentCommitmentReason::UnsupportedAsset);
+        }
+        let from = get_str(&fields, "from").ok_or(PaymentCommitmentReason::BadAddress)?;
+        let to = get_str(&fields, "to").ok_or(PaymentCommitmentReason::BadAddress)?;
+        let (Some(norm_from), Some(norm_to)) = (
+            validate_non_zero_address(from),
+            validate_non_zero_address(to),
+        ) else {
+            return Err(PaymentCommitmentReason::BadAddress);
+        };
+        if norm_from == norm_to {
+            return Err(PaymentCommitmentReason::BadAddress);
+        }
+        let value = get_str(&fields, "value").ok_or(PaymentCommitmentReason::BadValue)?;
+        let norm_value = validate_value_string(value).ok_or(PaymentCommitmentReason::BadValue)?;
+        let valid_after =
+            get_u64_exact(&fields, "valid_after").ok_or(PaymentCommitmentReason::BadValidity)?;
+        let valid_before =
+            get_u64_exact(&fields, "valid_before").ok_or(PaymentCommitmentReason::BadValidity)?;
+        if valid_after >= valid_before {
+            return Err(PaymentCommitmentReason::BadValidity);
+        }
+        let nonce = get_str(&fields, "nonce").ok_or(PaymentCommitmentReason::BadNonce)?;
+        let norm_nonce = normalize_fixed_hex(nonce, 64).ok_or(PaymentCommitmentReason::BadNonce)?;
+        let for_group_owner = matches!(
+            fields.get("for_group_owner"),
+            Some(MlsMetadataValue::Bool(true))
+        );
+        if !for_group_owner {
+            return Err(PaymentCommitmentReason::UnsupportedType);
+        }
+        Ok(Self {
+            commitment_type: PAYMENT_COMMITMENT_TYPE.to_string(),
+            network: domain.network.to_string(),
+            asset: norm_asset,
+            from: norm_from,
+            to: norm_to,
+            value: norm_value,
+            valid_after,
+            valid_before,
+            nonce: norm_nonce,
+            for_group_owner: true,
+        })
+    }
+
+    /// Exact human-readable USDC decimal string (`2..=6` decimals, e.g. `"10.00"`).
+    #[must_use]
+    pub fn amount_usdc(&self) -> String {
+        validate_value_string(&self.value)
+            .and_then(|s| s.parse::<u64>().ok())
+            .map_or_else(|| self.value.clone(), format_usdc_amount)
+    }
+
+    #[must_use]
+    pub(crate) fn to_metadata_value(&self) -> MlsMetadataValue {
+        MlsMetadataValue::Object(vec![
+            (
+                "type".into(),
+                MlsMetadataValue::String(self.commitment_type.clone()),
+            ),
+            (
+                "network".into(),
+                MlsMetadataValue::String(self.network.clone()),
+            ),
+            ("asset".into(), MlsMetadataValue::String(self.asset.clone())),
+            ("from".into(), MlsMetadataValue::String(self.from.clone())),
+            ("to".into(), MlsMetadataValue::String(self.to.clone())),
+            ("value".into(), MlsMetadataValue::String(self.value.clone())),
+            (
+                "valid_after".into(),
+                MlsMetadataValue::Number(self.valid_after.to_string()),
+            ),
+            (
+                "valid_before".into(),
+                MlsMetadataValue::Number(self.valid_before.to_string()),
+            ),
+            ("nonce".into(), MlsMetadataValue::String(self.nonce.clone())),
+            (
+                "for_group_owner".into(),
+                MlsMetadataValue::Bool(self.for_group_owner),
+            ),
+        ])
+    }
+}
+
+fn index_object_fields(entries: &[(String, MlsMetadataValue)]) -> HashMap<&str, &MlsMetadataValue> {
+    let mut map = HashMap::with_capacity(entries.len());
+    for (k, v) in entries {
+        map.insert(k.as_str(), v);
+    }
+    map
+}
+
+fn get_str<'a>(fields: &HashMap<&str, &'a MlsMetadataValue>, key: &str) -> Option<&'a str> {
+    match fields.get(key) {
+        Some(MlsMetadataValue::String(s)) => Some(s.as_str()),
+        _ => None,
+    }
+}
+
+fn get_u64_exact(fields: &HashMap<&str, &MlsMetadataValue>, key: &str) -> Option<u64> {
+    match fields.get(key) {
+        Some(MlsMetadataValue::Number(raw)) if is_plain_decimal_u64(raw) => raw.parse::<u64>().ok(),
+        _ => None,
+    }
+}

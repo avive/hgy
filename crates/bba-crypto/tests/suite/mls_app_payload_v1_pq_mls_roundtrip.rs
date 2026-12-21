@@ -5,8 +5,11 @@
 
 use bba_crypto::MlsAgentClient;
 use bba_proto::{
-    DecodedMlsAppPayload, IdKind, MLS_APP_PAYLOAD_PAD_BLOCK_BYTES, MlsAppPayloadV2, MlsQuoteRef,
-    MlsQuoteSourceKind, MlsReplyRef, ReactionKind, format_typed_id,
+    DecodedMlsAppPayload, DecodedMlsPayloadOutcome, IdKind, MLS_APP_PAYLOAD_PAD_BLOCK_BYTES,
+    MLS_APP_PAYLOAD_SCHEMA_V3, MlsAppMessageV3, MlsAppPayloadV2, MlsAppPayloadV3, MlsDecodedKind,
+    MlsMetadataValue, MlsPayloadSchemaVersion, MlsQuoteRef, MlsQuoteSourceKind, MlsReplyRef,
+    ReactionKind, decode_mls_application_payload_tolerant, encode_mls_app_payload_v3,
+    format_typed_id,
 };
 use openmls::prelude::*;
 
@@ -172,7 +175,7 @@ fn mls_app_payload_v2_roundtrips_through_real_cnsa2_pq_mls_group() {
         "unframed raw UTF-8 payload must fail closed, got {dec_raw:?}"
     );
 
-    // Retired v1 schema and future v3 schema decrypt as UnsupportedVersion cleanly.
+    // Retired v1 schema, interim legacy v3 handling, and future v4 schema decrypt cleanly.
     let ct_v1 = alice
         .encrypt_application_bytes(
             &mut alice_group,
@@ -189,20 +192,67 @@ fn mls_app_payload_v2_roundtrips_through_real_cnsa2_pq_mls_group() {
         }
     );
 
-    let ct_v3 = alice
+    let ct_v4 = alice
         .encrypt_application_bytes(
             &mut alice_group,
-            br#"{"schema":"bba.mls.payload.v3","kind":"poll"}"#,
+            br#"{"schema":"bba.mls.payload.v4","kind":"poll"}"#,
         )
-        .expect("encrypt v3");
-    let dec_v3 = bob
-        .decrypt_mls_application_payload(&mut bob_group, &ct_v3)
-        .expect("decrypt v3");
+        .expect("encrypt v4");
+    let dec_v4 = bob
+        .decrypt_mls_application_payload(&mut bob_group, &ct_v4)
+        .expect("decrypt v4");
     assert_eq!(
-        dec_v3,
+        dec_v4,
         DecodedMlsAppPayload::UnsupportedVersion {
-            schema: "bba.mls.payload.v3".into(),
+            schema: "bba.mls.payload.v4".into(),
         }
+    );
+
+    // Real PQ-MLS roundtrip of a `v3` message carrying metadata through the tolerant decoder,
+    // while legacy `decode_mls_application_payload` still returns `UnsupportedVersion` for `v3`.
+    let v3_plain =
+        encode_mls_app_payload_v3(&MlsAppPayloadV3::Message(Box::new(MlsAppMessageV3 {
+            body: "Paid answer over CNSA 2.0 Level-5 PQ-MLS.".into(),
+            extra_fields: vec![("topic".into(), MlsMetadataValue::String("protocol".into()))],
+            ..Default::default()
+        })))
+        .expect("encode v3");
+    assert!(
+        v3_plain
+            .len()
+            .is_multiple_of(MLS_APP_PAYLOAD_PAD_BLOCK_BYTES)
+    );
+    let ct_v3_legacy = alice
+        .encrypt_application_bytes(&mut alice_group, &v3_plain)
+        .expect("encrypt v3 for legacy check");
+    let legacy_v3 = bob
+        .decrypt_mls_application_payload(&mut bob_group, &ct_v3_legacy)
+        .expect("decrypt v3 via legacy entrypoint");
+    assert_eq!(
+        legacy_v3,
+        DecodedMlsAppPayload::UnsupportedVersion {
+            schema: MLS_APP_PAYLOAD_SCHEMA_V3.into(),
+        }
+    );
+    let ct_v3_tolerant = alice
+        .encrypt_application_bytes(&mut alice_group, &v3_plain)
+        .expect("encrypt v3 for tolerant decode");
+    let raw_v3 = bob
+        .decrypt_application_bytes(&mut bob_group, &ct_v3_tolerant)
+        .expect("decrypt raw v3");
+    let DecodedMlsPayloadOutcome::Supported(dec_v3) =
+        decode_mls_application_payload_tolerant(&raw_v3).expect("decode tolerant v3")
+    else {
+        panic!("expected Supported outcome for v3");
+    };
+    assert_eq!(dec_v3.schema, MlsPayloadSchemaVersion::V3);
+    let MlsDecodedKind::Message(msg_v3) = dec_v3.payload else {
+        panic!("expected Message");
+    };
+    assert_eq!(msg_v3.body, "Paid answer over CNSA 2.0 Level-5 PQ-MLS.");
+    assert_eq!(
+        msg_v3.extra_fields,
+        vec![("topic".into(), MlsMetadataValue::String("protocol".into()))]
     );
 }
 

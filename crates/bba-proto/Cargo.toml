@@ -26,3 +26,6 @@ schemars = { workspace = true, optional = true }
 # Derives `schemars::JsonSchema` on every wire DTO. Off by default: only bba-docgen and
 # contract tests enable it, so server and CLI release binaries gain no code.
 json-schema = ["dep:schemars"]
+# Opt-in test harness support accepting Base Sepolia (`eip155:84532`) USDC commitments
+# alongside Base mainnet (`eip155:8453`). NEVER enabled in default or release builds.
+test-doubles = []

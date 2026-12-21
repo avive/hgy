@@ -760,10 +760,10 @@ async fn unified_mls_read_covers_no_space_set_aside_malformed_quarantine_broken_
             quote: None,
         },
     )?;
-    // Unpadded v2 payload (length != multiple of 256) with secret text that MUST NEVER leak.
+    // Missing required `body` field with secret text in an extra field that MUST NEVER leak.
     let ct_e1_malformed = alice_mls.encrypt_application_bytes(
         &mut alice_group,
-        br#"{"schema":"bba.mls.payload.v2","kind":"message","body":"MALFORMED-TEXT-MUST-NOT-LEAK","pad":""}"#,
+        br#"{"schema":"bba.mls.payload.v2","kind":"message","extra":"MALFORMED-TEXT-MUST-NOT-LEAK","pad":""}"#,
     )?;
     let ct_e1_ok_2 = alice_mls.encrypt_mls_app_payload_v2(
         &mut alice_group,
