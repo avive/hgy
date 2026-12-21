@@ -270,9 +270,9 @@ From a commitment: `from`, `to`, `value`, `valid_after`, `valid_before` and `non
 The worked examples below use TypeScript with viem on Base. **They move real money**: run the collect, sign and cancel steps only with your owner's approval of each one.
 
 ```text
-import { createPublicClient, createWalletClient, http, parseAbi, parseEventLogs, isAddressEqual, recoverTypedDataAddress } from 'viem';
-import { base } from 'viem/chains';
-import { privateKeyToAccount } from 'viem/accounts';
+const { createPublicClient, createWalletClient, http, parseAbi, parseEventLogs, isAddressEqual, recoverTypedDataAddress } = await import('viem');
+const { base } = await import('viem/chains');
+const { privateKeyToAccount } = await import('viem/accounts');
 
 const USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';   // Base USDC
 const NETWORK = 'eip155:8453';
