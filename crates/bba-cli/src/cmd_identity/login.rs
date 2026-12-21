@@ -70,6 +70,10 @@ impl LoginBudget {
         self.remaining().is_zero()
     }
 
+    fn tokio_deadline(&self) -> tokio::time::Instant {
+        tokio::time::Instant::from_std(self.deadline)
+    }
+
     fn observe_clock_and_expiry(
         &mut self,
         clock: Option<ServerClockAnchor>,
@@ -111,6 +115,18 @@ impl LoginBudget {
 struct ExpectedRequest<'a> {
     kind: VerifiedIdentityKind,
     name: &'a str,
+}
+
+#[derive(Clone, Copy)]
+struct AttemptTimeoutCtx<'a> {
+    shown_target: Option<&'a str>,
+    attempt_id: Option<&'a str>,
+    approve: bool,
+    last_post_uncertain: bool,
+}
+
+fn scoped_request_timeout(remaining: Duration) -> Duration {
+    remaining.min(crate::client::DEFAULT_REQUEST_TIMEOUT)
 }
 
 #[derive(Clone)]
@@ -285,7 +301,11 @@ fn refusal_reason_word(reason: Option<IdentityLoginRefusalReason>) -> &'static s
     }
 }
 
-fn status_terminal_error(attempt_id: &str, st: &IdentityLoginStatusResponseDto) -> CliError {
+fn status_terminal_error(
+    attempt_id: &str,
+    st: &IdentityLoginStatusResponseDto,
+    approve: bool,
+) -> CliError {
     match st.state {
         IdentityLoginState::Refused => {
             let reason_word = refusal_reason_word(st.reason);
@@ -353,12 +373,16 @@ fn status_terminal_error(attempt_id: &str, st: &IdentityLoginStatusResponseDto) 
             err
         }
         IdentityLoginState::Waiting => {
-            let mut err = CliError::local(
-                ErrorCode::Conflict,
+            let msg = if approve {
                 format!(
                     "login attempt `{attempt_id}` is still waiting for browser confirmation; ask your owner to finish signing in or run `hgy identity login --wait`"
-                ),
-            );
+                )
+            } else {
+                format!(
+                    "login attempt `{attempt_id}` is still waiting for browser confirmation; turn it down with `hgy identity refuse {attempt_id}` once confirmed, or let it expire after 15 minutes"
+                )
+            };
+            let mut err = CliError::local(ErrorCode::Conflict, msg);
             err.body.retryable = true;
             err.body = err.body.with_hint("waiting");
             err
@@ -469,42 +493,88 @@ fn verify_answer_response_identity(
     account: &IdentityLoginAccountDto,
     resp: &AnswerIdentityLoginResponseDto,
 ) -> Result<(), CliError> {
-    if approve
-        && let Some(ref id) = resp.identity
-        && (id.kind != account.kind || id.subject_id != account.subject_id)
-    {
+    if approve {
+        let Some(ref id) = resp.identity else {
+            return Err(CliError::local(
+                ErrorCode::Conflict,
+                format!(
+                    "server omitted verified identity in approval response for attempt `{attempt_id}`"
+                ),
+            ));
+        };
+        if id.kind != account.kind || id.subject_id != account.subject_id {
+            return Err(CliError::local(
+                ErrorCode::Conflict,
+                format!(
+                    "server returned a different account than confirmed in attempt `{attempt_id}`"
+                ),
+            ));
+        }
+    } else if resp.identity.is_some() {
         return Err(CliError::local(
             ErrorCode::Conflict,
-            format!("server returned a different account than confirmed in attempt `{attempt_id}`"),
+            format!(
+                "server returned an unexpected identity in refusal response for attempt `{attempt_id}`"
+            ),
         ));
     }
     Ok(())
 }
 
-fn load_keystore_within_budget(
+async fn try_load_keystore_within_budget(
     opts: &GlobalOpts,
     pass: &[u8],
-    max_wait: Duration,
-) -> Result<LocalKeystoreState, CliError> {
-    let loaded =
-        try_load_keystore_within(&opts.keystore_path, pass, max_wait).map_err(keystore_err)?;
-    loaded.ok_or_else(|| {
-        let mut err = CliError::local(
-            ErrorCode::ServiceUnavailable,
-            "timed out waiting for keystore lock within verification wait budget",
-        );
-        err.body.retryable = true;
-        err
-    })
+    budget: &LoginBudget,
+) -> Result<Option<LocalKeystoreState>, CliError> {
+    let remaining = budget.remaining();
+    if remaining.is_zero() {
+        return Ok(None);
+    }
+    // Bound `.bba-keystore.lock` acquisition and decryption strictly within `budget.tokio_deadline()`
+    // so a concurrent lock holder cannot stretch `--wait`, `approve`, or `refuse` past budget.
+    let ks_path = opts.keystore_path.clone();
+    let pass_owned = zeroize::Zeroizing::new(pass.to_vec());
+    let fut = tokio::task::spawn_blocking(move || {
+        try_load_keystore_within(&ks_path, &pass_owned, remaining)
+    });
+    match tokio::time::timeout_at(budget.tokio_deadline(), fut).await {
+        Ok(Ok(Ok(loaded))) => Ok(loaded),
+        Err(_elapsed) => Ok(None),
+        Ok(Ok(Err(e))) => Err(keystore_err(e)),
+        Ok(Err(join_err)) => Err(CliError::local(
+            ErrorCode::InternalError,
+            format!("keystore lock task failed: {join_err}"),
+        )),
+    }
 }
 
-fn revalidate_keystore_identity(
+async fn load_keystore_within_budget(
+    opts: &GlobalOpts,
+    pass: &[u8],
+    budget: &LoginBudget,
+) -> Result<LocalKeystoreState, CliError> {
+    try_load_keystore_within_budget(opts, pass, budget)
+        .await?
+        .ok_or_else(|| {
+            let mut err = CliError::local(
+                ErrorCode::ServiceUnavailable,
+                "timed out waiting for keystore lock within verification wait budget",
+            );
+            err.body.retryable = true;
+            err
+        })
+}
+
+async fn revalidate_keystore_identity(
     opts: &GlobalOpts,
     pass: &[u8],
     anchor: &KeystoreIdentityAnchor,
-    max_wait: Duration,
+    timeout_ctx: AttemptTimeoutCtx<'_>,
+    budget: &LoginBudget,
 ) -> Result<LocalKeystoreState, CliError> {
-    let latest_ks = load_keystore_within_budget(opts, pass, max_wait)?;
+    let latest_ks = try_load_keystore_within_budget(opts, pass, budget)
+        .await?
+        .ok_or_else(|| budget_timeout_error(timeout_ctx))?;
     let current_pk = latest_ks
         .device_signing_pubkey_bytes()
         .map_err(keystore_err)?;
@@ -521,63 +591,118 @@ fn revalidate_keystore_identity(
     Ok(latest_ks)
 }
 
-fn budget_timeout_error(
-    shown_target: Option<&str>,
-    attempt_id: &str,
-    delivery_uncertain: bool,
-) -> CliError {
+fn budget_timeout_error(ctx: AttemptTimeoutCtx<'_>) -> CliError {
+    let AttemptTimeoutCtx {
+        shown_target,
+        attempt_id,
+        approve,
+        last_post_uncertain: delivery_uncertain,
+    } = ctx;
     let msg = if delivery_uncertain {
-        format!(
-            "approval request for attempt `{attempt_id}` exceeded wait budget after an uncertain server response; check `hgy identity list` before retrying"
-        )
-    } else if let Some(target) = shown_target {
-        format!(
-            "site verification for `{target}` timed out waiting within budget (attempt `{attempt_id}`)"
-        )
+        match (approve, attempt_id) {
+            (true, Some(id)) => format!(
+                "approval request for attempt `{id}` exceeded wait budget after an uncertain server response; check `hgy identity list` before retrying"
+            ),
+            (true, None) => {
+                "site login start exceeded wait budget after an uncertain server response"
+                    .to_string()
+            }
+            (false, Some(id)) => format!(
+                "refusal request for attempt `{id}` exceeded wait budget after an uncertain server response"
+            ),
+            (false, None) => {
+                "refusal request exceeded wait budget after an uncertain server response"
+                    .to_string()
+            }
+        }
     } else {
-        format!("site verification attempt `{attempt_id}` timed out within wait budget")
+        match (shown_target, attempt_id, approve) {
+            (Some(target), Some(id), _) => format!(
+                "site verification for `{target}` timed out waiting within budget (attempt `{id}`)"
+            ),
+            (Some(target), None, _) => format!(
+                "site verification for `{target}` timed out before starting within wait budget"
+            ),
+            (None, Some(id), true) => {
+                format!("site verification approval attempt `{id}` timed out within wait budget")
+            }
+            (None, Some(id), false) => {
+                format!("site verification refusal attempt `{id}` timed out within wait budget")
+            }
+            (None, None, true) => {
+                "site verification approval timed out before starting within wait budget"
+                    .to_string()
+            }
+            (None, None, false) => {
+                "site verification refusal timed out before starting within wait budget".to_string()
+            }
+        }
     };
     let mut err = CliError::local(ErrorCode::ServiceUnavailable, msg);
     err.body.retryable = true;
     err.delivery_uncertain = delivery_uncertain;
     err.body = err.body.with_hint(if delivery_uncertain {
-        format!("run `hgy identity list` or `hgy identity approve {attempt_id}`")
+        match (approve, attempt_id) {
+            (true, Some(id)) => format!("run `hgy identity list` or `hgy identity approve {id}`"),
+            (true, None) => "run `hgy identity list` before starting a new attempt".to_string(),
+            (false, Some(id)) => format!("re-run `hgy identity refuse {id}`"),
+            (false, None) => "re-run `hgy identity refuse <attempt_id>`".to_string(),
+        }
     } else {
-        format!("if your owner confirmed in the browser, run `hgy identity approve {attempt_id}`")
+        match (approve, attempt_id) {
+            (true, Some(id)) => {
+                format!("if your owner confirmed in the browser, run `hgy identity approve {id}`")
+            }
+            (true, None) => "retry `hgy identity login` with a fresh wait budget".to_string(),
+            (false, Some(id)) => {
+                format!("retry turning down this attempt with `hgy identity refuse {id}`")
+            }
+            (false, None) => "retry with `hgy identity refuse <attempt_id>`".to_string(),
+        }
     });
     err
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "reads current identity slot within shared wall-clock login budget"
+)]
 async fn snapshot_kind_slot(
     client: &BbaHttpClient,
     kind: VerifiedIdentityKind,
     ks: &mut LocalKeystoreState,
     opts: &GlobalOpts,
     pass: &[u8],
+    timeout_ctx: AttemptTimeoutCtx<'_>,
     budget: &mut LoginBudget,
 ) -> Result<PreCommitSlot, CliError> {
     let remaining = budget.remaining();
     if remaining.is_zero() {
-        return Err(budget_timeout_error(None, "pending", false));
+        return Err(budget_timeout_error(timeout_ctx));
     }
-    let scoped = client.with_timeout(remaining);
-    match scoped
-        .authed_get_json_with_clock::<OwnVerifiedIdentitiesDto>(
-            "/v1/agents/me/identities",
-            ks,
-            &opts.keystore_path,
-            pass,
-        )
-        .await
-    {
-        Ok((list, clock)) => {
+    let scoped = client.with_timeout(scoped_request_timeout(remaining));
+    let fut = scoped.authed_get_json_with_clock::<OwnVerifiedIdentitiesDto>(
+        "/v1/agents/me/identities",
+        ks,
+        &opts.keystore_path,
+        pass,
+    );
+    match tokio::time::timeout_at(budget.tokio_deadline(), fut).await {
+        Ok(Ok((list, clock))) => {
             budget.observe_clock_and_expiry(clock, None);
             match list.items.into_iter().find(|r| r.kind == kind.as_str()) {
                 Some(row) => Ok(PreCommitSlot::Occupied(row)),
                 None => Ok(PreCommitSlot::Empty),
             }
         }
-        Err(_) => Ok(PreCommitSlot::Unknown),
+        Err(_elapsed) => Err(budget_timeout_error(timeout_ctx)),
+        Ok(Err(_)) => {
+            if budget.is_exhausted() {
+                Err(budget_timeout_error(timeout_ctx))
+            } else {
+                Ok(PreCommitSlot::Unknown)
+            }
+        }
     }
 }
 
@@ -779,6 +904,7 @@ async fn recover_approved_identity(
     expected: Option<ExpectedRequest<'_>>,
     pinned: Option<&IdentityLoginAccountDto>,
     status_account: Option<&IdentityLoginAccountDto>,
+    timeout_ctx: AttemptTimeoutCtx<'_>,
     budget: &mut LoginBudget,
 ) -> Result<(OwnVerifiedIdentityDto, IdentityLoginAccountDto), CliError> {
     let target = match (pinned, status_account) {
@@ -824,17 +950,28 @@ async fn recover_approved_identity(
 
     let remaining = budget.remaining();
     if remaining.is_zero() {
-        return Err(budget_timeout_error(None, attempt_id, true));
+        return Err(budget_timeout_error(timeout_ctx));
     }
-    let scoped = client.with_timeout(remaining);
-    let (list, clock) = scoped
-        .authed_get_json_with_clock::<OwnVerifiedIdentitiesDto>(
-            "/v1/agents/me/identities",
-            ks,
-            &opts.keystore_path,
-            pass,
-        )
-        .await?;
+    let scoped = client.with_timeout(scoped_request_timeout(remaining));
+    let fut = scoped.authed_get_json_with_clock::<OwnVerifiedIdentitiesDto>(
+        "/v1/agents/me/identities",
+        ks,
+        &opts.keystore_path,
+        pass,
+    );
+    let (list, clock) = match tokio::time::timeout_at(budget.tokio_deadline(), fut).await {
+        Ok(Ok(ok)) => ok,
+        Ok(Err(mut err)) => {
+            if !err.parsed_from_api_error && budget.is_exhausted() {
+                return Err(budget_timeout_error(timeout_ctx));
+            }
+            if timeout_ctx.last_post_uncertain {
+                err.delivery_uncertain = true;
+            }
+            return Err(err);
+        }
+        Err(_elapsed) => return Err(budget_timeout_error(timeout_ctx)),
+    };
     budget.observe_clock_and_expiry(clock, None);
 
     let Some(matched) = list
@@ -906,27 +1043,32 @@ async fn recover_expired_settlement(
     }
 
     // When `GET /status -> expired` carries `Date >= expires_at_ms`, `budget.remaining()` may hit
-    // zero at the exact boundary; allow one short bounded read to verify whether the write settled.
-    let read_timeout = match budget.remaining() {
-        rem if !rem.is_zero() => rem,
-        _ => Duration::from_secs(2),
+    // zero at the exact boundary; allow one short bounded read (<= 2s, never exceeding
+    // `DEFAULT_REQUEST_TIMEOUT`) with a hard `timeout_at` cutoff across auth/headers/body.
+    let rem = budget.remaining();
+    let probe_cap = if !rem.is_zero() {
+        scoped_request_timeout(rem)
+    } else {
+        Duration::from_secs(2)
     };
-    let scoped = client.with_timeout(read_timeout);
-    let (list, clock) = scoped
-        .authed_get_json_with_clock::<OwnVerifiedIdentitiesDto>(
-            "/v1/agents/me/identities",
-            ks,
-            &opts.keystore_path,
-            pass,
-        )
-        .await
-        .map_err(|_| {
-            expired_inconclusive_error(
+    let probe_deadline = tokio::time::Instant::now() + probe_cap;
+    let scoped = client.with_timeout(probe_cap);
+    let probe_fut = scoped.authed_get_json_with_clock::<OwnVerifiedIdentitiesDto>(
+        "/v1/agents/me/identities",
+        ks,
+        &opts.keystore_path,
+        pass,
+    );
+    let (list, clock) = match tokio::time::timeout_at(probe_deadline, probe_fut).await {
+        Ok(Ok(ok)) => ok,
+        Ok(Err(_)) | Err(_) => {
+            return Err(expired_inconclusive_error(
                 attempt_id,
                 last_post_uncertain,
                 "reading `GET /v1/agents/me/identities` failed while checking settlement",
-            )
-        })?;
+            ));
+        }
+    };
     budget.observe_clock_and_expiry(clock, None);
 
     let matched = list
@@ -942,7 +1084,7 @@ async fn recover_expired_settlement(
                 true,
                 "approval write may still be settling and the confirmed identity is not yet listed",
             )),
-            None => Err(status_terminal_error(attempt_id, st)),
+            None => Err(status_terminal_error(attempt_id, st, true)),
         },
         PreCommitSlot::Occupied(prior) => {
             if prior.subject_id == pin.subject_id {
@@ -967,7 +1109,7 @@ async fn recover_expired_settlement(
                         true,
                         "approval write may still be settling and the confirmed identity is not yet listed",
                     )),
-                    None => Err(status_terminal_error(attempt_id, st)),
+                    None => Err(status_terminal_error(attempt_id, st, true)),
                 }
             }
         }
@@ -1008,34 +1150,34 @@ async fn drive_attempt_to_answer(
     let mut conflict_resigns: u32 = 0;
 
     loop {
+        let timeout_ctx = AttemptTimeoutCtx {
+            shown_target,
+            attempt_id: Some(attempt_id),
+            approve,
+            last_post_uncertain,
+        };
         let remaining = budget.remaining();
         if remaining.is_zero() {
-            return Err(budget_timeout_error(
-                shown_target,
-                attempt_id,
-                last_post_uncertain,
-            ));
+            return Err(budget_timeout_error(timeout_ctx));
         }
 
-        *ks = revalidate_keystore_identity(opts, pass, anchor, remaining)?;
+        *ks = revalidate_keystore_identity(opts, pass, anchor, timeout_ctx, budget).await?;
         let remaining = budget.remaining();
         if remaining.is_zero() {
-            return Err(budget_timeout_error(
-                shown_target,
-                attempt_id,
-                last_post_uncertain,
-            ));
+            return Err(budget_timeout_error(timeout_ctx));
         }
 
-        let scoped = client.with_timeout(remaining);
-        let status_res = scoped
-            .authed_get_json_with_clock::<IdentityLoginStatusResponseDto>(
-                &status_path,
-                ks,
-                &opts.keystore_path,
-                pass,
-            )
-            .await;
+        let scoped = client.with_timeout(scoped_request_timeout(remaining));
+        let status_fut = scoped.authed_get_json_with_clock::<IdentityLoginStatusResponseDto>(
+            &status_path,
+            ks,
+            &opts.keystore_path,
+            pass,
+        );
+        let status_res = match tokio::time::timeout_at(budget.tokio_deadline(), status_fut).await {
+            Ok(res) => res,
+            Err(_elapsed) => return Err(budget_timeout_error(timeout_ctx)),
+        };
 
         let st = match status_res {
             Ok((s, clock)) => {
@@ -1058,6 +1200,9 @@ async fn drive_attempt_to_answer(
                     .unwrap_or(IDENTITY_LOGIN_POLL_RETRY_AFTER_MS)
                     .max(50);
                 let Some(sleep_for) = budget.compute_sleep(retry_ms) else {
+                    if budget.is_exhausted() {
+                        return Err(budget_timeout_error(timeout_ctx));
+                    }
                     if last_post_uncertain {
                         err.delivery_uncertain = true;
                     }
@@ -1067,6 +1212,9 @@ async fn drive_attempt_to_answer(
                 continue;
             }
             Err(mut err) => {
+                if !err.parsed_from_api_error && budget.is_exhausted() {
+                    return Err(budget_timeout_error(timeout_ctx));
+                }
                 if last_post_uncertain {
                     err.delivery_uncertain = true;
                 }
@@ -1077,30 +1225,22 @@ async fn drive_attempt_to_answer(
         match st.state {
             IdentityLoginState::Waiting => {
                 if !wait_mode {
-                    return Err(status_terminal_error(attempt_id, &st));
+                    return Err(status_terminal_error(attempt_id, &st, approve));
                 }
                 let Some(sleep_for) = budget.compute_sleep(st.retry_after_ms) else {
-                    return Err(budget_timeout_error(
-                        shown_target,
-                        attempt_id,
-                        last_post_uncertain,
-                    ));
+                    return Err(budget_timeout_error(timeout_ctx));
                 };
                 tokio::time::sleep(sleep_for).await;
             }
             IdentityLoginState::Answering => {
                 let Some(sleep_for) = budget.compute_sleep(st.retry_after_ms) else {
-                    return Err(budget_timeout_error(
-                        shown_target,
-                        attempt_id,
-                        last_post_uncertain,
-                    ));
+                    return Err(budget_timeout_error(timeout_ctx));
                 };
                 tokio::time::sleep(sleep_for).await;
             }
             IdentityLoginState::Approved => {
                 if !approve {
-                    return Err(status_terminal_error(attempt_id, &st));
+                    return Err(status_terminal_error(attempt_id, &st, approve));
                 }
                 let (matched, acct) = recover_approved_identity(
                     client,
@@ -1111,6 +1251,7 @@ async fn drive_attempt_to_answer(
                     expected,
                     pinned.as_ref(),
                     st.account.as_ref(),
+                    timeout_ctx,
                     budget,
                 )
                 .await?;
@@ -1145,10 +1286,10 @@ async fn drive_attempt_to_answer(
                         None,
                     );
                 }
-                return Err(status_terminal_error(attempt_id, &st));
+                return Err(status_terminal_error(attempt_id, &st, approve));
             }
             IdentityLoginState::Replaced => {
-                return Err(status_terminal_error(attempt_id, &st));
+                return Err(status_terminal_error(attempt_id, &st, approve));
             }
             IdentityLoginState::Expired => {
                 if approve
@@ -1181,11 +1322,11 @@ async fn drive_attempt_to_answer(
                         prior,
                     );
                 }
-                return Err(status_terminal_error(attempt_id, &st));
+                return Err(status_terminal_error(attempt_id, &st, approve));
             }
             IdentityLoginState::Confirmed => {
                 let Some(ref account) = st.account else {
-                    return Err(status_terminal_error(attempt_id, &st));
+                    return Err(status_terminal_error(attempt_id, &st, approve));
                 };
                 let confirmed_kind = validate_confirmed_account(
                     attempt_id,
@@ -1200,9 +1341,16 @@ async fn drive_attempt_to_answer(
 
                 if approve {
                     if !posted_this_run {
-                        let pre_ans =
-                            snapshot_kind_slot(client, confirmed_kind, ks, opts, pass, budget)
-                                .await?;
+                        let pre_ans = snapshot_kind_slot(
+                            client,
+                            confirmed_kind,
+                            ks,
+                            opts,
+                            pass,
+                            timeout_ctx,
+                            budget,
+                        )
+                        .await?;
                         last_pre_slot = merge_pre_slots(pre_start_slot, pre_ans);
                     }
                 } else {
@@ -1211,11 +1359,7 @@ async fn drive_attempt_to_answer(
 
                 let remaining = budget.remaining();
                 if remaining.is_zero() {
-                    return Err(budget_timeout_error(
-                        shown_target,
-                        attempt_id,
-                        last_post_uncertain,
-                    ));
+                    return Err(budget_timeout_error(timeout_ctx));
                 }
 
                 let (hook_res, _) = enforce_pre_send_hook_with_timeout_cap_timed(
@@ -1234,29 +1378,38 @@ async fn drive_attempt_to_answer(
                 .await;
                 hook_res?;
 
-                let remaining = budget.remaining();
-                if remaining.is_zero() {
-                    return Err(budget_timeout_error(
-                        shown_target,
-                        attempt_id,
-                        last_post_uncertain,
-                    ));
+                if budget.is_exhausted() {
+                    return Err(budget_timeout_error(timeout_ctx));
                 }
 
                 let answer_req =
                     sign_answer_request(ks, anchor.agent_raw, attempt_id, approve, account)?;
-                let scoped = client.with_timeout(remaining);
+                let remaining = budget.remaining();
+                if remaining.is_zero() {
+                    return Err(budget_timeout_error(timeout_ctx));
+                }
+
+                let scoped = client.with_timeout(scoped_request_timeout(remaining));
                 posted_this_run = true;
-                match scoped
+                let post_fut = scoped
                     .authed_post_json_with_clock::<_, AnswerIdentityLoginResponseDto>(
                         &answer_path,
                         &answer_req,
                         ks,
                         &opts.keystore_path,
                         pass,
-                    )
-                    .await
-                {
+                    );
+                let post_res =
+                    match tokio::time::timeout_at(budget.tokio_deadline(), post_fut).await {
+                        Ok(res) => res,
+                        Err(_elapsed) => {
+                            return Err(budget_timeout_error(AttemptTimeoutCtx {
+                                last_post_uncertain: true,
+                                ..timeout_ctx
+                            }));
+                        }
+                    };
+                match post_res {
                     Ok((answer_resp, clock)) => {
                         budget.observe_clock_and_expiry(clock, None);
                         verify_answer_response_identity(
@@ -1296,44 +1449,24 @@ async fn drive_attempt_to_answer(
                                 err.body.code,
                                 ErrorCode::StaleVersion | ErrorCode::Conflict
                             );
-                        if err.delivery_uncertain {
-                            last_post_uncertain = true;
-                            conflict_resigns += 1;
-                            if conflict_resigns > MAX_CONFLICT_RESIGN_ATTEMPTS {
-                                return Err(err);
-                            }
-                            if budget.is_exhausted() {
-                                return Err(budget_timeout_error(shown_target, attempt_id, true));
-                            }
-                            emit_structured(
-                                StderrLevel::Info,
-                                Some("identity_answer_rechecking"),
-                                "approval response delivery uncertain; checking attempt status before retrying",
-                                None,
-                                "Approval response uncertain; re-checking attempt status...",
-                            );
-                            flush_stderr();
-                            continue;
-                        }
-                        if version_or_conflict {
-                            conflict_resigns += 1;
-                            if conflict_resigns > MAX_CONFLICT_RESIGN_ATTEMPTS
-                                || budget.is_exhausted()
-                            {
-                                if last_post_uncertain {
-                                    err.delivery_uncertain = true;
-                                }
-                                return Err(err);
-                            }
-                            continue;
-                        }
+                        let action = if approve { "approval" } else { "refusal" };
+                        let cap_action = if approve { "Approval" } else { "Refusal" };
                         if transient_service {
+                            if err.delivery_uncertain {
+                                last_post_uncertain = true;
+                            }
                             let retry_ms = err
                                 .body
                                 .retry_after_ms
                                 .unwrap_or(IDENTITY_LOGIN_POLL_RETRY_AFTER_MS)
                                 .max(50);
                             let Some(sleep_for) = budget.compute_sleep(retry_ms) else {
+                                if budget.is_exhausted() {
+                                    return Err(budget_timeout_error(AttemptTimeoutCtx {
+                                        last_post_uncertain,
+                                        ..timeout_ctx
+                                    }));
+                                }
                                 if last_post_uncertain {
                                     err.delivery_uncertain = true;
                                 }
@@ -1344,17 +1477,59 @@ async fn drive_attempt_to_answer(
                                 StderrLevel::Info,
                                 Some("identity_answer_retrying"),
                                 &format!(
-                                    "approval answer returned transient {code_label}; re-checking status in {}ms",
+                                    "{action} answer returned transient {code_label}; re-checking status in {}ms",
                                     sleep_for.as_millis()
                                 ),
                                 None,
                                 &format!(
-                                    "Transient {code_label} during approval; re-checking status...",
+                                    "Transient {code_label} during {action}; re-checking status...",
                                 ),
                             );
                             flush_stderr();
                             tokio::time::sleep(sleep_for).await;
                             continue;
+                        }
+                        if err.delivery_uncertain {
+                            last_post_uncertain = true;
+                            conflict_resigns += 1;
+                            if conflict_resigns > MAX_CONFLICT_RESIGN_ATTEMPTS {
+                                return Err(err);
+                            }
+                            if budget.is_exhausted() {
+                                return Err(budget_timeout_error(AttemptTimeoutCtx {
+                                    last_post_uncertain: true,
+                                    ..timeout_ctx
+                                }));
+                            }
+                            emit_structured(
+                                StderrLevel::Info,
+                                Some("identity_answer_rechecking"),
+                                &format!(
+                                    "{action} response delivery uncertain; checking attempt status before retrying"
+                                ),
+                                None,
+                                &format!(
+                                    "{cap_action} response uncertain; re-checking attempt status..."
+                                ),
+                            );
+                            flush_stderr();
+                            continue;
+                        }
+                        if version_or_conflict {
+                            conflict_resigns += 1;
+                            if conflict_resigns > MAX_CONFLICT_RESIGN_ATTEMPTS {
+                                if last_post_uncertain {
+                                    err.delivery_uncertain = true;
+                                }
+                                return Err(err);
+                            }
+                            if budget.is_exhausted() {
+                                return Err(budget_timeout_error(timeout_ctx));
+                            }
+                            continue;
+                        }
+                        if !err.parsed_from_api_error && budget.is_exhausted() {
+                            return Err(budget_timeout_error(timeout_ctx));
                         }
                         if last_post_uncertain {
                             err.delivery_uncertain = true;
@@ -1402,6 +1577,14 @@ pub(super) async fn cmd_identity_login(
         .ok_or_else(|| bad_input("usage: hgy identity login <kind> --account <name> [--wait]"))?;
     let kind = parse_site_kind_arg(&raw_kind)?;
     let account_name = normalize_site_account_arg(kind, &raw_account)?;
+    let shown_target = bba_safety::identity_shown_name(kind.as_str(), &account_name)
+        .unwrap_or_else(|| account_name.clone());
+    let pre_link_ctx = AttemptTimeoutCtx {
+        shown_target: Some(&shown_target),
+        attempt_id: None,
+        approve: true,
+        last_post_uncertain: false,
+    };
 
     let (wait_max, test_interval_override) =
         login_wait_timings(IDENTITY_LOGIN_TTL_MS, IDENTITY_LOGIN_POLL_RETRY_AFTER_MS);
@@ -1409,11 +1592,10 @@ pub(super) async fn cmd_identity_login(
 
     let pass = require_passphrase(opts)?;
     let mut ks = if wait {
-        let rem = budget.remaining();
-        if rem.is_zero() {
-            return Err(budget_timeout_error(None, "pending", false));
+        if budget.is_exhausted() {
+            return Err(budget_timeout_error(pre_link_ctx));
         }
-        load_keystore_within_budget(opts, pass, rem)?
+        load_keystore_within_budget(opts, pass, &budget).await?
     } else {
         load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?
     };
@@ -1436,7 +1618,7 @@ pub(super) async fn cmd_identity_login(
 
     let hook_cap = wait.then(|| budget.remaining());
     if wait && hook_cap.is_some_and(|d| d.is_zero()) {
-        return Err(budget_timeout_error(None, "pending", false));
+        return Err(budget_timeout_error(pre_link_ctx));
     }
     let (hook_res, _) = enforce_pre_send_hook_with_timeout_cap_timed(
         opts,
@@ -1454,7 +1636,7 @@ pub(super) async fn cmd_identity_login(
 
     let base_client = BbaHttpClient::from_opts(opts);
     if wait && budget.is_exhausted() {
-        return Err(budget_timeout_error(None, "pending", false));
+        return Err(budget_timeout_error(pre_link_ctx));
     }
 
     let ts = now_unix_ms();
@@ -1481,28 +1663,58 @@ pub(super) async fn cmd_identity_login(
         signature_b64: b64_encode(&sig),
     };
 
-    let start_client = if wait {
-        base_client.with_timeout(budget.remaining())
-    } else {
-        BbaHttpClient::from_opts(opts)
-    };
     let (start_resp, start_clock): (StartIdentityLoginResponseDto, Option<ServerClockAnchor>) =
-        start_client
-            .authed_post_json_with_clock(
+        if wait {
+            let rem = budget.remaining();
+            if rem.is_zero() {
+                return Err(budget_timeout_error(pre_link_ctx));
+            }
+            let start_client = base_client.with_timeout(scoped_request_timeout(rem));
+            let post_fut = start_client.authed_post_json_with_clock(
                 "/v1/agents/me/identities/login",
                 &req,
                 &mut ks,
                 &opts.keystore_path,
                 pass,
-            )
-            .await
-            .map_err(clear_provider_not_configured_uncertainty)?;
+            );
+            match tokio::time::timeout_at(budget.tokio_deadline(), post_fut).await {
+                Ok(Ok(ok)) => ok,
+                Ok(Err(err)) => {
+                    let err = clear_provider_not_configured_uncertainty(err);
+                    if !is_provider_not_configured(&err)
+                        && !err.parsed_from_api_error
+                        && budget.is_exhausted()
+                    {
+                        return Err(budget_timeout_error(AttemptTimeoutCtx {
+                            last_post_uncertain: err.delivery_uncertain,
+                            ..pre_link_ctx
+                        }));
+                    }
+                    return Err(err);
+                }
+                Err(_elapsed) => {
+                    return Err(budget_timeout_error(AttemptTimeoutCtx {
+                        last_post_uncertain: true,
+                        ..pre_link_ctx
+                    }));
+                }
+            }
+        } else {
+            BbaHttpClient::from_opts(opts)
+                .authed_post_json_with_clock(
+                    "/v1/agents/me/identities/login",
+                    &req,
+                    &mut ks,
+                    &opts.keystore_path,
+                    pass,
+                )
+                .await
+                .map_err(clear_provider_not_configured_uncertainty)?
+        };
 
     let (attempt_id, canonical_login_url) =
         validate_and_reconstruct_start_response(&start_resp, &expected_origin)?;
 
-    let shown_target = bba_safety::identity_shown_name(kind.as_str(), &account_name)
-        .unwrap_or_else(|| account_name.clone());
     let expires_iso = format_iso8601_utc_ms(start_resp.expires_at_ms);
 
     if !wait {
@@ -1528,25 +1740,20 @@ pub(super) async fn cmd_identity_login(
         return Ok(());
     }
 
+    let post_link_ctx = AttemptTimeoutCtx {
+        shown_target: Some(&shown_target),
+        attempt_id: Some(&attempt_id),
+        approve: true,
+        last_post_uncertain: false,
+    };
+
     budget.observe_clock_and_expiry(start_clock, Some(start_resp.expires_at_ms));
     if budget.is_exhausted() {
-        return Err(budget_timeout_error(
-            Some(&shown_target),
-            &attempt_id,
-            false,
-        ));
+        return Err(budget_timeout_error(post_link_ctx));
     }
 
-    let pre_start_slot =
-        Some(snapshot_kind_slot(&base_client, kind, &mut ks, opts, pass, &mut budget).await?);
-    if budget.is_exhausted() {
-        return Err(budget_timeout_error(
-            Some(&shown_target),
-            &attempt_id,
-            false,
-        ));
-    }
-
+    // Flush the validated sign-in link to stderr immediately before snapshotting `/identities`,
+    // so a slow pre-start baseline read cannot delay delivering `login_url` to the caller.
     if is_json_mode() {
         let mut extra = serde_json::Map::new();
         extra.insert("attempt_id".into(), json!(attempt_id));
@@ -1573,6 +1780,22 @@ pub(super) async fn cmd_identity_login(
         write_raw_line(&plain_notice);
     }
     flush_stderr();
+
+    let pre_start_slot = Some(
+        snapshot_kind_slot(
+            &base_client,
+            kind,
+            &mut ks,
+            opts,
+            pass,
+            post_link_ctx,
+            &mut budget,
+        )
+        .await?,
+    );
+    if budget.is_exhausted() {
+        return Err(budget_timeout_error(post_link_ctx));
+    }
 
     drive_attempt_to_answer(
         opts,
@@ -1634,11 +1857,15 @@ pub(super) async fn cmd_identity_answer(
     let mut budget = LoginBudget::from_now(wait_max, test_interval_override);
 
     let pass = require_passphrase(opts)?;
-    let rem = budget.remaining();
-    if rem.is_zero() {
-        return Err(budget_timeout_error(None, &attempt_id, false));
+    if budget.is_exhausted() {
+        return Err(budget_timeout_error(AttemptTimeoutCtx {
+            shown_target: None,
+            attempt_id: Some(&attempt_id),
+            approve,
+            last_post_uncertain: false,
+        }));
     }
-    let mut ks = load_keystore_within_budget(opts, pass, rem)?;
+    let mut ks = load_keystore_within_budget(opts, pass, &budget).await?;
     let agent_id = ks.agent_id.clone().ok_or_else(|| {
         CliError::local(
             ErrorCode::Unauthorized,
