@@ -14,4 +14,5 @@ mod profile_ext_record_postcard_and_stack_dto_wire;
 mod reputation_score_formula_and_standing_vectors;
 mod signup_verify_welcome_tolerant_deserialization;
 mod verified_identity_kinds_and_tolerant_replies;
+mod verified_identity_login_wire;
 mod whats_new_markers_and_stream_position_wire;
