@@ -2999,6 +2999,7 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
         dlq_server_retain_until_ms: Option<u64>,
         reconstructed_hard_local_ms: Option<u64>,
         hook_deferred: bool,
+        staged_24h_capped: bool,
     }
     let kept_deadlines_by_id: HashMap<String, KeptEntryDeadlines> = session
         .state
@@ -3025,6 +3026,7 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
                             dlq_server_retain_until_ms: m.kept_dlq_server_retain_until_ms(),
                             reconstructed_hard_local_ms,
                             hook_deferred: m.hook_deferred,
+                            staged_24h_capped: m.kept_staged_24h_capped(),
                         },
                     )
                 })
@@ -4953,8 +4955,9 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
                         let _ = session.state.remove_cached_message(&entry.wire.msg_id);
                         let keep_existing_deadlines = is_kept_re_screen
                             && server_now_at_fetch.is_none()
-                            && !crate::mls_state::is_long_hook_deferred_promotion(
-                                &entry.wire,
+                            && !crate::mls_state::should_promote_staged_hook_deferred_row(
+                                kept_dl.is_some_and(|k| k.staged_24h_capped),
+                                entry.wire.delete_after_read_ms,
                                 kept_dl.is_some_and(|k| k.hook_deferred),
                                 true,
                             );

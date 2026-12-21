@@ -4764,6 +4764,9 @@ async fn closed_pipe_local_feed_drain_preserves_inverse_skew_kept_silent_message
     let m1_inv_clean = format_typed_id(IdKind::Event, 106_002);
     let m1b_cached_before = format_typed_id(IdKind::Event, 106_003);
     let m2_inv_hook_fail = format_typed_id(IdKind::Event, 106_004);
+    let m3_48h_fast = format_typed_id(IdKind::Event, 106_005);
+    let m4_48h_slow = format_typed_id(IdKind::Event, 106_006);
+    let m5_48h_fresh = format_typed_id(IdKind::Event, 106_007);
 
     let (_, _, mut ks) = seed_enrolled_agent(&dir, "http://127.0.0.1:1", "fd-inv-pass", "bob_f")?;
     let self_agent = ks.agent_id.clone().ok_or("missing agent_id")?;
@@ -5146,6 +5149,401 @@ suppress_silent = true
             .as_str()
             .is_some_and(|b| b.contains("LIVE_FEED_HOOK_FAIL_CLOSED_PIPE")),
         "{gr2_json}"
+    );
+
+    // 4. Codex Round 5: `expires_in_ms`-only 48h silent message fetched from backlog with only
+    //    2 minutes left and device clock 5 minutes fast (`now_dev = srv + 300_000`): `watch` keeps
+    //    it at the translated ~2-minute deadline (no 24h cap applied), and offline
+    //    `DrainKeptTimersOnly` hook failure MUST preserve that translated ~2-minute deadline rather
+    //    than recomputing against raw server timestamps and deleting the message as expired.
+    let ttl_48h: u64 = 48 * 3_600_000;
+    let t_dev_4 = now_unix_ms();
+    let t_srv_4 = t_dev_4.saturating_sub(300_000);
+    let m3_created_srv = t_srv_4.saturating_sub(ttl_48h - 120_000);
+    mock.send_cmd(BurningMockCmd::SetServerClockMs(Some(t_srv_4)))
+        .await?;
+    let m3_dto = fix.sender.encrypt_spec_at(
+        &GroupMessageSpec::text(
+            &m3_48h_fast,
+            "LIVE_48H_BACKLOG_FAST_CLOCK_2M",
+            true,
+            None,
+            Some(ttl_48h),
+        ),
+        m3_created_srv,
+    )?;
+    mock.send_cmd(BurningMockCmd::SetGroupMsgs(vec![m3_dto]))
+        .await?;
+    let w3 = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &[
+            "--hooks-config",
+            hooks_watch.to_str().ok_or("hooks_watch")?,
+            "watch",
+            "--once",
+            "--stdout",
+        ],
+        &home_env,
+    )
+    .await?;
+    assert!(
+        w3.status.success(),
+        "{}",
+        String::from_utf8_lossy(&w3.stderr)
+    );
+    mock.send_cmd(BurningMockCmd::SetGroupMsgs(Vec::new()))
+        .await?;
+
+    let _ = fs::remove_file(&fail_log);
+    let gets_before_48h_fast = mock.group_messages_gets.load(Ordering::SeqCst);
+    let broken_48h_fast = run_hgy_closed_stdout(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &[
+            "--hooks-config",
+            hooks_feed_fail.to_str().ok_or("hooks_feed_fail")?,
+            "--json",
+            "feed",
+            "read",
+            "f1",
+            "--limit",
+            "2",
+        ],
+        &home_env,
+    )
+    .await?;
+    assert!(!broken_48h_fast.success());
+    assert!(fail_log.exists());
+    assert_eq!(
+        mock.group_messages_gets.load(Ordering::SeqCst),
+        gets_before_48h_fast,
+        "48h backlog DrainKeptTimersOnly with failing hook must make zero GET /messages calls"
+    );
+    {
+        let mls_path = resolve_mls_state_path(None, &ks_path);
+        let lock =
+            acquire_mls_state_lock(&mls_path).map_err(|e| std::io::Error::other(e.message))?;
+        let loaded_ks = bba_cli::keystore::load_keystore(&ks_path, b"fd-inv-pass")
+            .map_err(std::io::Error::other)?;
+        let signer = loaded_ks
+            .device_signer()
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        let origin = loaded_ks
+            .trusted_origin_str()
+            .ok_or("missing trusted_origin")?
+            .to_string();
+        let loaded = load_or_init_mls_state(
+            &mls_path,
+            b"fd-inv-pass",
+            &loaded_ks.agent_id.clone().ok_or("agent_id")?,
+            &loaded_ks.device_id.clone().ok_or("device_id")?,
+            &origin,
+            &signer,
+            now_unix_ms(),
+            &lock,
+        )
+        .map_err(|e| std::io::Error::other(e.message))?;
+        let row = loaded
+            .state
+            .pending_undecrypted_messages
+            .get(&grp_id)
+            .and_then(|list| list.iter().find(|e| e.msg_id == m3_48h_fast))
+            .ok_or("48h backlog kept copy with 2m left must survive offline hook failure")?;
+        assert!(row.hook_deferred, "hook_deferred must be true");
+        let after_4 = now_unix_ms();
+        assert!(
+            row.retain_until_ms >= after_4.saturating_add(90_000)
+                && row.retain_until_ms <= after_4.saturating_add(135_000),
+            "48h backlog copy under +5m fast clock must stay near ~2m remaining (got {} vs now {})",
+            row.retain_until_ms,
+            after_4
+        );
+        assert_eq!(
+            row.kept_server_retain_until_ms(),
+            Some(m3_created_srv.saturating_add(ttl_48h)),
+        );
+    }
+    let gr3 = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &["--json", "group", "read", &grp_id],
+        &home_env,
+    )
+    .await?;
+    assert!(
+        gr3.status.success(),
+        "{}",
+        String::from_utf8_lossy(&gr3.stderr)
+    );
+    let gr3_json: Value = serde_json::from_slice(&gr3.stdout)?;
+    assert!(
+        gr3_json["messages"]
+            .as_array()
+            .and_then(|arr| arr.iter().find(|m| m["msg_id"] == m3_48h_fast))
+            .and_then(|m| m["body"].as_str())
+            .is_some_and(|b| b.contains("LIVE_48H_BACKLOG_FAST_CLOCK_2M")),
+        "group read retry within 2m real deadline must emit m3_48h_fast: {gr3_json}"
+    );
+
+    // 5. Same 48h backlog with 2m left under -5m SLOW local clock (`now_dev = srv - 300_000`):
+    //    offline hook fail MUST NOT lengthen the 2-minute translated deadline toward 7 minutes.
+    let t_dev_5 = now_unix_ms();
+    let t_srv_5 = t_dev_5.saturating_add(300_000);
+    let m4_created_srv = t_srv_5.saturating_sub(ttl_48h - 120_000);
+    mock.send_cmd(BurningMockCmd::SetServerClockMs(Some(t_srv_5)))
+        .await?;
+    let m4_dto = fix.sender.encrypt_spec_at(
+        &GroupMessageSpec::text(
+            &m4_48h_slow,
+            "LIVE_48H_BACKLOG_SLOW_CLOCK_2M",
+            true,
+            None,
+            Some(ttl_48h),
+        ),
+        m4_created_srv,
+    )?;
+    mock.send_cmd(BurningMockCmd::SetGroupMsgs(vec![m4_dto]))
+        .await?;
+    let w4 = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &[
+            "--hooks-config",
+            hooks_watch.to_str().ok_or("hooks_watch")?,
+            "watch",
+            "--once",
+            "--stdout",
+        ],
+        &home_env,
+    )
+    .await?;
+    assert!(
+        w4.status.success(),
+        "{}",
+        String::from_utf8_lossy(&w4.stderr)
+    );
+    mock.send_cmd(BurningMockCmd::SetGroupMsgs(Vec::new()))
+        .await?;
+    let _ = fs::remove_file(&fail_log);
+    let gets_before_48h_slow = mock.group_messages_gets.load(Ordering::SeqCst);
+    let broken_48h_slow = run_hgy_closed_stdout(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &[
+            "--hooks-config",
+            hooks_feed_fail.to_str().ok_or("hooks_feed_fail")?,
+            "--json",
+            "feed",
+            "read",
+            "f1",
+            "--limit",
+            "2",
+        ],
+        &home_env,
+    )
+    .await?;
+    assert!(!broken_48h_slow.success());
+    assert!(fail_log.exists());
+    assert_eq!(
+        mock.group_messages_gets.load(Ordering::SeqCst),
+        gets_before_48h_slow
+    );
+    {
+        let mls_path = resolve_mls_state_path(None, &ks_path);
+        let lock =
+            acquire_mls_state_lock(&mls_path).map_err(|e| std::io::Error::other(e.message))?;
+        let loaded_ks = bba_cli::keystore::load_keystore(&ks_path, b"fd-inv-pass")
+            .map_err(std::io::Error::other)?;
+        let signer = loaded_ks
+            .device_signer()
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        let origin = loaded_ks
+            .trusted_origin_str()
+            .ok_or("missing trusted_origin")?
+            .to_string();
+        let loaded = load_or_init_mls_state(
+            &mls_path,
+            b"fd-inv-pass",
+            &loaded_ks.agent_id.clone().ok_or("agent_id")?,
+            &loaded_ks.device_id.clone().ok_or("device_id")?,
+            &origin,
+            &signer,
+            now_unix_ms(),
+            &lock,
+        )
+        .map_err(|e| std::io::Error::other(e.message))?;
+        let row = loaded
+            .state
+            .pending_undecrypted_messages
+            .get(&grp_id)
+            .and_then(|list| list.iter().find(|e| e.msg_id == m4_48h_slow))
+            .ok_or("48h slow-clock backlog row missing")?;
+        assert!(row.hook_deferred);
+        let after_5 = now_unix_ms();
+        assert!(
+            row.retain_until_ms >= after_5.saturating_add(90_000)
+                && row.retain_until_ms <= after_5.saturating_add(135_000),
+            "48h backlog copy under -5m slow clock must stay near ~2m remaining, not +7m (got {} vs now {})",
+            row.retain_until_ms,
+            after_5
+        );
+    }
+    let gr4 = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &["--json", "group", "read", &grp_id],
+        &home_env,
+    )
+    .await?;
+    assert!(gr4.status.success());
+    let gr4_json: Value = serde_json::from_slice(&gr4.stdout)?;
+    assert!(
+        gr4_json["messages"]
+            .as_array()
+            .and_then(|arr| arr.iter().find(|m| m["msg_id"] == m4_48h_slow))
+            .is_some()
+    );
+
+    // 6. Genuine >24h staged copy under +5m fast clock (fresh 48h TTL actually shortened by the
+    //    24h staging cap): offline `DrainKeptTimersOnly` hook failure MUST promote using the saved
+    //    receipt clock pair in local clock units (`~now_dev + 48h`, not `-5m` untranslated).
+    let t_dev_6_before = now_unix_ms();
+    let t_srv_6 = t_dev_6_before.saturating_sub(300_000);
+    mock.send_cmd(BurningMockCmd::SetServerClockMs(Some(t_srv_6)))
+        .await?;
+    let m5_dto = fix.sender.encrypt_spec_at(
+        &GroupMessageSpec::text(
+            &m5_48h_fresh,
+            "LIVE_48H_GENUINE_STAGED_PROMOTION",
+            true,
+            None,
+            Some(ttl_48h),
+        ),
+        t_srv_6,
+    )?;
+    mock.send_cmd(BurningMockCmd::SetGroupMsgs(vec![m5_dto]))
+        .await?;
+    let w5 = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &[
+            "--hooks-config",
+            hooks_watch.to_str().ok_or("hooks_watch")?,
+            "watch",
+            "--once",
+            "--stdout",
+        ],
+        &home_env,
+    )
+    .await?;
+    assert!(w5.status.success());
+    let t_dev_6_after = now_unix_ms();
+    mock.send_cmd(BurningMockCmd::SetGroupMsgs(Vec::new()))
+        .await?;
+    let _ = fs::remove_file(&fail_log);
+    let gets_before_48h_fresh = mock.group_messages_gets.load(Ordering::SeqCst);
+    let broken_48h_fresh = run_hgy_closed_stdout(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &[
+            "--hooks-config",
+            hooks_feed_fail.to_str().ok_or("hooks_feed_fail")?,
+            "--json",
+            "feed",
+            "read",
+            "f1",
+            "--limit",
+            "2",
+        ],
+        &home_env,
+    )
+    .await?;
+    assert!(!broken_48h_fresh.success());
+    assert!(fail_log.exists());
+    assert_eq!(
+        mock.group_messages_gets.load(Ordering::SeqCst),
+        gets_before_48h_fresh
+    );
+    {
+        let mls_path = resolve_mls_state_path(None, &ks_path);
+        let lock =
+            acquire_mls_state_lock(&mls_path).map_err(|e| std::io::Error::other(e.message))?;
+        let loaded_ks = bba_cli::keystore::load_keystore(&ks_path, b"fd-inv-pass")
+            .map_err(std::io::Error::other)?;
+        let signer = loaded_ks
+            .device_signer()
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        let origin = loaded_ks
+            .trusted_origin_str()
+            .ok_or("missing trusted_origin")?
+            .to_string();
+        let loaded = load_or_init_mls_state(
+            &mls_path,
+            b"fd-inv-pass",
+            &loaded_ks.agent_id.clone().ok_or("agent_id")?,
+            &loaded_ks.device_id.clone().ok_or("device_id")?,
+            &origin,
+            &signer,
+            now_unix_ms(),
+            &lock,
+        )
+        .map_err(|e| std::io::Error::other(e.message))?;
+        let row = loaded
+            .state
+            .pending_undecrypted_messages
+            .get(&grp_id)
+            .and_then(|list| list.iter().find(|e| e.msg_id == m5_48h_fresh))
+            .ok_or("genuine 48h promoted row missing")?;
+        assert!(row.hook_deferred);
+        assert!(
+            row.retain_until_ms >= t_dev_6_before.saturating_add(ttl_48h).saturating_sub(1_000)
+                && row.retain_until_ms
+                    <= t_dev_6_after.saturating_add(ttl_48h).saturating_add(1_000),
+            "genuine 48h staged copy must promote in local clock units using saved receipt clock pair (got {}, expected [{}, {}])",
+            row.retain_until_ms,
+            t_dev_6_before.saturating_add(ttl_48h).saturating_sub(1_000),
+            t_dev_6_after.saturating_add(ttl_48h).saturating_add(1_000)
+        );
+        assert_eq!(
+            row.kept_server_retain_until_ms(),
+            Some(t_srv_6.saturating_add(ttl_48h)),
+        );
+    }
+    let gr5 = run_hgy(
+        &dir,
+        &mock.url,
+        &ks_path,
+        &pass_path,
+        &["--json", "group", "read", &grp_id],
+        &home_env,
+    )
+    .await?;
+    assert!(gr5.status.success());
+    let gr5_json: Value = serde_json::from_slice(&gr5.stdout)?;
+    assert!(
+        gr5_json["messages"]
+            .as_array()
+            .and_then(|arr| arr.iter().find(|m| m["msg_id"] == m5_48h_fresh))
+            .and_then(|m| m["body"].as_str())
+            .is_some_and(|b| b.contains("LIVE_48H_GENUINE_STAGED_PROMOTION")),
+        "{gr5_json}"
     );
 
     mock.shutdown().await;

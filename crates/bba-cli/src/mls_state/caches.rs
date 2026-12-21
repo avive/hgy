@@ -117,6 +117,15 @@ const KEPT_GROUP_MSG_ID_KEY: &str = "group_msg_id";
 /// past first receipt + 15 min.
 const KEPT_DLQ_RETAIN_UNTIL_MS_KEY: &str = "hgy_dlq_retain_until_ms";
 const KEPT_DLQ_SERVER_RETAIN_UNTIL_MS_KEY: &str = "hgy_dlq_server_retain_until_ms";
+/// Receipt wall-clock pair (`now_ms` and optional HTTP `Date` server clock at first receipt) plus
+/// whether staging (`!hook_deferred`) shortened this kept copy's deadline below its full
+/// `hook_deferred` lifetime (for example via `PENDING_SCHEDULED_DM_TTL_MS` or a 15-minute
+/// retry/forward-distance window), stored inside `wire_dto_json` so offline (`server_now_ms =
+/// None`) hook failures only promote copies that were actually shortened at staging and always
+/// derive the longer deadline in local clock units from the saved receipt clock pair.
+const KEPT_RECEIPT_LOCAL_MS_KEY: &str = "hgy_receipt_local_ms";
+const KEPT_RECEIPT_SERVER_MS_KEY: &str = "hgy_receipt_server_ms";
+const KEPT_STAGED_24H_CAPPED_KEY: &str = "hgy_staged_24h_capped";
 
 /// Extra JSON key persisted inside [`PersistedPendingUndecryptedMessage::wire_dto_json`] to mark a
 /// same-epoch message whose sender ratchet generation fell past OpenMLS's out-of-order window
@@ -169,6 +178,38 @@ impl PersistedPendingUndecryptedMessage {
             .ok()?
             .get(KEPT_DLQ_SERVER_RETAIN_UNTIL_MS_KEY)
             .and_then(serde_json::Value::as_u64)
+    }
+
+    /// Local receipt timestamp persisted inside `wire_dto_json`, if any.
+    #[must_use]
+    pub fn kept_receipt_local_ms(&self) -> Option<u64> {
+        serde_json::from_slice::<serde_json::Value>(&self.wire_dto_json)
+            .ok()?
+            .get(KEPT_RECEIPT_LOCAL_MS_KEY)
+            .and_then(serde_json::Value::as_u64)
+    }
+
+    /// HTTP `Date` server clock persisted inside `wire_dto_json` at receipt, if any.
+    #[must_use]
+    pub fn kept_receipt_server_ms(&self) -> Option<u64> {
+        serde_json::from_slice::<serde_json::Value>(&self.wire_dto_json)
+            .ok()?
+            .get(KEPT_RECEIPT_SERVER_MS_KEY)
+            .and_then(serde_json::Value::as_u64)
+    }
+
+    /// Whether staging (`!hook_deferred`, `delete_after_read_ms != Some(0)`) shortened this kept
+    /// copy below its full `hook_deferred` lifetime (e.g., via the 24-hour staging ceiling or a
+    /// 15-minute retry/forward-distance window).
+    #[must_use]
+    pub fn kept_staged_24h_capped(&self) -> bool {
+        serde_json::from_slice::<serde_json::Value>(&self.wire_dto_json)
+            .ok()
+            .and_then(|v| {
+                v.get(KEPT_STAGED_24H_CAPPED_KEY)
+                    .and_then(serde_json::Value::as_bool)
+            })
+            == Some(true)
     }
 }
 
@@ -238,26 +279,111 @@ pub fn reconstructed_unclamped_dar0_hard_local_deadline_ms(
     Some(entry.retain_until_ms.saturating_sub(overshoot))
 }
 
-/// Return `true` when transitioning an existing non-zero-delay timer entry from cleanly staged
-/// (`!was_hook_deferred`) to `new_hook_deferred == true` whose own server lifetime exceeds the
-/// 24-hour staged timer ceiling (`PENDING_SCHEDULED_DM_TTL_MS`), so failing `[post_decrypt]`
-/// promotes it to the message's longer lifetime (`<= MAX_HOOK_DEFERRED_RETAIN_MS`).
+/// Return `true` when transitioning an existing cleanly staged (`!was_hook_deferred`)
+/// non-zero-delay entry whose staged deadline was actually shortened below its `hook_deferred`
+/// lifetime (`was_staged_24h_capped == true`, e.g., via the 24-hour staging ceiling or a 15-minute
+/// retry/forward-distance window) to `new_hook_deferred == true`. A `> 24 h` TTL copy fetched near
+/// expiry with `<= 24 h` remaining was never shortened at staging, so this returns `false` and
+/// offline re-screens preserve its receipt-time translated deadlines unchanged.
 #[must_use]
-pub fn is_long_hook_deferred_promotion(
-    dto: &EncryptedGroupMessageViewDto,
+pub fn should_promote_staged_hook_deferred_row(
+    was_staged_24h_capped: bool,
+    delete_after_read_ms: Option<u64>,
     was_hook_deferred: bool,
     new_hook_deferred: bool,
 ) -> bool {
-    if was_hook_deferred || !new_hook_deferred || dto.delete_after_read_ms == Some(0) {
-        return false;
+    was_staged_24h_capped
+        && !was_hook_deferred
+        && new_hook_deferred
+        && delete_after_read_ms != Some(0)
+}
+
+/// Derive a `hook_deferred` kept deadline in `receipt_local_ms`'s local clock units using `(dto,
+/// receipt_local_ms, receipt_server_ms)` — never comparing raw server timestamps against skewed
+/// local clocks and never restarting `delete_after_read_ms` or `MAX_HOOK_DEFERRED_RETAIN_MS` from
+/// a later re-screen timestamp.
+fn compute_hook_deferred_local_deadline(
+    dto: &EncryptedGroupMessageViewDto,
+    receipt_local_ms: u64,
+    receipt_server_ms: Option<u64>,
+) -> u64 {
+    let local_dto_exp = (dto.expires_at_ms > 0).then(|| match receipt_server_ms {
+        Some(srv_now) => crate::inbox_recovery::translate_server_deadline_to_local(
+            dto.expires_at_ms,
+            srv_now,
+            receipt_local_ms,
+        ),
+        None => dto.expires_at_ms,
+    });
+    let hard_local_exp = hard_expiry_local_deadline_ms(dto, receipt_local_ms, receipt_server_ms);
+    let mut effective_exp = local_dto_exp
+        .unwrap_or(u64::MAX)
+        .min(receipt_local_ms.saturating_add(MAX_HOOK_DEFERRED_RETAIN_MS));
+    if let Some(h) = hard_local_exp {
+        effective_exp = effective_exp.min(h);
     }
-    let exceeds_staged_cap = hard_expiry_server_deadline_ms(dto)
-        .or((dto.expires_at_ms > 0).then_some(dto.expires_at_ms))
-        .is_some_and(|dl| dl.saturating_sub(dto.created_at_ms) > PENDING_SCHEDULED_DM_TTL_MS);
-    exceeds_staged_cap
-        && dto
-            .delete_after_read_ms
-            .is_none_or(|dar| dar > PENDING_SCHEDULED_DM_TTL_MS)
+    if let Some(dar_ms) = dto.delete_after_read_ms {
+        effective_exp = effective_exp.min(receipt_local_ms.saturating_add(dar_ms));
+    }
+    effective_exp
+}
+
+/// Synchronize discovered wire fields (`sender_agent_id` and `ciphertext_b64` stripping vs.
+/// preservation) and clear `hgy_staged_24h_capped` on promotion inside an existing kept entry's
+/// `wire_dto_json` without disturbing its anchored deadlines or receipt metadata.
+fn sync_preserved_kept_wire_fields_in_place(
+    existing: &mut PersistedPendingUndecryptedMessage,
+    dto: &EncryptedGroupMessageViewDto,
+    strip_ciphertext: bool,
+    clear_staged_24h_capped: bool,
+) {
+    let Ok(mut val) = serde_json::from_slice::<serde_json::Value>(&existing.wire_dto_json) else {
+        return;
+    };
+    let Some(map) = val.as_object_mut() else {
+        return;
+    };
+    let mut changed = false;
+    if clear_staged_24h_capped && map.remove(KEPT_STAGED_24H_CAPPED_KEY).is_some() {
+        changed = true;
+    }
+    if !dto.sender_agent_id.is_empty()
+        && map
+            .get("sender_agent_id")
+            .and_then(serde_json::Value::as_str)
+            != Some(dto.sender_agent_id.as_str())
+    {
+        map.insert(
+            "sender_agent_id".to_string(),
+            serde_json::json!(dto.sender_agent_id),
+        );
+        changed = true;
+    }
+    if strip_ciphertext {
+        if map
+            .get("ciphertext_b64")
+            .and_then(serde_json::Value::as_str)
+            != Some("")
+        {
+            map.insert("ciphertext_b64".to_string(), serde_json::json!(""));
+            changed = true;
+        }
+    } else if map
+        .get("ciphertext_b64")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .is_empty()
+        && !dto.ciphertext_b64.is_empty()
+    {
+        map.insert(
+            "ciphertext_b64".to_string(),
+            serde_json::json!(dto.ciphertext_b64),
+        );
+        changed = true;
+    }
+    if changed && let Ok(bytes) = serde_json::to_vec(&val) {
+        existing.wire_dto_json = bytes;
+    }
 }
 
 /// Clamp both `existing.retain_until_ms` and the persisted `hgy_server_retain_until_ms` /
@@ -464,22 +590,38 @@ fn merge_min_opt(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     }
 }
 
+struct KeptReceiptMetadata {
+    receipt_local_ms: Option<u64>,
+    receipt_server_ms: Option<u64>,
+    staged_24h_capped: bool,
+}
+
 fn encode_kept_wire_dto_json(
     dto: &EncryptedGroupMessageViewDto,
     server_retain_until_ms: Option<u64>,
     dlq_retain_until_ms: Option<u64>,
     dlq_server_retain_until_ms: Option<u64>,
+    receipt_meta: KeptReceiptMetadata,
     preserve_extra_from: Option<&[u8]>,
 ) -> Option<Vec<u8>> {
     let mut val = serde_json::to_value(dto).ok()?;
     if let Some(map) = val.as_object_mut() {
+        let mut prev_receipt_local: Option<u64> = None;
+        let mut prev_receipt_srv: Option<u64> = None;
         if let Some(prev_bytes) = preserve_extra_from
             && let Ok(serde_json::Value::Object(prev_map)) =
                 serde_json::from_slice::<serde_json::Value>(prev_bytes)
-            && let Some(gmid) = prev_map.get(KEPT_GROUP_MSG_ID_KEY)
         {
-            map.entry(KEPT_GROUP_MSG_ID_KEY.to_string())
-                .or_insert_with(|| gmid.clone());
+            if let Some(gmid) = prev_map.get(KEPT_GROUP_MSG_ID_KEY) {
+                map.entry(KEPT_GROUP_MSG_ID_KEY.to_string())
+                    .or_insert_with(|| gmid.clone());
+            }
+            prev_receipt_local = prev_map
+                .get(KEPT_RECEIPT_LOCAL_MS_KEY)
+                .and_then(serde_json::Value::as_u64);
+            prev_receipt_srv = prev_map
+                .get(KEPT_RECEIPT_SERVER_MS_KEY)
+                .and_then(serde_json::Value::as_u64);
         }
         if let Some(dl) = server_retain_until_ms {
             map.insert(
@@ -499,6 +641,36 @@ fn encode_kept_wire_dto_json(
                 serde_json::json!(dl),
             );
         }
+        // Keep the first server-clock receipt pair anchored when present; only upgrade a missing
+        // server clock if a subsequent real `Date` arrives alongside its matching local timestamp.
+        let (final_local, final_srv) = match (prev_receipt_local, prev_receipt_srv) {
+            (Some(pl), Some(ps)) => (Some(pl), Some(ps)),
+            (_, None) if receipt_meta.receipt_server_ms.is_some() => (
+                receipt_meta.receipt_local_ms.or(prev_receipt_local),
+                receipt_meta.receipt_server_ms,
+            ),
+            (Some(pl), None) => (Some(pl), None),
+            (None, Some(ps)) => (receipt_meta.receipt_local_ms, Some(ps)),
+            (None, None) => (
+                receipt_meta.receipt_local_ms,
+                receipt_meta.receipt_server_ms,
+            ),
+        };
+        if let Some(rl) = final_local {
+            map.insert(KEPT_RECEIPT_LOCAL_MS_KEY.to_string(), serde_json::json!(rl));
+        }
+        if let Some(rs) = final_srv {
+            map.insert(
+                KEPT_RECEIPT_SERVER_MS_KEY.to_string(),
+                serde_json::json!(rs),
+            );
+        }
+        if receipt_meta.staged_24h_capped {
+            map.insert(
+                KEPT_STAGED_24H_CAPPED_KEY.to_string(),
+                serde_json::json!(true),
+            );
+        }
     }
     serde_json::to_vec(&val).ok()
 }
@@ -508,6 +680,7 @@ fn encode_past_gen_unreadable_wire_dto_json(
     server_retain_until_ms: Option<u64>,
     dlq_retain_until_ms: Option<u64>,
     dlq_server_retain_until_ms: Option<u64>,
+    receipt_meta: KeptReceiptMetadata,
     preserve_extra_from: Option<&[u8]>,
 ) -> Option<Vec<u8>> {
     let base = encode_kept_wire_dto_json(
@@ -515,6 +688,7 @@ fn encode_past_gen_unreadable_wire_dto_json(
         server_retain_until_ms,
         dlq_retain_until_ms,
         dlq_server_retain_until_ms,
+        receipt_meta,
         preserve_extra_from,
     )?;
     let mut val = serde_json::from_slice::<serde_json::Value>(&base).ok()?;
@@ -2962,6 +3136,74 @@ impl LocalMlsStateV2 {
         extra_bytes: usize,
         forward_distance: bool,
     ) {
+        let max_retain = now_ms.saturating_add(PENDING_SCHEDULED_DM_TTL_MS);
+        let local_dto_exp = (dto.expires_at_ms > 0).then(|| match server_now_ms {
+            Some(srv_now) => crate::inbox_recovery::translate_server_deadline_to_local(
+                dto.expires_at_ms,
+                srv_now,
+                now_ms,
+            ),
+            None => dto.expires_at_ms,
+        });
+        let hard_local_exp = hard_expiry_local_deadline_ms(dto, now_ms, server_now_ms);
+        let (retain_until_ms, staged_24h_capped) = if forward_distance {
+            // Forward-distance `--topic` deferrals ALWAYS get one fixed non-sliding 15-minute
+            // first-receipt window regardless of `delete_after_read_ms` (clamped tighter when
+            // server expiry, hard `expires_in_ms`, or short `delete_after_read_ms` is shorter)
+            // so forged high-generation rows with `delete_after_read_ms = 24h` can never linger
+            // for 24 h and hard-expired rows never outlive `created_at_ms + expires_in_ms`.
+            let mut effective_exp = now_ms.saturating_add(PENDING_UNDECRYPTED_RETRY_TTL_MS);
+            if let Some(h) = hard_local_exp {
+                effective_exp = effective_exp.min(h);
+            }
+            if dto.delete_after_read_ms != Some(0) {
+                if let Some(exp) = local_dto_exp {
+                    effective_exp = effective_exp.min(exp);
+                }
+                if let Some(dar_ms) = dto.delete_after_read_ms
+                    && dar_ms > 0
+                {
+                    effective_exp = effective_exp.min(now_ms.saturating_add(dar_ms));
+                }
+            }
+            if effective_exp <= now_ms {
+                let _ = self.remove_pending_undecrypted_message(channel_id, &dto.msg_id);
+                return;
+            }
+            let hook_def_exp = compute_hook_deferred_local_deadline(dto, now_ms, server_now_ms);
+            let staged_shortened =
+                dto.delete_after_read_ms != Some(0) && effective_exp < hook_def_exp;
+            (effective_exp, staged_shortened)
+        } else if dto.delete_after_read_ms == Some(0) {
+            // Zero-delay burn-on-read messages have already been purged on the server; grant one
+            // fixed non-sliding 15-minute local retry window anchored strictly to first receipt,
+            // still clamped to any finite `created_at_ms + expires_in_ms` hard cutoff.
+            let mut effective_exp = now_ms.saturating_add(PENDING_UNDECRYPTED_RETRY_TTL_MS);
+            if let Some(h) = hard_local_exp {
+                effective_exp = effective_exp.min(h);
+            }
+            if effective_exp <= now_ms {
+                let _ = self.remove_pending_undecrypted_message(channel_id, &dto.msg_id);
+                return;
+            }
+            (effective_exp, false)
+        } else {
+            let mut pre_cap_exp = local_dto_exp
+                .unwrap_or_else(|| now_ms.saturating_add(PENDING_UNDECRYPTED_RETRY_TTL_MS));
+            if let Some(h) = hard_local_exp {
+                pre_cap_exp = pre_cap_exp.min(h);
+            }
+            if let Some(dar_ms) = dto.delete_after_read_ms {
+                pre_cap_exp = pre_cap_exp.min(now_ms.saturating_add(dar_ms));
+            }
+            let effective_exp = pre_cap_exp.min(max_retain);
+            if effective_exp <= now_ms {
+                let _ = self.remove_pending_undecrypted_message(channel_id, &dto.msg_id);
+                return;
+            }
+            let hook_def_exp = compute_hook_deferred_local_deadline(dto, now_ms, server_now_ms);
+            (effective_exp, effective_exp < hook_def_exp)
+        };
         let new_server_retain_until_ms =
             compute_kept_server_retain_until_ms(dto, server_now_ms, forward_distance);
         let (new_dlq_retain_until_ms, new_dlq_server_retain_until_ms) =
@@ -2971,6 +3213,11 @@ impl LocalMlsStateV2 {
             new_server_retain_until_ms,
             new_dlq_retain_until_ms,
             new_dlq_server_retain_until_ms,
+            KeptReceiptMetadata {
+                receipt_local_ms: Some(now_ms),
+                receipt_server_ms: server_now_ms,
+                staged_24h_capped,
+            },
             None,
         ) else {
             return;
@@ -3001,70 +3248,6 @@ impl LocalMlsStateV2 {
                 return;
             }
         }
-        let max_retain = now_ms.saturating_add(PENDING_SCHEDULED_DM_TTL_MS);
-        let local_dto_exp = (dto.expires_at_ms > 0).then(|| match server_now_ms {
-            Some(srv_now) => crate::inbox_recovery::translate_server_deadline_to_local(
-                dto.expires_at_ms,
-                srv_now,
-                now_ms,
-            ),
-            None => dto.expires_at_ms,
-        });
-        let hard_local_exp = hard_expiry_local_deadline_ms(dto, now_ms, server_now_ms);
-        let retain_until_ms = if forward_distance {
-            // Forward-distance `--topic` deferrals ALWAYS get one fixed non-sliding 15-minute
-            // first-receipt window regardless of `delete_after_read_ms` (clamped tighter when
-            // server expiry, hard `expires_in_ms`, or short `delete_after_read_ms` is shorter)
-            // so forged high-generation rows with `delete_after_read_ms = 24h` can never linger
-            // for 24 h and hard-expired rows never outlive `created_at_ms + expires_in_ms`.
-            let mut effective_exp = now_ms.saturating_add(PENDING_UNDECRYPTED_RETRY_TTL_MS);
-            if let Some(h) = hard_local_exp {
-                effective_exp = effective_exp.min(h);
-            }
-            if dto.delete_after_read_ms != Some(0) {
-                if let Some(exp) = local_dto_exp {
-                    effective_exp = effective_exp.min(exp);
-                }
-                if let Some(dar_ms) = dto.delete_after_read_ms
-                    && dar_ms > 0
-                {
-                    effective_exp = effective_exp.min(now_ms.saturating_add(dar_ms));
-                }
-            }
-            if effective_exp <= now_ms {
-                let _ = self.remove_pending_undecrypted_message(channel_id, &dto.msg_id);
-                return;
-            }
-            effective_exp
-        } else if dto.delete_after_read_ms == Some(0) {
-            // Zero-delay burn-on-read messages have already been purged on the server; grant one
-            // fixed non-sliding 15-minute local retry window anchored strictly to first receipt,
-            // still clamped to any finite `created_at_ms + expires_in_ms` hard cutoff.
-            let mut effective_exp = now_ms.saturating_add(PENDING_UNDECRYPTED_RETRY_TTL_MS);
-            if let Some(h) = hard_local_exp {
-                effective_exp = effective_exp.min(h);
-            }
-            if effective_exp <= now_ms {
-                let _ = self.remove_pending_undecrypted_message(channel_id, &dto.msg_id);
-                return;
-            }
-            effective_exp
-        } else {
-            let mut effective_exp = local_dto_exp
-                .unwrap_or_else(|| now_ms.saturating_add(PENDING_UNDECRYPTED_RETRY_TTL_MS));
-            if let Some(h) = hard_local_exp {
-                effective_exp = effective_exp.min(h);
-            }
-            if let Some(dar_ms) = dto.delete_after_read_ms {
-                effective_exp = effective_exp.min(now_ms.saturating_add(dar_ms));
-            }
-            effective_exp = effective_exp.min(max_retain);
-            if effective_exp <= now_ms {
-                let _ = self.remove_pending_undecrypted_message(channel_id, &dto.msg_id);
-                return;
-            }
-            effective_exp
-        };
         if forward_distance {
             self.pending_forward_distance_msg_ids
                 .insert(dto.msg_id.clone());
@@ -3095,11 +3278,18 @@ impl LocalMlsStateV2 {
                     existing.kept_dlq_server_retain_until_ms(),
                     new_dlq_server_retain_until_ms,
                 );
+                let merged_capped = !existing.hook_deferred
+                    && (staged_24h_capped || existing.kept_staged_24h_capped());
                 if let Some(updated) = encode_kept_wire_dto_json(
                     dto,
                     merged_srv,
                     merged_dlq_local,
                     merged_dlq_srv,
+                    KeptReceiptMetadata {
+                        receipt_local_ms: Some(now_ms),
+                        receipt_server_ms: server_now_ms,
+                        staged_24h_capped: merged_capped,
+                    },
                     Some(&existing.wire_dto_json),
                 ) {
                     existing.wire_dto_json = updated;
@@ -3206,13 +3396,36 @@ impl LocalMlsStateV2 {
         if server_now_ms.is_none()
             && let Some(list) = self.pending_undecrypted_messages.get_mut(channel_id)
             && let Some(existing) = list.iter_mut().find(|m| m.msg_id == dto.msg_id)
-            && existing.kept_server_retain_until_ms().is_some()
-            && !is_long_hook_deferred_promotion(dto, existing.hook_deferred, hook_deferred)
+            && (existing.kept_server_retain_until_ms().is_some()
+                || existing.kept_receipt_local_ms().is_some())
         {
-            clamp_unclamped_dar0_kept_entry_in_place(existing, dto, false);
-            if existing.retain_until_ms <= now_ms {
-                let _ = self.remove_pending_undecrypted_message(channel_id, &dto.msg_id);
-                return;
+            if should_promote_staged_hook_deferred_row(
+                existing.kept_staged_24h_capped(),
+                dto.delete_after_read_ms,
+                existing.hook_deferred,
+                hook_deferred,
+            ) {
+                if let Some(receipt_local_ms) = existing.kept_receipt_local_ms() {
+                    let receipt_server_ms = existing.kept_receipt_server_ms();
+                    let promoted = compute_hook_deferred_local_deadline(
+                        dto,
+                        receipt_local_ms,
+                        receipt_server_ms,
+                    );
+                    if promoted <= now_ms {
+                        let _ = self.remove_pending_undecrypted_message(channel_id, &dto.msg_id);
+                        return;
+                    }
+                    existing.retain_until_ms = promoted;
+                }
+                sync_preserved_kept_wire_fields_in_place(existing, dto, strip_ciphertext, true);
+            } else {
+                clamp_unclamped_dar0_kept_entry_in_place(existing, dto, false);
+                if existing.retain_until_ms <= now_ms {
+                    let _ = self.remove_pending_undecrypted_message(channel_id, &dto.msg_id);
+                    return;
+                }
+                sync_preserved_kept_wire_fields_in_place(existing, dto, strip_ciphertext, false);
             }
             let _ = self.pending_forward_distance_msg_ids.remove(&dto.msg_id);
             existing.mls_epoch = dto.mls_epoch;
@@ -3222,23 +3435,26 @@ impl LocalMlsStateV2 {
             self.prune_pending_undecrypted_messages_with_headroom(Some(channel_id), now_ms, 0, 0);
             return;
         }
+        let existing_receipt_pair = self
+            .pending_undecrypted_messages
+            .get(channel_id)
+            .and_then(|list| list.iter().find(|m| m.msg_id == dto.msg_id))
+            .map(|existing| {
+                (
+                    existing.kept_receipt_local_ms(),
+                    existing.kept_receipt_server_ms(),
+                )
+            });
+        let (anchor_local_ms, anchor_server_ms) = match existing_receipt_pair {
+            Some((Some(pl), Some(ps))) => (pl, Some(ps)),
+            _ if server_now_ms.is_some() => (now_ms, server_now_ms),
+            Some((Some(pl), None)) => (pl, None),
+            _ => (now_ms, server_now_ms),
+        };
         let mut stored_dto = dto.clone();
         if strip_ciphertext {
             stored_dto.ciphertext_b64.clear();
         }
-        let new_server_retain_until_ms =
-            compute_kept_server_retain_until_ms(&stored_dto, server_now_ms, false);
-        let (new_dlq_retain_until_ms, new_dlq_server_retain_until_ms) =
-            compute_kept_dlq_deadlines(&stored_dto, now_ms, server_now_ms);
-        let Some(wire_dto_json) = encode_kept_wire_dto_json(
-            &stored_dto,
-            new_server_retain_until_ms,
-            new_dlq_retain_until_ms,
-            new_dlq_server_retain_until_ms,
-            None,
-        ) else {
-            return;
-        };
         let max_retain = now_ms.saturating_add(PENDING_SCHEDULED_DM_TTL_MS);
         let local_dto_exp = (dto.expires_at_ms > 0).then(|| match server_now_ms {
             Some(srv_now) => crate::inbox_recovery::translate_server_deadline_to_local(
@@ -3249,7 +3465,7 @@ impl LocalMlsStateV2 {
             None => dto.expires_at_ms,
         });
         let hard_local_exp = hard_expiry_local_deadline_ms(dto, now_ms, server_now_ms);
-        let retain_until_ms = if dto.delete_after_read_ms == Some(0) {
+        let (retain_until_ms, staged_24h_capped) = if dto.delete_after_read_ms == Some(0) {
             let mut effective_exp = now_ms.saturating_add(PENDING_UNDECRYPTED_RETRY_TTL_MS);
             if let Some(h) = hard_local_exp {
                 effective_exp = effective_exp.min(h);
@@ -3258,40 +3474,57 @@ impl LocalMlsStateV2 {
                 let _ = self.remove_pending_undecrypted_message(channel_id, &dto.msg_id);
                 return;
             }
-            effective_exp
+            (effective_exp, false)
         } else if hook_deferred {
             // A message whose `[post_decrypt]` hook failed has not been shown anywhere yet and can
             // never be decrypted again: keep it until its own expiry (at most a group message's
             // lifetime), never dropping it on a shorter retry window.
-            let mut effective_exp = local_dto_exp
-                .unwrap_or(u64::MAX)
-                .min(now_ms.saturating_add(MAX_HOOK_DEFERRED_RETAIN_MS));
+            let effective_exp =
+                compute_hook_deferred_local_deadline(dto, anchor_local_ms, anchor_server_ms);
+            let mut capped_effective = effective_exp;
             if let Some(h) = hard_local_exp {
-                effective_exp = effective_exp.min(h);
+                capped_effective = capped_effective.min(h);
             }
-            if let Some(dar_ms) = dto.delete_after_read_ms {
-                effective_exp = effective_exp.min(now_ms.saturating_add(dar_ms));
-            }
-            if effective_exp <= now_ms {
+            if capped_effective <= now_ms {
                 let _ = self.remove_pending_undecrypted_message(channel_id, &dto.msg_id);
                 return;
             }
-            effective_exp
+            (capped_effective, false)
         } else {
-            let mut effective_exp = local_dto_exp
+            let mut pre_cap_exp = local_dto_exp
                 .unwrap_or_else(|| now_ms.saturating_add(PENDING_UNDECRYPTED_RETRY_TTL_MS));
             if let Some(h) = hard_local_exp {
-                effective_exp = effective_exp.min(h);
+                pre_cap_exp = pre_cap_exp.min(h);
             }
             if let Some(dar_ms) = dto.delete_after_read_ms {
-                effective_exp = effective_exp.min(now_ms.saturating_add(dar_ms));
+                pre_cap_exp = pre_cap_exp.min(anchor_local_ms.saturating_add(dar_ms));
             }
-            effective_exp = effective_exp.min(max_retain);
+            let effective_exp = pre_cap_exp.min(max_retain);
             if effective_exp <= now_ms {
                 let _ = self.remove_pending_undecrypted_message(channel_id, &dto.msg_id);
                 return;
             }
-            effective_exp
+            let hook_def_exp =
+                compute_hook_deferred_local_deadline(dto, anchor_local_ms, anchor_server_ms);
+            (effective_exp, effective_exp < hook_def_exp)
+        };
+        let new_server_retain_until_ms =
+            compute_kept_server_retain_until_ms(&stored_dto, server_now_ms, false);
+        let (new_dlq_retain_until_ms, new_dlq_server_retain_until_ms) =
+            compute_kept_dlq_deadlines(&stored_dto, now_ms, server_now_ms);
+        let Some(wire_dto_json) = encode_kept_wire_dto_json(
+            &stored_dto,
+            new_server_retain_until_ms,
+            new_dlq_retain_until_ms,
+            new_dlq_server_retain_until_ms,
+            KeptReceiptMetadata {
+                receipt_local_ms: Some(now_ms),
+                receipt_server_ms: server_now_ms,
+                staged_24h_capped,
+            },
+            None,
+        ) else {
+            return;
         };
         let _ = self.pending_forward_distance_msg_ids.remove(&dto.msg_id);
         let list = self
@@ -3320,11 +3553,18 @@ impl LocalMlsStateV2 {
                 existing.kept_dlq_server_retain_until_ms(),
                 new_dlq_server_retain_until_ms,
             );
+            let merged_capped =
+                !hook_deferred && (staged_24h_capped || existing.kept_staged_24h_capped());
             if let Some(updated) = encode_kept_wire_dto_json(
                 &stored_dto,
                 merged_srv,
                 merged_dlq_local,
                 merged_dlq_srv,
+                KeptReceiptMetadata {
+                    receipt_local_ms: Some(now_ms),
+                    receipt_server_ms: server_now_ms,
+                    staged_24h_capped: merged_capped,
+                },
                 Some(&existing.wire_dto_json),
             ) {
                 existing.wire_dto_json = updated;
@@ -3393,6 +3633,11 @@ impl LocalMlsStateV2 {
             new_server_retain_until_ms,
             new_dlq_retain_until_ms,
             new_dlq_server_retain_until_ms,
+            KeptReceiptMetadata {
+                receipt_local_ms: Some(now_ms),
+                receipt_server_ms: server_now_ms,
+                staged_24h_capped: false,
+            },
             None,
         ) else {
             return;
@@ -3459,6 +3704,11 @@ impl LocalMlsStateV2 {
                 merged_srv,
                 merged_dlq_local,
                 merged_dlq_srv,
+                KeptReceiptMetadata {
+                    receipt_local_ms: Some(now_ms),
+                    receipt_server_ms: server_now_ms,
+                    staged_24h_capped: false,
+                },
                 Some(&existing.wire_dto_json),
             ) {
                 existing.wire_dto_json = updated;
