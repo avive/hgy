@@ -137,6 +137,8 @@ pub use cli_app::{
     run_with_args_and_floor_paths,
 };
 pub(crate) use client::CliError;
+#[cfg(feature = "test-doubles")]
+pub use cmd_commitments::run_commitments_terms_to_with_keychain_for_test;
 pub use cmd_device::{format_device_recover_plain, format_device_revoke_plain};
 #[cfg(feature = "test-doubles")]
 pub use cmd_market_trust::run_market_get_with_keychain_for_test;

@@ -1,11 +1,11 @@
 use super::{CliErrorHintExt, now_unix_ms};
 use crate::cli_app::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, next_parse, next_str,
-    parse_arg_err, try_optional_passphrase_non_interactive, unexpected_arg_err,
+    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_is_absent, next_parse,
+    next_str, parse_arg_err, require_passphrase, unexpected_arg_err,
 };
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_channel_join::validate_channel_invite_token;
-use crate::cmd_dm_opening::find_existing_dm_with_agent_checked;
+use crate::cmd_dm_opening::{ExistingDmLookup, find_existing_dm_with_agent_bounded_status};
 use crate::hooks_runtime::enforce_accountless_read_pre_send;
 use crate::keystore::load_keystore;
 use crate::payment_commitment_cli::{
@@ -23,6 +23,92 @@ use serde_json::json;
 
 const MAX_TERMS_VALID_HOURS: u64 = 720;
 const DEFAULT_TERMS_VALID_HOURS: u64 = 48;
+pub(crate) const COMMITMENT_DM_BOUNDS_UNKNOWN_HINT: &str = "commitment_dm_bounds_unknown";
+
+fn dm_bounds_unknown_err(message: impl Into<String>) -> CliError {
+    bad_input(message).with_hint_opt(COMMITMENT_DM_BOUNDS_UNKNOWN_HINT)
+}
+
+/// Resolve the maximum commitment validity horizon (and label) for `hgy commitments terms --to`.
+///
+/// - When no keystore exists at `opts.keystore_path` (and no explicit `--keystore` override was
+///   passed) or the keystore is only `hgy init`'d without enrollment (`agent_id == None`), the
+///   7-day DM-request cap applies cleanly with zero DM lookup.
+/// - When a keystore exists (interactive or non-interactive), normal credentials (`require_passphrase`
+///   including automatic OS keychain fallback and TTY prompt, plus automatic login refresh when
+///   `SessionExpired`) MUST unlock and query `/v1/dms` cleanly so open DMs with a tighter
+///   `auto_delete_ttl_ms` (e.g., 24 h) are never given terms exceeding their send-time limit.
+/// - Any missing credentials, unlock/origin failure, `/v1/dms` request failure, missing backing
+///   group on an open thread, or 8-page search exhaustion refuses with exit 2 and hint
+///   `commitment_dm_bounds_unknown` instead of guessing 7 days.
+async fn resolve_dm_carrier_bounds_for_terms_with<'a, F>(
+    opts: &'a GlobalOpts,
+    client: &BbaHttpClient,
+    canonical_payee: &str,
+    passphrase_fn: F,
+) -> Result<(u64, String), CliError>
+where
+    F: FnOnce(&'a GlobalOpts) -> Result<&'a [u8], CliError>,
+{
+    if keystore_is_absent(opts) && opts.explicit_keystore_arg.is_none() {
+        return Ok((MAX_DM_REQUEST_COMMITMENT_SECS, "DM request".to_string()));
+    }
+    let pass = passphrase_fn(opts).map_err(|err| {
+        dm_bounds_unknown_err(format!(
+            "cannot check whether an open DM with {canonical_payee} caps commitment lifetime without unlocking keystore `{}`: {}",
+            opts.keystore_path.display(),
+            err.body.message
+        ))
+    })?;
+    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(|err| {
+        dm_bounds_unknown_err(format!(
+            "cannot unlock keystore `{}` to verify DM bounds with {canonical_payee}: {err}",
+            opts.keystore_path.display()
+        ))
+    })?;
+    if ks.agent_id.is_none() {
+        return Ok((MAX_DM_REQUEST_COMMITMENT_SECS, "DM request".to_string()));
+    }
+    if ks.agent_id.as_deref() == Some(canonical_payee) {
+        return Err(bad_input("cannot prepare a payment commitment to yourself"));
+    }
+    if let Err(msg) = ks.ensure_trusted_origin(&opts.server_url) {
+        return Err(dm_bounds_unknown_err(format!(
+            "cannot verify existing DM bounds with {canonical_payee}: {msg}"
+        )));
+    }
+    match find_existing_dm_with_agent_bounded_status(opts, client, &mut ks, pass, canonical_payee)
+        .await
+    {
+        Ok(ExistingDmLookup::Found(existing)) => {
+            if existing.status.is_open_thread() {
+                if existing.group_id.is_none() {
+                    return Err(dm_bounds_unknown_err(format!(
+                        "open DM `{}` with {canonical_payee} is missing its backing group ID, so its lifetime limit cannot be verified",
+                        existing.dm_id
+                    )));
+                }
+                let max_secs = existing
+                    .auto_delete_ttl_ms
+                    .map(|ms| (ms / 1_000).min(MAX_DM_MESSAGE_COMMITMENT_SECS))
+                    .unwrap_or(MAX_DM_MESSAGE_COMMITMENT_SECS);
+                Ok((max_secs, format!("open DM {}", existing.dm_id)))
+            } else {
+                Ok((MAX_DM_REQUEST_COMMITMENT_SECS, "DM request".to_string()))
+            }
+        }
+        Ok(ExistingDmLookup::NotFound) => {
+            Ok((MAX_DM_REQUEST_COMMITMENT_SECS, "DM request".to_string()))
+        }
+        Ok(ExistingDmLookup::SearchExhausted) => Err(dm_bounds_unknown_err(format!(
+            "could not determine whether an open DM with {canonical_payee} caps commitment validity after scanning 800 DMs on `/v1/dms`"
+        ))),
+        Err(err) => Err(dm_bounds_unknown_err(format!(
+            "could not verify existing DM bounds with {canonical_payee} via `/v1/dms`: {}",
+            err.body.message
+        ))),
+    }
+}
 
 fn validate_nonzero_eth_address(raw: &str, flag_name: &str) -> Result<String, CliError> {
     let trimmed = raw.trim();
@@ -190,6 +276,38 @@ pub(super) async fn cmd_commitments_terms(
         }
     }
 
+    let out = prepare_commitments_terms_with(
+        opts,
+        to,
+        group,
+        from,
+        amount_usdc,
+        valid_hours,
+        invite_token,
+        require_passphrase,
+    )
+    .await?;
+    println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+    Ok(())
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "shared terms builder parameterized by passphrase resolver so production CLI and test-doubles keychain tests stay identical"
+)]
+async fn prepare_commitments_terms_with<F>(
+    opts: &GlobalOpts,
+    to: Option<String>,
+    group: Option<String>,
+    from: Option<String>,
+    amount_usdc: Option<String>,
+    valid_hours: Option<u64>,
+    invite_token: Option<String>,
+    passphrase_fn: F,
+) -> Result<serde_json::Value, CliError>
+where
+    F: for<'a> FnOnce(&'a GlobalOpts) -> Result<&'a [u8], CliError>,
+{
     if to.is_some() && group.is_some() {
         return Err(bad_input("--to and --group are mutually exclusive"));
     }
@@ -280,29 +398,13 @@ pub(super) async fn cmd_commitments_terms(
             .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
         let canonical_payee = format_typed_id(IdKind::Agent, payee_raw);
 
-        let mut max_secs = MAX_DM_REQUEST_COMMITMENT_SECS;
-        let mut desc = "DM request".to_string();
-        if let Some(pass) = try_optional_passphrase_non_interactive(opts)
-            && let Ok(mut ks) = load_keystore(&opts.keystore_path, pass)
-            && ks.ensure_trusted_origin(&opts.server_url).is_ok()
-            && ks.agent_id.is_some()
-        {
-            if ks.agent_id.as_deref() == Some(canonical_payee.as_str()) {
-                return Err(bad_input("cannot prepare a payment commitment to yourself"));
-            }
-            if let Some(existing) =
-                find_existing_dm_with_agent_checked(opts, &client, &mut ks, pass, &canonical_payee)
-                    .await?
-                && existing.status.is_open_thread()
-                && existing.group_id.is_some()
-            {
-                max_secs = existing
-                    .auto_delete_ttl_ms
-                    .map(|ms| (ms / 1_000).min(MAX_DM_MESSAGE_COMMITMENT_SECS))
-                    .unwrap_or(MAX_DM_MESSAGE_COMMITMENT_SECS);
-                desc = format!("open DM {}", existing.dm_id);
-            }
-        }
+        let (max_secs, desc) = resolve_dm_carrier_bounds_for_terms_with(
+            opts,
+            &client,
+            &canonical_payee,
+            passphrase_fn,
+        )
+        .await?;
         let payee_addr = profile
             .payable_x402_address
             .map(|s| s.trim().to_ascii_lowercase())
@@ -338,7 +440,7 @@ pub(super) async fn cmd_commitments_terms(
     let valid_before = now_secs.saturating_add(valid_secs);
     let nonce = random_bytes32_hex()?;
 
-    let out = json!({
+    Ok(json!({
         "typed_data": {
             "types": {
                 "EIP712Domain": [
@@ -372,7 +474,69 @@ pub(super) async fn cmd_commitments_terms(
                 "nonce": nonce,
             }
         }
-    });
-    println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
-    Ok(())
+    }))
+}
+
+#[cfg(feature = "test-doubles")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "test-doubles harness mirroring `hgy commitments terms --to` with pluggable KeychainBackend & TtyPassphrasePrompt"
+)]
+pub async fn run_commitments_terms_to_with_keychain_for_test(
+    server_url: &str,
+    keystore_path: std::path::PathBuf,
+    to: &str,
+    from: &str,
+    amount_usdc: &str,
+    valid_hours: Option<u64>,
+    non_interactive: bool,
+    backend: &dyn crate::keychain::KeychainBackend,
+    tty: &dyn crate::keychain::TtyPassphrasePrompt,
+) -> Result<serde_json::Value, CliError> {
+    let opts = GlobalOpts {
+        server_url: server_url.to_string(),
+        explicit_server_arg: false,
+        keystore_path,
+        explicit_keystore_arg: None,
+        mls_state_path: None,
+        cli_passphrase_file: None,
+        explicit_passphrase_file_arg: None,
+        cli_passphrase_fd: None,
+        explicit_passphrase_fd_arg: None,
+        env_passphrase_file_path: None,
+        env_passphrase: None,
+        use_keychain: false,
+        non_interactive,
+        resolved_passphrase: std::sync::OnceLock::new(),
+        cached_hooks_config: std::sync::OnceLock::new(),
+        pre_screened_unauthed_origin: std::sync::Arc::new(std::sync::OnceLock::new()),
+        shared_http_client: std::sync::Arc::new(std::sync::OnceLock::new()),
+        no_owner_floor_warning: std::sync::OnceLock::new(),
+        no_owner_floor_warning_emitted: std::sync::atomic::AtomicBool::new(false),
+        suppress_routine_no_owner_floor_warning: std::sync::atomic::AtomicBool::new(false),
+        hooks_config: None,
+        floor_paths: crate::hooks_config::FloorPaths::production(),
+        json_output: true,
+        unsafe_raw: false,
+    };
+    prepare_commitments_terms_with(
+        &opts,
+        Some(to.to_string()),
+        None,
+        Some(from.to_string()),
+        Some(amount_usdc.to_string()),
+        valid_hours,
+        None,
+        |o| {
+            if let Some(cached) = o.resolved_passphrase.get() {
+                return Ok(cached.as_bytes());
+            }
+            let input = o.resolve_passphrase_input()?;
+            let (secret, _) = crate::keychain::resolve_passphrase_with(&input, backend, tty)
+                .map_err(|e| bad_input(e.to_string()))?;
+            let cached = o.resolved_passphrase.get_or_init(|| secret);
+            Ok(cached.as_bytes())
+        },
+    )
+    .await
 }

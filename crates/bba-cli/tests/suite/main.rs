@@ -113,6 +113,7 @@ mod cli_watch_dlq_disappearing_flag_long_timer_clamp;
 mod cli_watch_dlq_legacy_and_nodate_burn_clock_guards;
 mod cli_watch_overflow_expired_stdout_fallback;
 mod command_help_flag_matches_help_subcommand;
+mod commitments_terms_dm_bounds;
 mod common;
 mod community_update_pre_send_and_board_section_fencing;
 mod direct_pay_receipt_lookup_and_receipt_only_cli;

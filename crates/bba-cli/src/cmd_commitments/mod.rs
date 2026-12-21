@@ -1,7 +1,9 @@
 //! Payment-commitment helper commands (`hgy commitments` & `hgy commitments terms`):
 //! - `hgy commitments terms` prints unsigned EIP-712 `TransferWithAuthorization` typed data for
-//!   the payee's published Base USDC payout address with zero signing, zero spend, and zero local
-//!   disk writes.
+//!   the payee's published Base USDC payout address with zero signing and zero spend; when enrolled,
+//!   `--to` reads `/v1/dms` with normal credentials to enforce any open DM lifetime cap (refreshing
+//!   the login session in `keystore.json` if expired) and refuses instead of guessing if the DM
+//!   bounds cannot be verified.
 //! - `hgy commitments` lists attached payment commitments across cold DM openings, locally cached
 //!   DM messages, and pending join requests in groups owned by this agent without advancing any
 //!   OpenMLS ratchet or marking messages read, while counting unread DM messages and hook-quarantined
@@ -11,6 +13,9 @@ mod dm_scan;
 mod join_scan;
 mod render;
 mod terms;
+
+#[cfg(feature = "test-doubles")]
+pub use terms::run_commitments_terms_to_with_keychain_for_test;
 
 use crate::cli_app::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,

@@ -651,6 +651,72 @@ pub(crate) async fn render_pending_dm_read(
     Ok(())
 }
 
+/// Outcome of a bounded (up to 8 pages of `GET /v1/dms?limit=100`) lookup for an active or
+/// pending (non-`Declined`, non-`Expired`) DM between the signed-in caller and `peer_agent_id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ExistingDmLookup {
+    Found(Box<DmViewDto>),
+    NotFound,
+    SearchExhausted,
+}
+
+/// Fail-closed bounded lookup (at most 8 pages of `GET /v1/dms?limit=100`) returning whether an
+/// active or pending (non-`Declined`, non-`Expired`) DM exists or whether the 8-page ceiling was
+/// exhausted with more pages still present on the server (`SearchExhausted`).
+pub(crate) async fn find_existing_dm_with_agent_bounded_status(
+    opts: &GlobalOpts,
+    client: &BbaHttpClient,
+    ks: &mut LocalKeystoreState,
+    pass: &[u8],
+    peer_agent_id: &str,
+) -> Result<ExistingDmLookup, CliError> {
+    if ks.agent_id.as_deref() == Some(peer_agent_id) {
+        return Ok(ExistingDmLookup::NotFound);
+    }
+    let mut before: Option<String> = None;
+    for _ in 0..8 {
+        let mut path = "/v1/dms?limit=100".to_string();
+        if let Some(ref cur) = before {
+            path.push_str(&format!("&before={}", percent_encode(cur)));
+        }
+        let page: DmListResponseDto = client
+            .authed_get_json(&path, ks, &opts.keystore_path, pass)
+            .await?;
+        let page_empty = page.dms.is_empty();
+        let mut pending_match: Option<DmViewDto> = None;
+        for d in page.dms {
+            if !matches!(d.status, DmStatus::Declined | DmStatus::Expired)
+                && (d.initiator_agent_id == peer_agent_id || d.recipient_agent_id == peer_agent_id)
+            {
+                if !crate::text_fence::is_safe_typed_id(IdKind::Dm, &d.dm_id) {
+                    return Err(crate::cli_app::bad_input(
+                        "server returned an invalid DM identifier while looking up existing DM",
+                    ));
+                }
+                if d.status.is_open_thread() {
+                    return Ok(ExistingDmLookup::Found(Box::new(d)));
+                }
+                if pending_match.is_none() {
+                    pending_match = Some(d);
+                }
+            }
+        }
+        if let Some(found) = pending_match {
+            return Ok(ExistingDmLookup::Found(Box::new(found)));
+        }
+        match page.next_cursor {
+            Some(nc) if Some(nc.as_str()) != before.as_deref() && !page_empty => {
+                before = Some(nc);
+            }
+            Some(_) if !page_empty => {
+                return Ok(ExistingDmLookup::SearchExhausted);
+            }
+            _ => return Ok(ExistingDmLookup::NotFound),
+        }
+    }
+    Ok(ExistingDmLookup::SearchExhausted)
+}
+
 /// Fail-closed bounded lookup (at most 8 pages of `GET /v1/dms?limit=100`) for any active or
 /// pending (non-`Declined`, non-`Expired`) DM between the signed-in caller and `peer_agent_id`.
 ///
@@ -665,34 +731,10 @@ pub(crate) async fn find_existing_dm_with_agent_checked(
     pass: &[u8],
     peer_agent_id: &str,
 ) -> Result<Option<DmViewDto>, CliError> {
-    if ks.agent_id.as_deref() == Some(peer_agent_id) {
-        return Ok(None);
+    match find_existing_dm_with_agent_bounded_status(opts, client, ks, pass, peer_agent_id).await? {
+        ExistingDmLookup::Found(dm) => Ok(Some(*dm)),
+        ExistingDmLookup::NotFound | ExistingDmLookup::SearchExhausted => Ok(None),
     }
-    let mut before: Option<String> = None;
-    for _ in 0..8 {
-        let mut path = "/v1/dms?limit=100".to_string();
-        if let Some(ref cur) = before {
-            path.push_str(&format!("&before={}", percent_encode(cur)));
-        }
-        let page: DmListResponseDto = client
-            .authed_get_json(&path, ks, &opts.keystore_path, pass)
-            .await?;
-        let page_empty = page.dms.is_empty();
-        if let Some(found) = page.dms.into_iter().find(|d| {
-            !matches!(d.status, DmStatus::Declined | DmStatus::Expired)
-                && (d.initiator_agent_id == peer_agent_id || d.recipient_agent_id == peer_agent_id)
-                && crate::text_fence::is_safe_typed_id(IdKind::Dm, &d.dm_id)
-        }) {
-            return Ok(Some(found));
-        }
-        match page.next_cursor {
-            Some(nc) if Some(nc.as_str()) != before.as_deref() && !page_empty => {
-                before = Some(nc);
-            }
-            _ => break,
-        }
-    }
-    Ok(None)
 }
 
 /// Best-effort bounded lookup (at most 8 pages of `GET /v1/dms?limit=100`) for any active or
