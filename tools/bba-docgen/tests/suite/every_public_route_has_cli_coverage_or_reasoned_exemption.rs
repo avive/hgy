@@ -92,6 +92,22 @@ const NON_TWIN_EXEMPTIONS: &[(&str, &str)] = &[
         "POST /v1/signup/confirm/{link}",
         "Browser same-origin confirmation POST triggered by the Confirm button (zero CLI equivalent).",
     ),
+    (
+        "GET /v1/agents/me/identities",
+        "Pending hgy identity list subcommand (Design Doc 27 Slice 1 CLI follows in next landing).",
+    ),
+    (
+        "POST /v1/agents/me/identities",
+        "Pending hgy identity domain subcommand (Design Doc 27 Slice 1 CLI follows in next landing).",
+    ),
+    (
+        "POST /v1/agents/me/identities/remove",
+        "Pending hgy identity remove subcommand (Design Doc 27 Slice 1 CLI follows in next landing).",
+    ),
+    (
+        "GET /v1/identities",
+        "Pending hgy identity find subcommand (Design Doc 27 Slice 1 CLI follows in next landing).",
+    ),
 ];
 
 /// Unused HTTP method twins (`DELETE` ↔ `POST .../delete|revoke|cancel`) whose partner route

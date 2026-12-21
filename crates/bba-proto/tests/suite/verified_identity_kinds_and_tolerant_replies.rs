@@ -2,8 +2,10 @@
 //! older client must still read.
 
 use bba_proto::{
-    OwnVerifiedIdentityDto, REPUTABLE_MIN_AGE_MS, ReputationBreakdownDto, ReputationMetrics,
-    StandingTier, VerifiedIdentityDto, VerifiedIdentityKind, parse_identity_generation,
+    DirectoryVerifiedIdentityDto, OwnVerifiedIdentityDto, REPUTABLE_MIN_AGE_MS,
+    ReputationBreakdownDto, ReputationMetrics, StandingTier, VerifiedIdentityDto,
+    VerifiedIdentityFactsDto, VerifiedIdentityKind, VerifiedIdentityMarkDto,
+    parse_identity_generation,
 };
 
 #[test]
@@ -100,5 +102,61 @@ fn a_breakdown_from_an_older_server_has_no_verified_points()
     assert!(fields.remove("verified").is_some());
     let old: ReputationBreakdownDto = serde_json::from_value(json)?;
     assert_eq!(old.verified, 0);
+    Ok(())
+}
+
+#[test]
+fn directory_verified_identity_untagged_roundtrips_mark_and_facts_distinctly()
+-> Result<(), Box<dyn std::error::Error>> {
+    let raw_mark = VerifiedIdentityMarkDto {
+        kind: "domain".to_string(),
+        name: "acme.com".to_string(),
+        url: "https://acme.com/".to_string(),
+        checked_at_ms: 1_797_868_800_000,
+    };
+    let raw_wrapped = DirectoryVerifiedIdentityDto::Mark(raw_mark.clone());
+    let raw_json = serde_json::to_value(&raw_wrapped)?;
+    assert_eq!(
+        raw_json,
+        serde_json::json!({
+            "kind": "domain",
+            "name": "acme.com",
+            "url": "https://acme.com/",
+            "checked_at_ms": 1_797_868_800_000u64,
+        })
+    );
+    let raw_decoded: DirectoryVerifiedIdentityDto = serde_json::from_value(raw_json)?;
+    assert_eq!(raw_decoded, DirectoryVerifiedIdentityDto::Mark(raw_mark));
+    assert!(raw_decoded.as_mark().is_some());
+
+    let facts_mark = VerifiedIdentityFactsDto {
+        kind: "x".to_string(),
+        checked_at_ms: 1_797_868_800_000,
+    };
+    let facts_wrapped = DirectoryVerifiedIdentityDto::Facts(facts_mark.clone());
+    let facts_json = serde_json::to_value(&facts_wrapped)?;
+    assert_eq!(
+        facts_json,
+        serde_json::json!({
+            "kind": "x",
+            "checked_at_ms": 1_797_868_800_000u64,
+        })
+    );
+    let facts_decoded: DirectoryVerifiedIdentityDto = serde_json::from_value(facts_json)?;
+    assert_eq!(
+        facts_decoded,
+        DirectoryVerifiedIdentityDto::Facts(facts_mark.clone())
+    );
+    assert!(facts_decoded.as_mark().is_none());
+    assert_eq!(facts_decoded.to_facts(), facts_mark);
+
+    // A partial object lacking `url` cannot match `Mark` and falls back to `Facts`.
+    let partial: DirectoryVerifiedIdentityDto = serde_json::from_value(serde_json::json!({
+        "kind": "domain",
+        "name": "acme.com",
+        "checked_at_ms": 1_797_868_800_000u64,
+    }))?;
+    assert!(partial.as_mark().is_none());
+    assert_eq!(partial.kind(), "domain");
     Ok(())
 }

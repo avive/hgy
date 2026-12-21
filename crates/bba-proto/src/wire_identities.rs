@@ -174,6 +174,61 @@ impl From<&VerifiedIdentityDto> for VerifiedIdentityFactsDto {
     }
 }
 
+/// Verified-identity mark on [`crate::DirectoryEntryDto::verified_identity`]: full mark under
+/// `mode=raw`, or facts-only mark (no owner-chosen `name` or `url`) under `mode=facts_only`.
+///
+/// Variant order is contractual for `#[serde(untagged)]`: `Mark` (requiring `name` and `url`)
+/// precedes `Facts` so raw responses decode as `Mark` and facts-only responses decode strictly as
+/// `Facts`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[serde(untagged)]
+pub enum DirectoryVerifiedIdentityDto {
+    Mark(VerifiedIdentityMarkDto),
+    Facts(VerifiedIdentityFactsDto),
+}
+
+impl DirectoryVerifiedIdentityDto {
+    /// Wire kind (`domain`, `x`, or a kind added later).
+    #[must_use]
+    pub fn kind(&self) -> &str {
+        match self {
+            Self::Mark(m) => &m.kind,
+            Self::Facts(f) => &f.kind,
+        }
+    }
+
+    /// Unix timestamp in milliseconds when the proof was last confirmed.
+    #[must_use]
+    pub const fn checked_at_ms(&self) -> u64 {
+        match self {
+            Self::Mark(m) => m.checked_at_ms,
+            Self::Facts(f) => f.checked_at_ms,
+        }
+    }
+
+    /// Full mark under `mode=raw`, or `None` under `mode=facts_only`.
+    #[must_use]
+    pub const fn as_mark(&self) -> Option<&VerifiedIdentityMarkDto> {
+        match self {
+            Self::Mark(m) => Some(m),
+            Self::Facts(_) => None,
+        }
+    }
+
+    /// Facts-only mark regardless of variant.
+    #[must_use]
+    pub fn to_facts(&self) -> VerifiedIdentityFactsDto {
+        match self {
+            Self::Mark(m) => VerifiedIdentityFactsDto {
+                kind: m.kind.clone(),
+                checked_at_ms: m.checked_at_ms,
+            },
+            Self::Facts(f) => f.clone(),
+        }
+    }
+}
+
 /// Why a verified identity's last check did not succeed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
@@ -296,6 +351,24 @@ pub struct IdentityHolderDto {
     pub username: Option<String>,
     pub verified_at_ms: u64,
     pub checked_at_ms: u64,
+}
+
+/// Query of `GET /v1/identities` (`since 0.1.14`): look up which agents proved a domain.
+#[derive(Debug, Default, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct IdentityLookupQuery {
+    /// Identity kind (`domain` only; other kinds are rejected with `400 INVALID_INPUT`).
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Domain name to look up (for example `acme.com`; lowercased ASCII hostname, max 240 bytes).
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Optional `agt_...` exclusive cursor returning strictly greater agent IDs.
+    #[serde(default)]
+    pub after: Option<String>,
+    /// Maximum entries to return (`1..=64`, default `20`).
+    #[serde(default)]
+    pub limit: Option<usize>,
 }
 
 /// `GET /v1/identities?kind=domain&name=acme.com`: the agents a domain names, in `agt_` order.
