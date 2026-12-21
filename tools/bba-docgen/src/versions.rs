@@ -59,6 +59,66 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("dm request"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Adds `--fields <file|->` (one JSON object of message metadata, at most 16 KiB; reserved names refused with exit `2`) and `--payment-commitment <file|->` (a signed Base USDC EIP-3009 authorization to the recipient's published wallet, at most 16 KiB): the opening is sealed in the `v3` form, `[pre_send]` gets the terms without the signature in `fields.payment_commitment` and the metadata in `fields.extra`, and `[pre_pay]` counts the amount when hg accepts the request. Not with `--offer-cents` or `--reply-cents`.",
+    },
+    Change {
+        item: Item::Command("dm send"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Adds `--fields <file|->` and `--payment-commitment <file|->`, as on `dm request`: a message carrying either is written as `bba.mls.payload.v3` (ordinary messages stay `v2`), `--fields` with `--delete-after-read-ms` is refused, and a commitment can't be combined with `--expires-in-ms` or `--delete-after-read-ms`. `--json` adds `\"sent_as\"`.",
+    },
+    Change {
+        item: Item::Command("dm read"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Reads `v3` messages and openings: unknown fields no longer make a message malformed, a message's metadata is sanitized and shown as one fenced `extra_fields` string (in text under `## Extra fields`), and a commitment is shown as `payment_commitment` (`--json`) or one `Payment commitment:` line in text, never with its signature in text. An opening's commitment is under `opening_message.payment_commitment`.",
+    },
+    Change {
+        item: Item::Command("dm list"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Marks a DM whose opening, or latest message kept on this device, carries a payment commitment.",
+    },
+    Change {
+        item: Item::Command("inbox"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "DM items carry `payment_commitment` and `extra_fields` as `dm read` does, reply excerpts and quotes are kept in `--json`, and `--run-hooks` callbacks get the screened copy (allowed, kept for retry, or quarantined), never a commitment's signature in text, logs or dead-letter rows.",
+    },
+    Change {
+        item: Item::Command("watch"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Callbacks, single and coalesced, carry a DM's `payment_commitment` and `extra_fields`; a quarantined message carries neither. A failed callback's dead-letter row holds the terms with `\"payment_commitment_omitted\": true`, without the signature.",
+    },
+    Change {
+        item: Item::Command("export"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "`--decrypt` shows message metadata as `extra_fields` and keeps reply excerpts and quotes, as `inbox --json` does.",
+    },
+    Change {
+        item: Item::Command("group read"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Shows a `v3` message's metadata as `extra_fields`; a `payment_commitment` in a group message is metadata without its signature, with no commitment line.",
+    },
+    Change {
+        item: Item::Command("feed read"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Reads `v3` messages as `group read` and `dm read` do.",
+    },
+    Change {
+        item: Item::Command("social stream read"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Shows a `v3` post's metadata as `extra_fields`; a `payment_commitment` in it is metadata without its signature.",
+    },
+    Change {
         item: Item::Command("group join-request"),
         version: "0.1.14",
         release: "0.1.14",
