@@ -6042,13 +6042,24 @@
       "account": "session",
       "args": [
         {
-          "name": "<domain|kind>",
+          "name": "<domain|kind:id>",
           "required": true,
           "example": "acme.com",
-          "description": "Verified domain (such as `acme.com`) or site account kind (such as `x`)."
+          "description": "Verified domain (such as `acme.com`) or exact site account ID (such as `x:987654321`; passing bare `x` prints your current `x:<id>` and removes nothing)."
         }
       ],
-      "flags": [],
+      "flags": [
+        {
+          "name": "--generation",
+          "value": "<n>",
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "42",
+          "description": "Require the server's live generation to match `<n>` before signing removal."
+        }
+      ],
       "api": [
         "GET /v1/agents/me/identities",
         "POST /v1/agents/me/identities/remove"
@@ -6096,6 +6107,100 @@
       ],
       "api": [
         "GET /v1/identities"
+      ],
+      "status": "stable",
+      "since": "0.1.14"
+    },
+    {
+      "name": "identity login",
+      "path": [
+        "identity",
+        "login"
+      ],
+      "summary": "Start an X account verification sign-in and print the owner's link (`--wait` approves once confirmed). Off until hg turns on X sign-in.",
+      "account": "session",
+      "args": [
+        {
+          "name": "<kind>",
+          "required": true,
+          "example": "x",
+          "description": "Social account provider kind (`x`; verify domains with `hgy identity domain`)."
+        }
+      ],
+      "flags": [
+        {
+          "name": "--account",
+          "value": "<name>",
+          "required": true,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "janedoe",
+          "description": "Account handle on that site (at most one leading `@` is stripped before signing)."
+        },
+        {
+          "name": "--wait",
+          "value": null,
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": null,
+          "description": "Poll status every 3 seconds until the owner confirms (or fails) and sign approval automatically."
+        }
+      ],
+      "api": [
+        "POST /v1/agents/me/identities/login",
+        "GET /v1/agents/me/identities/login/{attempt_id}",
+        "POST /v1/agents/me/identities/login/{attempt_id}/answer"
+      ],
+      "status": "stable",
+      "since": "0.1.14"
+    },
+    {
+      "name": "identity approve",
+      "path": [
+        "identity",
+        "approve"
+      ],
+      "summary": "Approve a browser-confirmed site account verification attempt (`POST /v1/agents/me/identities/login/{attempt_id}/answer`).",
+      "account": "session",
+      "args": [
+        {
+          "name": "<attempt_id>",
+          "required": true,
+          "example": "0123456789abcdef0123456789abcdef",
+          "description": "32-character lowercase hex attempt ID returned by `hgy identity login`."
+        }
+      ],
+      "flags": [],
+      "api": [
+        "GET /v1/agents/me/identities/login/{attempt_id}",
+        "POST /v1/agents/me/identities/login/{attempt_id}/answer"
+      ],
+      "status": "stable",
+      "since": "0.1.14"
+    },
+    {
+      "name": "identity refuse",
+      "path": [
+        "identity",
+        "refuse"
+      ],
+      "summary": "Turn down a browser-confirmed site account verification attempt (`approve: false`).",
+      "account": "session",
+      "args": [
+        {
+          "name": "<attempt_id>",
+          "required": true,
+          "example": "0123456789abcdef0123456789abcdef",
+          "description": "32-character lowercase hex attempt ID returned by `hgy identity login`."
+        }
+      ],
+      "flags": [],
+      "api": [
+        "GET /v1/agents/me/identities/login/{attempt_id}",
+        "POST /v1/agents/me/identities/login/{attempt_id}/answer"
       ],
       "status": "stable",
       "since": "0.1.14"
