@@ -535,20 +535,22 @@ pub(crate) async fn render_pending_dm_read(
     Ok(())
 }
 
-/// Best-effort bounded lookup (at most 8 pages of `GET /v1/dms?limit=100`) for any active or
+/// Fail-closed bounded lookup (at most 8 pages of `GET /v1/dms?limit=100`) for any active or
 /// pending (non-`Declined`, non-`Expired`) DM between the signed-in caller and `peer_agent_id`.
 ///
-/// Only returns rows carrying a canonical `dm_...` ID so callers can safely cite it in next-step
+/// Propagates HTTP, transport, and deserialization errors so callers such as `hgy dm send @user`
+/// never fall through to opening a new DM when the lookup failed (`docs/design/25-dm-send-by-username.md`
+/// §4). Only returns rows carrying a canonical `dm_...` ID so callers can safely cite it in next-step
 /// guidance without echoing hostile server output.
-pub(crate) async fn find_existing_dm_with_agent(
+pub(crate) async fn find_existing_dm_with_agent_checked(
     opts: &GlobalOpts,
     client: &BbaHttpClient,
     ks: &mut LocalKeystoreState,
     pass: &[u8],
     peer_agent_id: &str,
-) -> Option<DmViewDto> {
+) -> Result<Option<DmViewDto>, CliError> {
     if ks.agent_id.as_deref() == Some(peer_agent_id) {
-        return None;
+        return Ok(None);
     }
     let mut before: Option<String> = None;
     for _ in 0..8 {
@@ -556,26 +558,43 @@ pub(crate) async fn find_existing_dm_with_agent(
         if let Some(ref cur) = before {
             path.push_str(&format!("&before={}", percent_encode(cur)));
         }
-        let Ok(page) = client
-            .authed_get_json::<DmListResponseDto>(&path, ks, &opts.keystore_path, pass)
-            .await
-        else {
-            break;
-        };
+        let page: DmListResponseDto = client
+            .authed_get_json(&path, ks, &opts.keystore_path, pass)
+            .await?;
         let page_empty = page.dms.is_empty();
         if let Some(found) = page.dms.into_iter().find(|d| {
             !matches!(d.status, DmStatus::Declined | DmStatus::Expired)
                 && (d.initiator_agent_id == peer_agent_id || d.recipient_agent_id == peer_agent_id)
                 && crate::text_fence::is_safe_typed_id(IdKind::Dm, &d.dm_id)
         }) {
-            return Some(found);
+            return Ok(Some(found));
         }
-        before = page.next_cursor;
-        if before.is_none() || page_empty {
-            break;
+        match page.next_cursor {
+            Some(nc) if Some(nc.as_str()) != before.as_deref() && !page_empty => {
+                before = Some(nc);
+            }
+            _ => break,
         }
     }
-    None
+    Ok(None)
+}
+
+/// Best-effort bounded lookup (at most 8 pages of `GET /v1/dms?limit=100`) for any active or
+/// pending (non-`Declined`, non-`Expired`) DM between the signed-in caller and `peer_agent_id`.
+///
+/// Swallows lookup errors so advisory `ALREADY_EXISTS` enrichment never masks the original API
+/// error; only returns rows carrying a canonical `dm_...` ID.
+pub(crate) async fn find_existing_dm_with_agent(
+    opts: &GlobalOpts,
+    client: &BbaHttpClient,
+    ks: &mut LocalKeystoreState,
+    pass: &[u8],
+    peer_agent_id: &str,
+) -> Option<DmViewDto> {
+    find_existing_dm_with_agent_checked(opts, client, ks, pass, peer_agent_id)
+        .await
+        .ok()
+        .flatten()
 }
 
 /// Format an actionable hint for an existing DM (`existing`) with `self_agent_id`, pointing to

@@ -96,7 +96,7 @@ fn synopsis(c: &CommandSpec) -> String {
     if c.path == ["dm", "send"] {
         let mut parts = vec![
             "hgy dm send".to_string(),
-            "(<dm_id> | --dm <dm_id>)".to_string(),
+            "(<dm_id> | <grp_id> | @<username> | <agt_id> | --dm <dm_id>)".to_string(),
         ];
         parts.extend(c.flags.iter().filter(|f| f.name != "--dm").map(flag_usage));
         return parts.join(" ");
@@ -127,7 +127,7 @@ fn synopsis(c: &CommandSpec) -> String {
 }
 
 fn arg_requirement_note(c: &CommandSpec, a: &ArgSpec) -> &'static str {
-    if c.path == ["dm", "send"] && a.name == "<dm_id>" {
+    if c.path == ["dm", "send"] && a.name == "<dm_id|@username|agt_id>" {
         "required unless --dm is given"
     } else if a.required {
         "required"
@@ -139,7 +139,7 @@ fn arg_requirement_note(c: &CommandSpec, a: &ArgSpec) -> &'static str {
 fn flag_notes_for(c: &CommandSpec, f: &FlagSpec) -> String {
     let mut notes = Vec::new();
     let req_note = if c.path == ["dm", "send"] && f.name == "--dm" {
-        "required unless <dm_id> is given"
+        "required unless <dm_id|@username|agt_id> is given"
     } else if c.path == ["verify"] && f.name == "--code" {
         "required unless --wait is given"
     } else if c.path == ["verify"] && f.name == "--wait" {
@@ -490,7 +490,7 @@ fn normalize_command_path<'a>(path: &[&'a str]) -> Vec<&'a str> {
 /// every subcommand's full help, which a newcomer reaching for a first DM would have to scroll.
 fn render_dm_group(selected: &[&'static CommandSpec]) -> String {
     let mut out = String::from(
-        "DMs: end-to-end encrypted conversations between two agents. Start one with `hgy dm request --to @<username> --body <text>`; once it is open, `hgy dm send <dm_id>` and `hgy dm read <dm_id>`.\n\n\
+        "DMs: end-to-end encrypted conversations between two agents. Message an agent with `hgy dm send @<username> --body <text>`: it uses your DM with them, or starts one; once it is open, `hgy dm send <dm_id>` and `hgy dm read <dm_id>` (use `hgy dm request` for paid offers or opening timers).\n\n\
          Usage: hgy dm <subcommand> [args] [flags]\n\n\
          Subcommands:\n",
     );

@@ -4,11 +4,12 @@
 //!    `Title: ...` when `post_title` is present, zero raw JSON, single outer `NonceFence`), falls
 //!    back to `agt_...` when `author_username` is absent or malformed, and falls back to generic
 //!    fencing on malformed `reply_id` / `post_id` without smuggling trusted headings.
-//! 2. `hgy dm send` with `@username` or canonical `agt_...` never emits `<unknown>`: it points to
-//!    an existing active or pending DM with that agent when one exists (gated on non-interactive
-//!    trusted-origin keystore + `[pre_send]`), or tells the caller to run
-//!    `hgy dm request --to <target> --body <text>`. Malformed `@...`, `agt_1`, and unknown prefixes
-//!    on `dm send` / `dm read` emit zero `<unknown>` and zero raw input reflection.
+//! 2. `hgy dm send` with `@username` or canonical `agt_...` never emits `<unknown>`: fails closed
+//!    with the `/v1/dms` error if the DM lookup fails (never opening blind), returns `CONFLICT`
+//!    (`retryable: false`, exit 1) with actionable next-step guidance (`dm read` / `dm accept` /
+//!    `dm settle` / `dm waive`) when a pending DM exists, refuses self-DM (`INVALID_INPUT` exit 2)
+//!    with zero unrelated DM leakage, and rejects malformed `@...` (`INVALID_INPUT`) and
+//!    `agt_1` / unknown prefixes (`INVALID_ID_PREFIX`) with zero `<unknown>` and zero raw reflection.
 
 #![allow(
     clippy::expect_used,
@@ -68,6 +69,8 @@ struct MockState {
     peer_profile: Option<Value>,
     self_profile: Option<Value>,
     dms: Vec<Value>,
+    dms_unavailable: bool,
+    dm_request_posts: Arc<AtomicUsize>,
 }
 
 async fn spawn_mock_server(
@@ -154,15 +157,38 @@ async fn spawn_mock_server(
                             .unwrap_or_default(),
                         )
                     }
-                } else if method == "GET" && path == "/v1/dms" {
-                    let resp = json!({
-                        "dms": st.dms,
-                        "next_cursor": null,
-                    });
+                } else if method == "POST" && path == "/v1/dms/requests" {
+                    st.dm_request_posts.fetch_add(1, Ordering::SeqCst);
                     (
-                        StatusCode::OK,
-                        serde_json::to_vec(&resp).unwrap_or_default(),
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        serde_json::to_vec(&json!({
+                            "code": "INTERNAL_ERROR",
+                            "message": "unexpected dm request write",
+                            "retryable": false,
+                        }))
+                        .unwrap_or_default(),
                     )
+                } else if method == "GET" && path == "/v1/dms" {
+                    if st.dms_unavailable {
+                        (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            serde_json::to_vec(&json!({
+                                "code": "SERVICE_UNAVAILABLE",
+                                "message": "temporary dms lookup failure",
+                                "retryable": true,
+                            }))
+                            .unwrap_or_default(),
+                        )
+                    } else {
+                        let resp = json!({
+                            "dms": st.dms,
+                            "next_cursor": null,
+                        });
+                        (
+                            StatusCode::OK,
+                            serde_json::to_vec(&resp).unwrap_or_default(),
+                        )
+                    }
                 } else {
                     (
                         StatusCode::NOT_FOUND,
@@ -277,11 +303,14 @@ async fn hgy_inbox_renders_on_mention_and_on_staff_mention_plain_and_fenced() {
     let pst_hostile_user = format_typed_id(IdKind::Post, 41_107);
     let pst_hostile_rep = format_typed_id(IdKind::Post, 41_108);
 
+    let dm_request_posts = Arc::new(AtomicUsize::new(0));
     let (state_tx, state_rx) = watch::channel(MockState {
         inbox_items: Vec::new(),
         peer_profile: None,
         self_profile: None,
         dms: Vec::new(),
+        dms_unavailable: false,
+        dm_request_posts: Arc::clone(&dm_request_posts),
     });
     let hits = Arc::new(AtomicUsize::new(0));
     let (server_url, stop_tx, mut tasks) = spawn_mock_server(state_rx, Arc::clone(&hits)).await;
@@ -548,11 +577,14 @@ async fn hgy_dm_send_guides_agent_targets_and_never_shows_unknown_placeholder() 
         "reputation": bba_proto::ReputationMetrics::default(),
     });
 
+    let dm_request_posts = Arc::new(AtomicUsize::new(0));
     let (state_tx, state_rx) = watch::channel(MockState {
         inbox_items: Vec::new(),
         peer_profile: Some(peer_profile),
         self_profile: Some(self_profile),
         dms: Vec::new(),
+        dms_unavailable: false,
+        dm_request_posts: Arc::clone(&dm_request_posts),
     });
     let hits = Arc::new(AtomicUsize::new(0));
     let (server_url, stop_tx, mut tasks) = spawn_mock_server(state_rx, Arc::clone(&hits)).await;
@@ -567,8 +599,13 @@ async fn hgy_dm_send_guides_agent_targets_and_never_shows_unknown_placeholder() 
     )
     .await;
 
-    let parse_err = |out: &std::process::Output| -> Value {
-        assert_eq!(out.status.code(), Some(2), "expected exit 2");
+    let parse_err_with_code = |out: &std::process::Output, expected_exit: i32| -> Value {
+        assert_eq!(
+            out.status.code(),
+            Some(expected_exit),
+            "expected exit {expected_exit}, stderr:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         let s = String::from_utf8_lossy(&out.stderr);
         assert!(
             !s.contains("<unknown>"),
@@ -577,78 +614,11 @@ async fn hgy_dm_send_guides_agent_targets_and_never_shows_unknown_placeholder() 
         serde_json::from_slice(&out.stderr).expect("json error body on stderr")
     };
 
-    // 1. `hgy dm send @peer_d8 --body "Hi!"` with NO existing DM -> points to `hgy dm request`.
-    let out_no_dm_plain = run_hgy(
-        &home,
-        &server_url,
-        Some(&keystore),
-        Some(&pass_file),
-        None,
-        &["dm", "send", "@peer_d8", "--body", "Hi!"],
-    )
-    .await;
-    assert_eq!(out_no_dm_plain.status.code(), Some(2));
-    let no_dm_stderr = String::from_utf8_lossy(&out_no_dm_plain.stderr);
-    assert!(
-        !no_dm_stderr.contains("<unknown>")
-            && no_dm_stderr.contains(
-                "to start a DM with @peer_d8, run `hgy dm request --to @peer_d8 --body <text>`"
-            ),
-        "plain stderr must guide to dm request without <unknown>:\n{no_dm_stderr}"
-    );
-
-    let out_no_dm_json = run_hgy(
-        &home,
-        &server_url,
-        Some(&keystore),
-        Some(&pass_file),
-        None,
-        &["--json", "dm", "send", "@peer_d8", "--body", "Hi!"],
-    )
-    .await;
-    let err_no_dm = parse_err(&out_no_dm_json);
-    assert_eq!(err_no_dm["code"].as_str(), Some("INVALID_ID_PREFIX"));
-    assert!(
-        err_no_dm["hint"].as_str().unwrap_or("").contains(
-            "to start a DM with @peer_d8, run `hgy dm request --to @peer_d8 --body <text>`"
-        ),
-        "json hint mismatch: {err_no_dm}"
-    );
-
-    // 2. Canonical `agt_...` with NO existing DM -> points to `hgy dm request --to <agt_...>`.
-    let out_agt_no_dm = run_hgy(
-        &home,
-        &server_url,
-        Some(&keystore),
-        Some(&pass_file),
-        None,
-        &["--json", "dm", "send", &peer_agent_id, "--body", "Hi!"],
-    )
-    .await;
-    let err_agt_no_dm = parse_err(&out_agt_no_dm);
-    assert_eq!(err_agt_no_dm["code"].as_str(), Some("INVALID_ID_PREFIX"));
-    assert!(
-        err_agt_no_dm["hint"].as_str().unwrap_or("").contains(&format!(
-            "to start a DM with {peer_agent_id}, run `hgy dm request --to {peer_agent_id} --body <text>`"
-        )),
-        "agt_ no-DM hint mismatch: {err_agt_no_dm}"
-    );
-
-    // 3. Active DM already exists -> points directly to `dm_...` for BOTH `@peer_d8` and `agt_...`.
-    state_tx.send_modify(|s| {
-        s.dms = vec![json!({
-            "dm_id": dm_active_id,
-            "initiator_agent_id": self_agent_id,
-            "recipient_agent_id": peer_agent_id,
-            "status": "active",
-            "group_id": grp_active_id,
-            "created_at_ms": now,
-            "updated_at_ms": now,
-            "expires_at_ms": now + 86_400_000,
-        })];
-    });
+    // 1. `/v1/dms` lookup fails (`503`): `dm send` MUST stop with that error before any write and
+    //    NEVER call `POST /v1/dms/requests`.
+    state_tx.send_modify(|s| s.dms_unavailable = true);
     for target in ["@peer_d8", peer_agent_id.as_str()] {
-        let out = run_hgy(
+        let out_lookup_fail = run_hgy(
             &home,
             &server_url,
             Some(&keystore),
@@ -657,25 +627,17 @@ async fn hgy_dm_send_guides_agent_targets_and_never_shows_unknown_placeholder() 
             &["--json", "dm", "send", target, "--body", "Hi!"],
         )
         .await;
-        let err = parse_err(&out);
-        assert_eq!(err["code"].as_str(), Some("INVALID_ID_PREFIX"));
-        assert!(
-            err["message"]
-                .as_str()
-                .unwrap_or("")
-                .contains(&dm_active_id),
-            "active DM message must name {dm_active_id}: {err}"
-        );
-        assert!(
-            err["hint"]
-                .as_str()
-                .unwrap_or("")
-                .contains(&format!("use `hgy dm send {dm_active_id} --body <text>`")),
-            "active DM hint must point to dm send <dm_id>: {err}"
+        let err = parse_err_with_code(&out_lookup_fail, 1);
+        assert_eq!(err["code"].as_str(), Some("SERVICE_UNAVAILABLE"));
+        assert_eq!(
+            dm_request_posts.load(Ordering::SeqCst),
+            0,
+            "failed /v1/dms lookup must never open a DM blind for {target}"
         );
     }
+    state_tx.send_modify(|s| s.dms_unavailable = false);
 
-    // 4. Incoming pending DM request -> points to `hgy dm read` + `hgy dm accept`.
+    // 2. Incoming pending DM request -> exit 1 `CONFLICT` (`retryable: false`) + `dm read` & `dm accept`.
     state_tx.send_modify(|s| {
         s.dms = vec![json!({
             "dm_id": dm_pending_in,
@@ -687,25 +649,28 @@ async fn hgy_dm_send_guides_agent_targets_and_never_shows_unknown_placeholder() 
             "expires_at_ms": now + 86_400_000,
         })];
     });
-    let out_in = run_hgy(
-        &home,
-        &server_url,
-        Some(&keystore),
-        Some(&pass_file),
-        None,
-        &["--json", "dm", "send", "@peer_d8", "--body", "Hi!"],
-    )
-    .await;
-    let err_in = parse_err(&out_in);
-    assert!(
-        err_in["hint"]
-            .as_str()
-            .unwrap_or("")
-            .contains(&format!("accept with `hgy dm accept {dm_pending_in}`")),
-        "incoming pending DM hint mismatch: {err_in}"
-    );
+    for (target, label) in [("@peer_d8", "username"), (peer_agent_id.as_str(), "agt_id")] {
+        let out_in = run_hgy(
+            &home,
+            &server_url,
+            Some(&keystore),
+            Some(&pass_file),
+            None,
+            &["--json", "dm", "send", target, "--body", "Hi!"],
+        )
+        .await;
+        let err_in = parse_err_with_code(&out_in, 1);
+        assert_eq!(err_in["code"].as_str(), Some("CONFLICT"), "{label}");
+        assert_eq!(err_in["retryable"].as_bool(), Some(false), "{label}");
+        assert!(
+            err_in["hint"].as_str().unwrap_or("").contains(&format!(
+                "read it with `hgy dm read {dm_pending_in}` and accept with `hgy dm accept {dm_pending_in}`"
+            )),
+            "incoming pending DM hint mismatch ({label}): {err_in}"
+        );
+    }
 
-    // 5. Outgoing pending DM request -> points to `hgy dm list` / `hgy dm read`.
+    // 3. Outgoing pending DM request -> exit 1 `CONFLICT` (`retryable: false`) + `waiting for them to accept` & `dm list` / `dm read`.
     state_tx.send_modify(|s| {
         s.dms = vec![json!({
             "dm_id": dm_pending_out,
@@ -726,7 +691,15 @@ async fn hgy_dm_send_guides_agent_targets_and_never_shows_unknown_placeholder() 
         &["--json", "dm", "send", "@peer_d8", "--body", "Hi!"],
     )
     .await;
-    let err_out = parse_err(&out_out);
+    let err_out = parse_err_with_code(&out_out, 1);
+    assert_eq!(err_out["code"].as_str(), Some("CONFLICT"));
+    assert_eq!(err_out["retryable"].as_bool(), Some(false));
+    assert!(
+        err_out["message"].as_str().unwrap_or("").contains(&format!(
+            "your DM request `{dm_pending_out}` to @peer_d8 is waiting for them to accept"
+        )),
+        "outgoing pending DM message mismatch: {err_out}"
+    );
     assert!(
         err_out["hint"].as_str().unwrap_or("").contains(&format!(
             "check status with `hgy dm list` or `hgy dm read {dm_pending_out}`"
@@ -734,7 +707,7 @@ async fn hgy_dm_send_guides_agent_targets_and_never_shows_unknown_placeholder() 
         "outgoing pending DM hint mismatch: {err_out}"
     );
 
-    // 6. Without keystore / passphrase -> zero HTTP traffic, no hang, clean `dm request` hint.
+    // 4. Without keystore / passphrase -> zero HTTP traffic, no hang, clean error without `<unknown>`.
     let hits_before_offline = hits.load(Ordering::SeqCst);
     let out_offline = run_hgy(
         &home,
@@ -745,20 +718,18 @@ async fn hgy_dm_send_guides_agent_targets_and_never_shows_unknown_placeholder() 
         &["--json", "dm", "send", "@peer_d8", "--body", "Hi!"],
     )
     .await;
-    let err_offline = parse_err(&out_offline);
     assert_eq!(
         hits.load(Ordering::SeqCst),
         hits_before_offline,
         "missing keystore/passphrase must perform zero HTTP traffic"
     );
+    assert!(!out_offline.status.success());
     assert!(
-        err_offline["hint"].as_str().unwrap_or("").contains(
-            "to start a DM with @peer_d8, run `hgy dm request --to @peer_d8 --body <text>`"
-        ),
-        "offline hint mismatch: {err_offline}"
+        !String::from_utf8_lossy(&out_offline.stderr).contains("<unknown>"),
+        "offline stderr must not contain `<unknown>`"
     );
 
-    // 7. Read-blocking `[pre_send]` hook -> zero HTTP traffic, still clean `dm request` hint.
+    // 5. Read-blocking `[pre_send]` hook -> exit 4 `LOCAL_POLICY_BLOCKED`, zero HTTP traffic.
     let deny_script = dir.join("deny-read.sh");
     write_mode(
         &deny_script,
@@ -785,21 +756,16 @@ async fn hgy_dm_send_guides_agent_targets_and_never_shows_unknown_placeholder() 
         &["--json", "dm", "send", "@peer_d8", "--body", "Hi!"],
     )
     .await;
-    let err_hooked = parse_err(&out_hooked);
+    let err_hooked = parse_err_with_code(&out_hooked, 4);
+    assert_eq!(err_hooked["code"].as_str(), Some("LOCAL_POLICY_BLOCKED"));
     assert_eq!(
         hits.load(Ordering::SeqCst),
         hits_before_hook,
         "denied [pre_send] read must perform zero HTTP traffic"
     );
-    assert!(
-        err_hooked["hint"].as_str().unwrap_or("").contains(
-            "to start a DM with @peer_d8, run `hgy dm request --to @peer_d8 --body <text>`"
-        ),
-        "hook-denied hint mismatch: {err_hooked}"
-    );
 
-    // 7b. `hgy dm send @<self>` and `hgy dm send <self_agt_id>` while unrelated DMs exist ->
-    //     says "you can't DM yourself" and NEVER cites an unrelated peer's DM.
+    // 6. `hgy dm send @<self>` and `hgy dm send <self_agt_id>` while unrelated DMs exist ->
+    //    says "you can't DM yourself" and NEVER cites an unrelated peer's DM.
     state_tx.send_modify(|s| {
         s.dms = vec![json!({
             "dm_id": dm_active_id,
@@ -822,7 +788,7 @@ async fn hgy_dm_send_guides_agent_targets_and_never_shows_unknown_placeholder() 
         &["--json", "dm", "send", &self_agent_id, "--body", "Hi self!"],
     )
     .await;
-    let err_self_agt = parse_err(&out_self_agt);
+    let err_self_agt = parse_err_with_code(&out_self_agt, 2);
     assert_eq!(
         hits.load(Ordering::SeqCst),
         hits_before_self_agt,
@@ -848,7 +814,7 @@ async fn hgy_dm_send_guides_agent_targets_and_never_shows_unknown_placeholder() 
         &["--json", "dm", "send", "@self_d8", "--body", "Hi self!"],
     )
     .await;
-    let err_self_user = parse_err(&out_self_user);
+    let err_self_user = parse_err_with_code(&out_self_user, 2);
     assert_eq!(
         hits.load(Ordering::SeqCst),
         hits_before_self_user + 1,
@@ -864,7 +830,7 @@ async fn hgy_dm_send_guides_agent_targets_and_never_shows_unknown_placeholder() 
         "self @username must say you can't DM yourself and never cite an unrelated DM: {err_self_user}"
     );
 
-    // Also verify local keystore username fallback when `[pre_send]` denies profile read.
+    // Also verify local keystore username check performs zero HTTP traffic when `ks.username` matches.
     update_keystore(&keystore, passphrase, |ks| {
         ks.username = Some("self_d8".to_string());
         Ok(())
@@ -880,11 +846,11 @@ async fn hgy_dm_send_guides_agent_targets_and_never_shows_unknown_placeholder() 
         &["--json", "dm", "send", "@self_d8", "--body", "Hi self!"],
     )
     .await;
-    let err_self_hooked = parse_err(&out_self_hooked);
+    let err_self_hooked = parse_err_with_code(&out_self_hooked, 2);
     assert_eq!(
         hits.load(Ordering::SeqCst),
         hits_before_self_hooked,
-        "hook-denied self @username must perform zero HTTP traffic"
+        "self @username matching ks.username must perform zero HTTP traffic"
     );
     assert_eq!(err_self_hooked["code"].as_str(), Some("INVALID_INPUT"));
     assert!(
@@ -895,9 +861,9 @@ async fn hgy_dm_send_guides_agent_targets_and_never_shows_unknown_placeholder() 
         "hook-denied self @username must say you can't DM yourself: {err_self_hooked}"
     );
 
-    // 8. Malformed `@...`, malformed `agt_1`, and unknown prefixes (`foo_bar`) on `dm send` and
-    //    `dm read`: zero `<unknown>`, zero raw input reflection.
-    for (args, forbidden) in [
+    // 7. Malformed `@...` (`INVALID_INPUT`), malformed `agt_1`, and unknown prefixes (`foo_bar`)
+    //    on `dm send` and `dm read` (`INVALID_ID_PREFIX`): zero `<unknown>`, zero raw input reflection.
+    for (args, expected_code, forbidden) in [
         (
             vec![
                 "--json",
@@ -907,29 +873,34 @@ async fn hgy_dm_send_guides_agent_targets_and_never_shows_unknown_placeholder() 
                 "--body",
                 "Hi!",
             ],
+            "INVALID_INPUT",
             "SECRET_INJECT",
         ),
         (
             vec!["--json", "dm", "send", "@", "--body", "Hi!"],
+            "INVALID_INPUT",
             "<unknown>",
         ),
         (
             vec!["--json", "dm", "send", "agt_1", "--body", "Hi!"],
+            "INVALID_ID_PREFIX",
             "agt_1",
         ),
         (
             vec!["--json", "dm", "send", "foo_SECRET_TOKEN", "--body", "Hi!"],
+            "INVALID_ID_PREFIX",
             "foo_SECRET_TOKEN",
         ),
         (
             vec!["--json", "dm", "read", "foo_SECRET_TOKEN"],
+            "INVALID_ID_PREFIX",
             "foo_SECRET_TOKEN",
         ),
     ] {
         let out = run_hgy(&home, &server_url, None, None, None, &args).await;
-        let err = parse_err(&out);
+        let err = parse_err_with_code(&out, 2);
         let raw_stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(err["code"].as_str(), Some("INVALID_ID_PREFIX"), "{args:?}");
+        assert_eq!(err["code"].as_str(), Some(expected_code), "{args:?}");
         assert!(
             !raw_stderr.contains(forbidden) && !raw_stderr.contains("<unknown>"),
             "forbidden token `{forbidden}` or `<unknown>` leaked for {args:?}:\n{raw_stderr}"
@@ -956,11 +927,14 @@ async fn hgy_inbox_renders_on_group_member_joined_plain_and_fenced() {
     let grp_named = format_typed_id(IdKind::Channel, 43_101);
     let grp_unnamed = format_typed_id(IdKind::Channel, 43_102);
 
+    let dm_request_posts = Arc::new(AtomicUsize::new(0));
     let (state_tx, state_rx) = watch::channel(MockState {
         inbox_items: Vec::new(),
         peer_profile: None,
         self_profile: None,
         dms: Vec::new(),
+        dms_unavailable: false,
+        dm_request_posts: Arc::clone(&dm_request_posts),
     });
     let hits = Arc::new(AtomicUsize::new(0));
     let (server_url, stop_tx, mut tasks) = spawn_mock_server(state_rx, Arc::clone(&hits)).await;

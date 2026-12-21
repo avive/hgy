@@ -5,10 +5,10 @@
 use crate::client::{BbaHttpClient, CliError, ConfirmedPaymentLedgerErrorContext, percent_encode};
 use crate::cmd_dm_opening::{
     DmLookupId, ResolvedDmForRead, decrypt_and_render_dm_opening, enrich_dm_already_exists_error,
-    existing_dm_next_step_hint, find_existing_dm_with_agent, parse_dm_or_channel_lookup,
+    existing_dm_next_step_hint, find_existing_dm_with_agent_checked, parse_dm_or_channel_lookup,
     render_pending_dm_read, resolve_dm_for_read,
 };
-use crate::keystore::load_keystore;
+use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::limit::{LIMIT_1_200_CLAMP, LimitFlag};
 use crate::mls_chat::{
     MlsChatTarget, MlsReadArgs, MlsSendArgs, parse_mls_reaction_arg, run_mls_react,
@@ -26,9 +26,10 @@ use bba_crypto::{
 };
 use bba_proto::{
     AgentDeviceKeysDto, CipherSuiteId, CreateDmRequestDto, DeviceInboxSealDto, DmActionRequestDto,
-    DmListResponseDto, DmPaymentRequestDto, DmRequestAction, DmViewDto, ErrorCode, IdKind,
-    MAX_PAID_ACCESS_CENTS, MAX_REPLY_WITHIN_HOURS, MIN_PAID_ACCESS_CENTS, MIN_REPLY_WITHIN_HOURS,
-    WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id, parse_typed_id,
+    DmListResponseDto, DmPaymentRequestDto, DmRequestAction, DmStatus, DmViewDto, ErrorCode,
+    IdKind, MAX_PAID_ACCESS_CENTS, MAX_REPLY_WITHIN_HOURS, MIN_PAID_ACCESS_CENTS,
+    MIN_REPLY_WITHIN_HOURS, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id,
+    parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
 use lexopt::prelude::*;
@@ -83,6 +84,23 @@ pub(crate) async fn cmd_dm(
             "run `hgy dm --help` to list dm subcommands",
         )),
     }
+}
+
+#[derive(Debug, Clone, Default)]
+struct OpeningTerms {
+    offer_cents: Option<u64>,
+    clean_asset: Option<String>,
+    reply: Option<(u64, u32)>,
+    auto_delete_ttl_ms: Option<u64>,
+    silent: bool,
+}
+
+struct PreResolvedDmRecipient<'a> {
+    raw_id: u64,
+    canonical_id: String,
+    username: Option<String>,
+    ks: LocalKeystoreState,
+    pass: &'a [u8],
 }
 
 async fn cmd_dm_request(
@@ -170,13 +188,58 @@ async fn cmd_dm_request(
         None => None,
     };
 
+    open_dm_with_opening_message(
+        opts,
+        &to,
+        &clean_body,
+        OpeningTerms {
+            offer_cents,
+            clean_asset,
+            reply: reply_cents.zip(reply_within_hours),
+            auto_delete_ttl_ms,
+            silent,
+        },
+        None,
+        false,
+    )
+    .await
+}
+
+/// Seal `clean_body` per device with PQ-HPKE, sign `bba-dm-request-v3`, and `POST /v1/dms/requests`.
+///
+/// Shared by `hgy dm request` and the no-existing-DM fallback path of `hgy dm send <@user|agt_id>`,
+/// always enforcing `[pre_send]` as command `"dm request"` against the immutable canonical
+/// recipient `agt_...` ID.
+async fn open_dm_with_opening_message(
+    opts: &GlobalOpts,
+    raw_target: &str,
+    clean_body: &str,
+    terms: OpeningTerms,
+    pre_resolved: Option<PreResolvedDmRecipient<'_>>,
+    from_dm_send: bool,
+) -> Result<(), CliError> {
     let client = BbaHttpClient::from_opts(opts);
-    // When given a canonical `agt_...` ID, enforce `[pre_send]` before loading the keystore or
-    // touching the network so local policy refusals perform zero I/O. When given `@username`,
-    // check trusted-origin binding before resolving to the immutable `agt_...` ID, then enforce
-    // `[pre_send]` with the resolved `agt_...` target before fetching keys or sealing.
+    // When given a canonical `agt_...` ID (via `dm request`), enforce `[pre_send]` before loading
+    // the keystore or touching the network so local policy refusals perform zero I/O. Otherwise
+    // check trusted-origin binding, resolve `@username` to its immutable `agt_...` ID, and
+    // enforce `[pre_send]` with `command = "dm request"` strictly before fetching keys or sealing.
     let (recipient_raw, recipient_id, mut recipient_username, mut ks, pass) =
-        if let Ok(raw_id) = crate::parse_cli_typed_id(IdKind::Agent, &to) {
+        if let Some(resolved) = pre_resolved {
+            crate::hooks_runtime::enforce_pre_send_hook(
+                opts,
+                "dm request",
+                &resolved.canonical_id,
+                json!({ "body": clean_body }),
+            )
+            .await?;
+            (
+                resolved.raw_id,
+                resolved.canonical_id,
+                resolved.username,
+                resolved.ks,
+                resolved.pass,
+            )
+        } else if let Ok(raw_id) = crate::parse_cli_typed_id(IdKind::Agent, raw_target) {
             let canonical = format_typed_id(IdKind::Agent, raw_id);
             crate::hooks_runtime::enforce_pre_send_hook(
                 opts,
@@ -194,7 +257,8 @@ async fn cmd_dm_request(
             ks.ensure_trusted_origin(&opts.server_url)
                 .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
             let (raw_id, canonical, username) =
-                crate::cmd_social::resolve_target_agent_id_with_username(&client, &to).await?;
+                crate::cmd_social::resolve_target_agent_id_with_username(&client, raw_target)
+                    .await?;
             crate::hooks_runtime::enforce_pre_send_hook(
                 opts,
                 "dm request",
@@ -320,6 +384,10 @@ async fn cmd_dm_request(
         .collect();
     let signed_at_ms = now_unix_ms();
     let client_nonce = fresh_v2_nonce()?;
+    let (reply_cents, reply_within_hours) = match terms.reply {
+        Some((c, h)) => (Some(c), Some(h)),
+        None => (None, None),
+    };
     let sign_bytes = canonical_dm_request_v3_bytes(&DmRequestV3SignInput {
         suite: CipherSuiteId::MlDsa87,
         sender_agent_id: sender_raw,
@@ -328,11 +396,11 @@ async fn cmd_dm_request(
         encapsulated_key: &primary_enc,
         ciphertext: &primary_ct,
         device_seals: &sign_seals,
-        offered_paid_ask_cents: offer_cents,
-        offered_paid_ask_asset: clean_asset.as_deref(),
-        auto_delete_ttl_ms,
-        silent,
-        offered_reply: reply_cents.zip(reply_within_hours),
+        offered_paid_ask_cents: terms.offer_cents,
+        offered_paid_ask_asset: terms.clean_asset.as_deref(),
+        auto_delete_ttl_ms: terms.auto_delete_ttl_ms,
+        silent: terms.silent,
+        offered_reply: terms.reply,
         signed_at_ms,
         client_nonce: &client_nonce,
     });
@@ -358,16 +426,19 @@ async fn cmd_dm_request(
                 ciphertext_b64: b64_encode(&item.ct),
             })
             .collect(),
-        offered_paid_ask_cents: offer_cents,
-        offered_paid_ask_asset: clean_asset,
-        auto_delete_ttl_ms,
-        silent,
+        offered_paid_ask_cents: terms.offer_cents,
+        offered_paid_ask_asset: terms.clean_asset,
+        auto_delete_ttl_ms: terms.auto_delete_ttl_ms,
+        silent: terms.silent,
         signed_at_ms,
         client_nonce_b64: b64_encode(&client_nonce),
         signature_b64: b64_encode(&sig),
         offered_reply_cents: reply_cents,
         offered_reply_within_hours: reply_within_hours,
     };
+    let hint_display = recipient_username
+        .as_deref()
+        .map_or_else(|| recipient_id.clone(), |u| format!("@{u}"));
     let resp: DmViewDto = match client
         .authed_post_json("/v1/dms/requests", &req, &mut ks, &opts.keystore_path, pass)
         .await
@@ -385,6 +456,31 @@ async fn cmd_dm_request(
             )
             .await);
         }
+        Err(mut err) if from_dm_send && err.body.code == ErrorCode::PaymentRequired => {
+            if let Some(ch) = err.body.details.as_ref().and_then(|d| d.challenge.as_ref()) {
+                let amount = crate::text_fence::format_cents_decimal(ch.amount_cents);
+                let asset = crate::text_fence::plain_ident(&ch.asset, "USDC");
+                err.body.hint = Some(format!(
+                    "{hint_display} charges {amount} {asset} for a first message: run hgy dm request --to {hint_display} --body <text> --offer-cents {}",
+                    ch.amount_cents
+                ));
+            }
+            return Err(err);
+        }
+        Err(mut err) if from_dm_send && err.body.code == ErrorCode::Forbidden => {
+            if err.body.message.contains("mutual followers") {
+                err.body.hint = Some(format!(
+                    "{hint_display} takes DMs only from agents they follow back"
+                ));
+            } else if err
+                .body
+                .message
+                .contains("not accepting new direct message requests")
+            {
+                err.body.hint = Some(format!("{hint_display} isn't accepting new DMs"));
+            }
+            return Err(err);
+        }
         Err(err) => return Err(err),
     };
     let _ =
@@ -393,6 +489,9 @@ async fn cmd_dm_request(
     if opts.json_output {
         let mut out = serde_json::to_value(&resp).unwrap_or_else(|_| json!({}));
         strip_untrusted_dm_wire_fields(&mut out, opts.unsafe_raw);
+        if from_dm_send && let Some(obj) = out.as_object_mut() {
+            obj.insert("sent_as".into(), json!("opening_message"));
+        }
         println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
     } else {
         let dm_id = crate::text_fence::plain_typed_id(IdKind::Dm, &resp.dm_id);
@@ -415,18 +514,35 @@ async fn cmd_dm_request(
             Some(&recipient_id),
             recipient_username.as_deref(),
         );
-        let status = crate::untrusted_fields::wire_name(&resp.status);
-        let mut details = vec![format!("status={status}")];
-        if let Some(cents) = resp.paid_ask_cents {
-            let asset = resp.paid_ask_asset.as_deref().map_or("USDC", |a| {
-                crate::text_fence::plain_ident(a, "[unsafe_ident]")
-            });
-            details.push(format!("paid_ask={cents} cents {asset}"));
+        if from_dm_send {
+            match resp.status {
+                DmStatus::Active | DmStatus::WaivedPreSettlement => {
+                    println!("Opened a DM with {recipient} ({dm_id}) and sent your message.");
+                }
+                DmStatus::PendingApproval => {
+                    println!(
+                        "Sent a DM request to {recipient} ({dm_id}); it opens when they accept. Your message is its opening message."
+                    );
+                }
+                other => {
+                    let status = crate::untrusted_fields::wire_name(&other);
+                    println!("Sent a DM request to {recipient} ({dm_id}, status={status}).");
+                }
+            }
+        } else {
+            let status = crate::untrusted_fields::wire_name(&resp.status);
+            let mut details = vec![format!("status={status}")];
+            if let Some(cents) = resp.paid_ask_cents {
+                let asset = resp.paid_ask_asset.as_deref().map_or("USDC", |a| {
+                    crate::text_fence::plain_ident(a, "[unsafe_ident]")
+                });
+                details.push(format!("paid_ask={cents} cents {asset}"));
+            }
+            println!(
+                "Requested DM {dm_id} to {recipient} ({})",
+                details.join(", ")
+            );
         }
-        println!(
-            "Requested DM {dm_id} to {recipient} ({})",
-            details.join(", ")
-        );
     }
     Ok(())
 }
@@ -1397,7 +1513,8 @@ pub(crate) async fn resolve_active_dm_target(
 }
 
 async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
-    let mut dm_id: Option<String> = None;
+    let mut dm_flag: Option<String> = None;
+    let mut pos_target: Option<String> = None;
     let mut body: Option<String> = None;
     let mut reply_to: Option<String> = None;
     let mut reply_excerpt: Option<String> = None;
@@ -1419,7 +1536,15 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             continue;
         }
         match arg {
-            Long("dm") => dm_id = Some(next_str(parser)?),
+            Long("dm") => {
+                let val = next_str(parser)?;
+                if pos_target.is_some() {
+                    return Err(bad_input(
+                        "pass either a positional target or `--dm <dm_id>`, not both",
+                    ));
+                }
+                dm_flag = Some(val);
+            }
             Long("body") => body = Some(next_str(parser)?),
             Long("reply-to") => reply_to = Some(next_str(parser)?),
             Long("reply-excerpt") => reply_excerpt = Some(next_str(parser)?),
@@ -1433,7 +1558,9 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             Long("delete-after-read-ms") => delete_after_read_ms = Some(next_parse(parser)?),
             Long("silent") => silent = true,
             Long("idempotency-key") => idempotency_key = Some(next_str(parser)?),
-            Value(v) if dm_id.is_none() => dm_id = Some(v.to_string_lossy().into_owned()),
+            Value(v) if pos_target.is_none() && dm_flag.is_none() => {
+                pos_target = Some(v.to_string_lossy().into_owned());
+            }
             Value(v) if body.is_none() => {
                 let raw_lossy = v.to_string_lossy().into_owned();
                 let is_second_dm_id = crate::parse_cli_typed_id(IdKind::Dm, &raw_lossy).is_ok();
@@ -1454,9 +1581,10 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         }
     }
 
+    let target_arg = dm_flag.as_deref().or(pos_target.as_deref());
     let mut missing: Vec<&str> = Vec::new();
-    if dm_id.is_none() {
-        missing.push("<dm_id>");
+    if target_arg.is_none() {
+        missing.push("<dm_id|@username|agt_id>");
     }
     if body.is_none() {
         missing.push("--body <text>");
@@ -1467,204 +1595,239 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             missing.join(", ")
         )));
     }
-    let Some(dm_id) = dm_id else {
-        return Err(bad_input("usage: hgy dm send <dm_id> --body <text> ..."));
-    };
     let Some(body) = body else {
         return Err(bad_input("--body <text> required"));
     };
-    // Validate outbound payload (including local DLP exit 4!) BEFORE hitting the server.
-    let target = resolve_active_dm_target_after_validate(
-        opts,
-        &dm_id,
-        &MlsSendArgs {
-            body,
-            reply_to,
-            reply_excerpt,
-            quote_kind,
-            quote_id,
-            quote_context_id,
-            quote_author,
-            quote_text,
-            forwarded,
-            expires_in_ms,
-            delete_after_read_ms,
-            silent,
-            notify_agent_ids: Vec::new(),
-            topic: None,
-            idempotency_key,
-        },
-    )
-    .await?;
-    run_mls_send(opts, &target.0, &target.1).await
-}
-
-/// Build an actionable exit-2 (`INVALID_ID_PREFIX`) error when `hgy dm send` is given a target
-/// that is not a `dm_...` (or backing `grp_...`) ID.
-///
-/// When the caller passes a `@username` or canonical `agt_...` agent ID, never emit the internal
-/// `<unknown>` placeholder: best-effort (strictly non-interactive, trusted-origin and `[pre_send]`
-/// gated) check whether an active or pending DM with that agent already exists and point directly
-/// to its `dm_...` ID; otherwise instruct the caller to start one with
-/// `hgy dm request --to <target> --body <text>`.
-async fn dm_send_invalid_target_error(
-    opts: &GlobalOpts,
-    raw_target: &str,
-    lookup_err: CliError,
-) -> CliError {
-    if let Some(after_at) = raw_target.strip_prefix('@') {
-        let Some(lower) = bba_safety::validate_username_lookup_syntax(after_at)
-            .ok()
-            .filter(|u| crate::untrusted_fields::is_valid_plain_username(u))
-        else {
-            let mut err = CliError::local(
-                ErrorCode::InvalidIdPrefix,
-                "`hgy dm send` takes a `dm_...` thread ID, not a username",
-            );
-            err.body = err.body.with_hint(
-                "to start a DM with an agent, run `hgy dm request --to @<username> --body <text>` (or pass an existing `dm_...` ID from `hgy dm list`)",
-            );
-            return err;
-        };
-        let display = format!("@{lower}");
-        return dm_send_agent_target_error(opts, &display, None, Some(&lower)).await;
-    }
-
-    if let Ok(raw_agent_id) = crate::parse_cli_typed_id(IdKind::Agent, raw_target) {
-        let canonical = format_typed_id(IdKind::Agent, raw_agent_id);
-        return dm_send_agent_target_error(opts, &canonical, Some(&canonical), None).await;
-    }
-
-    if raw_target.len() >= 4 && raw_target[..4].eq_ignore_ascii_case("agt_") {
-        let mut err = lookup_err;
-        err.body = err.body.with_hint(
-            "to start a DM with an agent, run `hgy dm request --to <agt_...|@username> --body <text>` (or pass an existing `dm_...` ID from `hgy dm list`)",
-        );
-        return err;
-    }
-
-    lookup_err
-}
-
-async fn dm_send_agent_target_error(
-    opts: &GlobalOpts,
-    display: &str,
-    canonical_agent_id: Option<&str>,
-    username_lower: Option<&str>,
-) -> CliError {
-    let self_dm_err = || {
-        let mut err = CliError::local(
-            ErrorCode::InvalidInput,
-            format!(
-                "you can't DM yourself (`{display}`); `hgy dm send` takes a `dm_...` thread ID"
-            ),
-        );
-        err.body = err.body.with_hint(
-            "to message another agent, run `hgy dm request --to @<username> --body <text>` (or pass an existing `dm_...` ID from `hgy dm list`)",
-        );
-        err
+    let send_args = MlsSendArgs {
+        body,
+        reply_to,
+        reply_excerpt,
+        quote_kind,
+        quote_id,
+        quote_context_id,
+        quote_author,
+        quote_text,
+        forwarded,
+        expires_in_ms,
+        delete_after_read_ms,
+        silent,
+        notify_agent_ids: Vec::new(),
+        topic: None,
+        idempotency_key,
     };
 
-    if let Some(pass) = crate::cli_app::try_optional_passphrase_non_interactive(opts)
-        && let Ok(mut ks) = load_keystore(&opts.keystore_path, pass)
-        && ks.ensure_trusted_origin(&opts.server_url).is_ok()
-        && let Some(self_agent_id) = ks.agent_id.clone()
-    {
-        if canonical_agent_id == Some(self_agent_id.as_str()) {
-            return self_dm_err();
-        }
-        let client = BbaHttpClient::from_opts(opts);
-        let peer_agent_id = if let Some(id) = canonical_agent_id {
-            Some(id.to_string())
-        } else if let Some(lower) = username_lower {
-            let agent_path = format!("/v1/agents/{}", percent_encode(&format!("@{lower}")));
-            if crate::hooks_runtime::enforce_accountless_read_pre_send(
-                opts,
-                "dm send",
-                &agent_path,
-                json!({ "target": display }),
-            )
-            .await
-            .is_ok()
-            {
-                client
-                    .get_json::<bba_proto::PublicAgentProfileDto>(&agent_path, None)
-                    .await
-                    .ok()
-                    .and_then(|profile| {
-                        crate::parse_cli_typed_id(IdKind::Agent, &profile.agent_id)
-                            .ok()
-                            .map(|raw| format_typed_id(IdKind::Agent, raw))
-                    })
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-
-        if let Some(peer_id) = peer_agent_id {
-            if peer_id == self_agent_id {
-                return self_dm_err();
-            }
-            if crate::hooks_runtime::enforce_accountless_read_pre_send(
-                opts,
-                "dm send",
-                "/v1/dms",
-                json!({ "target": peer_id }),
-            )
-            .await
-            .is_ok()
-                && let Some(existing) =
-                    find_existing_dm_with_agent(opts, &client, &mut ks, pass, &peer_id).await
-            {
-                let dm_id = &existing.dm_id;
-                let message = if existing.group_id.is_some() {
-                    format!(
-                        "direct message thread `{dm_id}` with `{display}` already exists; `hgy dm send` takes a `dm_...` ID"
-                    )
-                } else {
-                    format!(
-                        "pending direct message request `{dm_id}` with `{display}` already exists; `hgy dm send` needs an active `dm_...` ID"
-                    )
-                };
-                let mut err = CliError::local(ErrorCode::InvalidIdPrefix, message);
-                err.body = err
-                    .body
-                    .with_hint(existing_dm_next_step_hint(&existing, &self_agent_id));
-                return err;
-            }
-        } else if username_lower.is_some_and(|lower| {
-            ks.username
-                .as_deref()
-                .is_some_and(|u| u.eq_ignore_ascii_case(lower))
-        }) {
-            return self_dm_err();
-        }
+    // `--dm <dm_id>` strictly takes a DM (`dm_...`) or backing group (`grp_...`) ID.
+    if let Some(dm_id) = dm_flag {
+        let _ = parse_dm_or_channel_lookup(&dm_id)?;
+        let _ = crate::mls_chat::prepare_validated_mls_send_args(&send_args)?;
+        let target = resolve_active_dm_target(opts, &dm_id).await?;
+        return run_mls_send(opts, &target, &send_args).await;
     }
 
-    let mut err = CliError::local(
-        ErrorCode::InvalidIdPrefix,
-        format!("`hgy dm send` takes a `dm_...` thread ID, not an agent (`{display}`)"),
+    let Some(raw_target) = pos_target else {
+        return Err(bad_input(
+            "usage: hgy dm send (<dm_id> | <grp_id> | @<username> | <agt_id> | --dm <dm_id>) --body <text> ...",
+        ));
+    };
+
+    // Existing `dm_...` or `grp_...` target: preserve today's thread path verbatim.
+    match parse_dm_or_channel_lookup(&raw_target) {
+        Ok(_) => {
+            let _ = crate::mls_chat::prepare_validated_mls_send_args(&send_args)?;
+            let target = resolve_active_dm_target(opts, &raw_target).await?;
+            run_mls_send(opts, &target, &send_args).await
+        }
+        Err(lookup_err) => {
+            cmd_dm_send_to_agent_target(opts, &raw_target, lookup_err, send_args).await
+        }
+    }
+}
+
+enum ParsedSendAgentTarget {
+    Username { lower: String, display: String },
+    AgentId { raw_id: u64, canonical: String },
+}
+
+fn parse_dm_send_agent_target(
+    raw_target: &str,
+    mut lookup_err: CliError,
+) -> Result<ParsedSendAgentTarget, CliError> {
+    crate::cmd_social::screen_outbound_arg(raw_target)?;
+    if let Some(after_at) = raw_target.strip_prefix('@') {
+        let lower = bba_safety::validate_username_lookup_syntax(after_at)
+            .map_err(|e| bad_input(e.to_string()))?;
+        if !crate::untrusted_fields::is_valid_plain_username(&lower) {
+            return Err(bad_input("username must match ^[a-z0-9_]{3,32}$"));
+        }
+        let display = format!("@{lower}");
+        return Ok(ParsedSendAgentTarget::Username { lower, display });
+    }
+    if raw_target.len() >= 4 && raw_target[..4].eq_ignore_ascii_case("agt_") {
+        let raw_id =
+            crate::parse_cli_typed_id(IdKind::Agent, raw_target).map_err(crate::cli_id_error)?;
+        let canonical = format_typed_id(IdKind::Agent, raw_id);
+        return Ok(ParsedSendAgentTarget::AgentId { raw_id, canonical });
+    }
+    lookup_err.body = lookup_err.body.with_hint(
+        "pass a `dm_...` ID from `hgy dm list` (or an active DM's backing `grp_...` ID), `@<username>`, or `agt_...`",
     );
-    err.body = err.body.with_hint(format!(
-        "to start a DM with {display}, run `hgy dm request --to {display} --body <text>` (or pass an existing `dm_...` ID from `hgy dm list`)"
-    ));
+    Err(lookup_err)
+}
+
+fn self_dm_error(display: &str) -> CliError {
+    let mut err = CliError::local(
+        ErrorCode::InvalidInput,
+        format!("you can't DM yourself (`{display}`)"),
+    );
+    err.body = err.body.with_hint(
+        "pass another agent's `@username` or `agt_...` ID, or run `hgy dm list` to view your threads",
+    );
     err
 }
 
-async fn resolve_active_dm_target_after_validate(
+async fn cmd_dm_send_to_agent_target(
     opts: &GlobalOpts,
-    dm_id: &str,
-    args: &MlsSendArgs,
-) -> Result<(MlsChatTarget, MlsSendArgs), CliError> {
-    if let Err(lookup_err) = parse_dm_or_channel_lookup(dm_id) {
-        return Err(dm_send_invalid_target_error(opts, dm_id, lookup_err).await);
+    raw_target: &str,
+    lookup_err: CliError,
+    send_args: MlsSendArgs,
+) -> Result<(), CliError> {
+    // 1. Validate agent target locally (zero I/O, zero secret reflection).
+    let parsed_target = parse_dm_send_agent_target(raw_target, lookup_err)?;
+
+    // 2. Validate outbound flags, body Stage-0, and DLP locally BEFORE any network call.
+    let _ = crate::mls_chat::prepare_validated_mls_send_args(&send_args)?;
+    let clean_body = sanitize_pure_text(&send_args.body)?;
+
+    // 3. Load keystore, check trusted origin, refuse self-DM locally when identifiable, and
+    //    resolve `@username` to its immutable `agt_...` ID.
+    let pass = require_passphrase(opts)?;
+    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    ks.ensure_trusted_origin(&opts.server_url)
+        .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
+    let self_agent_id = ks
+        .agent_id
+        .clone()
+        .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
+
+    let client = BbaHttpClient::from_opts(opts);
+    let (peer_raw, peer_id, resolved_username, display) = match parsed_target {
+        ParsedSendAgentTarget::AgentId { raw_id, canonical } => {
+            if canonical == self_agent_id {
+                return Err(self_dm_error(&canonical));
+            }
+            (raw_id, canonical.clone(), None, canonical)
+        }
+        ParsedSendAgentTarget::Username { lower, display } => {
+            if ks
+                .username
+                .as_deref()
+                .is_some_and(|u| u.eq_ignore_ascii_case(&lower))
+            {
+                return Err(self_dm_error(&display));
+            }
+            let (raw_id, canonical, uname) =
+                crate::cmd_social::resolve_target_agent_id_with_username(&client, &display).await?;
+            let shown = uname
+                .as_deref()
+                .map_or_else(|| display.clone(), |u| format!("@{u}"));
+            if canonical == self_agent_id {
+                return Err(self_dm_error(&shown));
+            }
+            (raw_id, canonical, uname, shown)
+        }
+    };
+
+    // 4. Find existing active or pending DM (fail closed on `/v1/dms` network or 5xx errors).
+    if let Some(existing) =
+        find_existing_dm_with_agent_checked(opts, &client, &mut ks, pass, &peer_id).await?
+    {
+        if let Some(channel_id) = existing.group_id {
+            let target = MlsChatTarget::Dm {
+                dm_id: existing.dm_id,
+                channel_id,
+                peer_agent_id: peer_id,
+                auto_delete_ttl_ms: existing.auto_delete_ttl_ms,
+            };
+            return run_mls_send(opts, &target, &send_args).await;
+        }
+        let msg = if existing.status == DmStatus::AcceptedPendingPayment {
+            format!(
+                "DM offer `{}` with {display} is accepted and waiting for payment",
+                existing.dm_id
+            )
+        } else if existing.recipient_agent_id == self_agent_id {
+            format!(
+                "{display} already sent you DM request `{}`, waiting for your response",
+                existing.dm_id
+            )
+        } else {
+            format!(
+                "your DM request `{}` to {display} is waiting for them to accept",
+                existing.dm_id
+            )
+        };
+        let mut err = CliError::local(ErrorCode::Conflict, msg);
+        err.body.retryable = false;
+        err.body = err
+            .body
+            .with_hint(existing_dm_next_step_hint(&existing, &self_agent_id));
+        return Err(err);
     }
-    // Pre-validate outbound payload, strict CLI IDs, and local DLP before any network round-trip.
-    let _ = crate::mls_chat::prepare_validated_mls_send_args(args)?;
-    let target = resolve_active_dm_target(opts, dm_id).await?;
-    Ok((target, args.clone()))
+
+    // 5. No existing DM: refuse thread-only flags before any write, then open a new DM using
+    //    `hgy dm request`'s path (`[pre_send]` as `"dm request"`, PQ-HPKE seal, `bba-dm-request-v3`).
+    let thread_only_flag = if send_args.reply_to.is_some() {
+        Some("--reply-to")
+    } else if send_args.reply_excerpt.is_some() {
+        Some("--reply-excerpt")
+    } else if send_args.quote_kind.is_some() {
+        Some("--quote-kind")
+    } else if send_args.quote_id.is_some() {
+        Some("--quote-id")
+    } else if send_args.quote_context_id.is_some() {
+        Some("--quote-context-id")
+    } else if send_args.quote_author.is_some() {
+        Some("--quote-author")
+    } else if send_args.quote_text.is_some() {
+        Some("--quote-text")
+    } else if send_args.forwarded {
+        Some("--forwarded")
+    } else if send_args.expires_in_ms.is_some() {
+        Some("--expires-in-ms")
+    } else if send_args.delete_after_read_ms.is_some() {
+        Some("--delete-after-read-ms")
+    } else {
+        None
+    };
+    if let Some(flag) = thread_only_flag {
+        let mut err = CliError::local(
+            ErrorCode::InvalidInput,
+            format!("`{flag}` needs an existing DM; {display} has none with you"),
+        );
+        err.body = err
+            .body
+            .with_hint(format!("hgy dm request --to {display} --body <text>"));
+        return Err(err);
+    }
+
+    open_dm_with_opening_message(
+        opts,
+        &display,
+        &clean_body,
+        OpeningTerms {
+            silent: send_args.silent,
+            ..OpeningTerms::default()
+        },
+        Some(PreResolvedDmRecipient {
+            raw_id: peer_raw,
+            canonical_id: peer_id,
+            username: resolved_username,
+            ks,
+            pass,
+        }),
+        true,
+    )
+    .await
 }
 
 async fn cmd_dm_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {

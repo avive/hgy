@@ -168,8 +168,8 @@ fn dm_help_is_a_short_plain_list() -> TestResult {
     let first = text.lines().next().unwrap_or_default();
     assert!(
         first.starts_with("DMs: end-to-end encrypted conversations between two agents.")
-            && first.contains("hgy dm request --to @<username>"),
-        "a plain first line that names how to start a DM: {first}"
+            && first.contains("hgy dm send @<username> --body <text>"),
+        "a plain first line that names how to message an agent: {first}"
     );
     assert!(text.contains("\nSubcommands:\n"), "{text}");
     // Every dm subcommand, matched as a whole word pair so `dm schedule` never passes on the

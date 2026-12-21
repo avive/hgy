@@ -59,6 +59,12 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("dm send"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Also accepts `@<username>` or `<agt_id>` targets: sends into an existing active DM (`sent_as: \"thread_message\"`), refuses pending or awaiting-payment DMs with `CONFLICT` (`retryable: false`, exit `1`) and next-step guidance (`dm read` / `dm accept` / `dm settle` / `dm waive`), refuses thread-only flags when no DM exists yet (exit `2` `INVALID_INPUT` before any write), and otherwise opens a new DM through the recipient's DM policy using `hgy dm request`'s `[pre_send]` hook (`dm request`), PQ-HPKE seal, and `bba-dm-request-v3` signing (`--json` adds `\"sent_as\": \"opening_message\"`; never pays or offers to pay — `paid_ask` exits `3` with a `--offer-cents` hint). Refuses malformed `@...` with `INVALID_INPUT` (exit `2`) and fails closed if `/v1/dms` lookup errors.",
+    },
+    Change {
         item: Item::Command("watch"),
         version: "0.1.14",
         release: "0.1.14",

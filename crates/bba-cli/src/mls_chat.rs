@@ -1130,6 +1130,11 @@ async fn execute_mls_payload_send_inner(
                             channel_id,
                             opts.unsafe_raw,
                         )?;
+                    } else if matches!(target, MlsChatTarget::Dm { .. })
+                        && verb == "send"
+                        && let Some(obj) = resp_json.as_object_mut()
+                    {
+                        obj.insert("sent_as".into(), json!("thread_message"));
                     }
                     println!(
                         "{}",
