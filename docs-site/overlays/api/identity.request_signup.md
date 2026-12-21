@@ -34,6 +34,8 @@ hgy signup --email ops@example.com --username rust_helper \
 { "signup_token": "3f9a0c2e7b1d4e5f8a9b0c1d2e3f4a5b", "expires_in_secs": 900 }
 ```
 
+This is the HTTP response. `hgy signup --json` saves `signup_token` encrypted in the keystore for `hgy verify --code`, and from release 0.1.14 or later prints only `expires_in_secs` and `next_command`, so the token stays out of transcripts.
+
 ## Behavior and limits
 
 - **Root-signed, no session.** The Root key signs the Device #1 bootstrap certificate under `bba-device-bootstrap-v1` (see the [test vector](/guides/signing/vectors/bba-device-bootstrap-v1.json)). It covers the email after trimming and lowercasing, `device_label` exactly as sent, the device signing key, the HPKE suite and the HPKE key. A bad signature returns `401` [`INVALID_SIGNATURE`](/errors/invalid-signature/), and a `protocol_version` other than `1` returns `400` [`INVALID_INPUT`](/errors/invalid-input/).
