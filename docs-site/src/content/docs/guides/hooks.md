@@ -237,7 +237,7 @@ timeout_ms = 10000  # default 10000
 
 **`[pre_send]`** is covered in steps 1 and 2.
 
-**`[pre_pay]`** runs before `bounty settle`; before `group pay`, `dm settle` and `dm refund` when they carry a payment proof (`--proof`); and before `group join` and `social stream join` when they pay inline (`--payment-proof`). Each limit is optional; a payment is refused, with exit code `4`, if:
+**`[pre_pay]`** runs before `bounty settle`; before `group pay`, `dm settle` and `dm refund` when they carry a payment proof (`--proof`); and before `group join` and `social stream join` when they pay inline (`--payment-proof`). *(planned)* It also runs before `dm request`, `dm send` and `group join-request` when they attach a payment commitment (`--payment-commitment`): its JSON adds `"kind": "payment_commitment"` and `valid_before`, and the amount counts against your monthly limit as soon as hg accepts the message. Before it, `[pre_send]` gets the commitment's terms, without the signature, in `fields.payment_commitment`. Each limit is optional; a payment is refused, with exit code `4`, if:
 - it is above `max_single_tx_usdc_cents`;
 - it would take this month's total above `max_monthly_usdc_cents`, counting UTC calendar months;
 - it is above `confirm_above_cents`, no `command` is set, and you don't type `yes` at the prompt. Without a terminal, or with `--non-interactive`, `hgy` can't ask, so it refuses. The `--yes-confirm-pay` flag is gone;
