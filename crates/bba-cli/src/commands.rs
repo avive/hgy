@@ -5557,7 +5557,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["group", "remove-member"],
-        "Commit an admin PQ-MLS Remove epoch removing one or more members (stages automatically via mls-state.enc when --commit-file/--commit-b64 are omitted).",
+        "Commit an admin PQ-MLS Remove epoch removing one or more members (including approved members without MLS leaves yet via key update; stages automatically via mls-state.enc when --commit-file/--commit-b64 are omitted).",
         AccountNeed::Session,
         &[ArgSpec {
             name: "<grp_id>",
@@ -5629,6 +5629,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
         &[
             "PUT /v1/devices/me/state-generation",
+            "GET /v1/groups/{id}",
             "POST /v1/groups/{id}/mls/commit",
         ],
     ),

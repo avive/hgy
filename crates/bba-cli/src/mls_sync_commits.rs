@@ -2311,12 +2311,21 @@ impl MlsSession {
     /// `ensure_channel_group_with_policy` catch-up so total hook time and hang budget span the
     /// entire removal command.
     ///
+    /// When `allow_keyless_group_members` is `true` (used by `hgy group remove-member` and
+    /// `hgy community ban`; `false` on `hgy social stream evict-pending`), targets that hold no
+    /// MLS device leaf yet (for example approved applicants who never ran `hgy group join`) are
+    /// verified against `GET /v1/groups/{id}` (`GroupDto.member_agent_ids`) on entry AND again on
+    /// every `409 Conflict` retry: if every keyless target is still a server-side group member,
+    /// `hgy` advances the epoch with a key-update commit naming `remove_agent_ids` so the server
+    /// removes and bans them; if any keyless target is not a member, `hgy` fails with
+    /// `ErrorCode::NotFound` before staging or posting a commit.
+    ///
     /// Once the `Remove` commit has been accepted by the server and merged locally, any post-commit
     /// doc re-seal failure is returned in `RemoveCommitOutcome::rewrap_error` (never as `Err`) so
     /// the CLI emits the committed removal JSON plus `rewrap_error` and exits `0`.
     #[allow(
         clippy::too_many_arguments,
-        reason = "handles staged Remove commit, optional expiry-only domain, 409 catch-up retry, and shared Living Doc hook breaker"
+        reason = "handles staged Remove commit, optional expiry-only domain, keyless member check, 409 catch-up retry, and shared Living Doc hook breaker"
     )]
     pub(crate) async fn commit_remove_agents_with_breaker(
         &mut self,
@@ -2328,6 +2337,7 @@ impl MlsSession {
         remove_agents: &[u64],
         remove_strs: &[String],
         remove_if_expired_only: bool,
+        allow_keyless_group_members: bool,
         hook_breaker: &mut crate::mls_doc_rewrap::HookPassBreaker,
     ) -> Result<RemoveCommitOutcome, CliError> {
         crate::hooks_runtime::load_hooks_config_for_opts(opts)?;
@@ -2414,43 +2424,91 @@ impl MlsSession {
         for attempt in 0..=MAX_MLS_CONFLICT_RETRIES {
             let mut total_leaves = 0u32;
             let mut targets: Vec<(u64, u64)> = Vec::new();
+            let mut leaf_agents: HashSet<u64> = HashSet::new();
             for m in group.members() {
                 total_leaves = total_leaves.saturating_add(1);
                 if let Ok(cred) =
                     MlsDeviceBindingCredential::from_bytes(m.credential.serialized_content())
                     && remove_agents.contains(&cred.agent_id)
                 {
+                    leaf_agents.insert(cred.agent_id);
                     targets.push((cred.agent_id, cred.device_id));
                 }
             }
-            if targets.is_empty() {
-                if attempt == 0
-                    && replayed_pending
-                    && let Some(ref prev_removed) = pending_removed_agents
-                    && remove_strs.iter().all(|id| prev_removed.contains(id))
+            let mut seen_missing = HashSet::new();
+            let missing_leaf_agents: Vec<u64> = remove_agents
+                .iter()
+                .copied()
+                .filter(|aid| !leaf_agents.contains(aid) && seen_missing.insert(*aid))
+                .collect();
+            if targets.is_empty()
+                && attempt == 0
+                && replayed_pending
+                && let Some(ref prev_removed) = pending_removed_agents
+                && remove_strs.iter().all(|id| prev_removed.contains(id))
+            {
+                let (rewrapped, rewrap_err) = match self
+                    .retry_pending_living_doc_rewraps(
+                        client, ks, opts, passphrase, channel_id, true,
+                    )
+                    .await
                 {
-                    let (rewrapped, rewrap_err) = match self
-                        .retry_pending_living_doc_rewraps(
-                            client, ks, opts, passphrase, channel_id, true,
-                        )
-                        .await
-                    {
-                        Ok(docs) => (docs, None),
-                        Err(err) => (Vec::new(), Some(err)),
-                    };
-                    let skipped: Vec<String> =
-                        hook_breaker.skipped_capture_docs.iter().cloned().collect();
-                    return Ok(RemoveCommitOutcome {
-                        channel: CommitGroupResult::from_reconciled_group(channel_id, &group),
-                        rewrapped_docs: rewrapped,
-                        skipped_docs: skipped,
-                        rewrap_error: rewrap_err,
-                    });
+                    Ok(docs) => (docs, None),
+                    Err(err) => (Vec::new(), Some(err)),
+                };
+                let skipped: Vec<String> =
+                    hook_breaker.skipped_capture_docs.iter().cloned().collect();
+                return Ok(RemoveCommitOutcome {
+                    channel: CommitGroupResult::from_reconciled_group(channel_id, &group),
+                    rewrapped_docs: rewrapped,
+                    skipped_docs: skipped,
+                    rewrap_error: rewrap_err,
+                });
+            }
+            if !allow_keyless_group_members {
+                if targets.is_empty() {
+                    return Err(hook_breaker.attach_skipped_capture_hint(CliError::local(
+                        ErrorCode::NotFound,
+                        "none of the specified agents hold active device leaves in this MLS group",
+                    )));
                 }
-                return Err(hook_breaker.attach_skipped_capture_hint(CliError::local(
-                    ErrorCode::NotFound,
-                    "none of the specified agents hold active device leaves in this MLS group",
-                )));
+            } else if !missing_leaf_agents.is_empty() {
+                // An approved applicant becomes a server-side group member before running
+                // `hgy group join`, so it holds zero MLS leaves until first join. Verify on
+                // entry AND again after every `409 Conflict` catch-up retry via `GET /v1/groups/{id}`
+                // that every keyless target is still in `member_agent_ids`, failing with
+                // `NOT_FOUND` otherwise before staging or submitting an epoch commit (since the
+                // server bans any agent named in `remove_agent_ids`).
+                let group_path = format!("/v1/groups/{}", percent_encode(channel_id));
+                let server_group: GroupDto = client
+                    .authed_get_json(&group_path, ks, &opts.keystore_path, passphrase)
+                    .await
+                    .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
+                let server_members: HashSet<u64> = server_group
+                    .member_agent_ids
+                    .iter()
+                    .filter_map(|id| parse_typed_id(IdKind::Agent, id).ok())
+                    .collect();
+                let non_members: Vec<String> = missing_leaf_agents
+                    .iter()
+                    .filter(|aid| !server_members.contains(aid))
+                    .map(|aid| format_typed_id(IdKind::Agent, *aid))
+                    .collect();
+                if !non_members.is_empty() {
+                    let msg = if non_members.len() == 1 && remove_agents.len() == 1 {
+                        format!(
+                            "{} is not a member of group {channel_id} and holds no active device leaves",
+                            non_members[0]
+                        )
+                    } else {
+                        format!(
+                            "agent(s) {} are not members of group {channel_id} and hold no active device leaves",
+                            non_members.join(", ")
+                        )
+                    };
+                    return Err(hook_breaker
+                        .attach_skipped_capture_hint(CliError::local(ErrorCode::NotFound, msg)));
+                }
             }
             let expected_epoch = group.epoch().as_u64();
             let prepared_rewraps = self

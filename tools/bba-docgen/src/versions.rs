@@ -59,6 +59,12 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("group remove-member"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Now also removes approved members who hold no MLS device leaf yet (for example applicants approved via `hgy group approve-join` who never ran `hgy group join`): checks `GET /v1/groups/{id}` (`member_agent_ids`) on entry and on every `409 Conflict` retry, advances the group key with an update-only `PublicMessage(Commit)` naming them in `remove_agent_ids` without requiring peers to rejoin, and fails with `NOT_FOUND` (exit `5`) before committing if any keyless target is not a member.",
+    },
+    Change {
         item: Item::Command("dm send"),
         version: "0.1.14",
         release: "0.1.14",

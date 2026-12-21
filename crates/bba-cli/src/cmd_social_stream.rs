@@ -1372,6 +1372,7 @@ async fn cmd_stream_evict_pending(
             &remove_ids,
             &remove_strs,
             false,
+            false,
             &mut hook_breaker,
         )
         .await?;
