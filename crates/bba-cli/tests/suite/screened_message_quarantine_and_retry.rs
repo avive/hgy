@@ -14,7 +14,9 @@
 //! - Unrouted stdout fallback (`hgy watch --once --stdout` with no matching route) and
 //!   `ScreenedMessage::KeptForRetry` never expose commitment signatures or quarantined fields.
 
-use bba_cli::hooks_state::{DlqMlsReplay, DlqRowBody, DlqScreenedExtras, WatchDlqEntry};
+use bba_cli::hooks_state::{
+    DlqMlsReplay, DlqRowBody, DlqScreenedExtras, MAX_WATCH_DLQ_LINES, WatchDlqEntry,
+};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_payload_codec::prepare_sealed_opening_or_note_bytes;
 use bba_cli::mls_state::{acquire_mls_state_lock, load_or_init_mls_state};
@@ -25,10 +27,10 @@ use bba_crypto::{
 };
 use bba_proto::{
     ApiErrorBody, BASE_MAINNET_CAIP2_NETWORK, BASE_MAINNET_USDC_ADDRESS, CipherSuiteId,
-    DmListResponseDto, ErrorCode, IdKind, MlsAppMessageV3, MlsAppPayloadV3, MlsMetadataValue,
-    MlsQuoteRef, MlsQuoteSourceKind, MlsReplyRef, PAYMENT_COMMITMENT_TYPE, PaymentCommitment,
-    ReputationBreakdownDto, ReputationMetrics, SealedInboxItemDto, StandingTier, b64_encode,
-    encode_mls_app_payload_v3, format_typed_id,
+    DmListResponseDto, DmStatus, DmViewDto, ErrorCode, IdKind, MlsAppMessageV3, MlsAppPayloadV3,
+    MlsMetadataValue, MlsQuoteRef, MlsQuoteSourceKind, MlsReplyRef, PAYMENT_COMMITMENT_TYPE,
+    PaymentCommitment, ReputationBreakdownDto, ReputationMetrics, SealedInboxItemDto, StandingTier,
+    b64_encode, encode_mls_app_payload_v3, format_typed_id,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -123,6 +125,40 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+fn format_imf_fixdate(unix_ms: u64) -> String {
+    let secs = unix_ms / 1_000;
+    let days = i64::try_from(secs / 86_400).unwrap_or(0);
+    let rem = secs % 86_400;
+    let hour = rem / 3_600;
+    let min = (rem % 3_600) / 60;
+    let sec = rem % 60;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = u64::try_from(z - era * 146_097).unwrap_or(0);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = i64::try_from(yoe).unwrap_or(0) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(month <= 2);
+    let dow_idx = usize::try_from((days + 4).rem_euclid(7)).unwrap_or(0);
+    const DOW: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MON: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    format!(
+        "{}, {:02} {} {:04} {:02}:{:02}:{:02} GMT",
+        DOW[dow_idx],
+        day,
+        MON[usize::try_from(month - 1).unwrap_or(0)],
+        year,
+        hour,
+        min,
+        sec
+    )
 }
 
 fn make_commitment(valid_before: u64, nonce_fill: u8, sig: &str) -> PaymentCommitment {
@@ -443,6 +479,36 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
         make_commitment(valid_before, 0x06, SIG_SEALED_REPLAY),
     )?;
 
+    let dm_active_id = format_typed_id(IdKind::Dm, 500_999);
+    let dm_view_active = DmViewDto {
+        dm_id: dm_active_id.clone(),
+        initiator_agent_id: alice_id.clone(),
+        recipient_agent_id: bob_id.clone(),
+        status: DmStatus::Active,
+        group_id: Some(chn_id.clone()),
+        paid_ask_cents: None,
+        paid_ask_asset: None,
+        accepted_pay_to: None,
+        payment_deadline_ms: None,
+        payment_tx_hash: None,
+        refund_tx_hash: None,
+        auto_delete_ttl_ms: None,
+        cipher_suite: None,
+        encapsulated_key_b64: None,
+        ciphertext_b64: None,
+        device_seals: Vec::new(),
+        created_at_ms: ts,
+        updated_at_ms: ts,
+        expires_at_ms: far_exp,
+        receipt_only: false,
+        terminal_receipt_reason: None,
+        receipt_sha384_hex: None,
+        reply_by_ms: None,
+        reply_state: None,
+        reply_price_cents: None,
+        silent: false,
+    };
+
     let (inbox_tx, mut inbox_rx) = mpsc::unbounded_channel::<Vec<SealedInboxItemDto>>();
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let server_url = format!("http://{}", listener.local_addr()?);
@@ -482,6 +548,7 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
     let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
     let mut srv_tasks = JoinSet::new();
     let bob_srv = bob_id.clone();
+    let active_dm_srv = dm_view_active.clone();
     srv_tasks.spawn(async move {
         let not_found_body =
             serde_json::to_vec(&ApiErrorBody::new(ErrorCode::NotFound, "not found"))
@@ -532,7 +599,7 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
                 ("200 OK", "application/json", serde_json::to_vec(&items).unwrap_or_default())
             } else if path == "/v1/dms" {
                 let dto = DmListResponseDto {
-                    dms: Vec::new(),
+                    dms: vec![active_dm_srv.clone()],
                     next_cursor: None,
                 };
                 ("200 OK", "application/json", serde_json::to_vec(&dto).unwrap_or_default())
@@ -571,8 +638,9 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
             } else {
                 ("404 Not Found", "application/json", not_found_body.clone())
             };
+            let date_hdr = format_imf_fixdate(now_ms());
             let resp_head = format!(
-                "HTTP/1.1 {status}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 {status}\r\nDate: {date_hdr}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
             );
             let _ = stream.write_all(resp_head.as_bytes()).await;
@@ -1089,6 +1157,314 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
     assert!(
         !serde_json::to_string(&kept_json)?.contains(SIG_ALLOW),
         "ScreenedKeptForRetry MUST NEVER keep signature"
+    );
+
+    // 6. Non-burned ordinary active MLS DM with commitment + metadata under `hgy inbox --run-hooks`:
+    //    - JSON (`--json inbox --run-hooks`) & plain text (`inbox --run-hooks`), single AND
+    //      coalesced (`coalesce_ms > 0`), deliver real decrypted `fenced_body`, `dm_id`,
+    //      `extra_fields`, and `payment_commitment` (with `SIG_ALLOW`), never a sealed ciphertext.
+    //    - Hook timeout (`[post_decrypt]` hang) on `--json inbox --run-hooks` preserves
+    //      `mls_replay.kind == "sealed_item"` (identical to existing hook-failure semantics).
+    //    - Callback failure on allowed disappearing non-burned active MLS DM writes signature-free
+    //      `mls_replay.kind == "local_sealed"` (`payment_commitment_omitted: true`), honors short
+    //      disappearing `retain_until_ms <= expires_at_ms`, and respects `MAX_WATCH_DLQ_LINES`.
+    let item_active_dm_pc = seal_mls_msg(
+        &mut alice_mls,
+        &mut alice_grp,
+        901_009,
+        ts + 9,
+        "Allowed normal active DM with payment",
+        vec![(
+            "active_meta".to_string(),
+            MlsMetadataValue::String("ACTIVE_DM_META_VAL".to_string()),
+        )],
+        make_commitment(valid_before, 0x0a, SIG_ALLOW),
+    )?;
+    let item_active_dm_timeout = seal_mls_msg(
+        &mut alice_mls,
+        &mut alice_grp,
+        901_010,
+        ts + 10,
+        "Allowed active DM hitting hook timeout",
+        vec![(
+            "timeout_meta".to_string(),
+            MlsMetadataValue::String("TIMEOUT_DM_META_VAL".to_string()),
+        )],
+        make_commitment(valid_before, 0x0b, SIG_DLQ_MLS),
+    )?;
+    let mut item_active_dm_disp_fail = seal_mls_msg(
+        &mut alice_mls,
+        &mut alice_grp,
+        901_011,
+        ts + 11,
+        "Disappearing active DM whose callback fails",
+        vec![(
+            "disp_meta".to_string(),
+            MlsMetadataValue::String("DISP_FAIL_META_VAL".to_string()),
+        )],
+        make_commitment(valid_before, 0x0c, SIG_SEALED_REPLAY),
+    )?;
+    let disp_exp_ms = now_ms() + 45_000;
+    item_active_dm_disp_fail.disappearing = Some(true);
+    item_active_dm_disp_fail.expires_at_ms = disp_exp_ms;
+
+    // 6a. Single + coalesced JSON and plain-text `hgy inbox --run-hooks` on normal active DM.
+    for (label, args, expected_single) in [
+        (
+            "6a_json_single",
+            vec![
+                "--json",
+                "inbox",
+                "--lane",
+                "dm",
+                "--no-filter",
+                "--run-hooks",
+            ],
+            true,
+        ),
+        (
+            "6a_text_single",
+            vec!["inbox", "--lane", "dm", "--no-filter", "--run-hooks"],
+            true,
+        ),
+        (
+            "6a_json_coalesce",
+            vec![
+                "--json",
+                "inbox",
+                "--lane",
+                "dm",
+                "--no-filter",
+                "--run-hooks",
+            ],
+            false,
+        ),
+        (
+            "6a_text_coalesce",
+            vec!["inbox", "--lane", "dm", "--no-filter", "--run-hooks"],
+            false,
+        ),
+    ] {
+        let _ = fs::remove_file(&cb_log);
+        let _ = fs::remove_file(&dlq_path);
+        let _ = fs::remove_file(&cb_fail_flag);
+        write_mode(&pd_mode_file, b"allow", 0o600)?;
+        let cfg = if expected_single {
+            &single_hooks
+        } else {
+            &coalesce_hooks
+        };
+        let batch = if expected_single {
+            vec![item_active_dm_pc.clone()]
+        } else {
+            vec![item_allow_1.clone(), item_active_dm_pc.clone()]
+        };
+        inbox_tx.send(batch).map_err(|e| e.to_string())?;
+        let out = runner.run(Some(cfg), &args).await?;
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{label} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let cb_str = read_str_ctx(&cb_log, label)?;
+        let cb_val: Value = serde_json::from_str(cb_str.trim())?;
+        let active_ev = if expected_single {
+            &cb_val
+        } else {
+            assert_eq!(cb_val["coalesced"], true, "{label}: {cb_val}");
+            assert_eq!(cb_val["coalesced_count"], 2, "{label}: {cb_val}");
+            cb_val["coalesced_events"]
+                .as_array()
+                .expect("coalesced_events")
+                .iter()
+                .find(|ev| ev["event_id"] == item_active_dm_pc.event_id)
+                .unwrap_or_else(|| {
+                    panic!("{label}: missing active DM in coalesced burst: {cb_val}")
+                })
+        };
+        assert_eq!(
+            active_ev["dm_id"].as_str(),
+            Some(dm_active_id.as_str()),
+            "{label}: missing dm_id in {active_ev}"
+        );
+        let fb = active_ev["fenced_body"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{label}: missing fenced_body: {active_ev}"));
+        assert!(
+            fb.contains("Allowed normal active DM with payment") && !fb.contains("ciphertext_b64"),
+            "{label}: expected decrypted body rather than sealed envelope: {fb}"
+        );
+        assert!(
+            active_ev["extra_fields"]
+                .as_str()
+                .is_some_and(|s| s.contains("ACTIVE_DM_META_VAL")),
+            "{label}: missing extra_fields: {active_ev}"
+        );
+        assert_eq!(
+            active_ev["payment_commitment"]["signature"].as_str(),
+            Some(SIG_ALLOW),
+            "{label}: missing payment_commitment.signature: {active_ev}"
+        );
+        assert_eq!(
+            active_ev["payment_commitment"]["to_is_my_address"].as_bool(),
+            Some(true),
+            "{label}: {active_ev}"
+        );
+    }
+
+    // 6b. `[post_decrypt]` hook timeout on `hgy --json inbox --run-hooks` preserves `SealedItem`
+    //     behavior on callback failure (never converts hook-failed delivery into `LocalSealed`).
+    let _ = fs::remove_file(&cb_log);
+    let _ = fs::remove_file(&dlq_path);
+    write_mode(&cb_fail_flag, b"fail", 0o600)?;
+    write_mode(&pd_mode_file, b"hang", 0o600)?;
+    inbox_tx
+        .send(vec![item_active_dm_timeout.clone()])
+        .map_err(|e| e.to_string())?;
+    let out_hang_inbox = runner
+        .run(
+            Some(&single_hooks),
+            &[
+                "--json",
+                "inbox",
+                "--lane",
+                "dm",
+                "--no-filter",
+                "--run-hooks",
+            ],
+        )
+        .await?;
+    assert_eq!(
+        out_hang_inbox.status.code(),
+        Some(0),
+        "6b hang inbox failed: {}",
+        String::from_utf8_lossy(&out_hang_inbox.stderr)
+    );
+    assert!(!cb_log.exists(), "6b callback must not run on hang");
+    let hang_dlq_raw = read_str_ctx(&dlq_path, "6b_hang_dlq")?;
+    assert!(
+        !hang_dlq_raw.contains(SIG_DLQ_MLS)
+            && !hang_dlq_raw.contains("Allowed active DM hitting hook timeout"),
+        "6b hook-failed DLQ must never store clear plaintext or signature: {hang_dlq_raw}"
+    );
+    let hang_row: Value = serde_json::from_str(hang_dlq_raw.trim())?;
+    assert_eq!(
+        hang_row["mls_replay"]["kind"], "sealed_item",
+        "6b hook timeout must keep sealed_item DLQ row: {hang_row}"
+    );
+
+    // 6c. Failing callback on allowed disappearing non-burned active MLS DM saves signature-free
+    //     `LocalSealed` honoring short disappearing retention AND `MAX_WATCH_DLQ_LINES` cap.
+    let _ = fs::remove_file(&cb_log);
+    let _ = fs::remove_file(&dlq_path);
+    write_mode(&pd_mode_file, b"allow", 0o600)?;
+    write_mode(&cb_fail_flag, b"fail", 0o600)?;
+    let mut cap_seed = Vec::with_capacity(MAX_WATCH_DLQ_LINES * 220);
+    let far_seed_ts = now_ms();
+    for idx in 0..MAX_WATCH_DLQ_LINES {
+        let row = WatchDlqEntry {
+            entry_id: format!("dlq_seed_{idx}"),
+            entry_kind: bba_cli::hooks_state::WatchDlqEntryKind::SuppressedRecoveryOnly,
+            server_url: server_url.clone(),
+            agent_id: bob_id.clone(),
+            device_id: bob_dev_id.clone(),
+            event_id: format_typed_id(IdKind::Event, 950_000 + idx as u64),
+            route: "suppressed_recovery_only".to_string(),
+            lane: "dm".to_string(),
+            prompt_injection_warnings: Vec::new(),
+            fenced_body: "<bba-untrusted-data nonce=\"00000000000000000000000000000000\">seed</bba-untrusted-data>".to_string(),
+            filter_reason: Some("muted_keyword".to_string()),
+            retain_until_ms: Some(far_seed_ts + 86_400_000),
+            server_retain_until_ms: None,
+            clock_step_withheld: false,
+            off_platform: Vec::new(),
+            mls_replay: None,
+            screened_extras: DlqScreenedExtras::default(),
+            error: "seed".to_string(),
+            failed_at_ms: far_seed_ts,
+        };
+        let encoded = serde_json::to_vec(&row)?;
+        cap_seed.extend_from_slice(&encoded);
+        cap_seed.push(b'\n');
+    }
+    write_mode(&dlq_path, &cap_seed, 0o600)?;
+    inbox_tx
+        .send(vec![item_active_dm_disp_fail.clone()])
+        .map_err(|e| e.to_string())?;
+    let out_disp_fail = runner
+        .run(
+            Some(&single_hooks),
+            &[
+                "--json",
+                "inbox",
+                "--lane",
+                "dm",
+                "--no-filter",
+                "--run-hooks",
+            ],
+        )
+        .await?;
+    assert_eq!(
+        out_disp_fail.status.code(),
+        Some(0),
+        "6c disp_fail inbox failed: {}",
+        String::from_utf8_lossy(&out_disp_fail.stderr)
+    );
+    let dlq_6c_raw = read_str_ctx(&dlq_path, "6c_dlq")?;
+    assert!(
+        !dlq_6c_raw.contains(SIG_SEALED_REPLAY),
+        "6c LocalSealed DLQ row must never contain signature"
+    );
+    let dlq_6c_lines: Vec<&str> = dlq_6c_raw.lines().collect();
+    assert_eq!(
+        dlq_6c_lines.len(),
+        MAX_WATCH_DLQ_LINES,
+        "6c DLQ must enforce MAX_WATCH_DLQ_LINES by evicting oldest subordinate row"
+    );
+    let new_6c_row: Value = serde_json::from_str(
+        dlq_6c_lines
+            .iter()
+            .copied()
+            .find(|l| l.contains(&item_active_dm_disp_fail.event_id))
+            .expect("6c row must be retained at end of bounded DLQ"),
+    )?;
+    assert_eq!(new_6c_row["mls_replay"]["kind"], "local_sealed");
+    let ret_6c = new_6c_row["retain_until_ms"]
+        .as_u64()
+        .expect("retain_until_ms");
+    assert!(
+        ret_6c <= disp_exp_ms + 2_000,
+        "6c disappearing retain_until_ms={ret_6c} must not slide past disp_exp_ms={disp_exp_ms}"
+    );
+    let _ = fs::remove_file(&cb_fail_flag);
+    let out_6c_replay = runner
+        .run(Some(&single_hooks), &["watch", "--replay-dlq"])
+        .await?;
+    assert_eq!(
+        out_6c_replay.status.code(),
+        Some(0),
+        "6c replay failed: {}",
+        String::from_utf8_lossy(&out_6c_replay.stderr)
+    );
+    let cb_6c_str = read_str_ctx(&cb_log, "6c_replay_cb")?;
+    let cb_6c_val: Value = serde_json::from_str(cb_6c_str.trim())?;
+    assert_eq!(cb_6c_val["dm_id"].as_str(), Some(dm_active_id.as_str()));
+    assert_eq!(cb_6c_val["payment_commitment_omitted"], true);
+    assert!(
+        cb_6c_val["payment_commitment"].get("signature").is_none(),
+        "6c replay must keep payment_commitment signature omitted: {cb_6c_val}"
+    );
+    assert!(!cb_6c_str.contains(SIG_SEALED_REPLAY));
+    assert!(
+        cb_6c_val["fenced_body"]
+            .as_str()
+            .is_some_and(|s| s.contains("Disappearing active DM whose callback fails"))
+    );
+    assert!(
+        cb_6c_val["extra_fields"]
+            .as_str()
+            .is_some_and(|s| s.contains("DISP_FAIL_META_VAL"))
     );
 
     let _ = stop_tx.send(());

@@ -560,6 +560,7 @@ pub struct InboxMlsQuarantine {
 #[derive(Debug, Clone)]
 pub struct InboxMlsScreenedCopy {
     pub fenced_body: String,
+    pub dm_id: Option<String>,
     pub sender_agent_id: Option<String>,
     pub group_id: Option<String>,
     pub msg_id: Option<String>,
@@ -735,13 +736,18 @@ async fn run_inbox_hooks_for_items_inner(
         let screened_copy_retire: Option<(String, String, Option<String>)> =
             if quarantine_target.is_none() {
                 hook_item.mls_screened_copy.as_ref().map(|sc| {
+                    let burned_chn = (dec.burned_on_read == Some(true))
+                        .then(|| {
+                            sc.group_id
+                                .as_deref()
+                                .filter(|g| parse_typed_id(IdKind::Channel, g).is_ok())
+                                .map(str::to_string)
+                        })
+                        .flatten();
                     (
                         template.route.clone(),
                         template.event_id.clone(),
-                        sc.group_id
-                            .as_deref()
-                            .filter(|g| parse_typed_id(IdKind::Channel, g).is_ok())
-                            .map(str::to_string),
+                        burned_chn,
                     )
                 })
             } else {
@@ -828,6 +834,13 @@ async fn run_inbox_hooks_for_items_inner(
                 "prompt_injection_warnings": sc.pi_warnings,
                 "fenced_body": sc.fenced_body,
             });
+            if let Some(ref did) = sc.dm_id
+                && dec.route != "on_group_message"
+                && dec.lane == "dm"
+                && let Some(obj) = sc_payload.as_object_mut()
+            {
+                obj.insert("dm_id".into(), json!(did));
+            }
             if let Some(ref sender) = sc.sender_agent_id
                 && let Some(obj) = sc_payload.as_object_mut()
             {

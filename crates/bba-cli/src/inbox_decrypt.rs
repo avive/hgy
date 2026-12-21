@@ -2063,7 +2063,6 @@ impl InboxDecryptContext {
                 outcome,
                 mut payload_bytes,
                 fingerprint_hex: dec_fp,
-                from_kept_plaintext,
             } => {
                 let self_addr = self
                     .resolve_self_addr_if_commitment_needed(
@@ -2267,30 +2266,28 @@ impl InboxDecryptContext {
                         });
                     }
                     ScreenedMessage::Allowed(a) => {
-                        let screened_kept_copy = if from_kept_plaintext
-                            && item.burned_on_read == Some(true)
-                            && !a.text_parts_for_dlq.is_empty()
-                        {
-                            let fenced_body_for_cb = fence_combined_mls_callback_text(
-                                &item.lane,
-                                &item.event_id,
-                                &a.text_parts_for_dlq,
-                            )?;
-                            let pi_warnings_owned: Vec<String> =
-                                pi_warnings.iter().map(|s| (*s).to_string()).collect();
-                            let text_parts = a.text_parts_for_dlq.clone();
-                            Some(crate::cmd_watch::InboxMlsScreenedCopy {
-                                fenced_body: fenced_body_for_cb,
-                                sender_agent_id: sender_agent_str.clone(),
-                                group_id: item.context_id.clone(),
-                                msg_id: item.msg_id.clone(),
-                                pi_warnings: pi_warnings_owned,
-                                text_parts,
-                                screened: Some(ScreenedMessage::Allowed(a.clone())),
+                        let screened_kept_copy = (!a.text_parts_for_dlq.is_empty())
+                            .then(|| {
+                                let fenced_body_for_cb = fence_combined_mls_callback_text(
+                                    &item.lane,
+                                    &item.event_id,
+                                    &a.text_parts_for_dlq,
+                                )?;
+                                let pi_warnings_owned: Vec<String> =
+                                    pi_warnings.iter().map(|s| (*s).to_string()).collect();
+                                let text_parts = a.text_parts_for_dlq.clone();
+                                Ok::<_, CliError>(crate::cmd_watch::InboxMlsScreenedCopy {
+                                    fenced_body: fenced_body_for_cb,
+                                    dm_id: target_ref.strip_prefix("dm=").map(str::to_string),
+                                    sender_agent_id: sender_agent_str.clone(),
+                                    group_id: item.context_id.clone(),
+                                    msg_id: item.msg_id.clone(),
+                                    pi_warnings: pi_warnings_owned,
+                                    text_parts,
+                                    screened: Some(ScreenedMessage::Allowed(a.clone())),
+                                })
                             })
-                        } else {
-                            None
-                        };
+                            .transpose()?;
                         let mut lines = vec![header, a.fenced_body.clone()];
                         if let Some(ref r) = a.reply_to
                             && let Some(ref ex) = r.fenced_excerpt
@@ -2616,7 +2613,6 @@ enum ReadOnlyMlsRawOutcome {
         outcome: DecodedMlsPayloadOutcome,
         payload_bytes: Zeroizing<Vec<u8>>,
         fingerprint_hex: String,
-        from_kept_plaintext: bool,
     },
     PriorEpoch(u64),
     AlreadyDecryptedLocally,
@@ -2758,7 +2754,6 @@ fn try_decrypt_mls_channel_raw_read_only(
                 outcome,
                 payload_bytes: Zeroizing::new(kept_plain.to_vec()),
                 fingerprint_hex,
-                from_kept_plaintext: true,
             },
             Err(_) => ReadOnlyMlsRawOutcome::Unavailable,
         };
@@ -2805,7 +2800,6 @@ fn try_decrypt_mls_channel_raw_read_only(
                     outcome,
                     payload_bytes: plaintext,
                     fingerprint_hex,
-                    from_kept_plaintext: false,
                 },
                 Err(_) => ReadOnlyMlsRawOutcome::Unavailable,
             }
@@ -3523,7 +3517,6 @@ impl MlsReadOnlyBatch {
                     outcome,
                     payload_bytes: Zeroizing::new(payload.to_vec()),
                     fingerprint_hex: String::new(),
-                    from_kept_plaintext: true,
                 },
             ),
             Err(_) => MlsReplayRawRead::Passed,
