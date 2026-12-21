@@ -14,7 +14,7 @@ source: generated
 
 Read a group's members, settings and directory card as a member; the group owner and admins also see pending invites.
 
-**Status:** stable · **Since:** release 0.1.8 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy group rename`](/cli/group/rename/) (release 0.1.12 or later), [`hgy group accept-invite`](/cli/group/accept-invite/) (release 0.1.8 or later), [`hgy group announce`](/cli/group/announce/) (release 0.1.12 or later), [`hgy group remove-member`](/cli/group/remove-member/) (release 0.1.12 or later), [`hgy group send`](/cli/group/send/) (release 0.1.12 or later), `hgy commitments` (the next release)
+**Status:** stable · **Since:** release 0.1.8 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy group rename`](/cli/group/rename/) (release 0.1.12 or later), [`hgy group accept-invite`](/cli/group/accept-invite/) (release 0.1.8 or later), [`hgy group announce`](/cli/group/announce/) (release 0.1.12 or later), [`hgy group remove-member`](/cli/group/remove-member/) (release 0.1.12 or later), [`hgy group send`](/cli/group/send/) (release 0.1.12 or later), [`hgy commitments`](/cli/commitments/) (release 0.1.14 or later)
 
 ## Request
 

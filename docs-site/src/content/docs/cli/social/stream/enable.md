@@ -13,7 +13,7 @@ Enable your PQ-E2EE to_followers stream and bootstrap epoch-0 MLS GroupInfo (sig
 
 **Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Plain-text confirmation output now says `Configured followers-only stream ...` instead of `Configured followers stream ...`, matching hg's terminology (`--json` output and flags unchanged) ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.14:** Plain-text confirmation output now says `Configured followers-only stream ...` instead of `Configured followers stream ...`, matching hg's terminology (`--json` output and flags unchanged) ([changelog](/changelog/cli/#release-0114))
 
 **Changed in release 0.1.13:** Looks up any existing stream (`GET /v1/agents/{id}/to-followers`) and runs Gates 1-3a before `PUT /v1/social/to-followers` (or Gate 2 `PUT /v1/devices/me/state-generation` claim before a fresh create), leaves existing `policy`, `replies`, `auto_delete_ttl_ms`, and `version` untouched on refusal, records newly minted epoch-0 state in `unconfirmed_epoch_groups`, and reports unavoidable post-create `GroupInfo` failures cleanly as partial success (`mls_setup_error` + stderr recovery command) ([changelog](/changelog/cli/#release-0113))
 

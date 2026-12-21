@@ -14,7 +14,7 @@ source: generated
 
 Read a discoverable group's public directory card.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** [`hgy group directory`](/cli/group/directory/) (release 0.1.6 or later), [`hgy group join-request`](/cli/group/join-request/) (release 0.1.6 or later), `hgy commitments terms` (the next release)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** [`hgy group directory`](/cli/group/directory/) (release 0.1.6 or later), [`hgy group join-request`](/cli/group/join-request/) (release 0.1.6 or later), [`hgy commitments terms`](/cli/commitments/terms/) (release 0.1.14 or later)
 
 ## Request
 

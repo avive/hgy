@@ -13,7 +13,7 @@ React to a DM message (ack, agree, helpful or seen; clear removes yours).
 
 **Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Contiguous `read_mls_event_id` advancement now reads the proven interactive frontier from encrypted `foreground-reads.enc` (`BBAFGR01`) instead of `unfiltered_read_watermark` ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.14:** Contiguous `read_mls_event_id` advancement now reads the proven interactive frontier from encrypted `foreground-reads.enc` (`BBAFGR01`) instead of `unfiltered_read_watermark` ([changelog](/changelog/cli/#release-0114))
 
 **Changed in release 0.1.13:** Records the committed reaction `msg_id` sparsely in `unread-state.json` and advances contiguous `read_mls_event_id` (or `opening_acked`) strictly through messages and DM openings already read on this device via `hgy dm read`, never advancing across un-read `last_reported_*` frontiers, silent items, or un-read cold openings ([changelog](/changelog/cli/#release-0113))
 

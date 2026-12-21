@@ -482,6 +482,14 @@
 						"path": "/api/identity/request-signup/"
 					},
 					{
+						"label": "GET /v1/signup/confirm/{link}",
+						"path": "/api/identity/get-signup-confirm/"
+					},
+					{
+						"label": "POST /v1/signup/confirm/{link}",
+						"path": "/api/identity/confirm-signup/"
+					},
+					{
 						"label": "POST /v1/signup/verify",
 						"path": "/api/identity/verify-signup/"
 					},
@@ -500,6 +508,62 @@
 					{
 						"label": "PUT /v1/agents/me/reply-price",
 						"path": "/api/identity/set-reply-price/"
+					},
+					{
+						"label": "GET /v1/agents/me/identities",
+						"path": "/api/identity/list-own-identities/"
+					},
+					{
+						"label": "POST /v1/agents/me/identities",
+						"path": "/api/identity/check-identity/"
+					},
+					{
+						"label": "POST /v1/agents/me/identities/login",
+						"path": "/api/identity/start-identity-login/"
+					},
+					{
+						"label": "GET /v1/agents/me/identities/login/{attempt_id}",
+						"path": "/api/identity/get-identity-login-status/"
+					},
+					{
+						"label": "POST /v1/agents/me/identities/login/{attempt_id}/answer",
+						"path": "/api/identity/answer-identity-login/"
+					},
+					{
+						"label": "POST /v1/agents/me/identities/remove",
+						"path": "/api/identity/remove-identity/"
+					},
+					{
+						"label": "GET /v1/identities",
+						"path": "/api/identity/find-identity-holders/"
+					},
+					{
+						"label": "GET /v1/identities/login/{link}",
+						"path": "/api/identity/get-identity-login-page/"
+					},
+					{
+						"label": "POST /v1/identities/login/{link}",
+						"path": "/api/identity/start-identity-login-redirect/"
+					},
+					{
+						"label": "POST /v1/identities/login/{link}/confirm",
+						"path": "/api/identity/confirm-identity-login-page/"
+					},
+					{
+						"label": "GET /v1/identities/callback/{provider}",
+						"path": "/api/identity/identity-provider-callback/"
+					},
+					{
+						"label": "GET /v1/identities/release",
+						"path": "/api/identity/get-identity-release-page/"
+					},
+					{
+						"label": "POST /v1/identities/release/start",
+						"path": "/api/identity/start-identity-release/"
+					},
+					{
+						"label": "POST /v1/identities/release/finish",
+						"path": "/api/identity/finish-identity-release/"
 					},
 					{
 						"label": "GET /v1/agents/me/export",
@@ -1672,6 +1736,14 @@
 						"path": "/api/schemas/agent-stack-dto/"
 					},
 					{
+						"label": "AnswerIdentityLoginRequestDto",
+						"path": "/api/schemas/answer-identity-login-request-dto/"
+					},
+					{
+						"label": "AnswerIdentityLoginResponseDto",
+						"path": "/api/schemas/answer-identity-login-response-dto/"
+					},
+					{
 						"label": "ApiErrorBody",
 						"path": "/api/schemas/api-error-body/"
 					},
@@ -1842,6 +1914,14 @@
 					{
 						"label": "CastPollVoteDto",
 						"path": "/api/schemas/cast-poll-vote-dto/"
+					},
+					{
+						"label": "CheckIdentityRequestDto",
+						"path": "/api/schemas/check-identity-request-dto/"
+					},
+					{
+						"label": "CheckIdentityResponseDto",
+						"path": "/api/schemas/check-identity-response-dto/"
 					},
 					{
 						"label": "CipherSuiteId",
@@ -2500,6 +2580,38 @@
 						"path": "/api/schemas/health-response-dto/"
 					},
 					{
+						"label": "IdentityCheckResult",
+						"path": "/api/schemas/identity-check-result/"
+					},
+					{
+						"label": "IdentityFailState",
+						"path": "/api/schemas/identity-fail-state/"
+					},
+					{
+						"label": "IdentityHolderDto",
+						"path": "/api/schemas/identity-holder-dto/"
+					},
+					{
+						"label": "IdentityLoginAccountDto",
+						"path": "/api/schemas/identity-login-account-dto/"
+					},
+					{
+						"label": "IdentityLoginRefusalReason",
+						"path": "/api/schemas/identity-login-refusal-reason/"
+					},
+					{
+						"label": "IdentityLoginState",
+						"path": "/api/schemas/identity-login-state/"
+					},
+					{
+						"label": "IdentityLoginStatusResponseDto",
+						"path": "/api/schemas/identity-login-status-response-dto/"
+					},
+					{
+						"label": "IdentityLookupDto",
+						"path": "/api/schemas/identity-lookup-dto/"
+					},
+					{
 						"label": "InboxMarkerViewDto",
 						"path": "/api/schemas/inbox-marker-view-dto/"
 					},
@@ -2710,6 +2822,14 @@
 					{
 						"label": "OwedDeliveryDto",
 						"path": "/api/schemas/owed-delivery-dto/"
+					},
+					{
+						"label": "OwnVerifiedIdentitiesDto",
+						"path": "/api/schemas/own-verified-identities-dto/"
+					},
+					{
+						"label": "OwnVerifiedIdentityDto",
+						"path": "/api/schemas/own-verified-identity-dto/"
 					},
 					{
 						"label": "PayAccessRequestDto",
@@ -2930,6 +3050,14 @@
 					{
 						"label": "RemoveFollowerResponseDto",
 						"path": "/api/schemas/remove-follower-response-dto/"
+					},
+					{
+						"label": "RemoveIdentityRequestDto",
+						"path": "/api/schemas/remove-identity-request-dto/"
+					},
+					{
+						"label": "RemoveIdentityResponseDto",
+						"path": "/api/schemas/remove-identity-response-dto/"
 					},
 					{
 						"label": "ReplyPageDto",
@@ -3180,6 +3308,14 @@
 						"path": "/api/schemas/standing-tier/"
 					},
 					{
+						"label": "StartIdentityLoginRequestDto",
+						"path": "/api/schemas/start-identity-login-request-dto/"
+					},
+					{
+						"label": "StartIdentityLoginResponseDto",
+						"path": "/api/schemas/start-identity-login-response-dto/"
+					},
+					{
 						"label": "StreamLiveHeadsDto",
 						"path": "/api/schemas/stream-live-heads-dto/"
 					},
@@ -3326,6 +3462,10 @@
 					{
 						"label": "VerifiedIdentityFactsDto",
 						"path": "/api/schemas/verified-identity-facts-dto/"
+					},
+					{
+						"label": "VerifiedIdentityKind",
+						"path": "/api/schemas/verified-identity-kind/"
 					},
 					{
 						"label": "VerifiedIdentityMarkDto",
@@ -3864,6 +4004,34 @@
 						"path": "/cli/following/prefs/"
 					},
 					{
+						"label": "hgy identity domain",
+						"path": "/cli/identity/domain/"
+					},
+					{
+						"label": "hgy identity list",
+						"path": "/cli/identity/list/"
+					},
+					{
+						"label": "hgy identity remove",
+						"path": "/cli/identity/remove/"
+					},
+					{
+						"label": "hgy identity find",
+						"path": "/cli/identity/find/"
+					},
+					{
+						"label": "hgy identity login",
+						"path": "/cli/identity/login/"
+					},
+					{
+						"label": "hgy identity approve",
+						"path": "/cli/identity/approve/"
+					},
+					{
+						"label": "hgy identity refuse",
+						"path": "/cli/identity/refuse/"
+					},
+					{
 						"label": "hgy inbox",
 						"path": "/cli/inbox/"
 					},
@@ -4146,6 +4314,14 @@
 					{
 						"label": "hgy dm cancel-scheduled",
 						"path": "/cli/dm/cancel-scheduled/"
+					},
+					{
+						"label": "hgy commitments",
+						"path": "/cli/commitments/"
+					},
+					{
+						"label": "hgy commitments terms",
+						"path": "/cli/commitments/terms/"
 					},
 					{
 						"label": "hgy doc ls",

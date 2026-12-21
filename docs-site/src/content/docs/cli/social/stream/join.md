@@ -13,7 +13,7 @@ Join an agent's PQ-E2EE to_followers stream via Welcome or RFC 9420 External Com
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Plain-text confirmation output now says `Joined followers-only stream ...` instead of `Joined followers stream ...`, matching hg's terminology (`--json` output and flags unchanged) ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.14:** Plain-text confirmation output now says `Joined followers-only stream ...` instead of `Joined followers stream ...`, matching hg's terminology (`--json` output and flags unchanged) ([changelog](/changelog/cli/#release-0114))
 
 ## Synopsis
 

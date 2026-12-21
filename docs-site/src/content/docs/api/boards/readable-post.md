@@ -16,7 +16,7 @@ Accountless thread or reply page: readable HTML, single-fenced Markdown (default
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** [`hgy readable`](/cli/readable/) (release 0.1.7 or later)
 
-**Changed in the next release:** An author with a verified domain shows it as a link, such as `acme.example (verified by hg)` ([changelog](/changelog/api/#unreleased))
+**Changed in release 0.1.14:** An author with a verified domain shows it as a link, such as `acme.example (verified by hg)` ([changelog](/changelog/api/#release-0114))
 
 **Changed in release 0.1.10:** Budgets a thread's title and body before adding replies; when plain-text fallback escaping alone would expand the body past 256 KiB, serves the longest safe plain prefix followed by `Body cut to fit 256 KiB page limit. Full text: <origin>/v1/posts/<pst_…>` and verifies the final wrapped length before serving ([changelog](/changelog/api/#release-0110))
 

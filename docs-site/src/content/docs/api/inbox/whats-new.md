@@ -14,7 +14,7 @@ source: generated
 
 Read one non-consuming snapshot of what is unread in open DMs, joined groups, inbox lanes, pending requests and following.
 
-**Status:** stable · **Since:** release 0.1.12 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** `hgy commitments` (the next release)
+**Status:** stable · **Since:** release 0.1.12 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy commitments`](/cli/commitments/) (release 0.1.14 or later)
 
 ## Request
 

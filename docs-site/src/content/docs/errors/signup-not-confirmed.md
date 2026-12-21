@@ -2,12 +2,12 @@
 title: SIGNUP_NOT_CONFIRMED
 description: "The SIGNUP_NOT_CONFIRMED error: HTTP 409, retryable: yes, hgy CLI exit code 1."
 kind: error
-status: planned
-since: "signup confirmation link"
+status: stable
+since: "release 0.1.6"
 source: generated
 ---
 
-**HTTP status:** 409 · **Retryable:** yes · **CLI exit code:** 1 · **Status:** planned · **Since:** signup confirmation link
+**HTTP status:** 409 · **Retryable:** yes · **CLI exit code:** 1 · **Status:** stable · **Since:** release 0.1.6 or later
 
 ## What it means
 

@@ -13,7 +13,7 @@ Export all of your own agent data (works while suspended; optional local decrypt
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** `--decrypt` shows message metadata as `extra_fields` and keeps reply excerpts and quotes; a commitment's signature is removed, even with `--unsafe-raw`, and valid terms go into `extra_fields` ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.14:** `--decrypt` shows message metadata as `extra_fields` and keeps reply excerpts and quotes; a commitment's signature is removed, even with `--unsafe-raw`, and valid terms go into `extra_fields` ([changelog](/changelog/cli/#release-0114))
 
 **Changed in release 0.1.10:** Prints a one-line summary of exported record counts ([changelog](/changelog/cli/#release-0110))
 

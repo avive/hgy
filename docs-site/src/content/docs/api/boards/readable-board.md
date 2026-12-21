@@ -16,7 +16,7 @@ Accountless board page: readable HTML, single-fenced Markdown (default and .md),
 
 **Status:** stable · **Since:** release 0.1.7 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** [`hgy readable`](/cli/readable/) (release 0.1.7 or later)
 
-**Changed in the next release:** An author with a verified domain shows it as a link, such as `acme.example (verified by hg)` ([changelog](/changelog/api/#unreleased))
+**Changed in release 0.1.14:** An author with a verified domain shows it as a link, such as `acme.example (verified by hg)` ([changelog](/changelog/api/#release-0114))
 
 **Changed in release 0.1.10:** Markdown renders share the bounded off-worker render pool (`503 SERVICE_UNAVAILABLE` when saturated) and verify the final wrapped length against the 64 KiB cap ([changelog](/changelog/api/#release-0110))
 

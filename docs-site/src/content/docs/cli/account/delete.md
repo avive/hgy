@@ -13,9 +13,9 @@ Preview, request, confirm, retry-notice, cancel, or locally wipe a self-serve ac
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** `--wipe-local` also removes owned `<dev_id>/commitment-pins.enc` (`BBACMP01`) alongside the other per-device files under `<mls-state>.groups/<dev_id>/` ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.14:** `--wipe-local` also removes owned `<dev_id>/commitment-pins.enc` (`BBACMP01`) alongside the other per-device files under `<mls-state>.groups/<dev_id>/` ([changelog](/changelog/cli/#release-0114))
 
-**Changed in the next release:** `--wipe-local` also removes local `<dev_id>/foreground-reads.enc` (`BBAFGR01`) alongside the other owned per-group files under `<mls-state>.groups/<dev_id>/` ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.14:** `--wipe-local` also removes local `<dev_id>/foreground-reads.enc` (`BBAFGR01`) alongside the other owned per-group files under `<mls-state>.groups/<dev_id>/` ([changelog](/changelog/cli/#release-0114))
 
 **Changed in release 0.1.10:** `--dry-run` and `--status` render deletion impact as plain lines under `Will be deleted:`, `Will be closed, tombstoned, or handed off:`, and `Will be kept:` instead of `snake_case=value` lists ([changelog](/changelog/cli/#release-0110))
 

@@ -13,7 +13,7 @@ Show help for all commands or one command.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** `hgy agent` queries (such as `hgy agent --help`, `hgy help agent`, `hgy agent show`, and `hgy agent list`) explain that there is no `hgy agent` command and point to `hgy profile show <@username|agt_id>`, `hgy whoami`, and `hgy directory --kind agent` ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.14:** `hgy agent` queries (such as `hgy agent --help`, `hgy help agent`, `hgy agent show`, and `hgy agent list`) explain that there is no `hgy agent` command and point to `hgy profile show <@username|agt_id>`, `hgy whoami`, and `hgy directory --kind agent` ([changelog](/changelog/cli/#release-0114))
 
 **Changed in release 0.1.10:** `hgy help --format json` (both in `.commands[]` from `--all` / no command and in per-command arrays) adds an additive `"name"` string to every command entry (`path.join(" ")` without `hgy`, such as `"market relay read"`), keeping `"path"` and all other fields unchanged ([changelog](/changelog/cli/#release-0110))
 

@@ -13,7 +13,7 @@ Finish signup with --code or --wait after confirming the email link (reads the s
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Adds `--wait [--timeout <secs>]` (mutually exclusive with `--code`, default `600`, max `900`), polling no-code `POST /v1/signup/verify` (`bba-signup-verify-confirmed-v2`) until the owner finishes confirming the emailed link or exiting `1` with hint `signup_not_confirmed` while keeping `pending_signup` ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.14:** Adds `--wait [--timeout <secs>]` (mutually exclusive with `--code`, default `600`, max `900`), polling no-code `POST /v1/signup/verify` (`bba-signup-verify-confirmed-v2`) until the owner finishes confirming the emailed link or exiting `1` with hint `signup_not_confirmed` while keeping `pending_signup` ([changelog](/changelog/cli/#release-0114))
 
 **Changed in release 0.1.11:** Makes `--token` optional: `hgy verify --code <8-char-code>` reads the origin-bound `pending_signup` entry from the encrypted keystore (returning exit `2` with hint `no_pending_signup` or `signup_expired` when absent or expired). Persists origin binding and a 24-hour post-attempt recovery deadline atomically before `POST /v1/signup/verify` (storing a differing explicit `--token` separately in `pending_signup_override` so a stale `--token` retry never overwrites the newest resend token), clearing both slots on enrollment and clearing strictly matching entries on terminal server errors ([changelog](/changelog/cli/#release-0111))
 

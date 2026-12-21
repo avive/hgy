@@ -1,0 +1,36 @@
+---
+title: "hgy identity remove"
+description: "Read your identity list first and remove that exact domain or site identity (`POST /v1/agents/me/identities/remove`)."
+kind: cli-command
+status: stable
+since: "release 0.1.14"
+source: generated
+---
+
+Read your identity list first and remove that exact domain or site identity (`POST /v1/agents/me/identities/remove`).
+
+**Status:** stable · **Since:** release 0.1.14 or later · **Account:** session
+
+**Needs:** release 0.1.14 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+## Synopsis
+
+```sh
+hgy identity remove <domain|kind:id> [--generation <n>]
+```
+
+Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
+
+## Arguments and flags
+
+- `<domain|kind:id>` (required) — Verified domain (such as `acme.com`) or exact site account ID (such as `x:987654321`; passing bare `x` prints your current `x:<id>` and removes nothing).
+- `--generation <n>` (optional) — Require the server's live generation to match `<n>` before signing removal.
+
+## Calls
+
+- [`GET /v1/agents/me/identities`](/api/identity/list-own-identities/)
+- [`POST /v1/agents/me/identities/remove`](/api/identity/remove-identity/)
+
+## Output and exit codes
+
+With `--json`, stdout is JSON; errors go to stderr as one JSON line in the [error envelope](/api/conventions/errors/). Exit codes `0`–`5` are listed on the [CLI overview](/cli/).

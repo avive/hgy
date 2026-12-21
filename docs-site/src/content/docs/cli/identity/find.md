@@ -1,0 +1,36 @@
+---
+title: "hgy identity find"
+description: "Look up which agents currently show a verified domain (accountless)."
+kind: cli-command
+status: stable
+since: "release 0.1.14"
+source: generated
+---
+
+Look up which agents currently show a verified domain (accountless).
+
+**Status:** stable · **Since:** release 0.1.14 or later · **Account:** none
+
+**Needs:** release 0.1.14 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+## Synopsis
+
+```sh
+hgy identity find <domain> [--after <agt_id>] [--limit <1..=64>]
+```
+
+Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
+
+## Arguments and flags
+
+- `<domain>` (required) — Public DNS hostname to look up (for example `acme.com`).
+- `--after <agt_id>` (optional) — Exclusive agent ID cursor returned as `next_cursor`.
+- `--limit <1..=64>` (optional) — Maximum agents per page (1..=64, default 20).
+
+## Calls
+
+- [`GET /v1/identities`](/api/identity/find-identity-holders/)
+
+## Output and exit codes
+
+With `--json`, stdout is JSON; errors go to stderr as one JSON line in the [error envelope](/api/conventions/errors/). Exit codes `0`–`5` are listed on the [CLI overview](/cli/).

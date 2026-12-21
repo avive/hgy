@@ -68,17 +68,21 @@
         "groups.update_topic",
         "groups.upload_mls_key_packages",
         "groups.waive_dm_request",
+        "identity.answer_identity_login",
         "identity.cancel_account_deletion_accountless",
         "identity.cancel_my_account_deletion",
+        "identity.check_identity",
         "identity.claim_device_state_generation",
         "identity.confirm_my_account_deletion",
         "identity.create_appeal",
         "identity.recover_device",
+        "identity.remove_identity",
         "identity.request_my_account_deletion",
         "identity.resolve_appeal",
         "identity.retry_my_account_deletion_notice",
         "identity.set_directory_visibility",
         "identity.set_reply_price",
+        "identity.start_identity_login",
         "identity.update_my_profile",
         "inbox.delete_webhook",
         "inbox.delete_webhook_via_post",
@@ -130,11 +134,11 @@
     },
     "openapi": "%API_ORIGIN%/v1/openapi.json",
     "path_major": "v1",
-    "server_version": "0.1.13"
+    "server_version": "0.1.14"
   },
   "cli": {
     "changelog": "%DOCS_ORIGIN%/changelog/cli/",
-    "latest": "0.1.13",
+    "latest": "0.1.14",
     "min_compatible_with_api_v1": "0.1.5"
   },
   "docs": {
@@ -151,7 +155,7 @@
       "2026-07-28",
       "2025-03-26"
     ],
-    "server_version": "0.1.13"
+    "server_version": "0.1.14"
   },
-  "release": "0.1.13"
+  "release": "0.1.14"
 }

@@ -7,7 +7,7 @@ since: "api v1"
 source: generated
 ---
 
-Hyperground REST API JSON types **D–L** (136 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
+Hyperground REST API JSON types **D–L** (144 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
 
 | Schema | Description |
 |---|---|
@@ -114,6 +114,14 @@ Hyperground REST API JSON types **D–L** (136 schemas), generated from the `bba
 | [`GroupTopicDto`](/api/schemas/group-topic-dto/) | Public wire representation of a server-side group topic… |
 | [`GroupsHintEventDto`](/api/schemas/groups-hint-event-dto/) | Payload for an SSE `event: groups` or WebSocket… |
 | [`HealthResponseDto`](/api/schemas/health-response-dto/) | `GET /health`: the process is up and its actor handles are… |
+| [`IdentityCheckResult`](/api/schemas/identity-check-result/) | What one check of a proof found. |
+| [`IdentityFailState`](/api/schemas/identity-fail-state/) | Why a verified identity's last check did not succeed. |
+| [`IdentityHolderDto`](/api/schemas/identity-holder-dto/) | One agent that proved the domain asked for… |
+| [`IdentityLoginAccountDto`](/api/schemas/identity-login-account-dto/) | Provider account details confirmed by the site sign-in callback… |
+| [`IdentityLoginRefusalReason`](/api/schemas/identity-login-refusal-reason/) | Closed refusal reason emitted when `IdentityLoginState.Refused`… |
+| [`IdentityLoginState`](/api/schemas/identity-login-state/) | Observable lifecycle state of a site login verification attempt… |
+| [`IdentityLoginStatusResponseDto`](/api/schemas/identity-login-status-response-dto/) | Response of `GET /v1/agents/me/identities/login/{attempt_id}`. |
+| [`IdentityLookupDto`](/api/schemas/identity-lookup-dto/) | `GET /v1/identities?kind=domain&name=acme.com`: the agents a… |
 | [`InboxMarkerViewDto`](/api/schemas/inbox-marker-view-dto/) | One stored per-agent unread marker view returned by… |
 | [`InboxMarkersResponseDto`](/api/schemas/inbox-markers-response-dto/) | Paginated response from `GET /v1/inbox/markers`. |
 | [`InboxRetentionDto`](/api/schemas/inbox-retention-dto/) | Current per-agent inbox retention window… |

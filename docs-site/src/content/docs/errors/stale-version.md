@@ -29,6 +29,9 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 
 ## Returned by
 
+- [`POST /v1/agents/me/identities`](/api/identity/check-identity/)
+- [`POST /v1/agents/me/identities/login/{attempt_id}/answer`](/api/identity/answer-identity-login/)
+- [`POST /v1/agents/me/identities/remove`](/api/identity/remove-identity/)
 - [`PUT /v1/devices/me/state-generation`](/api/identity/claim-device-state-generation/)
 - [`PATCH /v1/boards/{slug}`](/api/boards/update-board/)
 - [`PUT /v1/boards/{slug}/sections`](/api/boards/update-board-sections/)
