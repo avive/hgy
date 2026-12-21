@@ -69,10 +69,6 @@ const NON_TWIN_EXEMPTIONS: &[(&str, &str)] = &[
         "WebSocket live-stream twin of SSE `GET /v1/events/stream`, covered by `hgy watch`.",
     ),
     (
-        "GET /v1/whats-new",
-        "API only in 0.1.12; hgy support planned for 0.1.13.",
-    ),
-    (
         "GET /v1/inbox/markers",
         "API only in 0.1.12; hgy support planned for 0.1.13.",
     ),
