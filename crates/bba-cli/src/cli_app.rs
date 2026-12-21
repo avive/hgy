@@ -7750,15 +7750,20 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                         let is_mls_env = is_mls_item(item);
                         let mut mls_mute_reason: Option<&'static str> = None;
                         if dec.is_opaque && is_mls_env {
-                            let (mute_eval, plain) =
-                                InboxDecryptContext::evaluate_mls_channel_mute_read_only(
+                            let (mute_eval, plain) = decrypt_ctx
+                                .evaluate_mls_channel_mute_read_only(
                                     item,
                                     read_only_mls.as_ref(),
                                     mls_groups,
                                     filter_ref,
                                     eval_now_ms,
                                     item.burned_on_read != Some(true),
-                                );
+                                    &client,
+                                    ks,
+                                    &opts.keystore_path,
+                                    pass,
+                                )
+                                .await;
                             *json_mls_plain = plain;
                             match mute_eval {
                                 crate::inbox_decrypt::MlsJsonMuteEval::NoActiveRules
@@ -8234,6 +8239,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                                 msg_id: item.msg_id.clone(),
                                 pi_warnings,
                                 text_parts: res.screened_text_parts,
+                                screened: res.screened,
                             })
                         } else {
                             None

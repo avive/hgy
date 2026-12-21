@@ -360,6 +360,14 @@ struct ReadRecord<'a> {
 }
 
 impl ReadRecord<'_> {
+    /// Whether the source is a non-DM group/stream source (`kind != "dm"`).
+    fn is_group_or_stream(&self, sid: &str) -> bool {
+        self.reports
+            .iter()
+            .find(|rep| rep.sid == sid)
+            .is_none_or(|rep| rep.kind != "dm")
+    }
+
     /// The source's saved position before this read.
     fn pos_before(&self, sid: &str) -> u64 {
         self.reports
@@ -524,6 +532,7 @@ fn oldest_unshown_cached_message(
         None,
         read.now_ms,
     );
+    let is_group_or_stream = read.is_group_or_stream(&pins.sid);
     entries
         .into_iter()
         .find(|(raw, cached)| {
@@ -533,6 +542,8 @@ fn oldest_unshown_cached_message(
                     cached,
                     &bodies,
                     read.mutes,
+                    is_group_or_stream,
+                    None,
                     read.unsafe_raw,
                     read.now_ms,
                 )
@@ -1052,6 +1063,11 @@ fn push_private_item_plain(
     }
     if let Some(body) = val["body"].as_str() {
         out.push_converting_inner_fences(body);
+        crate::screened_message::push_json_extra_fields_and_commitment_plain(
+            out,
+            val,
+            item.source_kind == FeedSourceKind::Dm,
+        );
     } else {
         match val["decrypt_status"].as_str() {
             Some(status) if !status.is_empty() => {

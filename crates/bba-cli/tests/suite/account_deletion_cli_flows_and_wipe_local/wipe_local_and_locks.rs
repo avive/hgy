@@ -120,6 +120,7 @@ async fn wipe_local_rejects_unbound_keystore_including_session_origin_only()
         failed_at_ms: 1_899_000_000_000,
         mls_replay: None,
         off_platform: Vec::new(),
+        screened_extras: Default::default(),
     };
     append_watch_dlq_entry(&dlq_path, &own_dlq).map_err(|e| e.to_string())?;
     let spend_ledger_path = hgy_dir.join("spend-ledger.json");

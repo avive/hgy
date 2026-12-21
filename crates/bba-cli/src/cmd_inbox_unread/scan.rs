@@ -1898,24 +1898,20 @@ pub(crate) async fn run_unread_scan(
         }
         plain.is_some_and(|raw| {
             filter_engine.as_ref().is_some_and(|engine| {
-                crate::mls_payload_codec::render_inbound_mls_payload(
+                crate::mls_payload_codec::render_inbound_mls_payload_tolerant(
                     msg_id,
                     raw,
                     &BTreeMap::new(),
-                    true,
+                    crate::mls_payload_codec::InboundRenderOptions {
+                        is_group_or_stream: false,
+                        self_payable_x402_address: None,
+                        now_secs: now_ms / 1_000,
+                        unsafe_raw: true,
+                    },
                 )
                 .ok()
                 .is_some_and(|ren| {
-                    let mut fields: Vec<&str> = Vec::new();
-                    if let Some(ref b) = ren.sanitized_body {
-                        fields.push(b.as_str());
-                    }
-                    if let Some(ref ex) = ren.sanitized_reply_excerpt {
-                        fields.push(ex.as_str());
-                    }
-                    if let Some(ref q) = ren.sanitized_quoted_text {
-                        fields.push(q.as_str());
-                    }
+                    let fields = ren.mute_text_parts();
                     engine
                         .check_discreet_mute_with_rule(sender_agent_id, &fields, now_ms)
                         .is_some()

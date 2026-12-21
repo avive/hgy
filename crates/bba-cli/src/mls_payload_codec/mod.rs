@@ -2,12 +2,16 @@
 //! prompt-injection scanning, excerpt verification, and 128-bit `NonceFence` framing
 //! for `bba.mls.payload.v2` encrypted PQ-MLS DM, group, and followers-only stream messages.
 
+use crate::payment_commitment_cli::payment_commitment_pre_send_terms;
 use bba_proto::{
     DecodedMlsAppPayload, ErrorCode, ErrorDetailsDto, GROUP_ANNOUNCEMENT_MARK, IdKind,
     MAX_MLS_MESSAGE_BODY_BYTES, MAX_MLS_QUOTED_TEXT_BYTES, MAX_MLS_QUOTED_TEXT_RAW_BYTES,
-    MAX_MLS_REPLY_EXCERPT_BYTES, MAX_MLS_REPLY_EXCERPT_RAW_BYTES, MlsAppPayloadV2, MlsPayloadError,
-    MlsQuoteRef, MlsQuoteSourceKind, MlsReplyRef, ReactionKind, decode_mls_application_payload,
-    encode_mls_app_payload_v2, verify_reply_excerpt,
+    MAX_MLS_REPLY_EXCERPT_BYTES, MAX_MLS_REPLY_EXCERPT_RAW_BYTES, MlsAppMessageV3, MlsAppPayloadV2,
+    MlsAppPayloadV3, MlsMetadataValue, MlsPayloadError, MlsQuoteRef, MlsQuoteSourceKind,
+    MlsReplyRef, PaymentCommitment, PaymentCommitmentSummary, ReactionKind,
+    decode_mls_application_payload, encode_metadata_entries_compact_json,
+    encode_mls_app_payload_v2, encode_mls_app_payload_v3, encode_sealed_message_v3,
+    verify_reply_excerpt,
 };
 use bba_safety::{
     NonceFence, SafetyError, sanitize_pure_text, scan_local_prompt_injection, scan_outbound_dlp,
@@ -254,6 +258,44 @@ fn announcement_prefix_reserved_error() -> MlsCodecError {
 fn prepare_outbound_mls_message_any(
     input: &OutboundMlsMessageInput,
 ) -> Result<(MlsAppPayloadV2, Vec<u8>), MlsCodecError> {
+    let validated = validate_and_sanitize_core_message(input)?;
+    let payload = MlsAppPayloadV2::Message {
+        body: validated.body,
+        reply_to: validated.reply_to,
+        quote: validated.quote,
+    };
+    let bytes = encode_mls_app_payload_v2(&payload).map_err(map_encode_size_err)?;
+    Ok((payload, bytes))
+}
+
+struct ValidatedCoreMessage {
+    body: String,
+    reply_to: Option<MlsReplyRef>,
+    quote: Option<MlsQuoteRef>,
+}
+
+fn map_encode_size_err(err: MlsPayloadError) -> MlsCodecError {
+    match err {
+        MlsPayloadError::TooLarge { size, max } => MlsCodecError::new(
+            ErrorCode::InvalidInput,
+            format!(
+                "encoded MLS message exceeds maximum wire size ({size} > {max} bytes); reduce JSON-escaped characters, metadata, commitment, quote, or excerpt"
+            ),
+        )
+        .with_hint("message_too_large")
+        .with_details(ErrorDetailsDto {
+            limit: Some("message_encoded".into()),
+            max: Some(max as u64),
+            size: Some(size as u64),
+            ..ErrorDetailsDto::default()
+        }),
+        other => MlsCodecError::from(other),
+    }
+}
+
+fn validate_and_sanitize_core_message(
+    input: &OutboundMlsMessageInput,
+) -> Result<ValidatedCoreMessage, MlsCodecError> {
     let clean_body = sanitize_and_dlp_outbound_body(&input.body)?;
 
     let reply_to = match &input.reply_to {
@@ -407,28 +449,120 @@ fn prepare_outbound_mls_message_any(
         None => None,
     };
 
-    let payload = MlsAppPayloadV2::Message {
+    Ok(ValidatedCoreMessage {
         body: clean_body,
         reply_to,
         quote,
-    };
-    let bytes = encode_mls_app_payload_v2(&payload).map_err(|err| match err {
-        MlsPayloadError::TooLarge { size, max } => MlsCodecError::new(
-            ErrorCode::InvalidInput,
-            format!(
-                "encoded MLS message exceeds maximum wire size ({size} > {max} bytes); reduce JSON-escaped characters, quote, or excerpt"
-            ),
-        )
-        .with_hint("message_too_large")
-        .with_details(ErrorDetailsDto {
-            limit: Some("message_encoded".into()),
-            max: Some(max as u64),
-            size: Some(size as u64),
-            ..ErrorDetailsDto::default()
-        }),
-        other => MlsCodecError::from(other),
-    })?;
+    })
+}
+
+/// Outbound encrypted MLS `v3` message inputs carrying optional metadata (`--fields`) and optional
+/// `payment_commitment` / `payment_commitment_summary`. When all three extras are absent, encoding
+/// automatically emits byte-for-byte `bba.mls.payload.v2` bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutboundMlsMessageV3Input {
+    pub core: OutboundMlsMessageInput,
+    pub extra_fields: Vec<(String, MlsMetadataValue)>,
+    pub payment_commitment: Option<PaymentCommitment>,
+    pub payment_commitment_summary: Option<PaymentCommitmentSummary>,
+}
+
+/// Validate, Stage-0 sanitize, DLP-scan across core fields, and encode an outbound `v3` (or `v2`
+/// fallback) `"message"` payload.
+pub fn prepare_outbound_mls_message_v3(
+    input: &OutboundMlsMessageV3Input,
+) -> Result<(MlsAppPayloadV3, Vec<u8>), MlsCodecError> {
+    let validated = validate_and_sanitize_core_message(&input.core)?;
+    if validated.body.starts_with(GROUP_ANNOUNCEMENT_MARK) && !announcement_line_allowed_for_tests()
+    {
+        return Err(announcement_prefix_reserved_error());
+    }
+    let payload = MlsAppPayloadV3::Message(Box::new(MlsAppMessageV3 {
+        body: validated.body,
+        reply_to: validated.reply_to,
+        quote: validated.quote,
+        extra_fields: input.extra_fields.clone(),
+        payment_commitment: input.payment_commitment.clone(),
+        payment_commitment_summary: input.payment_commitment_summary.clone(),
+    }));
+    let bytes = encode_mls_app_payload_v3(&payload).map_err(map_encode_size_err)?;
     Ok((payload, bytes))
+}
+
+/// Encode plaintext bytes for a PQ-HPKE sealed DM opening request or group join-request note:
+/// - Plain UTF-8 bytes when neither metadata nor commitment/summary is attached (100% compatible
+///   with all released versions of `hgy`), OR
+/// - Zero-byte framed `0x00hg-message:v3\n<v3 JSON>` when metadata or a commitment/summary is
+///   present, enforcing `\0` refusal on text and the 64 KiB payload ceiling.
+pub fn prepare_sealed_opening_or_note_bytes(
+    raw_body: &str,
+    extra_fields: &[(String, MlsMetadataValue)],
+    payment_commitment: Option<&PaymentCommitment>,
+    payment_commitment_summary: Option<&PaymentCommitmentSummary>,
+) -> Result<(String, Vec<u8>), MlsCodecError> {
+    let clean_body = sanitize_and_dlp_outbound_body(raw_body)?;
+    if extra_fields.is_empty()
+        && payment_commitment.is_none()
+        && payment_commitment_summary.is_none()
+    {
+        return Ok((clean_body.clone(), clean_body.into_bytes()));
+    }
+    let payload = MlsAppPayloadV3::Message(Box::new(MlsAppMessageV3 {
+        body: clean_body.clone(),
+        reply_to: None,
+        quote: None,
+        extra_fields: extra_fields.to_vec(),
+        payment_commitment: payment_commitment.cloned(),
+        payment_commitment_summary: payment_commitment_summary.cloned(),
+    }));
+    let json_bytes = encode_mls_app_payload_v3(&payload).map_err(map_encode_size_err)?;
+    let framed = encode_sealed_message_v3(&json_bytes).map_err(map_encode_size_err)?;
+    Ok((clean_body, framed))
+}
+
+/// Build the sanitized `[pre_send]` hook fields object for a `v3` payload, including optional
+/// `extra` metadata and signature-free `payment_commitment` terms.
+#[must_use]
+pub fn mls_payload_v3_pre_send_hook_fields(payload: &MlsAppPayloadV3) -> Value {
+    match payload {
+        MlsAppPayloadV3::Message(msg) => {
+            let mut obj = serde_json::Map::new();
+            obj.insert("kind".into(), json!("message"));
+            obj.insert("body".into(), json!(msg.body));
+            if let Some(r) = &msg.reply_to {
+                obj.insert("reply_to_msg_id".into(), json!(r.msg_id));
+                if let Some(ref ex) = r.excerpt {
+                    obj.insert("reply_to_excerpt".into(), json!(ex));
+                }
+            }
+            if let Some(q) = &msg.quote {
+                obj.insert("quote_source_kind".into(), json!(q.source_kind.as_str()));
+                obj.insert("quoted_text".into(), json!(q.quoted_text));
+                obj.insert("forwarded".into(), json!(q.forwarded));
+            }
+            if !msg.extra_fields.is_empty() {
+                let compact = encode_metadata_entries_compact_json(&msg.extra_fields);
+                if let Ok(extra_val) = serde_json::from_str::<Value>(&compact) {
+                    obj.insert("extra".into(), extra_val);
+                }
+            }
+            if let Some(ref pc) = msg.payment_commitment {
+                obj.insert(
+                    "payment_commitment".into(),
+                    payment_commitment_pre_send_terms(pc),
+                );
+            }
+            Value::Object(obj)
+        }
+        MlsAppPayloadV3::Reaction {
+            target_msg_id,
+            reaction,
+        } => json!({
+            "kind": "reaction",
+            "target_msg_id": target_msg_id,
+            "reaction": reaction.map(ReactionKind::as_str),
+        }),
+    }
 }
 
 /// Validate and encode an outbound `bba.mls.payload.v2` zero-free-text `"reaction"` payload
@@ -625,15 +759,15 @@ pub struct RenderedMlsMessage {
     pub sanitized_quoted_text: Option<String>,
 }
 
-const QUARANTINED_PURE_TEXT: &str = "[quarantined: payload failed pure-text validation]";
+pub(super) const QUARANTINED_PURE_TEXT: &str = "[quarantined: payload failed pure-text validation]";
 
-fn sanitize_inbound_field(raw: &str) -> (String, Vec<&'static str>) {
+pub(super) fn sanitize_inbound_field(raw: &str) -> (String, Vec<&'static str>) {
     let clean = sanitize_pure_text(raw).unwrap_or_else(|_| QUARANTINED_PURE_TEXT.into());
     let warnings = scan_local_prompt_injection(&clean);
     (clean, warnings)
 }
 
-fn push_unique_warnings(dst: &mut Vec<&'static str>, src: Vec<&'static str>) {
+pub(super) fn push_unique_warnings(dst: &mut Vec<&'static str>, src: Vec<&'static str>) {
     for w in src {
         if !dst.contains(&w) {
             dst.push(w);
@@ -641,7 +775,12 @@ fn push_unique_warnings(dst: &mut Vec<&'static str>, src: Vec<&'static str>) {
     }
 }
 
-fn frame_field(fence: &NonceFence, source_label: &str, text: &str, unsafe_raw: bool) -> String {
+pub(super) fn frame_field(
+    fence: &NonceFence,
+    source_label: &str,
+    text: &str,
+    unsafe_raw: bool,
+) -> String {
     if unsafe_raw {
         text.to_string()
     } else {
@@ -649,7 +788,7 @@ fn frame_field(fence: &NonceFence, source_label: &str, text: &str, unsafe_raw: b
     }
 }
 
-fn sanitize_schema_label(raw: &str) -> String {
+pub(super) fn sanitize_schema_label(raw: &str) -> String {
     match sanitize_pure_text(raw) {
         Ok(clean) => {
             let single_line: String = clean
@@ -817,3 +956,6 @@ fn render_decoded_mls_payload(
         }
     }
 }
+
+mod inbound_tolerant;
+pub use inbound_tolerant::*;

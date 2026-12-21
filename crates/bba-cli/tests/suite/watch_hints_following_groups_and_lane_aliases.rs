@@ -333,6 +333,7 @@ fn group_callback_dlq_retention_handles_ordinary_burn_on_read_and_delayed_timers
         failed_at_ms: fail_now_ms,
         mls_replay: None,
         off_platform: Vec::new(),
+        screened_extras: Default::default(),
     };
     assert!(
         !is_withheld_dlq_entry_for_clock_step(&ord_entry, fail_now_ms + 1_000, None),

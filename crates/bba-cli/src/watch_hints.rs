@@ -1816,6 +1816,7 @@ async fn persist_group_callback_failure_dlq(
                 field(&val["body"]),
                 field(&val["reply_to"]["excerpt"]),
                 field(&val["quote"]["quoted_text"]),
+                field(&val["extra_fields"]),
             ]
             .into_iter()
             .flatten()

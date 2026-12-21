@@ -463,6 +463,7 @@ async fn watch_sse_rate_limit_overflow_expired_delivers_once_on_stdout_without_d
         failed_at_ms: now_unix_ms(),
         mls_replay: None,
         off_platform: Vec::new(),
+        screened_extras: Default::default(),
     };
     let expired_outcome = append_watch_dlq_entry(&unit_dlq, &expired_row)?;
     assert_eq!(

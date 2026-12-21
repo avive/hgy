@@ -1366,13 +1366,7 @@ pub fn resolve_authoritative_payment_details(
         (Some(payer), Some(nonce)) if !payer.trim().is_empty() && !nonce.trim().is_empty() => {
             let to_norm = auth_to.map(str::to_ascii_lowercase).unwrap_or_default();
             let val_norm = auth_atomic.map(|v| v.to_string()).unwrap_or_default();
-            format!(
-                "eip3009:{origin_tag}:{}:{}:{}:{}",
-                payer.trim().to_ascii_lowercase(),
-                to_norm,
-                val_norm,
-                nonce.trim().to_ascii_lowercase()
-            )
+            eip3009_auth_key_with_origin_tag(&origin_tag, payer, &to_norm, &val_norm, nonce)
         }
         _ => fallback_key,
     };
@@ -1574,6 +1568,35 @@ pub async fn check_pre_pay_guardrail(
     pay_to: &str,
     auth_key: &str,
 ) -> Result<Option<PrePayLedgerReceipt>, CliError> {
+    check_pre_pay_guardrail_with_extra(
+        opts,
+        command,
+        target,
+        amount_cents_opt,
+        asset,
+        pay_to,
+        auth_key,
+        None,
+    )
+    .await
+}
+
+/// [`check_pre_pay_guardrail`] with optional extra top-level metadata added to the `[pre_pay]` hook
+/// JSON payload (e.g. `"kind": "payment_commitment"` and `"valid_before"`).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "pre_pay guardrail binds CLI options, command label, target, verified amount/asset/pay_to, authorization key, and hook metadata"
+)]
+pub async fn check_pre_pay_guardrail_with_extra(
+    opts: &GlobalOpts,
+    command: &str,
+    target: &str,
+    amount_cents_opt: Option<u64>,
+    asset: &str,
+    pay_to: &str,
+    auth_key: &str,
+    extra_hook_fields: Option<&serde_json::Map<String, Value>>,
+) -> Result<Option<PrePayLedgerReceipt>, CliError> {
     let Some(cfg) = load_hooks_config_for_opts(opts)? else {
         return Ok(None);
     };
@@ -1634,7 +1657,7 @@ pub async fn check_pre_pay_guardrail(
     }
 
     if !pp.commands.is_empty() {
-        let payload = json!({
+        let mut payload = json!({
             "hook": "pre_pay",
             "command": command,
             "target": target,
@@ -1643,6 +1666,13 @@ pub async fn check_pre_pay_guardrail(
             "pay_to": pay_to,
             "monthly_spent_cents": precheck.monthly_spent_cents,
         });
+        if let Some(extra) = extra_hook_fields
+            && let Some(obj) = payload.as_object_mut()
+        {
+            for (k, v) in extra {
+                obj.insert(k.clone(), v.clone());
+            }
+        }
         for hook in &pp.commands {
             let timeout = Duration::from_millis(hook.timeout_ms);
             let res = run_json_hook_command(
@@ -1694,6 +1724,35 @@ pub async fn check_pre_pay_guardrail(
         reserve_now_ms,
     )?;
     Ok(Some(receipt))
+}
+
+fn eip3009_auth_key_with_origin_tag(
+    origin_tag: &str,
+    from: &str,
+    to: &str,
+    value_atomic: &str,
+    nonce: &str,
+) -> String {
+    format!(
+        "eip3009:{origin_tag}:{}:{}:{}:{}",
+        from.trim().to_ascii_lowercase(),
+        to.trim().to_ascii_lowercase(),
+        value_atomic.trim(),
+        nonce.trim().to_ascii_lowercase()
+    )
+}
+
+/// Canonical spend-ledger reservation key binding normalized server origin + signed EIP-3009
+/// authorization terms (`from`, `to`, `value_atomic`, `nonce`) across all input formats.
+pub fn eip3009_commitment_auth_key(
+    server_url: &str,
+    from: &str,
+    to: &str,
+    value_atomic: &str,
+    nonce: &str,
+) -> String {
+    let origin_tag = origin_domain_tag(server_url);
+    eip3009_auth_key_with_origin_tag(&origin_tag, from, to, value_atomic, nonce)
 }
 
 /// Load optional `[post_decrypt]` hook configuration from the active `hooks.toml` (failing closed

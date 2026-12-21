@@ -557,7 +557,8 @@ pub(crate) async fn cmd_export(
     let mut ordered_section_counts: Vec<(ExportSection, u64)> =
         Vec::with_capacity(data_sections.len());
     let mut decrypted_counts = Map::new();
-    let mut inbox_decrypt_ctx = InboxDecryptContext::new(agent_id.clone());
+    let mut inbox_decrypt_ctx =
+        InboxDecryptContext::new(agent_id.clone()).with_export_strip_commitments();
 
     for section in &data_sections {
         let sec_name = section.as_str();
@@ -670,8 +671,10 @@ pub(crate) async fn cmd_export(
                                                 // the sealed fields; nothing is marked read.
                                                 if dec.is_opaque
                                                     && sealed.burned_on_read != Some(true)
-                                                    && let Ok(Some(decrypted)) =
-                                                        mls_batch.decrypt(opts, &ks, pass, &sealed)
+                                                    && let Ok(Some(decrypted)) = mls_batch
+                                                        .decrypt_for_export(
+                                                            opts, &ks, pass, &sealed,
+                                                        )
                                                 {
                                                     let plain = decrypted
                                                         .screen_and_fence(

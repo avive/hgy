@@ -6324,6 +6324,20 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("604800000"),
                 "Optional custom message auto-delete TTL (60000..=7776000000 ms).",
             ),
+            flag(
+                "--fields",
+                Some("<file|->"),
+                false,
+                Some("fields.json"),
+                "Optional JSON object of arbitrary extra metadata (max 16 KiB; `-` for stdin; only one flag may read stdin).",
+            ),
+            flag(
+                "--payment-commitment",
+                Some("<file|->"),
+                false,
+                Some("commitment.json"),
+                "Optional signed Base USDC EIP-3009 payment commitment file or `-` for stdin (max 16 KiB; refused with --offer-cents/--reply-cents; max valid_before 7 days or --auto-delete-ttl-ms).",
+            ),
             switch("--silent", "Suppress waking recipient watch hooks."),
         ],
         &[
@@ -6588,7 +6602,21 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<n>"),
                 false,
                 Some("0"),
-                "Optional post-delivery disappearance timer in milliseconds (0..=7d; requires an existing DM).",
+                "Optional post-delivery disappearance timer in milliseconds (0..=7d; requires an existing DM; refused with --fields or --payment-commitment).",
+            ),
+            flag(
+                "--fields",
+                Some("<file|->"),
+                false,
+                Some("fields.json"),
+                "Optional JSON object of arbitrary extra metadata (max 16 KiB; `-` for stdin; only one flag may read stdin; refused with --delete-after-read-ms).",
+            ),
+            flag(
+                "--payment-commitment",
+                Some("<file|->"),
+                false,
+                Some("commitment.json"),
+                "Optional signed Base USDC EIP-3009 payment commitment file or `-` for stdin (max 16 KiB; refused with --expires-in-ms or --delete-after-read-ms; max valid_before 30 days or the DM's auto-delete TTL, 7 days if opening a new DM).",
             ),
             switch(
                 "--silent",

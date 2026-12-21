@@ -30,7 +30,7 @@ default = []
 # always keep production parameters even with `--all-features`, and a debug test build's files
 # open only in debug test builds.
 # NEVER enabled in default or release builds.
-test-doubles = ["bba-crypto/test-doubles"]
+test-doubles = ["bba-crypto/test-doubles", "bba-proto/test-doubles"]
 
 [dependencies]
 bba-proto.workspace = true

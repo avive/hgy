@@ -14,9 +14,12 @@ use crate::mls_chat::{
     DeferredMlsReadCommit, MlsChatTarget, MlsIngestMode, MlsIngestOutcome, MlsReadArgs,
     ingest_mls_channel_page,
 };
-use crate::mls_payload_codec::{RenderedMlsPayload, render_inbound_mls_payload};
+use crate::mls_payload_codec::{
+    InboundRenderOptions, RenderedMlsPayloadTolerant, render_inbound_mls_payload_tolerant,
+};
 use crate::mls_state::{CachedMlsMessage, FeedPinAttempt, LocalMlsStateV2};
 use crate::mls_sync::MlsSession;
+use crate::payment_commitment_cli::fetch_self_payable_x402_address_best_effort;
 use bba_proto::{
     DmListResponseDto, ErrorCode, FeedSourceKind, FeedSourceV1, IdKind, PersonalMutesStateV1,
     format_typed_id, parse_feed_pos_u64, parse_typed_id,
@@ -142,50 +145,48 @@ pub(super) fn render_cached_mls_message(
     cached: &CachedMlsMessage,
     cached_sanitized_bodies: &BTreeMap<String, String>,
     mutes: &PersonalMutesStateV1,
+    is_group_or_stream: bool,
+    self_payable_x402_address: Option<Option<&str>>,
     unsafe_raw: bool,
     now_ms: u64,
 ) -> Option<(Value, Option<crate::mls_chat::DisplayScreenInput>)> {
-    let rendered = render_inbound_mls_payload(
+    let rendered = render_inbound_mls_payload_tolerant(
         &cached.event_id,
         &cached.raw_payload_bytes,
         cached_sanitized_bodies,
-        unsafe_raw,
+        InboundRenderOptions {
+            is_group_or_stream,
+            self_payable_x402_address,
+            now_secs: now_ms / 1_000,
+            unsafe_raw,
+        },
     )
     .ok()?;
-    if matches!(rendered.rendered, RenderedMlsPayload::Reaction { .. }) {
+    if matches!(
+        rendered.rendered,
+        RenderedMlsPayloadTolerant::Reaction { .. }
+    ) {
         return None;
     }
-    let mut mute_fields: Vec<&str> = Vec::new();
-    if let Some(ref b) = rendered.sanitized_body {
-        mute_fields.push(b.as_str());
-    }
-    if let Some(ref ex) = rendered.sanitized_reply_excerpt {
-        mute_fields.push(ex.as_str());
-    }
-    if let Some(ref q) = rendered.sanitized_quoted_text {
-        mute_fields.push(q.as_str());
-    }
+    let mute_fields = rendered.mute_text_parts();
     if private_text_is_muted(mutes, &cached.sender_agent_id, &mute_fields, now_ms) {
         return None;
     }
     // The `[post_decrypt]` input goes back with the JSON: the hook runs once, at output, on
     // the items actually selected (`cmd_feed_read` before stdout), like any other display.
     let screen_input = crate::mls_chat::DisplayScreenInput::from_rendered(&rendered);
+    let pi_warnings = rendered.pi_warnings;
     let val = match rendered.rendered {
-        RenderedMlsPayload::Message {
-            fenced_body,
-            reply_to,
-            quote,
-        } => {
+        RenderedMlsPayloadTolerant::Message(fields) => {
             let mut obj = json!({
                 "msg_id": cached.event_id,
                 "sender_agent_id": cached.sender_agent_id,
                 "mls_epoch": cached.mls_epoch,
                 "created_at_ms": cached.created_at_ms,
-                "body": fenced_body,
+                "body": fields.fenced_body,
             });
             if let Some(map) = obj.as_object_mut() {
-                if let Some(r) = reply_to {
+                if let Some(r) = fields.reply_to {
                     map.insert(
                         "reply_to".into(),
                         json!({
@@ -195,7 +196,7 @@ pub(super) fn render_cached_mls_message(
                         }),
                     );
                 }
-                if let Some(q) = quote {
+                if let Some(q) = fields.quote {
                     map.insert(
                         "quote".into(),
                         json!({
@@ -208,19 +209,31 @@ pub(super) fn render_cached_mls_message(
                         }),
                     );
                 }
-                if !rendered.pi_warnings.is_empty() {
-                    map.insert(
-                        "prompt_injection_warnings".into(),
-                        json!(rendered.pi_warnings),
-                    );
+                if let Some(extra) = fields.fenced_extra_fields {
+                    map.insert("extra_fields".into(), json!(extra));
+                }
+                if !is_group_or_stream {
+                    if let Some(pc) = fields.payment_commitment {
+                        map.insert("payment_commitment".into(), pc.to_json_value());
+                    }
+                    if let Some(sum) = fields.payment_commitment_summary {
+                        map.insert("payment_commitment_summary".into(), sum.to_json_value());
+                    }
+                    if let Some(err) = fields.payment_commitment_error {
+                        map.insert("payment_commitment_error".into(), json!(err.as_str()));
+                    }
+                }
+                if !pi_warnings.is_empty() {
+                    map.insert("prompt_injection_warnings".into(), json!(pi_warnings));
                 }
             }
             Some(obj)
         }
-        RenderedMlsPayload::UnsupportedVersion {
+        RenderedMlsPayloadTolerant::UnsupportedVersion {
             schema_sanitized: _,
             fenced_notice,
-        } => {
+        }
+        | RenderedMlsPayloadTolerant::MalformedFramedNotice { fenced_notice } => {
             // As `hgy group read` and `dm read` do: a fixed schema identifier outside the fence,
             // so the sender's schema string stays only inside the fenced `body` notice.
             let mut obj = json!({
@@ -231,17 +244,14 @@ pub(super) fn render_cached_mls_message(
                 "schema": "unsupported_version",
                 "body": fenced_notice,
             });
-            if !rendered.pi_warnings.is_empty()
+            if !pi_warnings.is_empty()
                 && let Some(map) = obj.as_object_mut()
             {
-                map.insert(
-                    "prompt_injection_warnings".into(),
-                    json!(rendered.pi_warnings),
-                );
+                map.insert("prompt_injection_warnings".into(), json!(pi_warnings));
             }
             Some(obj)
         }
-        RenderedMlsPayload::Reaction { .. } => None,
+        RenderedMlsPayloadTolerant::Reaction { .. } => None,
     };
     val.map(|v| (v, screen_input))
 }
@@ -341,6 +351,8 @@ struct CachedPass<'a> {
     /// How many rows this selection may show.
     share: usize,
     mutes: &'a PersonalMutesStateV1,
+    is_group_or_stream: bool,
+    self_payable_x402_address: Option<Option<&'a str>>,
     unsafe_raw: bool,
     now_ms: u64,
 }
@@ -372,9 +384,15 @@ fn select_and_pin_cached_rows(
             rows.push((evt_raw, cached, CachedRowDecision::Passed));
             continue;
         }
-        let Some((val, screen_input)) =
-            render_cached_mls_message(&cached, bodies, pass.mutes, pass.unsafe_raw, pass.now_ms)
-        else {
+        let Some((val, screen_input)) = render_cached_mls_message(
+            &cached,
+            bodies,
+            pass.mutes,
+            pass.is_group_or_stream,
+            pass.self_payable_x402_address,
+            pass.unsafe_raw,
+            pass.now_ms,
+        ) else {
             // Muted (or a reaction): consumed. A pin an earlier read left on it goes too, so a
             // row muted after it was pinned never holds its source.
             let _ =
@@ -549,11 +567,16 @@ pub(super) fn load_cached_channel_entries(
         if cached.expires_at_ms.is_some_and(|exp| exp <= now_ms) {
             continue;
         }
-        if let Ok(ren) = render_inbound_mls_payload(
+        if let Ok(ren) = render_inbound_mls_payload_tolerant(
             &cached.event_id,
             &cached.raw_payload_bytes,
             &BTreeMap::new(),
-            true,
+            InboundRenderOptions {
+                is_group_or_stream: false,
+                self_payable_x402_address: None,
+                now_secs: now_ms / 1_000,
+                unsafe_raw: true,
+            },
         ) && let Some(body) = ren.sanitized_body_for_cache
         {
             sanitized_bodies.insert(cached.event_id.clone(), body);
@@ -665,9 +688,11 @@ pub(super) async fn read_private_feed_sources(
     let mut items_selected: usize = 0;
     let mut seen_event_ids: HashSet<String> = HashSet::new();
     let mut rate_limited = false;
+    let mut cached_self_wallet: Option<Option<Option<String>>> = None;
 
     for (orig_idx, src) in private_sources {
         let pos_before = parse_feed_pos_u64(&src.pos).unwrap_or(0);
+        let is_group_or_stream = src.kind != FeedSourceKind::Dm;
 
         if ctx.peek {
             // `--peek`: strictly local cached messages above `pos`, ZERO HTTP calls, ZERO writes.
@@ -715,6 +740,8 @@ pub(super) async fn read_private_feed_sources(
                         &cached,
                         &sanitized_bodies,
                         ctx.mutes_state,
+                        is_group_or_stream,
+                        None,
                         ctx.opts.unsafe_raw,
                         ctx.now_ms,
                     ) {
@@ -814,6 +841,21 @@ pub(super) async fn read_private_feed_sources(
                 channel_id.clone()
             }
         };
+        let self_wallet_owned: Option<Option<String>> = if !is_group_or_stream {
+            match &cached_self_wallet {
+                Some(cached) => cached.clone(),
+                None => {
+                    let fetched =
+                        fetch_self_payable_x402_address_best_effort(ctx.client, ctx.ks).await;
+                    cached_self_wallet = Some(fetched.clone());
+                    fetched
+                }
+            }
+        } else {
+            None
+        };
+        let self_wallet_ref: Option<Option<&str>> =
+            self_wallet_owned.as_ref().map(|opt| opt.as_deref());
         ctx.hook_channels
             .push((src.sid.clone(), channel_id.clone()));
 
@@ -1041,6 +1083,8 @@ pub(super) async fn read_private_feed_sources(
                     pos_before,
                     share: ctx.private_item_budget.saturating_sub(items_selected),
                     mutes: ctx.mutes_state,
+                    is_group_or_stream,
+                    self_payable_x402_address: self_wallet_ref,
                     unsafe_raw: ctx.opts.unsafe_raw,
                     now_ms: ctx.now_ms,
                 };
@@ -1245,6 +1289,8 @@ pub(super) async fn read_private_feed_sources(
                             pos_before,
                             share: ctx.private_item_budget.saturating_sub(items_selected),
                             mutes: ctx.mutes_state,
+                            is_group_or_stream,
+                            self_payable_x402_address: self_wallet_ref,
                             unsafe_raw: ctx.opts.unsafe_raw,
                             now_ms: ctx.now_ms,
                         };
@@ -1850,6 +1896,8 @@ pub(super) async fn read_private_feed_sources(
                             &cached,
                             &sanitized_bodies,
                             ctx.mutes_state,
+                            is_group_or_stream,
+                            self_wallet_ref,
                             ctx.opts.unsafe_raw,
                             ctx.now_ms,
                         )
@@ -1888,6 +1936,8 @@ pub(super) async fn read_private_feed_sources(
                         pos_before: 0,
                         share: ctx.private_item_budget.saturating_sub(items_selected),
                         mutes: ctx.mutes_state,
+                        is_group_or_stream,
+                        self_payable_x402_address: self_wallet_ref,
                         unsafe_raw: ctx.opts.unsafe_raw,
                         now_ms: ctx.now_ms,
                     };

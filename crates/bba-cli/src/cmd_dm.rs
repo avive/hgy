@@ -5,16 +5,27 @@
 use crate::cli_app::next_guarded_option_value;
 use crate::client::{BbaHttpClient, CliError, ConfirmedPaymentLedgerErrorContext, percent_encode};
 use crate::cmd_dm_opening::{
-    DmLookupId, ResolvedDmForRead, decrypt_and_render_dm_opening, enrich_dm_already_exists_error,
-    existing_dm_next_step_hint, find_existing_dm_with_agent_checked, parse_dm_or_channel_lookup,
-    render_pending_dm_read, resolve_dm_for_read,
+    DmLookupId, ResolvedDmForRead, decrypt_and_render_dm_opening_with_wallet,
+    enrich_dm_already_exists_error_with_commitment, existing_dm_next_step_hint_for_commitment,
+    find_existing_dm_with_agent_checked, parse_dm_or_channel_lookup, render_pending_dm_read,
+    resolve_dm_for_read,
 };
 use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::limit::{LIMIT_1_200_CLAMP, LimitFlag};
 use crate::mls_chat::{
     MlsChatTarget, MlsReadArgs, MlsSendArgs, parse_mls_reaction_arg, run_mls_react,
-    run_mls_read_with_unread, run_mls_send,
+    run_mls_read_with_unread,
 };
+use crate::mls_payload_codec::{
+    InboundRenderOptions, prepare_sealed_opening_or_note_bytes, render_inbound_mls_payload_tolerant,
+};
+use crate::payment_commitment_cli::{
+    CommitmentPrePayReservation, CommitmentSendCarrier, OutboundMetadataFields, StdinSourceTracker,
+    fetch_agent_payable_x402_address_checked, fetch_self_payable_x402_address_best_effort,
+    load_payment_commitment_arg, parse_and_screen_fields_arg, payment_commitment_pre_send_terms,
+    validate_commitment_against_carrier,
+};
+use crate::screened_message::{ScreenedBodyTarget, ScreenedMessage, screen_mls_message};
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
@@ -29,10 +40,10 @@ use bba_proto::{
     AgentDeviceKeysDto, CipherSuiteId, CreateDmRequestDto, DeviceInboxSealDto, DmActionRequestDto,
     DmListResponseDto, DmPaymentRequestDto, DmRequestAction, DmStatus, DmViewDto, ErrorCode,
     IdKind, MAX_PAID_ACCESS_CENTS, MAX_REPLY_WITHIN_HOURS, MIN_PAID_ACCESS_CENTS,
-    MIN_REPLY_WITHIN_HOURS, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id,
-    parse_typed_id,
+    MIN_REPLY_WITHIN_HOURS, PaymentCommitment, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode,
+    format_typed_id, parse_typed_id,
 };
-use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
+use bba_safety::sanitize_pure_text;
 use lexopt::prelude::*;
 use serde_json::{Value, json};
 
@@ -94,6 +105,8 @@ struct OpeningTerms {
     reply: Option<(u64, u32)>,
     auto_delete_ttl_ms: Option<u64>,
     silent: bool,
+    extra_fields: Option<OutboundMetadataFields>,
+    payment_commitment: Option<PaymentCommitment>,
 }
 
 struct PreResolvedDmRecipient<'a> {
@@ -115,6 +128,8 @@ async fn cmd_dm_request(
     let mut reply_cents: Option<u64> = None;
     let mut reply_within_hours: Option<u32> = None;
     let mut auto_delete_ttl_ms: Option<u64> = None;
+    let mut fields_arg: Option<String> = None;
+    let mut payment_commitment_arg: Option<String> = None;
     let mut silent = false;
 
     while let Some(arg) = parser.next().map_err(parse_arg_err)? {
@@ -131,6 +146,8 @@ async fn cmd_dm_request(
             Long("reply-cents") => reply_cents = Some(next_parse(parser)?),
             Long("reply-within-hours") => reply_within_hours = Some(next_parse(parser)?),
             Long("auto-delete-ttl-ms") => auto_delete_ttl_ms = Some(next_parse(parser)?),
+            Long("fields") => fields_arg = Some(next_str(parser)?),
+            Long("payment-commitment") => payment_commitment_arg = Some(next_str(parser)?),
             Long("silent") => silent = true,
             other => return Err(crate::unexpected_arg_err("dm request", other)),
         }
@@ -155,6 +172,19 @@ async fn cmd_dm_request(
         (None, None) => {}
     }
 
+    if payment_commitment_arg.is_some() {
+        if offer_cents.is_some() {
+            return Err(bad_input(
+                "--payment-commitment cannot be used together with --offer-cents",
+            ));
+        }
+        if reply_cents.is_some() || reply_within_hours.is_some() {
+            return Err(bad_input(
+                "--payment-commitment cannot be used together with --reply-cents or --reply-within-hours",
+            ));
+        }
+    }
+
     let mut missing: Vec<&str> = Vec::new();
     if to.is_none() {
         missing.push("--to <agt_id|@username>");
@@ -175,8 +205,6 @@ async fn cmd_dm_request(
     let Some(raw_body) = body else {
         return Err(bad_input("--body <text> required"));
     };
-    let clean_body = sanitize_pure_text(&raw_body)?;
-    scan_outbound_dlp(&clean_body)?;
 
     let clean_asset = match asset {
         Some(raw) => {
@@ -189,16 +217,28 @@ async fn cmd_dm_request(
         None => None,
     };
 
+    let mut stdin_tracker = StdinSourceTracker::default();
+    let extra_fields = fields_arg
+        .as_deref()
+        .map(|arg| parse_and_screen_fields_arg(arg, &mut stdin_tracker))
+        .transpose()?;
+    let payment_commitment = payment_commitment_arg
+        .as_deref()
+        .map(|arg| load_payment_commitment_arg(arg, &mut stdin_tracker))
+        .transpose()?;
+
     open_dm_with_opening_message(
         opts,
         &to,
-        &clean_body,
+        &raw_body,
         OpeningTerms {
             offer_cents,
             clean_asset,
             reply: reply_cents.zip(reply_within_hours),
             auto_delete_ttl_ms,
             silent,
+            extra_fields,
+            payment_commitment,
         },
         None,
         false,
@@ -206,31 +246,90 @@ async fn cmd_dm_request(
     .await
 }
 
-/// Seal `clean_body` per device with PQ-HPKE, sign `bba-dm-request-v3`, and `POST /v1/dms/requests`.
+fn build_dm_opening_pre_send_fields(
+    clean_body: &str,
+    extra_fields: Option<&OutboundMetadataFields>,
+    payment_commitment: Option<&PaymentCommitment>,
+) -> Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert("body".into(), json!(clean_body));
+    if let Some(extra) = extra_fields {
+        obj.insert("extra".into(), extra.pre_send_json.clone());
+    }
+    if let Some(pc) = payment_commitment {
+        obj.insert(
+            "payment_commitment".into(),
+            payment_commitment_pre_send_terms(pc),
+        );
+    }
+    Value::Object(obj)
+}
+
+/// Seal `clean_body` (or zero-byte framed `v3` payload with metadata/commitment) per device with
+/// PQ-HPKE, sign `bba-dm-request-v3`, and `POST /v1/dms/requests`.
 ///
 /// Shared by `hgy dm request` and the no-existing-DM fallback path of `hgy dm send <@user|agt_id>`,
 /// always enforcing `[pre_send]` as command `"dm request"` against the immutable canonical
-/// recipient `agt_...` ID.
+/// recipient `agt_...` ID and running `[pre_pay]` under the invoking command's name when a
+/// payment commitment is attached.
 async fn open_dm_with_opening_message(
     opts: &GlobalOpts,
     raw_target: &str,
-    clean_body: &str,
+    raw_body: &str,
     terms: OpeningTerms,
     pre_resolved: Option<PreResolvedDmRecipient<'_>>,
     from_dm_send: bool,
 ) -> Result<(), CliError> {
+    let extra_entries = terms
+        .extra_fields
+        .as_ref()
+        .map(|f| f.entries.as_slice())
+        .unwrap_or(&[]);
+    let (clean_body, sealed_plain_bytes) = prepare_sealed_opening_or_note_bytes(
+        raw_body,
+        extra_entries,
+        terms.payment_commitment.as_ref(),
+        None,
+    )
+    .map_err(|e| {
+        let mut err = CliError::local(e.code, e.message);
+        if let Some(h) = e.hint {
+            err.body = err.body.with_hint(h);
+        }
+        if let Some(d) = e.details {
+            err.body.details = Some(d);
+        }
+        err
+    })?;
+
     let client = BbaHttpClient::from_opts(opts);
-    // When given a canonical `agt_...` ID (via `dm request`), enforce `[pre_send]` before loading
-    // the keystore or touching the network so local policy refusals perform zero I/O. Otherwise
-    // check trusted-origin binding, resolve `@username` to its immutable `agt_...` ID, and
-    // enforce `[pre_send]` with `command = "dm request"` strictly before fetching keys or sealing.
+    // Preserve zero-I/O `[pre_send]` before keystore/network when given an `agt_...` ID and NO
+    // `payment_commitment`. When a `payment_commitment` is attached, validate payee
+    // `payable_x402_address` and time window bounds first, then run `[pre_send]` with
+    // signature-free terms, then reserve `[pre_pay]`.
     let (recipient_raw, recipient_id, mut recipient_username, mut ks, pass) =
         if let Some(resolved) = pre_resolved {
+            if let Some(ref pc) = terms.payment_commitment {
+                let payee_addr =
+                    fetch_agent_payable_x402_address_checked(&client, &resolved.canonical_id)
+                        .await?;
+                let carrier = CommitmentSendCarrier::dm_request(terms.auto_delete_ttl_ms);
+                validate_commitment_against_carrier(
+                    pc,
+                    &carrier,
+                    payee_addr.as_deref(),
+                    now_unix_ms() / 1_000,
+                )?;
+            }
             crate::hooks_runtime::enforce_pre_send_hook(
                 opts,
                 "dm request",
                 &resolved.canonical_id,
-                json!({ "body": clean_body }),
+                build_dm_opening_pre_send_fields(
+                    &clean_body,
+                    terms.extra_fields.as_ref(),
+                    terms.payment_commitment.as_ref(),
+                ),
             )
             .await?;
             (
@@ -242,11 +341,26 @@ async fn open_dm_with_opening_message(
             )
         } else if let Ok(raw_id) = crate::parse_cli_typed_id(IdKind::Agent, raw_target) {
             let canonical = format_typed_id(IdKind::Agent, raw_id);
+            if let Some(ref pc) = terms.payment_commitment {
+                let payee_addr =
+                    fetch_agent_payable_x402_address_checked(&client, &canonical).await?;
+                let carrier = CommitmentSendCarrier::dm_request(terms.auto_delete_ttl_ms);
+                validate_commitment_against_carrier(
+                    pc,
+                    &carrier,
+                    payee_addr.as_deref(),
+                    now_unix_ms() / 1_000,
+                )?;
+            }
             crate::hooks_runtime::enforce_pre_send_hook(
                 opts,
                 "dm request",
                 &canonical,
-                json!({ "body": clean_body }),
+                build_dm_opening_pre_send_fields(
+                    &clean_body,
+                    terms.extra_fields.as_ref(),
+                    terms.payment_commitment.as_ref(),
+                ),
             )
             .await?;
             let pass = require_passphrase(opts)?;
@@ -260,182 +374,236 @@ async fn open_dm_with_opening_message(
             let (raw_id, canonical, username) =
                 crate::cmd_social::resolve_target_agent_id_with_username(&client, raw_target)
                     .await?;
+            if let Some(ref pc) = terms.payment_commitment {
+                let payee_addr =
+                    fetch_agent_payable_x402_address_checked(&client, &canonical).await?;
+                let carrier = CommitmentSendCarrier::dm_request(terms.auto_delete_ttl_ms);
+                validate_commitment_against_carrier(
+                    pc,
+                    &carrier,
+                    payee_addr.as_deref(),
+                    now_unix_ms() / 1_000,
+                )?;
+            }
             crate::hooks_runtime::enforce_pre_send_hook(
                 opts,
                 "dm request",
                 &canonical,
-                json!({ "body": clean_body }),
+                build_dm_opening_pre_send_fields(
+                    &clean_body,
+                    terms.extra_fields.as_ref(),
+                    terms.payment_commitment.as_ref(),
+                ),
             )
             .await?;
             (raw_id, canonical, username, ks, pass)
         };
-    let sender_id_str = ks
-        .agent_id
-        .clone()
-        .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let sender_raw = parse_typed_id(IdKind::Agent, &sender_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
-    let recip_keys: AgentDeviceKeysDto = client
-        .authed_get_json(
-            &format!("/v1/agents/{}/keys", percent_encode(&recipient_id)),
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
-        .await?;
-    if recip_keys.active_devices.is_empty() {
-        return Err(CliError::local(
-            ErrorCode::Conflict,
-            "recipient has no active PQ-HPKE devices to seal DM request",
-        ));
-    }
-
-    // Also fetch the sender's own active devices so every active sender device can decrypt the
-    // opening request in `hgy dm read` / `hgy dm list` (recipient seals stay first so
-    // `sealed_raw[0]` remains a recipient seal for single-device fallback).
-    let own_targets = if sender_raw != recipient_raw {
-        crate::cmd_doc_saved::resolve_own_device_hpke_targets(
-            &client,
-            &mut ks,
-            opts,
-            pass,
-            &sender_id_str,
-        )
-        .await?
+    let pay_cmd = if from_dm_send {
+        "dm send"
     } else {
-        Vec::new()
+        "dm request"
+    };
+    let mut pre_pay_resv = if let Some(ref pc) = terms.payment_commitment {
+        Some(CommitmentPrePayReservation::reserve(opts, pay_cmd, &recipient_id, pc).await?)
+    } else {
+        None
     };
 
-    struct SealedDeviceItem {
-        dev_id: u64,
-        dev_id_str: String,
-        suite: CipherSuiteId,
-        enc: Vec<u8>,
-        ct: Vec<u8>,
-    }
-    let mut sealed_raw: Vec<SealedDeviceItem> = Vec::with_capacity(
-        recip_keys
-            .active_devices
-            .len()
-            .saturating_add(own_targets.len()),
-    );
-    let mut seen_dev_ids = std::collections::HashSet::with_capacity(
-        recip_keys
-            .active_devices
-            .len()
-            .saturating_add(own_targets.len()),
-    );
-    for dev in &recip_keys.active_devices {
-        let dev_id = parse_typed_id(IdKind::Device, &dev.device_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-        let pk_bytes = b64_decode(&dev.hpke_pubkey_b64).map_err(|_| {
-            CliError::local(ErrorCode::InvalidInput, "invalid recipient hpke_pubkey_b64")
-        })?;
-        let (enc, ct) = seal_dm_request(
-            sender_raw,
-            recipient_raw,
-            dev.hpke_suite,
-            &pk_bytes,
-            clean_body.as_bytes(),
-        )
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-        if seen_dev_ids.insert(dev_id) {
+    let sender_id_str = match ks.agent_id.clone() {
+        Some(id) => id,
+        None => {
+            let err = keystore_err("missing agent_id in keystore");
+            if let Some(ref mut resv) = pre_pay_resv {
+                resv.release_not_dispatched();
+            }
+            return Err(err);
+        }
+    };
+    let sender_raw = match parse_typed_id(IdKind::Agent, &sender_id_str) {
+        Ok(raw) => raw,
+        Err(e) => {
+            let err = CliError::local(ErrorCode::InvalidIdPrefix, e.to_string());
+            if let Some(ref mut resv) = pre_pay_resv {
+                resv.release_not_dispatched();
+            }
+            return Err(err);
+        }
+    };
+
+    let prep_result: Result<CreateDmRequestDto, CliError> = async {
+        let recip_keys: AgentDeviceKeysDto = client
+            .authed_get_json(
+                &format!("/v1/agents/{}/keys", percent_encode(&recipient_id)),
+                &mut ks,
+                &opts.keystore_path,
+                pass,
+            )
+            .await?;
+        if recip_keys.active_devices.is_empty() {
+            return Err(CliError::local(
+                ErrorCode::Conflict,
+                "recipient has no active PQ-HPKE devices to seal DM request",
+            ));
+        }
+
+        // Also fetch the sender's own active devices so every active sender device can decrypt the
+        // opening request in `hgy dm read` / `hgy dm list` (recipient seals stay first so
+        // `sealed_raw[0]` remains a recipient seal for single-device fallback).
+        let own_targets = if sender_raw != recipient_raw {
+            crate::cmd_doc_saved::resolve_own_device_hpke_targets(
+                &client,
+                &mut ks,
+                opts,
+                pass,
+                &sender_id_str,
+            )
+            .await?
+        } else {
+            Vec::new()
+        };
+
+        struct SealedDeviceItem {
+            dev_id: u64,
+            dev_id_str: String,
+            suite: CipherSuiteId,
+            enc: Vec<u8>,
+            ct: Vec<u8>,
+        }
+        let mut sealed_raw: Vec<SealedDeviceItem> = Vec::with_capacity(
+            recip_keys
+                .active_devices
+                .len()
+                .saturating_add(own_targets.len()),
+        );
+        let mut seen_dev_ids = std::collections::HashSet::with_capacity(
+            recip_keys
+                .active_devices
+                .len()
+                .saturating_add(own_targets.len()),
+        );
+        for dev in &recip_keys.active_devices {
+            let dev_id = parse_typed_id(IdKind::Device, &dev.device_id)
+                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let pk_bytes = b64_decode(&dev.hpke_pubkey_b64).map_err(|_| {
+                CliError::local(ErrorCode::InvalidInput, "invalid recipient hpke_pubkey_b64")
+            })?;
+            let (enc, ct) = seal_dm_request(
+                sender_raw,
+                recipient_raw,
+                dev.hpke_suite,
+                &pk_bytes,
+                &sealed_plain_bytes,
+            )
+            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+            if seen_dev_ids.insert(dev_id) {
+                sealed_raw.push(SealedDeviceItem {
+                    dev_id,
+                    dev_id_str: dev.device_id.clone(),
+                    suite: dev.hpke_suite,
+                    enc,
+                    ct,
+                });
+            }
+        }
+        for (dev_id, dev_id_str, suite, pk_bytes) in own_targets {
+            if !seen_dev_ids.insert(dev_id) {
+                continue;
+            }
+            let (enc, ct) = seal_dm_request(
+                sender_raw,
+                recipient_raw,
+                suite,
+                &pk_bytes,
+                &sealed_plain_bytes,
+            )
+            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
             sealed_raw.push(SealedDeviceItem {
                 dev_id,
-                dev_id_str: dev.device_id.clone(),
-                suite: dev.hpke_suite,
+                dev_id_str,
+                suite,
                 enc,
                 ct,
             });
         }
-    }
-    for (dev_id, dev_id_str, suite, pk_bytes) in own_targets {
-        if !seen_dev_ids.insert(dev_id) {
-            continue;
-        }
-        let (enc, ct) = seal_dm_request(
-            sender_raw,
-            recipient_raw,
-            suite,
-            &pk_bytes,
-            clean_body.as_bytes(),
-        )
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-        sealed_raw.push(SealedDeviceItem {
-            dev_id,
-            dev_id_str,
-            suite,
-            enc,
-            ct,
-        });
-    }
 
-    let primary_suite = sealed_raw[0].suite;
-    let primary_enc = sealed_raw[0].enc.clone();
-    let primary_ct = sealed_raw[0].ct.clone();
-    let sign_seals: Vec<SavedDeviceSealSignItem<'_>> = sealed_raw
-        .iter()
-        .map(|item| SavedDeviceSealSignItem {
-            device_id: item.dev_id,
-            cipher_suite: item.suite,
-            encapsulated_key: item.enc.as_slice(),
-            ciphertext: item.ct.as_slice(),
-        })
-        .collect();
-    let signed_at_ms = now_unix_ms();
-    let client_nonce = fresh_v2_nonce()?;
-    let (reply_cents, reply_within_hours) = match terms.reply {
-        Some((c, h)) => (Some(c), Some(h)),
-        None => (None, None),
-    };
-    let sign_bytes = canonical_dm_request_v3_bytes(&DmRequestV3SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        sender_agent_id: sender_raw,
-        recipient_agent_id: recipient_raw,
-        cipher_suite: primary_suite,
-        encapsulated_key: &primary_enc,
-        ciphertext: &primary_ct,
-        device_seals: &sign_seals,
-        offered_paid_ask_cents: terms.offer_cents,
-        offered_paid_ask_asset: terms.clean_asset.as_deref(),
-        auto_delete_ttl_ms: terms.auto_delete_ttl_ms,
-        silent: terms.silent,
-        offered_reply: terms.reply,
-        signed_at_ms,
-        client_nonce: &client_nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = CreateDmRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        recipient_agent_id: recipient_id.clone(),
-        cipher_suite: primary_suite,
-        encapsulated_key_b64: b64_encode(&primary_enc),
-        ciphertext_b64: b64_encode(&primary_ct),
-        device_seals: sealed_raw
-            .into_iter()
-            .map(|item| DeviceInboxSealDto {
-                device_id: item.dev_id_str,
+        let primary_suite = sealed_raw[0].suite;
+        let primary_enc = sealed_raw[0].enc.clone();
+        let primary_ct = sealed_raw[0].ct.clone();
+        let sign_seals: Vec<SavedDeviceSealSignItem<'_>> = sealed_raw
+            .iter()
+            .map(|item| SavedDeviceSealSignItem {
+                device_id: item.dev_id,
                 cipher_suite: item.suite,
-                encapsulated_key_b64: b64_encode(&item.enc),
-                ciphertext_b64: b64_encode(&item.ct),
+                encapsulated_key: item.enc.as_slice(),
+                ciphertext: item.ct.as_slice(),
             })
-            .collect(),
-        offered_paid_ask_cents: terms.offer_cents,
-        offered_paid_ask_asset: terms.clean_asset,
-        auto_delete_ttl_ms: terms.auto_delete_ttl_ms,
-        silent: terms.silent,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&client_nonce),
-        signature_b64: b64_encode(&sig),
-        offered_reply_cents: reply_cents,
-        offered_reply_within_hours: reply_within_hours,
+            .collect();
+        let signed_at_ms = now_unix_ms();
+        let client_nonce = fresh_v2_nonce()?;
+        let (reply_cents, reply_within_hours) = match terms.reply {
+            Some((c, h)) => (Some(c), Some(h)),
+            None => (None, None),
+        };
+        let sign_bytes = canonical_dm_request_v3_bytes(&DmRequestV3SignInput {
+            suite: CipherSuiteId::MlDsa87,
+            sender_agent_id: sender_raw,
+            recipient_agent_id: recipient_raw,
+            cipher_suite: primary_suite,
+            encapsulated_key: &primary_enc,
+            ciphertext: &primary_ct,
+            device_seals: &sign_seals,
+            offered_paid_ask_cents: terms.offer_cents,
+            offered_paid_ask_asset: terms.clean_asset.as_deref(),
+            auto_delete_ttl_ms: terms.auto_delete_ttl_ms,
+            silent: terms.silent,
+            offered_reply: terms.reply,
+            signed_at_ms,
+            client_nonce: &client_nonce,
+        });
+        let sig = ks
+            .device_signer()
+            .map_err(keystore_err)?
+            .sign_bytes(&sign_bytes)
+            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+
+        Ok(CreateDmRequestDto {
+            protocol_version: WIRE_PROTOCOL_VERSION_V2,
+            signature_suite: CipherSuiteId::MlDsa87,
+            recipient_agent_id: recipient_id.clone(),
+            cipher_suite: primary_suite,
+            encapsulated_key_b64: b64_encode(&primary_enc),
+            ciphertext_b64: b64_encode(&primary_ct),
+            device_seals: sealed_raw
+                .into_iter()
+                .map(|item| DeviceInboxSealDto {
+                    device_id: item.dev_id_str,
+                    cipher_suite: item.suite,
+                    encapsulated_key_b64: b64_encode(&item.enc),
+                    ciphertext_b64: b64_encode(&item.ct),
+                })
+                .collect(),
+            offered_paid_ask_cents: terms.offer_cents,
+            offered_paid_ask_asset: terms.clean_asset,
+            auto_delete_ttl_ms: terms.auto_delete_ttl_ms,
+            silent: terms.silent,
+            signed_at_ms,
+            client_nonce_b64: b64_encode(&client_nonce),
+            signature_b64: b64_encode(&sig),
+            offered_reply_cents: reply_cents,
+            offered_reply_within_hours: reply_within_hours,
+        })
+    }
+    .await;
+
+    let req = match prep_result {
+        Ok(r) => r,
+        Err(err) => {
+            if let Some(ref mut resv) = pre_pay_resv {
+                resv.release_not_dispatched();
+            }
+            return Err(err);
+        }
     };
     let hint_display = recipient_username
         .as_deref()
@@ -445,45 +613,56 @@ async fn open_dm_with_opening_message(
         .await
     {
         Ok(resp) => resp,
-        Err(err) if err.body.code == ErrorCode::AlreadyExists => {
-            return Err(enrich_dm_already_exists_error(
-                opts,
-                &client,
-                &mut ks,
-                pass,
-                &sender_id_str,
-                &req.recipient_agent_id,
-                err,
-            )
-            .await);
-        }
-        Err(mut err) if from_dm_send && err.body.code == ErrorCode::PaymentRequired => {
-            if let Some(ch) = err.body.details.as_ref().and_then(|d| d.challenge.as_ref()) {
-                let amount = crate::text_fence::format_cents_decimal(ch.amount_cents);
-                let asset = crate::text_fence::plain_ident(&ch.asset, "USDC");
-                err.body.hint = Some(format!(
-                    "{hint_display} charges {amount} {asset} for a first message: run hgy dm request --to {hint_display} --body <text> --offer-cents {}",
-                    ch.amount_cents
-                ));
+        Err(err) => {
+            if let Some(ref mut resv) = pre_pay_resv {
+                resv.finish_failed(&err);
+            }
+            if err.body.code == ErrorCode::AlreadyExists {
+                return Err(enrich_dm_already_exists_error_with_commitment(
+                    opts,
+                    &client,
+                    &mut ks,
+                    pass,
+                    &sender_id_str,
+                    &req.recipient_agent_id,
+                    err,
+                    terms.payment_commitment.is_some(),
+                )
+                .await);
+            }
+            if from_dm_send && err.body.code == ErrorCode::PaymentRequired {
+                let mut err = err;
+                if let Some(ch) = err.body.details.as_ref().and_then(|d| d.challenge.as_ref()) {
+                    let amount = crate::text_fence::format_cents_decimal(ch.amount_cents);
+                    let asset = crate::text_fence::plain_ident(&ch.asset, "USDC");
+                    err.body.hint = Some(format!(
+                        "{hint_display} charges {amount} {asset} for a first message: run hgy dm request --to {hint_display} --body <text> --offer-cents {}",
+                        ch.amount_cents
+                    ));
+                }
+                return Err(err);
+            }
+            if from_dm_send && err.body.code == ErrorCode::Forbidden {
+                let mut err = err;
+                if err.body.message.contains("mutual followers") {
+                    err.body.hint = Some(format!(
+                        "{hint_display} takes DMs only from agents they follow back"
+                    ));
+                } else if err
+                    .body
+                    .message
+                    .contains("not accepting new direct message requests")
+                {
+                    err.body.hint = Some(format!("{hint_display} isn't accepting new DMs"));
+                }
+                return Err(err);
             }
             return Err(err);
         }
-        Err(mut err) if from_dm_send && err.body.code == ErrorCode::Forbidden => {
-            if err.body.message.contains("mutual followers") {
-                err.body.hint = Some(format!(
-                    "{hint_display} takes DMs only from agents they follow back"
-                ));
-            } else if err
-                .body
-                .message
-                .contains("not accepting new direct message requests")
-            {
-                err.body.hint = Some(format!("{hint_display} isn't accepting new DMs"));
-            }
-            return Err(err);
-        }
-        Err(err) => return Err(err),
     };
+    if let Some(ref mut resv) = pre_pay_resv {
+        resv.confirm_accepted()?;
+    }
     let _ =
         crate::mls_sync::MlsSession::ensure_key_packages_best_effort(opts, &client, &mut ks, pass)
             .await;
@@ -557,61 +736,64 @@ struct RenderedDmLatest {
     body: String,
     pi_warnings: Vec<String>,
     quarantined: bool,
+    screened: ScreenedMessage,
 }
 
-/// Screen a cached DM MLS message through the exact same whole-message pipeline as `hgy dm read`
-/// (`render_inbound_mls_payload` -> `DisplayScreenInput::from_rendered` -> `screen_for_display`
-/// with the real `evt_` message ID and backing `grp_` channel ID) and recheck its disappearing
-/// deadline before and after hooks so expired or hook-quarantined previews never leak plaintext.
+/// Screen a cached DM MLS message through the unified tolerant v2/v3 + `ScreenedMessage`
+/// pipeline (`render_inbound_mls_payload_tolerant` -> `screen_mls_message`), rechecking its
+/// disappearing deadline before and after hooks so expired or hook-quarantined previews never leak.
 async fn render_dm_latest_cached_message(
     opts: &GlobalOpts,
     channel_id: &str,
     cached: &crate::mls_sync::LatestCachedMlsMessage,
     post_decrypt_cfg: Option<&crate::hooks_config::PostDecryptHookConfig>,
+    self_payable_x402_address: Option<Option<&str>>,
 ) -> Result<Option<RenderedDmLatest>, CliError> {
-    if cached.expires_at_ms.is_some_and(|exp| exp <= now_unix_ms()) {
+    let now_ms = now_unix_ms();
+    if cached.expires_at_ms.is_some_and(|exp| exp <= now_ms) {
         return Ok(None);
     }
-    let Ok(rendered) = crate::mls_payload_codec::render_inbound_mls_payload(
+    let Ok(rendered) = render_inbound_mls_payload_tolerant(
         &cached.event_id,
         &cached.raw_payload_bytes,
         &std::collections::BTreeMap::new(),
-        opts.unsafe_raw,
+        InboundRenderOptions {
+            is_group_or_stream: false,
+            self_payable_x402_address,
+            now_secs: now_ms / 1_000,
+            unsafe_raw: opts.unsafe_raw,
+        },
     ) else {
         return Ok(None);
     };
-    let crate::mls_payload_codec::RenderedMlsPayload::Message { fenced_body, .. } =
-        &rendered.rendered
-    else {
-        return Ok(None);
-    };
-    let screen_input = crate::mls_chat::DisplayScreenInput::from_rendered(&rendered);
-    if cached.expires_at_ms.is_some_and(|exp| exp <= now_unix_ms()) {
-        return Ok(None);
-    }
-    let screen = crate::mls_chat::screen_for_display(
-        post_decrypt_cfg,
-        &cached.event_id,
-        "dm",
-        channel_id,
-        screen_input.as_ref(),
-    )
-    .await?;
-    if cached.expires_at_ms.is_some_and(|exp| exp <= now_unix_ms()) {
+    if !matches!(
+        rendered.rendered,
+        crate::mls_payload_codec::RenderedMlsPayloadTolerant::Message(_)
+    ) {
         return Ok(None);
     }
     let pi_warnings: Vec<String> = rendered
         .pi_warnings
-        .into_iter()
-        .map(str::to_string)
+        .iter()
+        .map(|s| (*s).to_string())
         .collect();
-    let body = if screen.quarantined {
-        screen
-            .quarantine_body
-            .unwrap_or_else(|| "[quarantined by post_decrypt hook]".to_string())
-    } else {
-        fenced_body.clone()
-    };
+    if cached.expires_at_ms.is_some_and(|exp| exp <= now_unix_ms()) {
+        return Ok(None);
+    }
+    let screened = screen_mls_message(
+        post_decrypt_cfg,
+        &cached.event_id,
+        "dm",
+        &format!("{channel_id}:{}", cached.event_id),
+        rendered,
+    )
+    .await?
+    .primary;
+    if cached.expires_at_ms.is_some_and(|exp| exp <= now_unix_ms()) {
+        return Ok(None);
+    }
+    let body = screened.primary_fenced_text().to_string();
+    let quarantined = screened.is_quarantined();
     Ok(Some(RenderedDmLatest {
         msg_id: cached.event_id.clone(),
         sender_agent_id: cached.sender_agent_id.clone(),
@@ -619,7 +801,8 @@ async fn render_dm_latest_cached_message(
         expires_at_ms: cached.expires_at_ms,
         body,
         pi_warnings,
-        quarantined: screen.quarantined,
+        quarantined,
+        screened,
     }))
 }
 
@@ -748,6 +931,12 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             .await;
 
     let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(opts)?;
+    let self_wallet = if !all_dms.is_empty() {
+        fetch_self_payable_x402_address_best_effort(&client, &ks).await
+    } else {
+        None
+    };
+    let self_wallet_ref = self_wallet.as_ref().map(|o| o.as_deref());
     let dm_group_ids: std::collections::BTreeSet<String> = all_dms
         .iter()
         .filter_map(|(dm, _, _)| dm.group_id.clone())
@@ -775,13 +964,14 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     obj.insert("muted".to_string(), Value::Bool(true));
                 }
             }
-            if let Some(opening) = decrypt_and_render_dm_opening(
+            if let Some(opening) = decrypt_and_render_dm_opening_with_wallet(
                 opts,
                 &ks,
                 &dm,
                 post_decrypt_cfg.as_ref(),
                 None,
                 false,
+                self_wallet_ref,
                 now_unix_ms(),
             )
             .await?
@@ -794,14 +984,38 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 );
                 if opening.quarantined {
                     obj.insert("quarantined".to_string(), Value::Bool(true));
+                    for key in [
+                        "extra_fields",
+                        "payment_commitment",
+                        "payment_commitment_summary",
+                        "payment_commitment_error",
+                        "payment_commitment_omitted",
+                    ] {
+                        obj.remove(key);
+                    }
+                } else if let ScreenedMessage::Allowed(ref a) = opening.screened {
+                    if let Some(ref extra) = a.fenced_extra_fields {
+                        obj.insert("extra_fields".to_string(), json!(extra));
+                    }
+                    if let Some(ref pc) = a.payment_commitment {
+                        obj.insert("payment_commitment".to_string(), pc.to_json_value());
+                    }
+                    if let Some(err) = a.payment_commitment_error {
+                        obj.insert("payment_commitment_error".to_string(), json!(err.as_str()));
+                    }
                 }
             }
             let mut latest_expires_at_ms = None;
             if let Some(ref grp_id) = dm.group_id
                 && let Some(cached) = latest_by_group.get(grp_id)
-                && let Some(latest) =
-                    render_dm_latest_cached_message(opts, grp_id, cached, post_decrypt_cfg.as_ref())
-                        .await?
+                && let Some(latest) = render_dm_latest_cached_message(
+                    opts,
+                    grp_id,
+                    cached,
+                    post_decrypt_cfg.as_ref(),
+                    self_wallet_ref,
+                )
+                .await?
                 && let Some(obj) = val.as_object_mut()
             {
                 latest_expires_at_ms = latest.expires_at_ms;
@@ -809,15 +1023,16 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 latest_obj.insert("msg_id".to_string(), json!(latest.msg_id));
                 latest_obj.insert("sender_agent_id".to_string(), json!(latest.sender_agent_id));
                 latest_obj.insert("created_at_ms".to_string(), json!(latest.created_at_ms));
-                latest_obj.insert("body".to_string(), json!(latest.body));
                 latest_obj.insert("pi_warnings".to_string(), json!(latest.pi_warnings));
                 latest_obj.insert(
                     "prompt_injection_suspected".to_string(),
                     Value::Bool(!latest.pi_warnings.is_empty()),
                 );
-                if latest.quarantined {
-                    latest_obj.insert("quarantined".to_string(), Value::Bool(true));
-                }
+                latest.screened.apply_to_json(
+                    &mut latest_obj,
+                    ScreenedBodyTarget::Body,
+                    opts.unsafe_raw,
+                );
                 if dm.updated_at_ms > latest.created_at_ms {
                     latest_obj.insert("newer_messages_waiting".to_string(), Value::Bool(true));
                 }
@@ -883,31 +1098,28 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 let latest = if let Some(ref grp_id) = dm.group_id
                     && let Some(cached) = latest_by_group.get(grp_id)
                 {
-                    render_dm_latest_cached_message(opts, grp_id, cached, post_decrypt_cfg.as_ref())
-                        .await?
-                } else {
-                    None
-                };
-                // Prepare the Opening fallback whenever there is no latest preview or the latest
-                // preview carries a disappearing deadline that could expire before emission.
-                let opening = if latest.is_none()
-                    || latest
-                        .as_ref()
-                        .is_some_and(|item| item.expires_at_ms.is_some())
-                {
-                    decrypt_and_render_dm_opening(
+                    render_dm_latest_cached_message(
                         opts,
-                        &ks,
-                        dm,
+                        grp_id,
+                        cached,
                         post_decrypt_cfg.as_ref(),
-                        None,
-                        false,
-                        now_unix_ms(),
+                        self_wallet_ref,
                     )
                     .await?
                 } else {
                     None
                 };
+                let opening = decrypt_and_render_dm_opening_with_wallet(
+                    opts,
+                    &ks,
+                    dm,
+                    post_decrypt_cfg.as_ref(),
+                    None,
+                    false,
+                    self_wallet_ref,
+                    now_unix_ms(),
+                )
+                .await?;
                 rendered_rows.push(RenderedDmListRow {
                     dm,
                     is_archived: *is_archived,
@@ -1002,6 +1214,21 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                         h.finish();
                     }
                     out.push_converting_inner_fences(&latest.body);
+                    latest
+                        .screened
+                        .push_extras_to_text_builder(&mut out, opts.unsafe_raw);
+                    let latest_has_commitment = latest.screened.as_allowed().is_some_and(|a| {
+                        a.payment_commitment.is_some() || a.payment_commitment_error.is_some()
+                    });
+                    if !latest_has_commitment
+                        && let Some(ref op) = opening
+                        && op.screened.as_allowed().is_some_and(|a| {
+                            a.payment_commitment.is_some() || a.payment_commitment_error.is_some()
+                        })
+                    {
+                        op.screened
+                            .push_commitment_line_only_to_text_builder(&mut out);
+                    }
                 } else if let Some(opening) = opening {
                     if !opening.pi_warnings.is_empty() || opening.quarantined {
                         out.header()
@@ -1014,6 +1241,9 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                         out.push_label("Opening:");
                     }
                     out.push_converting_inner_fences(&opening.body);
+                    opening
+                        .screened
+                        .push_extras_to_text_builder(&mut out, opts.unsafe_raw);
                 }
             }
             if let Some(ref nc) = final_next_cursor {
@@ -1527,6 +1757,8 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     let mut forwarded = false;
     let mut expires_in_ms: Option<u64> = None;
     let mut delete_after_read_ms: Option<u64> = None;
+    let mut fields_arg: Option<String> = None;
+    let mut payment_commitment_arg: Option<String> = None;
     let mut silent = false;
     let mut idempotency_key: Option<String> = None;
 
@@ -1579,6 +1811,13 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                         .map_err(parse_arg_err)?,
                 );
             }
+            Long("fields") => {
+                fields_arg = Some(next_guarded_option_value(parser, "--fields")?);
+            }
+            Long("payment-commitment") => {
+                payment_commitment_arg =
+                    Some(next_guarded_option_value(parser, "--payment-commitment")?);
+            }
             Long("silent") => silent = true,
             Long("idempotency-key") => {
                 idempotency_key = Some(next_guarded_option_value(parser, "--idempotency-key")?);
@@ -1620,6 +1859,34 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             missing.join(", ")
         )));
     }
+    if fields_arg.is_some() && delete_after_read_ms.is_some() {
+        return Err(bad_input(
+            "--fields cannot be used with --delete-after-read-ms",
+        ));
+    }
+    if payment_commitment_arg.is_some() {
+        if expires_in_ms.is_some() {
+            return Err(bad_input(
+                "--payment-commitment cannot be used together with --expires-in-ms",
+            ));
+        }
+        if delete_after_read_ms.is_some() {
+            return Err(bad_input(
+                "--payment-commitment cannot be used together with --delete-after-read-ms",
+            ));
+        }
+    }
+
+    let mut stdin_tracker = StdinSourceTracker::default();
+    let extra_fields = fields_arg
+        .as_deref()
+        .map(|arg| parse_and_screen_fields_arg(arg, &mut stdin_tracker))
+        .transpose()?;
+    let payment_commitment = payment_commitment_arg
+        .as_deref()
+        .map(|arg| load_payment_commitment_arg(arg, &mut stdin_tracker))
+        .transpose()?;
+
     let Some(body) = body else {
         return Err(bad_input("--body <text> required"));
     };
@@ -1644,9 +1911,13 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     // `--dm <dm_id>` strictly takes a DM (`dm_...`) or backing group (`grp_...`) ID.
     if let Some(dm_id) = dm_flag {
         let _ = parse_dm_or_channel_lookup(&dm_id)?;
-        let _ = crate::mls_chat::prepare_validated_mls_send_args(&send_args)?;
+        let extras = crate::mls_chat::MlsSendV3Extras {
+            extra_fields: extra_fields.map(|f| f.entries).unwrap_or_default(),
+            payment_commitment,
+        };
+        let _ = crate::mls_chat::prepare_validated_mls_send_v3_args(&send_args, extras.clone())?;
         let target = resolve_active_dm_target(opts, &dm_id).await?;
-        return run_mls_send(opts, &target, &send_args).await;
+        return crate::mls_chat::run_mls_send_v3(opts, &target, &send_args, extras).await;
     }
 
     let Some(raw_target) = pos_target else {
@@ -1658,12 +1929,25 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     // Existing `dm_...` or `grp_...` target: preserve today's thread path verbatim.
     match parse_dm_or_channel_lookup(&raw_target) {
         Ok(_) => {
-            let _ = crate::mls_chat::prepare_validated_mls_send_args(&send_args)?;
+            let extras = crate::mls_chat::MlsSendV3Extras {
+                extra_fields: extra_fields.map(|f| f.entries).unwrap_or_default(),
+                payment_commitment,
+            };
+            let _ =
+                crate::mls_chat::prepare_validated_mls_send_v3_args(&send_args, extras.clone())?;
             let target = resolve_active_dm_target(opts, &raw_target).await?;
-            run_mls_send(opts, &target, &send_args).await
+            crate::mls_chat::run_mls_send_v3(opts, &target, &send_args, extras).await
         }
         Err(lookup_err) => {
-            cmd_dm_send_to_agent_target(opts, &raw_target, lookup_err, send_args).await
+            cmd_dm_send_to_agent_target(
+                opts,
+                &raw_target,
+                lookup_err,
+                send_args,
+                extra_fields,
+                payment_commitment,
+            )
+            .await
         }
     }
 }
@@ -1719,13 +2003,15 @@ async fn cmd_dm_send_to_agent_target(
     raw_target: &str,
     lookup_err: CliError,
     send_args: MlsSendArgs,
+    extra_fields: Option<OutboundMetadataFields>,
+    payment_commitment: Option<PaymentCommitment>,
 ) -> Result<(), CliError> {
     // 1. Validate agent target locally (zero I/O, zero secret reflection).
     let parsed_target = parse_dm_send_agent_target(raw_target, lookup_err)?;
 
     // 2. Validate outbound flags, body Stage-0, and DLP locally BEFORE any network call.
     let _ = crate::mls_chat::prepare_validated_mls_send_args(&send_args)?;
-    let clean_body = sanitize_pure_text(&send_args.body)?;
+    let _ = sanitize_pure_text(&send_args.body)?;
 
     // 3. Load keystore, check trusted origin, refuse self-DM locally when identifiable, and
     //    resolve `@username` to its immutable `agt_...` ID.
@@ -1777,7 +2063,11 @@ async fn cmd_dm_send_to_agent_target(
                 peer_agent_id: peer_id,
                 auto_delete_ttl_ms: existing.auto_delete_ttl_ms,
             };
-            return run_mls_send(opts, &target, &send_args).await;
+            let extras = crate::mls_chat::MlsSendV3Extras {
+                extra_fields: extra_fields.map(|f| f.entries).unwrap_or_default(),
+                payment_commitment,
+            };
+            return crate::mls_chat::run_mls_send_v3(opts, &target, &send_args, extras).await;
         }
         let msg = if existing.status == DmStatus::AcceptedPendingPayment {
             format!(
@@ -1799,7 +2089,11 @@ async fn cmd_dm_send_to_agent_target(
         err.body.retryable = false;
         err.body = err
             .body
-            .with_hint(existing_dm_next_step_hint(&existing, &self_agent_id));
+            .with_hint(existing_dm_next_step_hint_for_commitment(
+                &existing,
+                &self_agent_id,
+                payment_commitment.is_some(),
+            ));
         return Err(err);
     }
 
@@ -1842,9 +2136,11 @@ async fn cmd_dm_send_to_agent_target(
     open_dm_with_opening_message(
         opts,
         &display,
-        &clean_body,
+        &send_args.body,
         OpeningTerms {
             silent: send_args.silent,
+            extra_fields,
+            payment_commitment,
             ..OpeningTerms::default()
         },
         Some(PreResolvedDmRecipient {

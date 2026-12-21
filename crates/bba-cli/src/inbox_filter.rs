@@ -1127,12 +1127,15 @@ impl InboxFilterEngine {
                 };
             }
 
-            // 3b. Muted `#tag` (JSON `tags` array + inline `#tag` tokens).
+            // 3b. Muted `#tag` (JSON `tags` array + inline `#tag` tokens across body and extra fields).
             if !self.state.muted_tags.is_empty() {
-                let item_tags = extract_normalized_tags(
+                let mut item_tags = extract_normalized_tags(
                     dec.sanitized_body.as_deref().unwrap_or(""),
                     parsed_json.as_ref(),
                 );
+                for extra in &dec.extra_mute_texts {
+                    item_tags.extend(extract_normalized_tags(extra, None));
+                }
                 if !item_tags.is_empty()
                     && self.state.muted_tags.iter().any(|entry| {
                         entry.expires_at_ms.is_none_or(|exp| exp > now_ms)
@@ -1145,11 +1148,17 @@ impl InboxFilterEngine {
                 }
             }
 
-            // 3c. Muted keyword/phrase on Stage-0-sanitized decrypted text in RAM.
+            // 3c. Muted keyword/phrase on Stage-0-sanitized decrypted text in RAM (including
+            // extra metadata on `dm_request` items).
             if !self.state.muted_keywords.is_empty()
-                && let Some(raw_text) = dec.sanitized_body.as_deref()
+                && (dec.sanitized_body.is_some() || !dec.extra_mute_texts.is_empty())
             {
-                let haystacks = extract_searchable_texts(raw_text, parsed_json.as_ref());
+                let mut haystacks = if let Some(raw_text) = dec.sanitized_body.as_deref() {
+                    extract_searchable_texts(raw_text, parsed_json.as_ref())
+                } else {
+                    Vec::new()
+                };
+                haystacks.extend(dec.extra_mute_texts.iter().cloned());
                 let matched_kw = self.state.muted_keywords.iter().any(|entry| {
                     if !entry.expires_at_ms.is_none_or(|exp| exp > now_ms) {
                         return false;

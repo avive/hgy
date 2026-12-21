@@ -9,17 +9,23 @@ use crate::hooks_runtime::{apply_post_decrypt_hook, now_unix_ms, resolve_watch_r
 use crate::inbox_filter::{MatchedMlsMute, mls_ciphertext_fingerprint_hex};
 use crate::keystore::{LocalKeystoreState, update_keystore_if_changed};
 use crate::mls_payload_codec::{
-    RenderedMlsMessage, RenderedMlsPayload, render_inbound_mls_payload,
+    InboundRenderOptions, RenderedMlsMessageTolerant, RenderedMlsPayloadTolerant,
+    render_decoded_mls_payload_tolerant, render_inbound_sealed_opening_or_note,
 };
 use crate::mls_sync::ReadOnlyMlsSnapshot;
+use crate::screened_message::{
+    ScreenedBodyTarget, ScreenedMessage, ScreenedOutcome, screen_mls_message,
+};
 use bba_crypto::{
     CryptoError, HpkePrivateKey, MlsGroup, PqHpkeBox, SCHEDULED_DM_EXPORTER_MAGIC_V2,
     canonical_inner_market_payload_bytes, id_hash32, inspect_private_application_message_header,
     open_dm_request, open_sealed_inbox_alert, saved_message_aead_aad, verify_ml_dsa_87,
 };
 use bba_proto::{
-    AgentDeviceKeysDto, CipherSuiteId, DecodedMlsAppPayload, DmListResponseDto, ErrorCode, IdKind,
-    MlsAppPayloadV2, RfqViewDto, SealedInboxItemDto, b64_decode, format_typed_id, parse_typed_id,
+    AgentDeviceKeysDto, CipherSuiteId, DecodedMlsPayloadOutcome, DecodedSealedOpeningOrNote,
+    DmListResponseDto, ErrorCode, IdKind, MlsDecodedKind, RfqViewDto, SealedInboxItemDto,
+    b64_decode, decode_mls_application_payload_tolerant, decode_sealed_opening_or_note,
+    format_typed_id, parse_typed_id,
 };
 use bba_safety::{NonceFence, sanitize_pure_text, scan_local_prompt_injection};
 use serde::Deserialize;
@@ -230,6 +236,12 @@ pub struct InboxDecryptContext {
     cache_sender_keys: bool,
     sender_keys_cache: HashMap<String, Option<AgentDeviceKeysDto>>,
     sender_username_cache: HashMap<String, Option<String>>,
+    /// Cached best-effort lookup of this agent's published `payable_x402_address`
+    /// (`None` = not fetched yet; `Some(None)` = lookup failed/unavailable; `Some(Some(opt))` = resolved).
+    self_payable_x402_address: Option<Option<Option<String>>>,
+    /// When `true` (`hgy export --decrypt`), downgrade any payment commitments in decrypted
+    /// openings/DMs to signature-stripped `extra_fields` metadata.
+    export_strip_commitments: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -267,6 +279,12 @@ pub struct DecryptedInboxItem {
     /// the fenced sealed envelope it had before, which is what a failed callback's dead-letter
     /// row keeps. The decrypted text never goes to disk; a replay decrypts again.
     pub sealed_fenced_body: Option<String>,
+    /// Unified screening output (`ScreenedMessage`) when this item came from a `dm_request` sealed
+    /// frame or in-memory MLS decode.
+    pub screened: Option<ScreenedMessage>,
+    /// Sanitized metadata texts (`extra_fields` compact JSON and joined metadata strings) included
+    /// in local discreet mute matching.
+    pub extra_mute_texts: Vec<String>,
     /// Requests to continue the deal off hg found in a decrypted listing relay or quote on a
     /// request for quotes (`bba_safety::scan_off_platform`); empty for every other item, and when
     /// the body failed to decrypt or a hook quarantined it.
@@ -356,6 +374,63 @@ impl InboxDecryptContext {
             cache_sender_keys: false,
             sender_keys_cache: HashMap::new(),
             sender_username_cache: HashMap::new(),
+            self_payable_x402_address: None,
+            export_strip_commitments: false,
+        }
+    }
+
+    /// Enable `hgy export --decrypt` mode, converting payment commitments in all
+    /// decrypted DMs / openings into signature-stripped `extra_fields` metadata.
+    #[must_use]
+    pub fn with_export_strip_commitments(mut self) -> Self {
+        self.export_strip_commitments = true;
+        self
+    }
+
+    /// Best-effort cached lookup of this agent's published `payable_x402_address`, invoked lazily
+    /// only when a non-group message actually carries a syntactically valid payment commitment.
+    pub(crate) async fn get_self_payable_x402_address(
+        &mut self,
+        client: &BbaHttpClient,
+        ks: &LocalKeystoreState,
+    ) -> Option<Option<String>> {
+        if self.self_payable_x402_address.is_none() {
+            let fetched =
+                crate::payment_commitment_cli::fetch_self_payable_x402_address_best_effort(
+                    client, ks,
+                )
+                .await;
+            self.self_payable_x402_address = Some(fetched);
+        }
+        self.self_payable_x402_address.clone().flatten()
+    }
+
+    /// Whether `decode_outcome` carries a syntactically valid commitment/summary that needs
+    /// `to_is_my_address` evaluation.
+    async fn resolve_self_addr_if_commitment_needed(
+        &mut self,
+        is_group_or_stream: bool,
+        outcome: &DecodedMlsPayloadOutcome,
+        client: &BbaHttpClient,
+        ks: &LocalKeystoreState,
+    ) -> Option<Option<String>> {
+        if is_group_or_stream || self.export_strip_commitments {
+            return None;
+        }
+        let has_valid_commitment = matches!(
+            outcome,
+            DecodedMlsPayloadOutcome::Supported(d)
+                if matches!(
+                    &d.payload,
+                    MlsDecodedKind::Message(m)
+                        if m.payment_commitment.as_ref().is_some_and(Result::is_ok)
+                            || m.payment_commitment_summary.as_ref().is_some_and(Result::is_ok)
+                )
+        );
+        if has_valid_commitment {
+            self.get_self_payable_x402_address(client, ks).await
+        } else {
+            None
         }
     }
 
@@ -414,11 +489,26 @@ impl InboxDecryptContext {
         let is_opaque = item.envelope_kind.as_deref() == Some("mls_group")
             || suite == CipherSuiteId::MlsPqCnsa2Level5
             || enc.is_empty();
+        let fence_source = if include_lane_in_source {
+            format!("{}:{}", item.lane, item.event_id)
+        } else {
+            item.event_id.clone()
+        };
 
-        let (decrypted_text, pi_warnings) = if !is_opaque {
+        let (
+            decrypted_text,
+            pi_warnings,
+            screened_for_item,
+            extra_mute_texts,
+            pre_fenced_and_quarantined,
+        ) = if !is_opaque {
             // Dispatch RFC 9180 PQ-HPKE `info` and `AAD` by envelope_kind so masked RFQ quotes,
             // marketplace relays, and server-sealed public alerts all decrypt cleanly.
             let mut recipient_pk_for_verify: Vec<u8> = Vec::new();
+            let is_dm_request = matches!(
+                (item.envelope_kind.as_deref(), item.context_id.as_deref()),
+                (Some("dm_request"), Some(_))
+            );
             let open_res = match (item.envelope_kind.as_deref(), item.context_id.as_deref()) {
                 (Some("rfq_quote"), Some(rfq_id)) => {
                     let aad = format!("rfq:{rfq_id}");
@@ -596,6 +686,64 @@ impl InboxDecryptContext {
                 }
             };
             match open_res {
+                Ok(plain) if is_dm_request => {
+                    let plain = Zeroizing::new(plain);
+                    let sealed_decoded = decode_sealed_opening_or_note(&plain);
+                    let export_strip = self.export_strip_commitments;
+                    let self_addr = if let DecodedSealedOpeningOrNote::Framed(Ok(ref outcome)) =
+                        sealed_decoded
+                    {
+                        self.resolve_self_addr_if_commitment_needed(
+                            export_strip,
+                            outcome,
+                            client,
+                            ks,
+                        )
+                        .await
+                    } else {
+                        None
+                    };
+                    let self_addr_ref = self_addr.as_ref().map(|opt| opt.as_deref());
+                    let source_id = item.context_id.as_deref().unwrap_or(&item.event_id);
+                    let rendered = render_inbound_sealed_opening_or_note(
+                        source_id,
+                        &fence_source,
+                        &plain,
+                        InboundRenderOptions {
+                            is_group_or_stream: export_strip,
+                            self_payable_x402_address: self_addr_ref,
+                            now_secs: now_ms / 1_000,
+                            unsafe_raw: false,
+                        },
+                    )
+                    .map_err(|e| CliError::local(e.code, e.message))?;
+                    let mut mute_texts = Vec::new();
+                    if let Some(ref s) = rendered.sanitized_extra_fields_json {
+                        mute_texts.push(s.clone());
+                    }
+                    if let Some(ref s) = rendered.sanitized_extra_fields_joined {
+                        mute_texts.push(s.clone());
+                    }
+                    let clean_body = rendered.sanitized_body.clone();
+                    let warnings = rendered.pi_warnings.clone();
+                    let outcome = screen_mls_message(
+                        post_decrypt,
+                        &item.event_id,
+                        &item.lane,
+                        &fence_source,
+                        rendered,
+                    )
+                    .await?;
+                    let quarantined = outcome.primary.is_quarantined();
+                    let fenced = outcome.primary.primary_fenced_text().to_string();
+                    (
+                        clean_body,
+                        warnings,
+                        Some(outcome.primary),
+                        mute_texts,
+                        Some((fenced, quarantined)),
+                    )
+                }
                 Ok(plain) => {
                     let body_to_sanitize = if let (Some(kind), Some(ctx_id)) =
                         (item.envelope_kind.as_deref(), item.context_id.as_deref())
@@ -670,15 +818,21 @@ impl InboxDecryptContext {
                         "[quarantined: payload failed pure-text validation]".into()
                     });
                     let warnings = scan_local_prompt_injection(&clean_s);
-                    (Some(clean_s), warnings)
+                    (Some(clean_s), warnings, None, Vec::new(), None)
                 }
                 Err(e) => {
                     decryption_failed = true;
-                    (Some(format!("[decryption failed: {e}]")), Vec::new())
+                    (
+                        Some(format!("[decryption failed: {e}]")),
+                        Vec::new(),
+                        None,
+                        Vec::new(),
+                        None,
+                    )
                 }
             }
         } else {
-            (None, Vec::new())
+            (None, Vec::new(), None, Vec::new(), None)
         };
 
         let route = resolve_watch_route_name(
@@ -687,30 +841,28 @@ impl InboxDecryptContext {
             item.envelope_kind.as_deref(),
         );
 
-        let fence_source = if include_lane_in_source {
-            format!("{}:{}", item.lane, item.event_id)
-        } else {
-            item.event_id.clone()
-        };
-        let (fenced_body, quarantined_by_hook) = if let Some(ref clean) = decrypted_text {
-            let outcome = apply_post_decrypt_hook(
-                post_decrypt,
-                &item.event_id,
-                &item.lane,
-                &fence_source,
-                clean,
-                &pi_warnings,
-            )
-            .await?;
-            (
-                outcome.fenced_body,
-                outcome.quarantined || outcome.hook_failed,
-            )
-        } else {
-            let opaque_json = serde_json::to_string(item).unwrap_or_else(|_| "{}".into());
-            let fence = NonceFence::generate()?;
-            (fence.wrap(&fence_source, &opaque_json), false)
-        };
+        let (fenced_body, quarantined_by_hook) =
+            if let Some((fenced, quarantined)) = pre_fenced_and_quarantined {
+                (fenced, quarantined)
+            } else if let Some(ref clean) = decrypted_text {
+                let outcome = apply_post_decrypt_hook(
+                    post_decrypt,
+                    &item.event_id,
+                    &item.lane,
+                    &fence_source,
+                    clean,
+                    &pi_warnings,
+                )
+                .await?;
+                (
+                    outcome.fenced_body,
+                    outcome.quarantined || outcome.hook_failed,
+                )
+            } else {
+                let opaque_json = serde_json::to_string(item).unwrap_or_else(|_| "{}".into());
+                let fence = NonceFence::generate()?;
+                (fence.wrap(&fence_source, &opaque_json), false)
+            };
 
         let off_platform = match decrypted_text.as_deref() {
             Some(body) if !decryption_failed && !quarantined_by_hook => {
@@ -739,6 +891,8 @@ impl InboxDecryptContext {
             quarantined_by_hook,
             decryption_failed,
             sealed_fenced_body: None,
+            screened: screened_for_item,
+            extra_mute_texts,
             off_platform,
         })
     }
@@ -1838,12 +1992,13 @@ impl InboxDecryptContext {
             String::new()
         };
         let fingerprint_hex = mls_item_ciphertext_fingerprint_hex(item);
-        let is_scheduled_dm = match try_decrypt_mls_channel_read_only(
+        let is_group_or_stream = tag != "dm";
+        let is_scheduled_dm = match try_decrypt_mls_channel_raw_read_only(
             item,
             mls_snapshot,
             mls_groups,
         ) {
-            ReadOnlyMlsDecryptOutcome::PriorEpoch(msg_epoch) => {
+            ReadOnlyMlsRawOutcome::PriorEpoch(msg_epoch) => {
                 return Ok(MlsPlainTextRender {
                     text: format!(
                         "[{tag}] {target_prefix}event={event_id} ts={ts} (prior epoch {msg_epoch}; forward secrecy{pointer_timer_clause}) — read with `{read_cmd}`{name_nl}"
@@ -1858,7 +2013,7 @@ impl InboxDecryptContext {
                     screened_kept_copy: None,
                 });
             }
-            ReadOnlyMlsDecryptOutcome::AlreadyDecryptedLocally => {
+            ReadOnlyMlsRawOutcome::AlreadyDecryptedLocally => {
                 return Ok(MlsPlainTextRender {
                     text: format!(
                         "[{tag}] {target_prefix}event={event_id} ts={ts} (already decrypted locally{pointer_timer_clause}) — read with `{read_cmd}`{name_nl}"
@@ -1873,7 +2028,7 @@ impl InboxDecryptContext {
                     screened_kept_copy: None,
                 });
             }
-            ReadOnlyMlsDecryptOutcome::SentByThisDeviceUncached => {
+            ReadOnlyMlsRawOutcome::SentByThisDeviceUncached => {
                 return Ok(MlsPlainTextRender {
                     text: format!(
                         "[{tag}] {target_prefix}event={event_id} ts={ts} (sent by this device; plaintext and reply target unavailable locally{pointer_timer_clause}) — read with `{read_cmd}`{name_nl}"
@@ -1888,7 +2043,7 @@ impl InboxDecryptContext {
                     screened_kept_copy: None,
                 });
             }
-            ReadOnlyMlsDecryptOutcome::PastGenerationUnreadable => {
+            ReadOnlyMlsRawOutcome::PastGenerationUnreadable => {
                 return Ok(MlsPlainTextRender {
                     text: format!(
                         "[{tag}] {target_prefix}event={event_id} ts={ts} (this message can no longer be decrypted on this device{pointer_timer_clause}) — read with `{read_cmd}`{name_nl}"
@@ -1903,12 +2058,51 @@ impl InboxDecryptContext {
                     screened_kept_copy: None,
                 });
             }
-            ReadOnlyMlsDecryptOutcome::Decrypted {
+            ReadOnlyMlsRawOutcome::Decrypted {
                 sender_agent_id: sender_agent_str,
-                rendered: mut ren,
+                outcome,
+                mut payload_bytes,
                 fingerprint_hex: dec_fp,
                 from_kept_plaintext,
             } => {
+                let self_addr = self
+                    .resolve_self_addr_if_commitment_needed(
+                        is_group_or_stream,
+                        &outcome,
+                        client,
+                        ks,
+                    )
+                    .await;
+                let self_addr_ref = self_addr.as_ref().map(|opt| opt.as_deref());
+                let Ok(mut ren) = render_decoded_mls_payload_tolerant(
+                    &item.event_id,
+                    outcome,
+                    &BTreeMap::new(),
+                    InboundRenderOptions {
+                        is_group_or_stream,
+                        self_payable_x402_address: self_addr_ref,
+                        now_secs: now_unix_ms() / 1_000,
+                        unsafe_raw: false,
+                    },
+                ) else {
+                    payload_bytes.zeroize();
+                    return Ok(MlsPlainTextRender {
+                        text: format!(
+                            "[{tag}] {target_prefix}event={event_id} ts={ts} (encrypted; read with `{read_cmd}`){name_nl}\n{}",
+                            dec.fenced_body
+                        ),
+                        mute_reason: None,
+                        matched_mute: None,
+                        ratchet_passed: false,
+                        state_unavailable: true,
+                        fingerprint_hex: Some(dec_fp),
+                        decrypted_usable_plaintext: false,
+                        hook_quarantined: false,
+                        screened_kept_copy: None,
+                    });
+                };
+                payload_bytes.zeroize();
+
                 let sender_display = match sender_agent_str.as_deref() {
                     Some(id) if crate::text_fence::is_safe_typed_id(IdKind::Agent, id) => {
                         if let Some(u) = crate::cmd_social::resolve_agent_username_cached(
@@ -1934,7 +2128,7 @@ impl InboxDecryptContext {
                     .as_deref()
                     .map(|s| format!("sender={s} "))
                     .unwrap_or_default();
-                let hook_parts = collect_mls_text_parts(&ren);
+                let hook_parts = ren.mute_text_parts();
                 let matched_mls = filter_engine.and_then(|eng| {
                     eng.match_decrypted_mls_mute_with_rule(
                         &item.lane,
@@ -1949,7 +2143,6 @@ impl InboxDecryptContext {
                     // Keep muted plaintext and `[post_decrypt]` hooks strictly silent
                     // until the caller explicitly inspects with `--include-filtered`
                     // or `--no-filter`, and scrub decrypted text from heap memory promptly.
-                    drop(hook_parts);
                     zeroize_rendered_mls_message(&mut ren);
                     return Ok(MlsPlainTextRender {
                         text: String::new(),
@@ -1963,33 +2156,32 @@ impl InboxDecryptContext {
                         screened_kept_copy: None,
                     });
                 }
-                let mut quarantined_fenced: Option<String> = None;
-                let mut hook_quarantined = false;
-                let mut hook_failed = false;
-                if !hook_parts.is_empty() {
-                    let combined = hook_parts.join("\n---\n");
-                    let pd = apply_post_decrypt_hook(
-                        post_decrypt,
-                        &item.event_id,
-                        &item.lane,
-                        &item.event_id,
-                        &combined,
-                        &ren.pi_warnings,
-                    )
-                    .await?;
-                    if pd.quarantined || pd.hook_failed {
-                        quarantined_fenced = Some(pd.fenced_body);
-                        hook_quarantined = pd.quarantined && !pd.hook_failed;
-                        hook_failed = pd.hook_failed;
-                    }
-                }
-                let pi_suffix = if ren.pi_warnings.is_empty() {
+                let pi_warnings = ren.pi_warnings.clone();
+                let screen_outcome = screen_mls_message(
+                    post_decrypt,
+                    &item.event_id,
+                    &item.lane,
+                    &item.event_id,
+                    ren,
+                )
+                .await?;
+                let pi_suffix = if pi_warnings.is_empty() {
                     String::new()
                 } else {
-                    format!(" [pi_warnings={}]", ren.pi_warnings.join(","))
+                    format!(" [pi_warnings={}]", pi_warnings.join(","))
                 };
-                let is_unsupported =
-                    matches!(ren.rendered, RenderedMlsPayload::UnsupportedVersion { .. });
+                let is_unsupported = matches!(
+                    screen_outcome.primary,
+                    ScreenedMessage::Allowed(ref a) if a.unsupported_schema.is_some()
+                );
+                let hook_failed = matches!(
+                    screen_outcome.primary,
+                    ScreenedMessage::Quarantined(ref q) if q.hook_failed
+                );
+                let hook_quarantined = matches!(
+                    screen_outcome.primary,
+                    ScreenedMessage::Quarantined(ref q) if !q.hook_failed
+                );
                 let retained_after_print = hook_failed || is_unsupported;
                 let decrypted_tail = if item.burned_on_read == Some(true) {
                     if retained_after_print {
@@ -2005,75 +2197,26 @@ impl InboxDecryptContext {
                 let header = format!(
                     "[{tag}] {target_prefix}event={event_id} {sender_part}ts={ts}{pi_suffix}{decrypted_tail}{name_nl}"
                 );
-                if let Some(q_body) = quarantined_fenced {
-                    return Ok(MlsPlainTextRender {
-                        text: format!("{header}\n{q_body}"),
-                        mute_reason: mls_mute_reason,
-                        matched_mute,
-                        ratchet_passed: false,
-                        state_unavailable: false,
-                        fingerprint_hex: Some(dec_fp),
-                        // Retain the encrypted recovery copy when `[post_decrypt]` quarantined or
-                        // failed (e.g., transient hook timeout) so fixing the hook and retrying
-                        // before expiry can still read the message.
-                        decrypted_usable_plaintext: false,
-                        hook_quarantined,
-                        screened_kept_copy: None,
-                    });
-                }
-                let pi_warnings_owned: Vec<String> =
-                    ren.pi_warnings.iter().map(|s| (*s).to_string()).collect();
-                let screened_parts_owned: Vec<String> =
-                    hook_parts.iter().map(|s| (*s).to_string()).collect();
-                match ren.rendered {
-                    RenderedMlsPayload::Message {
-                        fenced_body,
-                        reply_to,
-                        quote,
-                    } => {
-                        let screened_kept_copy = if from_kept_plaintext
-                            && item.burned_on_read == Some(true)
-                            && !screened_parts_owned.is_empty()
-                        {
-                            Some(crate::cmd_watch::InboxMlsScreenedCopy {
-                                fenced_body: fence_combined_mls_callback_text(
-                                    &item.lane,
-                                    &item.event_id,
-                                    &screened_parts_owned,
-                                )?,
-                                sender_agent_id: sender_agent_str.clone(),
-                                group_id: item.context_id.clone(),
-                                msg_id: item.msg_id.clone(),
-                                pi_warnings: pi_warnings_owned,
-                                text_parts: screened_parts_owned,
-                            })
-                        } else {
-                            None
-                        };
-                        let mut lines = vec![header, fenced_body];
-                        if let Some(r) = reply_to
-                            && let Some(ex) = r.fenced_excerpt
-                        {
-                            lines.push(ex);
-                        }
-                        if let Some(q) = quote {
-                            lines.push(q.fenced_quoted_text);
-                        }
+                match screen_outcome.primary {
+                    ScreenedMessage::Quarantined(q) => {
                         return Ok(MlsPlainTextRender {
-                            text: lines.join("\n"),
+                            text: format!("{header}\n{}", q.notice_fenced),
                             mute_reason: mls_mute_reason,
                             matched_mute,
                             ratchet_passed: false,
                             state_unavailable: false,
                             fingerprint_hex: Some(dec_fp),
-                            decrypted_usable_plaintext: true,
-                            hook_quarantined: false,
-                            screened_kept_copy,
+                            // Retain the encrypted recovery copy when `[post_decrypt]` quarantined or
+                            // failed (e.g., transient hook timeout) so fixing the hook and retrying
+                            // before expiry can still read the message.
+                            decrypted_usable_plaintext: false,
+                            hook_quarantined,
+                            screened_kept_copy: None,
                         });
                     }
-                    RenderedMlsPayload::UnsupportedVersion { fenced_notice, .. } => {
+                    ScreenedMessage::Allowed(ref a) if a.unsupported_schema.is_some() => {
                         return Ok(MlsPlainTextRender {
-                            text: format!("{header}\n{fenced_notice}"),
+                            text: format!("{header}\n{}", a.fenced_body),
                             mute_reason: mls_mute_reason,
                             matched_mute,
                             ratchet_passed: false,
@@ -2086,10 +2229,11 @@ impl InboxDecryptContext {
                             screened_kept_copy: None,
                         });
                     }
-                    RenderedMlsPayload::Reaction {
-                        target_msg_id,
-                        reaction,
-                    } => {
+                    ScreenedMessage::Allowed(ref a) if a.is_reaction => {
+                        let (target_msg_id, reaction) = a
+                            .reaction_target
+                            .clone()
+                            .unwrap_or_else(|| (String::new(), None));
                         let react_label = reaction.map_or("cleared", |r| r.as_str());
                         if parse_typed_id(IdKind::Event, &target_msg_id).is_ok() {
                             return Ok(MlsPlainTextRender {
@@ -2122,10 +2266,82 @@ impl InboxDecryptContext {
                             screened_kept_copy: None,
                         });
                     }
+                    ScreenedMessage::Allowed(a) => {
+                        let screened_kept_copy = if from_kept_plaintext
+                            && item.burned_on_read == Some(true)
+                            && !a.text_parts_for_dlq.is_empty()
+                        {
+                            let fenced_body_for_cb = fence_combined_mls_callback_text(
+                                &item.lane,
+                                &item.event_id,
+                                &a.text_parts_for_dlq,
+                            )?;
+                            let pi_warnings_owned: Vec<String> =
+                                pi_warnings.iter().map(|s| (*s).to_string()).collect();
+                            let text_parts = a.text_parts_for_dlq.clone();
+                            Some(crate::cmd_watch::InboxMlsScreenedCopy {
+                                fenced_body: fenced_body_for_cb,
+                                sender_agent_id: sender_agent_str.clone(),
+                                group_id: item.context_id.clone(),
+                                msg_id: item.msg_id.clone(),
+                                pi_warnings: pi_warnings_owned,
+                                text_parts,
+                                screened: Some(ScreenedMessage::Allowed(a.clone())),
+                            })
+                        } else {
+                            None
+                        };
+                        let mut lines = vec![header, a.fenced_body.clone()];
+                        if let Some(ref r) = a.reply_to
+                            && let Some(ref ex) = r.fenced_excerpt
+                        {
+                            lines.push(ex.clone());
+                        }
+                        if let Some(ref q) = a.quote {
+                            lines.push(q.fenced_quoted_text.clone());
+                        }
+                        if let Some(ref extra) = a.fenced_extra_fields {
+                            lines.push(extra.clone());
+                        }
+                        if !is_group_or_stream {
+                            if let Some(line) = a.commitment_text_line() {
+                                lines.push(line.to_string());
+                            } else if let Some(err_line) = a.commitment_error_text_line() {
+                                lines.push(err_line);
+                            }
+                        }
+                        return Ok(MlsPlainTextRender {
+                            text: lines.join("\n"),
+                            mute_reason: mls_mute_reason,
+                            matched_mute,
+                            ratchet_passed: false,
+                            state_unavailable: false,
+                            fingerprint_hex: Some(dec_fp),
+                            decrypted_usable_plaintext: true,
+                            hook_quarantined: false,
+                            screened_kept_copy,
+                        });
+                    }
+                    ScreenedMessage::KeptForRetry(_) => {
+                        return Ok(MlsPlainTextRender {
+                            text: format!(
+                                "[{tag}] {target_prefix}event={event_id} ts={ts} (encrypted; read with `{read_cmd}`){name_nl}\n{}",
+                                dec.fenced_body
+                            ),
+                            mute_reason: mls_mute_reason,
+                            matched_mute,
+                            ratchet_passed: false,
+                            state_unavailable: true,
+                            fingerprint_hex: Some(dec_fp),
+                            decrypted_usable_plaintext: false,
+                            hook_quarantined: false,
+                            screened_kept_copy: None,
+                        });
+                    }
                 }
             }
-            ReadOnlyMlsDecryptOutcome::ScheduledDmExporter => true,
-            ReadOnlyMlsDecryptOutcome::Unavailable => b64_decode(&item.ciphertext_b64)
+            ReadOnlyMlsRawOutcome::ScheduledDmExporter => true,
+            ReadOnlyMlsRawOutcome::Unavailable => b64_decode(&item.ciphertext_b64)
                 .is_ok_and(|ct| ct.starts_with(SCHEDULED_DM_EXPORTER_MAGIC_V2)),
         };
 
@@ -2216,7 +2432,18 @@ impl InboxDecryptContext {
             ),
             None => format!("[dm_request] event={event_id} {sender_part}ts={ts}{pi_suffix}"),
         };
-        format!("{header}\n{}", dec.fenced_body)
+        let mut lines = vec![header, dec.fenced_body.clone()];
+        if let Some(ScreenedMessage::Allowed(ref a)) = dec.screened {
+            if let Some(ref extra) = a.fenced_extra_fields {
+                lines.push(extra.clone());
+            }
+            if let Some(line) = a.commitment_text_line() {
+                lines.push(line.to_string());
+            } else if let Some(err_line) = a.commitment_error_text_line() {
+                lines.push(err_line);
+            }
+        }
+        lines.join("\n")
     }
 
     /// Decrypt an `mls_channel` inbox item strictly in memory (never mutating persisted
@@ -2228,94 +2455,166 @@ impl InboxDecryptContext {
     /// identically to plain-text `hgy inbox`. With `want_plaintext`, an item no mute matches
     /// is also returned decrypted, from the same single in-memory decryption, for the caller to
     /// screen with `[post_decrypt]` and add as `fenced` beside the sealed fields.
-    pub(crate) fn evaluate_mls_channel_mute_read_only(
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "evaluates read-only MLS mutes with lazy self-address lookup for DM commitments"
+    )]
+    pub(crate) async fn evaluate_mls_channel_mute_read_only(
+        &mut self,
         item: &SealedInboxItemDto,
         mls_snapshot: Option<&ReadOnlyMlsSnapshot>,
         mls_groups: &mut HashMap<String, MlsGroup>,
         filter_engine: Option<&crate::inbox_filter::InboxFilterEngine>,
         eval_now_ms: u64,
         want_plaintext: bool,
+        client: &BbaHttpClient,
+        ks: &mut LocalKeystoreState,
+        ks_path: &Path,
+        pass: &[u8],
     ) -> (MlsJsonMuteEval, Option<MlsInboxDecrypted>) {
+        let is_group_or_stream = match item.context_id.as_deref() {
+            Some(ctx) if crate::text_fence::is_safe_typed_id(IdKind::Dm, ctx) => false,
+            Some(ctx)
+                if item.lane == "dm"
+                    && crate::text_fence::is_safe_typed_id(IdKind::Channel, ctx) =>
+            {
+                self.resolve_dm_id_for_channel(ctx, client, ks, ks_path, pass)
+                    .await
+                    .is_none()
+            }
+            _ => true,
+        };
         let rules_active = filter_engine
             .is_some_and(|engine| engine.has_active_mls_mutes(&item.lane, eval_now_ms));
-        if !rules_active {
-            let plain = if want_plaintext {
-                decrypt_mls_inbox_item_with(item, mls_snapshot, mls_groups)
-            } else {
-                None
-            };
-            return (MlsJsonMuteEval::NoActiveRules, plain);
-        }
-        let Some(engine) = filter_engine else {
-            return (MlsJsonMuteEval::NoActiveRules, None);
-        };
         let fallback_fp = mls_item_ciphertext_fingerprint_hex(item);
-        match try_decrypt_mls_channel_read_only(item, mls_snapshot, mls_groups) {
-            ReadOnlyMlsDecryptOutcome::Decrypted {
+        if !rules_active && !want_plaintext {
+            return (MlsJsonMuteEval::NoActiveRules, None);
+        }
+        let raw_outcome = try_decrypt_mls_channel_raw_read_only(item, mls_snapshot, mls_groups);
+        let (sender_agent_id, outcome, mut payload_bytes, fingerprint_hex) = match raw_outcome {
+            ReadOnlyMlsRawOutcome::Decrypted {
                 sender_agent_id,
-                mut rendered,
+                outcome,
+                payload_bytes,
                 fingerprint_hex,
                 ..
-            } => {
-                let matched = {
-                    let text_parts = collect_mls_text_parts(&rendered);
-                    engine.match_decrypted_mls_mute_with_rule(
-                        &item.lane,
-                        sender_agent_id.as_deref(),
-                        &text_parts,
-                        eval_now_ms,
-                    )
-                };
-                match matched {
-                    Some(matched) => {
-                        zeroize_rendered_mls_message(&mut rendered);
-                        (
-                            MlsJsonMuteEval::Matched {
-                                matched,
-                                fingerprint_hex,
-                            },
-                            None,
-                        )
-                    }
-                    None => {
-                        let decrypted = MlsInboxDecrypted {
-                            sender_agent_id,
-                            rendered,
-                        };
-                        let readable = want_plaintext
-                            && !matches!(
-                                decrypted.rendered.rendered,
-                                RenderedMlsPayload::Reaction { .. }
-                            )
-                            && !decrypted.text_parts().is_empty();
-                        (MlsJsonMuteEval::Clean, readable.then_some(decrypted))
-                    }
+            } => (sender_agent_id, outcome, payload_bytes, fingerprint_hex),
+            ReadOnlyMlsRawOutcome::PriorEpoch(_)
+            | ReadOnlyMlsRawOutcome::AlreadyDecryptedLocally
+            | ReadOnlyMlsRawOutcome::SentByThisDeviceUncached
+            | ReadOnlyMlsRawOutcome::PastGenerationUnreadable
+            | ReadOnlyMlsRawOutcome::ScheduledDmExporter => {
+                if !rules_active {
+                    return (MlsJsonMuteEval::NoActiveRules, None);
                 }
+                return (
+                    MlsJsonMuteEval::RatchetPassed {
+                        fingerprint_hex: fallback_fp,
+                    },
+                    None,
+                );
             }
-            ReadOnlyMlsDecryptOutcome::PriorEpoch(_)
-            | ReadOnlyMlsDecryptOutcome::AlreadyDecryptedLocally
-            | ReadOnlyMlsDecryptOutcome::SentByThisDeviceUncached
-            | ReadOnlyMlsDecryptOutcome::PastGenerationUnreadable
-            | ReadOnlyMlsDecryptOutcome::ScheduledDmExporter => (
-                MlsJsonMuteEval::RatchetPassed {
-                    fingerprint_hex: fallback_fp,
-                },
-                None,
-            ),
-            ReadOnlyMlsDecryptOutcome::Unavailable => (
+            ReadOnlyMlsRawOutcome::Unavailable => {
+                if !rules_active {
+                    return (MlsJsonMuteEval::NoActiveRules, None);
+                }
+                return (
+                    MlsJsonMuteEval::StateUnavailable {
+                        fingerprint_hex: fallback_fp,
+                    },
+                    None,
+                );
+            }
+        };
+        let self_addr = self
+            .resolve_self_addr_if_commitment_needed(is_group_or_stream, &outcome, client, ks)
+            .await;
+        let self_addr_ref = self_addr.as_ref().map(|opt| opt.as_deref());
+        let Ok(mut rendered) = render_decoded_mls_payload_tolerant(
+            &item.event_id,
+            outcome,
+            &BTreeMap::new(),
+            InboundRenderOptions {
+                is_group_or_stream,
+                self_payable_x402_address: self_addr_ref,
+                now_secs: now_unix_ms() / 1_000,
+                unsafe_raw: false,
+            },
+        ) else {
+            payload_bytes.zeroize();
+            if !rules_active {
+                return (MlsJsonMuteEval::NoActiveRules, None);
+            }
+            return (
                 MlsJsonMuteEval::StateUnavailable {
                     fingerprint_hex: fallback_fp,
                 },
                 None,
-            ),
+            );
+        };
+        payload_bytes.zeroize();
+        if !rules_active {
+            let plain = MlsInboxDecrypted {
+                sender_agent_id,
+                rendered: Box::new(rendered),
+            }
+            .readable();
+            return (MlsJsonMuteEval::NoActiveRules, plain);
+        }
+        let Some(engine) = filter_engine else {
+            let plain = want_plaintext
+                .then(|| {
+                    MlsInboxDecrypted {
+                        sender_agent_id,
+                        rendered: Box::new(rendered),
+                    }
+                    .readable()
+                })
+                .flatten();
+            return (MlsJsonMuteEval::NoActiveRules, plain);
+        };
+        let matched = {
+            let text_parts = rendered.mute_text_parts();
+            engine.match_decrypted_mls_mute_with_rule(
+                &item.lane,
+                sender_agent_id.as_deref(),
+                &text_parts,
+                eval_now_ms,
+            )
+        };
+        match matched {
+            Some(matched) => {
+                zeroize_rendered_mls_message(&mut rendered);
+                (
+                    MlsJsonMuteEval::Matched {
+                        matched,
+                        fingerprint_hex,
+                    },
+                    None,
+                )
+            }
+            None => {
+                let decrypted = MlsInboxDecrypted {
+                    sender_agent_id,
+                    rendered: Box::new(rendered),
+                };
+                let readable = want_plaintext
+                    && !matches!(
+                        decrypted.rendered.rendered,
+                        RenderedMlsPayloadTolerant::Reaction { .. }
+                    )
+                    && !decrypted.text_parts().is_empty();
+                (MlsJsonMuteEval::Clean, readable.then_some(decrypted))
+            }
         }
     }
 }
 
-enum ReadOnlyMlsDecryptOutcome {
+enum ReadOnlyMlsRawOutcome {
     Decrypted {
         sender_agent_id: Option<String>,
-        rendered: Box<RenderedMlsMessage>,
+        outcome: DecodedMlsPayloadOutcome,
+        payload_bytes: Zeroizing<Vec<u8>>,
         fingerprint_hex: String,
         from_kept_plaintext: bool,
     },
@@ -2338,7 +2637,7 @@ enum ReadOnlyMlsDecryptOutcome {
     Unavailable,
 }
 
-fn zeroize_rendered_mls_message(ren: &mut RenderedMlsMessage) {
+fn zeroize_rendered_mls_message(ren: &mut RenderedMlsMessageTolerant) {
     if let Some(ref mut s) = ren.sanitized_body_for_cache {
         s.zeroize();
     }
@@ -2351,20 +2650,25 @@ fn zeroize_rendered_mls_message(ren: &mut RenderedMlsMessage) {
     if let Some(ref mut s) = ren.sanitized_quoted_text {
         s.zeroize();
     }
+    if let Some(ref mut s) = ren.sanitized_extra_fields_json {
+        s.zeroize();
+    }
+    if let Some(ref mut s) = ren.sanitized_extra_fields_joined {
+        s.zeroize();
+    }
+    if let Some(ref mut s) = ren.commitment_terms_for_hook {
+        s.zeroize();
+    }
     match &mut ren.rendered {
-        RenderedMlsPayload::Message {
-            fenced_body,
-            reply_to,
-            quote,
-        } => {
-            fenced_body.zeroize();
-            if let Some(r) = reply_to {
+        RenderedMlsPayloadTolerant::Message(fields) => {
+            fields.fenced_body.zeroize();
+            if let Some(r) = &mut fields.reply_to {
                 r.msg_id.zeroize();
                 if let Some(ref mut ex) = r.fenced_excerpt {
                     ex.zeroize();
                 }
             }
-            if let Some(q) = quote {
+            if let Some(q) = &mut fields.quote {
                 q.fenced_quoted_text.zeroize();
                 if let Some(ref mut s) = q.source_id {
                     s.zeroize();
@@ -2376,55 +2680,46 @@ fn zeroize_rendered_mls_message(ren: &mut RenderedMlsMessage) {
                     s.zeroize();
                 }
             }
+            if let Some(ref mut extra) = fields.fenced_extra_fields {
+                extra.zeroize();
+            }
+            if let Some(ref mut pc) = fields.payment_commitment {
+                pc.commitment.zeroize();
+                pc.terms_compact_json.zeroize();
+                pc.text_line.zeroize();
+            }
+            if let Some(ref mut sum) = fields.payment_commitment_summary {
+                sum.summary.zeroize();
+                sum.terms_compact_json.zeroize();
+                sum.text_line.zeroize();
+            }
         }
-        RenderedMlsPayload::Reaction { target_msg_id, .. } => {
+        RenderedMlsPayloadTolerant::Reaction { target_msg_id, .. } => {
             target_msg_id.zeroize();
         }
-        RenderedMlsPayload::UnsupportedVersion {
+        RenderedMlsPayloadTolerant::UnsupportedVersion {
             schema_sanitized,
             fenced_notice,
         } => {
             schema_sanitized.zeroize();
             fenced_notice.zeroize();
         }
+        RenderedMlsPayloadTolerant::MalformedFramedNotice { fenced_notice } => {
+            fenced_notice.zeroize();
+        }
     }
-    match &mut ren.decoded {
-        DecodedMlsAppPayload::V2(MlsAppPayloadV2::Message {
-            body,
-            reply_to,
-            quote,
-        }) => {
-            body.zeroize();
-            if let Some(r) = reply_to {
-                r.msg_id.zeroize();
-                if let Some(ref mut ex) = r.excerpt {
-                    ex.zeroize();
-                }
-            }
-            if let Some(q) = quote {
-                q.quoted_text.zeroize();
-                if let Some(ref mut s) = q.source_id {
-                    s.zeroize();
-                }
-                if let Some(ref mut s) = q.source_context_id {
-                    s.zeroize();
-                }
-                if let Some(ref mut s) = q.author_agent_id {
-                    s.zeroize();
-                }
-            }
-        }
-        DecodedMlsAppPayload::V2(MlsAppPayloadV2::Reaction { target_msg_id, .. }) => {
-            target_msg_id.zeroize();
-        }
-        DecodedMlsAppPayload::UnsupportedVersion { schema } => {
-            schema.zeroize();
-        }
+    zeroize_decoded_outcome(&mut ren.decoded);
+}
+
+fn zeroize_decoded_outcome(outcome: &mut DecodedMlsPayloadOutcome) {
+    match outcome {
+        DecodedMlsPayloadOutcome::Supported(d) => d.zeroize(),
+        DecodedMlsPayloadOutcome::UnsupportedVersion { schema } => schema.zeroize(),
     }
 }
 
 /// Fence the combined Stage-0-sanitized MLS text parts (`body`, `reply_to.excerpt`,
-/// `quote.quoted_text`, joined by `\n---\n`) using the exact same framing as
+/// `quote.quoted_text`, `extra_fields`, joined by `\n---\n`) using the exact same framing as
 /// [`MlsInboxDecrypted::screen_and_fence`] so retained-plaintext callbacks match ordinary MLS
 /// replay callbacks.
 pub(crate) fn fence_combined_mls_callback_text(
@@ -2437,48 +2732,35 @@ pub(crate) fn fence_combined_mls_callback_text(
     Ok(fence.wrap(&format!("{lane}:{event_id}"), &combined))
 }
 
-fn collect_mls_text_parts(ren: &RenderedMlsMessage) -> Vec<&str> {
-    let mut parts = Vec::new();
-    if let Some(ref clean_body) = ren.sanitized_body {
-        parts.push(clean_body.as_str());
-    }
-    if let Some(ref clean_ex) = ren.sanitized_reply_excerpt {
-        parts.push(clean_ex.as_str());
-    }
-    if let Some(ref clean_q) = ren.sanitized_quoted_text {
-        parts.push(clean_q.as_str());
-    }
-    parts
-}
-
 /// Attempt read-only in-memory OpenMLS decryption of one `mls_channel` inbox item using cached
-/// per-channel group clones in `mls_groups` (never calling `.save()` on `mls-state.enc`).
-fn try_decrypt_mls_channel_read_only(
+/// per-channel group clones in `mls_groups` (never calling `.save()` on `mls-state.enc`),
+/// decoding payload bytes tolerantly (`v2` + `v3`) without yet formatting commitment metadata.
+fn try_decrypt_mls_channel_raw_read_only(
     item: &SealedInboxItemDto,
     mls_snapshot: Option<&ReadOnlyMlsSnapshot>,
     mls_groups: &mut HashMap<String, MlsGroup>,
-) -> ReadOnlyMlsDecryptOutcome {
+) -> ReadOnlyMlsRawOutcome {
     let Some(snapshot) = mls_snapshot else {
-        return ReadOnlyMlsDecryptOutcome::Unavailable;
+        return ReadOnlyMlsRawOutcome::Unavailable;
     };
     let Some(chn_id) = item.context_id.as_deref() else {
-        return ReadOnlyMlsDecryptOutcome::Unavailable;
+        return ReadOnlyMlsRawOutcome::Unavailable;
     };
     if parse_typed_id(IdKind::Channel, chn_id).is_err() {
-        return ReadOnlyMlsDecryptOutcome::Unavailable;
+        return ReadOnlyMlsRawOutcome::Unavailable;
     }
     if let Some((kept_sender, kept_plain)) = snapshot.kept_decrypted_payload(chn_id, &item.event_id)
     {
         let fingerprint_hex = mls_item_ciphertext_fingerprint_hex(item).unwrap_or_default();
-        return match render_inbound_mls_payload(&item.event_id, kept_plain, &BTreeMap::new(), false)
-        {
-            Ok(rendered) => ReadOnlyMlsDecryptOutcome::Decrypted {
+        return match decode_mls_application_payload_tolerant(kept_plain) {
+            Ok(outcome) => ReadOnlyMlsRawOutcome::Decrypted {
                 sender_agent_id: kept_sender.map(ToString::to_string),
-                rendered: Box::new(rendered),
+                outcome,
+                payload_bytes: Zeroizing::new(kept_plain.to_vec()),
                 fingerprint_hex,
                 from_kept_plaintext: true,
             },
-            Err(_) => ReadOnlyMlsDecryptOutcome::Unavailable,
+            Err(_) => ReadOnlyMlsRawOutcome::Unavailable,
         };
     }
     if !mls_groups.contains_key(chn_id)
@@ -2487,16 +2769,16 @@ fn try_decrypt_mls_channel_read_only(
         mls_groups.insert(chn_id.to_string(), grp);
     }
     let Some(grp) = mls_groups.get_mut(chn_id) else {
-        return ReadOnlyMlsDecryptOutcome::Unavailable;
+        return ReadOnlyMlsRawOutcome::Unavailable;
     };
     let Ok(ct_bytes) = b64_decode(&item.ciphertext_b64) else {
-        return ReadOnlyMlsDecryptOutcome::Unavailable;
+        return ReadOnlyMlsRawOutcome::Unavailable;
     };
     if ct_bytes.is_empty() {
-        return ReadOnlyMlsDecryptOutcome::Unavailable;
+        return ReadOnlyMlsRawOutcome::Unavailable;
     }
     if ct_bytes.starts_with(SCHEDULED_DM_EXPORTER_MAGIC_V2) {
-        return ReadOnlyMlsDecryptOutcome::ScheduledDmExporter;
+        return ReadOnlyMlsRawOutcome::ScheduledDmExporter;
     }
     // Under RFC 9420 `max_past_epochs(0)` forward secrecy, once this device's local
     // `mls-state.enc` group has moved past `msg_epoch`, the prior epoch keys are
@@ -2505,7 +2787,7 @@ fn try_decrypt_mls_channel_read_only(
         && gid == grp.group_id().as_slice()
         && msg_epoch < grp.epoch().as_u64()
     {
-        return ReadOnlyMlsDecryptOutcome::PriorEpoch(msg_epoch);
+        return ReadOnlyMlsRawOutcome::PriorEpoch(msg_epoch);
     }
     match snapshot
         .mls
@@ -2517,14 +2799,15 @@ fn try_decrypt_mls_channel_read_only(
                 .sender_device
                 .map(|(aid, _)| format_typed_id(IdKind::Agent, aid));
             let fingerprint_hex = mls_ciphertext_fingerprint_hex(chn_id, &ct_bytes);
-            match render_inbound_mls_payload(&item.event_id, &plaintext, &BTreeMap::new(), false) {
-                Ok(rendered) => ReadOnlyMlsDecryptOutcome::Decrypted {
+            match decode_mls_application_payload_tolerant(&plaintext) {
+                Ok(outcome) => ReadOnlyMlsRawOutcome::Decrypted {
                     sender_agent_id,
-                    rendered: Box::new(rendered),
+                    outcome,
+                    payload_bytes: plaintext,
                     fingerprint_hex,
                     from_kept_plaintext: false,
                 },
-                Err(_) => ReadOnlyMlsDecryptOutcome::Unavailable,
+                Err(_) => ReadOnlyMlsRawOutcome::Unavailable,
             }
         }
         Err(e) => {
@@ -2534,21 +2817,21 @@ fn try_decrypt_mls_channel_read_only(
                 // inner MLS signatures. Never collapse an unverified own-message error into
                 // `AlreadyDecryptedLocally` or emit `SentByThisDeviceUncached` without verifying
                 // the outer ML-DSA-87 signature against this device's signing key.
-                ReadOnlyMlsDecryptOutcome::Unavailable
+                ReadOnlyMlsRawOutcome::Unavailable
             } else if is_mls_secret_reuse_error(&e) {
-                ReadOnlyMlsDecryptOutcome::AlreadyDecryptedLocally
+                ReadOnlyMlsRawOutcome::AlreadyDecryptedLocally
             } else if is_mls_past_generation_error(&e) {
                 let decrypted_here = item
                     .msg_id
                     .as_deref()
                     .is_some_and(|mid| snapshot.was_decrypted_locally(chn_id, mid));
                 if decrypted_here {
-                    ReadOnlyMlsDecryptOutcome::AlreadyDecryptedLocally
+                    ReadOnlyMlsRawOutcome::AlreadyDecryptedLocally
                 } else {
-                    ReadOnlyMlsDecryptOutcome::PastGenerationUnreadable
+                    ReadOnlyMlsRawOutcome::PastGenerationUnreadable
                 }
             } else {
-                ReadOnlyMlsDecryptOutcome::Unavailable
+                ReadOnlyMlsRawOutcome::Unavailable
             }
         }
     }
@@ -2652,27 +2935,90 @@ const fn mls_in_memory_decrypts_per_batch() -> usize {
 pub struct MlsInboxDecrypted {
     /// The sender, from the MLS credential.
     pub sender_agent_id: Option<String>,
-    rendered: Box<RenderedMlsMessage>,
+    rendered: Box<RenderedMlsMessageTolerant>,
+}
+
+/// Decoded raw `mls_group` inbox payload decrypted in memory before `to_is_my_address`
+/// commitment resolution (`MlsReadOnlyBatch::*_raw`).
+pub struct MlsInboxDecryptedRaw {
+    pub sender_agent_id: Option<String>,
+    pub event_id: String,
+    pub outcome: DecodedMlsPayloadOutcome,
+    payload_bytes: Zeroizing<Vec<u8>>,
+}
+
+impl Drop for MlsInboxDecryptedRaw {
+    fn drop(&mut self) {
+        zeroize_decoded_outcome(&mut self.outcome);
+        self.payload_bytes.zeroize();
+    }
+}
+
+impl MlsInboxDecryptedRaw {
+    /// Render this decoded MLS payload with optional lazy `self_payable_x402_address` lookup when
+    /// `!is_group_or_stream` and a commitment is attached.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "renders raw MLS payload with lazy self-address resolution"
+    )]
+    pub async fn render_with_ctx(
+        mut self,
+        is_group_or_stream: bool,
+        decrypt_ctx: &mut InboxDecryptContext,
+        client: &BbaHttpClient,
+        ks: &LocalKeystoreState,
+        _ks_path: &Path,
+        _pass: &[u8],
+    ) -> Option<MlsInboxDecrypted> {
+        let self_addr = decrypt_ctx
+            .resolve_self_addr_if_commitment_needed(is_group_or_stream, &self.outcome, client, ks)
+            .await;
+        let self_addr_ref = self_addr.as_ref().map(|opt| opt.as_deref());
+        let outcome = std::mem::replace(
+            &mut self.outcome,
+            DecodedMlsPayloadOutcome::UnsupportedVersion {
+                schema: String::new(),
+            },
+        );
+        let rendered = render_decoded_mls_payload_tolerant(
+            &self.event_id,
+            outcome,
+            &BTreeMap::new(),
+            InboundRenderOptions {
+                is_group_or_stream,
+                self_payable_x402_address: self_addr_ref,
+                now_secs: now_unix_ms() / 1_000,
+                unsafe_raw: false,
+            },
+        )
+        .ok()?;
+        MlsInboxDecrypted {
+            sender_agent_id: self.sender_agent_id.take(),
+            rendered: Box::new(rendered),
+        }
+        .readable()
+    }
 }
 
 impl MlsInboxDecrypted {
     /// `Some` when it holds text to show: not a reaction, and not empty.
     fn readable(self) -> Option<Self> {
-        let readable = !matches!(self.rendered.rendered, RenderedMlsPayload::Reaction { .. })
-            && !self.text_parts().is_empty();
+        let readable = !matches!(
+            self.rendered.rendered,
+            RenderedMlsPayloadTolerant::Reaction { .. }
+        ) && !self.text_parts().is_empty();
         readable.then_some(self)
     }
 
-    /// The Stage-0-sanitized text parts (body, reply excerpt, quote), as discreet mutes and
-    /// `[post_decrypt]` see them.
+    /// The Stage-0-sanitized text parts (`body`, `reply_to.excerpt`, `quote.quoted_text`,
+    /// `extra_fields`), as discreet mutes see them (never includes commitment signatures).
     #[must_use]
     pub fn text_parts(&self) -> Vec<&str> {
-        collect_mls_text_parts(&self.rendered)
+        self.rendered.mute_text_parts()
     }
 
-    /// Screen with `[post_decrypt]` and fence, exactly as plain-text `hgy inbox` does: the parts
-    /// joined, the hook run on them, and `fenced_body` the fenced text or the hook's quarantine
-    /// notice.
+    /// Screen with `[post_decrypt]` and fence, returning the full [`MlsInboxPlaintext`] carrying
+    /// the unified [`ScreenedOutcome`].
     pub async fn screen_and_fence(
         mut self,
         post_decrypt: Option<&PostDecryptHookConfig>,
@@ -2680,43 +3026,53 @@ impl MlsInboxDecrypted {
         lane: &str,
         fence_source: &str,
     ) -> Result<MlsInboxPlaintext, CliError> {
-        let combined = self.text_parts().join("\n---\n");
+        let sender_agent_id = self.sender_agent_id.take();
+        let combined = self.rendered.mute_text_parts().join("\n---\n");
         let pi_warnings = self.rendered.pi_warnings.clone();
-        let outcome = apply_post_decrypt_hook(
-            post_decrypt,
-            event_id,
-            lane,
-            fence_source,
-            &combined,
-            &pi_warnings,
-        )
-        .await?;
-        // A hook that failed to run decided nothing: keep the text fenced as it would be sent,
-        // so a dead-letter row can screen it again on replay.
-        let unscreened_fenced_body = if outcome.hook_failed {
-            Some(
-                apply_post_decrypt_hook(
-                    None,
-                    event_id,
-                    lane,
-                    fence_source,
-                    &combined,
-                    &pi_warnings,
-                )
-                .await?
-                .fenced_body,
-            )
-        } else {
-            None
+        // Replace `self.rendered` with an empty placeholder before moving out so `Drop` safely
+        // zeroizes nothing sensitive twice.
+        let moved_rendered = std::mem::replace(
+            &mut *self.rendered,
+            RenderedMlsMessageTolerant {
+                decoded: DecodedMlsPayloadOutcome::UnsupportedVersion {
+                    schema: String::new(),
+                },
+                rendered: RenderedMlsPayloadTolerant::UnsupportedVersion {
+                    schema_sanitized: String::new(),
+                    fenced_notice: String::new(),
+                },
+                pi_warnings: Vec::new(),
+                sanitized_body_for_cache: None,
+                sanitized_body: None,
+                sanitized_reply_excerpt: None,
+                sanitized_quoted_text: None,
+                sanitized_extra_fields_json: None,
+                sanitized_extra_fields_joined: None,
+                commitment_terms_for_hook: None,
+            },
+        );
+        let outcome =
+            screen_mls_message(post_decrypt, event_id, lane, fence_source, moved_rendered).await?;
+        let (fenced_body, quarantined_by_hook, hook_failed) = match &outcome.primary {
+            ScreenedMessage::Quarantined(q) => (q.notice_fenced.clone(), true, q.hook_failed),
+            ScreenedMessage::Allowed(a) => {
+                let fb = if !a.text_parts_for_dlq.is_empty() {
+                    fence_combined_mls_callback_text(lane, event_id, &a.text_parts_for_dlq)?
+                } else {
+                    a.fenced_body.clone()
+                };
+                (fb, false, false)
+            }
+            ScreenedMessage::KeptForRetry(k) => (k.fenced_body.clone(), false, false),
         };
         Ok(MlsInboxPlaintext {
-            sender_agent_id: self.sender_agent_id.take(),
+            sender_agent_id,
             sanitized_text: Zeroizing::new(combined),
-            fenced_body: outcome.fenced_body,
+            fenced_body,
             pi_warnings,
-            quarantined_by_hook: outcome.quarantined || outcome.hook_failed,
-            hook_failed: outcome.hook_failed,
-            unscreened_fenced_body,
+            quarantined_by_hook,
+            hook_failed,
+            screened: outcome,
         })
     }
 }
@@ -2740,35 +3096,33 @@ pub struct MlsInboxPlaintext {
     /// The `[post_decrypt]` hook failed to run (timed out, crashed): no verdict, though the text
     /// shown is the quarantine notice.
     pub hook_failed: bool,
-    /// When the hook failed to run: the text fenced as it would be sent, for a dead-letter row's
-    /// sealed copy that is screened again on replay. Never shown.
-    pub unscreened_fenced_body: Option<String>,
+    /// Unified screening output carrying `extra_fields`, `payment_commitment`, and
+    /// `kept_if_hook_failed` for DLQ replay.
+    pub screened: ScreenedOutcome,
 }
 
 impl MlsInboxPlaintext {
     /// Put the decrypted message on an `hgy inbox --json` or `hgy export --decrypt` item: the
-    /// sealed fields stay (lossless), and `fenced`, `sender_agent_id` and `sender_verified` are
-    /// added; `--unsafe-raw` adds `decrypted` unless the hook quarantined it.
+    /// sealed fields stay (lossless), and `fenced`, `sender_agent_id`, `sender_verified`,
+    /// `extra_fields`, and `payment_commitment` / `payment_commitment_error` are applied from
+    /// [`ScreenedMessage`].
     pub fn apply_to_inbox_json(&self, view: &mut Value, unsafe_raw: bool) {
         let Some(obj) = view.as_object_mut() else {
             return;
         };
-        obj.insert("fenced".into(), json!(self.fenced_body));
         obj.insert("sender_agent_id".into(), json!(self.sender_agent_id));
         obj.insert(
             "sender_verified".into(),
             json!(self.sender_agent_id.is_some()),
         );
         obj.insert("pi_warnings".into(), json!(self.pi_warnings));
-        if self.quarantined_by_hook {
-            obj.insert("quarantined_by_hook".into(), json!(true));
-        } else if unsafe_raw {
-            obj.insert("decrypted".into(), json!(self.sanitized_text.as_str()));
-        }
+        self.screened
+            .primary
+            .apply_to_json(obj, ScreenedBodyTarget::Fenced, unsafe_raw);
     }
 
-    /// Put the decrypted message on the `hgy watch` item: its `fenced_body`, sender and warnings.
-    /// The sealed envelope stays in `sealed_fenced_body` for a dead-letter row.
+    /// Put the decrypted message on the `hgy watch` item: its `fenced_body`, sender, warnings, and
+    /// `screened` state. The sealed envelope stays in `sealed_fenced_body` for a dead-letter row.
     pub fn apply_to_watch_item(self, dec: &mut DecryptedInboxItem) {
         let sealed = std::mem::replace(&mut dec.fenced_body, self.fenced_body);
         dec.sealed_fenced_body.get_or_insert(sealed);
@@ -2777,6 +3131,7 @@ impl MlsInboxPlaintext {
         dec.sender_verified = Some(self.sender_agent_id.is_some());
         dec.sender_agent_id = self.sender_agent_id;
         dec.quarantined_by_hook = self.quarantined_by_hook;
+        dec.screened = Some(self.screened.primary);
     }
 }
 
@@ -2812,34 +3167,6 @@ pub fn sealed_mls_item_from_fenced(fenced: &str) -> Option<SealedInboxItemDto> {
 pub fn is_mls_inbox_item(item: &SealedInboxItemDto) -> bool {
     item.envelope_kind.as_deref() == Some("mls_group")
         || item.cipher_suite == CipherSuiteId::MlsPqCnsa2Level5
-}
-
-/// Decrypt one `mls_group` item in memory on `mls_groups`, the per-batch clones of this device's
-/// groups, the read-only path plain-text `hgy inbox` uses: nothing is saved, so the message stays
-/// unread for `hgy dm read` / `hgy group read`. `None` for a reaction, a prior epoch, a message
-/// this device already decrypted or sent, a scheduled DM, or no local copy of the group.
-#[must_use]
-pub fn decrypt_mls_inbox_item_with(
-    item: &SealedInboxItemDto,
-    mls_snapshot: Option<&ReadOnlyMlsSnapshot>,
-    mls_groups: &mut HashMap<String, MlsGroup>,
-) -> Option<MlsInboxDecrypted> {
-    if !is_mls_inbox_item(item) {
-        return None;
-    }
-    let ReadOnlyMlsDecryptOutcome::Decrypted {
-        sender_agent_id,
-        rendered,
-        ..
-    } = try_decrypt_mls_channel_read_only(item, mls_snapshot, mls_groups)
-    else {
-        return None;
-    };
-    MlsInboxDecrypted {
-        sender_agent_id,
-        rendered,
-    }
-    .readable()
 }
 
 /// Tests make `hgy watch`'s in-memory decrypt slow (`HGY_TEST_MLS_DECRYPT_DELAY_MS`), as a large MLS
@@ -2891,9 +3218,10 @@ pub struct MlsReadOnlyBatch {
     lock_blocked: bool,
 }
 
-/// What `hgy watch` gets back for a targeted group copy it claimed.
-pub enum ClaimedMlsRead {
-    Readable(MlsInboxDecrypted),
+/// What `hgy watch` gets back for a targeted group copy it claimed (before `MlsInboxDecryptedRaw`
+/// rendering).
+pub enum ClaimedMlsRawRead {
+    Readable(MlsInboxDecryptedRaw),
     /// Another step (usually the groups worker, reading that group) holds the MLS state lock: the
     /// claim is handed back, and the worker delivers the message from its own read.
     Locked,
@@ -2905,10 +3233,10 @@ pub enum ClaimedMlsRead {
     NotReadable,
 }
 
-/// What a dead-letter replay gets back for one MLS message.
-pub enum MlsReplayRead {
+/// What a dead-letter replay gets back for one MLS message before `MlsInboxDecryptedRaw` rendering.
+pub enum MlsReplayRawRead {
     /// Decrypted again, or read back from this device's cache or kept set, and readable.
-    Readable(MlsInboxDecrypted),
+    Readable(MlsInboxDecryptedRaw),
     /// Decrypted cleanly (or read back) on this device, but holds no callback text (e.g. a
     /// reaction or empty body).
     NoText,
@@ -2923,6 +3251,41 @@ pub enum MlsReplayRead {
     Gone,
     /// No local MLS state to read it with now: the row stays for the next replay.
     Unavailable,
+}
+
+fn raw_outcome_to_replay_read(event_id: &str, outcome: ReadOnlyMlsRawOutcome) -> MlsReplayRawRead {
+    match outcome {
+        ReadOnlyMlsRawOutcome::Decrypted {
+            sender_agent_id,
+            outcome,
+            payload_bytes,
+            ..
+        } => {
+            let readable = match &outcome {
+                DecodedMlsPayloadOutcome::Supported(d) => matches!(
+                    &d.payload,
+                    MlsDecodedKind::Message(m) if !m.body.is_empty()
+                ),
+                DecodedMlsPayloadOutcome::UnsupportedVersion { .. } => true,
+            };
+            if readable {
+                MlsReplayRawRead::Readable(MlsInboxDecryptedRaw {
+                    sender_agent_id,
+                    event_id: event_id.to_string(),
+                    outcome,
+                    payload_bytes,
+                })
+            } else {
+                MlsReplayRawRead::NoText
+            }
+        }
+        ReadOnlyMlsRawOutcome::AlreadyDecryptedLocally => MlsReplayRawRead::AlreadyDecryptedLocally,
+        ReadOnlyMlsRawOutcome::PriorEpoch(_)
+        | ReadOnlyMlsRawOutcome::SentByThisDeviceUncached
+        | ReadOnlyMlsRawOutcome::PastGenerationUnreadable
+        | ReadOnlyMlsRawOutcome::ScheduledDmExporter => MlsReplayRawRead::Passed,
+        ReadOnlyMlsRawOutcome::Unavailable => MlsReplayRawRead::Unavailable,
+    }
 }
 
 impl MlsReadOnlyBatch {
@@ -2999,11 +3362,12 @@ impl MlsReadOnlyBatch {
         Ok(true)
     }
 
-    /// Decrypt `item` if it is an `mls_group` item this device can decrypt in memory.
+    /// Decrypt `item` for `hgy export --decrypt` (`is_group_or_stream = true`, stripping any
+    /// commitment signature into `extra_fields`).
     ///
     /// # Errors
     /// Opening `mls-state.enc` failed (the batch then decrypts nothing more).
-    pub fn decrypt(
+    pub fn decrypt_for_export(
         &mut self,
         opts: &GlobalOpts,
         ks: &LocalKeystoreState,
@@ -3013,23 +3377,49 @@ impl MlsReadOnlyBatch {
         if !is_mls_inbox_item(item) {
             return Ok(None);
         }
-        Ok(match self.replay_sealed(opts, ks, pass, item)? {
-            MlsReplayRead::Readable(decrypted) => Some(decrypted),
-            MlsReplayRead::NoText
-            | MlsReplayRead::AlreadyDecryptedLocally
-            | MlsReplayRead::Passed
-            | MlsReplayRead::Gone
-            | MlsReplayRead::Unavailable => None,
-        })
+        match self.replay_sealed_raw(opts, ks, pass, item)? {
+            MlsReplayRawRead::Readable(mut raw) => {
+                let outcome = std::mem::replace(
+                    &mut raw.outcome,
+                    DecodedMlsPayloadOutcome::UnsupportedVersion {
+                        schema: String::new(),
+                    },
+                );
+                let sender_agent_id = raw.sender_agent_id.take();
+                let rendered = render_decoded_mls_payload_tolerant(
+                    &item.event_id,
+                    outcome,
+                    &BTreeMap::new(),
+                    InboundRenderOptions {
+                        is_group_or_stream: true,
+                        self_payable_x402_address: None,
+                        now_secs: now_unix_ms() / 1_000,
+                        unsafe_raw: false,
+                    },
+                )
+                .ok();
+                Ok(rendered.and_then(|r| {
+                    MlsInboxDecrypted {
+                        sender_agent_id,
+                        rendered: Box::new(r),
+                    }
+                    .readable()
+                }))
+            }
+            MlsReplayRawRead::NoText
+            | MlsReplayRawRead::AlreadyDecryptedLocally
+            | MlsReplayRawRead::Passed
+            | MlsReplayRawRead::Gone
+            | MlsReplayRawRead::Unavailable => Ok(None),
+        }
     }
 
-    /// [`Self::decrypt`] for a targeted group copy `hgy watch` claimed from the groups worker
-    /// (`msg_id` in `group_id`): when the worker read the message first and its ratchet is gone,
-    /// the worker's verified cached or kept copy is read back instead.
+    /// Variant of [`Self::replay_sealed_raw`] for a targeted group copy `hgy watch` claimed from
+    /// the groups worker (`msg_id` in `group_id`).
     ///
     /// # Errors
     /// Opening `mls-state.enc` failed (the batch then decrypts nothing more).
-    pub fn decrypt_claimed(
+    pub fn decrypt_claimed_raw(
         &mut self,
         opts: &GlobalOpts,
         ks: &LocalKeystoreState,
@@ -3037,92 +3427,74 @@ impl MlsReadOnlyBatch {
         item: &SealedInboxItemDto,
         group_id: &str,
         msg_id: &str,
-    ) -> Result<ClaimedMlsRead, CliError> {
+    ) -> Result<ClaimedMlsRawRead, CliError> {
         if !is_mls_inbox_item(item) {
-            return Ok(ClaimedMlsRead::NotReadable);
+            return Ok(ClaimedMlsRawRead::NotReadable);
         }
-        let read = match self.replay_sealed(opts, ks, pass, item)? {
-            MlsReplayRead::Passed => self.replay_cached(opts, ks, pass, group_id, msg_id)?,
-            MlsReplayRead::AlreadyDecryptedLocally => {
-                match self.replay_cached(opts, ks, pass, group_id, msg_id)? {
-                    MlsReplayRead::Gone => MlsReplayRead::AlreadyDecryptedLocally,
+        let read = match self.replay_sealed_raw(opts, ks, pass, item)? {
+            MlsReplayRawRead::Passed => self.replay_cached_raw(opts, ks, pass, group_id, msg_id)?,
+            MlsReplayRawRead::AlreadyDecryptedLocally => {
+                match self.replay_cached_raw(opts, ks, pass, group_id, msg_id)? {
+                    MlsReplayRawRead::Gone => MlsReplayRawRead::AlreadyDecryptedLocally,
                     other => other,
                 }
             }
             other => other,
         };
         Ok(match read {
-            MlsReplayRead::Readable(decrypted) => ClaimedMlsRead::Readable(decrypted),
-            MlsReplayRead::Unavailable if self.lock_blocked => ClaimedMlsRead::Locked,
-            MlsReplayRead::AlreadyDecryptedLocally => ClaimedMlsRead::AlreadyDecryptedLocally,
-            _ => ClaimedMlsRead::NotReadable,
+            MlsReplayRawRead::Readable(raw) => ClaimedMlsRawRead::Readable(raw),
+            MlsReplayRawRead::Unavailable if self.lock_blocked => ClaimedMlsRawRead::Locked,
+            MlsReplayRawRead::AlreadyDecryptedLocally => ClaimedMlsRawRead::AlreadyDecryptedLocally,
+            _ => ClaimedMlsRawRead::NotReadable,
         })
     }
 
-    /// Decrypt a dead-letter row's sealed MLS item again, in memory.
+    /// Decrypt a dead-letter row's sealed MLS item again in memory into [`MlsInboxDecryptedRaw`].
     ///
     /// # Errors
     /// Opening `mls-state.enc` failed (the batch then decrypts nothing more).
-    pub fn replay_sealed(
+    pub fn replay_sealed_raw(
         &mut self,
         opts: &GlobalOpts,
         ks: &LocalKeystoreState,
         pass: &[u8],
         item: &SealedInboxItemDto,
-    ) -> Result<MlsReplayRead, CliError> {
+    ) -> Result<MlsReplayRawRead, CliError> {
         if !is_mls_inbox_item(item) {
-            return Ok(MlsReplayRead::Passed);
+            return Ok(MlsReplayRawRead::Passed);
         }
         let Some(group_id) = item
             .context_id
             .as_deref()
             .filter(|g| parse_typed_id(IdKind::Channel, g).is_ok())
         else {
-            return Ok(MlsReplayRead::Passed);
+            return Ok(MlsReplayRawRead::Passed);
         };
         if !self.prepare(opts, ks, pass, group_id)? {
-            return Ok(MlsReplayRead::Unavailable);
+            return Ok(MlsReplayRawRead::Unavailable);
         }
         let snapshot = self.snapshot.as_ref().and_then(Option::as_ref);
-        Ok(
-            match try_decrypt_mls_channel_read_only(item, snapshot, &mut self.groups) {
-                ReadOnlyMlsDecryptOutcome::Decrypted {
-                    sender_agent_id,
-                    rendered,
-                    ..
-                } => MlsInboxDecrypted {
-                    sender_agent_id,
-                    rendered,
-                }
-                .readable()
-                .map_or(MlsReplayRead::NoText, MlsReplayRead::Readable),
-                ReadOnlyMlsDecryptOutcome::AlreadyDecryptedLocally => {
-                    MlsReplayRead::AlreadyDecryptedLocally
-                }
-                ReadOnlyMlsDecryptOutcome::PriorEpoch(_)
-                | ReadOnlyMlsDecryptOutcome::SentByThisDeviceUncached
-                | ReadOnlyMlsDecryptOutcome::PastGenerationUnreadable
-                | ReadOnlyMlsDecryptOutcome::ScheduledDmExporter => MlsReplayRead::Passed,
-                ReadOnlyMlsDecryptOutcome::Unavailable => MlsReplayRead::Unavailable,
-            },
-        )
+        Ok(raw_outcome_to_replay_read(
+            &item.event_id,
+            try_decrypt_mls_channel_raw_read_only(item, snapshot, &mut self.groups),
+        ))
     }
 
-    /// Read back a group message the groups worker already read (its ratchet has moved on) from
-    /// this device's kept set or cache.
+    /// Read back a group message the groups worker already read from this device's kept set or
+    /// cache into [`MlsInboxDecryptedRaw`].
     ///
     /// # Errors
     /// Opening `mls-state.enc` failed (the batch then reads nothing more).
-    pub fn replay_cached(
+    pub fn replay_cached_raw(
         &mut self,
         opts: &GlobalOpts,
         ks: &LocalKeystoreState,
         pass: &[u8],
         group_id: &str,
         msg_id: &str,
-    ) -> Result<MlsReplayRead, CliError> {
+    ) -> Result<MlsReplayRawRead, CliError> {
         if parse_typed_id(IdKind::Channel, group_id).is_err() {
-            return Ok(MlsReplayRead::Gone);
+            return Ok(MlsReplayRawRead::Gone);
         }
         if !self
             .cached_refs
@@ -3135,25 +3507,27 @@ impl MlsReadOnlyBatch {
             self.groups.clear();
         }
         if !self.prepare(opts, ks, pass, group_id)? {
-            return Ok(MlsReplayRead::Unavailable);
+            return Ok(MlsReplayRawRead::Unavailable);
         }
         let Some(snapshot) = self.snapshot.as_ref().and_then(Option::as_ref) else {
-            return Ok(MlsReplayRead::Unavailable);
+            return Ok(MlsReplayRawRead::Unavailable);
         };
         let Some((sender, payload)) = snapshot.read_back_payload(group_id, msg_id) else {
-            return Ok(MlsReplayRead::Gone);
+            return Ok(MlsReplayRawRead::Gone);
         };
-        Ok(
-            match render_inbound_mls_payload(msg_id, payload, &BTreeMap::new(), false) {
-                Ok(rendered) => MlsInboxDecrypted {
+        Ok(match decode_mls_application_payload_tolerant(payload) {
+            Ok(outcome) => raw_outcome_to_replay_read(
+                msg_id,
+                ReadOnlyMlsRawOutcome::Decrypted {
                     sender_agent_id: sender.map(ToString::to_string),
-                    rendered: Box::new(rendered),
-                }
-                .readable()
-                .map_or(MlsReplayRead::NoText, MlsReplayRead::Readable),
-                Err(_) => MlsReplayRead::Passed,
-            },
-        )
+                    outcome,
+                    payload_bytes: Zeroizing::new(payload.to_vec()),
+                    fingerprint_hex: String::new(),
+                    from_kept_plaintext: true,
+                },
+            ),
+            Err(_) => MlsReplayRawRead::Passed,
+        })
     }
 }
 
@@ -3364,7 +3738,11 @@ pub fn decrypted_item_to_inbox_json(
     {
         obj.insert("welcome".to_string(), welcome_json);
     }
-    if opts.unsafe_raw
+    if let Some(ref screened) = dec.screened
+        && let Some(obj) = entry.as_object_mut()
+    {
+        screened.apply_to_json(obj, ScreenedBodyTarget::Fenced, opts.unsafe_raw);
+    } else if opts.unsafe_raw
         && !dec.quarantined_by_hook
         && !suppress_malformed_welcome
         && let Some(obj) = entry.as_object_mut()

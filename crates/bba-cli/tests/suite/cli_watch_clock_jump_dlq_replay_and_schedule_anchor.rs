@@ -651,6 +651,7 @@ async fn watch_dlq_replay_and_connect_prune_enforce_server_cutoff_after_fast_clo
         failed_at_ms: old_local,
         mls_replay: None,
         off_platform: Vec::new(),
+        screened_extras: Default::default(),
     };
     let row_live = WatchDlqEntry {
         entry_id: "dlq_ntp_live_control".to_string(),
@@ -1293,6 +1294,7 @@ async fn watch_dlq_replay_and_connect_prune_enforce_server_cutoff_after_fast_clo
             failed_at_ms: now_f.saturating_sub(1_000),
             mls_replay: None,
             off_platform: Vec::new(),
+            screened_extras: Default::default(),
         };
         let row_f_untimed = WatchDlqEntry {
             entry_id: "dlq_pre_send_untimed".to_string(),
@@ -1391,6 +1393,7 @@ async fn watch_dlq_replay_and_connect_prune_enforce_server_cutoff_after_fast_clo
             failed_at_ms: now_g + 10 * 60_000,
             mls_replay: None,
             off_platform: Vec::new(),
+            screened_extras: Default::default(),
         };
         write_mode(
             &dlq_path,

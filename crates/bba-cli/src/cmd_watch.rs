@@ -279,6 +279,56 @@ impl WatchGroupClassifier {
     }
 }
 
+fn commitment_terms_from_payload(payload: &Value) -> Option<String> {
+    if let Some(pc) = payload.get("payment_commitment").and_then(Value::as_object) {
+        let mut terms = serde_json::Map::new();
+        for k in [
+            "type",
+            "network",
+            "asset",
+            "from",
+            "to",
+            "value",
+            "valid_after",
+            "valid_before",
+            "nonce",
+        ] {
+            if let Some(v) = pc.get(k) {
+                terms.insert(k.to_string(), v.clone());
+            }
+        }
+        if !terms.is_empty() {
+            return Some(Value::Object(terms).to_string());
+        }
+    }
+    if let Some(sum) = payload
+        .get("payment_commitment_summary")
+        .and_then(Value::as_object)
+    {
+        let mut terms = serde_json::Map::new();
+        for k in [
+            "type",
+            "network",
+            "asset",
+            "from",
+            "to",
+            "value",
+            "valid_after",
+            "valid_before",
+            "nonce",
+            "for_group_owner",
+        ] {
+            if let Some(v) = sum.get(k) {
+                terms.insert(k.to_string(), v.clone());
+            }
+        }
+        if !terms.is_empty() {
+            return Some(Value::Object(terms).to_string());
+        }
+    }
+    None
+}
+
 fn build_callback_payload(dec: &DecryptedInboxItem) -> Value {
     let mut payload = json!({
         "event_id": dec.event_id,
@@ -295,6 +345,11 @@ fn build_callback_payload(dec: &DecryptedInboxItem) -> Value {
         obj.insert("sender_agent_id".into(), json!(sender));
     }
     crate::off_platform_notice::insert_json(&mut payload, &dec.off_platform);
+    if let Some(ref screened) = dec.screened
+        && let Some(obj) = payload.as_object_mut()
+    {
+        screened.apply_to_watch_callback_json(obj, &format!("{}:{}", dec.lane, dec.event_id));
+    }
     payload
 }
 
@@ -323,15 +378,15 @@ fn dlq_entry_for_item(
         .sealed_fenced_body
         .as_deref()
         .unwrap_or(&dec.fenced_body);
-    let body = if dec.is_opaque
+    let is_sealed_mls = dec.is_opaque
         && crate::inbox_decrypt::sealed_mls_item_for_replay(dec.route, &dec.event_id, sealed)
-            .is_some()
-    {
+            .is_some();
+    let body = if is_sealed_mls {
         crate::hooks_state::DlqRowBody::SealedMls(sealed.to_string())
     } else {
         crate::hooks_state::DlqRowBody::Text(sealed.to_string())
     };
-    WatchDlqEntry::callback_failure(crate::hooks_state::CallbackFailureRow {
+    let entry = WatchDlqEntry::callback_failure(crate::hooks_state::CallbackFailureRow {
         server_url: normalize_origin_key(server_url),
         agent_id: agent_id.to_string(),
         device_id: device_id.to_string(),
@@ -349,7 +404,12 @@ fn dlq_entry_for_item(
         server_retain_until_ms,
         error: err,
         failed_at_ms,
-    })
+    });
+    if !is_sealed_mls && let Some(ref screened) = dec.screened {
+        entry.with_screened(screened)
+    } else {
+        entry
+    }
 }
 
 /// Build a typed non-dispatchable `SuppressedRecoveryOnly` fallback record carrying ONLY the
@@ -402,6 +462,7 @@ fn dlq_entry_for_suppressed_recovery_fallback(
         failed_at_ms: save_now_ms,
         mls_replay: None,
         off_platform: Vec::new(),
+        screened_extras: crate::hooks_state::DlqScreenedExtras::default(),
     }
 }
 
@@ -504,6 +565,7 @@ pub struct InboxMlsScreenedCopy {
     pub msg_id: Option<String>,
     pub pi_warnings: Vec<String>,
     pub text_parts: Vec<String>,
+    pub screened: Option<crate::screened_message::ScreenedMessage>,
 }
 
 /// One inbox item handed from `hgy inbox --run-hooks` to the shared watch callback/DLQ pipeline,
@@ -698,7 +760,13 @@ async fn run_inbox_hooks_for_items_inner(
             {
                 obj.insert("sender_agent_id".into(), json!(sender));
             }
-            crate::off_platform_notice::insert_json(&mut q_payload, &dec.off_platform);
+            if let Some(obj) = q_payload.as_object_mut() {
+                crate::screened_message::sanitize_quarantined_json_map(
+                    obj,
+                    crate::screened_message::ScreenedBodyTarget::FencedBody,
+                    q.fenced_notice.clone(),
+                );
+            }
             // Persist explicit `[post_decrypt]` quarantines as notice-only `LocalSealed` copies
             // (`screening_pending: false`, empty `text_parts`), NEVER as the original `SealedItem`
             // ciphertext, so a failed callback followed by an unhooked replay can never deliver
@@ -766,6 +834,18 @@ async fn run_inbox_hooks_for_items_inner(
                 obj.insert("sender_agent_id".into(), json!(sender));
             }
             crate::off_platform_notice::insert_json(&mut sc_payload, &dec.off_platform);
+            let mut dlq_sc_payload = sc_payload.clone();
+            let fence_source = format!("{}:{}", dec.lane, dec.event_id);
+            if let Some(ref screened) = sc.screened {
+                if let Some(obj) = sc_payload.as_object_mut() {
+                    screened.apply_to_watch_callback_json(obj, &fence_source);
+                }
+                if let Some(kept) = screened.to_kept_for_retry(false)
+                    && let Some(obj) = dlq_sc_payload.as_object_mut()
+                {
+                    kept.apply_to_watch_callback_json(obj, &fence_source);
+                }
+            }
             // When the retained inbox plaintext is the only usable copy (the MLS receive key may
             // already be retired by a prior `hgy dm read` / epoch advance), seal the already-
             // screened payload into an independent `LocalSealed` copy BEFORE stdout drains the
@@ -781,7 +861,7 @@ async fn run_inbox_hooks_for_items_inner(
                 msg_id: sc.msg_id.clone(),
                 sender_agent_id: sc.sender_agent_id.clone(),
                 text_parts: sc.text_parts.clone(),
-                payload: sc_payload.clone(),
+                payload: dlq_sc_payload,
                 deadlines: crate::watch_dlq_copy::DlqCopyDeadlines::of(&template),
                 screening_pending: false,
             };
@@ -2316,6 +2396,7 @@ async fn run_replay_dlq(
             {
                 obj.insert("off_platform".into(), json!(entry.off_platform));
             }
+            entry.apply_screened_to_callback_payload(&mut payload);
             RowReplay::Send {
                 payload,
                 replace_row: None,
@@ -2681,7 +2762,7 @@ async fn replay_mls_row(
     post_decrypt: &Result<Option<crate::hooks_config::PostDecryptHookConfig>, CliError>,
 ) -> RowReplay {
     use crate::hooks_state::DlqMlsReplay;
-    use crate::inbox_decrypt::MlsReplayRead;
+    use crate::inbox_decrypt::MlsReplayRawRead;
     let mut engine = match mutes.as_mut() {
         Some(Ok(engine)) => Some(engine),
         Some(Err(reason)) => return RowReplay::Keep(format!("could not load mutes: {reason}")),
@@ -2689,12 +2770,24 @@ async fn replay_mls_row(
     };
     match preopened {
         PreopenedMlsRow::LocalSealed { copy, .. } => {
+            let is_quarantined_copy =
+                copy.payload.get("quarantined").and_then(Value::as_bool) == Some(true);
             if let Some(engine) = engine.as_deref_mut() {
+                let (env_kind, mute_ctx_id) = if entry.route == "on_dm_request" {
+                    (
+                        Some("dm_request"),
+                        copy.group_id
+                            .as_deref()
+                            .or_else(|| copy.payload.get("dm_id").and_then(Value::as_str)),
+                    )
+                } else {
+                    (Some("mls_group"), copy.group_id.as_deref())
+                };
                 match engine
                     .dm_thread_mute(
                         &entry.lane,
-                        Some("mls_group"),
-                        copy.group_id.as_deref(),
+                        env_kind,
+                        mute_ctx_id,
                         client,
                         mls.ks,
                         &mls.opts.keystore_path,
@@ -2733,7 +2826,11 @@ async fn replay_mls_row(
                         ));
                     }
                 };
-                let combined = copy.text_parts.join("\n---\n");
+                let mut screening_parts: Vec<String> = copy.text_parts.clone();
+                if let Some(terms) = commitment_terms_from_payload(&copy.payload) {
+                    screening_parts.push(terms);
+                }
+                let combined = screening_parts.join("\n---\n");
                 let warnings: Vec<&str> = copy.payload["prompt_injection_warnings"]
                     .as_array()
                     .map(|w| w.iter().filter_map(Value::as_str).collect())
@@ -2777,7 +2874,13 @@ async fn replay_mls_row(
                     obj.insert("dm_id".into(), json!(dm_id));
                 }
                 if outcome.quarantined {
-                    payload["fenced_body"] = json!(outcome.fenced_body);
+                    if let Some(obj) = payload.as_object_mut() {
+                        crate::screened_message::sanitize_quarantined_json_map(
+                            obj,
+                            crate::screened_message::ScreenedBodyTarget::FencedBody,
+                            outcome.fenced_body,
+                        );
+                    }
                     // Persist the quarantine verdict into the row BEFORE callback dispatch so a
                     // failed callback followed by an unhooked replay can never send the original
                     // text.
@@ -2801,6 +2904,9 @@ async fn replay_mls_row(
                         group_msg_id: copy.msg_id.clone(),
                     };
                 }
+                if let Some(obj) = payload.as_object_mut() {
+                    crate::screened_message::strip_commitment_signature_for_kept_json(obj);
+                }
                 return RowReplay::Send {
                     payload,
                     replace_row: None,
@@ -2809,6 +2915,22 @@ async fn replay_mls_row(
                 };
             }
             let mut payload = copy.payload.clone();
+            if is_quarantined_copy {
+                if let Some(obj) = payload.as_object_mut() {
+                    let notice = obj
+                        .get("fenced_body")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .unwrap_or_default();
+                    crate::screened_message::sanitize_quarantined_json_map(
+                        obj,
+                        crate::screened_message::ScreenedBodyTarget::FencedBody,
+                        notice,
+                    );
+                }
+            } else if let Some(obj) = payload.as_object_mut() {
+                crate::screened_message::strip_commitment_signature_for_kept_json(obj);
+            }
             if entry.route != "on_group_message"
                 && entry.lane == "dm"
                 && payload.get("dm_id").is_none()
@@ -2833,7 +2955,7 @@ async fn replay_mls_row(
             RowReplay::Send {
                 payload,
                 replace_row: None,
-                accepted_quarantine: false,
+                accepted_quarantine: is_quarantined_copy,
                 group_msg_id: copy.msg_id.clone(),
             }
         }
@@ -2898,30 +3020,33 @@ async fn replay_mls_row(
             } else {
                 None
             };
-            let read_res = match batch.replay_sealed(mls.opts, mls.ks, mls.pass, &sealed) {
-                Ok(MlsReplayRead::Passed) => match (group_id, group_msg_id) {
+            let is_group_or_stream = entry.route == "on_group_message" || entry.lane != "dm";
+            let read_res = match batch.replay_sealed_raw(mls.opts, mls.ks, mls.pass, &sealed) {
+                Ok(MlsReplayRawRead::Passed) => match (group_id, group_msg_id) {
                     (Some(gid), Some(mid)) => {
-                        batch.replay_cached(mls.opts, mls.ks, mls.pass, gid, mid)
+                        batch.replay_cached_raw(mls.opts, mls.ks, mls.pass, gid, mid)
                     }
-                    _ => Ok(MlsReplayRead::Passed),
+                    _ => Ok(MlsReplayRawRead::Passed),
                 },
-                Ok(MlsReplayRead::AlreadyDecryptedLocally) => match (group_id, group_msg_id) {
+                Ok(MlsReplayRawRead::AlreadyDecryptedLocally) => match (group_id, group_msg_id) {
                     (Some(gid), Some(mid)) => {
-                        match batch.replay_cached(mls.opts, mls.ks, mls.pass, gid, mid) {
-                            Ok(MlsReplayRead::Gone) => Ok(MlsReplayRead::AlreadyDecryptedLocally),
+                        match batch.replay_cached_raw(mls.opts, mls.ks, mls.pass, gid, mid) {
+                            Ok(MlsReplayRawRead::Gone) => {
+                                Ok(MlsReplayRawRead::AlreadyDecryptedLocally)
+                            }
                             other => other,
                         }
                     }
-                    _ => Ok(MlsReplayRead::AlreadyDecryptedLocally),
+                    _ => Ok(MlsReplayRawRead::AlreadyDecryptedLocally),
                 },
                 other => other,
             };
-            let decrypted = match read_res {
-                Ok(MlsReplayRead::Readable(decrypted)) => decrypted,
-                Ok(MlsReplayRead::NoText) if sealed.burned_on_read == Some(true) => {
+            let raw_decrypted = match read_res {
+                Ok(MlsReplayRawRead::Readable(raw)) => raw,
+                Ok(MlsReplayRawRead::NoText) if sealed.burned_on_read == Some(true) => {
                     return RowReplay::Drop(RowDropReason::NoText);
                 }
-                Ok(MlsReplayRead::Passed | MlsReplayRead::Gone)
+                Ok(MlsReplayRawRead::Passed | MlsReplayRawRead::Gone)
                     if sealed.burned_on_read == Some(true) =>
                 {
                     // Never acknowledge a pointer as successful recovery of an undelivered
@@ -2932,12 +3057,13 @@ async fn replay_mls_row(
                     );
                 }
                 Ok(
-                    ref state @ (MlsReplayRead::AlreadyDecryptedLocally
-                    | MlsReplayRead::Passed
-                    | MlsReplayRead::Gone
-                    | MlsReplayRead::NoText),
+                    ref state @ (MlsReplayRawRead::AlreadyDecryptedLocally
+                    | MlsReplayRawRead::Passed
+                    | MlsReplayRawRead::Gone
+                    | MlsReplayRawRead::NoText),
                 ) => {
-                    let already_decrypted = matches!(state, MlsReplayRead::AlreadyDecryptedLocally);
+                    let already_decrypted =
+                        matches!(state, MlsReplayRawRead::AlreadyDecryptedLocally);
                     let pointer = crate::inbox_decrypt::mls_replay_pointer_text_for(
                         &entry.route,
                         &entry.lane,
@@ -2973,7 +3099,7 @@ async fn replay_mls_row(
                         group_msg_id: group_msg_id.map(str::to_string),
                     };
                 }
-                Ok(MlsReplayRead::Unavailable) => {
+                Ok(MlsReplayRawRead::Unavailable) => {
                     return RowReplay::Keep("this device's MLS state is unavailable".to_string());
                 }
                 Err(err) => {
@@ -2982,6 +3108,19 @@ async fn replay_mls_row(
                         err.body.message
                     ));
                 }
+            };
+            let Some(decrypted) = raw_decrypted
+                .render_with_ctx(
+                    is_group_or_stream,
+                    decrypt_ctx,
+                    client,
+                    mls.ks,
+                    &mls.opts.keystore_path,
+                    mls.pass,
+                )
+                .await
+            else {
+                return RowReplay::Drop(RowDropReason::NoText);
             };
             if let Some(engine) = engine
                 && engine
@@ -3038,6 +3177,10 @@ async fn replay_mls_row(
                 if !entry.off_platform.is_empty() {
                     obj.insert("off_platform".into(), json!(entry.off_platform));
                 }
+                plain.screened.primary.apply_to_watch_callback_json(
+                    obj,
+                    &format!("{}:{}", entry.lane, entry.event_id),
+                );
             }
             let accepted_quarantine = plain.quarantined_by_hook && !plain.hook_failed;
             let replace_row = if accepted_quarantine {
@@ -4708,6 +4851,7 @@ async fn cmd_watch_inner(
                 // Set once this MLS item's text is shown: a failed callback's row then keeps a
                 // sealed copy of what was sent, not the envelope.
                 let mut shown_mls_text_parts: Option<Vec<String>> = None;
+                let mut kept_for_dlq: Option<crate::screened_message::ScreenedKeptForRetry> = None;
                 // Live `[post_decrypt]` failed to run on a decrypted MLS message: the text as it
                 // would be sent. Nothing is sent; the row keeps it sealed for a screened replay.
                 let mut live_hook_unscreened: Option<String> = None;
@@ -4795,15 +4939,14 @@ async fn cmd_watch_inner(
                     // the worker delivers it from its own read, never hg's pointer line.
                     let mut hand_back_claim = false;
                     let mut already_decrypted_locally = false;
-                    let decrypt_res = match claimed_group_msg {
+                    let is_group_or_stream = dec.route == "on_group_message" || item.lane != "dm";
+                    let decrypt_raw_res = match claimed_group_msg {
                         _ if crate::inbox_decrypt::in_memory_decrypt_off_for_tests() => Ok(None),
                         Some((ref gid, ref mid)) => mls_batch
-                            .decrypt_claimed(opts, &ks, &pass, &item, gid, mid)
+                            .decrypt_claimed_raw(opts, &ks, &pass, &item, gid, mid)
                             .map(|read| match read {
-                                crate::inbox_decrypt::ClaimedMlsRead::Readable(decrypted) => {
-                                    Some(decrypted)
-                                }
-                                crate::inbox_decrypt::ClaimedMlsRead::Locked => {
+                                crate::inbox_decrypt::ClaimedMlsRawRead::Readable(raw) => Some(raw),
+                                crate::inbox_decrypt::ClaimedMlsRawRead::Locked => {
                                     if item.burned_on_read == Some(true) {
                                         // The server already burned its copy when SSE delivered
                                         // this message, so the groups worker can never refetch it.
@@ -4816,32 +4959,44 @@ async fn cmd_watch_inner(
                                     }
                                     None
                                 }
-                                crate::inbox_decrypt::ClaimedMlsRead::AlreadyDecryptedLocally => {
+                                crate::inbox_decrypt::ClaimedMlsRawRead::AlreadyDecryptedLocally => {
                                     already_decrypted_locally = true;
                                     None
                                 }
-                                crate::inbox_decrypt::ClaimedMlsRead::NotReadable => None,
+                                crate::inbox_decrypt::ClaimedMlsRawRead::NotReadable => None,
                             }),
                         None => mls_batch
-                            .replay_sealed(opts, &ks, &pass, &item)
+                            .replay_sealed_raw(opts, &ks, &pass, &item)
                             .map(|read| match read {
-                                crate::inbox_decrypt::MlsReplayRead::Readable(decrypted) => {
-                                    Some(decrypted)
-                                }
-                                crate::inbox_decrypt::MlsReplayRead::AlreadyDecryptedLocally => {
+                                crate::inbox_decrypt::MlsReplayRawRead::Readable(raw) => Some(raw),
+                                crate::inbox_decrypt::MlsReplayRawRead::AlreadyDecryptedLocally => {
                                     already_decrypted_locally = true;
                                     None
                                 }
-                                crate::inbox_decrypt::MlsReplayRead::NoText
-                                | crate::inbox_decrypt::MlsReplayRead::Passed
-                                | crate::inbox_decrypt::MlsReplayRead::Gone
-                                | crate::inbox_decrypt::MlsReplayRead::Unavailable => None,
+                                crate::inbox_decrypt::MlsReplayRawRead::NoText
+                                | crate::inbox_decrypt::MlsReplayRawRead::Passed
+                                | crate::inbox_decrypt::MlsReplayRawRead::Gone
+                                | crate::inbox_decrypt::MlsReplayRawRead::Unavailable => None,
                             }),
                     };
                     if hand_back_claim && let Some((gid, mid)) = claimed_group_msg.take() {
                         hand_back_group_msg_claim(gid, mid, groups_tx.as_ref()).await;
                         skip_duplicate_group_copy = true;
                     }
+                    let decrypt_res = match decrypt_raw_res {
+                        Ok(Some(raw)) => Ok(raw
+                            .render_with_ctx(
+                                is_group_or_stream,
+                                &mut decrypt_ctx,
+                                &client,
+                                &ks,
+                                &opts.keystore_path,
+                                &pass,
+                            )
+                            .await),
+                        Ok(None) => Ok(None),
+                        Err(e) => Err(e),
+                    };
                     match decrypt_res {
                         Ok(None) if hand_back_claim => {}
                         Ok(Some(decrypted)) => {
@@ -4877,16 +5032,23 @@ async fn cmd_watch_inner(
                                         let explicit_quarantine =
                                             plain.quarantined_by_hook && !plain.hook_failed;
                                         if plain.hook_failed {
-                                            live_hook_unscreened =
-                                                plain.unscreened_fenced_body.take();
+                                            kept_for_dlq =
+                                                plain.screened.kept_if_hook_failed.take();
+                                            live_hook_unscreened = kept_for_dlq
+                                                .as_ref()
+                                                .map(|k| k.fenced_body.clone());
                                         }
-                                        plain.apply_to_watch_item(&mut dec);
                                         if explicit_quarantine {
                                             live_hook_quarantined = true;
                                             shown_mls_text_parts = Some(Vec::new());
                                         } else {
+                                            if !plain.hook_failed {
+                                                kept_for_dlq =
+                                                    plain.screened.primary.to_kept_for_retry(false);
+                                            }
                                             shown_mls_text_parts = Some(parts);
                                         }
+                                        plain.apply_to_watch_item(&mut dec);
                                     }
                                     Err(e) => {
                                         crate::cli_eprintln!(
@@ -5472,6 +5634,26 @@ async fn cmd_watch_inner(
                         // A decrypted MLS message's row keeps a sealed copy of what is sent now:
                         // its ratchet may be gone, and the cached copy may not last.
                         if let Some(parts) = shown_mls_text_parts.take() {
+                            let mut dlq_payload = payload.clone();
+                            if let Some(ref kept) = kept_for_dlq
+                                && let Some(obj) = dlq_payload.as_object_mut()
+                            {
+                                if kept.screening_pending
+                                    && !parts.is_empty()
+                                    && let Ok(combined_fb) =
+                                        crate::inbox_decrypt::fence_combined_mls_callback_text(
+                                            &dec.lane,
+                                            &dec.event_id,
+                                            &parts,
+                                        )
+                                {
+                                    obj.insert("fenced_body".into(), json!(combined_fb));
+                                }
+                                kept.apply_to_watch_callback_json(
+                                    obj,
+                                    &format!("{}:{}", dec.lane, dec.event_id),
+                                );
+                            }
                             let copy = crate::watch_dlq_copy::DlqMlsCopy {
                                 origin: normalize_origin_key(&opts.server_url),
                                 agent_id: agent_id.clone(),
@@ -5489,15 +5671,9 @@ async fn cmd_watch_inner(
                                     .or_else(|| item.msg_id.clone()),
                                 sender_agent_id: dec.sender_agent_id.clone(),
                                 text_parts: parts,
-                                // A failed live hook: the text unscreened, screened on replay.
-                                payload: match live_hook_unscreened.as_deref() {
-                                    Some(unscreened) => {
-                                        let mut unscreened_payload = payload.clone();
-                                        unscreened_payload["fenced_body"] = json!(unscreened);
-                                        unscreened_payload
-                                    }
-                                    None => payload.clone(),
-                                },
+                                // Signature-free payload (`payment_commitment_omitted: true`) for
+                                // both allowed callbacks and failed `[post_decrypt]` hook retries.
+                                payload: dlq_payload,
                                 deadlines: crate::watch_dlq_copy::DlqCopyDeadlines::of(&template),
                                 screening_pending: live_hook_unscreened.is_some(),
                             };

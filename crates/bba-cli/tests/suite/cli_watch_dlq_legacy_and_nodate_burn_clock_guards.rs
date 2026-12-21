@@ -318,6 +318,7 @@ async fn watch_dlq_legacy_no_server_deadline_and_nodate_burn_on_read_never_repla
         failed_at_ms: fast_failed_at,
         mls_replay: None,
         off_platform: Vec::new(),
+        screened_extras: Default::default(),
     };
     let row_nodate_burn_live = WatchDlqEntry {
         entry_id: "dlq_nodate_burn_live".to_string(),

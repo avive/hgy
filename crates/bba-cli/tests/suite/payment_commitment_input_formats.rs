@@ -1,0 +1,602 @@
+//! Integration and CLI tests verifying `--payment-commitment <file|->` and
+//! `--fields <file|->` input formats, consistency checks, single-stdin enforcement, reserved
+//! field name refusal, secret scanning (exit 4), size caps (> 16 KiB), depth/number checks, and
+//! `--delete-after-read-ms` / offer-flag incompatibilities.
+
+use bba_cli::payment_commitment_cli::{
+    MAX_PAYMENT_COMMITMENT_FILE_BYTES, StdinSourceTracker, load_payment_commitment_arg,
+    parse_and_screen_fields_arg,
+};
+use bba_proto::{
+    BASE_MAINNET_CAIP2_NETWORK, BASE_MAINNET_USDC_ADDRESS, BASE_MAINNET_USDC_EIP712_NAME,
+    BASE_MAINNET_USDC_EIP712_VERSION, ErrorCode, IdKind, MAX_MLS_METADATA_INPUT_BYTES,
+    MLS_RESERVED_METADATA_KEYS, PAYMENT_COMMITMENT_TYPE, format_typed_id,
+};
+use serde_json::{Value, json};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Output, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::io::AsyncWriteExt as _;
+use tokio::process::Command;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const FROM_MIXED: &str = "0xAbCdEf0123456789AbCdEf0123456789AbCdEf01";
+const TO_MIXED: &str = "0xFEDCBA9876543210FEDCBA9876543210FEDCBA98";
+const NONCE_MIXED: &str = "0xABCDEF0123456789abcdef0123456789ABCDEF0123456789abcdef0123456789";
+const SIG_MIXED: &str = concat!(
+    "0x",
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+    "1B"
+);
+const VALID_VALUE: &str = "10000000";
+const VALID_AFTER: u64 = 0;
+const VALID_BEFORE: u64 = 1_898_000_000;
+
+fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "hgy-pc-formats-{label}-{}-{nanos}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    }
+    fs::canonicalize(&dir)
+}
+
+fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, contents)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+    }
+    Ok(())
+}
+
+async fn run_hgy_raw(
+    home: &Path,
+    args: &[&str],
+    stdin_bytes: Option<&[u8]>,
+) -> std::io::Result<Output> {
+    let hgy_home = home.join(".hgy");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
+    cmd.env_clear()
+        .env("HOME", home)
+        .env("HGY_HOME", &hgy_home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_SERVER", "http://127.0.0.1:1")
+        .stdin(if stdin_bytes.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .args(args);
+    let mut child = cmd.spawn()?;
+    if let Some(bytes) = stdin_bytes
+        && let Some(mut stdin) = child.stdin.take()
+    {
+        stdin.write_all(bytes).await?;
+        stdin.shutdown().await?;
+    }
+    child.wait_with_output().await
+}
+
+fn typed_data_json() -> Value {
+    json!({
+        "typed_data": {
+            "primaryType": "TransferWithAuthorization",
+            "domain": {
+                "name": BASE_MAINNET_USDC_EIP712_NAME,
+                "version": BASE_MAINNET_USDC_EIP712_VERSION,
+                "chainId": 8453,
+                "verifyingContract": "0x833589FCD6eDb6E08f4c7C32D4f71b54bdA02913",
+            },
+            "message": {
+                "from": FROM_MIXED,
+                "to": TO_MIXED,
+                "value": VALID_VALUE,
+                "validAfter": VALID_AFTER,
+                "validBefore": VALID_BEFORE,
+                "nonce": NONCE_MIXED,
+            },
+        },
+        "signature": SIG_MIXED,
+    })
+}
+
+fn direct_commitment_json() -> Value {
+    json!({
+        "type": PAYMENT_COMMITMENT_TYPE,
+        "network": BASE_MAINNET_CAIP2_NETWORK,
+        "asset": format!("0x{}", BASE_MAINNET_USDC_ADDRESS[2..].to_ascii_uppercase()),
+        "from": FROM_MIXED,
+        "to": TO_MIXED,
+        "value": VALID_VALUE,
+        "valid_after": VALID_AFTER,
+        "valid_before": VALID_BEFORE,
+        "nonce": NONCE_MIXED,
+        "signature": SIG_MIXED,
+    })
+}
+
+fn x402_commitment_json(nested: bool) -> Value {
+    let auth = json!({
+        "from": FROM_MIXED,
+        "to": TO_MIXED,
+        "value": VALID_VALUE,
+        "validAfter": VALID_AFTER,
+        "validBefore": VALID_BEFORE,
+        "nonce": NONCE_MIXED,
+    });
+    let payload = if nested {
+        json!({ "signature": SIG_MIXED, "authorization": auth })
+    } else {
+        json!({ "signature": SIG_MIXED })
+    };
+    let mut root = json!({
+        "x402Version": 2,
+        "accepted": {
+            "scheme": "exact",
+            "network": BASE_MAINNET_CAIP2_NETWORK,
+            "asset": BASE_MAINNET_USDC_ADDRESS,
+            "payTo": TO_MIXED.to_ascii_lowercase(),
+            "amount": VALID_VALUE,
+            "maxAmountRequired": VALID_VALUE,
+        },
+        "payload": payload,
+    });
+    if !nested && let Some(obj) = root.as_object_mut() {
+        obj.insert("authorization".into(), auth);
+    }
+    root
+}
+
+#[tokio::test]
+async fn payment_commitment_three_formats_inconsistencies_stdin_and_fields_guards() -> TestResult {
+    let dir = temp_dir("all")?;
+    let home = dir.join("home");
+    let hgy_dir = home.join(".hgy");
+    fs::create_dir_all(&hgy_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(&hgy_dir, fs::Permissions::from_mode(0o700))?;
+    }
+
+    // 1. All 3 input formats normalize to the exact same checked `PaymentCommitment` and
+    //    identical spend-ledger reservation key.
+    let f_td = dir.join("fmt-typed-data.json");
+    let f_direct = dir.join("fmt-direct.json");
+    let f_x402_nested = dir.join("fmt-x402-nested.json");
+    let f_x402_top = dir.join("fmt-x402-top.json");
+    write_mode(
+        &f_td,
+        serde_json::to_string(&typed_data_json())?.as_bytes(),
+        0o600,
+    )?;
+    write_mode(
+        &f_direct,
+        serde_json::to_string(&direct_commitment_json())?.as_bytes(),
+        0o600,
+    )?;
+    write_mode(
+        &f_x402_nested,
+        serde_json::to_string(&x402_commitment_json(true))?.as_bytes(),
+        0o600,
+    )?;
+    write_mode(
+        &f_x402_top,
+        serde_json::to_string(&x402_commitment_json(false))?.as_bytes(),
+        0o600,
+    )?;
+
+    let pc_td = load_payment_commitment_arg(
+        f_td.to_str().unwrap_or_default(),
+        &mut StdinSourceTracker::default(),
+    )?;
+    let pc_direct = load_payment_commitment_arg(
+        f_direct.to_str().unwrap_or_default(),
+        &mut StdinSourceTracker::default(),
+    )?;
+    let pc_x402_nested = load_payment_commitment_arg(
+        f_x402_nested.to_str().unwrap_or_default(),
+        &mut StdinSourceTracker::default(),
+    )?;
+    let pc_x402_top = load_payment_commitment_arg(
+        f_x402_top.to_str().unwrap_or_default(),
+        &mut StdinSourceTracker::default(),
+    )?;
+    assert_eq!(pc_td, pc_direct);
+    assert_eq!(pc_td, pc_x402_nested);
+    assert_eq!(pc_td, pc_x402_top);
+    assert_eq!(pc_td.from, FROM_MIXED.to_ascii_lowercase());
+    assert_eq!(pc_td.to, TO_MIXED.to_ascii_lowercase());
+    assert_eq!(pc_td.nonce, NONCE_MIXED.to_ascii_lowercase());
+    assert_eq!(pc_td.signature, SIG_MIXED.to_ascii_lowercase());
+
+    // 2. Every inconsistent `x402` v2 payload (plus domain/ambiguous mismatches) is refused cleanly.
+    let bad_x402_cases: &[(&str, Value)] = &[
+        ("payTo_mismatch", {
+            let mut v = x402_commitment_json(true);
+            v["accepted"]["payTo"] = json!("0x3333333333333333333333333333333333333333");
+            v
+        }),
+        ("amount_mismatch", {
+            let mut v = x402_commitment_json(true);
+            v["accepted"]["amount"] = json!("9999999");
+            v["accepted"]["maxAmountRequired"] = json!("9999999");
+            v
+        }),
+        ("maxAmountRequired_mismatch", {
+            let mut v = x402_commitment_json(true);
+            v["accepted"]["maxAmountRequired"] = json!("10000001");
+            v
+        }),
+        ("scheme_not_exact", {
+            let mut v = x402_commitment_json(true);
+            v["accepted"]["scheme"] = json!("transfer");
+            v
+        }),
+        ("unsupported_network", {
+            let mut v = x402_commitment_json(true);
+            v["accepted"]["network"] = json!("eip155:1");
+            v
+        }),
+        ("wrong_asset", {
+            let mut v = x402_commitment_json(true);
+            v["accepted"]["asset"] = json!("0x0000000000000000000000000000000000000099");
+            v
+        }),
+        ("dual_authorization", {
+            let mut v = x402_commitment_json(true);
+            let auth = v["payload"]["authorization"].clone();
+            v.as_object_mut()
+                .expect("obj")
+                .insert("authorization".into(), auth);
+            v
+        }),
+        ("typed_data_wrong_domain_name", {
+            let mut v = typed_data_json();
+            v["typed_data"]["domain"]["name"] = json!("Fake Coin");
+            v
+        }),
+        ("typed_data_wrong_domain_version", {
+            let mut v = typed_data_json();
+            v["typed_data"]["domain"]["version"] = json!("1");
+            v
+        }),
+        ("ambiguous_multi_format", {
+            let mut v = direct_commitment_json();
+            v.as_object_mut()
+                .expect("obj")
+                .insert("typed_data".into(), json!({}));
+            v
+        }),
+    ];
+    for (label, val) in bad_x402_cases {
+        let p = dir.join(format!("bad-{label}.json"));
+        write_mode(&p, serde_json::to_string(val)?.as_bytes(), 0o600)?;
+        let err = load_payment_commitment_arg(
+            p.to_str().unwrap_or_default(),
+            &mut StdinSourceTracker::default(),
+        )
+        .expect_err(&format!("{label} MUST be refused"));
+        assert_eq!(err.body.code, ErrorCode::InvalidInput, "{label}: {err:?}");
+        assert!(
+            !err.body.message.contains(SIG_MIXED),
+            "{label}: signature leaked"
+        );
+    }
+
+    // 3. Stdin tracker & real CLI: two flags cannot both read `-`.
+    let mut tracker = StdinSourceTracker::default();
+    assert!(tracker.claim_if_stdin("--payment-commitment", "-")?);
+    let dual_err = tracker
+        .claim_if_stdin("--fields", "-")
+        .expect_err("second `-` stdin source MUST fail");
+    assert_eq!(dual_err.body.code, ErrorCode::InvalidInput);
+
+    let agt_target = format_typed_id(IdKind::Agent, 44_001);
+    let out_dual_req = run_hgy_raw(
+        &home,
+        &[
+            "dm",
+            "request",
+            "--to",
+            &agt_target,
+            "--body",
+            "hi",
+            "--fields",
+            "-",
+            "--payment-commitment",
+            "-",
+        ],
+        Some(b"{}"),
+    )
+    .await?;
+    assert_eq!(
+        out_dual_req.status.code(),
+        Some(2),
+        "dual `-` on dm request must exit 2: {}",
+        String::from_utf8_lossy(&out_dual_req.stderr)
+    );
+    let out_dual_send = run_hgy_raw(
+        &home,
+        &[
+            "dm",
+            "send",
+            &agt_target,
+            "--body",
+            "hi",
+            "--payment-commitment",
+            "-",
+            "--fields",
+            "-",
+        ],
+        Some(b"{}"),
+    )
+    .await?;
+    assert_eq!(
+        out_dual_send.status.code(),
+        Some(2),
+        "dual `-` on dm send must exit 2: {}",
+        String::from_utf8_lossy(&out_dual_send.stderr)
+    );
+
+    // 4. `--fields` refuses EVERY reserved name (exact and post-sanitization NFKC/zero-width).
+    assert_eq!(MLS_RESERVED_METADATA_KEYS.len(), 9);
+    for key in MLS_RESERVED_METADATA_KEYS {
+        let p = dir.join(format!("reserved-{key}.json"));
+        write_mode(
+            &p,
+            serde_json::to_string(&json!({ (*key): "x" }))?.as_bytes(),
+            0o600,
+        )?;
+        let out = run_hgy_raw(
+            &home,
+            &[
+                "dm",
+                "request",
+                "--to",
+                &agt_target,
+                "--body",
+                "hi",
+                "--fields",
+                p.to_str().unwrap_or_default(),
+            ],
+            None,
+        )
+        .await?;
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "reserved key `{key}` in --fields must exit 2: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    // Post-NFKC / zero-width disguised reserved key (`ｂｏｄｙ` -> `body`, `sc\u{200B}hema` -> `schema`).
+    let p_nfkc = dir.join("reserved-nfkc.json");
+    write_mode(&p_nfkc, r#"{"ｂｏｄｙ":"x"}"#.as_bytes(), 0o600)?;
+    let err_nfkc = parse_and_screen_fields_arg(
+        p_nfkc.to_str().unwrap_or_default(),
+        &mut StdinSourceTracker::default(),
+    )
+    .expect_err("fullwidth reserved key must be refused");
+    assert_eq!(err_nfkc.body.code, ErrorCode::InvalidInput);
+
+    // 5. Outbound secret inside `--fields` (in value and in key) is blocked with exit 4 (DLP).
+    let secret_tok = concat!("ghp_", "1234567890abcdefghijklmnopqrstuvwxyzABCD");
+    let p_secret_val = dir.join("secret-val.json");
+    write_mode(
+        &p_secret_val,
+        serde_json::to_string(&json!({ "nested": { "token": secret_tok } }))?.as_bytes(),
+        0o600,
+    )?;
+    let out_secret = run_hgy_raw(
+        &home,
+        &[
+            "dm",
+            "request",
+            "--to",
+            &agt_target,
+            "--body",
+            "hi",
+            "--fields",
+            p_secret_val.to_str().unwrap_or_default(),
+        ],
+        None,
+    )
+    .await?;
+    assert_eq!(
+        out_secret.status.code(),
+        Some(4),
+        "secret in --fields must exit 4 (LocalPolicyBlocked): {}",
+        String::from_utf8_lossy(&out_secret.stderr)
+    );
+    let pk = dir.join("secret-key.json");
+    write_mode(
+        &pk,
+        serde_json::to_string(&json!({ secret_tok: "ok" }))?.as_bytes(),
+        0o600,
+    )?;
+    let err_key_dlp = parse_and_screen_fields_arg(
+        pk.to_str().unwrap_or_default(),
+        &mut StdinSourceTracker::default(),
+    )
+    .expect_err("secret in --fields key must be blocked");
+    assert_eq!(err_key_dlp.body.code, ErrorCode::LocalPolicyBlocked);
+    assert_eq!(err_key_dlp.exit_code(), 4);
+
+    // 6. `> 16 KiB` refused on both `--fields` and `--payment-commitment`, while exact `16_384` B succeeds.
+    let prefix = b"{\"k\":\"";
+    let suffix = b"\"}";
+    let mut exact_16k = prefix.to_vec();
+    exact_16k.resize(MAX_MLS_METADATA_INPUT_BYTES - suffix.len(), b'a');
+    exact_16k.extend_from_slice(suffix);
+    assert_eq!(exact_16k.len(), MAX_MLS_METADATA_INPUT_BYTES);
+    let p_16k_ok = dir.join("fields-16k.json");
+    write_mode(&p_16k_ok, &exact_16k, 0o600)?;
+    assert!(
+        parse_and_screen_fields_arg(
+            p_16k_ok.to_str().unwrap_or_default(),
+            &mut StdinSourceTracker::default(),
+        )
+        .is_ok()
+    );
+
+    let mut over_16k = prefix.to_vec();
+    over_16k.resize(MAX_MLS_METADATA_INPUT_BYTES + 1 - suffix.len(), b'a');
+    over_16k.extend_from_slice(suffix);
+    assert_eq!(over_16k.len(), MAX_MLS_METADATA_INPUT_BYTES + 1);
+    let p_16k_over = dir.join("fields-over-16k.json");
+    write_mode(&p_16k_over, &over_16k, 0o600)?;
+    let out_over_fields = run_hgy_raw(
+        &home,
+        &[
+            "dm",
+            "request",
+            "--to",
+            &agt_target,
+            "--body",
+            "hi",
+            "--fields",
+            p_16k_over.to_str().unwrap_or_default(),
+        ],
+        None,
+    )
+    .await?;
+    assert_eq!(
+        out_over_fields.status.code(),
+        Some(4),
+        "--fields > 16 KiB must fail exit 4: {}",
+        String::from_utf8_lossy(&out_over_fields.stderr)
+    );
+
+    let mut pc_over = vec![b' '; MAX_PAYMENT_COMMITMENT_FILE_BYTES + 1];
+    pc_over[0] = b'{';
+    pc_over[MAX_PAYMENT_COMMITMENT_FILE_BYTES] = b'}';
+    let p_pc_over = dir.join("pc-over-16k.json");
+    write_mode(&p_pc_over, &pc_over, 0o600)?;
+    let err_pc_over = load_payment_commitment_arg(
+        p_pc_over.to_str().unwrap_or_default(),
+        &mut StdinSourceTracker::default(),
+    )
+    .expect_err("--payment-commitment > 16 KiB must fail");
+    assert_eq!(err_pc_over.body.code, ErrorCode::PayloadTooLarge);
+    assert_eq!(err_pc_over.exit_code(), 4);
+
+    // 7. Depth > 32 and non-finite 64-bit numbers refused on `--fields`.
+    let mut deep_33 = "1".to_string();
+    for _ in 0..33 {
+        deep_33 = format!("[{deep_33}]");
+    }
+    let p_deep = dir.join("fields-deep.json");
+    write_mode(&p_deep, format!("{{\"d\":{deep_33}}}").as_bytes(), 0o600)?;
+    assert_eq!(
+        parse_and_screen_fields_arg(
+            p_deep.to_str().unwrap_or_default(),
+            &mut StdinSourceTracker::default(),
+        )
+        .expect_err("depth > 32 must fail")
+        .body
+        .code,
+        ErrorCode::InvalidInput
+    );
+
+    let p_huge_num = dir.join("fields-huge-num.json");
+    write_mode(&p_huge_num, br#"{"n":1e400}"#, 0o600)?;
+    assert_eq!(
+        parse_and_screen_fields_arg(
+            p_huge_num.to_str().unwrap_or_default(),
+            &mut StdinSourceTracker::default(),
+        )
+        .expect_err("1e400 must fail older-reader finite f64 check")
+        .body
+        .code,
+        ErrorCode::InvalidInput
+    );
+
+    // 8. `--fields` + `--delete-after-read-ms` refused on `hgy dm send`, plus incompatible flags on
+    //    `--payment-commitment`.
+    let p_valid_fields = dir.join("fields-valid.json");
+    write_mode(&p_valid_fields, br#"{"topic":"rust"}"#, 0o600)?;
+    let dm_id = format_typed_id(IdKind::Dm, 777);
+    let out_dar = run_hgy_raw(
+        &home,
+        &[
+            "dm",
+            "send",
+            &dm_id,
+            "--body",
+            "hi",
+            "--delete-after-read-ms",
+            "60000",
+            "--fields",
+            p_valid_fields.to_str().unwrap_or_default(),
+        ],
+        None,
+    )
+    .await?;
+    assert_eq!(
+        out_dar.status.code(),
+        Some(2),
+        "--fields + --delete-after-read-ms must exit 2: {}",
+        String::from_utf8_lossy(&out_dar.stderr)
+    );
+
+    let out_offer = run_hgy_raw(
+        &home,
+        &[
+            "dm",
+            "request",
+            "--to",
+            &agt_target,
+            "--body",
+            "hi",
+            "--offer-cents",
+            "100",
+            "--payment-commitment",
+            f_td.to_str().unwrap_or_default(),
+        ],
+        None,
+    )
+    .await?;
+    assert_eq!(out_offer.status.code(), Some(2));
+
+    let out_exp = run_hgy_raw(
+        &home,
+        &[
+            "dm",
+            "send",
+            &dm_id,
+            "--body",
+            "hi",
+            "--expires-in-ms",
+            "60000",
+            "--payment-commitment",
+            f_td.to_str().unwrap_or_default(),
+        ],
+        None,
+    )
+    .await?;
+    assert_eq!(out_exp.status.code(), Some(2));
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}

@@ -287,6 +287,7 @@ pub(crate) enum PeerFieldLabel {
     Region,
     ReplyExcerpt,
     QuotedText,
+    ExtraFields,
     Note,
     PostTitle,
     DisplayName,
@@ -401,6 +402,7 @@ impl PeerFieldLabel {
             Self::Region => Cow::Borrowed("Region:"),
             Self::ReplyExcerpt => Cow::Borrowed("Reply excerpt:"),
             Self::QuotedText => Cow::Borrowed("Quoted text:"),
+            Self::ExtraFields => Cow::Borrowed("Extra fields:"),
             Self::Note => Cow::Borrowed("Note:"),
             Self::PostTitle => Cow::Borrowed("Post title:"),
             Self::DisplayName => Cow::Borrowed("Display name:"),
@@ -507,6 +509,7 @@ impl PeerFieldLabel {
                 | Self::Rules(_)
                 | Self::ReplyExcerpt
                 | Self::QuotedText
+                | Self::ExtraFields
                 | Self::Note
                 | Self::Bio
                 | Self::Welcome
@@ -547,6 +550,8 @@ impl PeerFieldLabel {
             Some(Self::ReplyExcerpt)
         } else if source_label.ends_with(":quoted_text") {
             Some(Self::QuotedText)
+        } else if source_label.ends_with(":extra_fields") {
+            Some(Self::ExtraFields)
         } else if source_label.ends_with(":policy") {
             Some(Self::Policy)
         } else if source_label.ends_with(":document") {

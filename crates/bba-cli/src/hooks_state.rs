@@ -1458,7 +1458,7 @@ pub enum WatchDlqEntryKind {
 /// Strictly fenced dead-letter entry stored one JSON object per line in `watch-dlq.jsonl`,
 /// bound to the originating `(server_url, agent_id, device_id)` and identified by `entry_id`
 /// for concurrent-safe lock-merged replay.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WatchDlqEntry {
     #[serde(default)]
     pub entry_id: String,
@@ -1499,6 +1499,26 @@ pub struct WatchDlqEntry {
     /// The off-hg deal requests the event carried (their wire names), sent again on replay.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub off_platform: Vec<String>,
+    /// Signature-free screened metadata / commitment terms / quarantine state carried on
+    /// non-MLS dead-letter rows (e.g. `dm_request`). Never holds `payment_commitment.signature`.
+    #[serde(default, flatten)]
+    pub screened_extras: DlqScreenedExtras,
+}
+
+/// Optional signature-free screened payload fields persisted in plain JSONL on non-MLS
+/// [`WatchDlqEntry`] callback-failure rows.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DlqScreenedExtras {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub quarantined: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_fields: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payment_commitment: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub payment_commitment_omitted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payment_commitment_error: Option<String>,
 }
 
 /// Where `hgy watch --replay-dlq` reads a dead-letter row's MLS message back from.
@@ -1588,6 +1608,90 @@ impl WatchDlqEntry {
             failed_at_ms: row.failed_at_ms,
             mls_replay,
             off_platform: row.off_platform,
+            screened_extras: DlqScreenedExtras::default(),
+        }
+    }
+
+    /// Attach signature-free [`crate::screened_message::ScreenedMessage`] metadata/commitment
+    /// fields onto a non-MLS `CallbackFailure` row.
+    #[must_use]
+    pub fn with_screened(mut self, screened: &crate::screened_message::ScreenedMessage) -> Self {
+        use crate::screened_message::ScreenedMessage;
+        match screened {
+            ScreenedMessage::Quarantined(q) => {
+                self.fenced_body = q.notice_fenced.clone();
+                self.prompt_injection_warnings.clear();
+                self.off_platform.clear();
+                self.screened_extras = DlqScreenedExtras {
+                    quarantined: true,
+                    ..DlqScreenedExtras::default()
+                };
+            }
+            ScreenedMessage::Allowed(a) => {
+                let kept = a.to_kept_for_retry(false);
+                self.apply_kept_extras(&kept);
+            }
+            ScreenedMessage::KeptForRetry(k) => {
+                self.apply_kept_extras(k);
+            }
+        }
+        self
+    }
+
+    fn apply_kept_extras(&mut self, kept: &crate::screened_message::ScreenedKeptForRetry) {
+        let mut pc = kept.payment_commitment_omitted_terms.clone();
+        if let Some(ref mut val) = pc
+            && let Some(obj) = val.as_object_mut()
+        {
+            obj.remove("signature");
+        }
+        let omitted = pc.is_some();
+        self.screened_extras = DlqScreenedExtras {
+            quarantined: false,
+            extra_fields: kept.fenced_extra_fields.clone(),
+            payment_commitment: pc,
+            payment_commitment_omitted: omitted,
+            payment_commitment_error: kept
+                .payment_commitment_error
+                .map(|e| e.as_str().to_string()),
+        };
+    }
+
+    /// Populate `payload` for `--replay-dlq` on a non-MLS row, enforcing quarantine stripping and
+    /// guaranteeing no `payment_commitment.signature` ever leaks.
+    pub fn apply_screened_to_callback_payload(&self, payload: &mut serde_json::Value) {
+        let Some(obj) = payload.as_object_mut() else {
+            return;
+        };
+        if self.screened_extras.quarantined {
+            crate::screened_message::sanitize_quarantined_json_map(
+                obj,
+                crate::screened_message::ScreenedBodyTarget::FencedBody,
+                self.fenced_body.clone(),
+            );
+            return;
+        }
+        if let Some(ref extra) = self.screened_extras.extra_fields {
+            obj.insert("extra_fields".into(), serde_json::json!(extra));
+        }
+        if let Some(ref pc) = self.screened_extras.payment_commitment {
+            let mut clean = pc.clone();
+            if let Some(pc_obj) = clean.as_object_mut() {
+                pc_obj.remove("signature");
+            }
+            obj.insert("payment_commitment".into(), clean);
+            obj.insert(
+                "payment_commitment_omitted".into(),
+                serde_json::Value::Bool(true),
+            );
+        } else if self.screened_extras.payment_commitment_omitted {
+            obj.insert(
+                "payment_commitment_omitted".into(),
+                serde_json::Value::Bool(true),
+            );
+        }
+        if let Some(ref err) = self.screened_extras.payment_commitment_error {
+            obj.insert("payment_commitment_error".into(), serde_json::json!(err));
         }
     }
 }
@@ -2827,6 +2931,8 @@ pub fn replace_watch_dlq_row_body(
             row.mls_replay = Some(replay);
         }
         row.prompt_injection_warnings.clear();
+        row.off_platform.clear();
+        row.screened_extras = DlqScreenedExtras::default();
         write_watch_dlq_bounded_unlocked(path, existing, &[entry_id.to_string()])
     })
 }
@@ -3072,6 +3178,8 @@ pub fn replace_watch_dlq_row_body_and_retire_replayable(
             existing[pos].mls_replay = Some(replay);
         }
         existing[pos].prompt_injection_warnings.clear();
+        existing[pos].off_platform.clear();
+        existing[pos].screened_extras = DlqScreenedExtras::default();
         let target = QuarantinedDlqTarget {
             event_id: target_event_id,
             group_msg_id: group_msg_id.map(str::to_string),

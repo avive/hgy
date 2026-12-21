@@ -7,13 +7,15 @@ use crate::hooks_config::PostDecryptHookConfig;
 use crate::inbox_filter::InboxFilterEngine;
 use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::mls_chat::MlsChatTarget;
-use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
+use crate::mls_payload_codec::{InboundRenderOptions, render_inbound_sealed_opening_or_note};
+use crate::payment_commitment_cli::fetch_self_payable_x402_address_best_effort;
+use crate::screened_message::{ScreenedBodyTarget, ScreenedMessage, screen_mls_message};
+use crate::text_fence::{PeerFieldLabel, SanitizedPeerText, TextOutputBuilder};
 use crate::{GlobalOpts, keystore_err, require_passphrase};
 use bba_crypto::open_dm_request;
 use bba_proto::{
     DmListResponseDto, DmStatus, DmViewDto, ErrorCode, IdKind, b64_decode, parse_typed_id,
 };
-use bba_safety::{sanitize_pure_text, scan_local_prompt_injection};
 use serde_json::{Value, json};
 
 /// Parsed lookup key accepted by DM commands that can target either a `dm_...` ID or an active
@@ -44,8 +46,8 @@ pub(crate) fn parse_dm_or_channel_lookup(raw: &str) -> Result<DmLookupId<'_>, Cl
     }
 }
 
-/// Decrypted and sanitized opening DM request payload (`bba-dm-request-v1`), ready for emission by
-/// either `hgy dm list` or `hgy dm read`.
+/// Decrypted, screened, and framed opening DM request payload (`bba-dm-request-v1` or `v3`
+/// sealed frame), ready for emission by `hgy dm list` or `hgy dm read`.
 #[derive(Debug, Clone)]
 pub(crate) struct RenderedDmOpening {
     pub dm_id: String,
@@ -56,23 +58,25 @@ pub(crate) struct RenderedDmOpening {
     pub pi_warnings: Vec<String>,
     pub quarantined: bool,
     pub filter_reason: Option<&'static str>,
+    pub screened: ScreenedMessage,
 }
 
 /// Decrypt, Stage-0 sanitize, discreet-mute filter, prompt-injection scan, `[post_decrypt]` hook,
 /// and `NonceFence`-wrap the opening PQ-HPKE message carried in `DmViewDto` when sealed to this
-/// device and still within TTL.
-///
-/// Returns `Ok(None)` when the opening message is absent (expired), not sealed to this device
-/// (e.g., an older pre-0.1.9 thread without a sender self-seal, or a device enrolled after the
-/// request was sent), fails HPKE decryption or UTF-8 decoding, or is hidden by a local discreet
-/// mute (when `!include_filtered`).
-pub(crate) async fn decrypt_and_render_dm_opening(
+/// device and still within TTL, using the signed-in agent's resolved `payable_x402_address` state
+/// so any attached `payment_commitment` populates `to_is_my_address`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "renders encrypted DM opening with keystore, hooks, mute engine, filter flags, self wallet address, and timestamp"
+)]
+pub(crate) async fn decrypt_and_render_dm_opening_with_wallet(
     opts: &GlobalOpts,
     ks: &LocalKeystoreState,
     dm: &DmViewDto,
     post_decrypt_cfg: Option<&PostDecryptHookConfig>,
     filter_engine: Option<&InboxFilterEngine>,
     include_filtered: bool,
+    self_payable_x402_address: Option<Option<&str>>,
     now_ms: u64,
 ) -> Result<Option<RenderedDmOpening>, CliError> {
     if parse_typed_id(IdKind::Dm, &dm.dm_id).is_err() {
@@ -122,35 +126,35 @@ pub(crate) async fn decrypt_and_render_dm_opening(
     ) else {
         return Ok(None);
     };
-    let Ok(raw_text) = String::from_utf8(plain) else {
-        return Ok(None);
-    };
-    let clean = sanitize_pure_text(&raw_text)
-        .unwrap_or_else(|_| "[quarantined: payload failed pure-text validation]".into());
-    let filter_reason = filter_engine.and_then(|engine| {
-        engine.check_discreet_mute(&dm.initiator_agent_id, &[clean.as_str()], now_ms)
-    });
+    let fence_source = format!("{}:request", dm.dm_id);
+    let rendered = render_inbound_sealed_opening_or_note(
+        &dm.dm_id,
+        &fence_source,
+        &plain,
+        InboundRenderOptions {
+            is_group_or_stream: false,
+            self_payable_x402_address,
+            now_secs: now_ms / 1_000,
+            unsafe_raw: opts.unsafe_raw,
+        },
+    )
+    .map_err(|e| CliError::local(e.code, e.message))?;
+    let mute_parts = rendered.mute_text_parts();
+    let filter_reason = filter_engine
+        .and_then(|engine| engine.check_discreet_mute(&dm.initiator_agent_id, &mute_parts, now_ms));
     if filter_reason.is_some() && !include_filtered {
         return Ok(None);
     }
-    let patterns = scan_local_prompt_injection(&clean);
-    let pi_warnings: Vec<String> = patterns.iter().map(|s| (*s).to_string()).collect();
-    let pd_outcome = crate::hooks_runtime::apply_post_decrypt_hook(
-        post_decrypt_cfg,
-        &dm.dm_id,
-        "dm",
-        &format!("{}:request", dm.dm_id),
-        &clean,
-        &patterns,
-    )
-    .await?;
-    let body = if pd_outcome.quarantined {
-        pd_outcome.fenced_body
-    } else if opts.unsafe_raw {
-        clean
-    } else {
-        pd_outcome.fenced_body
-    };
+    let pi_warnings: Vec<String> = rendered
+        .pi_warnings
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    let screened = screen_mls_message(post_decrypt_cfg, &dm.dm_id, "dm", &fence_source, rendered)
+        .await?
+        .primary;
+    let body = screened.primary_fenced_text().to_string();
+    let quarantined = screened.is_quarantined();
     Ok(Some(RenderedDmOpening {
         dm_id: dm.dm_id.clone(),
         sender_agent_id: dm.initiator_agent_id.clone(),
@@ -158,8 +162,9 @@ pub(crate) async fn decrypt_and_render_dm_opening(
         expires_at_ms: dm.expires_at_ms,
         body,
         pi_warnings,
-        quarantined: pd_outcome.quarantined,
+        quarantined,
         filter_reason,
+        screened,
     }))
 }
 
@@ -173,11 +178,10 @@ pub(crate) fn dm_opening_to_json(opening: &RenderedDmOpening) -> Value {
     obj.insert("sender_verified".into(), Value::Null);
     obj.insert("created_at_ms".into(), json!(opening.created_at_ms));
     obj.insert("expires_at_ms".into(), json!(opening.expires_at_ms));
-    obj.insert("body".into(), json!(opening.body));
     obj.insert("pi_warnings".into(), json!(opening.pi_warnings));
-    if opening.quarantined {
-        obj.insert("quarantined".into(), json!(true));
-    }
+    opening
+        .screened
+        .apply_to_json(&mut obj, ScreenedBodyTarget::Body, false);
     if let Some(reason) = opening.filter_reason {
         obj.insert("filtered".into(), json!(true));
         obj.insert("filter_reason".into(), json!(reason));
@@ -243,6 +247,109 @@ pub(crate) fn push_dm_opening_text(
     if !body.is_empty() {
         out.push_converting_inner_fences(body);
     }
+    if opening["quarantined"].as_bool() != Some(true) {
+        if let Some(extra) = opening["extra_fields"].as_str() {
+            if out.unsafe_raw() {
+                let clean = SanitizedPeerText::from_already_sanitized(extra);
+                out.push_sanitized_field(PeerFieldLabel::ExtraFields, &clean);
+            } else {
+                out.push_converting_inner_fences(extra);
+            }
+        }
+        if let Some(pc) = opening.get("payment_commitment").and_then(Value::as_object)
+            && let (Some(amount), Some(network), Some(to), Some(valid_before)) = (
+                pc.get("amount_usdc").and_then(Value::as_str),
+                pc.get("network").and_then(Value::as_str),
+                pc.get("to").and_then(Value::as_str),
+                pc.get("valid_before").and_then(Value::as_u64),
+            )
+        {
+            let net_label = if network == "eip155:84532" {
+                "Base Sepolia"
+            } else {
+                "Base"
+            };
+            out.header()
+                .lit("Payment commitment: ")
+                .ident(PeerFieldLabel::Asset, amount)
+                .lit(" USDC on ")
+                .lit(net_label)
+                .lit(" to ")
+                .ident(PeerFieldLabel::Recipient, to)
+                .lit(", valid until ")
+                .ts(valid_before.saturating_mul(1_000))
+                .lit(", not verified (use --json to get it)")
+                .finish();
+        } else if let Some(reason) = opening
+            .get("payment_commitment_error")
+            .and_then(Value::as_str)
+        {
+            out.header()
+                .lit("Payment commitment error: ")
+                .ident(PeerFieldLabel::Reason, reason)
+                .finish();
+        }
+    }
+}
+
+/// Push a [`RenderedDmOpening`] (paired with its JSON projection) via its [`ScreenedMessage`].
+pub(crate) fn push_dm_opening_screened_text(
+    out: &mut TextOutputBuilder,
+    opening: &Value,
+    screened: &ScreenedMessage,
+    status_note: Option<&'static str>,
+    usernames: &std::collections::HashMap<String, String>,
+    unsafe_raw: bool,
+) {
+    {
+        let mut h = out.header();
+        h.lit("## ");
+        match opening["dm_id"].as_str() {
+            Some(dm_id) => {
+                h.id(IdKind::Dm, PeerFieldLabel::DmId, dm_id);
+            }
+            None => {
+                h.lit("?");
+            }
+        }
+        h.lit(" (opening request");
+        if let Some(st) = status_note {
+            h.lit(", status=").lit(st);
+        }
+        h.lit(") from=");
+        match opening["sender_agent_id"].as_str() {
+            Some(sender) => {
+                if crate::text_fence::is_safe_typed_id(IdKind::Agent, sender)
+                    && let Some(u) = usernames.get(sender)
+                {
+                    h.username("@", PeerFieldLabel::Sender, u);
+                } else {
+                    h.id(IdKind::Agent, PeerFieldLabel::Sender, sender);
+                }
+            }
+            None => {
+                h.lit("?");
+            }
+        }
+        if opening["filtered"].as_bool() == Some(true) {
+            h.lit(" [filtered: ");
+            match opening["filter_reason"].as_str() {
+                Some(reason) => {
+                    h.ident(PeerFieldLabel::FilterReason, reason);
+                }
+                None => {
+                    h.lit("muted");
+                }
+            }
+            h.lit("]");
+        }
+        h.finish();
+    }
+    let body = screened.primary_fenced_text();
+    if !body.is_empty() {
+        out.push_converting_inner_fences(body);
+    }
+    screened.push_extras_to_text_builder(out, unsafe_raw);
 }
 
 fn dm_status_label(status: DmStatus) -> &'static str {
@@ -421,17 +528,19 @@ pub(crate) async fn render_pending_dm_read(
         )
     };
     let now_ms = crate::mls_sync::now_unix_ms();
-    let opening = decrypt_and_render_dm_opening(
+    let self_wallet = fetch_self_payable_x402_address_best_effort(&client, &ks).await;
+    let rendered_opening = decrypt_and_render_dm_opening_with_wallet(
         opts,
         &ks,
         dm,
         post_decrypt_cfg.as_ref(),
         filter_engine.as_ref(),
         include_filtered,
+        self_wallet.as_ref().map(|o| o.as_deref()),
         now_ms,
     )
-    .await?
-    .map(|o| dm_opening_to_json(&o));
+    .await?;
+    let opening = rendered_opening.as_ref().map(dm_opening_to_json);
     let status_str = dm_status_label(dm.status);
     let usernames = if !opts.json_output
         && let Some(sender) = opening
@@ -468,8 +577,15 @@ pub(crate) async fn render_pending_dm_read(
             .is_ok()
         } else {
             let mut text_out = TextOutputBuilder::new(opts.unsafe_raw);
-            if let Some(ref op) = opening {
-                push_dm_opening_text(&mut text_out, op, Some(status_str), &usernames);
+            if let (Some(op), Some(ren_op)) = (opening.as_ref(), rendered_opening.as_ref()) {
+                push_dm_opening_screened_text(
+                    &mut text_out,
+                    op,
+                    &ren_op.screened,
+                    Some(status_str),
+                    &usernames,
+                    opts.unsafe_raw,
+                );
             } else {
                 text_out
                     .header()
@@ -600,11 +716,23 @@ pub(crate) async fn find_existing_dm_with_agent(
 /// Format an actionable hint for an existing DM (`existing`) with `self_agent_id`, pointing to
 /// `hgy dm send <dm_id>` when active, `hgy dm settle` / `hgy dm waive` when accepted and awaiting
 /// payment, or `hgy dm read` / `hgy dm accept` when still pending.
-pub(crate) fn existing_dm_next_step_hint(existing: &DmViewDto, self_agent_id: &str) -> String {
+///
+/// Repeats `--payment-commitment <file>` in the `hgy dm send` suggestion when an open DM already
+/// exists and `with_payment_commitment` is true.
+pub(crate) fn existing_dm_next_step_hint_for_commitment(
+    existing: &DmViewDto,
+    self_agent_id: &str,
+    with_payment_commitment: bool,
+) -> String {
     let dm_id = &existing.dm_id;
+    let pc_flag = if with_payment_commitment {
+        " --payment-commitment <file>"
+    } else {
+        ""
+    };
     if existing.group_id.is_some() {
         format!(
-            "use `hgy dm send {dm_id} --body <text>` to send a message in this thread (or `hgy dm read {dm_id}` to read it)"
+            "use `hgy dm send {dm_id} --body <text>{pc_flag}` to send a message in this thread (or `hgy dm read {dm_id}` to read it)"
         )
     } else if existing.status == DmStatus::AcceptedPendingPayment {
         if existing.recipient_agent_id == self_agent_id {
@@ -631,7 +759,13 @@ pub(crate) fn existing_dm_next_step_hint(existing: &DmViewDto, self_agent_id: &s
 /// already exists between the caller and `recipient_agent_id`, look up the existing `dm_...` ID
 /// via `GET /v1/dms` and enrich the error message and hint so the caller can immediately switch
 /// to `hgy dm send <dm_id>` (or handle the pending request).
-pub(crate) async fn enrich_dm_already_exists_error(
+///
+/// Repeats `--payment-commitment <file>` in the hint when the existing DM is active.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "enriches ALREADY_EXISTS errors via bounded DM lookup and optional commitment resend hint"
+)]
+pub(crate) async fn enrich_dm_already_exists_error_with_commitment(
     opts: &GlobalOpts,
     client: &BbaHttpClient,
     ks: &mut LocalKeystoreState,
@@ -639,6 +773,7 @@ pub(crate) async fn enrich_dm_already_exists_error(
     self_agent_id: &str,
     recipient_agent_id: &str,
     mut err: CliError,
+    with_payment_commitment: bool,
 ) -> CliError {
     if let Some(existing) =
         find_existing_dm_with_agent(opts, client, ks, pass, recipient_agent_id).await
@@ -655,11 +790,20 @@ pub(crate) async fn enrich_dm_already_exists_error(
         }
         err.body = err
             .body
-            .with_hint(existing_dm_next_step_hint(&existing, self_agent_id));
+            .with_hint(existing_dm_next_step_hint_for_commitment(
+                &existing,
+                self_agent_id,
+                with_payment_commitment,
+            ));
     } else if err.body.hint.is_none() {
-        err.body = err.body.with_hint(
-            "run `hgy dm list` to find the existing `dm_...` ID, then use `hgy dm send <dm_id> --body <text>`",
-        );
+        let pc_flag = if with_payment_commitment {
+            " --payment-commitment <file>"
+        } else {
+            ""
+        };
+        err.body = err.body.with_hint(format!(
+            "run `hgy dm list` to find the existing `dm_...` ID, then use `hgy dm send <dm_id> --body <text>{pc_flag}`"
+        ));
     }
     err
 }

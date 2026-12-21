@@ -578,12 +578,9 @@ pub(crate) async fn cmd_group_announce(
         let (_, msg_id) = crate::parse_cli_id_arg(IdKind::Event, &raw_evt)?;
         // Only an announcement this device recorded in this group: the server can't see the body,
         // so the alert is sent only for a message this device knows to be one.
-        let payload = recorded_announcement(opts, &group_id, &msg_id)?;
+        let fields = recorded_announcement(opts, &group_id, &msg_id)?;
         // The owner's announcement policy rules the retry as it ruled the send.
-        let mut fields = payload.as_ref().map_or_else(
-            || json!({"announcement": true}),
-            crate::mls_payload_codec::announcement_pre_send_hook_fields,
-        );
+        let mut fields = fields.unwrap_or_else(|| json!({"announcement": true}));
         if let Some(obj) = fields.as_object_mut() {
             obj.insert("notify_only".into(), json!(true));
             obj.insert("msg_id".into(), json!(msg_id));
@@ -734,7 +731,7 @@ fn recorded_announcement(
     opts: &crate::GlobalOpts,
     group_id: &str,
     msg_id: &str,
-) -> Result<Option<bba_proto::MlsAppPayloadV2>, CliError> {
+) -> Result<Option<Value>, CliError> {
     let pass = crate::require_passphrase(opts)?;
     let ks =
         crate::keystore::load_keystore(&opts.keystore_path, pass).map_err(crate::keystore_err)?;
@@ -766,14 +763,29 @@ fn recorded_announcement(
         .cached_messages
         .get(msg_id)
         .filter(|m| m.channel_id == group_id)
-        .and_then(|m| bba_proto::decode_mls_application_payload(&m.raw_payload_bytes).ok())
-        .and_then(|d| match d {
-            bba_proto::DecodedMlsAppPayload::V2(p)
-                if crate::mls_payload_codec::announcement_text(&p).is_some() =>
-            {
-                Some(p)
+        .and_then(|m| bba_proto::decode_mls_application_payload_tolerant(&m.raw_payload_bytes).ok())
+        .and_then(|outcome| {
+            let text = crate::mls_payload_codec::announcement_text_tolerant(&outcome)?;
+            let bba_proto::DecodedMlsPayloadOutcome::Supported(ref d) = outcome else {
+                return None;
+            };
+            let bba_proto::MlsDecodedKind::Message(ref msg) = d.payload else {
+                return None;
+            };
+            let mut hook_fields =
+                crate::mls_payload_codec::mls_payload_pre_send_hook_fields(&d.to_v2_lossy());
+            if let Some(obj) = hook_fields.as_object_mut() {
+                obj.insert("body".into(), json!(text));
+                obj.insert("announcement".into(), json!(true));
+                if !msg.extra_fields.is_empty()
+                    && let Ok(extra_val) = serde_json::from_str::<Value>(
+                        &bba_proto::encode_metadata_entries_compact_json(&msg.extra_fields),
+                    )
+                {
+                    obj.insert("extra".into(), extra_val);
+                }
             }
-            _ => None,
+            Some(hook_fields)
         });
     Ok(cached)
 }
@@ -1069,6 +1081,7 @@ pub(crate) async fn run_group_read_announcements(
 struct LocalAnnouncementItem {
     expires_at_ms: Option<u64>,
     json: Value,
+    screened: crate::screened_message::ScreenedMessage,
 }
 
 /// Render this device's marked announcements in `channel_id` from its local message cache,
@@ -1111,30 +1124,30 @@ async fn local_announcement_items(
         if cached.channel_id != channel_id || cached.expires_at_ms.is_some_and(|e| e <= now) {
             continue;
         }
-        let Ok(Some(ren)) = crate::mls_payload_codec::render_inbound_mls_announcement(
+        let render_opts = crate::mls_payload_codec::InboundRenderOptions {
+            is_group_or_stream: true,
+            self_payable_x402_address: None,
+            now_secs: now / 1_000,
+            unsafe_raw: opts.unsafe_raw,
+        };
+        let Ok(Some(ren)) = crate::mls_payload_codec::render_inbound_mls_announcement_tolerant(
             &id,
             &cached.raw_payload_bytes,
             &BTreeMap::new(),
-            opts.unsafe_raw,
+            render_opts,
         ) else {
             continue;
         };
-        let crate::mls_payload_codec::RenderedMlsPayload::Message {
-            ref fenced_body, ..
-        } = ren.rendered
-        else {
+        if !matches!(
+            ren.rendered,
+            crate::mls_payload_codec::RenderedMlsPayloadTolerant::Message(_)
+        ) {
             continue;
-        };
-        // Discreet mutes, on the Stage-0-sanitized text as group read checks them.
+        }
+        // Discreet mutes, on the Stage-0-sanitized text (including extra metadata) as group read
+        // checks them.
         let mute_reason = filter_engine.as_ref().and_then(|engine| {
-            let text_fields: Vec<&str> = [
-                &ren.sanitized_body,
-                &ren.sanitized_reply_excerpt,
-                &ren.sanitized_quoted_text,
-            ]
-            .into_iter()
-            .filter_map(|f| f.as_deref())
-            .collect();
+            let text_fields = ren.mute_text_parts();
             engine
                 .check_discreet_mute_with_rule(&cached.sender_agent_id, &text_fields, now)
                 .map(|m| m.reason.to_string())
@@ -1143,57 +1156,68 @@ async fn local_announcement_items(
             filtered += 1;
             continue;
         }
+        let schema_str = match ren.decoded {
+            bba_proto::DecodedMlsPayloadOutcome::Supported(ref d) => d.schema.as_str(),
+            bba_proto::DecodedMlsPayloadOutcome::UnsupportedVersion { .. } => "unsupported_version",
+        };
+        let pi_warnings = ren.pi_warnings.clone();
         let mut obj = serde_json::Map::new();
         obj.insert("msg_id".into(), json!(id));
         obj.insert("sender_agent_id".into(), json!(cached.sender_agent_id));
         obj.insert("mls_epoch".into(), json!(cached.mls_epoch));
         obj.insert("created_at_ms".into(), json!(cached.created_at_ms));
         obj.insert("announcement".into(), json!(true));
-        obj.insert("schema".into(), json!("bba.mls.payload.v2"));
-        obj.insert("body".into(), json!(fenced_body));
-        obj.insert("pi_warnings".into(), json!(ren.pi_warnings));
+        obj.insert("schema".into(), json!(schema_str));
+        obj.insert("pi_warnings".into(), json!(pi_warnings));
         if let Some(reason) = mute_reason {
             obj.insert("filtered".into(), json!(true));
             obj.insert("filter_reason".into(), json!(reason));
         }
-        let screen = match &post_decrypt_cfg {
-            Ok(cfg) => crate::mls_chat::screen_for_display(
+        let fence_source = format!("{channel_id}:{id}");
+        let screened = match &post_decrypt_cfg {
+            Ok(cfg) => crate::screened_message::screen_mls_message(
                 cfg.as_ref(),
                 &id,
                 "group",
-                channel_id,
-                crate::mls_chat::DisplayScreenInput::from_rendered(&ren).as_ref(),
+                &fence_source,
+                ren,
             )
             .await
+            .map(|o| o.primary)
             .ok(),
             Err(_) => None,
         };
-        // As group read does: a quarantine replaces the text; a hook that failed or could not
-        // run also marks the item `hook_deferred`.
-        let (notice, hook_failed) = match screen {
-            Some(screen) => (screen.quarantine_body, screen.hook_failed),
-            None => (
-                Some(
-                    crate::frame_untrusted_field(
-                        &format!("{channel_id}:{id}"),
-                        "[quarantined: the post_decrypt hook could not run]",
-                    )
-                    .unwrap_or_else(|_| {
-                        "[quarantined: the post_decrypt hook could not run]".into()
-                    }),
-                ),
-                true,
-            ),
+        let screened = match screened {
+            Some(s) => s,
+            None => {
+                let notice = crate::frame_untrusted_field(
+                    &fence_source,
+                    "[quarantined: the post_decrypt hook could not run]",
+                )
+                .unwrap_or_else(|_| "[quarantined: the post_decrypt hook could not run]".into());
+                crate::screened_message::ScreenedMessage::Quarantined(
+                    crate::screened_message::ScreenedQuarantined {
+                        notice_fenced: notice,
+                        hook_failed: true,
+                    },
+                )
+            }
         };
-        if let Some(notice) = notice {
-            crate::mls_chat::apply_quarantine_to_message_json(&mut obj, notice);
-        }
-        if hook_failed {
+        screened.apply_to_json(
+            &mut obj,
+            crate::screened_message::ScreenedBodyTarget::Body,
+            opts.unsafe_raw,
+        );
+        if matches!(
+            screened,
+            crate::screened_message::ScreenedMessage::Quarantined(ref q) if q.hook_failed
+        ) {
             obj.insert("hook_deferred".into(), json!(true));
         }
         items.push(LocalAnnouncementItem {
             expires_at_ms: cached.expires_at_ms,
             json: Value::Object(obj),
+            screened,
         });
     }
     Ok((items, filtered))
@@ -1212,15 +1236,15 @@ fn print_local_announcements(
     // Check each expiry again just before output, as group read does: one may have passed while
     // `[post_decrypt]` ran or while later items were screened.
     let emit_now_ms = crate::mls_sync::now_unix_ms();
-    let items: Vec<Value> = items
+    let live_items: Vec<LocalAnnouncementItem> = items
         .into_iter()
         .filter(|item| item.expires_at_ms.is_none_or(|e| e > emit_now_ms))
-        .map(|item| item.json)
         .collect();
     if opts.json_output {
+        let json_items: Vec<Value> = live_items.into_iter().map(|item| item.json).collect();
         let mut out = json!({
             "group_id": channel_id,
-            "announcements": items,
+            "announcements": json_items,
             "catch_up_command": format!("hgy group read {channel_id}"),
             "note": ANNOUNCEMENTS_SCOPE_NOTE,
         });
@@ -1230,13 +1254,14 @@ fn print_local_announcements(
     }
     let mut text_out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
     name.push_text(&mut text_out);
-    if items.is_empty() {
+    if live_items.is_empty() {
         text_out.push_label("(no announcements on this device)");
     }
     // The scope note goes before the announcements: after an agent's text, one of hgy's lines can
     // only be a `## ` heading (design doc 13), and the note is a plain line, not a section.
     text_out.push_label(ANNOUNCEMENTS_SCOPE_NOTE);
-    for item in &items {
+    for entry in &live_items {
+        let item = &entry.json;
         use crate::text_fence::PeerFieldLabel;
         let mid = item["msg_id"].as_str().unwrap_or("?");
         let sender = item["sender_agent_id"].as_str().unwrap_or("?");
@@ -1260,6 +1285,9 @@ fn print_local_announcements(
         if let Some(body) = item["body"].as_str() {
             text_out.push_converting_inner_fences(body);
         }
+        entry
+            .screened
+            .push_extras_to_text_builder(&mut text_out, opts.unsafe_raw);
     }
     let rendered = text_out.finish_always_wrapped(&format!("group:{channel_id}"))?;
     let mut out_stream = std::io::stdout().lock();

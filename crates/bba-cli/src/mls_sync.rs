@@ -796,10 +796,9 @@ impl ReadOnlyMlsSnapshot {
                 continue;
             }
             if !matches!(
-                bba_proto::decode_mls_application_payload(&cached.raw_payload_bytes),
-                Ok(bba_proto::DecodedMlsAppPayload::V2(
-                    bba_proto::MlsAppPayloadV2::Message { .. }
-                ))
+                bba_proto::decode_mls_application_payload_tolerant(&cached.raw_payload_bytes),
+                Ok(bba_proto::DecodedMlsPayloadOutcome::Supported(ref d))
+                    if matches!(d.payload, bba_proto::MlsDecodedKind::Message(_))
             ) {
                 continue;
             }

@@ -230,6 +230,7 @@ async fn account_delete_flag_refusals_status_cancel_and_verified_wipe_local()
         failed_at_ms: 1_899_000_000_000,
         mls_replay: None,
         off_platform: Vec::new(),
+        screened_extras: Default::default(),
     };
     append_watch_dlq_entry(&dlq_path, &mk_dlq(&agent_id, "own1")).map_err(|e| e.to_string())?;
     append_watch_dlq_entry(&dlq_path, &mk_dlq(&agent_id, "own2")).map_err(|e| e.to_string())?;

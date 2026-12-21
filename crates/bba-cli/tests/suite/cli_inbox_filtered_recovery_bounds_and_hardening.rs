@@ -1168,6 +1168,7 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
         failed_at_ms: base_now,
         mls_replay: None,
         off_platform: Vec::new(),
+        screened_extras: Default::default(),
     };
     let rec_live = bba_cli::hooks_state::WatchDlqEntry {
         entry_id: "dlq_rec_live".to_string(),
@@ -1189,6 +1190,7 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
         failed_at_ms: base_now,
         mls_replay: None,
         off_platform: Vec::new(),
+        screened_extras: Default::default(),
     };
     let rec_expired = bba_cli::hooks_state::WatchDlqEntry {
         entry_id: "dlq_rec_expired".to_string(),
@@ -1223,6 +1225,7 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
             failed_at_ms: base_now,
             mls_replay: None,
             off_platform: Vec::new(),
+            screened_extras: Default::default(),
         })
         .expect("ser cb"),
         serde_json::to_string(&bba_cli::hooks_state::WatchDlqEntry {
@@ -1244,6 +1247,7 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
             failed_at_ms: base_now,
             mls_replay: None,
             off_platform: Vec::new(),
+            screened_extras: Default::default(),
         })
         .expect("ser rec_live"),
         serde_json::to_string(&bba_cli::hooks_state::WatchDlqEntry {
@@ -1265,6 +1269,7 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
             failed_at_ms: base_now,
             mls_replay: None,
             off_platform: Vec::new(),
+            screened_extras: Default::default(),
         })
         .expect("ser rec_exp"),
     );
@@ -1367,6 +1372,7 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
                 failed_at_ms: now_real_ms,
                 mls_replay: None,
                 off_platform: Vec::new(),
+                screened_extras: Default::default(),
             })
             .expect("ser cb sub"),
             serde_json::to_string(&bba_cli::hooks_state::WatchDlqEntry {
@@ -1388,6 +1394,7 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
                 failed_at_ms: now_real_ms,
                 mls_replay: None,
                 off_platform: Vec::new(),
+                screened_extras: Default::default(),
             })
             .expect("ser rec live sub"),
             serde_json::to_string(&bba_cli::hooks_state::WatchDlqEntry {
@@ -1409,6 +1416,7 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
                 failed_at_ms: now_real_ms.saturating_sub(60_000),
                 mls_replay: None,
                 off_platform: Vec::new(),
+                screened_extras: Default::default(),
             })
             .expect("ser rec exp sub"),
         );
@@ -1876,6 +1884,7 @@ async fn inbox_filtered_recovery_full_256_fetches_page1_live_inspection_drains_a
             failed_at_ms: now_ms.saturating_sub(60_000),
             mls_replay: None,
             off_platform: Vec::new(),
+            screened_extras: Default::default(),
         };
         fs::write(
             &dlq_path,
