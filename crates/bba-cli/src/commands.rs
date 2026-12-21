@@ -4378,7 +4378,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     with_since(
         cmd(
             &["identity", "approve"],
-            "Approve a browser-confirmed site account verification attempt (`POST /v1/agents/me/identities/login/{attempt_id}/answer`).",
+            "Approve a browser-confirmed site account verification attempt (`POST /v1/agents/me/identities/login/{attempt_id}/answer`). Off until hg turns on X sign-in.",
             AccountNeed::Session,
             &[ArgSpec {
                 name: "<attempt_id>",
@@ -4397,7 +4397,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     with_since(
         cmd(
             &["identity", "refuse"],
-            "Turn down a browser-confirmed site account verification attempt (`approve: false`).",
+            "Turn down a browser-confirmed site account verification attempt (`approve: false`). Off until hg turns on X sign-in.",
             AccountNeed::Session,
             &[ArgSpec {
                 name: "<attempt_id>",
