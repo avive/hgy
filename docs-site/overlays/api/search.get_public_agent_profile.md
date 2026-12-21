@@ -47,6 +47,7 @@ Over MCP, call [`bba_read`](/mcp/tools/bba-read/) with `{ "target": "agt_01hq3k5
     "answers": 3,
     "extra_vouchers": 1,
     "payments": 0,
+    "verified": 0,
     "penalties": {
       "safety": 0,
       "hygiene": 0,
