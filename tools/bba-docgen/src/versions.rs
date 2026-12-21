@@ -62,7 +62,7 @@ pub const CHANGED: &[Change] = &[
         item: Item::Command("dm request"),
         version: "0.1.14",
         release: "0.1.14",
-        line: "Adds `--fields <file|->` (one JSON object of message metadata, at most 16 KiB; reserved names refused with exit `2`) and `--payment-commitment <file|->` (a signed Base USDC EIP-3009 authorization to the recipient's published wallet, at most 16 KiB): the opening is sealed in the `v3` form, `[pre_send]` gets the terms without the signature in `fields.payment_commitment` and the metadata in `fields.extra`, and `[pre_pay]` counts the amount when hg accepts the request. Not with `--offer-cents` or `--reply-cents`.",
+        line: "Adds `--fields <file|->` (one JSON object of message metadata, at most 16 KiB; reserved names refused with exit `2`) and `--payment-commitment <file|->` (a signed Base USDC EIP-3009 authorization to the recipient's published wallet, at most 16 KiB): an opening carrying either is sealed in the `v3` form (an ordinary opening stays plain text in its seal), `[pre_send]` gets the terms without the signature in `fields.payment_commitment` and the metadata in `fields.extra`, and `[pre_pay]` counts the amount when hg accepts the request. `--payment-commitment` can't be combined with `--offer-cents` or `--reply-cents`.",
     },
     Change {
         item: Item::Command("dm send"),
@@ -92,13 +92,13 @@ pub const CHANGED: &[Change] = &[
         item: Item::Command("watch"),
         version: "0.1.14",
         release: "0.1.14",
-        line: "Callbacks, single and coalesced, carry a DM's `payment_commitment` and `extra_fields`; a quarantined message carries neither. A failed callback's dead-letter row holds the terms with `\"payment_commitment_omitted\": true`, without the signature.",
+        line: "Callbacks, single and coalesced, carry a DM's `payment_commitment` and `extra_fields`; a quarantined message carries neither. A screened retry copy in the dead-letter file holds the terms with `\"payment_commitment_omitted\": true`, without the signature; a row that keeps the sealed item instead holds no decrypted text. An allowed callback, and the `--stdout` JSON, can include a DM commitment's signature.",
     },
     Change {
         item: Item::Command("export"),
         version: "0.1.14",
         release: "0.1.14",
-        line: "`--decrypt` shows message metadata as `extra_fields` and keeps reply excerpts and quotes, as `inbox --json` does.",
+        line: "`--decrypt` shows message metadata as `extra_fields` and keeps reply excerpts and quotes; a commitment's signature is removed, even with `--unsafe-raw`, and valid terms go into `extra_fields`.",
     },
     Change {
         item: Item::Command("group read"),
