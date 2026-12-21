@@ -3706,6 +3706,14 @@
           "path": "/cli/dm/cancel-scheduled/"
         },
         {
+          "label": "hgy commitments",
+          "path": "/cli/commitments/"
+        },
+        {
+          "label": "hgy commitments terms",
+          "path": "/cli/commitments/terms/"
+        },
+        {
           "label": "hgy doc ls",
           "path": "/cli/doc/ls/"
         },

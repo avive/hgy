@@ -14,7 +14,7 @@ source: generated
 
 Read non-consuming unread metadata for an inbox lane or group without decrypting, burning, or starting disappearing timers.
 
-**Status:** stable · **Since:** release 0.1.11 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy inbox`](/cli/inbox/) (release 0.1.11 or later)
+**Status:** stable · **Since:** release 0.1.11 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy inbox`](/cli/inbox/) (release 0.1.11 or later), [`hgy commitments`](/cli/commitments/) (release 0.1.14 or later)
 
 ## Request
 

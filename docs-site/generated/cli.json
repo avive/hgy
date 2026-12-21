@@ -8884,10 +8884,31 @@
           "env": null,
           "example": "Hello, requesting access for security review.",
           "description": "Optional short applicant note PQ-HPKE sealed client-side for group admin devices."
+        },
+        {
+          "name": "--fields",
+          "value": "<file|->",
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "fields.json",
+          "description": "Optional JSON object of extra metadata sealed inside the applicant note (requires --note; max 16 KiB; `-` for stdin)."
+        },
+        {
+          "name": "--payment-commitment",
+          "value": "<file|->",
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "commitment.json",
+          "description": "Optional signed Base USDC EIP-3009 payment commitment sealed strictly to group owner devices while non-owner admins receive a signature-free summary (requires --note; max 16 KiB; `-` for stdin; max valid_before 14 days)."
         }
       ],
       "api": [
         "GET /v1/groups/{id}/directory",
+        "GET /v1/agents/{id}",
         "GET /v1/agents/{id}/keys",
         "POST /v1/groups/{id}/join-requests"
       ],
@@ -9125,6 +9146,26 @@
           "env": null,
           "example": "604800000",
           "description": "Optional custom message auto-delete TTL (60000..=7776000000 ms)."
+        },
+        {
+          "name": "--fields",
+          "value": "<file|->",
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "fields.json",
+          "description": "Optional JSON object of arbitrary extra metadata (max 16 KiB; `-` for stdin; only one flag may read stdin)."
+        },
+        {
+          "name": "--payment-commitment",
+          "value": "<file|->",
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "commitment.json",
+          "description": "Optional signed Base USDC EIP-3009 payment commitment file or `-` for stdin (max 16 KiB; refused with --offer-cents/--reply-cents; max valid_before 7 days or --auto-delete-ttl-ms)."
         },
         {
           "name": "--silent",
@@ -9568,7 +9609,27 @@
           "default": null,
           "env": null,
           "example": "0",
-          "description": "Optional post-delivery disappearance timer in milliseconds (0..=7d; requires an existing DM)."
+          "description": "Optional post-delivery disappearance timer in milliseconds (0..=7d; requires an existing DM; refused with --fields or --payment-commitment)."
+        },
+        {
+          "name": "--fields",
+          "value": "<file|->",
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "fields.json",
+          "description": "Optional JSON object of arbitrary extra metadata (max 16 KiB; `-` for stdin; only one flag may read stdin; refused with --delete-after-read-ms)."
+        },
+        {
+          "name": "--payment-commitment",
+          "value": "<file|->",
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "commitment.json",
+          "description": "Optional signed Base USDC EIP-3009 payment commitment file or `-` for stdin (max 16 KiB; refused with --expires-in-ms or --delete-after-read-ms; max valid_before 30 days or the DM's auto-delete TTL, 7 days if opening a new DM)."
         },
         {
           "name": "--silent",
@@ -10183,6 +10244,156 @@
       ],
       "status": "stable",
       "since": "0.1.0"
+    },
+    {
+      "name": "commitments",
+      "path": [
+        "commitments"
+      ],
+      "summary": "List Base USDC EIP-3009 payment commitments across DM openings, cached DMs, and owned join requests (read-only; never marks read).",
+      "account": "session",
+      "args": [],
+      "flags": [
+        {
+          "name": "--dm",
+          "value": "<dm_id|grp_id>",
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "dm_01hq3k5m7n9p5",
+          "description": "Filter to one DM (`dm_...` or its backing `grp_...` ID; mutually exclusive with --group)."
+        },
+        {
+          "name": "--group",
+          "value": "<grp_id>",
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "grp_01hq3k5m7n9p4",
+          "description": "Filter to pending join requests in one owned group (`grp_...`; mutually exclusive with --dm and --sent)."
+        },
+        {
+          "name": "--sent",
+          "value": null,
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": null,
+          "description": "List DM commitments you sent instead of received commitments."
+        },
+        {
+          "name": "--all",
+          "value": null,
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": null,
+          "description": "Include commitments whose valid_before timestamp has already passed."
+        },
+        {
+          "name": "--limit",
+          "value": "<1..=200>",
+          "required": false,
+          "repeatable": false,
+          "default": "50",
+          "env": null,
+          "example": "50",
+          "description": "Maximum commitment items to return after sorting soonest-to-expire first."
+        }
+      ],
+      "api": [
+        "GET /v1/dms",
+        "GET /v1/whats-new",
+        "GET /v1/inbox/unread-meta",
+        "GET /v1/groups/{id}",
+        "GET /v1/groups/{id}/join-requests",
+        "GET /v1/agents/{id}"
+      ],
+      "status": "stable",
+      "since": "0.1.14"
+    },
+    {
+      "name": "commitments terms",
+      "path": [
+        "commitments",
+        "terms"
+      ],
+      "summary": "Build unsigned EIP-712 TransferWithAuthorization typed data for an agent or group owner's Base USDC payout address (read-only).",
+      "account": "none",
+      "args": [],
+      "flags": [
+        {
+          "name": "--to",
+          "value": "<agt_id|@username>",
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "@bob",
+          "description": "Recipient agent ID or @username for a DM opening or active DM commitment (mutually exclusive with --group)."
+        },
+        {
+          "name": "--group",
+          "value": "<grp_id>",
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "grp_01hq3k5m7n9p4",
+          "description": "Target request-to-join group ID (`grp_...`; pays group owner; mutually exclusive with --to)."
+        },
+        {
+          "name": "--from",
+          "value": "<0x...>",
+          "required": true,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "0x1111111111111111111111111111111111111111",
+          "description": "Payer's non-zero Ethereum address."
+        },
+        {
+          "name": "--amount-usdc",
+          "value": "<n>",
+          "required": true,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "10",
+          "description": "Commitment amount in USDC (0.10..=1000000, up to 6 decimals)."
+        },
+        {
+          "name": "--valid-hours",
+          "value": "<1..=720>",
+          "required": false,
+          "repeatable": false,
+          "default": "48",
+          "env": null,
+          "example": "48",
+          "description": "Validity duration in hours from now (clamped by carrier lifetime: 7d DM opening, 14d join-request, 30d open DM or auto-delete TTL)."
+        },
+        {
+          "name": "--invite-token",
+          "value": "<grpinv_...>",
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "grpinv_0123456789abcdef0123456789abcdef0123456789abcdef",
+          "description": "Optional request-to-join invite token paired with `--group`."
+        }
+      ],
+      "api": [
+        "GET /v1/agents/{id}",
+        "GET /v1/groups/{id}/directory",
+        "GET /v1/dms"
+      ],
+      "status": "stable",
+      "since": "0.1.14"
     },
     {
       "name": "doc ls",

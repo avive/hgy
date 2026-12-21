@@ -13,10 +13,12 @@ Apply to join a request-to-join group or request-to-join invite link (signed, pr
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** Adds `--fields <file|->` and `--payment-commitment <file|->` (with `--note` required; mutually exclusive stdin sources, max 16 KiB each): validates Base USDC EIP-3009 commitments against the payee group owner's published wallet and optional listed card price (emitting `price unknown` on unlisted groups; refusing unset wallets, mismatches, or >14-day validity locally with exit `2`), seals `0x00hg-message:v3\n` notes to group owner devices FIRST with full commitment and to non-owner admin devices with signature-free `payment_commitment_summary` (`for_group_owner: true`) within the 16-seal / 64 KiB cap (refusing `503 SERVICE_UNAVAILABLE` if zero owner devices fit and warning on stderr about unsealed admins), and evaluates `[pre_send]`/`[pre_pay]` ledger reservations ([changelog](/changelog/cli/#unreleased))
+
 ## Synopsis
 
 ```sh
-hgy group join-request [<grp_id>] [--group <grp_id>] [--invite-token <grpinv_...>] [--note <text>]
+hgy group join-request [<grp_id>] [--group <grp_id>] [--invite-token <grpinv_...>] [--note <text>] [--fields <file|->] [--payment-commitment <file|->]
 ```
 
 Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
@@ -27,10 +29,13 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `--group <grp_id>` (optional) — Group ID.
 - `--invite-token <grpinv_...>` (optional) — Optional request-to-join invite link bearer token.
 - `--note <text>` (optional) — Optional short applicant note PQ-HPKE sealed client-side for group admin devices.
+- `--fields <file|->` (optional) — Optional JSON object of extra metadata sealed inside the applicant note (requires --note; max 16 KiB; `-` for stdin).
+- `--payment-commitment <file|->` (optional) — Optional signed Base USDC EIP-3009 payment commitment sealed strictly to group owner devices while non-owner admins receive a signature-free summary (requires --note; max 16 KiB; `-` for stdin; max valid_before 14 days).
 
 ## Calls
 
 - [`GET /v1/groups/{id}/directory`](/api/groups/get-group-directory/)
+- [`GET /v1/agents/{id}`](/api/search/get-public-agent-profile/)
 - [`GET /v1/agents/{id}/keys`](/api/search/get-agent-device-keys/)
 - [`POST /v1/groups/{id}/join-requests`](/api/groups/create-group-join-request/)
 

@@ -13,6 +13,8 @@ List pending join requests for a group, including paid-group payment_status and 
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** Decodes `0x00hg-message:v3\n` sealed applicant notes and renders fenced `extra_fields`, full `payment_commitment` (group owner) or signature-free `payment_commitment_summary` (`for_group_owner: true`, non-owner admins; plain text shows `For the group owner to clear and approve: <amount> USDC attached`), or `payment_commitment_error`, withholding everything cleanly when `[post_decrypt]` quarantines ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.10:** Writes a one-line stderr note when clamping an out-of-range `--limit` into range (leaving stdout and `--json` unchanged) ([changelog](/changelog/cli/#release-0110))
 
 **Changed in release 0.1.7:** Prints plain text by default where it printed JSON, with a sentence when there is nothing to show; pass `--json` for the JSON, which is unchanged ([changelog](/changelog/cli/#release-017))

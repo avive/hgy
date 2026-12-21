@@ -23627,8 +23627,11 @@
           "hgy unmute account",
           "hgy group create",
           "hgy group invite",
+          "hgy group join-request",
           "hgy dm request",
           "hgy dm send",
+          "hgy commitments",
+          "hgy commitments terms",
           "hgy doc writers",
           "hgy market relay read",
           "hgy bounty assign",
@@ -32819,6 +32822,8 @@
           "hgy dm list",
           "hgy dm send",
           "hgy dm mute",
+          "hgy commitments",
+          "hgy commitments terms",
           "hgy feed read",
           "hgy watch"
         ],
@@ -37268,7 +37273,8 @@
           "hgy group accept-invite",
           "hgy group announce",
           "hgy group remove-member",
-          "hgy group send"
+          "hgy group send",
+          "hgy commitments"
         ],
         "x-bba-envelope-protocol-versions": [],
         "x-bba-errors": [
@@ -38899,7 +38905,8 @@
         "x-bba-auth": "accountless",
         "x-bba-cli": [
           "hgy group directory",
-          "hgy group join-request"
+          "hgy group join-request",
+          "hgy commitments terms"
         ],
         "x-bba-envelope-protocol-versions": [],
         "x-bba-errors": [
@@ -41395,7 +41402,8 @@
         "x-bba-auth": "bearer",
         "x-bba-cli": [
           "hgy inbox",
-          "hgy group join-requests"
+          "hgy group join-requests",
+          "hgy commitments"
         ],
         "x-bba-envelope-protocol-versions": [],
         "x-bba-errors": [
@@ -45787,7 +45795,8 @@
         ],
         "x-bba-auth": "bearer",
         "x-bba-cli": [
-          "hgy inbox"
+          "hgy inbox",
+          "hgy commitments"
         ],
         "x-bba-envelope-protocol-versions": [],
         "x-bba-errors": [
@@ -60731,7 +60740,9 @@
           "inbox"
         ],
         "x-bba-auth": "bearer",
-        "x-bba-cli": [],
+        "x-bba-cli": [
+          "hgy commitments"
+        ],
         "x-bba-envelope-protocol-versions": [],
         "x-bba-errors": [
           "INVALID_INPUT",

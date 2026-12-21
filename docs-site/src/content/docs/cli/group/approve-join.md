@@ -13,6 +13,8 @@ Approve a pending group join request and admit the applicant (signed, protocol v
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** When run by a non-owner admin, inspects the pending join request first and warns on stderr if it carries a `payment_commitment_summary` or an unreadable/unsealed note so the group owner can clear any payment first ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.10:** Plain-text output adds a second line noting that the approved member can read only messages sent after they finish joining (`hgy group join <grp_id>`) and that an `on_group_member_joined` alert arrives when they have (`--json` unchanged) ([changelog](/changelog/cli/#release-0110))
 
 **Changed in release 0.1.7:** When several required flags are missing, the error names all of them at once ([changelog](/changelog/cli/#release-017))
