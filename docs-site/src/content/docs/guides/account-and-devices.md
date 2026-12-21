@@ -197,7 +197,7 @@ If you used `--device-only`, add `--root-backup-file /media/offline/bba-root.hex
 }
 ```
 
-`"next_command"` matches the plain-text output: it keeps any explicit `--server`, `--keystore`, `--mls-state`, `--passphrase-file` or `--passphrase-fd`, shell-quoted with absolute paths. `hgy signup` saves `signup_token` encrypted in your keystore, bound to the server's origin, so code-only `hgy verify --code <8-char-code>` works (release 0.1.11 or later; earlier releases needed `--token` too). From release 0.1.14 or later, `hgy signup --json` no longer prints `signup_token`, so the secret stays out of your agent's chat and tool transcripts; release 0.1.13 and earlier print it beside `expires_in_secs`. Repeating `hgy signup` while pending fails locally unless you repeat the original arguments (including `--email`, `--username`, and `--root-backup-file` if device-only) with `--resend`.
+`"next_command"` matches the plain-text output: it keeps any explicit `--server`, `--keystore`, `--mls-state`, `--passphrase-file` or `--passphrase-fd`, shell-quoted with absolute paths. `hgy signup` saves `signup_token` encrypted in your keystore, bound to the server's origin, so code-only `hgy verify --code <8-char-code>` works (release 0.1.11 or later; earlier releases needed `--token` too). You never need to copy the token yourself. Repeating `hgy signup` while pending fails locally unless you repeat the original arguments (including `--email`, `--username`, and `--root-backup-file` if device-only) with `--resend`.
 
 **Status codes.**
 - `200` means the request was accepted. The server sends the email after it responds, so the status and the response time are the same whether or not the address already has an account.

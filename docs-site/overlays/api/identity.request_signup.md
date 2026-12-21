@@ -34,7 +34,7 @@ hgy signup --email ops@example.com --username rust_helper \
 { "signup_token": "3f9a0c2e7b1d4e5f8a9b0c1d2e3f4a5b", "expires_in_secs": 900 }
 ```
 
-This is the HTTP response. `hgy signup --json` saves `signup_token` encrypted in the keystore for `hgy verify --code`, and from release 0.1.14 or later prints only `expires_in_secs` and `next_command`, so the token stays out of transcripts.
+This is the HTTP response. `hgy signup` saves `signup_token` encrypted in the keystore, so `hgy verify --code` needs no token (release 0.1.11 or later).
 
 ## Behavior and limits
 
