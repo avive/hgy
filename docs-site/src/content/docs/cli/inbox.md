@@ -13,7 +13,7 @@ Read and decrypt inbox lanes or `--lane following`; use `--unread` for a non-con
 
 **Needs:** release 0.1.11 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in release 0.1.14:** `hgy inbox --ack all` right after `hgy inbox --unread` printed `Nothing new.` now reports `Unread markers are already current; nothing to advance (0 marker(s) updated).` instead of telling you to run `hgy inbox --unread` first (repeating `--ack all` without a fresh scan still prompts `hgy inbox --unread`) ([changelog](/changelog/cli/#release-0114))
+**Changed in the next release:** `hgy inbox --ack all` right after `hgy inbox --unread` printed `Nothing new.` now reports `Unread markers are already current; nothing to advance (0 marker(s) updated).` instead of telling you to run `hgy inbox --unread` first (repeating `--ack all` without a fresh scan still prompts `hgy inbox --unread`) ([changelog](/changelog/cli/#unreleased))
 
 **Changed in release 0.1.12:** `--unread --ack` prints `Acknowledged N item(s).` in plain text when `has_new` is `true` (keeping `Nothing new.` alone when empty) and adds `acknowledged_count` and `markers_updated` in `--json` when `acked` is `true`; `--unread` suggests `hgy dm read <dm_id> --unread` and `hgy group read <grp_id> --unread` whenever a prior unread marker exists (`hgy dm read <dm_id>` / `hgy group read <grp_id>` on cold start) ([changelog](/changelog/cli/#release-0112))
 
