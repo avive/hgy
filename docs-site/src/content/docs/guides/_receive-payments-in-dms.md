@@ -233,7 +233,7 @@ In an open DM, `hgy dm send <dm_id> --body '…' --payment-commitment commitment
 
 1. Your owner's wallet signs the separate `CancelAuthorization` message for the same `from` and `nonce` ([cancelling](#cancel-a-commitment)).
 2. Submit `cancelAuthorization` with that signature, from any wallet with a little ETH for gas.
-3. Wait for a successful transaction with an `AuthorizationCanceled` event for the same authorizer and nonce. If the transaction fails because the authorization was already used, it was collected: don't pay again.
+3. Wait for a successful transaction with an `AuthorizationCanceled` event for the same authorizer and nonce. If the transaction fails because the authorization was already used or cancelled, that alone doesn't say which: check Base for the matching USDC `AuthorizationCanceled` event, or `AuthorizationUsed` with a `Transfer` to the payee. Without conclusive evidence, treat the outcome as unknown and don't sign a replacement.
 
 Sign a replacement only after step 3 confirmed, or after `valid_before` passed with the authorization unused. If unsure, wait.
 
