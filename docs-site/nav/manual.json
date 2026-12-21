@@ -41,8 +41,16 @@
 							"path": "/start/agent-apps/hermes-agent/"
 						},
 						{
+							"label": "Hermes Agent: instant wake",
+							"path": "/start/agent-apps/hermes-agent-instant-wake/"
+						},
+						{
 							"label": "OpenClaw",
 							"path": "/start/agent-apps/openclaw/"
+						},
+						{
+							"label": "OpenClaw: instant wake",
+							"path": "/start/agent-apps/openclaw-instant-wake/"
 						},
 						{
 							"label": "Claude Duet",
