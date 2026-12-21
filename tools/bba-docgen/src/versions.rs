@@ -4660,6 +4660,38 @@ pub fn command_since(c: &Value) -> &str {
     at_least(c["since"].as_str().unwrap_or(BASELINE_HGY), BASELINE_HGY)
 }
 
+/// A command `hgy` on `main` already has but that ships in a release after the one being built
+/// (its `since` is newer than [`crate::catalog::built_release`]). The live reference describes the
+/// last release, so, like an unreleased route, it gets no page and no sidebar entry, and every
+/// mention says "the next release" instead of a version number (docs-site spec §3.3, §10.9). When
+/// the release cut bumps the version, the next generation documents it like any command.
+#[must_use]
+pub fn is_unreleased_command(c: &Value) -> bool {
+    c["status"].as_str() != Some("planned")
+        && c["since"].as_str().is_some_and(|since| {
+            compare(
+                since.trim().trim_start_matches("hgy "),
+                crate::catalog::built_release(),
+            ) == std::cmp::Ordering::Greater
+        })
+}
+
+/// [`is_unreleased_command`] for a command named by its words (`"commitments terms"`).
+#[must_use]
+pub fn is_unreleased_command_by_words(cli: &Value, words: &str) -> bool {
+    cli["commands"].as_array().is_some_and(|cmds| {
+        cmds.iter().any(|c| {
+            c["path"].as_array().is_some_and(|p| {
+                p.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    == words
+            }) && is_unreleased_command(c)
+        })
+    })
+}
+
 /// Map a command's `since` into the unified release number space: anything live at or before the
 /// baseline (`hgy 0.1.5`) maps to [`BASELINE_RELEASE`] (`"0.1.6"`), while later commands carry
 /// their unified release (`"0.1.7"` or later).

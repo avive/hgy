@@ -429,6 +429,9 @@ fn render_endpoint(
     } else {
         clis.iter()
             .map(|c| {
+                if crate::versions::is_unreleased_command_by_words(cli, c) {
+                    return format!("`hgy {c}` (the next release)");
+                }
                 let link = format!("[`hgy {c}`](/cli/{}/)", c.replace(' ', "/"));
                 match cli_command_planned_since(cli, c) {
                     Some(since) => format!("{link} *(planned · {since})*"),
@@ -1043,6 +1046,9 @@ pub fn render_all(
     api_nav.push(json!({"label": "Planned", "items": [{"label": "Planned endpoints (not live)", "path": "/api/planned/"}]}));
     let mut cli_nav = Vec::new();
     for c in cli["commands"].as_array().into_iter().flatten() {
+        if crate::versions::is_unreleased_command(c) {
+            continue;
+        }
         if let Some(p) = render_cli_command(c, one_version) {
             let label = format!(
                 "hgy {}",

@@ -59,6 +59,11 @@ fn no_since_is_newer_than_the_release_being_built() {
         if c["status"].as_str() == Some("planned") {
             continue;
         }
+        // A command hgy already has but that ships in a later release is documented only as "the
+        // next release" (versions::is_unreleased_command), with no page of its own.
+        if bba_docgen::versions::is_unreleased_command(c) {
+            continue;
+        }
         let since = c["since"].as_str().unwrap_or("");
         if compare(since, hgy_ceiling) == Ordering::Greater {
             newer.push(format!(
