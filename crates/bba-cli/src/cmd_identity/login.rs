@@ -460,7 +460,16 @@ pub(super) async fn cmd_identity_login(
             &opts.keystore_path,
             pass,
         )
-        .await?;
+        .await
+        .map_err(|mut err| {
+            if err.parsed_from_api_error
+                && err.body.code == ErrorCode::ServiceUnavailable
+                && err.body.hint.as_deref() == Some("provider_not_configured")
+            {
+                err.delivery_uncertain = false;
+            }
+            err
+        })?;
 
     let attempt_ok = is_valid_identity_hex_token(&start_resp.attempt_id);
     let url_ok = is_safe_login_url(&start_resp.login_url, &expected_origin);

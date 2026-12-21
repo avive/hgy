@@ -93,18 +93,6 @@ const NON_TWIN_EXEMPTIONS: &[(&str, &str)] = &[
         "Browser same-origin confirmation POST triggered by the Confirm button (zero CLI equivalent).",
     ),
     (
-        "POST /v1/agents/me/identities/login",
-        "Pending hgy identity login subcommand (Design Doc 27 Slice 3 CLI follows in next landing).",
-    ),
-    (
-        "GET /v1/agents/me/identities/login/{attempt_id}",
-        "Pending hgy identity login status polling subcommand (Design Doc 27 Slice 3 CLI follows in next landing).",
-    ),
-    (
-        "POST /v1/agents/me/identities/login/{attempt_id}/answer",
-        "Pending hgy identity approve/refuse subcommands (Design Doc 27 Slice 3 CLI follows in next landing).",
-    ),
-    (
         "GET /v1/identities/login/{link}",
         "Browser verification start page opened by the agent's owner (zero CLI equivalent).",
     ),

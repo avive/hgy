@@ -795,3 +795,173 @@ async fn hgy_identity_login_wait_streams_link_to_stderr_and_recovers_after_trans
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[tokio::test]
+async fn hgy_identity_login_approve_and_refuse_fail_closed_when_provider_unconfigured() -> TestResult
+{
+    let dir = temp_dir("unconfigured");
+    let home = dir.join("home");
+    fs::create_dir_all(&home)?;
+    let keystore = dir.join("keystore.json");
+    let pass_file = dir.join("pass.txt");
+    let passphrase = b"identity-login-off-pass";
+    write_mode_0600(&pass_file, passphrase);
+
+    let init_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args(["init"])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &keystore)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .output()
+        .await?;
+    assert!(init_out.status.success());
+
+    let agent_id = format_typed_id(IdKind::Agent, 7_301);
+    let device_id = format_typed_id(IdKind::Device, 7_302);
+    let attempt_hex = "cccccccccccccccccccccccccccccccc";
+    let future_exp = now_unix_ms() + 900_000;
+
+    let mut tasks = JoinSet::new();
+    let (cmd_tx, mut cmd_rx) = mpsc::channel::<MockCmd>(16);
+
+    tasks.spawn(async move {
+        let mut seen = Vec::new();
+        while let Some(cmd) = cmd_rx.recv().await {
+            match cmd {
+                MockCmd::TakeSeen(tx) => {
+                    let _ = tx.send(std::mem::take(&mut seen));
+                }
+                MockCmd::Handle { req, reply } => {
+                    let path = req
+                        .target
+                        .split_once('?')
+                        .map_or(req.target.as_str(), |(p, _)| p)
+                        .to_string();
+                    let method = req.method.clone();
+                    seen.push(req);
+                    let res = if method == "POST" && path == "/v1/agents/me/identities/login" {
+                        (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            serde_json::to_vec(&json!({
+                                "code": "SERVICE_UNAVAILABLE",
+                                "message": "signing in to x.com is not available on this server",
+                                "retryable": false,
+                                "hint": "provider_not_configured"
+                            }))
+                            .unwrap(),
+                        )
+                    } else {
+                        (
+                            StatusCode::NOT_FOUND,
+                            serde_json::to_vec(&json!({
+                                "code": "NOT_FOUND",
+                                "message": "login attempt not found",
+                                "retryable": false
+                            }))
+                            .unwrap(),
+                        )
+                    };
+                    let _ = reply.send(res);
+                }
+            }
+        }
+    });
+
+    let (base_url, stop_tx) = spawn_http_front(&mut tasks, cmd_tx.clone()).await;
+    let _ = update_keystore(&keystore, passphrase, |state| {
+        state.bind_trusted_origin(&base_url, true)?;
+        state.agent_id = Some(agent_id.clone());
+        state.device_id = Some(device_id.clone());
+        state.set_session(&base_url, "bba_sess_login_off".into(), future_exp);
+        Ok(())
+    })?;
+    let ks_before = fs::read(&keystore)?;
+
+    for args in [
+        vec![
+            "--server",
+            base_url.as_str(),
+            "--json",
+            "identity",
+            "login",
+            "x",
+            "--account",
+            "JaneDoe",
+        ],
+        vec![
+            "--server",
+            base_url.as_str(),
+            "--json",
+            "identity",
+            "login",
+            "x",
+            "--account",
+            "JaneDoe",
+            "--wait",
+        ],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .args(&args)
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HGY_KEYSTORE", &keystore)
+            .env("HGY_PASSPHRASE_FILE", &pass_file)
+            .output()
+            .await?;
+        assert_eq!(out.status.code(), Some(1), "args={args:?}");
+        assert!(out.stdout.is_empty());
+        let stderr_str = String::from_utf8_lossy(&out.stderr);
+        let err_json: Value = serde_json::from_str(stderr_str.trim())?;
+        assert_eq!(err_json["code"], "SERVICE_UNAVAILABLE");
+        assert_eq!(err_json["retryable"], false);
+        assert_eq!(err_json["hint"], "provider_not_configured");
+    }
+    let seen_starts = take_seen(&cmd_tx).await;
+    assert_eq!(seen_starts.len(), 2, "must make one POST per command only");
+    assert!(
+        seen_starts
+            .iter()
+            .all(|r| r.method == "POST" && r.target == "/v1/agents/me/identities/login")
+    );
+
+    for verb in ["approve", "refuse"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .args([
+                "--server",
+                &base_url,
+                "--json",
+                "identity",
+                verb,
+                attempt_hex,
+            ])
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HGY_KEYSTORE", &keystore)
+            .env("HGY_PASSPHRASE_FILE", &pass_file)
+            .output()
+            .await?;
+        assert_eq!(out.status.code(), Some(5), "verb={verb}");
+        assert!(out.stdout.is_empty());
+        let err_json: Value = serde_json::from_str(String::from_utf8_lossy(&out.stderr).trim())?;
+        assert_eq!(err_json["code"], "NOT_FOUND");
+    }
+    let seen_answers = take_seen(&cmd_tx).await;
+    assert_eq!(seen_answers.len(), 2);
+    assert!(seen_answers.iter().all(|r| r.method == "GET"
+        && r.target == format!("/v1/agents/me/identities/login/{attempt_hex}")));
+    assert_eq!(
+        fs::read(&keystore)?,
+        ks_before,
+        "failed unconfigured X commands must leave keystore unchanged"
+    );
+
+    let _ = stop_tx.send(()).await;
+    drop(cmd_tx);
+    while tasks.join_next().await.is_some() {}
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
