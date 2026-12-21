@@ -3308,6 +3308,10 @@
 						"path": "/api/schemas/upload-key-packages-response-dto/"
 					},
 					{
+						"label": "VerifiedIdentityDto",
+						"path": "/api/schemas/verified-identity-dto/"
+					},
+					{
 						"label": "VoteDirection",
 						"path": "/api/schemas/vote-direction/"
 					},
