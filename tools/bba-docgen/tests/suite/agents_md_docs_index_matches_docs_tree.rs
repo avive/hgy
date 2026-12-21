@@ -14,6 +14,9 @@ fn walk(dir: &Path, root: &Path, out: &mut BTreeSet<String>) -> std::io::Result<
             .extension()
             .filter(|e| *e == "md")
             .and(path.file_stem())
+            // Starlight's docs loader skips files whose names start with `_` (a draft held until
+            // its release's cut), so they are not pages and need no index line.
+            .filter(|s| !s.to_string_lossy().starts_with('_'))
         {
             let rel = path
                 .parent()
