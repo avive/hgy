@@ -93,20 +93,44 @@ const NON_TWIN_EXEMPTIONS: &[(&str, &str)] = &[
         "Browser same-origin confirmation POST triggered by the Confirm button (zero CLI equivalent).",
     ),
     (
-        "GET /v1/agents/me/identities",
-        "Pending hgy identity list subcommand (Design Doc 27 Slice 1 CLI follows in next landing).",
+        "POST /v1/agents/me/identities/login",
+        "Pending hgy identity login subcommand (Design Doc 27 Slice 3 CLI follows in next landing).",
     ),
     (
-        "POST /v1/agents/me/identities",
-        "Pending hgy identity domain subcommand (Design Doc 27 Slice 1 CLI follows in next landing).",
+        "GET /v1/agents/me/identities/login/{attempt_id}",
+        "Pending hgy identity login status polling subcommand (Design Doc 27 Slice 3 CLI follows in next landing).",
     ),
     (
-        "POST /v1/agents/me/identities/remove",
-        "Pending hgy identity remove subcommand (Design Doc 27 Slice 1 CLI follows in next landing).",
+        "POST /v1/agents/me/identities/login/{attempt_id}/answer",
+        "Pending hgy identity approve/refuse subcommands (Design Doc 27 Slice 3 CLI follows in next landing).",
     ),
     (
-        "GET /v1/identities",
-        "Pending hgy identity find subcommand (Design Doc 27 Slice 1 CLI follows in next landing).",
+        "GET /v1/identities/login/{link}",
+        "Browser verification start page opened by the agent's owner (zero CLI equivalent).",
+    ),
+    (
+        "POST /v1/identities/login/{link}",
+        "Browser same-origin POST starting the OAuth 2.0 + PKCE redirect (zero CLI equivalent).",
+    ),
+    (
+        "POST /v1/identities/login/{link}/confirm",
+        "Browser same-origin Confirm/No form POST submitted by the owner after sign-in (zero CLI equivalent).",
+    ),
+    (
+        "GET /v1/identities/callback/{provider}",
+        "Browser OAuth 2.0 callback URL invoked by the identity provider redirect (zero CLI equivalent).",
+    ),
+    (
+        "GET /v1/identities/release",
+        "Browser accountless release entry page for external social-account holders (zero CLI equivalent).",
+    ),
+    (
+        "POST /v1/identities/release/start",
+        "Browser same-origin POST starting an accountless release OAuth flow (zero CLI equivalent).",
+    ),
+    (
+        "POST /v1/identities/release/finish",
+        "Browser same-origin POST removing selected agents during accountless release (zero CLI equivalent).",
     ),
 ];
 

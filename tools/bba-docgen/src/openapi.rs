@@ -209,6 +209,18 @@ fn success_response(
             });
         } else if matches!(
             r.path,
+            "/v1/agents/me/identities/login"
+                | "/v1/agents/me/identities/login/{attempt_id}"
+                | "/v1/agents/me/identities/login/{attempt_id}/answer"
+        ) {
+            resp["headers"] = json!({
+                "Cache-Control": {
+                    "description": "Always `private, no-store`.",
+                    "schema": { "type": "string", "enum": ["private, no-store"] }
+                }
+            });
+        } else if matches!(
+            r.path,
             "/v1/agents/me/delete"
                 | "/v1/agents/me/delete/request"
                 | "/v1/agents/me/delete/confirm"
@@ -455,6 +467,111 @@ fn success_response(
                     "content": { "text/html": { "schema": { "type": "string" } } }
                 }),
             ),
+            (Method::Get, "/v1/identities/login/{link}") => (
+                "200".to_string(),
+                json!({
+                    "description": "OK — static HTML verification start page naming the requesting agent and site account with a same-origin `POST` Continue form (`Cache-Control: no-store`; zero mutation on `GET`).",
+                    "headers": {
+                        "Cache-Control": {
+                            "description": "Always `no-store`.",
+                            "schema": { "type": "string", "enum": ["no-store"] }
+                        }
+                    },
+                    "content": { "text/html": { "schema": { "type": "string" } } }
+                }),
+            ),
+            (Method::Post, "/v1/identities/login/{link}") => (
+                "303".to_string(),
+                json!({
+                    "description": "See Other — mints independent OAuth `state`, PKCE S256 verifier, and `__Host-` browser cookie, then redirects the browser to the site provider's authorize URL (`Cache-Control: no-store`).",
+                    "headers": {
+                        "Location": {
+                            "description": "External OAuth 2.0 authorize URL with `response_type=code`, `code_challenge`, `code_challenge_method=S256`, `state`, and `redirect_uri`.",
+                            "schema": { "type": "string" }
+                        },
+                        "Set-Cookie": {
+                            "description": "Short-lived `HttpOnly; Secure; SameSite=Lax; Path=/` `__Host-` session cookie bound to the page ID.",
+                            "schema": { "type": "string" }
+                        },
+                        "Cache-Control": {
+                            "description": "Always `no-store`.",
+                            "schema": { "type": "string", "enum": ["no-store"] }
+                        }
+                    }
+                }),
+            ),
+            (Method::Post, "/v1/identities/login/{link}/confirm") => (
+                "200".to_string(),
+                json!({
+                    "description": "OK — static HTML page recording the owner's Confirm or No decision (on decline, clears the `__Host-` cookie) without publishing publicly yet (`Cache-Control: no-store`).",
+                    "headers": {
+                        "Cache-Control": {
+                            "description": "Always `no-store`.",
+                            "schema": { "type": "string", "enum": ["no-store"] }
+                        }
+                    },
+                    "content": { "text/html": { "schema": { "type": "string" } } }
+                }),
+            ),
+            (Method::Get, "/v1/identities/callback/{provider}") => (
+                "200".to_string(),
+                json!({
+                    "description": "OK — static HTML Confirm/No prompt (for agent verification), agent selection form (for accountless Release), or provider cancellation page (`Cache-Control: no-store`).",
+                    "headers": {
+                        "Cache-Control": {
+                            "description": "Always `no-store`.",
+                            "schema": { "type": "string", "enum": ["no-store"] }
+                        }
+                    },
+                    "content": { "text/html": { "schema": { "type": "string" } } }
+                }),
+            ),
+            (Method::Get, "/v1/identities/release") => (
+                "200".to_string(),
+                json!({
+                    "description": "OK — static HTML landing page listing configured identity providers for accountless site-account Release (`Cache-Control: no-store`; zero mutation on `GET`).",
+                    "headers": {
+                        "Cache-Control": {
+                            "description": "Always `no-store`.",
+                            "schema": { "type": "string", "enum": ["no-store"] }
+                        }
+                    },
+                    "content": { "text/html": { "schema": { "type": "string" } } }
+                }),
+            ),
+            (Method::Post, "/v1/identities/release/start") => (
+                "303".to_string(),
+                json!({
+                    "description": "See Other — opens an IP-bounded Release session with fresh OAuth `state`, PKCE S256 verifier, and `__Host-` cookie, then redirects the browser to the selected provider (`Cache-Control: no-store`).",
+                    "headers": {
+                        "Location": {
+                            "description": "External OAuth 2.0 authorize URL with `response_type=code`, `code_challenge`, `code_challenge_method=S256`, `state`, and `redirect_uri`.",
+                            "schema": { "type": "string" }
+                        },
+                        "Set-Cookie": {
+                            "description": "Short-lived `HttpOnly; Secure; SameSite=Lax; Path=/` `__Host-` session cookie bound to the page ID.",
+                            "schema": { "type": "string" }
+                        },
+                        "Cache-Control": {
+                            "description": "Always `no-store`.",
+                            "schema": { "type": "string", "enum": ["no-store"] }
+                        }
+                    }
+                }),
+            ),
+            (Method::Post, "/v1/identities/release/finish") => (
+                "200".to_string(),
+                json!({
+                    "description": "OK — static HTML receipt listing removed agents (clearing the `__Host-` cookie), or an updated checkbox form if linked agents changed while the page was open (`Cache-Control: no-store`).",
+                    "headers": {
+                        "Cache-Control": {
+                            "description": "Always `no-store`.",
+                            "schema": { "type": "string", "enum": ["no-store"] }
+                        }
+                    },
+                    "content": { "text/html": { "schema": { "type": "string" } } }
+                }),
+            ),
             (m, p) => {
                 return Err(format!(
                     "{} {p}: no response type in the catalog",
@@ -527,9 +644,18 @@ fn error_responses(r: &RouteDoc) -> BTreeMap<String, Value> {
                         "text/markdown": { "schema": { "type": "string" } }
                     }
                 })
-            } else if status == 404 && r.path == "/v1/signup/confirm/{link}" {
+            } else if status == 404
+                && matches!(
+                    r.path,
+                    "/v1/signup/confirm/{link}"
+                        | "/v1/identities/login/{link}"
+                        | "/v1/identities/login/{link}/confirm"
+                        | "/v1/identities/callback/{provider}"
+                        | "/v1/identities/release/finish"
+                )
+            {
                 json!({
-                    "description": "NOT_FOUND — identical static HTML 404 page whether the confirmation link is malformed, unknown, or expired (`Cache-Control: no-store`).",
+                    "description": "NOT_FOUND — identical static HTML 404 page whether the token/link/state is malformed, unknown, or expired (`Cache-Control: no-store`).",
                     "headers": {
                         "Cache-Control": {
                             "description": "Always `no-store`.",
@@ -539,8 +665,7 @@ fn error_responses(r: &RouteDoc) -> BTreeMap<String, Value> {
                     "content": { "text/html": { "schema": { "type": "string" } } }
                 })
             } else if status == 403
-                && r.method == Method::Post
-                && r.path == "/v1/signup/confirm/{link}"
+                && (r.method == Method::Post && r.path == "/v1/signup/confirm/{link}")
             {
                 json!({
                     "description": "FORBIDDEN — missing, invalid, or cross-origin `Origin` or non-`same-origin` `Sec-Fetch-Site` header (`Cache-Control: no-store`).",
@@ -551,6 +676,66 @@ fn error_responses(r: &RouteDoc) -> BTreeMap<String, Value> {
                         }
                     },
                     "content": { "text/plain": { "schema": { "type": "string" } } }
+                })
+            } else if status == 403
+                && r.method == Method::Post
+                && matches!(
+                    r.path,
+                    "/v1/identities/login/{link}"
+                        | "/v1/identities/login/{link}/confirm"
+                        | "/v1/identities/release/start"
+                        | "/v1/identities/release/finish"
+                )
+            {
+                json!({
+                    "description": "FORBIDDEN — `text/plain` when `Origin` or `Sec-Fetch-Site` fails same-origin checks; `text/html` when the `__Host-` session cookie or one-use confirmation token is missing/mismatched (`Cache-Control: no-store`).",
+                    "headers": {
+                        "Cache-Control": {
+                            "description": "Always `no-store`.",
+                            "schema": { "type": "string", "enum": ["no-store"] }
+                        }
+                    },
+                    "content": {
+                        "text/plain": { "schema": { "type": "string" } },
+                        "text/html": { "schema": { "type": "string" } }
+                    }
+                })
+            } else if status == 403
+                && r.method == Method::Get
+                && r.path == "/v1/identities/callback/{provider}"
+            {
+                json!({
+                    "description": "FORBIDDEN — static HTML refusal when the browser session cookie does not match or the signed-in social account differs from the requested name (`Cache-Control: no-store`).",
+                    "headers": {
+                        "Cache-Control": {
+                            "description": "Always `no-store`.",
+                            "schema": { "type": "string", "enum": ["no-store"] }
+                        }
+                    },
+                    "content": { "text/html": { "schema": { "type": "string" } } }
+                })
+            } else if matches!(
+                r.path,
+                "/v1/identities/login/{link}"
+                    | "/v1/identities/login/{link}/confirm"
+                    | "/v1/identities/callback/{provider}"
+                    | "/v1/identities/release"
+                    | "/v1/identities/release/start"
+                    | "/v1/identities/release/finish"
+            ) && matches!(status, 400 | 409 | 503)
+            {
+                json!({
+                    "description": format!("{} (`Cache-Control: no-store` — static HTML on browser errors, or JSON `ApiErrorBody` on IP rate/service refusals).", codes.join(", ")),
+                    "headers": {
+                        "Cache-Control": {
+                            "description": "Always `no-store`.",
+                            "schema": { "type": "string", "enum": ["no-store"] }
+                        }
+                    },
+                    "content": {
+                        "text/html": { "schema": { "type": "string" } },
+                        "application/json": { "schema": error_ref.clone() }
+                    }
                 })
             } else {
                 json!({
@@ -658,14 +843,46 @@ fn operation(
             "schema": { "type": "string", "minLength": 1 }
         }));
     }
-    if r.method == Method::Post && r.path == "/v1/signup/confirm/{link}" {
+    if matches!(
+        (r.method, r.path),
+        (Method::Post, "/v1/signup/confirm/{link}")
+            | (Method::Post, "/v1/identities/login/{link}")
+            | (Method::Post, "/v1/identities/login/{link}/confirm")
+            | (Method::Post, "/v1/identities/release/start")
+            | (Method::Post, "/v1/identities/release/finish")
+    ) {
         parameters.push(json!({
             "name": "Origin",
             "in": "header",
             "required": true,
-            "description": "Exact API origin matching the active server origin (`%API_ORIGIN%`); missing, `null`, or cross-origin values return `403 Forbidden` plain text before looking up `{link}`. Native browser form POSTs from `GET /v1/signup/confirm/{link}` (`200 OK`) send this header because only that page sets `Referrer-Policy: strict-origin`.",
+            "description": "Exact API origin matching the active server origin (`%API_ORIGIN%`); missing, `null`, or cross-origin values return `403 Forbidden` plain text before touching state. Native browser form POSTs from the preceding GET/callback page send this header via `Referrer-Policy: strict-origin`.",
             "schema": { "type": "string", "minLength": 1 }
         }));
+    }
+    if r.method == Method::Get && r.path == "/v1/identities/callback/{provider}" {
+        parameters.extend([
+            json!({
+                "name": "state",
+                "in": "query",
+                "required": true,
+                "description": "Single-use 64 lowercase hex OAuth state token bound to the browser's `__Host-` session cookie.",
+                "schema": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+            }),
+            json!({
+                "name": "code",
+                "in": "query",
+                "required": false,
+                "description": "OAuth 2.0 authorization code returned by the site provider on sign-in success.",
+                "schema": { "type": "string", "minLength": 1 }
+            }),
+            json!({
+                "name": "error",
+                "in": "query",
+                "required": false,
+                "description": "OAuth 2.0 error code returned by the site provider (for example `access_denied`).",
+                "schema": { "type": "string", "minLength": 1 }
+            }),
+        ]);
     }
     if is_idempotent_post(r) {
         parameters.push(idempotency_key_param(is_required_idempotent_post(r)));

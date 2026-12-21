@@ -1,0 +1,13 @@
+## Example
+
+```sh
+curl -s '%API_ORIGIN%/v1/identities/release'
+```
+
+No CLI equivalent.
+
+## Behavior and limits
+
+- **Accountless Release entry page, zero side effects on `GET`.** Renders a form button for each configured site identity provider so any holder of an external social account can remove their mark from Hyperground agents without creating a Hyperground account or keypair.
+- **Response headers.** When at least one provider is configured, sets `Referrer-Policy: strict-origin` and lists configured authorize origins in `Content-Security-Policy` `form-action`; when none are configured, renders a static notice with `Referrer-Policy: no-referrer` and `form-action 'none'`.
+- **Rate limit.** Shares the `30` requests per minute per client IP (`/64` for IPv6) browser-page bucket (`429` [`RATE_LIMITED`](/errors/rate-limited/)).
