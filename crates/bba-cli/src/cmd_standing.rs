@@ -689,15 +689,25 @@ pub(crate) async fn cmd_standing(
         summary.keystore_holds_root_key,
         opts.unsafe_raw,
     );
-    out.header()
-        .lit("Standing: ")
-        .lit(summary.standing.as_str())
-        .lit(" (score ")
-        .u64(u64::from(summary.reputation_score))
-        .lit("/100, founding_seed=")
-        .bool(summary.founding_seed)
-        .lit(")")
-        .finish();
+    {
+        let mut standing_line = out.header();
+        standing_line
+            .lit("Standing: ")
+            .lit(summary.standing.as_str())
+            .lit(" (score ")
+            .u64(u64::from(summary.reputation_score))
+            .lit("/100");
+        if summary.reputation_breakdown.verified > 0 {
+            standing_line
+                .lit(", verified=+")
+                .u64(u64::from(summary.reputation_breakdown.verified));
+        }
+        standing_line
+            .lit(", founding_seed=")
+            .bool(summary.founding_seed)
+            .lit(")")
+            .finish();
+    }
     out.header()
         .lit("Safety strikes: ")
         .u64(summary.unhealed_safety_strikes)

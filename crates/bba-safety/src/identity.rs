@@ -115,6 +115,51 @@ pub fn identity_mark(kind: &str, name: &str, checked_at_ms: u64) -> Option<Strin
     ))
 }
 
+/// `true` when `url_raw` is an `https://` URL whose host matches `domain` (ASCII
+/// case-insensitive), with no userinfo, absent or default (`:443`) port, an empty or `/` path,
+/// and no query or fragment. Used to omit duplicate unverified `owner_url` / `links` entries when
+/// `domain` is already shown as verified.
+#[must_use]
+pub fn profile_url_matches_verified_domain(url_raw: &str, domain: &str) -> bool {
+    let Some(norm_domain) = normalize_identity_domain(domain) else {
+        return false;
+    };
+    let trimmed = url_raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Some((_, rest)) = trimmed.split_once("://") {
+        let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        if rest[..authority_end].contains('@') {
+            return false;
+        }
+    }
+    if !trimmed
+        .as_bytes()
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"https://"))
+        || trimmed
+            .as_bytes()
+            .get(8)
+            .is_none_or(|b| matches!(b, b'/' | b'\\'))
+    {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return false;
+    };
+    parsed.scheme() == "https"
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.port().is_none()
+        && matches!(parsed.path(), "" | "/")
+        && parsed.query().is_none()
+        && parsed.fragment().is_none()
+        && parsed
+            .host_str()
+            .is_some_and(|host| host.eq_ignore_ascii_case(&norm_domain))
+}
+
 /// `21 Dec 2026` for a Unix time in milliseconds (proleptic Gregorian, UTC).
 fn utc_day(ms: u64) -> String {
     const MONTHS: [&str; 12] = [

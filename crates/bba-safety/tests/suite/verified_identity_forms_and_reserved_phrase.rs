@@ -4,7 +4,8 @@
 use bba_safety::{
     MAX_IDENTITY_DOMAIN_BYTES, ProfileValidationError, contains_verified_by_hg, identity_mark,
     identity_txt_name, identity_txt_value, identity_url, is_valid_identity_name,
-    normalize_identity_domain, normalize_x_username, sanitize_profile_single_line,
+    normalize_identity_domain, normalize_x_username, profile_url_matches_verified_domain,
+    sanitize_profile_single_line,
 };
 
 #[test]
@@ -135,4 +136,49 @@ fn no_profile_field_may_carry_the_reserved_words() {
     for fine in ["Verified buyer", "unverified by hgtv", "Acme, on hg", ""] {
         assert!(!contains_verified_by_hg(fine), "{fine:?}");
     }
+}
+
+#[test]
+fn verified_domain_url_dedup_matches_only_https_root_without_port_userinfo_query_or_fragment() {
+    for matching in [
+        "https://acme.com",
+        "https://acme.com/",
+        "HTTPS://ACME.COM/",
+        "https://acme.com:443/",
+        "https://acme.com:443",
+    ] {
+        assert!(
+            profile_url_matches_verified_domain(matching, "acme.com"),
+            "{matching:?} should match acme.com"
+        );
+    }
+    for non_matching in [
+        "",
+        "http://acme.com/",
+        "https://acme.com/about",
+        "https://acme.com/?ref=x",
+        "https://acme.com/?",
+        "https://acme.com/#team",
+        "https://acme.com/#",
+        "https://shop.acme.com/",
+        "https://acme.com:8443/",
+        "https://user@acme.com/",
+        "https://@acme.com/",
+        "https:///acme.com/",
+        "https://acme.com./",
+        "https://x.com/avive",
+    ] {
+        assert!(
+            !profile_url_matches_verified_domain(non_matching, "acme.com"),
+            "{non_matching:?} must not match acme.com"
+        );
+    }
+    assert!(!profile_url_matches_verified_domain(
+        "https://127.0.0.1/",
+        "127.0.0.1"
+    ));
+    assert!(!profile_url_matches_verified_domain(
+        "https://acme.com/",
+        "not_a_domain"
+    ));
 }

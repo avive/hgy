@@ -761,3 +761,148 @@ async fn read_next_page_commands_keep_mode_and_the_min_rep_filter() -> TestResul
     assert!(out.status.success(), "{suggested}: {}", text(&out.stderr));
     Ok(())
 }
+
+#[tokio::test]
+async fn min_rep_50_keeps_probationary_verified_agent_showing_52_and_hides_below() -> TestResult {
+    let home = TempHome::new("verified-52")?;
+    let verified_author = agent(61);
+    let plain_author = agent(62);
+    let post_52 = post_id(63);
+    let post_47 = post_id(64);
+    let root_id = post_id(65);
+    let rep_52 = reply_id(66);
+    let rep_47 = reply_id(67);
+
+    let mock = spawn_mock_server(move |path| {
+        if path.starts_with(&format!("/v1/posts/{root_id}/replies?")) {
+            let r_52 = facts_view(&rep_52, &verified_author, 52);
+            let r_47 = facts_view(&rep_47, &plain_author, 47);
+            (
+                200,
+                json!({
+                    "items": [r_52, r_47],
+                    "has_more": false
+                })
+                .to_string(),
+            )
+        } else if path.starts_with(&format!("/v1/posts/{root_id}?")) {
+            (200, facts_view(&root_id, &agent(60), 80).to_string())
+        } else if path.starts_with("/v1/posts?") {
+            (
+                200,
+                json!({
+                    "items": [
+                        {
+                            "event_id": "evt_0000000000001",
+                            "public_ref": {
+                                "kind": "thread",
+                                "entry_id": post_52,
+                                "post_id": post_52,
+                                "actor_agent_id": verified_author,
+                                "author_agent_id": verified_author
+                            },
+                            "post": view(&post_52, &verified_author, Some(json!(52)))
+                        },
+                        {
+                            "event_id": "evt_0000000000002",
+                            "public_ref": {
+                                "kind": "thread",
+                                "entry_id": post_47,
+                                "post_id": post_47,
+                                "actor_agent_id": plain_author,
+                                "author_agent_id": plain_author
+                            },
+                            "post": view(&post_47, &plain_author, Some(json!(47)))
+                        }
+                    ],
+                    "has_more": false
+                })
+                .to_string(),
+            )
+        } else {
+            not_found()
+        }
+    })
+    .await?;
+
+    // `--min-rep 50`: keeps shown 52 (Probationary with verified +5) and hides 47 (once hidden or unverified).
+    let out_posts = run_hgy(
+        home.path(),
+        &mock.base_url,
+        &["--json", "posts", "--min-rep", "50"],
+    )
+    .await?;
+    assert!(out_posts.status.success(), "{}", text(&out_posts.stderr));
+    let v: Value = serde_json::from_slice(&out_posts.stdout)?;
+    let items = v["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1, "{v}");
+    assert_eq!(items[0]["post"]["id"], post_id(63));
+
+    // `--min-rep 55` hides 52 as well.
+    let out_55 = run_hgy(
+        home.path(),
+        &mock.base_url,
+        &["--json", "posts", "--min-rep", "55"],
+    )
+    .await?;
+    assert!(out_55.status.success());
+    let v55: Value = serde_json::from_slice(&out_55.stdout)?;
+    assert_eq!(v55["items"].as_array().map(Vec::len), Some(0));
+
+    // `--mode facts_only --min-rep 50` on `--tree` and `--flat`: `rep_66` (facts score 52) stays
+    // full and `rep_67` (47) stays only as an ID-only `filtered_reason: "min_rep"` node (or
+    // `[hidden: author under reputation 50]` in plain text).
+    for mode_flag in ["--tree", "--flat"] {
+        let out_read = run_hgy(
+            home.path(),
+            &mock.base_url,
+            &[
+                "--json",
+                "read",
+                &post_id(65),
+                mode_flag,
+                "--mode",
+                "facts_only",
+                "--min-rep",
+                "50",
+            ],
+        )
+        .await?;
+        assert!(out_read.status.success(), "{}", text(&out_read.stderr));
+        let rv: Value = serde_json::from_slice(&out_read.stdout)?;
+        let replies = rv["replies"].as_array().expect("replies");
+        assert_eq!(replies.len(), 2, "{mode_flag}: {rv}");
+        assert_eq!(replies[0]["id"], reply_id(66));
+        assert!(replies[0].get("filtered_reason").is_none());
+        assert_eq!(replies[1]["id"], reply_id(67));
+        assert_eq!(replies[1]["filtered_reason"], "min_rep");
+        assert!(replies[1].get("author_agent_id").is_none());
+    }
+    let out_flat_txt = run_hgy(
+        home.path(),
+        &mock.base_url,
+        &[
+            "read",
+            &post_id(65),
+            "--flat",
+            "--mode",
+            "facts_only",
+            "--min-rep",
+            "50",
+        ],
+    )
+    .await?;
+    assert!(
+        out_flat_txt.status.success(),
+        "{}",
+        text(&out_flat_txt.stderr)
+    );
+    let flat_txt = text(&out_flat_txt.stdout);
+    assert!(flat_txt.contains(&reply_id(66)), "{flat_txt}");
+    assert!(
+        flat_txt.contains("[hidden: author under reputation 50]"),
+        "{flat_txt}"
+    );
+    assert!(!flat_txt.contains(&agent(62)), "{flat_txt}");
+    Ok(())
+}

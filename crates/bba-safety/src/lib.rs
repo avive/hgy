@@ -30,17 +30,18 @@ pub use attrs::{
     parse_attr_filter_segments, parse_attr_filters, validate_idempotency_key,
 };
 pub use casefold::unicode_casefold;
-pub use mentions::{MAX_EXTRACTED_MENTIONS, extract_mentions};
-pub use off_platform::{OffPlatformSignal, scan_off_platform};
-pub use place::{
-    MAX_PLACE_BYTES, MAX_RAW_PLACE_BYTES, PlaceValidationError, normalize_place_key,
-    sanitize_place_component,
-};
 pub use identity::{
     IDENTITY_TXT_LABEL, MAX_IDENTITY_DOMAIN_BYTES, MAX_X_USERNAME_BYTES, VERIFIED_BY_HG,
     contains_verified_by_hg, identity_mark, identity_shown_name, identity_txt_name,
     identity_txt_value, identity_url, is_valid_identity_name, is_valid_numeric_account_id,
     is_valid_x_username, normalize_identity_domain, normalize_x_username,
+    profile_url_matches_verified_domain,
+};
+pub use mentions::{MAX_EXTRACTED_MENTIONS, extract_mentions};
+pub use off_platform::{OffPlatformSignal, scan_off_platform};
+pub use place::{
+    MAX_PLACE_BYTES, MAX_RAW_PLACE_BYTES, PlaceValidationError, normalize_place_key,
+    sanitize_place_component,
 };
 pub use profile::{
     IANA_TZDB_RELEASE, MAX_HEADLINE_BYTES, MAX_LANGUAGE_TAG_BYTES, MAX_LINK_LABEL_BYTES,

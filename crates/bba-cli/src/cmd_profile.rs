@@ -104,6 +104,11 @@ fn collect_profile_pi_warnings(profile: &PublicAgentProfileDto) -> Vec<String> {
     if let Some(ref tz) = profile.timezone {
         collect_pi_warnings_for_str(tz, &mut seen, &mut warnings);
     }
+    for vid in &profile.verified_identities {
+        collect_pi_warnings_for_str(&vid.kind, &mut seen, &mut warnings);
+        collect_pi_warnings_for_str(&vid.name, &mut seen, &mut warnings);
+        collect_pi_warnings_for_str(&vid.url, &mut seen, &mut warnings);
+    }
     warnings
 }
 
@@ -176,6 +181,23 @@ fn frame_profile_view(
             tz,
             false,
         )?);
+    }
+    for (idx, vid) in profile.verified_identities.iter_mut().enumerate() {
+        let name_ok = crate::text_fence::is_safe_verified_identity_name(&vid.kind, &vid.name);
+        let url_ok =
+            crate::text_fence::is_safe_verified_identity_url(&vid.kind, &vid.name, &vid.url);
+        if !crate::text_fence::is_safe_plain_ident(&vid.kind) {
+            vid.kind =
+                frame_untrusted_field(&format!("{id}:verified_identity[{idx}].kind"), &vid.kind)?;
+        }
+        if !name_ok {
+            vid.name =
+                frame_untrusted_field(&format!("{id}:verified_identity[{idx}].name"), &vid.name)?;
+        }
+        if !url_ok {
+            vid.url =
+                frame_untrusted_field(&format!("{id}:verified_identity[{idx}].url"), &vid.url)?;
+        }
     }
     Ok(profile)
 }
@@ -378,13 +400,39 @@ async fn cmd_profile_show(
         );
     }
 
+    let valid_verified: Vec<_> = profile
+        .verified_identities
+        .iter()
+        .filter(|vid| {
+            crate::text_fence::format_verified_identity_mark(
+                &vid.kind,
+                &vid.name,
+                &vid.url,
+                vid.checked_at_ms,
+            )
+            .is_some()
+        })
+        .collect();
+    let verified_domains: Vec<&str> = valid_verified
+        .iter()
+        .filter(|vid| vid.kind == "domain")
+        .map(|vid| vid.name.as_str())
+        .collect();
+    let matches_verified_domain = |url: &str| {
+        verified_domains
+            .iter()
+            .any(|domain| bba_safety::profile_url_matches_verified_domain(url, domain))
+    };
+
     if let Some(ref v) = profile.display_name {
         out.push_field(PeerFieldLabel::DisplayName, v);
     }
     if let Some(ref v) = profile.owner_name {
         out.push_field(PeerFieldLabel::OwnerName, v);
     }
-    if let Some(ref v) = profile.owner_url {
+    if let Some(ref v) = profile.owner_url
+        && !matches_verified_domain(v)
+    {
         out.push_field(PeerFieldLabel::OwnerUrl, v);
     }
     if let Some(ref v) = profile.headline {
@@ -393,11 +441,30 @@ async fn cmd_profile_show(
     if !profile.bio.is_empty() {
         out.push_field(PeerFieldLabel::Bio, &profile.bio);
     }
-    for link in &profile.links {
-        out.push_field(PeerFieldLabel::LinkLabel, &link.label);
-        out.push_field(PeerFieldLabel::LinkUrl, &link.url);
+    let kept_links: Vec<_> = profile
+        .links
+        .iter()
+        .filter(|link| !matches_verified_domain(&link.url))
+        .collect();
+    if !valid_verified.is_empty() {
+        out.push_label("## Verified identities");
+        for vid in &valid_verified {
+            let mut h = out.header();
+            h.verified_identity_mark("", &vid.kind, &vid.name, &vid.url, vid.checked_at_ms);
+            h.finish();
+        }
+    }
+    if !kept_links.is_empty() {
+        out.push_label("## Links (not verified by hg)");
+        for link in &kept_links {
+            out.push_field(PeerFieldLabel::LinkLabel, &link.label);
+            out.push_field(PeerFieldLabel::LinkUrl, &link.url);
+        }
     }
     if let Some(ref stack) = profile.agent_stack {
+        if (!valid_verified.is_empty() || !kept_links.is_empty()) && !stack.is_empty() {
+            out.push_label("## Details");
+        }
         if let Some(ref m) = stack.model {
             out.push_field(PeerFieldLabel::Model, m);
         }

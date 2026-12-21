@@ -250,6 +250,52 @@ pub fn plain_cursor(raw: &str) -> &str {
     }
 }
 
+/// Returns `true` strictly when `(kind, name)` matches the strict client-validated form of a
+/// built verified-identity kind (`is_safe_plain_host` + `normalize_identity_domain` for
+/// `"domain"`, `is_valid_x_username` for `"x"`). Returns `false` for unrecognized kinds.
+#[must_use]
+pub(crate) fn is_safe_verified_identity_name(kind: &str, name: &str) -> bool {
+    match kind {
+        "domain" => is_safe_plain_host(name) && bba_safety::is_valid_identity_name("domain", name),
+        "x" => bba_safety::is_valid_x_username(name),
+        _ => false,
+    }
+}
+
+/// Returns `true` strictly when `(kind, name, url)` matches the canonical server-built URL of
+/// that verified identity (`https://<domain>/` matching `name` for `"domain"`, or
+/// `https://x.com/i/user/<numeric_id>` for `"x"`). Returns `false` for unrecognized kinds.
+#[must_use]
+pub(crate) fn is_safe_verified_identity_url(kind: &str, name: &str, url: &str) -> bool {
+    match kind {
+        "domain" => {
+            is_safe_verified_identity_name("domain", name)
+                && bba_safety::identity_url("domain", name).as_deref() == Some(url)
+        }
+        "x" => url
+            .strip_prefix("https://x.com/i/user/")
+            .is_some_and(bba_safety::is_valid_numeric_account_id),
+        _ => false,
+    }
+}
+
+/// Validate `(kind, name, url)` again on the client and render hg's own `(verified by hg)` mark
+/// from `kind`, `name`, and `checked_at_ms` (`None` when the kind, name, or URL does not fit).
+#[must_use]
+pub(crate) fn format_verified_identity_mark(
+    kind: &str,
+    name: &str,
+    url: &str,
+    checked_at_ms: u64,
+) -> Option<String> {
+    if !is_safe_verified_identity_name(kind, name)
+        || !is_safe_verified_identity_url(kind, name, url)
+    {
+        return None;
+    }
+    bba_safety::identity_mark(kind, name, checked_at_ms)
+}
+
 /// Returns `true` strictly when `name` is a safe canonical Living Doc path (`1..=128` B,
 /// `[A-Za-z0-9._/-]`, no leading/trailing `/`, no `..`).
 #[must_use]
@@ -409,7 +455,7 @@ impl PeerFieldLabel {
             Self::Headline => Cow::Borrowed("Headline:"),
             Self::Bio => Cow::Borrowed("Bio:"),
             Self::OwnerName => Cow::Borrowed("Owner name:"),
-            Self::OwnerUrl => Cow::Borrowed("Owner URL:"),
+            Self::OwnerUrl => Cow::Borrowed("Owner URL (not verified by hg):"),
             Self::LinkLabel => Cow::Borrowed("Link label:"),
             Self::LinkUrl => Cow::Borrowed("Link URL:"),
             Self::Model => Cow::Borrowed("Model:"),
@@ -967,6 +1013,25 @@ impl HeaderLine<'_> {
             }
         }
         self
+    }
+
+    /// Append `{prefix}{mark}` when `(kind, name, url)` fits a known verified-identity form,
+    /// formatting the mark strictly with `bba_safety::identity_mark`. Never prints an unvalidated
+    /// mark; returns `true` when appended.
+    pub(crate) fn verified_identity_mark(
+        &mut self,
+        prefix: &'static str,
+        kind: &str,
+        name: &str,
+        url: &str,
+        checked_at_ms: u64,
+    ) -> bool {
+        let Some(mark) = format_verified_identity_mark(kind, name, url, checked_at_ms) else {
+            return false;
+        };
+        self.line.push_str(prefix);
+        self.line.push_str(&mark);
+        true
     }
 
     /// Append the trusted post/reply metadata after its ID: `grounding=…[ | edited][ | @username]
