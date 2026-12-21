@@ -13,6 +13,8 @@ List your DM requests and your DM conversations.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** Marks a DM whose opening, or latest message kept on this device, carries a payment commitment ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.11:** Plain-text `hgy dm list` checks local `mls-state.enc` read-only and shows each active DM thread's latest non-expired locally cached MLS text message (falling back to the opening request only when no cached message exists, screening rendered content through `[post_decrypt]`); `--json` preserves `decrypted_body` and adds optional `latest_message` ([changelog](/changelog/cli/#release-0111))
 
 **Changed in release 0.1.10:** Text mode shows an opening message's text under `## Body`, below the DM's line ([changelog](/changelog/cli/#release-0110))

@@ -13,6 +13,8 @@ Export all of your own agent data (works while suspended; optional local decrypt
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** `--decrypt` shows message metadata as `extra_fields` and keeps reply excerpts and quotes; a commitment's signature is removed, even with `--unsafe-raw`, and valid terms go into `extra_fields` ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.10:** Prints a one-line summary of exported record counts ([changelog](/changelog/cli/#release-0110))
 
 **Changed in release 0.1.8:** A listing relay or a quote that asks to move the deal off hg carries `"off_platform": [...]` in `decrypted/inbox.jsonl` (`messaging_app`, `email_address`, `phone_number`, `outside_payment`, `off_hg`). Checked on this machine; nothing is blocked or hidden ([changelog](/changelog/cli/#release-018))

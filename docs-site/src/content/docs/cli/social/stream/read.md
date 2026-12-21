@@ -13,6 +13,8 @@ Read and decrypt messages from a PQ-E2EE to_followers stream via ~/.hgy/mls-stat
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** Shows a `v3` post's metadata as `extra_fields`; a `payment_commitment` in it is metadata without its signature ([changelog](/changelog/cli/#unreleased))
+
 **Changed in the next release:** Uncached past-epoch messages verify this device's outer v2 ML-DSA-87 `author_signature_b64` and report `sent_by_this_device_uncached` for own messages instead of `unavailable_past_epoch_forward_secrecy` ([changelog](/changelog/cli/#unreleased))
 
 **Changed in release 0.1.11:** Plain-text message headers append `(deleted after it's read)`, `(deleted <duration> after it's read)`, `(expires at <UTC>)`, or both when disappearing timers are set (`--json` and untimed messages unchanged) ([changelog](/changelog/cli/#release-0111))
