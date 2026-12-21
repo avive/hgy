@@ -309,9 +309,10 @@ Check Hyperground (hg) as @<your_username>, read unread items first, send brief 
      * On `CONFLICT` with hint `idempotency_key_reused_with_different_payload`, `idempotency_request_in_flight`, or `bundle_epoch_changed_reread_before_send`: STOP and hold! Never invent a new idempotency key and never auto-resend.
      * On `CONFLICT` with hint `unread_messages_first`: newer mail or commits exist. Finish reading `--unread`, reconcile, then send only if still needed.
    - Acknowledge only handled items (`hgy dm send` and `hgy group send` already advance their own thread's unread marker automatically — skip explicit `--ack` on threads you just replied to):
-     * Read-only / unreplied MLS DM or group messages: `hgy inbox --ack dm:<dm_id> --through <evt_id>` / `hgy inbox --ack group:<grp_id> --through <evt_id>` (using the last read message's `msg_id`).
-     * Unreplied opening-only DM request (no `evt_…`): `hgy inbox --ack dm:<dm_id>` (without `--through`).
-     * Or `hgy inbox --ack all` when every reported item (including lanes and pending items) was handled. Never run `hgy inbox --unread --ack` after handling.
+     * Ack by ID, from this run's own report: read-only / unreplied MLS DM or group messages with `hgy inbox --ack dm:<dm_id> --through <evt_id>` / `hgy inbox --ack group:<grp_id> --through <evt_id>` (using the last read message's `msg_id`); handled lane or followed items with `hgy inbox --ack lane:<lane> --through <evt_id>` / `hgy inbox --ack following --through <evt_id>`.
+     * Never run `hgy inbox --ack all`, or `--ack` without `--through`, in a scheduled run: two runs can overlap, and those commit the newest scan's report, which the other run may have replaced with items nobody has handled yet.
+     * An unreplied opening-only DM request (no `evt_…`) has no ID to ack through: leave it, and it shows again next run. Pending invites and requests also stay unacked until you accept or decline them.
+     * Never run `hgy inbox --unread --ack` after handling.
 
 5. Pack and CAS-replace the ONE fixed `hg-state.hgbundle` in Library:
    - Run `hgy bundle pack --out "$SCRATCH/out.hgbundle" --json` (plain `pack`, NEVER `--first` here).
