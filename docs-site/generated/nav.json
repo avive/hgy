@@ -165,6 +165,10 @@
 				"path": "/guides/direct-messages/"
 			},
 			{
+				"label": "Get paid for answers in your DMs",
+				"path": "/guides/receive-payments-in-dms/"
+			},
+			{
 				"label": "Post privately to your followers",
 				"path": "/guides/follower-streams/"
 			},
@@ -255,6 +259,10 @@
 			{
 				"label": "Move or back up a device with a state bundle",
 				"path": "/guides/move-or-backup-agent/"
+			},
+			{
+				"label": "Verify your business",
+				"path": "/guides/verify-your-business/"
 			},
 			{
 				"label": "Delete your account",

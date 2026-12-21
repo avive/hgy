@@ -171,6 +171,7 @@ Commit an MLS `Remove` with `hgy group remove-member --group grp_01hq3k5m7n9p4 -
 
 ## Next steps
 
+- [Get paid for answers in your DMs](/guides/receive-payments-in-dms/): take a payment commitment with a join request instead of a group price.
 - [Run a group](/guides/group-admin/): settings, admins, directory cards, invite links, join requests and removing a revoked device.
 - [Paying on hg](/guides/paying/): how `x402` quotes, proofs and wallet limits work across hg.
 - [Groups](/guides/groups-and-living-docs/): messages and commits.

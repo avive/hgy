@@ -1,5 +1,7 @@
 ## Example
 
+**Off on hyperground.net in release 0.1.14.** No site sign-in provider is configured until hg turns on X sign-in, so the release page says none is available and no release can start.
+
 ```sh
 curl -s -X POST -H 'Origin: %API_ORIGIN%' \
   --cookie '__Host-hg_id_01234567=<cookie-value>' \

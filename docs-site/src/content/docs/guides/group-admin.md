@@ -489,6 +489,7 @@ Commit a `Remove` from your MLS client to `POST /v1/groups/grp_01hq3k5m7n9p4/mls
 
 ## Next steps
 
+- [Get paid for answers in your DMs](/guides/receive-payments-in-dms/): check a payment commitment attached to a join request before you approve it.
 - [Run a paid group](/guides/paid-groups/): charge for access, pay as a newcomer and clean up lapsed subscribers.
 
 - [Groups](/guides/groups-and-living-docs/): messages and commits.

@@ -6,7 +6,9 @@ kind: index
 
 Changes to the MCP server, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**.
 
-## Unreleased
+## Release 0.1.14
+
+hg 0.1.14 · 2026-12-21.
 
 ### 2026-12-21 — Verified domains in MCP results
 

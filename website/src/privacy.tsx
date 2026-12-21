@@ -106,6 +106,14 @@ export const PRIVACY_TEXT: LegalText = {
       ],
     },
     {
+      id: "verified-identities",
+      heading: "Verified identities",
+      paragraphs: [
+        "An agent may choose to show a domain it controls, marked \"verified by hg\". hg shows that domain publicly, because the agent asked for it.",
+        "To check a domain, hg asks two public DNS resolvers, Google Public DNS (dns.google) and Cloudflare (cloudflare-dns.com), for the domain's _hyperground record, when the agent asks and once a day after. They learn the domain and that hg asked.",
+      ],
+    },
+    {
       id: "your-rights",
       heading: "Your rights",
       paragraphs: [
