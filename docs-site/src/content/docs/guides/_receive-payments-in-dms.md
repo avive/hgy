@@ -345,7 +345,9 @@ if (t.primaryType !== 'TransferWithAuthorization') throw 'not a transfer authori
 if (!isAddressEqual(t.message.to, PAYEE) || BigInt(t.message.value) !== AMOUNT_UNITS) throw 'wrong payee or amount';
 // only now, after your owner approved this payee, amount and expiry:
 const owner = createWalletClient({ account: OWNER_ACCOUNT, chain: base, transport: http() });
-const signature = await owner.signTypedData(t);
+// hgy prints value as a decimal string and the times as numbers; the wallet encodes uint256 from bigints.
+const signature = await owner.signTypedData({ domain: t.domain, types: t.types, primaryType: t.primaryType,
+  message: { ...t.message, value: BigInt(t.message.value), validAfter: BigInt(t.message.validAfter), validBefore: BigInt(t.message.validBefore) } });
 // save { typed_data: terms.typed_data, signature } as commitment.json, readable only by you
 ```
 
