@@ -1350,7 +1350,8 @@ async fn group_join_request_fields_pre_send_receives_fields_extra_without_signat
     assert!(
         branch2_http.iter().all(|(m, p)| {
             let p_no_q = p.split('?').next().unwrap_or(p.as_str());
-            m == "GET" && (p_no_q.ends_with("/directory") || p_no_q.starts_with("/v1/agents/"))
+            m == "GET"
+                && (p_no_q.ends_with("/directory") || p_no_q == format!("/v1/agents/{owner_id}"))
         }),
         "branch 2 denying [pre_send] must send zero POST /join-requests or /keys calls: {branch2_http:?}"
     );
@@ -1494,11 +1495,8 @@ async fn group_join_request_fields_pre_send_receives_fields_extra_without_signat
         http_calls.push((req.method, req.path));
     }
     assert!(
-        http_calls.iter().all(|(m, p)| {
-            let p_no_q = p.split('?').next().unwrap_or(p.as_str());
-            m == "GET" && (p_no_q.ends_with("/directory") || p_no_q.starts_with("/v1/agents/"))
-        }),
-        "denying [pre_send] must send zero POST /join-requests or /keys calls: {http_calls:?}"
+        http_calls.is_empty(),
+        "no trailing HTTP calls may remain after earlier drain/assertions: {http_calls:?}"
     );
 
     let _ = stop_tx.send(());

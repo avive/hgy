@@ -175,7 +175,6 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
     self_agent_id: &str,
     self_device_id: &str,
     post_decrypt_cfg: Option<&PostDecryptHookConfig>,
-    session_opt: Option<crate::mls_sync::MlsSession>,
     dm_filter: Option<&str>,
     sent: bool,
     show_all: bool,
@@ -346,10 +345,21 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
     }
 
     // 2. Locally cached DM messages and kept `hook_deferred` messages
+    struct LocalDmPayload {
+        dm_id: String,
+        channel_id: String,
+        msg_id: String,
+        sender_agent_id: String,
+        created_at_ms: u64,
+        raw_payload_bytes: Zeroizing<Vec<u8>>,
+    }
+
     let mut locally_accounted_ids_by_group: HashMap<String, BTreeSet<String>> = HashMap::new();
     let mut local_undecrypted_by_group: HashMap<String, BTreeSet<String>> = HashMap::new();
     let mut local_wm_by_group: HashMap<String, u64> = HashMap::new();
-    if let Some(session) = session_opt {
+    let mut local_bodies_by_group: HashMap<String, BTreeMap<String, String>> = HashMap::new();
+    let mut local_candidates: Vec<LocalDmPayload> = Vec::new();
+    if let Some(session) = crate::mls_sync::MlsSession::open_if_exists(opts, ks, pass)? {
         state.unpinned_all = session
             .state
             .commitment_cache_pins
@@ -375,17 +385,6 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
             }
         }
 
-        struct LocalDmPayload {
-            dm_id: String,
-            channel_id: String,
-            msg_id: String,
-            sender_agent_id: String,
-            created_at_ms: u64,
-            raw_payload_bytes: Zeroizing<Vec<u8>>,
-        }
-
-        let mut local_bodies_by_group: HashMap<String, BTreeMap<String, String>> = HashMap::new();
-        let mut local_candidates: Vec<LocalDmPayload> = Vec::new();
         let mut seen_event_ids: BTreeSet<String> = BTreeSet::new();
 
         for cached in session.state.cached_messages.values() {
@@ -520,76 +519,75 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
             }
         }
 
-        // Release `.bba-mls-state.lock` promptly before running any follow-up network requests
-        // (`whats-new` / `unread-meta` / join requests / `[post_decrypt]`).
+        // Release `.bba-mls-state.lock` BEFORE running any follow-up network requests
+        // (`GET /v1/agents/{self}`, `whats-new`, `unread-meta`, join requests) or `[post_decrypt]`.
         drop(session);
+    }
 
-        for item in local_candidates {
-            match decode_mls_application_payload_tolerant(&item.raw_payload_bytes) {
-                Ok(DecodedMlsPayloadOutcome::Supported(d)) => {
-                    let MlsDecodedKind::Message(msg) = &d.payload else {
-                        continue;
-                    };
-                    let Some(Ok(ref pc)) = msg.payment_commitment else {
-                        continue;
-                    };
-                    if !show_all && pc.valid_before.saturating_mul(1_000) <= now_ms {
-                        continue;
-                    }
-                }
-                Ok(DecodedMlsPayloadOutcome::UnsupportedVersion { .. }) => {
-                    state.incomplete = true;
+    for item in local_candidates {
+        match decode_mls_application_payload_tolerant(&item.raw_payload_bytes) {
+            Ok(DecodedMlsPayloadOutcome::Supported(d)) => {
+                let MlsDecodedKind::Message(msg) = &d.payload else {
+                    continue;
+                };
+                let Some(Ok(ref pc)) = msg.payment_commitment else {
+                    continue;
+                };
+                if !show_all && pc.valid_before.saturating_mul(1_000) <= now_ms {
                     continue;
                 }
-                Err(_) => continue,
             }
+            Ok(DecodedMlsPayloadOutcome::UnsupportedVersion { .. }) => {
+                state.incomplete = true;
+                continue;
+            }
+            Err(_) => continue,
+        }
 
-            let self_wallet =
-                resolve_self_wallet_lazy(&mut state.self_wallet_cache, client, ks).await;
-            let empty_bodies = BTreeMap::new();
-            let bodies = local_bodies_by_group
-                .get(&item.channel_id)
-                .unwrap_or(&empty_bodies);
-            let rendered = render_inbound_mls_payload_tolerant(
-                &item.msg_id,
-                &item.raw_payload_bytes,
-                bodies,
-                InboundRenderOptions {
-                    is_group_or_stream: false,
-                    self_payable_x402_address: self_wallet,
-                    now_secs,
-                    unsafe_raw: opts.unsafe_raw,
-                },
-            )?;
-            let screened = screen_mls_message(
-                post_decrypt_cfg,
-                &item.msg_id,
-                "dm",
-                &item.channel_id,
-                rendered,
-            )
-            .await?;
-            match screened.primary {
-                ScreenedMessage::Quarantined(_) => {
-                    state.quarantined = state.quarantined.saturating_add(1);
-                }
-                ScreenedMessage::Allowed(a) => {
-                    if let Some(pc) = a.payment_commitment.clone() {
-                        state.candidates.push(CandidateCommitment {
-                            canonical_id: format!("dm_message:{}:{}", item.dm_id, item.msg_id),
-                            source: "dm_message",
-                            dm_id: Some(item.dm_id),
-                            msg_id: Some(item.msg_id),
-                            group_id: None,
-                            sender_agent_id: item.sender_agent_id,
-                            created_at_ms: item.created_at_ms,
-                            same_nonce_as: Vec::new(),
-                            payment_commitment: pc,
-                        });
-                    }
-                }
-                ScreenedMessage::KeptForRetry(_) => {}
+        let self_wallet = resolve_self_wallet_lazy(&mut state.self_wallet_cache, client, ks).await;
+        let empty_bodies = BTreeMap::new();
+        let bodies = local_bodies_by_group
+            .get(&item.channel_id)
+            .unwrap_or(&empty_bodies);
+        let rendered = render_inbound_mls_payload_tolerant(
+            &item.msg_id,
+            &item.raw_payload_bytes,
+            bodies,
+            InboundRenderOptions {
+                is_group_or_stream: false,
+                self_payable_x402_address: self_wallet,
+                now_secs,
+                unsafe_raw: opts.unsafe_raw,
+            },
+        )?;
+        let screened = screen_mls_message(
+            post_decrypt_cfg,
+            &item.msg_id,
+            "dm",
+            &item.channel_id,
+            rendered,
+        )
+        .await?;
+        match screened.primary {
+            ScreenedMessage::Quarantined(_) => {
+                state.quarantined = state.quarantined.saturating_add(1);
             }
+            ScreenedMessage::Allowed(a) => {
+                if let Some(pc) = a.payment_commitment.clone() {
+                    state.candidates.push(CandidateCommitment {
+                        canonical_id: format!("dm_message:{}:{}", item.dm_id, item.msg_id),
+                        source: "dm_message",
+                        dm_id: Some(item.dm_id),
+                        msg_id: Some(item.msg_id),
+                        group_id: None,
+                        sender_agent_id: item.sender_agent_id,
+                        created_at_ms: item.created_at_ms,
+                        same_nonce_as: Vec::new(),
+                        payment_commitment: pc,
+                    });
+                }
+            }
+            ScreenedMessage::KeptForRetry(_) => {}
         }
     }
 

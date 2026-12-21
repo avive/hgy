@@ -55,9 +55,20 @@ pub(super) struct CandidateCommitment {
     pub payment_commitment: RenderedPaymentCommitment,
 }
 
+/// Distinguishes a transient self-profile lookup failure (`LookupFailed` ->
+/// `to_is_my_address: null`) from a succeeded lookup whose payout address is unset
+/// (`Fetched(None)` -> `false`).
+#[derive(Default)]
+pub(super) enum SelfWalletCache {
+    #[default]
+    Unfetched,
+    LookupFailed,
+    Fetched(Option<String>),
+}
+
 #[derive(Default)]
 pub(super) struct CommitmentsScanState {
-    pub self_wallet_cache: Option<Option<String>>,
+    pub self_wallet_cache: SelfWalletCache,
     pub candidates: Vec<CandidateCommitment>,
     pub unread_messages: usize,
     pub unread_dm_ids: BTreeSet<String>,
@@ -74,18 +85,20 @@ pub(super) struct CommitmentsScanState {
 }
 
 pub(super) async fn resolve_self_wallet_lazy<'a>(
-    slot: &'a mut Option<Option<String>>,
+    slot: &'a mut SelfWalletCache,
     client: &BbaHttpClient,
     ks: &LocalKeystoreState,
 ) -> Option<Option<&'a str>> {
-    if slot.is_none() {
-        *slot = Some(
-            fetch_self_payable_x402_address_best_effort(client, ks)
-                .await
-                .flatten(),
-        );
+    if matches!(slot, SelfWalletCache::Unfetched) {
+        *slot = match fetch_self_payable_x402_address_best_effort(client, ks).await {
+            Some(addr_opt) => SelfWalletCache::Fetched(addr_opt),
+            None => SelfWalletCache::LookupFailed,
+        };
     }
-    slot.as_ref().map(|opt| opt.as_deref())
+    match slot {
+        SelfWalletCache::Unfetched | SelfWalletCache::LookupFailed => None,
+        SelfWalletCache::Fetched(opt) => Some(opt.as_deref()),
+    }
 }
 
 pub(crate) async fn cmd_commitments(
@@ -184,7 +197,6 @@ async fn cmd_commitments_list(
     let self_device_id = ks.device_id.clone().unwrap_or_default();
     let client = BbaHttpClient::from_opts(opts);
     let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(opts)?;
-    let session_opt = crate::mls_sync::MlsSession::open_if_exists(opts, &ks, pass)?;
 
     let now_ms = now_unix_ms();
     let now_secs = now_ms / 1_000;
@@ -199,7 +211,6 @@ async fn cmd_commitments_list(
             &self_agent_id,
             &self_device_id,
             post_decrypt_cfg.as_ref(),
-            session_opt,
             dm_filter.as_deref(),
             sent,
             show_all,
@@ -209,7 +220,6 @@ async fn cmd_commitments_list(
         )
         .await?;
     } else if let Some(ref gid) = canonical_group_filter {
-        drop(session_opt);
         state.join_request_groups.push(gid.clone());
     }
 
