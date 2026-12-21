@@ -12,13 +12,14 @@ use crate::inbox_decrypt::{DecryptedInboxItem, InboxDecryptContext};
 use crate::inbox_filter::{FilterDecision, InboxFilterEngine};
 use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::watch::run_json_hook_command;
+use crate::watch_coalesce::{CoalesceDispatchOutcome, CoalesceSubmit, WatchCoalescerHandle};
 use crate::watch_hints::{
     FollowingWatchCmd, FollowingWatchConfig, GroupWatchCmd, GroupsWatchConfig,
     InboxMlsGroupDisposition, spawn_following_watch_worker, spawn_groups_watch_worker,
     spawn_watch_rate_gate,
 };
 use crate::watch_stream::{
-    CompleteJobDlqState, DedupRing, SseStreamParser, WatchAckTracker,
+    CompleteJobDlqState, DedupRing, SseStreamParser, WatchAckTracker, WatchJobOutcome,
     build_sse_stream_path_with_hints, canonicalize_hint_selection, canonicalize_lane_selection,
     format_bounded_event_ids, load_watch_cursor,
 };
@@ -1135,31 +1136,28 @@ async fn run_inbox_hooks_for_items_inner(
         }
         if let Some(ref coalescer) = coalescer {
             let rx = coalescer
-                .submit(crate::watch_coalesce::CoalesceSubmit {
+                .submit(CoalesceSubmit {
                     route_name: dec.route.to_string(),
                     event_id: dec.event_id.clone(),
                     route_cfg,
                     payload,
                     expiry_check: None,
+                    page_group_id: None,
                 })
                 .await;
             dispatched += 1;
             join_set.spawn(async move {
-                let outcome = rx.await.unwrap_or_else(|_| {
-                    crate::watch_coalesce::CoalesceDispatchOutcome::Dispatched(Err(
-                        "watch coalescer stopped".into(),
-                    ))
-                });
+                let outcome = rx
+                    .await
+                    .unwrap_or(CoalesceDispatchOutcome::ShutdownCancelled);
                 match outcome {
-                    crate::watch_coalesce::CoalesceDispatchOutcome::Dispatched(Ok(()))
-                    | crate::watch_coalesce::CoalesceDispatchOutcome::SkippedExpired => {
-                        InboxHookTaskOutcome::Succeeded {
-                            burned_spool,
-                            quarantine_target,
-                            screened_copy_retire,
-                        }
-                    }
-                    crate::watch_coalesce::CoalesceDispatchOutcome::Dispatched(Err(err)) => {
+                    CoalesceDispatchOutcome::Dispatched(Ok(()))
+                    | CoalesceDispatchOutcome::SkippedExpired => InboxHookTaskOutcome::Succeeded {
+                        burned_spool,
+                        quarantine_target,
+                        screened_copy_retire,
+                    },
+                    CoalesceDispatchOutcome::Dispatched(Err(err)) => {
                         let fail_now = now_unix_ms();
                         if is_expired_callback(fail_now, server_clock.map(|a| a.now_ms())) {
                             return InboxHookTaskOutcome::FailedExpired {
@@ -1180,7 +1178,7 @@ async fn run_inbox_hooks_for_items_inner(
                             rate_limited: false,
                         }
                     }
-                    crate::watch_coalesce::CoalesceDispatchOutcome::RateLimited => {
+                    CoalesceDispatchOutcome::RateLimited => {
                         let fail_now = now_unix_ms();
                         if is_expired_callback(fail_now, server_clock.map(|a| a.now_ms())) {
                             return InboxHookTaskOutcome::FailedExpired {
@@ -1199,6 +1197,27 @@ async fn run_inbox_hooks_for_items_inner(
                             quarantine_target,
                             screened_copy_retire,
                             rate_limited: true,
+                        }
+                    }
+                    CoalesceDispatchOutcome::ShutdownCancelled => {
+                        let fail_now = now_unix_ms();
+                        if is_expired_callback(fail_now, server_clock.map(|a| a.now_ms())) {
+                            return InboxHookTaskOutcome::FailedExpired {
+                                event_id: template.event_id,
+                                burned_spool,
+                                quarantine_target,
+                                screened_copy_retire,
+                                rate_limited: false,
+                            };
+                        }
+                        template.error = "watch coalescer stopped".into();
+                        template.failed_at_ms = fail_now;
+                        InboxHookTaskOutcome::Failed {
+                            entry: Box::new(template),
+                            burned_spool,
+                            quarantine_target,
+                            screened_copy_retire,
+                            rate_limited: false,
                         }
                     }
                 }
@@ -3692,7 +3711,7 @@ async fn cmd_watch_inner(
             stop_rx.clone(),
         )
     });
-    let mut join_set: JoinSet<(u64, Result<(), String>)> = JoinSet::new();
+    let mut join_set: JoinSet<(u64, WatchJobOutcome)> = JoinSet::new();
     let mut job_sidecars = WatchInFlightSidecars::new(
         opts.clone_for_background_task(),
         ks.clone(),
@@ -3725,7 +3744,7 @@ async fn cmd_watch_inner(
     let mut has_connected_once = false;
     let mut sse_clock_skew_warned = false;
     while !exit_loop {
-        reap_completed_callbacks(
+        if reap_completed_callbacks(
             &mut join_set,
             &mut tracker,
             &mut job_sidecars,
@@ -3738,7 +3757,10 @@ async fn cmd_watch_inner(
             &canonical_lanes,
             exclude_silent,
         )
-        .await;
+        .await
+        {
+            break;
+        }
 
         // Re-verify burned-watch spool health/permissions before every SSE reconnect (even under
         // `--no-filter`) so mid-run spool permission/corruption issues fail closed before
@@ -3808,6 +3830,7 @@ async fn cmd_watch_inner(
                     &mut hb_set,
                     &mut tracker,
                     &mut job_sidecars,
+                    coalescer.take(),
                     groups_tx.take(),
                     &watch_cfg.dead_letter_path,
                     &watch_cfg.cursor_path,
@@ -3879,6 +3902,7 @@ async fn cmd_watch_inner(
                         &mut hb_set,
                         &mut tracker,
                         &mut job_sidecars,
+                        coalescer.take(),
                         groups_tx.take(),
                         &watch_cfg.dead_letter_path,
                         &watch_cfg.cursor_path,
@@ -3950,6 +3974,7 @@ async fn cmd_watch_inner(
                                 &mut hb_set,
                                 &mut tracker,
                                 &mut job_sidecars,
+                                coalescer.take(),
                                 groups_tx.take(),
                                 &watch_cfg.dead_letter_path,
                                 &watch_cfg.cursor_path,
@@ -4007,6 +4032,7 @@ async fn cmd_watch_inner(
                         &mut hb_set,
                         &mut tracker,
                         &mut job_sidecars,
+                        coalescer.take(),
                         groups_tx.take(),
                         &watch_cfg.dead_letter_path,
                         &watch_cfg.cursor_path,
@@ -4101,6 +4127,7 @@ async fn cmd_watch_inner(
                             &mut hb_set,
                             &mut tracker,
                             &mut job_sidecars,
+                            coalescer.take(),
                             groups_tx.take(),
                             &watch_cfg.dead_letter_path,
                             &watch_cfg.cursor_path,
@@ -4126,6 +4153,7 @@ async fn cmd_watch_inner(
                             &mut hb_set,
                             &mut tracker,
                             &mut job_sidecars,
+                            coalescer.take(),
                             groups_tx.take(),
                             &watch_cfg.dead_letter_path,
                             &watch_cfg.cursor_path,
@@ -4203,12 +4231,11 @@ async fn cmd_watch_inner(
         let mut sse_parser = SseStreamParser::default();
         let mut resync_immediate = false;
         let mut clock_resync_pending = false;
-        let mut stdout_broken_reason: Option<String> = None;
         let mut pending_drain_frames: usize = 0;
         let mut last_stream_activity = Instant::now();
 
         loop {
-            reap_completed_callbacks(
+            if reap_completed_callbacks(
                 &mut join_set,
                 &mut tracker,
                 &mut job_sidecars,
@@ -4221,7 +4248,13 @@ async fn cmd_watch_inner(
                 &canonical_lanes,
                 exclude_silent,
             )
-            .await;
+            .await
+            {
+                exit_loop = true;
+                if !sse_parser.has_pending_data() {
+                    break;
+                }
+            }
             let next_frame = if exit_loop {
                 // Bounded drain ONLY to finish an already-started partial SSE event buffered in
                 // `sse_parser` across HTTP read chunk boundaries (e.g. multi-KiB PQ-MLS events).
@@ -4250,7 +4283,7 @@ async fn cmd_watch_inner(
                     }
                     Some(done) = join_set.join_next(), if !join_set.is_empty() => {
                         if let Ok((job_id, outcome)) = done {
-                            complete_and_ack_job(
+                            if complete_and_ack_job(
                                 job_id,
                                 outcome,
                                 &mut tracker,
@@ -4258,7 +4291,10 @@ async fn cmd_watch_inner(
                                 groups_tx.as_ref(),
                                 &watch_cfg.dead_letter_path,
                             )
-                            .await;
+                            .await
+                            {
+                                exit_loop = true;
+                            }
                             tracker.flush_cursor(
                                 &watch_cfg.cursor_path,
                                 &opts.server_url,
@@ -4267,6 +4303,9 @@ async fn cmd_watch_inner(
                                 &canonical_lanes,
                                 exclude_silent,
                             );
+                        }
+                        if exit_loop && !sse_parser.has_pending_data() {
+                            break;
                         }
                         continue;
                     }
@@ -4287,7 +4326,7 @@ async fn cmd_watch_inner(
                     }
                     Some(done) = join_set.join_next(), if !join_set.is_empty() => {
                         if let Ok((job_id, outcome)) = done {
-                            complete_and_ack_job(
+                            if complete_and_ack_job(
                                 job_id,
                                 outcome,
                                 &mut tracker,
@@ -4295,7 +4334,10 @@ async fn cmd_watch_inner(
                                 groups_tx.as_ref(),
                                 &watch_cfg.dead_letter_path,
                             )
-                            .await;
+                            .await
+                            {
+                                exit_loop = true;
+                            }
                             tracker.flush_cursor(
                                 &watch_cfg.cursor_path,
                                 &opts.server_url,
@@ -4304,6 +4346,9 @@ async fn cmd_watch_inner(
                                 &canonical_lanes,
                                 exclude_silent,
                             );
+                        }
+                        if exit_loop && !sse_parser.has_pending_data() {
+                            break;
                         }
                         continue;
                     }
@@ -5892,12 +5937,13 @@ async fn cmd_watch_inner(
                                                 dec.event_id
                                             );
                                             let stdout_err = if let Some(ref broken) =
-                                                stdout_broken_reason
+                                                job_sidecars.stdout_broken_reason
                                             {
                                                 Some(broken.clone())
                                             } else if let Err(e) = write_watch_stdout(&payload) {
                                                 let err_str = e.to_string();
-                                                stdout_broken_reason = Some(err_str.clone());
+                                                job_sidecars.stdout_broken_reason =
+                                                    Some(err_str.clone());
                                                 Some(err_str)
                                             } else {
                                                 emitted_stdout_fallback = true;
@@ -5949,7 +5995,7 @@ async fn cmd_watch_inner(
                                         crate::cli_eprintln!(
                                             "hgy watch: failed writing {dlq_label} DLQ: {e}"
                                         );
-                                        if stdout_broken_reason.is_none()
+                                        if job_sidecars.stdout_broken_reason.is_none()
                                             && live_hook_unscreened.is_none()
                                             && !targeted_group_expiry
                                                 .is_some_and(|ctx| ctx.is_expired_at(wall_now_ms()))
@@ -5982,51 +6028,65 @@ async fn cmd_watch_inner(
                                 }
                                 spawned_job = true;
                                 if let Some(ref coalescer) = coalescer {
-                                    let expiry_check: Option<Box<dyn FnOnce() -> bool + Send>> =
+                                    job_sidecars.rate_limit_fallbacks.insert(
+                                        job_id,
+                                        CoalescedJobFallbackContext {
+                                            is_targeted_group: targeted_group_expiry.is_some(),
+                                            is_live_hook_unscreened: live_hook_unscreened.is_some(),
+                                            payload: payload.clone(),
+                                            stdout_already_mirrored: false,
+                                        },
+                                    );
+                                    let expiry_check: Option<Box<dyn Fn() -> bool + Send>> =
                                         targeted_group_expiry.map(|ctx| {
                                             Box::new(move || ctx.is_expired_now())
-                                                as Box<dyn FnOnce() -> bool + Send>
+                                                as Box<dyn Fn() -> bool + Send>
                                         });
                                     let rx = coalescer
-                                        .submit(crate::watch_coalesce::CoalesceSubmit {
+                                        .submit(CoalesceSubmit {
                                             route_name: dec.route.to_string(),
                                             event_id: dec.event_id.clone(),
                                             route_cfg,
                                             payload: payload.clone(),
                                             expiry_check,
+                                            page_group_id: None,
                                         })
                                         .await;
                                     let event_id_for_job = dec.event_id.clone();
                                     join_set.spawn(async move {
-                                        let outcome = rx.await.unwrap_or_else(|_| {
-                                            crate::watch_coalesce::CoalesceDispatchOutcome::Dispatched(
-                                                Err("watch coalescer stopped".into()),
-                                            )
-                                        });
-                                        match outcome {
-                                            crate::watch_coalesce::CoalesceDispatchOutcome::Dispatched(res) => (job_id, res),
-                                            crate::watch_coalesce::CoalesceDispatchOutcome::RateLimited => (
-                                                job_id,
-                                                Err("max_callbacks_per_min rate limit exceeded".into()),
-                                            ),
-                                            crate::watch_coalesce::CoalesceDispatchOutcome::SkippedExpired => {
+                                        let outcome = match rx.await {
+                                            Ok(CoalesceDispatchOutcome::Dispatched(res)) => {
+                                                WatchJobOutcome::Dispatched(res)
+                                            }
+                                            Ok(CoalesceDispatchOutcome::RateLimited) => {
+                                                WatchJobOutcome::RateLimited
+                                            }
+                                            Ok(CoalesceDispatchOutcome::SkippedExpired) => {
                                                 crate::cli_eprintln!(
                                                     "hgy watch: targeted group message {event_id_for_job} expired before callback dispatch; skipped"
                                                 );
-                                                (job_id, Ok(()))
+                                                WatchJobOutcome::SkippedExpired
                                             }
-                                        }
+                                            Ok(CoalesceDispatchOutcome::ShutdownCancelled)
+                                            | Err(_) => WatchJobOutcome::ShutdownCancelled,
+                                        };
+                                        (job_id, outcome)
                                     });
                                 } else {
                                     let sem_clone = Arc::clone(&sem);
                                     let payload_clone = payload.clone();
                                     let event_id_for_job = dec.event_id.clone();
-                                    join_set.spawn(async move {
+                                    let abort_handle = join_set.spawn(async move {
                                         if !debounce_wait.is_zero() {
                                             tokio::time::sleep(debounce_wait).await;
                                         }
                                         let Ok(_permit) = sem_clone.acquire_owned().await else {
-                                            return (job_id, Err("callback semaphore closed".into()));
+                                            return (
+                                                job_id,
+                                                WatchJobOutcome::Dispatched(Err(
+                                                    "callback semaphore closed".into(),
+                                                )),
+                                            );
                                         };
                                         if targeted_group_expiry
                                             .is_some_and(TargetedGroupExpiryCtx::is_expired_now)
@@ -6034,12 +6094,15 @@ async fn cmd_watch_inner(
                                             crate::cli_eprintln!(
                                                 "hgy watch: targeted group message {event_id_for_job} expired before callback dispatch; skipped"
                                             );
-                                            return (job_id, Ok(()));
+                                            return (job_id, WatchJobOutcome::SkippedExpired);
                                         }
                                         let res =
                                             dispatch_watch_route(&route_cfg, &payload_clone).await;
-                                        (job_id, res)
+                                        (job_id, WatchJobOutcome::Dispatched(res))
                                     });
+                                    job_sidecars
+                                        .non_coalesced_abort_handles
+                                        .insert(job_id, abort_handle);
                                 }
                             }
                             if force_stdout && !emitted_stdout_fallback {
@@ -6050,7 +6113,7 @@ async fn cmd_watch_inner(
                                         "hgy watch: targeted group message {} expired before --stdout mirror; skipped",
                                         dec.event_id
                                     );
-                                } else if stdout_broken_reason.is_some() {
+                                } else if job_sidecars.stdout_broken_reason.is_some() {
                                     force_stdout = false;
                                 } else if let Err(e) = write_watch_stdout(&payload) {
                                     // Keep the registered/spawned callback active; merely stop
@@ -6059,9 +6122,18 @@ async fn cmd_watch_inner(
                                     crate::cli_eprintln!(
                                         "hgy watch: --stdout mirror write failed (configured callback remains active): {e}"
                                     );
-                                    stdout_broken_reason = Some(e.to_string());
+                                    job_sidecars.stdout_broken_reason = Some(e.to_string());
                                     tracker.stdout_write_failed = true;
                                     force_stdout = false;
+                                } else if let Some(job_id) = spawned_job
+                                    .then(|| {
+                                        job_sidecars.rate_limit_fallbacks.keys().max().copied()
+                                    })
+                                    .flatten()
+                                    && let Some(fb) =
+                                        job_sidecars.rate_limit_fallbacks.get_mut(&job_id)
+                                {
+                                    fb.stdout_already_mirrored = true;
                                 }
                             }
                         } else {
@@ -6071,15 +6143,16 @@ async fn cmd_watch_inner(
                             // fails (e.g. closed pipe), durably preserve THIS event AND every
                             // remaining already-parsed event in the current coalesced SSE chunk
                             // into the DLQ before closing the stream so burn-on-read DMs survive!
-                            let stdout_err = if let Some(ref reason) = stdout_broken_reason {
-                                Some(reason.clone())
-                            } else if let Err(e) = write_watch_stdout(&payload) {
-                                let reason = e.to_string();
-                                stdout_broken_reason = Some(reason.clone());
-                                Some(reason)
-                            } else {
-                                None
-                            };
+                            let stdout_err =
+                                if let Some(ref reason) = job_sidecars.stdout_broken_reason {
+                                    Some(reason.clone())
+                                } else if let Err(e) = write_watch_stdout(&payload) {
+                                    let reason = e.to_string();
+                                    job_sidecars.stdout_broken_reason = Some(reason.clone());
+                                    Some(reason)
+                                } else {
+                                    None
+                                };
                             if let Some(reason) = stdout_err {
                                 crate::cli_eprintln!(
                                     "hgy watch: failed writing event to stdout: {reason}"
@@ -6248,7 +6321,7 @@ async fn cmd_watch_inner(
                 }
                 res = join_set.join_next() => {
                     if let Some(Ok((job_id, outcome))) = res {
-                        complete_and_ack_job(
+                        let _ = complete_and_ack_job(
                             job_id,
                             outcome,
                             &mut tracker,
@@ -6312,6 +6385,7 @@ async fn cmd_watch_inner(
                         &mut hb_set,
                         &mut tracker,
                         &mut job_sidecars,
+                        coalescer.take(),
                         groups_tx.take(),
                         &watch_cfg.dead_letter_path,
                         &watch_cfg.cursor_path,
@@ -6327,7 +6401,7 @@ async fn cmd_watch_inner(
                 }
                 res = join_set.join_next() => {
                     if let Some(Ok((job_id, outcome))) = res {
-                        complete_and_ack_job(
+                        let _ = complete_and_ack_job(
                             job_id,
                             outcome,
                             &mut tracker,
@@ -6377,12 +6451,12 @@ async fn cmd_watch_inner(
             crate::cli_eprintln!("hgy watch: stopping, draining in-flight callbacks");
         }
         drop(following_tx.take());
-        drop(coalescer.take());
         drain_and_flush(
             &mut join_set,
             &mut hb_set,
             &mut tracker,
             &mut job_sidecars,
+            coalescer.take(),
             groups_tx.take(),
             &watch_cfg.dead_letter_path,
             &watch_cfg.cursor_path,
@@ -6457,15 +6531,30 @@ async fn await_group_msg_job_done(
     reply_rx.await.unwrap_or(false)
 }
 
+/// In-memory context retained ONLY until a coalesced job settles so rate-limited expired
+/// non-group items fall back once to fenced stdout even when `WatchDlqEntry` is sealed or omits
+/// unscreened plaintext, while skipping duplicate output if `--stdout` mirror already emitted it.
+struct CoalescedJobFallbackContext {
+    is_targeted_group: bool,
+    is_live_hook_unscreened: bool,
+    payload: Value,
+    stdout_already_mirrored: bool,
+}
+
 /// Per-job sidecar state tracked alongside [`WatchAckTracker`] for in-flight callbacks:
 /// - `group_msgs`: targeted group copies awaiting durable `groups_cursor_path` ack;
 /// - `burned_spooled`: burn-on-read `SealedItem` deliveries protected in
 ///   `<mls-state>.burned-watch.enc` BEFORE callback processing so ordinary failures and shutdown
 ///   dead-lettering preserve decryption keys, while successful delivery or non-persisted expiry
-///   removes protection cleanly.
+///   removes protection cleanly;
+/// - `rate_limit_fallbacks`: in-memory fallback payloads for coalesced jobs;
+/// - `non_coalesced_abort_handles`: abort handles for direct callback futures when shutting down.
 struct WatchInFlightSidecars {
     group_msgs: HashMap<u64, (String, String)>,
     burned_spooled: HashMap<u64, (String, String)>,
+    rate_limit_fallbacks: HashMap<u64, CoalescedJobFallbackContext>,
+    non_coalesced_abort_handles: HashMap<u64, tokio::task::AbortHandle>,
+    stdout_broken_reason: Option<String>,
     opts: GlobalOpts,
     ks: LocalKeystoreState,
     pass: Zeroizing<Vec<u8>>,
@@ -6487,6 +6576,9 @@ impl WatchInFlightSidecars {
         Self {
             group_msgs: HashMap::new(),
             burned_spooled: HashMap::new(),
+            rate_limit_fallbacks: HashMap::new(),
+            non_coalesced_abort_handles: HashMap::new(),
+            stdout_broken_reason: None,
             opts,
             ks,
             pass,
@@ -6510,27 +6602,201 @@ impl WatchInFlightSidecars {
         )
         .await;
     }
+
+    fn abort_non_coalesced(&mut self) {
+        for (_, handle) in self.non_coalesced_abort_handles.drain() {
+            handle.abort();
+        }
+    }
+}
+
+async fn ack_job_group_msg(
+    job_id: u64,
+    tracker: &mut WatchAckTracker,
+    sidecars: &mut WatchInFlightSidecars,
+    groups_tx: Option<&tokio::sync::mpsc::Sender<GroupWatchCmd>>,
+) -> bool {
+    if let Some((group_id, msg_id)) = sidecars.group_msgs.get(&job_id).cloned() {
+        let handled = tracker.is_job_done(job_id);
+        let durably_acked = await_group_msg_job_done(&group_id, &msg_id, groups_tx, handled).await;
+        // Remove ONLY after `await_group_msg_job_done` returns so bounded shutdown timeout never
+        // drops a pending handback before `drain_and_flush` completes it.
+        sidecars.group_msgs.remove(&job_id);
+        if handled && !durably_acked {
+            tracker.revoke_job_completion(job_id);
+            return true;
+        }
+    }
+    false
 }
 
 async fn complete_and_ack_job(
     job_id: u64,
-    outcome: Result<(), String>,
+    outcome: WatchJobOutcome,
     tracker: &mut WatchAckTracker,
     sidecars: &mut WatchInFlightSidecars,
     groups_tx: Option<&tokio::sync::mpsc::Sender<GroupWatchCmd>>,
     dlq_path: &Path,
-) {
-    let dlq_state = tracker.complete_job(job_id, outcome, dlq_path);
-    if let Some(sp) = sidecars.burned_spooled.remove(&job_id)
-        && dlq_state != CompleteJobDlqState::PersistedToDlq
-    {
-        sidecars.release_burned(vec![sp]).await;
-    }
-    if let Some((group_id, msg_id)) = sidecars.group_msgs.remove(&job_id) {
-        let handled = tracker.is_job_done(job_id);
-        let durably_acked = await_group_msg_job_done(&group_id, &msg_id, groups_tx, handled).await;
-        if handled && !durably_acked {
-            tracker.revoke_job_completion(job_id);
+) -> bool {
+    sidecars.non_coalesced_abort_handles.remove(&job_id);
+    match outcome {
+        WatchJobOutcome::ShutdownCancelled => {
+            sidecars.rate_limit_fallbacks.remove(&job_id);
+            // Leave entry in `tracker.in_flight`, `sidecars.burned_spooled`, and
+            // `sidecars.group_msgs` for `drain_and_flush` to dead-letter and acknowledge once.
+            false
+        }
+        WatchJobOutcome::Dispatched(Ok(())) | WatchJobOutcome::SkippedExpired => {
+            sidecars.rate_limit_fallbacks.remove(&job_id);
+            let _ = tracker.complete_job_success(job_id);
+            if let Some(sp) = sidecars.burned_spooled.remove(&job_id) {
+                sidecars.release_burned(vec![sp]).await;
+            }
+            ack_job_group_msg(job_id, tracker, sidecars, groups_tx).await
+        }
+        WatchJobOutcome::Dispatched(Err(err)) => {
+            sidecars.rate_limit_fallbacks.remove(&job_id);
+            let Some(mut entry) = tracker.clone_in_flight(job_id) else {
+                return false;
+            };
+            let fail_now = now_unix_ms();
+            if entry
+                .retain_until_ms
+                .is_some_and(|deadline| fail_now > deadline)
+            {
+                // Disappearing item already expired while the callback was in flight; never persist
+                // expired plaintext into the DLQ, and emit only a fixed category plus event ID on
+                // stderr (never callback URLs or socket response text from `err`).
+                crate::cli_eprintln!(
+                    "hgy watch: callback failed for event {} past disappearing deadline; omitted from DLQ",
+                    entry.event_id
+                );
+                let _ = tracker.finish_not_persisted_done(job_id);
+                if let Some(sp) = sidecars.burned_spooled.remove(&job_id) {
+                    sidecars.release_burned(vec![sp]).await;
+                }
+                return ack_job_group_msg(job_id, tracker, sidecars, groups_tx).await;
+            }
+            entry.error = err;
+            entry.failed_at_ms = fail_now;
+            // Keep `job_id` inside `tracker.in_flight` across async DLQ retry sleeps so
+            // bounded shutdown cancellation never loses an unpersisted row.
+            let mut fatal_stop = false;
+            match append_watch_dlq_with_retry(dlq_path, &entry).await {
+                Ok(append_out) => {
+                    if append_out.skipped_expired > 0 {
+                        crate::cli_eprintln!(
+                            "hgy watch: callback failed for event {} past disappearing deadline; omitted from DLQ",
+                            entry.event_id
+                        );
+                    }
+                    let dlq_state = tracker.finish_dlq_persisted(job_id, append_out.appended);
+                    if let Some(sp) = sidecars.burned_spooled.remove(&job_id)
+                        && dlq_state != CompleteJobDlqState::PersistedToDlq
+                    {
+                        sidecars.release_burned(vec![sp]).await;
+                    }
+                }
+                Err(e) => {
+                    crate::cli_eprintln!("hgy watch: failed writing DLQ: {e}");
+                    // Preserve unacknowledged state so cursor never skips an unrecorded failure.
+                    tracker.record_dlq_write_failure(job_id, entry);
+                    fatal_stop = true;
+                }
+            }
+            fatal_stop |= ack_job_group_msg(job_id, tracker, sidecars, groups_tx).await;
+            fatal_stop
+        }
+        WatchJobOutcome::RateLimited => {
+            let Some(mut entry) = tracker.clone_in_flight(job_id) else {
+                sidecars.rate_limit_fallbacks.remove(&job_id);
+                return false;
+            };
+            entry.error = "max_callbacks_per_min rate limit exceeded".to_string();
+            entry.failed_at_ms = now_unix_ms();
+            let mut fatal_stop = false;
+            match append_watch_dlq_with_retry(dlq_path, &entry).await {
+                Ok(append_out) if append_out.skipped_expired > 0 => {
+                    if let Some(sp) = sidecars.burned_spooled.remove(&job_id) {
+                        sidecars.release_burned(vec![sp]).await;
+                    }
+                    let fallback_opt = sidecars.rate_limit_fallbacks.remove(&job_id);
+                    let is_targeted_group =
+                        fallback_opt.as_ref().is_some_and(|fb| fb.is_targeted_group);
+                    let is_live_hook_unscreened = fallback_opt
+                        .as_ref()
+                        .is_some_and(|fb| fb.is_live_hook_unscreened);
+                    if is_targeted_group || is_live_hook_unscreened {
+                        let what = if is_live_hook_unscreened {
+                            "expired event with failed [post_decrypt]"
+                        } else {
+                            "expired targeted group message"
+                        };
+                        crate::cli_eprintln!(
+                            "hgy watch: max_callbacks_per_min rate limit exceeded for {what} {}; omitted from DLQ and stdout",
+                            entry.event_id
+                        );
+                        let _ = tracker.finish_not_persisted_done(job_id);
+                    } else if fallback_opt
+                        .as_ref()
+                        .is_some_and(|fb| fb.stdout_already_mirrored)
+                    {
+                        crate::cli_eprintln!(
+                            "hgy watch: max_callbacks_per_min rate limit exceeded for expired disappearing event {}; omitted from DLQ (already emitted via --stdout mirror)",
+                            entry.event_id
+                        );
+                        let _ = tracker.finish_not_persisted_done(job_id);
+                    } else {
+                        let fallback_payload_opt = fallback_opt.map(|fb| fb.payload);
+                        let stdout_err = if let Some(ref broken) = sidecars.stdout_broken_reason {
+                            Some(broken.clone())
+                        } else if let Some(ref fb_payload) = fallback_payload_opt {
+                            match write_watch_stdout(fb_payload) {
+                                Ok(()) => None,
+                                Err(e) => {
+                                    let err_str = e.to_string();
+                                    sidecars.stdout_broken_reason = Some(err_str.clone());
+                                    Some(err_str)
+                                }
+                            }
+                        } else {
+                            Some("missing rate-limited stdout fallback payload".to_string())
+                        };
+                        if let Some(err_str) = stdout_err {
+                            crate::cli_eprintln!(
+                                "hgy watch: failed stdout fallback for rate-limit expired event {}: {err_str}",
+                                entry.event_id
+                            );
+                            tracker.stdout_write_failed = true;
+                            tracker.fail_job_permanent_barrier(job_id);
+                            fatal_stop = true;
+                        } else {
+                            crate::cli_eprintln!(
+                                "hgy watch: max_callbacks_per_min rate limit exceeded for expired disappearing event {}; omitted from DLQ and delivering once on stdout",
+                                entry.event_id
+                            );
+                            let _ = tracker.finish_not_persisted_done(job_id);
+                        }
+                    }
+                }
+                Ok(append_out) => {
+                    sidecars.rate_limit_fallbacks.remove(&job_id);
+                    let dlq_state = tracker.finish_dlq_persisted(job_id, append_out.appended);
+                    if let Some(sp) = sidecars.burned_spooled.remove(&job_id)
+                        && dlq_state != CompleteJobDlqState::PersistedToDlq
+                    {
+                        sidecars.release_burned(vec![sp]).await;
+                    }
+                }
+                Err(dlq_err) => {
+                    sidecars.rate_limit_fallbacks.remove(&job_id);
+                    crate::cli_eprintln!("hgy watch: failed writing rate-limit DLQ: {dlq_err}");
+                    tracker.record_dlq_write_failure(job_id, entry);
+                    fatal_stop = true;
+                }
+            }
+            fatal_stop |= ack_job_group_msg(job_id, tracker, sidecars, groups_tx).await;
+            fatal_stop
         }
     }
 }
@@ -6540,7 +6806,7 @@ async fn complete_and_ack_job(
     reason = "reaper completes finished callback jobs, awaits durable group cursor acks, and flushes the contiguous cursor"
 )]
 async fn reap_completed_callbacks(
-    join_set: &mut JoinSet<(u64, Result<(), String>)>,
+    join_set: &mut JoinSet<(u64, WatchJobOutcome)>,
     tracker: &mut WatchAckTracker,
     sidecars: &mut WatchInFlightSidecars,
     groups_tx: Option<&tokio::sync::mpsc::Sender<GroupWatchCmd>>,
@@ -6551,10 +6817,12 @@ async fn reap_completed_callbacks(
     device_id: &str,
     canonical_lanes: &[String],
     exclude_silent: bool,
-) {
+) -> bool {
+    let mut fatal_stop = false;
     while let Some(res) = join_set.try_join_next() {
         if let Ok((job_id, outcome)) = res {
-            complete_and_ack_job(job_id, outcome, tracker, sidecars, groups_tx, dlq_path).await;
+            fatal_stop |=
+                complete_and_ack_job(job_id, outcome, tracker, sidecars, groups_tx, dlq_path).await;
             tracker.flush_cursor(
                 cursor_path,
                 server_url,
@@ -6565,17 +6833,19 @@ async fn reap_completed_callbacks(
             );
         }
     }
+    fatal_stop
 }
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "shutdown helper drains in-flight callbacks, awaits durable group acks, dead-letters aborted jobs, and flushes cursor state"
+    reason = "shutdown helper drains in-flight callbacks, quiesces the coalescer before DLQ handoff, awaits durable group acks, dead-letters aborted jobs, and flushes cursor state"
 )]
 async fn drain_and_flush(
-    join_set: &mut JoinSet<(u64, Result<(), String>)>,
+    join_set: &mut JoinSet<(u64, WatchJobOutcome)>,
     hb_set: &mut JoinSet<()>,
     tracker: &mut WatchAckTracker,
     sidecars: &mut WatchInFlightSidecars,
+    mut coalescer: Option<WatchCoalescerHandle>,
     mut groups_tx: Option<tokio::sync::mpsc::Sender<GroupWatchCmd>>,
     dlq_path: &Path,
     cursor_path: &Path,
@@ -6586,10 +6856,15 @@ async fn drain_and_flush(
     exclude_silent: bool,
     bound_timeout: bool,
 ) {
+    if bound_timeout && let Some(ref c) = coalescer {
+        // Cancel open, debounced, and permit-waiting coalescer bursts right away so bounded
+        // shutdown never waits out e.g. a 60s debounce while still draining started callbacks.
+        c.begin_bounded_shutdown().await;
+    }
     let drain_fut = async {
         while let Some(res) = join_set.join_next().await {
             if let Ok((job_id, outcome)) = res {
-                complete_and_ack_job(
+                let _ = complete_and_ack_job(
                     job_id,
                     outcome,
                     tracker,
@@ -6614,10 +6889,18 @@ async fn drain_and_flush(
     } else {
         drain_fut.await;
     }
-    join_set.abort_all();
+    // Abort any still-running coalescer callbacks FIRST so zero callbacks remain active before DLQ
+    // ownership transfers AND `GroupsWatchPoller` unblocks before pending `CompleteInboxMsg` acks.
+    if let Some(ref c) = coalescer {
+        c.cutoff_now().await;
+    }
+    // Abort non-coalesced callback tasks while keeping coalesced `rx.await` waiters alive so any
+    // callback result that finished right at the cutoff is still settled once rather than
+    // duplicated into DLQ.
+    sidecars.abort_non_coalesced();
     while let Some(res) = join_set.join_next().await {
         if let Ok((job_id, outcome)) = res {
-            complete_and_ack_job(
+            let _ = complete_and_ack_job(
                 job_id,
                 outcome,
                 tracker,
@@ -6628,6 +6911,7 @@ async fn drain_and_flush(
             .await;
         }
     }
+    sidecars.rate_limit_fallbacks.clear();
     // Any still-in-flight callback whose task was aborted is durably dead-lettered BEFORE
     // flushing the cursor so no event is ever silently lost across shutdown. Retain burned-watch
     // spool protection for every job durably persisted to DLQ; release it for expired/unpersisted
@@ -6644,7 +6928,8 @@ async fn drain_and_flush(
     // Durably acknowledge any targeted group inbox copies that were just dead-lettered while
     // `GroupsWatchPoller` is still alive in its shutdown-drain loop, so restarting `hgy watch`
     // does not replay them on top of the DLQ entry (H3).
-    for (job_id, (group_id, msg_id)) in sidecars.group_msgs.drain() {
+    let pending_group_msgs: Vec<(u64, (String, String))> = sidecars.group_msgs.drain().collect();
+    for (job_id, (group_id, msg_id)) in pending_group_msgs {
         let handled = tracker.is_job_done(job_id);
         let durably_acked =
             await_group_msg_job_done(&group_id, &msg_id, groups_tx.as_ref(), handled).await;
@@ -6653,6 +6938,7 @@ async fn drain_and_flush(
         }
     }
     drop(groups_tx.take());
+    drop(coalescer.take());
     let _ = tokio::time::timeout(Duration::from_secs(2), async {
         while hb_set.join_next().await.is_some() {}
     })

@@ -2,8 +2,8 @@
 //! and ordered callback acknowledgement tracker for `hgy watch`.
 
 use crate::hooks_runtime::{
-    WatchDlqEntry, append_watch_dlq_entries, append_watch_dlq_entry, normalize_origin_key,
-    now_unix_ms, read_private_regular_file, write_atomic_private_file,
+    WatchDlqEntry, append_watch_dlq_entries, normalize_origin_key, now_unix_ms,
+    read_private_regular_file, write_atomic_private_file,
 };
 use bba_proto::{IdKind, InboxLane, parse_typed_id};
 use serde::{Deserialize, Serialize};
@@ -645,6 +645,20 @@ pub(crate) fn format_bounded_event_ids(ids: &[String]) -> String {
     }
 }
 
+/// Outcome of an asynchronously dispatched `hgy watch` callback job.
+#[derive(Debug, Clone)]
+pub(crate) enum WatchJobOutcome {
+    /// Callback executed (or failed permit/spawn before execution) with `Ok(())` or `Err(err)`.
+    Dispatched(Result<(), String>),
+    /// Rolling `max_callbacks_per_min` cap was full when the burst flushed.
+    RateLimited,
+    /// Disappearing targeted group message expired before callback dispatch and was skipped.
+    SkippedExpired,
+    /// Bounded shutdown cancelled dispatch before the callback started; caller leaves the entry in
+    /// [`WatchAckTracker`] for `dead_letter_remaining_in_flight`.
+    ShutdownCancelled,
+}
+
 /// Outcome reported by [`WatchAckTracker::complete_job`] so `hgy watch` knows whether a failed
 /// callback was durably persisted to the DLQ (and therefore keeps any pre-dispatch burned-watch
 /// spool protection) or whether spool protection can be removed (callback succeeded, expired
@@ -682,71 +696,63 @@ impl WatchAckTracker {
         self.done_jobs.contains(&job_id)
     }
 
+    /// Clone an in-flight entry without removing it from `in_flight` so async DLQ retry sleeps
+    /// cancelled by bounded shutdown never lose the entry before `dead_letter_remaining_in_flight`.
+    pub(crate) fn clone_in_flight(&self, job_id: u64) -> Option<WatchDlqEntry> {
+        self.in_flight.get(&job_id).cloned()
+    }
+
+    pub(crate) fn complete_job_success(&mut self, job_id: u64) -> CompleteJobDlqState {
+        if self.in_flight.remove(&job_id).is_some() {
+            self.done_jobs.insert(job_id);
+            CompleteJobDlqState::Succeeded
+        } else {
+            CompleteJobDlqState::NotPersisted
+        }
+    }
+
+    pub(crate) fn finish_not_persisted_done(&mut self, job_id: u64) -> CompleteJobDlqState {
+        if self.in_flight.remove(&job_id).is_some() {
+            self.done_jobs.insert(job_id);
+        }
+        CompleteJobDlqState::NotPersisted
+    }
+
+    pub(crate) fn finish_dlq_persisted(
+        &mut self,
+        job_id: u64,
+        appended: usize,
+    ) -> CompleteJobDlqState {
+        if self.in_flight.remove(&job_id).is_some() {
+            self.done_jobs.insert(job_id);
+            if appended > 0 {
+                CompleteJobDlqState::PersistedToDlq
+            } else {
+                CompleteJobDlqState::NotPersisted
+            }
+        } else {
+            CompleteJobDlqState::NotPersisted
+        }
+    }
+
+    pub(crate) fn record_dlq_write_failure(&mut self, job_id: u64, entry: WatchDlqEntry) {
+        self.in_flight.insert(job_id, entry);
+        self.dlq_write_failed = true;
+    }
+
+    /// Remove `job_id` from `in_flight` WITHOUT marking it done so its original slot in `order`
+    /// stays permanently blocked against cursor advancement and shutdown dead-lettering skips it.
+    pub(crate) fn fail_job_permanent_barrier(&mut self, job_id: u64) {
+        self.in_flight.remove(&job_id);
+        self.done_jobs.remove(&job_id);
+    }
+
     /// Revoke completion of `job_id` when a downstream durable acknowledgement (such as persisting
     /// `groups_cursor_path` for a targeted group inbox copy) failed, preventing `flush_cursor`
     /// from advancing the inbox cursor past `job_id`.
     pub(crate) fn revoke_job_completion(&mut self, job_id: u64) {
         self.done_jobs.remove(&job_id);
         self.dlq_write_failed = true;
-    }
-
-    pub(crate) fn complete_job(
-        &mut self,
-        job_id: u64,
-        outcome: Result<(), String>,
-        dlq_path: &Path,
-    ) -> CompleteJobDlqState {
-        let Some(mut entry) = self.in_flight.remove(&job_id) else {
-            return CompleteJobDlqState::NotPersisted;
-        };
-        match outcome {
-            Ok(()) => {
-                self.done_jobs.insert(job_id);
-                CompleteJobDlqState::Succeeded
-            }
-            Err(err) => {
-                let fail_now = now_unix_ms();
-                if entry
-                    .retain_until_ms
-                    .is_some_and(|deadline| fail_now > deadline)
-                {
-                    // Disappearing item already expired while the callback was in flight; never
-                    // persist expired plaintext into the DLQ, and emit only a fixed category plus
-                    // event ID on stderr (never callback URLs or socket response text from `err`).
-                    crate::cli_eprintln!(
-                        "hgy watch: callback failed for event {} past disappearing deadline; omitted from DLQ",
-                        entry.event_id
-                    );
-                    self.done_jobs.insert(job_id);
-                    return CompleteJobDlqState::NotPersisted;
-                }
-                entry.error = err;
-                entry.failed_at_ms = fail_now;
-                match append_watch_dlq_entry(dlq_path, &entry) {
-                    Ok(append_out) => {
-                        if append_out.skipped_expired > 0 {
-                            crate::cli_eprintln!(
-                                "hgy watch: callback failed for event {} past disappearing deadline; omitted from DLQ",
-                                entry.event_id
-                            );
-                        }
-                        self.done_jobs.insert(job_id);
-                        if append_out.appended > 0 {
-                            CompleteJobDlqState::PersistedToDlq
-                        } else {
-                            CompleteJobDlqState::NotPersisted
-                        }
-                    }
-                    Err(e) => {
-                        crate::cli_eprintln!("hgy watch: failed writing DLQ: {e}");
-                        // Preserve unacknowledged state so cursor never skips an unrecorded failure.
-                        self.in_flight.insert(job_id, entry);
-                        self.dlq_write_failed = true;
-                        CompleteJobDlqState::NotPersisted
-                    }
-                }
-            }
-        }
     }
 
     /// Durably dead-letter every unfinished in-flight job when shutdown aborts before completion,

@@ -629,6 +629,10 @@ async fn run_following_pass(
             },
         }
 
+        let page_group_id = cfg
+            .coalescer
+            .as_ref()
+            .map(WatchCoalescerHandle::allocate_page_group_id);
         let now_ms = now_unix_ms();
         let mut suppressed_batch: Vec<SuppressedFollowingEntry> = Vec::new();
         let mut last_done_id: Option<String> = None;
@@ -756,6 +760,7 @@ async fn run_following_pass(
                             route_cfg: route,
                             payload: payload.clone(),
                             expiry_check: None,
+                            page_group_id,
                         })
                         .await;
                     pending_following_steps.push(PendingFollowingStep::CoalescedDispatch {
@@ -898,14 +903,16 @@ async fn run_following_pass(
                     suppressed,
                     rx,
                 } => {
-                    let outcome = rx.await.unwrap_or_else(|_| {
-                        CoalesceDispatchOutcome::Dispatched(Err(
-                            "watch coalescer stopped".to_string()
-                        ))
-                    });
+                    let outcome = rx
+                        .await
+                        .unwrap_or(CoalesceDispatchOutcome::ShutdownCancelled);
                     match outcome {
-                        CoalesceDispatchOutcome::RateLimited => {
+                        CoalesceDispatchOutcome::RateLimited
+                        | CoalesceDispatchOutcome::ShutdownCancelled => {
                             stopped_early = true;
+                            if let (Some(coalescer), Some(pid)) = (&cfg.coalescer, page_group_id) {
+                                coalescer.cancel_page_group(pid).await;
+                            }
                             break;
                         }
                         CoalesceDispatchOutcome::SkippedExpired
@@ -933,6 +940,11 @@ async fn run_following_pass(
                                     "hgy watch: failed writing following callback DLQ for {event_id}: {dlq_err}"
                                 );
                                 stopped_early = true;
+                                if let (Some(coalescer), Some(pid)) =
+                                    (&cfg.coalescer, page_group_id)
+                                {
+                                    coalescer.cancel_page_group(pid).await;
+                                }
                                 break;
                             }
                         }
@@ -976,6 +988,9 @@ async fn run_following_pass(
                 ) {
                     crate::cli_eprintln!("hgy watch: failed saving following cursor: {e}");
                     stopped_early = true;
+                    if let (Some(coalescer), Some(pid)) = (&cfg.coalescer, page_group_id) {
+                        coalescer.cancel_page_group(pid).await;
+                    }
                     break;
                 }
                 *cursor = Some(done_cur.clone());
@@ -1738,6 +1753,10 @@ async fn process_one_group_attempt(
             break;
         }
 
+        let page_group_id = cfg
+            .coalescer
+            .as_ref()
+            .map(WatchCoalescerHandle::allocate_page_group_id);
         let oldest_set_aside_raw = page
             .oldest_set_aside_msg_id
             .as_deref()
@@ -1955,6 +1974,9 @@ async fn process_one_group_attempt(
                         err.body.message
                     );
                     stopped_early = true;
+                    if let (Some(coalescer), Some(pid)) = (&cfg.coalescer, page_group_id) {
+                        coalescer.cancel_page_group(pid).await;
+                    }
                     break;
                 }
             }
@@ -1968,7 +1990,7 @@ async fn process_one_group_attempt(
             if let Some(route) = matched_route {
                 if let Some(ref coalescer) = cfg.coalescer {
                     let server_clock = page.server_clock;
-                    let expiry_check: Box<dyn FnOnce() -> bool + Send> = Box::new(move || {
+                    let expiry_check: Box<dyn Fn() -> bool + Send> = Box::new(move || {
                         let srv_now = server_clock
                             .map(|a| a.now_ms())
                             .or(timer_meta.server_now_at_fetch_ms);
@@ -1990,6 +2012,7 @@ async fn process_one_group_attempt(
                             route_cfg: route,
                             payload: payload.clone(),
                             expiry_check: Some(expiry_check),
+                            page_group_id,
                         })
                         .await;
                     pending_group_steps.push(PendingGroupStep::CoalescedDispatch(Box::new(
@@ -2120,15 +2143,23 @@ async fn process_one_group_attempt(
                         payload,
                         rx,
                     } = *dispatch;
-                    let outcome = rx.await.unwrap_or_else(|_| {
-                        CoalesceDispatchOutcome::Dispatched(Err(
-                            "watch coalescer stopped".to_string()
-                        ))
-                    });
+                    let outcome = rx
+                        .await
+                        .unwrap_or(CoalesceDispatchOutcome::ShutdownCancelled);
                     match outcome {
                         CoalesceDispatchOutcome::RateLimited => {
                             hit_rate_limit = true;
                             stopped_early = true;
+                            if let (Some(coalescer), Some(pid)) = (&cfg.coalescer, page_group_id) {
+                                coalescer.cancel_page_group(pid).await;
+                            }
+                            break;
+                        }
+                        CoalesceDispatchOutcome::ShutdownCancelled => {
+                            stopped_early = true;
+                            if let (Some(coalescer), Some(pid)) = (&cfg.coalescer, page_group_id) {
+                                coalescer.cancel_page_group(pid).await;
+                            }
                             break;
                         }
                         CoalesceDispatchOutcome::SkippedExpired => {
@@ -2157,6 +2188,11 @@ async fn process_one_group_attempt(
                                 .await
                             {
                                 stopped_early = true;
+                                if let (Some(coalescer), Some(pid)) =
+                                    (&cfg.coalescer, page_group_id)
+                                {
+                                    coalescer.cancel_page_group(pid).await;
+                                }
                                 break;
                             }
                             if cfg.force_stdout {
