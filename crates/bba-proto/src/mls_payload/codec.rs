@@ -296,9 +296,9 @@ pub fn validate_mls_app_payload_v3(payload: &MlsAppPayloadV3) -> Result<(), MlsP
                 ));
             }
             if let Some(pc) = &msg.payment_commitment {
-                pc.validate().map_err(|reason| {
+                let _validated = Zeroizing::new(pc.validate().map_err(|reason| {
                     MlsPayloadError::Validation(format!("invalid payment_commitment: {reason}"))
-                })?;
+                })?);
             }
             if let Some(summary) = &msg.payment_commitment_summary {
                 summary.validate().map_err(|reason| {

@@ -242,6 +242,7 @@ mod mls_unified_read_budget_and_crash_recovery;
 mod paid_item_one_mib_text_and_crypto_pipeline_cost;
 mod pay_quotes_and_access_pay_cli;
 mod payment_commitment_input_formats;
+mod payment_commitment_message_stays_pinned;
 mod payment_commitment_pre_pay_and_ledger;
 mod payment_commitment_signature_never_leaks;
 mod post_show_and_help_quote_hints;

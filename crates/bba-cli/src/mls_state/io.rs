@@ -396,6 +396,7 @@ impl LocalMlsStateV2 {
             expired_undecrypted_notices: BTreeMap::new(),
             feed_catchup_printed_timer_ids: BTreeMap::new(),
             feed_cache_pins: BTreeMap::new(),
+            commitment_cache_pins: super::commitment_pins::CommitmentCachePinsState::default(),
         };
         Ok((state, client))
     }
@@ -657,10 +658,11 @@ pub fn load_or_init_mls_state(
         ));
     }
     let group_store = MlsGroupStore::from_state(path, &state)?;
-    // Feed pins live beside the state, never in it: load them before any core-transaction
-    // recovery, which carries them across the state it restores, so neither its save nor the
-    // first prune evicts a pinned row (design doc 07 §4).
+    // Feed pins and DM commitment pins live beside the state, never in it: load them before any
+    // core-transaction recovery, which carries them across the state it restores, so neither its
+    // save nor the first prune evicts a pinned row.
     state.feed_cache_pins = group_store.read_feed_pins();
+    state.commitment_cache_pins = group_store.read_commitment_pins(now_ms);
     // Finish or roll back any interrupted cross-file core transaction (`core-tx.enc`) BEFORE
     // pruning caches, building `MlsAgentClient`, or reconciling `index.enc` so cached decrypted
     // ordinary messages and `unfiltered_read_watermarks` are never lost when a crash occurred

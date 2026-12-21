@@ -6,7 +6,7 @@
 //! required message fields to fail, while preserving exact JSON number lexemes verbatim.
 
 use std::collections::{HashMap, HashSet};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Maximum container nesting depth permitted on inbound metadata values and outbound `v3` JSON.
 pub const MAX_MLS_METADATA_DEPTH: usize = 32;
@@ -259,7 +259,7 @@ pub fn encode_metadata_entries_compact_json(entries: &[(String, MlsMetadataValue
 }
 
 pub(crate) fn push_json_escaped_str(s: &str, out: &mut String) {
-    if let Ok(escaped) = serde_json::to_string(s) {
+    if let Ok(escaped) = serde_json::to_string(s).map(Zeroizing::new) {
         out.push_str(&escaped);
     } else {
         out.push_str("\"\"");

@@ -59,6 +59,42 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("group join-request"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Adds `--fields <file|->` and `--payment-commitment <file|->` (with `--note` required; mutually exclusive stdin sources, max 16 KiB each): validates Base USDC EIP-3009 commitments against the payee group owner's published wallet and optional listed card price (emitting `price unknown` on unlisted groups; refusing unset wallets, mismatches, or >14-day validity locally with exit `2`), seals `0x00hg-message:v3\\n` notes to group owner devices FIRST with full commitment and to non-owner admin devices with signature-free `payment_commitment_summary` (`for_group_owner: true`) within the 16-seal / 64 KiB cap (refusing `503 SERVICE_UNAVAILABLE` if zero owner devices fit and warning on stderr about unsealed admins), and evaluates `[pre_send]`/`[pre_pay]` ledger reservations.",
+    },
+    Change {
+        item: Item::Command("group join-requests"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Decodes `0x00hg-message:v3\\n` sealed applicant notes and renders fenced `extra_fields`, full `payment_commitment` (group owner) or signature-free `payment_commitment_summary` (`for_group_owner: true`, non-owner admins; plain text shows `For the group owner to clear and approve: <amount> USDC attached`), or `payment_commitment_error`, withholding everything cleanly when `[post_decrypt]` quarantines.",
+    },
+    Change {
+        item: Item::Command("group approve-join"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "When run by a non-owner admin, inspects the pending join request first and warns on stderr if it carries a `payment_commitment_summary` or an unreadable/unsealed note so the group owner can clear any payment first.",
+    },
+    Change {
+        item: Item::Command("bundle pack"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Excludes device-local `<dev_id>/commitment-pins.enc` (`BBACMP01`) from `HGSTBN01` state bundles while leaving the local file intact.",
+    },
+    Change {
+        item: Item::Command("bundle unpack"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Recognizes and removes stale local `<dev_id>/commitment-pins.enc` (`BBACMP01`) on bundle restore while rejecting forged `commitment-pins.enc` entries inside bundle archives.",
+    },
+    Change {
+        item: Item::Command("account delete"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "`--wipe-local` also removes owned `<dev_id>/commitment-pins.enc` (`BBACMP01`) alongside the other per-device files under `<mls-state>.groups/<dev_id>/`.",
+    },
+    Change {
         item: Item::Command("group remove-member"),
         version: "0.1.14",
         release: "0.1.14",

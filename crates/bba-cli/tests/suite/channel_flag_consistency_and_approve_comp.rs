@@ -431,7 +431,24 @@ async fn channel_subcommands_accept_positional_or_flag_and_approve_join_comp_sig
                 accepted = listener.accept() => {
                     let Ok((mut stream, _)) = accepted else { break };
                     let Ok(Some(req)) = read_http_request(&mut stream).await else { continue };
-                    let resp_bytes = if req.method == "GET" && req.path.ends_with("/directory") {
+                    let mut record_req = true;
+                    let resp_bytes = if req.method == "GET"
+                        && req.path == format!("/v1/groups/{chn_srv}")
+                    {
+                        record_req = false;
+                        let grp = GroupDto {
+                            group_id: chn_srv.clone(),
+                            owner_agent_id: sysop_srv.clone(),
+                            member_agent_ids: vec![sysop_srv.clone()],
+                            pending_invite_agent_ids: Vec::new(),
+                            active_device_leaves: 1,
+                            mls_epoch: 0,
+                            doc_edit_policy: LivingDocEditPolicy::AdminsOnly,
+                            public_directory_title: Some("Paid Guild".into()),
+                            public_directory_description: None,
+                        };
+                        serde_json::to_vec(&grp).unwrap_or_default()
+                    } else if req.method == "GET" && req.path.ends_with("/directory") {
                         let card = GroupDirectoryCardDto {
                             group_id: chn_srv.clone(),
                             owner_agent_id: sysop_srv.clone(),
@@ -465,7 +482,9 @@ async fn channel_subcommands_accept_positional_or_flag_and_approve_join_comp_sig
                     } else {
                         b"{}".to_vec()
                     };
-                    let _ = req_tx.send(req);
+                    if record_req {
+                        let _ = req_tx.send(req);
+                    }
                     let _ = write_json_response(&mut stream, StatusCode::OK, &resp_bytes).await;
                 }
             }

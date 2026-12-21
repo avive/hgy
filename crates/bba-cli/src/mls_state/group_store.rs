@@ -10,6 +10,11 @@
 //! non-symlink directories, `0o600` `O_NOFOLLOW | O_NONBLOCK` regular files, atomic sibling temp
 //! renames + dir `fsync`, and strict cross-file write ordering under `.bba-mls-state.lock`.
 
+use super::commitment_pins::{
+    AAD_PREFIX_COMMITMENT_PINS, COMMITMENT_PINS_FILE_NAME, CommitmentCachePinsState,
+    CommitmentPinsFileV1, HKDF_SALT_COMMITMENT_PINS_V1, MAGIC_COMMITMENT_PINS_V1,
+    MAX_COMMITMENT_PINS_FILE_BYTES,
+};
 use super::io::{
     MlsStateLock, apply_safe_secret_open_flags, save_mls_state_core_locked, save_mls_state_locked,
     sync_parent_dir, trim_state_for_core_budget,
@@ -147,6 +152,7 @@ fn is_known_group_store_magic(prefix: &[u8]) -> bool {
                 | b"BBADMO01"
                 | b"BBAFGR01"
                 | b"BBAGNM01"
+                | b"BBACMP01"
         )
 }
 
@@ -162,7 +168,8 @@ fn is_group_store_orphan_tmp_name(name: &str) -> bool {
             || name.starts_with(".bba-fpn-")
             || name.starts_with(".bba-dmo-")
             || name.starts_with(".bba-fgr-")
-            || name.starts_with(".bba-gnm-"))
+            || name.starts_with(".bba-gnm-")
+            || name.starts_with(".bba-cmp-"))
 }
 
 /// Parse a bare `<canonical_group_id>.enc` filename (excluding `.secrets.enc`, `.pending.enc`,
@@ -1133,6 +1140,145 @@ impl MlsGroupStore {
             "",
         )?;
         atomic_write_secret_file(&self.device_dir, &target, "fpn", &sealed, "mls feed pins")
+    }
+
+    fn commitment_pins_hkdf_info(&self) -> Vec<u8> {
+        format!(
+            "{}\0{}\0{}\0commitment-pins",
+            self.agent_id, self.device_id, self.trusted_origin
+        )
+        .into_bytes()
+    }
+
+    fn commitment_pins_aad(&self) -> Vec<u8> {
+        let scope = format!(
+            "{}|{}",
+            self.device_id,
+            crate::hooks_state::normalize_origin_key(&self.trusted_origin)
+        );
+        build_scoped_aad(AAD_PREFIX_COMMITMENT_PINS, &scope, &self.key_fp)
+    }
+
+    fn open_commitment_pins_raw(
+        &self,
+        raw: &[u8],
+        path: &Path,
+    ) -> Result<Option<CommitmentPinsFileV1>, MlsStateError> {
+        let subkey = self.derive_subkey(
+            HKDF_SALT_COMMITMENT_PINS_V1,
+            &self.commitment_pins_hkdf_info(),
+        )?;
+        let aad = self.commitment_pins_aad();
+        match open_binary_container::<CommitmentPinsFileV1>(
+            raw,
+            MAGIC_COMMITMENT_PINS_V1,
+            &self.key_fp,
+            &subkey,
+            &aad,
+            path,
+            "mls commitment pins",
+        )? {
+            ContainerOpenOutcome::Ok(file)
+                if file.schema_version == EXTERNAL_GROUP_STORE_SCHEMA_VERSION
+                    && file.agent_id == self.agent_id
+                    && file.device_id == self.device_id
+                    && crate::hooks_state::normalize_origin_key(&file.trusted_origin)
+                        == crate::hooks_state::normalize_origin_key(&self.trusted_origin) =>
+            {
+                Ok(Some(file))
+            }
+            ContainerOpenOutcome::Ok(_) | ContainerOpenOutcome::WrongKeyFingerprint => Ok(None),
+        }
+    }
+
+    fn try_read_commitment_pins(
+        &self,
+        path: &Path,
+    ) -> Result<Option<Option<CommitmentPinsFileV1>>, MlsStateError> {
+        if !self.verify_existing_device_dir()? {
+            return Ok(None);
+        }
+        let Some(raw) =
+            read_bounded_secret_file(path, MAX_COMMITMENT_PINS_FILE_BYTES, "mls commitment pins")?
+        else {
+            return Ok(None);
+        };
+        self.open_commitment_pins_raw(&raw, path).map(Some)
+    }
+
+    /// Read this device's persisted 1:1 DM commitment pins, dropping any expired entries.
+    /// Missing, foreign, or corrupt files return empty state (warnings emitted for non-missing
+    /// unusable files so a corrupt sidecar never blocks reading DMs).
+    #[must_use]
+    pub fn read_commitment_pins(&self, now_ms: u64) -> CommitmentCachePinsState {
+        let path = self.device_dir.join(COMMITMENT_PINS_FILE_NAME);
+        match self.try_read_commitment_pins(&path) {
+            Ok(None) => CommitmentCachePinsState::default(),
+            Ok(Some(Some(file))) => CommitmentCachePinsState::from_file(file, now_ms),
+            Ok(Some(None)) => {
+                crate::cli_eprintln!(
+                    "warning: ignoring commitment pins file {} (not this device's, or sealed under another key): cached commitment messages it protected can be evicted",
+                    path.display()
+                );
+                CommitmentCachePinsState::default()
+            }
+            Err(err) => {
+                crate::cli_eprintln!(
+                    "warning: ignoring unreadable commitment pins file {}: {}",
+                    path.display(),
+                    err.message
+                );
+                CommitmentCachePinsState::default()
+            }
+        }
+    }
+
+    /// Atomically persist `commitment-pins.enc` (or remove the file when both `pins` and
+    /// `unpinned` are empty).
+    pub fn write_commitment_pins(
+        &self,
+        pins: &CommitmentCachePinsState,
+    ) -> Result<(), MlsStateError> {
+        let target = self.device_dir.join(COMMITMENT_PINS_FILE_NAME);
+        if pins.is_empty() {
+            return match std::fs::remove_file(&target) {
+                Ok(()) => sync_parent_dir(&self.device_dir),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(MlsStateError::new(
+                    ErrorCode::InternalError,
+                    format!("remove mls commitment pins {}: {e}", target.display()),
+                )),
+            };
+        }
+        self.ensure_device_dirs()?;
+        let subkey = self.derive_subkey(
+            HKDF_SALT_COMMITMENT_PINS_V1,
+            &self.commitment_pins_hkdf_info(),
+        )?;
+        let aad = self.commitment_pins_aad();
+        let file = pins.to_file(
+            EXTERNAL_GROUP_STORE_SCHEMA_VERSION,
+            &self.agent_id,
+            &self.device_id,
+            &self.trusted_origin,
+        );
+        let sealed = seal_binary_container(
+            MAGIC_COMMITMENT_PINS_V1,
+            &self.key_fp,
+            &subkey,
+            &aad,
+            MAX_COMMITMENT_PINS_FILE_BYTES,
+            &file,
+            "mls commitment pins",
+            "",
+        )?;
+        atomic_write_secret_file(
+            &self.device_dir,
+            &target,
+            "cmp",
+            &sealed,
+            "mls commitment pins",
+        )
     }
 
     fn dm_openings_hkdf_info(&self) -> Vec<u8> {
@@ -2466,12 +2612,13 @@ impl MlsGroupStore {
             self.write_index_file(&idx)?;
         }
 
-        // The feed pins live beside the state, never in it: carry the ones loaded before this
-        // recovery across the restored state, so its save never trims a pinned row (design doc
-        // 07 §4).
+        // The feed and commitment pins live beside the state, never in it: carry the ones loaded
+        // before this recovery across the restored state, so its save never trims a pinned row.
         let feed_cache_pins = std::mem::take(&mut state.feed_cache_pins);
+        let commitment_cache_pins = std::mem::take(&mut state.commitment_cache_pins);
         *state = tx.next_state;
         state.feed_cache_pins = feed_cache_pins;
+        state.commitment_cache_pins = commitment_cache_pins;
         state.generation = tx.base_state_generation;
         save_mls_state_core_locked(&self.mls_state_path, passphrase, state, lock)?;
         let _ = self.unlink_core_tx_file()?;
@@ -3469,6 +3616,10 @@ impl MlsGroupStore {
             let _ = self.unlink_core_tx_file()?;
             self.core_tx_poisoned.store(false, Ordering::Release);
         }
+        if state.commitment_cache_pins.dirty {
+            self.write_commitment_pins(&state.commitment_cache_pins)?;
+            state.commitment_cache_pins.dirty = false;
+        }
         if !absorbed_watch_spool.is_empty() {
             super::burned_spool::remove_burned_watch_spool_entries_both(
                 &self.mls_state_path,
@@ -3665,6 +3816,7 @@ pub enum RecognizedGroupStoreFile {
     GroupAnnounce(String),
     GroupName(String),
     FeedPins,
+    CommitmentPins,
     DmOpenings,
     ForegroundReads,
     BundleClaim,
@@ -3684,6 +3836,9 @@ pub fn classify_recognized_group_store_file(file_name: &str) -> Option<Recognize
     }
     if file_name == FEED_PINS_FILE_NAME {
         return Some(RecognizedGroupStoreFile::FeedPins);
+    }
+    if file_name == COMMITMENT_PINS_FILE_NAME {
+        return Some(RecognizedGroupStoreFile::CommitmentPins);
     }
     if file_name == DM_OPENINGS_FILE_NAME {
         return Some(RecognizedGroupStoreFile::DmOpenings);
@@ -4049,6 +4204,12 @@ impl MlsGroupStore {
                 }
                 matches!(self.open_feed_pins_raw(raw, path), Ok(Some(_)))
             }
+            RecognizedGroupStoreFile::CommitmentPins => {
+                if raw.len() as u64 > MAX_COMMITMENT_PINS_FILE_BYTES {
+                    return false;
+                }
+                matches!(self.open_commitment_pins_raw(raw, path), Ok(Some(_)))
+            }
             RecognizedGroupStoreFile::DmOpenings => {
                 if raw.len() as u64 > MAX_DM_OPENINGS_FILE_BYTES {
                     return false;
@@ -4231,6 +4392,9 @@ impl MlsGroupStore {
             }
             RecognizedGroupStoreFile::Index => (MAX_GROUP_INDEX_FILE_BYTES, "mls group index"),
             RecognizedGroupStoreFile::FeedPins => (MAX_FEED_PINS_FILE_BYTES, "mls feed pins"),
+            RecognizedGroupStoreFile::CommitmentPins => {
+                (MAX_COMMITMENT_PINS_FILE_BYTES, "mls commitment pins")
+            }
             RecognizedGroupStoreFile::DmOpenings => (MAX_DM_OPENINGS_FILE_BYTES, "mls dm openings"),
             RecognizedGroupStoreFile::ForegroundReads => {
                 (MAX_FOREGROUND_READS_FILE_BYTES, "mls foreground reads")

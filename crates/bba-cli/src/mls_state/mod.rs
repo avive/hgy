@@ -28,6 +28,7 @@ mod bundle_cli;
 mod bundle_guard;
 mod burned_spool;
 mod caches;
+pub mod commitment_pins;
 mod group_store;
 mod io;
 mod types;
@@ -55,6 +56,13 @@ pub use caches::{
     is_kept_pending_entry_expired, is_past_gen_unreadable_pending_entry,
     is_staged_burned_kept_wire, is_staged_burned_pending_entry, is_staged_burned_signing_domain,
     reconstructed_unclamped_dar0_hard_local_deadline_ms, should_promote_staged_hook_deferred_row,
+};
+pub use commitment_pins::{
+    COMMITMENT_PINS_FILE_NAME, CommitmentCachePinsState, CommitmentPinAdmission,
+    CommitmentPinRecord, CommitmentPinRequest, CommitmentPinsFileV1, HKDF_SALT_COMMITMENT_PINS_V1,
+    MAGIC_COMMITMENT_PINS_V1, MAX_COMMITMENT_CACHE_PINNED_BYTES, MAX_COMMITMENT_CACHE_PINS,
+    MAX_COMMITMENT_PINS_FILE_BYTES, MAX_COMMITMENT_PINS_PER_SENDER,
+    MAX_TRACKED_UNPINNED_COMMITMENTS, UnpinnedCommitmentRecord, eligible_dm_commitment_pin_request,
 };
 pub use group_store::{
     BUNDLE_CLAIM_FILE_NAME, MlsGroupStore, RecognizedGroupStoreFile, canonical_device_id,

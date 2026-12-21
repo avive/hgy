@@ -28,7 +28,10 @@ use crate::mls_read_budget::{
     build_device_usage_snapshot, recount_kept_usage_from_state, reserve_group_read_budget,
     settle_group_read_budget,
 };
-use crate::mls_state::{CachedMlsMessage, PersistedMlsGroupState};
+use crate::mls_state::{
+    CachedMlsMessage, CommitmentPinAdmission, PersistedMlsGroupState,
+    eligible_dm_commitment_pin_request,
+};
 use crate::mls_sync::{
     BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, MAX_MLS_CONFLICT_RETRIES, MlsSession,
     bundle_epoch_conflict_error, fresh_v2_nonce, now_unix_ms, unread_meta_group_is_empty,
@@ -2290,6 +2293,36 @@ pub(crate) async fn best_effort_reseal_group_docs(opts: &GlobalOpts, channel_id:
         .await;
 }
 
+fn warn_if_commitment_pin_overflow(admission: Option<CommitmentPinAdmission>) {
+    let Some(adm) = admission else {
+        return;
+    };
+    if !adm.is_unpinned_overflow() {
+        return;
+    }
+    let msg = match adm {
+        CommitmentPinAdmission::RefusedSenderCap => {
+            "commitment pin limit reached for this sender (max 8 pinned per sender); remaining commitments stay subject to cache eviction (see `hgy commitments`)"
+        }
+        CommitmentPinAdmission::RefusedTotalCap => {
+            "device commitment pin count limit reached (max 256 pinned); remaining commitments stay subject to cache eviction (see `hgy commitments`)"
+        }
+        CommitmentPinAdmission::RefusedBytesCap => {
+            "device commitment pin byte limit reached (max 2 MiB pinned); remaining commitments stay subject to cache eviction (see `hgy commitments`)"
+        }
+        CommitmentPinAdmission::Pinned
+        | CommitmentPinAdmission::AlreadyPinned
+        | CommitmentPinAdmission::NotEligible => return,
+    };
+    crate::stderr_out::emit_structured(
+        crate::stderr_out::StderrLevel::Warn,
+        None,
+        msg,
+        Some("commitment_pin_budget_full"),
+        &format!("warning: {msg}"),
+    );
+}
+
 fn payload_has_commitment_or_summary(payload_bytes: &[u8]) -> bool {
     matches!(
         decode_mls_application_payload_tolerant(payload_bytes),
@@ -2303,8 +2336,12 @@ fn payload_has_commitment_or_summary(payload_bytes: &[u8]) -> bool {
 }
 
 /// Cache a decrypted non-burn-on-read MLS message in `LocalMlsStateV2::cached_messages` with a
-/// server-clock-translated local expiry. Used both on fresh decryption and when restoring an
-/// ordinary message's cache entry after a `hook_deferred` `[post_decrypt]` retry succeeds.
+/// server-clock-translated local expiry, admitting any eligible 1:1 DM commitment pin BEFORE LRU
+/// cache eviction runs.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "caches decrypted message and admits optional 1:1 DM commitment pin before LRU trimming"
+)]
 fn cache_decrypted_mls_message_if_eligible(
     state: &mut crate::mls_state::LocalMlsStateV2,
     channel_id: &str,
@@ -2313,9 +2350,11 @@ fn cache_decrypted_mls_message_if_eligible(
     sender_device_id: Option<String>,
     now: u64,
     server_now_at_fetch: Option<u64>,
-) -> bool {
+    is_1on1_dm: bool,
+    self_payable_x402_address: Option<&str>,
+) -> Option<CommitmentPinAdmission> {
     if msg.delete_after_read_ms == Some(0) {
-        return false;
+        return None;
     }
     let wire_exp = (msg.expires_at_ms > 0).then(|| match server_now_at_fetch {
         Some(srv_now) => crate::inbox_recovery::translate_server_deadline_to_local(
@@ -2337,7 +2376,16 @@ fn cache_decrypted_mls_message_if_eligible(
         (None, Some(dar)) => Some(now.saturating_add(dar)),
         (exp, None) => exp,
     };
-    state.record_cached_message(
+    let pin_req = eligible_dm_commitment_pin_request(
+        is_1on1_dm,
+        channel_id,
+        &msg.msg_id,
+        &msg.sender_agent_id,
+        plaintext,
+        self_payable_x402_address,
+        now,
+    );
+    state.record_cached_message_with_commitment_pin(
         CachedMlsMessage {
             channel_id: channel_id.to_string(),
             event_id: msg.msg_id.clone(),
@@ -2349,9 +2397,9 @@ fn cache_decrypted_mls_message_if_eligible(
             raw_payload_bytes: plaintext.to_vec(),
             is_scheduled_placeholder: false,
         },
+        pin_req,
         now,
-    );
-    true
+    )
 }
 
 /// Compute the local wall-clock output deadline for a decrypted MLS message, preserving the
@@ -3249,6 +3297,7 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
         dlq_server_retain_until_ms: Option<u64>,
         reconstructed_hard_local_ms: Option<u64>,
         hook_deferred: bool,
+        staged_24h_capped: bool,
     }
     let kept_deadlines_by_id: HashMap<String, KeptEntryDeadlines> = session
         .state
@@ -3275,6 +3324,7 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
                             dlq_server_retain_until_ms: m.kept_dlq_server_retain_until_ms(),
                             reconstructed_hard_local_ms,
                             hook_deferred: m.hook_deferred,
+                            staged_24h_capped: m.kept_staged_24h_capped(),
                         },
                     )
                 })
@@ -3909,6 +3959,8 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
                         verified_sender_dev.clone(),
                         now,
                         server_now_at_fetch,
+                        false,
+                        None,
                     );
                     out[idx] = Some((dec.plaintext, verified_sender_dev));
                 }
@@ -4565,7 +4617,33 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
         self_wallet_owned = fetch_self_payable_x402_address_best_effort(&client, &ks).await;
         self_wallet_checked = true;
     }
-
+    let mut warned_overflow_pin_ids: HashSet<String> = HashSet::new();
+    if is_1on1_dm && any_decrypted_has_commitment {
+        let self_wallet_ref = self_wallet_owned.as_ref().map(|o| o.as_deref());
+        for row in &decrypted_rows {
+            if let Some(ref plain) = row.plaintext
+                && payload_has_commitment_or_summary(plain)
+                && let Some(adm) = cache_decrypted_mls_message_if_eligible(
+                    &mut session.state,
+                    channel_id,
+                    &row.wire,
+                    plain,
+                    row.sender_device_id.clone(),
+                    now,
+                    server_now_at_fetch,
+                    true,
+                    self_wallet_ref.flatten(),
+                )
+            {
+                state_mutated = true;
+                if adm.is_unpinned_overflow()
+                    && warned_overflow_pin_ids.insert(row.wire.msg_id.clone())
+                {
+                    warn_if_commitment_pin_overflow(Some(adm));
+                }
+            }
+        }
+    }
 
     // Seed sanitized body lookup cache from all locally cached channel messages first so
     // `reply_to.excerpt` verification works even when the parent message is older than `--since`.
@@ -5249,8 +5327,9 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
                         let _ = session.state.remove_cached_message(&entry.wire.msg_id);
                         let keep_existing_deadlines = is_kept_re_screen
                             && server_now_at_fetch.is_none()
-                            && !crate::mls_state::is_long_hook_deferred_promotion(
-                                &entry.wire,
+                            && !crate::mls_state::should_promote_staged_hook_deferred_row(
+                                kept_dl.is_some_and(|k| k.staged_24h_capped),
+                                entry.wire.delete_after_read_ms,
                                 kept_dl.is_some_and(|k| k.hook_deferred),
                                 true,
                             );
@@ -5288,7 +5367,7 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
                             .cached_messages
                             .contains_key(&entry.wire.msg_id)
                             && let Some(ref raw_plain) = entry.raw_plaintext
-                            && cache_decrypted_mls_message_if_eligible(
+                            && let Some(adm) = cache_decrypted_mls_message_if_eligible(
                                 &mut session.state,
                                 channel_id,
                                 &entry.wire,
@@ -5296,9 +5375,16 @@ pub(crate) async fn ingest_mls_channel_page_with_unread(
                                 entry.sender_device_id.clone(),
                                 now,
                                 server_now_at_fetch,
+                                is_1on1_dm,
+                                self_wallet_owned.as_ref().and_then(|o| o.as_deref()),
                             )
                         {
                             state_mutated = true;
+                            if adm.is_unpinned_overflow()
+                                && warned_overflow_pin_ids.insert(entry.wire.msg_id.clone())
+                            {
+                                warn_if_commitment_pin_overflow(Some(adm));
+                            }
                         }
                         // A message shown from its kept plaintext that isn't a timer (the retry of an
                         // earlier hook failure, or one an earlier read left unshown) stays kept,

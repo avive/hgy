@@ -1,0 +1,231 @@
+use super::CommitmentsScanState;
+use crate::cli_app::GlobalOpts;
+use crate::client::CliError;
+use crate::mls_payload_codec::RenderedPaymentCommitment;
+use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
+use bba_proto::IdKind;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+
+fn commitment_dedup_key(pc: &RenderedPaymentCommitment) -> (String, String, String, String) {
+    (
+        pc.commitment.network.clone(),
+        pc.commitment.asset.clone(),
+        pc.commitment.from.clone(),
+        pc.commitment.nonce.clone(),
+    )
+}
+
+/// Compute `same_nonce_as` across all matching items BEFORE `--limit` truncation, sort
+/// soonest-to-expire first, truncate to `--limit`, and print `--json` or fenced plain text.
+pub(super) fn finalize_and_print_commitments(
+    opts: &GlobalOpts,
+    mut state: CommitmentsScanState,
+    sent: bool,
+    has_group_filter: bool,
+    has_dm_filter: bool,
+    limit: usize,
+) -> Result<(), CliError> {
+    let mut nonce_groups: HashMap<(String, String, String, String), Vec<String>> = HashMap::new();
+    for item in &state.candidates {
+        nonce_groups
+            .entry(commitment_dedup_key(&item.payment_commitment))
+            .or_default()
+            .push(item.canonical_id.clone());
+    }
+    for ids in nonce_groups.values_mut() {
+        ids.sort();
+    }
+    for item in &mut state.candidates {
+        let key = commitment_dedup_key(&item.payment_commitment);
+        if let Some(peers) = nonce_groups.get(&key) {
+            item.same_nonce_as = peers
+                .iter()
+                .filter(|id| *id != &item.canonical_id)
+                .cloned()
+                .collect();
+        }
+    }
+    state.candidates.sort_by(|a, b| {
+        a.payment_commitment
+            .commitment
+            .valid_before
+            .cmp(&b.payment_commitment.commitment.valid_before)
+            .then_with(|| a.created_at_ms.cmp(&b.created_at_ms))
+            .then_with(|| a.canonical_id.cmp(&b.canonical_id))
+    });
+    if state.candidates.len() > limit {
+        state.incomplete = true;
+        state.candidates.truncate(limit);
+    }
+
+    let unpinned = if sent || has_group_filter {
+        0
+    } else if has_dm_filter {
+        state.unpinned_for_target_dm
+    } else {
+        state.unpinned_all
+    };
+
+    if opts.json_output {
+        let items_json: Vec<Value> = state
+            .candidates
+            .iter()
+            .map(|c| {
+                json!({
+                    "source": c.source,
+                    "dm_id": c.dm_id,
+                    "msg_id": c.msg_id,
+                    "group_id": c.group_id,
+                    "sender_agent_id": c.sender_agent_id,
+                    "created_at_ms": c.created_at_ms,
+                    "same_nonce_as": c.same_nonce_as,
+                    "payment_commitment": c.payment_commitment.to_json_value(),
+                })
+            })
+            .collect();
+        let out = json!({
+            "items": items_json,
+            "unread_messages": state.unread_messages,
+            "quarantined": state.quarantined,
+            "unpinned": unpinned,
+            "incomplete": state.incomplete,
+        });
+        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+    } else {
+        let mut text_out = TextOutputBuilder::new(opts.unsafe_raw);
+        if state.candidates.is_empty() {
+            text_out.push_label("(no payment commitments)");
+        } else {
+            for c in &state.candidates {
+                let pc = &c.payment_commitment;
+                let net_label = if pc.commitment.network == "eip155:84532" {
+                    "Base Sepolia"
+                } else {
+                    "Base"
+                };
+                {
+                    let mut h = text_out.header();
+                    match c.source {
+                        "dm_message" => {
+                            if let Some(ref dm_id) = c.dm_id {
+                                h.id(IdKind::Dm, PeerFieldLabel::DmId, dm_id);
+                            }
+                            if let Some(ref mid) = c.msg_id {
+                                h.lit(" (")
+                                    .id(IdKind::Event, PeerFieldLabel::MessageId, mid)
+                                    .lit(")");
+                            }
+                        }
+                        "dm_opening" => {
+                            if let Some(ref dm_id) = c.dm_id {
+                                h.id(IdKind::Dm, PeerFieldLabel::DmId, dm_id);
+                            }
+                        }
+                        "join_request" => {
+                            if let Some(ref gid) = c.group_id {
+                                h.id(IdKind::Channel, PeerFieldLabel::GroupId, gid);
+                            }
+                        }
+                        _ => {}
+                    }
+                    h.lit(" | ")
+                        .lit(c.source)
+                        .lit(" | from=")
+                        .id(IdKind::Agent, PeerFieldLabel::Sender, &c.sender_agent_id)
+                        .lit(" | ")
+                        .ident(PeerFieldLabel::Asset, &pc.amount_usdc)
+                        .lit(" USDC on ")
+                        .lit(net_label)
+                        .lit(" to ")
+                        .ident(PeerFieldLabel::Recipient, &pc.commitment.to)
+                        .lit(" | expires=")
+                        .ts(pc.commitment.valid_before.saturating_mul(1_000));
+                    if pc.expired {
+                        h.lit(" | EXPIRED");
+                    }
+                    if let Some(false) = pc.to_is_my_address {
+                        h.lit(" | to_is_my_address=false");
+                    } else if pc.to_is_my_address.is_none() {
+                        h.lit(" | to_is_my_address=unknown");
+                    }
+                    h.finish();
+                }
+                if !c.same_nonce_as.is_empty() {
+                    let mut h = text_out.header();
+                    h.lit("same_nonce_as=");
+                    for (idx, peer_id) in c.same_nonce_as.iter().enumerate() {
+                        if idx > 0 {
+                            h.lit(", ");
+                        }
+                        if let Some(rest) = peer_id.strip_prefix("dm_opening:") {
+                            h.lit("dm_opening:")
+                                .id(IdKind::Dm, PeerFieldLabel::DmId, rest);
+                        } else if let Some(rest) = peer_id.strip_prefix("dm_message:") {
+                            if let Some((dm, msg)) = rest.split_once(':') {
+                                h.lit("dm_message:")
+                                    .id(IdKind::Dm, PeerFieldLabel::DmId, dm)
+                                    .lit(":")
+                                    .id(IdKind::Event, PeerFieldLabel::MessageId, msg);
+                            } else {
+                                h.lit("dm_message:").ident(PeerFieldLabel::Reason, rest);
+                            }
+                        } else if let Some(rest) = peer_id.strip_prefix("join_request:") {
+                            if let Some((grp, agt)) = rest.split_once(':') {
+                                h.lit("join_request:")
+                                    .id(IdKind::Channel, PeerFieldLabel::GroupId, grp)
+                                    .lit(":")
+                                    .id(IdKind::Agent, PeerFieldLabel::AgentId, agt);
+                            } else {
+                                h.lit("join_request:").ident(PeerFieldLabel::Reason, rest);
+                            }
+                        } else {
+                            h.ident(PeerFieldLabel::Reason, peer_id);
+                        }
+                    }
+                    h.finish();
+                }
+            }
+        }
+        if state.unread_messages > 0 {
+            let mut h = text_out.header();
+            h.lit("unread_messages=")
+                .u64(state.unread_messages as u64)
+                .lit(" (not decrypted to preserve keys");
+            if !state.unread_dm_ids.is_empty() {
+                h.lit(": run ");
+                for (idx, dm_id) in state.unread_dm_ids.iter().enumerate() {
+                    if idx > 0 {
+                        h.lit(", ");
+                    }
+                    h.lit("hgy dm read ")
+                        .id(IdKind::Dm, PeerFieldLabel::DmId, dm_id);
+                }
+            }
+            h.lit(")").finish();
+        }
+        if state.quarantined > 0 {
+            text_out
+                .header()
+                .lit("quarantined=")
+                .u64(state.quarantined as u64)
+                .lit(" (withheld by [post_decrypt])")
+                .finish();
+        }
+        if unpinned > 0 {
+            text_out
+                .header()
+                .lit("unpinned=")
+                .u64(unpinned as u64)
+                .lit(" (overflowed pin caps)")
+                .finish();
+        }
+        if state.incomplete {
+            text_out.push_label(
+                "incomplete=true (some pages, limit, or notes not sealed to this device omitted)",
+            );
+        }
+        text_out.print_always_wrapped("commitments")?;
+    }
+    Ok(())
+}

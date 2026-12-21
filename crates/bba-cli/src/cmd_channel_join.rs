@@ -1,9 +1,21 @@
 //! Channel join-request queue CLI handlers (`hgy group join-request|join-requests|approve-join|decline-join`),
-//! enforcing PQ-HPKE multi-device admin sealing on join notes and `NonceFence` + prompt-injection scanning on review.
+//! enforcing PQ-HPKE multi-device admin sealing on join notes (owner-first dual sealing for payment
+//! commitments) and `NonceFence` + prompt-injection scanning on review.
 
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_channel::set_channel_arg;
 use crate::keystore::load_keystore;
+use crate::mls_payload_codec::{
+    InboundRenderOptions, prepare_sealed_opening_or_note_bytes,
+    render_inbound_sealed_opening_or_note,
+};
+use crate::payment_commitment_cli::{
+    CommitmentPrePayReservation, CommitmentSendCarrier, OutboundMetadataFields, StdinSourceTracker,
+    fetch_agent_payable_x402_address_checked, fetch_self_payable_x402_address_best_effort,
+    load_payment_commitment_arg, parse_and_screen_fields_arg, payment_commitment_pre_send_terms,
+    validate_commitment_against_carrier,
+};
+use crate::screened_message::{ScreenedBodyTarget, ScreenedMessage, screen_mls_message};
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
@@ -15,14 +27,17 @@ use bba_crypto::{
     canonical_channel_join_resolve_v2_bytes, channel_join_note_aead_aad, random_bytes,
 };
 use bba_proto::{
-    AgentDeviceKeysDto, CipherSuiteId, CreateGroupJoinRequestDto, DeviceInboxSealDto, ErrorCode,
-    GroupDirectoryCardDto, GroupJoinRequestsResponseDto, IdKind, JoinRequestResolution,
-    ResolveGroupJoinRequestDto, ResolveGroupJoinRequestResponseDto, WIRE_PROTOCOL_VERSION_V2,
-    b64_decode, b64_encode, format_typed_id, parse_typed_id,
+    AgentDeviceKeysDto, CipherSuiteId, CreateGroupJoinRequestDto, DecodedMlsPayloadOutcome,
+    DecodedSealedOpeningOrNote, DeviceInboxSealDto, ErrorCode, GroupDirectoryCardDto, GroupDto,
+    GroupJoinRequestsResponseDto, GroupPayMode, IdKind, JoinRequestResolution, MlsDecodedKind,
+    PaymentCommitment, ResolveGroupJoinRequestDto, ResolveGroupJoinRequestResponseDto,
+    SEALED_MESSAGE_V3_PREFIX, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode,
+    decode_sealed_opening_or_note, format_typed_id, parse_typed_id,
 };
-use bba_safety::{sanitize_pure_text, scan_local_prompt_injection, scan_outbound_dlp};
+use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
 use lexopt::prelude::*;
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
 fn now_unix_ms() -> u64 {
     std::time::SystemTime::now()
@@ -64,6 +79,8 @@ pub(crate) async fn cmd_channel_join_request(
     let mut channel: Option<String> = None;
     let mut invite_token: Option<String> = None;
     let mut note: Option<String> = None;
+    let mut fields_arg: Option<String> = None;
+    let mut payment_commitment_arg: Option<String> = None;
     while let Some(arg) = parser.next().map_err(parse_arg_err)? {
         if let Some(gf) = detect_global_flag(&arg) {
             drop(arg);
@@ -74,6 +91,8 @@ pub(crate) async fn cmd_channel_join_request(
             Long("group") => set_channel_arg(&mut channel, next_str(parser)?)?,
             Long("invite-token") => invite_token = Some(next_str(parser)?),
             Long("note") => note = Some(next_str(parser)?),
+            Long("fields") => fields_arg = Some(next_str(parser)?),
+            Long("payment-commitment") => payment_commitment_arg = Some(next_str(parser)?),
             Value(v) => set_channel_arg(&mut channel, v.to_string_lossy().into_owned())?,
             other => return Err(crate::unexpected_arg_err("group join-request", other)),
         }
@@ -86,27 +105,89 @@ pub(crate) async fn cmd_channel_join_request(
         .as_deref()
         .map(validate_channel_invite_token)
         .transpose()?;
+    if payment_commitment_arg.is_some() && note.is_none() {
+        return Err(bad_input(
+            "--note <text> is required when attaching --payment-commitment",
+        ));
+    }
+    if fields_arg.is_some() && note.is_none() {
+        return Err(bad_input(
+            "--note <text> is required when attaching --fields",
+        ));
+    }
+
+    let mut stdin_tracker = StdinSourceTracker::default();
+    let outbound_fields: Option<OutboundMetadataFields> = fields_arg
+        .as_deref()
+        .map(|arg| parse_and_screen_fields_arg(arg, &mut stdin_tracker))
+        .transpose()?;
+    let payment_commitment: Option<Zeroizing<PaymentCommitment>> = payment_commitment_arg
+        .as_deref()
+        .map(|arg| load_payment_commitment_arg(arg, &mut stdin_tracker))
+        .transpose()?
+        .map(Zeroizing::new);
+
     let canonical_origin = crate::hooks_state::canonicalize_server_origin(&opts.server_url)
         .map_err(|e| CliError::local(ErrorCode::InvalidInput, e))?;
-    let clean_note = match note {
+    let has_v3_payload = outbound_fields.is_some() || payment_commitment.is_some();
+
+    let (clean_note, owner_sealed_bytes, admin_sealed_bytes) = match note {
+        Some(raw) if has_v3_payload => {
+            let extra = outbound_fields
+                .as_ref()
+                .map(|f| f.entries.as_slice())
+                .unwrap_or(&[]);
+            let (clean, owner_bytes) = prepare_sealed_opening_or_note_bytes(
+                &raw,
+                extra,
+                payment_commitment.as_deref(),
+                None,
+            )?;
+            let admin_bytes = if let Some(ref pc) = payment_commitment {
+                let summary = pc.to_summary();
+                let (_, bytes) =
+                    prepare_sealed_opening_or_note_bytes(&raw, extra, None, Some(&summary))?;
+                Some(Zeroizing::new(bytes))
+            } else {
+                None
+            };
+            (Some(clean), Some(Zeroizing::new(owner_bytes)), admin_bytes)
+        }
         Some(raw) => {
             let clean = sanitize_pure_text(&raw)?;
             scan_outbound_dlp(&clean)?;
-            crate::hooks_runtime::enforce_pre_send_hook(
-                opts,
-                "group join-request",
-                &canonical_channel,
-                json!({
-                    "server_origin": canonical_origin,
-                    "note": clean,
-                }),
-            )
-            .await?;
-            let _ = opts.pre_screened_unauthed_origin.set(canonical_origin);
-            Some(clean)
+            (Some(clean), None, None)
         }
-        None => None,
+        None => (None, None, None),
     };
+
+    // Without `--payment-commitment`, run `[pre_send]` strictly before loading the keystore or
+    // touching the network so local policy refusals perform zero keystore/network I/O. With
+    // `--payment-commitment`, payee address and card price checks precede `[pre_send]` and
+    // `[pre_pay]`, and `[pre_send]` never receives the commitment signature.
+    if let Some(ref plain_note) = clean_note
+        && payment_commitment.is_none()
+    {
+        let mut hook_fields = json!({
+            "server_origin": canonical_origin,
+            "note": plain_note,
+        });
+        if let Some(ref f) = outbound_fields
+            && let Some(obj) = hook_fields.as_object_mut()
+        {
+            obj.insert("fields".into(), json!({ "extra": f.pre_send_json }));
+        }
+        crate::hooks_runtime::enforce_pre_send_hook(
+            opts,
+            "group join-request",
+            &canonical_channel,
+            hook_fields,
+        )
+        .await?;
+        let _ = opts
+            .pre_screened_unauthed_origin
+            .set(canonical_origin.clone());
+    }
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
@@ -119,6 +200,8 @@ pub(crate) async fn cmd_channel_join_request(
     let client = BbaHttpClient::from_opts(opts);
     type SealedNoteItem = (u64, String, CipherSuiteId, Vec<u8>, Vec<u8>);
     let mut sealed_items: Vec<SealedNoteItem> = Vec::new();
+    let mut price_unknown_warning = false;
+
     if let Some(ref plain_note) = clean_note {
         let mut extra_headers: Vec<(&str, &str)> = Vec::new();
         if let Some(ref tok) = invite_token {
@@ -141,28 +224,74 @@ pub(crate) async fn cmd_channel_join_request(
                 );
                 e
             })?;
-        // Seal to SysOp first, then co-admins (up to 16 device seals, bounded by the 64 KiB
-        // aggregate server limit) so any channel admin can review the encrypted join note.
-        let mut admin_ids: Vec<String> = Vec::new();
-        if dir.owner_and_admin_ids.is_empty() {
-            admin_ids.push(dir.owner_agent_id.clone());
-        } else {
-            for id in &dir.owner_and_admin_ids {
-                if !admin_ids.contains(id) {
-                    admin_ids.push(id.clone());
-                }
+
+        if let Some(ref pc) = payment_commitment {
+            let expected_price_cents = dir.pay_config.as_ref().and_then(|cfg| {
+                (cfg.mode != GroupPayMode::Free && cfg.price_cents > 0).then_some(cfg.price_cents)
+            });
+            if expected_price_cents.is_none() {
+                price_unknown_warning = true;
             }
-            if !admin_ids.contains(&dir.owner_agent_id) {
-                admin_ids.insert(0, dir.owner_agent_id.clone());
+            let owner_addr =
+                fetch_agent_payable_x402_address_checked(&client, &dir.owner_agent_id).await?;
+            let now_secs = now_unix_ms() / 1_000;
+            validate_commitment_against_carrier(
+                pc,
+                &CommitmentSendCarrier::group_join_request(expected_price_cents),
+                owner_addr.as_deref(),
+                now_secs,
+            )?;
+
+            let mut hook_fields = json!({
+                "server_origin": canonical_origin,
+                "note": plain_note,
+                "payment_commitment": payment_commitment_pre_send_terms(pc),
+            });
+            if let Some(ref f) = outbound_fields
+                && let Some(obj) = hook_fields.as_object_mut()
+            {
+                obj.insert("fields".into(), json!({ "extra": f.pre_send_json }));
+            }
+            crate::hooks_runtime::enforce_pre_send_hook(
+                opts,
+                "group join-request",
+                &canonical_channel,
+                hook_fields,
+            )
+            .await?;
+            let _ = opts
+                .pre_screened_unauthed_origin
+                .set(canonical_origin.clone());
+        }
+
+        // Seal to the group owner FIRST, then other admins (up to 16 device seals, bounded by the
+        // 64 KiB aggregate server limit) so the group owner receives the commitment (or note) and
+        // non-owner admins receive the signature-free summary when a payment commitment is present.
+        let mut admin_ids: Vec<String> = vec![dir.owner_agent_id.clone()];
+        for id in &dir.owner_and_admin_ids {
+            if !admin_ids.contains(id) {
+                admin_ids.push(id.clone());
             }
         }
         let aad = channel_join_note_aead_aad(&canonical_channel, &self_agent_id);
         let mut seen_devs = std::collections::HashSet::new();
         let mut agg_bytes: usize = 0;
         let mut truncated_seals = false;
+        let mut owner_seal_count: usize = 0;
         const MAX_JOIN_NOTE_SEALS: usize = 16;
         const MAX_JOIN_NOTE_BYTES: usize = 65_536;
         for (idx, admin_id) in admin_ids.iter().enumerate() {
+            let is_owner = idx == 0;
+            let payload_for_admin: &[u8] = if is_owner {
+                owner_sealed_bytes
+                    .as_deref()
+                    .map_or(plain_note.as_bytes(), Vec::as_slice)
+            } else {
+                admin_sealed_bytes
+                    .as_deref()
+                    .or(owner_sealed_bytes.as_deref())
+                    .map_or(plain_note.as_bytes(), Vec::as_slice)
+            };
             let keys_res: Result<AgentDeviceKeysDto, CliError> = client
                 .authed_get_json(
                     &format!("/v1/agents/{}/keys", percent_encode(admin_id)),
@@ -173,7 +302,7 @@ pub(crate) async fn cmd_channel_join_request(
                 .await;
             let keys = match keys_res {
                 Ok(k) => k,
-                Err(mut e) if idx == 0 => {
+                Err(mut e) if is_owner => {
                     e.body.message = format!(
                         "cannot fetch group owner `{admin_id}` HPKE keys to encrypt --note: {}",
                         e.body.message
@@ -189,19 +318,20 @@ pub(crate) async fn cmd_channel_join_request(
                 }
             };
             if keys.active_devices.is_empty() {
-                let role = if idx == 0 { "group owner" } else { "admin" };
+                let role = if is_owner { "group owner" } else { "admin" };
                 crate::cli_eprintln!(
                     "warning: {role} `{admin_id}` has zero active devices; that admin will not be able to decrypt --note"
                 );
                 continue;
             }
+            let mut seals_for_this_admin: usize = 0;
             for dev in &keys.active_devices {
                 let dev_raw = parse_typed_id(IdKind::Device, &dev.device_id)
                     .map_err(|e| CliError::local(ErrorCode::InvalidInput, e.to_string()))?;
                 if !seen_devs.insert(dev_raw) {
                     continue;
                 }
-                if sealed_items.len() >= MAX_JOIN_NOTE_SEALS {
+                if truncated_seals || sealed_items.len() >= MAX_JOIN_NOTE_SEALS {
                     truncated_seals = true;
                     break;
                 }
@@ -215,7 +345,7 @@ pub(crate) async fn cmd_channel_join_request(
                         &HpkePublicKey::new(pk_bytes),
                         CHANNEL_JOIN_NOTE_HPKE_INFO,
                         &aad,
-                        plain_note.as_bytes(),
+                        payload_for_admin,
                     )
                     .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
                 let entry_bytes = enc.len().saturating_add(ct.len());
@@ -224,11 +354,26 @@ pub(crate) async fn cmd_channel_join_request(
                     break;
                 }
                 agg_bytes = agg_bytes.saturating_add(entry_bytes);
+                if is_owner {
+                    owner_seal_count += 1;
+                }
+                seals_for_this_admin += 1;
                 sealed_items.push((dev_raw, dev.device_id.clone(), dev.hpke_suite, enc, ct));
             }
-            if truncated_seals {
-                break;
+            if !is_owner && truncated_seals && seals_for_this_admin == 0 {
+                crate::cli_eprintln!(
+                    "warning: admin `{admin_id}` received no seal for --note because the 16-seal / 64 KiB budget was reached"
+                );
             }
+        }
+        if payment_commitment.is_some() && owner_seal_count == 0 {
+            return Err(CliError::local(
+                ErrorCode::ServiceUnavailable,
+                format!(
+                    "group owner `{}` has zero active devices that fit in the join-note seal budget; cannot send --payment-commitment unless at least one owner device is sealed to",
+                    dir.owner_agent_id
+                ),
+            ));
         }
         if truncated_seals {
             crate::cli_eprintln!(
@@ -285,7 +430,22 @@ pub(crate) async fn cmd_channel_join_request(
         client_nonce_b64: b64_encode(&client_nonce),
         signature_b64: b64_encode(&sig),
     };
-    let resp: Value = client
+
+    let mut reservation = if let Some(ref pc) = payment_commitment {
+        Some(
+            CommitmentPrePayReservation::reserve(
+                opts,
+                "group join-request",
+                &canonical_channel,
+                pc,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+
+    let resp: Value = match client
         .authed_post_json(
             &format!("/v1/groups/{}/join-requests", percent_encode(&channel)),
             &req,
@@ -293,7 +453,26 @@ pub(crate) async fn cmd_channel_join_request(
             &opts.keystore_path,
             pass,
         )
-        .await?;
+        .await
+    {
+        Ok(resp) => {
+            if let Some(ref mut res) = reservation {
+                res.confirm_accepted()?;
+            }
+            resp
+        }
+        Err(err) => {
+            if let Some(ref mut res) = reservation {
+                res.finish_failed(&err);
+            }
+            return Err(err);
+        }
+    };
+    if price_unknown_warning {
+        crate::cli_eprintln!(
+            "price unknown: group directory card does not show a price; the group owner will check your commitment amount before executing it"
+        );
+    }
     if opts.json_output {
         println!(
             "{}",
@@ -359,10 +538,53 @@ pub(crate) async fn cmd_channel_join_requests(
         .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
         .await?;
     let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(opts)?;
-    let mut rendered = Vec::with_capacity(resp.requests.len());
+    let mut decrypted_plain: Vec<Option<Zeroizing<Vec<u8>>>> =
+        Vec::with_capacity(resp.requests.len());
+    let mut needs_self_wallet = false;
     for r in &resp.requests {
+        let plain = r
+            .sealed_note_seals
+            .iter()
+            .find(|s| s.device_id == self_dev_id)
+            .and_then(|seal| {
+                let enc = b64_decode(&seal.encapsulated_key_b64).ok()?;
+                let ct = b64_decode(&seal.ciphertext_b64).ok()?;
+                let hpke = PqHpkeBox::for_suite(seal.cipher_suite).ok()?;
+                let aad = channel_join_note_aead_aad(&canonical_channel, &r.applicant_agent_id);
+                hpke.open_oneshot(
+                    &enc,
+                    &HpkePrivateKey::new(ks.device.hpke_private_key.clone()),
+                    CHANNEL_JOIN_NOTE_HPKE_INFO,
+                    &aad,
+                    &ct,
+                )
+                .ok()
+                .map(Zeroizing::new)
+            });
+        if let Some(ref p) = plain
+            && p.starts_with(SEALED_MESSAGE_V3_PREFIX)
+        {
+            needs_self_wallet = true;
+        }
+        decrypted_plain.push(plain);
+    }
+    let self_addr_opt = if needs_self_wallet {
+        fetch_self_payable_x402_address_best_effort(&client, &ks).await
+    } else {
+        None
+    };
+    let render_opts = InboundRenderOptions {
+        is_group_or_stream: false,
+        self_payable_x402_address: self_addr_opt.as_ref().map(|opt| opt.as_deref()),
+        now_secs: now_unix_ms() / 1_000,
+        unsafe_raw: opts.unsafe_raw,
+    };
+
+    let mut rendered = Vec::with_capacity(resp.requests.len());
+    let mut screened_notes: Vec<Option<ScreenedMessage>> = Vec::with_capacity(resp.requests.len());
+    for (r, plain_opt) in resp.requests.iter().zip(decrypted_plain.iter()) {
         let mut obj = serde_json::to_value(r).unwrap_or_else(|_| json!({}));
-        // Doc 10 §2: the applicant's username stays plain only when it passes its validator.
+        // Valid applicant usernames stay plain; invalid ones are individually fenced.
         if let Some(username) = r.applicant_username.as_deref()
             && let Some(map) = obj.as_object_mut()
         {
@@ -375,54 +597,39 @@ pub(crate) async fn cmd_channel_join_requests(
                 )?),
             );
         }
+        let mut screened_opt = None;
         if !r.sealed_note_seals.is_empty() {
-            if let Some(seal) = r
-                .sealed_note_seals
+            if r.sealed_note_seals
                 .iter()
-                .find(|s| s.device_id == self_dev_id)
+                .any(|s| s.device_id == self_dev_id)
             {
-                let decrypted = (|| -> Option<Vec<u8>> {
-                    let enc = b64_decode(&seal.encapsulated_key_b64).ok()?;
-                    let ct = b64_decode(&seal.ciphertext_b64).ok()?;
-                    let hpke = PqHpkeBox::for_suite(seal.cipher_suite).ok()?;
-                    let aad = channel_join_note_aead_aad(&canonical_channel, &r.applicant_agent_id);
-                    hpke.open_oneshot(
-                        &enc,
-                        &HpkePrivateKey::new(ks.device.hpke_private_key.clone()),
-                        CHANNEL_JOIN_NOTE_HPKE_INFO,
-                        &aad,
-                        &ct,
-                    )
-                    .ok()
-                })();
-                if let Some(plain) = decrypted {
-                    let text =
-                        sanitize_pure_text(&String::from_utf8_lossy(&plain)).unwrap_or_else(|_| {
-                            "[quarantined: join note failed pure-text validation]".into()
-                        });
-                    let pi_warnings = scan_local_prompt_injection(&text);
+                if let Some(plain) = plain_opt {
                     let note_src = format!("{}:note", r.applicant_agent_id);
-                    let pd = crate::hooks_runtime::apply_post_decrypt_hook(
+                    let ren = render_inbound_sealed_opening_or_note(
+                        &r.applicant_agent_id,
+                        &note_src,
+                        plain,
+                        render_opts,
+                    )?;
+                    let pi_warnings: Vec<String> =
+                        ren.pi_warnings.iter().map(|s| (*s).to_string()).collect();
+                    let screened = screen_mls_message(
                         post_decrypt_cfg.as_ref(),
                         &note_src,
                         "admin",
                         &note_src,
-                        &text,
-                        &pi_warnings,
+                        ren,
                     )
                     .await?;
                     if let Some(map) = obj.as_object_mut() {
-                        map.insert("note_status".into(), json!("decrypted"));
                         map.insert("pi_warnings".into(), json!(pi_warnings));
-                        if pd.quarantined {
-                            map.insert("quarantined".into(), json!(true));
-                            map.insert("fenced_note".into(), json!(pd.fenced_body));
-                        } else if opts.unsafe_raw {
-                            map.insert("decrypted_note".into(), json!(text));
-                        } else {
-                            map.insert("fenced_note".into(), json!(pd.fenced_body));
-                        }
+                        screened.primary.apply_to_json(
+                            map,
+                            ScreenedBodyTarget::FencedNote,
+                            opts.unsafe_raw,
+                        );
                     }
+                    screened_opt = Some(screened.primary);
                 } else if let Some(map) = obj.as_object_mut() {
                     map.insert("note_status".into(), json!("decryption_failed"));
                 }
@@ -431,6 +638,7 @@ pub(crate) async fn cmd_channel_join_requests(
             }
         }
         rendered.push(obj);
+        screened_notes.push(screened_opt);
     }
     let mut out = json!({
         "group_id": resp.group_id,
@@ -448,7 +656,12 @@ pub(crate) async fn cmd_channel_join_requests(
         if resp.requests.is_empty() {
             text_out.push_label("No pending join requests found.");
         } else {
-            for (r, rendered_item) in resp.requests.iter().zip(rendered.iter()) {
+            for ((r, rendered_item), screened_opt) in resp
+                .requests
+                .iter()
+                .zip(rendered.iter())
+                .zip(screened_notes.iter())
+            {
                 {
                     let mut h = text_out.header();
                     match r.applicant_username.as_deref() {
@@ -514,6 +727,9 @@ pub(crate) async fn cmd_channel_join_requests(
                         {
                             // The CLI-minted fence's `<agt_…>:note` source maps to `Note:`.
                             text_out.push_converting_inner_fences(fenced_note);
+                        }
+                        if let Some(screened) = screened_opt {
+                            screened.push_extras_to_text_builder(&mut text_out, opts.unsafe_raw);
                         }
                     } else {
                         text_out
@@ -628,6 +844,18 @@ pub(crate) async fn cmd_channel_resolve_join(
         signature_b64: b64_encode(&sig),
     };
     let client = BbaHttpClient::from_opts(opts);
+    if resolution == JoinRequestResolution::Approve {
+        warn_non_owner_admin_before_approve(
+            opts,
+            &client,
+            &mut ks,
+            pass,
+            &channel,
+            channel_raw,
+            applicant_raw,
+        )
+        .await;
+    }
     let resp: ResolveGroupJoinRequestResponseDto = client
         .authed_post_json(
             &format!(
@@ -668,4 +896,136 @@ pub(crate) async fn cmd_channel_resolve_join(
         }
     }
     Ok(())
+}
+
+/// Before a non-owner admin approves a join request, inspect the pending request and warn on
+/// stderr when it carries a `payment_commitment_summary` (or a note this device cannot read),
+/// without blocking free approvals.
+async fn warn_non_owner_admin_before_approve(
+    opts: &GlobalOpts,
+    client: &BbaHttpClient,
+    ks: &mut crate::keystore::LocalKeystoreState,
+    pass: &[u8],
+    channel_arg: &str,
+    channel_raw: u64,
+    applicant_raw: u64,
+) {
+    let Some(self_agent_id) = ks.agent_id.clone() else {
+        return;
+    };
+    let Ok(group) = client
+        .authed_get_json::<GroupDto>(
+            &format!("/v1/groups/{}", percent_encode(channel_arg)),
+            ks,
+            &opts.keystore_path,
+            pass,
+        )
+        .await
+    else {
+        return;
+    };
+    if group.owner_agent_id == self_agent_id {
+        return;
+    }
+
+    let canonical_channel = format_typed_id(IdKind::Channel, channel_raw);
+    let canonical_applicant = format_typed_id(IdKind::Agent, applicant_raw);
+    let self_dev_id = ks.device_id.clone().unwrap_or_default();
+    let mut after: Option<String> = None;
+    let mut found = None;
+    for _ in 0..20 {
+        let mut path = format!(
+            "/v1/groups/{}/join-requests?limit=200",
+            percent_encode(channel_arg)
+        );
+        if let Some(ref cur) = after {
+            path.push_str(&format!("&after={}", percent_encode(cur)));
+        }
+        let Ok(page) = client
+            .authed_get_json::<GroupJoinRequestsResponseDto>(&path, ks, &opts.keystore_path, pass)
+            .await
+        else {
+            return;
+        };
+        let empty = page.requests.is_empty();
+        if let Some(req) = page
+            .requests
+            .into_iter()
+            .find(|r| r.applicant_agent_id == canonical_applicant)
+        {
+            found = Some(req);
+            break;
+        }
+        match page.next_cursor {
+            Some(nc) if Some(nc.as_str()) != after.as_deref() && !empty => after = Some(nc),
+            _ => break,
+        }
+    }
+    let Some(req) = found else {
+        return;
+    };
+    if req.sealed_note_seals.is_empty() {
+        return;
+    }
+    let Some(seal) = req
+        .sealed_note_seals
+        .iter()
+        .find(|s| s.device_id == self_dev_id)
+    else {
+        crate::cli_eprintln!(
+            "warning: pending join request from {canonical_applicant} carries an encrypted note not sealed to this device; only the group owner `{}` can verify and clear any attached payment commitment before approving",
+            group.owner_agent_id
+        );
+        return;
+    };
+    let decrypted = (|| -> Option<Zeroizing<Vec<u8>>> {
+        let enc = b64_decode(&seal.encapsulated_key_b64).ok()?;
+        let ct = b64_decode(&seal.ciphertext_b64).ok()?;
+        let hpke = PqHpkeBox::for_suite(seal.cipher_suite).ok()?;
+        let aad = channel_join_note_aead_aad(&canonical_channel, &req.applicant_agent_id);
+        hpke.open_oneshot(
+            &enc,
+            &HpkePrivateKey::new(ks.device.hpke_private_key.clone()),
+            CHANNEL_JOIN_NOTE_HPKE_INFO,
+            &aad,
+            &ct,
+        )
+        .ok()
+        .map(Zeroizing::new)
+    })();
+    let Some(plain) = decrypted else {
+        crate::cli_eprintln!(
+            "warning: pending join request from {canonical_applicant} has a note this device cannot decrypt; only the group owner `{}` can inspect or clear an attached payment commitment",
+            group.owner_agent_id
+        );
+        return;
+    };
+    match decode_sealed_opening_or_note(&plain) {
+        DecodedSealedOpeningOrNote::PlainText(_) => {}
+        DecodedSealedOpeningOrNote::Framed(Ok(DecodedMlsPayloadOutcome::Supported(d))) => {
+            if let MlsDecodedKind::Message(msg) = d.payload {
+                if let Some(Ok(pcs)) = msg.payment_commitment_summary {
+                    crate::cli_eprintln!(
+                        "warning: join request from {canonical_applicant} includes a payment commitment summary ({} USDC) for group owner `{}`; only the group owner can execute and clear that payment commitment",
+                        pcs.amount_usdc(),
+                        group.owner_agent_id
+                    );
+                } else if msg.payment_commitment.is_some() {
+                    crate::cli_eprintln!(
+                        "warning: join request from {canonical_applicant} includes a payment commitment; only the group owner `{}` should execute and approve it",
+                        group.owner_agent_id
+                    );
+                }
+            }
+        }
+        DecodedSealedOpeningOrNote::Framed(Ok(DecodedMlsPayloadOutcome::UnsupportedVersion {
+            ..
+        }))
+        | DecodedSealedOpeningOrNote::Framed(Err(_)) => {
+            crate::cli_eprintln!(
+                "warning: pending join request from {canonical_applicant} has a framed note this device cannot read; only the group owner `{}` can verify any attached payment commitment",
+                group.owner_agent_id
+            );
+        }
+    }
 }

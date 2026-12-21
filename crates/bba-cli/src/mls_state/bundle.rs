@@ -41,9 +41,10 @@ const BURNED_SPOOL_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const MAX_COMPANION_SLOT_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Return `true` when a classified group-store file is permitted inside an `HGSTBN01` bundle.
-/// Explicitly excludes transient `core-tx.enc` WALs, reserved `*.reset.enc` files, and
-/// device-local `foreground-reads.enc` proof (preserving bundle unpacking on older `hgy` releases
-/// while letting `cmd_bundle_unpack` clear stale proof via [`classify_recognized_group_store_file`]).
+/// Explicitly excludes transient `core-tx.enc` WALs, reserved `*.reset.enc` files,
+/// device-local `foreground-reads.enc` proof, and device-local `commitment-pins.enc`
+/// (preserving bundle unpacking on older `hgy` releases while letting `cmd_bundle_unpack` clear
+/// stale local state via [`classify_recognized_group_store_file`]).
 #[must_use]
 pub fn is_allowed_bundle_group_store_file(kind: &RecognizedGroupStoreFile) -> bool {
     !matches!(
@@ -51,6 +52,7 @@ pub fn is_allowed_bundle_group_store_file(kind: &RecognizedGroupStoreFile) -> bo
         RecognizedGroupStoreFile::CoreTx
             | RecognizedGroupStoreFile::GroupReset(_)
             | RecognizedGroupStoreFile::ForegroundReads
+            | RecognizedGroupStoreFile::CommitmentPins
     )
 }
 

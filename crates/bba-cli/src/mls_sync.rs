@@ -1086,6 +1086,11 @@ impl MlsSession {
         self.state.prune_cached_messages(now);
         self.state.prune_pending_scheduled_dm_requests(now);
         save_mls_state_locked(&self.path, passphrase, &mut self.state, &self._lock)?;
+        if self.state.commitment_cache_pins.dirty {
+            self.group_store
+                .write_commitment_pins(&self.state.commitment_cache_pins)?;
+            self.state.commitment_cache_pins.dirty = false;
+        }
         Ok(())
     }
 

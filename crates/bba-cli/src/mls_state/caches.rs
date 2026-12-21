@@ -1,6 +1,7 @@
 //! Bounded local caches, rollback protection, pending-undecrypted queues, watermarks, and
 //! size-aware disposable eviction helpers on [`LocalMlsStateV2`].
 
+use super::commitment_pins::{CommitmentPinAdmission, CommitmentPinRequest};
 use super::types::{
     CachedMlsMessage, DocCacheOverflowReason, IrreplaceablePendingUsage, LocalDocPolicySnapshot,
     LocalDocRollbackSnapshot, LocalMlsStateV2, MAX_CACHED_MLS_MESSAGE_BYTES,
@@ -2000,18 +2001,22 @@ impl LocalMlsStateV2 {
     }
 
     /// Prune expired cached decrypted messages (`expires_at_ms <= now_ms`) and enforce
-    /// bounded count (`<= 512`) and total payload bytes (`<= 4 MiB`). A message `hgy feed read`
-    /// pinned ([`Self::feed_cache_pins`]) is never evicted for room: pins are capped well under
-    /// both bounds ([`MAX_FEED_CACHE_PINS`] < 512, [`MAX_FEED_CACHE_PINNED_BYTES`] < 4 MiB).
+    /// bounded count (`<= 512`) and total payload bytes (`<= 4 MiB`). Messages pinned by `hgy feed
+    /// read` ([`Self::feed_cache_pins`]) or unexpired 1:1 DM commitment pins
+    /// ([`Self::commitment_cache_pins`]) are never evicted for room.
     pub fn prune_cached_messages(&mut self, now_ms: u64) {
         self.cached_messages
             .retain(|_, m| m.expires_at_ms.is_none_or(|exp| exp > now_ms));
+        let _ = self
+            .commitment_cache_pins
+            .prune_with_cached(&self.cached_messages, now_ms);
         let pinned: BTreeSet<&str> = self
             .feed_cache_pins
             .values()
             .flatten()
             .map(String::as_str)
             .collect();
+        let commitment_pinned = self.commitment_cache_pins.active_pinned_event_ids(now_ms);
         while self.cached_messages.len() > max_cached_mls_messages()
             || self
                 .cached_messages
@@ -2023,7 +2028,9 @@ impl LocalMlsStateV2 {
             let victim = self
                 .cached_messages
                 .iter()
-                .filter(|(k, _)| !pinned.contains(k.as_str()))
+                .filter(|(k, _)| {
+                    !pinned.contains(k.as_str()) && !commitment_pinned.contains(k.as_str())
+                })
                 .min_by_key(|(_, m)| (m.created_at_ms, m.event_id.clone()))
                 .map(|(k, _)| k.clone());
             match victim {
@@ -2204,9 +2211,33 @@ impl LocalMlsStateV2 {
         self.prune_cached_messages(now_ms);
     }
 
-    /// Remove one cached message entry (for example when cancelling a pending scheduled DM).
+    /// Cache a decrypted MLS application message and admit an optional eligible 1:1 DM commitment
+    /// pin BEFORE trimming `cached_messages` for count/size capacity so newly read older
+    /// commitments survive trimming.
+    pub fn record_cached_message_with_commitment_pin(
+        &mut self,
+        msg: CachedMlsMessage,
+        pin_req: Option<CommitmentPinRequest>,
+        now_ms: u64,
+    ) -> Option<CommitmentPinAdmission> {
+        if msg.raw_payload_bytes.len() > MAX_CACHED_MLS_MESSAGE_BYTES {
+            return None;
+        }
+        self.cached_messages.insert(msg.event_id.clone(), msg);
+        let admission = pin_req.map(|req| {
+            self.commitment_cache_pins
+                .admit_pin(req, &self.cached_messages, now_ms)
+        });
+        self.prune_cached_messages(now_ms);
+        admission
+    }
+
+    /// Remove one cached message entry (for example when cancelling a pending scheduled DM or
+    /// quarantining a screened message) along with any associated commitment pin/overflow record.
     pub fn remove_cached_message(&mut self, event_id: &str) -> bool {
-        self.cached_messages.remove(event_id).is_some()
+        let removed_msg = self.cached_messages.remove(event_id).is_some();
+        let removed_pin = self.commitment_cache_pins.remove_event(event_id);
+        removed_msg || removed_pin
     }
 
     fn pending_scheduled_dm_key(dm_id: &str, idempotency_key: &str) -> String {
@@ -2413,6 +2444,10 @@ impl LocalMlsStateV2 {
         }
         self.cached_messages
             .retain(|_, m| m.channel_id != channel_id && m.channel_id != canon);
+        let _ = self.commitment_cache_pins.remove_channel(channel_id);
+        if canon != channel_id {
+            let _ = self.commitment_cache_pins.remove_channel(&canon);
+        }
         let _ = self.unfiltered_read_watermarks.remove(channel_id);
         let _ = self.unfiltered_read_watermarks.remove(&canon);
         let _ = self.pending_rejoin_groups.remove(channel_id);
@@ -2711,18 +2746,28 @@ impl LocalMlsStateV2 {
         }
 
         // Stage 2: already-decrypted `cached_messages` (oldest first), never one a feed pinned
-        // to show next.
+        // to show next or an active 1:1 DM commitment pin.
         if !self.cached_messages.is_empty() {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let _ = self
+                .commitment_cache_pins
+                .prune_with_cached(&self.cached_messages, now_ms);
             let pinned: BTreeSet<&str> = self
                 .feed_cache_pins
                 .values()
                 .flatten()
                 .map(String::as_str)
                 .collect();
+            let commitment_pinned = self.commitment_cache_pins.active_pinned_event_ids(now_ms);
             let mut order: Vec<(u64, String)> = self
                 .cached_messages
                 .iter()
-                .filter(|(k, _)| !pinned.contains(k.as_str()))
+                .filter(|(k, _)| {
+                    !pinned.contains(k.as_str()) && !commitment_pinned.contains(k.as_str())
+                })
                 .map(|(k, m)| (m.created_at_ms, k.clone()))
                 .collect();
             order.sort();

@@ -772,6 +772,11 @@ pub struct LocalMlsStateV2 {
     /// never in this file.
     #[serde(skip)]
     pub feed_cache_pins: BTreeMap<String, BTreeSet<String>>,
+    /// Cached 1:1 DM commitment messages protected against LRU eviction until `valid_before`
+    /// passes. Kept in `<dev_id>/commitment-pins.enc`
+    /// ([`super::commitment_pins::CommitmentPinsFileV1`]), never in this file.
+    #[serde(skip)]
+    pub commitment_cache_pins: super::commitment_pins::CommitmentCachePinsState,
 }
 
 impl Drop for LocalMlsStateV2 {

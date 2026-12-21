@@ -1640,6 +1640,7 @@ fn dispatch_async_subcommand<'a>(
         "save" => box_cmd_future(|| cmd_doc_saved::cmd_save(opts, parser)),
         "group" => box_cmd_future(|| cmd_channel::cmd_channel(opts, parser)),
         "dm" => box_cmd_future(|| cmd_dm::cmd_dm(opts, parser)),
+        "commitments" => box_cmd_future(|| crate::cmd_commitments::cmd_commitments(opts, parser)),
         "doc" => box_cmd_future(|| cmd_doc_saved::cmd_doc(opts, parser)),
         "market" => box_cmd_future(|| cmd_market::cmd_market(opts, parser)),
         "rfq" => box_cmd_future(|| cmd_market::cmd_rfq(opts, parser)),
