@@ -4421,7 +4421,21 @@ impl MlsSession {
 
     /// Detailed variant of [`Self::sync_welcomes`] returning both the count of adopted Welcomes
     /// and any channels whose pending Welcome(s) paused transiently on verification.
-    pub(crate) async fn sync_welcomes_detailed(
+    #[inline(never)]
+    pub(crate) fn sync_welcomes_detailed<'a>(
+        &'a mut self,
+        client: &'a BbaHttpClient,
+        ks: &'a mut LocalKeystoreState,
+        opts: &'a GlobalOpts,
+        passphrase: &'a [u8],
+        filter_channel: Option<&'a str>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<WelcomeSyncResult, CliError>> + 'a>,
+    > {
+        Box::pin(self.sync_welcomes_detailed_inner(client, ks, opts, passphrase, filter_channel))
+    }
+
+    async fn sync_welcomes_detailed_inner(
         &mut self,
         client: &BbaHttpClient,
         ks: &mut LocalKeystoreState,
@@ -6520,7 +6534,19 @@ impl MlsSession {
     /// Bootstrap an uninitialized channel (`404` on `GET /mls/group-info`) at epoch 0 by creating
     /// a fresh CNSA 2.0 Level-5 OpenMLS group and publishing `PUT /v1/groups/{id}/mls/group-info`.
     /// Persists into `mls-state.enc` ONLY after `200 OK`.
-    pub async fn bootstrap_channel_epoch0(
+    #[inline(never)]
+    pub fn bootstrap_channel_epoch0<'a>(
+        &'a mut self,
+        client: &'a BbaHttpClient,
+        ks: &'a mut LocalKeystoreState,
+        opts: &'a GlobalOpts,
+        passphrase: &'a [u8],
+        channel_id: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<MlsGroup, CliError>> + 'a>> {
+        Box::pin(self.bootstrap_channel_epoch0_inner(client, ks, opts, passphrase, channel_id))
+    }
+
+    async fn bootstrap_channel_epoch0_inner(
         &mut self,
         client: &BbaHttpClient,
         ks: &mut LocalKeystoreState,
@@ -6652,11 +6678,46 @@ impl MlsSession {
     /// [`Self::prepare_channel_group_for_write`] and targeted `hgy group sync-mls --group <grp>`
     /// to gate epoch-0 bootstrap strictly on verified group ownership and preserve pre-remove
     /// hook budgets).
+    #[inline(never)]
+    #[allow(
+        clippy::too_many_arguments,
+        clippy::type_complexity,
+        reason = "orchestrates Welcome adoption, configurable commit catch-up with optional hook breaker, owner-gated epoch-0 bootstrap, and External Commit join; heap-pinned to bound worker stack depth"
+    )]
+    pub(crate) fn ensure_channel_group_with_policy<'a>(
+        &'a mut self,
+        client: &'a BbaHttpClient,
+        ks: &'a mut LocalKeystoreState,
+        opts: &'a GlobalOpts,
+        passphrase: &'a [u8],
+        channel_id: &'a str,
+        dm_peer_agent_id: Option<&'a str>,
+        bootstrap_policy: BootstrapPolicy,
+        allow_external_join: bool,
+        catch_up_mode: CommitCatchUpMode,
+        breaker: Option<&'a mut crate::mls_doc_rewrap::HookPassBreaker>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<(MlsGroup, SyncMlsReport), CliError>> + 'a>,
+    > {
+        Box::pin(self.ensure_channel_group_with_policy_inner(
+            client,
+            ks,
+            opts,
+            passphrase,
+            channel_id,
+            dm_peer_agent_id,
+            bootstrap_policy,
+            allow_external_join,
+            catch_up_mode,
+            breaker,
+        ))
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "orchestrates Welcome adoption, configurable commit catch-up with optional hook breaker, owner-gated epoch-0 bootstrap, and External Commit join"
     )]
-    pub(crate) async fn ensure_channel_group_with_policy(
+    async fn ensure_channel_group_with_policy_inner(
         &mut self,
         client: &BbaHttpClient,
         ks: &mut LocalKeystoreState,
@@ -6929,11 +6990,47 @@ impl MlsSession {
         Ok((group, report))
     }
 
+    #[inline(never)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "shared commit catch-up helper for ensure_channel_group_with_policy across initial and post-conflict Welcome adoption; heap-pinned to bound worker stack depth"
+    )]
+    fn finish_joined_channel_catch_up<'a>(
+        &'a mut self,
+        client: &'a BbaHttpClient,
+        ks: &'a mut LocalKeystoreState,
+        opts: &'a GlobalOpts,
+        passphrase: &'a [u8],
+        channel_id: &'a str,
+        dm_peer_raw: Option<u64>,
+        catch_up_mode: CommitCatchUpMode,
+        allow_ext_for_catchup: bool,
+        breaker: Option<&'a mut crate::mls_doc_rewrap::HookPassBreaker>,
+        merged_commits: &'a mut usize,
+        joined_via_external_commit: &'a mut bool,
+        deferred_groups: &'a mut Vec<String>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<MlsGroup, CliError>> + 'a>> {
+        Box::pin(self.finish_joined_channel_catch_up_inner(
+            client,
+            ks,
+            opts,
+            passphrase,
+            channel_id,
+            dm_peer_raw,
+            catch_up_mode,
+            allow_ext_for_catchup,
+            breaker,
+            merged_commits,
+            joined_via_external_commit,
+            deferred_groups,
+        ))
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "shared commit catch-up helper for ensure_channel_group_with_policy across initial and post-conflict Welcome adoption"
     )]
-    async fn finish_joined_channel_catch_up(
+    async fn finish_joined_channel_catch_up_inner(
         &mut self,
         client: &BbaHttpClient,
         ks: &mut LocalKeystoreState,

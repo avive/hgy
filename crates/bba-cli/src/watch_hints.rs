@@ -511,7 +511,24 @@ pub(crate) fn spawn_following_watch_worker(
     tx
 }
 
-async fn run_following_pass(
+#[inline(never)]
+fn run_following_pass<'a>(
+    cfg: &'a FollowingWatchConfig,
+    cursor: &'a mut Option<String>,
+    req_window: &'a mut VecDeque<Instant>,
+    rate_resume_at: &'a mut Option<Instant>,
+    stop_rx: &'a tokio_watch::Receiver<bool>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+    Box::pin(run_following_pass_inner(
+        cfg,
+        cursor,
+        req_window,
+        rate_resume_at,
+        stop_rx,
+    ))
+}
+
+async fn run_following_pass_inner(
     cfg: &FollowingWatchConfig,
     cursor: &mut Option<String>,
     req_window: &mut VecDeque<Instant>,
@@ -1863,7 +1880,26 @@ async fn persist_group_callback_failure_dlq(
     true
 }
 
-async fn process_one_group_attempt(
+#[inline(never)]
+fn process_one_group_attempt<'a>(
+    cfg: &'a GroupsWatchConfig,
+    st: &'a mut GroupsWatchState,
+    group_id: &'a str,
+    stop_rx: &'a tokio_watch::Receiver<bool>,
+    cmd_rx: &'a mut mpsc::Receiver<GroupWatchCmd>,
+    finish_reply: &'a mut Option<oneshot::Sender<()>>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = GroupAttemptOutcome> + 'a>> {
+    Box::pin(process_one_group_attempt_inner(
+        cfg,
+        st,
+        group_id,
+        stop_rx,
+        cmd_rx,
+        finish_reply,
+    ))
+}
+
+async fn process_one_group_attempt_inner(
     cfg: &GroupsWatchConfig,
     st: &mut GroupsWatchState,
     group_id: &str,

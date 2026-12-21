@@ -2054,7 +2054,21 @@ impl BbaHttpClient {
             .await
     }
 
-    async fn authenticate_device_session_with_deadline(
+    #[inline(never)]
+    fn authenticate_device_session_with_deadline<'a>(
+        &'a self,
+        ks: &'a mut LocalKeystoreState,
+        ks_path: &'a Path,
+        passphrase: &'a [u8],
+        deadline: Option<Instant>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, CliError>> + Send + 'a>>
+    {
+        Box::pin(
+            self.authenticate_device_session_with_deadline_inner(ks, ks_path, passphrase, deadline),
+        )
+    }
+
+    async fn authenticate_device_session_with_deadline_inner(
         &self,
         ks: &mut LocalKeystoreState,
         ks_path: &Path,

@@ -2492,7 +2492,26 @@ fn parse_mls_page_headers(resp_headers: &http::HeaderMap) -> (Option<bool>, Opti
     (has_more, snapshot_epoch)
 }
 
-pub(crate) async fn ingest_mls_channel_page_with_unread(
+#[inline(never)]
+pub(crate) fn ingest_mls_channel_page_with_unread<'a>(
+    opts: &'a GlobalOpts,
+    target: &'a MlsChatTarget,
+    args: &'a MlsReadArgs,
+    mode: MlsIngestMode,
+    unread_verified_since: bool,
+    unread_explicit_ack_raw: Option<u64>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<MlsIngestOutcome, CliError>> + 'a>> {
+    Box::pin(ingest_mls_channel_page_with_unread_inner(
+        opts,
+        target,
+        args,
+        mode,
+        unread_verified_since,
+        unread_explicit_ack_raw,
+    ))
+}
+
+async fn ingest_mls_channel_page_with_unread_inner(
     opts: &GlobalOpts,
     target: &MlsChatTarget,
     args: &MlsReadArgs,
