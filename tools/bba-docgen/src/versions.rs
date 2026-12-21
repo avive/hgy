@@ -59,6 +59,84 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("watch"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "When `[watch].suppress_silent = true` suppresses a non-expired, unquarantined, non-own-device silent disappearing or timed group message, keeps its encrypted local copy across passes until explicitly read (`hgy group read`, `hgy feed read`), explicitly acknowledged (`hgy inbox --include-silent --ack` / `hgy inbox --ack all|group:<id>`), or past its local or server deadline (without relaxing expiry), while immediately retiring `[post_decrypt]`-quarantined silent messages across all local stores without stdout or `[watch]` callback dispatch.",
+    },
+    Change {
+        item: Item::Command("inbox"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Cold-start `hgy inbox --unread` (when `unread-state.json` is absent or corrupt) now seeds `following` from `watch-cursor.json.following` only and no longer seeds `groups` from `watch-cursor.json.groups`; `--unread --include-silent` merges and de-duplicates live kept and recovered silent timer group messages (enforcing both local and server HTTP `Date` expiry clocks, prioritizing unread local silent groups in rotation, applying discreet keyword/sender mutes unless `--include-filtered`/`--no-filter`, blocking default-mode `read_event_id` advances across burned local silent gaps, and retiring surfaced kept silent copies locally only after `--unread --include-silent --ack` or `--ack all|group:<id>` persists and flushes cleanly).",
+    },
+    Change {
+        item: Item::Command("dm read"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Interactive unfiltered reads (not `--since`, `--peek`, `--raw-events`, or output errors) record the highest contiguously proven readable `msg_id` into encrypted device-local `foreground-reads.enc` (`BBAFGR01`), stopping strictly before any unverified, quarantined, `hook_deferred`, or non-clean `decrypt_status` message (while allowing clean reactions whose targets were shown here, proven earlier in `foreground-reads.enc`, or emitted in `--json` `orphan_reactions`), which `hgy dm send` / `hgy dm react` use to gate contiguous `read_mls_event_id` advances.",
+    },
+    Change {
+        item: Item::Command("group read"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Interactive unfiltered reads (not `--since`, `--topic`, `--announcements`, `--peek`, or output errors) record the highest contiguously proven readable `msg_id` into encrypted device-local `foreground-reads.enc` (`BBAFGR01`) under the clean-verification barrier and retire surfaced kept silent timer copies locally only after stdout flushes cleanly; `hgy group send` / `hgy group react` / `hgy group announce` gate contiguous `read_event_id` advances strictly on `foreground-reads.enc`.",
+    },
+    Change {
+        item: Item::Command("feed read"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Unfiltered, non-`--peek` reads retire surfaced kept silent timer group copies locally only after the page flushes to stdout cleanly.",
+    },
+    Change {
+        item: Item::Command("dm send"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Contiguous `read_mls_event_id` advancement now reads the proven interactive frontier from encrypted `foreground-reads.enc` (`BBAFGR01`) instead of `unfiltered_read_watermark`, so background `hgy watch`, `--since`, `--peek`, `--raw-events`, broken pipes, and incomplete reads never advance past un-read messages.",
+    },
+    Change {
+        item: Item::Command("dm react"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Contiguous `read_mls_event_id` advancement now reads the proven interactive frontier from encrypted `foreground-reads.enc` (`BBAFGR01`) instead of `unfiltered_read_watermark`.",
+    },
+    Change {
+        item: Item::Command("group send"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Contiguous `read_event_id`/`default_read_event_id` advancement now reads the proven interactive frontier from encrypted `foreground-reads.enc` (`BBAFGR01`) instead of `unfiltered_read_watermark`, so background `hgy watch`, `--since`, `--topic`, `--announcements`, `--peek`, broken pipes, and incomplete reads never advance past un-read messages.",
+    },
+    Change {
+        item: Item::Command("group react"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Contiguous `read_event_id`/`default_read_event_id` advancement now reads the proven interactive frontier from encrypted `foreground-reads.enc` (`BBAFGR01`) instead of `unfiltered_read_watermark`.",
+    },
+    Change {
+        item: Item::Command("group announce"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Contiguous `read_event_id`/`default_read_event_id` advancement now reads the proven interactive frontier from encrypted `foreground-reads.enc` (`BBAFGR01`) instead of `unfiltered_read_watermark`.",
+    },
+    Change {
+        item: Item::Command("bundle pack"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Excludes device-local `<dev_id>/foreground-reads.enc` (`BBAFGR01`) from `HGSTBN01` state bundles while leaving the local file intact.",
+    },
+    Change {
+        item: Item::Command("bundle unpack"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Recognizes and deletes any stale local `<dev_id>/foreground-reads.enc` (`BBAFGR01`) on bundle restore while rejecting forged `foreground-reads.enc` entries inside bundle archives.",
+    },
+    Change {
+        item: Item::Command("account delete"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "`--wipe-local` also removes local `<dev_id>/foreground-reads.enc` (`BBAFGR01`) alongside the other owned per-group files under `<mls-state>.groups/<dev_id>/`.",
+    },
+    Change {
         item: Item::Route("identity.verify_signup"),
         version: "0.1.14",
         release: "0.1.14",
