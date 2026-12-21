@@ -350,6 +350,10 @@ for (const file of [...distFiles].filter((f) => f.endsWith('llms.txt'))) {
 		const cliJsonPath = join(ROOT, 'generated', 'cli.json');
 		if (existsSync(cliJsonPath)) {
 			for (const cmd of JSON.parse(readFileSync(cliJsonPath, 'utf8')).commands ?? []) {
+				// A command hgy already has but that ships in a later release gets no page until its
+				// release's cut (bba-docgen versions::is_unreleased_command), so no index entry either.
+				const since = String(cmd.since ?? '').trim().replace(/^hgy /, '');
+				if (cmd.status !== 'planned' && /^\d+\.\d+\.\d+$/.test(since) && compareVersions(since, CLI_VERSION) > 0) continue;
 				if (Array.isArray(cmd.path) && cmd.path.length) {
 					expectedCliTwins.add(twinPathOf(`/cli/${cmd.path.join('/')}/`));
 				}
