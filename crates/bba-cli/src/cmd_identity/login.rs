@@ -856,10 +856,31 @@ async fn recover_approved_identity(
     Ok((matched, target))
 }
 
-/// Check `GET /v1/agents/me/identities` after an in-flight `POST .../answer` transitions to bare
-/// `expired` on `GET /status` (`docs/design/27-verified-identities.md` §2.2 & `docs/api-spec.md`):
-/// if an exact `(kind, subject_id)` match exists — and for same-ID renewals, `generation` changed
-/// relative to `last_pre_slot` — treat the settlement as approved rather than returning `expired`.
+fn expired_inconclusive_error(
+    attempt_id: &str,
+    delivery_uncertain: bool,
+    detail: &str,
+) -> CliError {
+    let mut err = CliError::local(
+        ErrorCode::ServiceUnavailable,
+        format!(
+            "login attempt `{attempt_id}` reached `expired` after an approval request was sent ({detail}); inspect `hgy identity list` before starting again"
+        ),
+    );
+    err.body.retryable = false;
+    err.delivery_uncertain = delivery_uncertain;
+    err.body = err.body.with_hint(
+        "run `hgy identity list` to verify whether this identity updated before starting a new attempt",
+    );
+    err
+}
+
+/// Check `GET /v1/agents/me/identities` after a dispatched `POST .../answer` reaches `expired`
+/// on `GET /status` (`docs/design/27-verified-identities.md` §2.2 & `docs/api-spec.md`):
+/// requires affirmative evidence of a state change from a KNOWN baseline (`PreCommitSlot::Empty`
+/// or `PreCommitSlot::Occupied`). `PreCommitSlot::Unknown`, failed settlement reads, unchanged
+/// same-ID renewals, or absences after an uncertain write never claim expiry proof or success —
+/// they return an inconclusive error directing the caller to `hgy identity list`.
 #[allow(
     clippy::too_many_arguments,
     reason = "checks settled identity on expired status after an in-flight approval write"
@@ -873,8 +894,17 @@ async fn recover_expired_settlement(
     st: &IdentityLoginStatusResponseDto,
     pin: &IdentityLoginAccountDto,
     last_pre_slot: &PreCommitSlot,
+    last_post_uncertain: bool,
     budget: &mut LoginBudget,
 ) -> Result<OwnVerifiedIdentityDto, CliError> {
+    if matches!(last_pre_slot, PreCommitSlot::Unknown) {
+        return Err(expired_inconclusive_error(
+            attempt_id,
+            last_post_uncertain,
+            "pre-approval baseline was unavailable or changed before approval",
+        ));
+    }
+
     // When `GET /status -> expired` carries `Date >= expires_at_ms`, `budget.remaining()` may hit
     // zero at the exact boundary; allow one short bounded read to verify whether the write settled.
     let read_timeout = match budget.remaining() {
@@ -890,27 +920,59 @@ async fn recover_expired_settlement(
             pass,
         )
         .await
-        .map_err(|_| status_terminal_error(attempt_id, st))?;
+        .map_err(|_| {
+            expired_inconclusive_error(
+                attempt_id,
+                last_post_uncertain,
+                "reading `GET /v1/agents/me/identities` failed while checking settlement",
+            )
+        })?;
     budget.observe_clock_and_expiry(clock, None);
 
-    let Some(matched) = list
+    let matched = list
         .items
         .into_iter()
-        .find(|item| item.kind == pin.kind && item.subject_id == pin.subject_id)
-    else {
-        return Err(status_terminal_error(attempt_id, st));
-    };
+        .find(|item| item.kind == pin.kind && item.subject_id == pin.subject_id);
 
-    if let PreCommitSlot::Occupied(prior) = last_pre_slot
-        && prior.subject_id == pin.subject_id
-        && prior.generation == matched.generation
-    {
-        // Prior verified identity for the same subject_id is untouched (unchanged generation), so
-        // this expired attempt's renewal write did not commit.
-        return Err(status_terminal_error(attempt_id, st));
+    match last_pre_slot {
+        PreCommitSlot::Empty => match matched {
+            Some(row) => Ok(row),
+            None if last_post_uncertain => Err(expired_inconclusive_error(
+                attempt_id,
+                true,
+                "approval write may still be settling and the confirmed identity is not yet listed",
+            )),
+            None => Err(status_terminal_error(attempt_id, st)),
+        },
+        PreCommitSlot::Occupied(prior) => {
+            if prior.subject_id == pin.subject_id {
+                match matched {
+                    Some(row) if row.generation != prior.generation => Ok(row),
+                    Some(_) => Err(expired_inconclusive_error(
+                        attempt_id,
+                        last_post_uncertain,
+                        "verified identity row still shows the pre-approval generation",
+                    )),
+                    None => Err(expired_inconclusive_error(
+                        attempt_id,
+                        last_post_uncertain,
+                        "confirmed identity is not listed after an uncertain renewal attempt",
+                    )),
+                }
+            } else {
+                match matched {
+                    Some(row) => Ok(row),
+                    None if last_post_uncertain => Err(expired_inconclusive_error(
+                        attempt_id,
+                        true,
+                        "approval write may still be settling and the confirmed identity is not yet listed",
+                    )),
+                    None => Err(status_terminal_error(attempt_id, st)),
+                }
+            }
+        }
+        PreCommitSlot::Unknown => unreachable!("handled above"),
     }
-
-    Ok(matched)
 }
 
 #[allow(
@@ -1102,6 +1164,7 @@ async fn drive_attempt_to_answer(
                         &st,
                         pin,
                         &last_pre_slot,
+                        last_post_uncertain,
                         budget,
                     )
                     .await?;

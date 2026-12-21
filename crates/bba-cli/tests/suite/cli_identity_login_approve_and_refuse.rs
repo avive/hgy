@@ -1850,6 +1850,7 @@ async fn hgy_identity_answer_recovers_uncertain_refuse_stale_re_sign_and_expired
     assert!(init_out.status.success());
 
     let now = now_unix_ms();
+    let sec_ms = (now / 1_000) * 1_000;
     let attempt_hex = "45454545454545454545454545454545";
     let link_hex = "67676767676767676767676767676767";
     let acct = IdentityLoginAccountDto {
@@ -1875,98 +1876,220 @@ async fn hgy_identity_answer_recovers_uncertain_refuse_stale_re_sign_and_expired
     let (cmd_tx, mut cmd_rx) = mpsc::channel::<MockHeaderCmd>(32);
     let (origin_tx, origin_rx) = oneshot::channel::<String>();
 
-    let mut status_queue = VecDeque::from([
-        // Case A: manual `refuse` sees Confirmed -> POST 503 -> Refused(Declined) -> success.
-        IdentityLoginStatusResponseDto {
-            state: IdentityLoginState::Confirmed,
-            account: Some(acct.clone()),
-            reason: None,
-            retry_after_ms: 50,
-        },
-        IdentityLoginStatusResponseDto {
-            state: IdentityLoginState::Refused,
-            account: None,
-            reason: Some(IdentityLoginRefusalReason::Declined),
-            retry_after_ms: 50,
-        },
-        // Case B1: manual `approve` sees Confirmed -> 409 STALE_VERSION -> Confirmed -> 200 OK.
-        IdentityLoginStatusResponseDto {
-            state: IdentityLoginState::Confirmed,
-            account: Some(acct.clone()),
-            reason: None,
-            retry_after_ms: 50,
-        },
-        IdentityLoginStatusResponseDto {
-            state: IdentityLoginState::Confirmed,
-            account: Some(acct.clone()),
-            reason: None,
-            retry_after_ms: 50,
-        },
-        // Case B2: manual `approve` capped at MAX_CONFLICT_RESIGN_ATTEMPTS = 3 (4 total POSTs).
-        IdentityLoginStatusResponseDto {
-            state: IdentityLoginState::Confirmed,
-            account: Some(acct.clone()),
-            reason: None,
-            retry_after_ms: 50,
-        },
-        IdentityLoginStatusResponseDto {
-            state: IdentityLoginState::Confirmed,
-            account: Some(acct.clone()),
-            reason: None,
-            retry_after_ms: 50,
-        },
-        IdentityLoginStatusResponseDto {
-            state: IdentityLoginState::Confirmed,
-            account: Some(acct.clone()),
-            reason: None,
-            retry_after_ms: 50,
-        },
-        IdentityLoginStatusResponseDto {
-            state: IdentityLoginState::Confirmed,
-            account: Some(acct.clone()),
-            reason: None,
-            retry_after_ms: 50,
-        },
-        // Case C1: `--wait` POST 503 -> Expired (in-flight write settled with 8812).
-        IdentityLoginStatusResponseDto {
-            state: IdentityLoginState::Confirmed,
-            account: Some(acct.clone()),
-            reason: None,
-            retry_after_ms: 50,
-        },
-        IdentityLoginStatusResponseDto {
-            state: IdentityLoginState::Expired,
-            account: None,
-            reason: None,
-            retry_after_ms: 50,
-        },
-        // Case C2: `--wait` POST 503 -> Expired when /identities holds another subject_id (9999).
-        IdentityLoginStatusResponseDto {
-            state: IdentityLoginState::Confirmed,
-            account: Some(acct.clone()),
-            reason: None,
-            retry_after_ms: 50,
-        },
-        IdentityLoginStatusResponseDto {
-            state: IdentityLoginState::Expired,
-            account: None,
-            reason: None,
-            retry_after_ms: 50,
-        },
-        // Case C3: Renewal pre-slot (8812 gen "77") -> POST 503 -> Expired -> unchanged gen "77" -> fail!
-        IdentityLoginStatusResponseDto {
-            state: IdentityLoginState::Confirmed,
-            account: Some(acct.clone()),
-            reason: None,
-            retry_after_ms: 50,
-        },
-        IdentityLoginStatusResponseDto {
-            state: IdentityLoginState::Expired,
-            account: None,
-            reason: None,
-            retry_after_ms: 50,
-        },
-    ]);
+    let mut status_queue: VecDeque<(IdentityLoginStatusResponseDto, Vec<(&'static str, String)>)> =
+        VecDeque::from([
+            // Case A: manual `refuse` sees Confirmed -> POST 503 -> Refused(Declined) -> success.
+            (
+                IdentityLoginStatusResponseDto {
+                    state: IdentityLoginState::Confirmed,
+                    account: Some(acct.clone()),
+                    reason: None,
+                    retry_after_ms: 50,
+                },
+                Vec::new(),
+            ),
+            (
+                IdentityLoginStatusResponseDto {
+                    state: IdentityLoginState::Refused,
+                    account: None,
+                    reason: Some(IdentityLoginRefusalReason::Declined),
+                    retry_after_ms: 50,
+                },
+                Vec::new(),
+            ),
+            // Case B1: manual `approve` sees Confirmed -> 409 STALE_VERSION -> Confirmed -> 200 OK.
+            (
+                IdentityLoginStatusResponseDto {
+                    state: IdentityLoginState::Confirmed,
+                    account: Some(acct.clone()),
+                    reason: None,
+                    retry_after_ms: 50,
+                },
+                Vec::new(),
+            ),
+            (
+                IdentityLoginStatusResponseDto {
+                    state: IdentityLoginState::Confirmed,
+                    account: Some(acct.clone()),
+                    reason: None,
+                    retry_after_ms: 50,
+                },
+                Vec::new(),
+            ),
+            // Case B2: manual `approve` capped at MAX_CONFLICT_RESIGN_ATTEMPTS = 3 (4 total POSTs).
+            (
+                IdentityLoginStatusResponseDto {
+                    state: IdentityLoginState::Confirmed,
+                    account: Some(acct.clone()),
+                    reason: None,
+                    retry_after_ms: 50,
+                },
+                Vec::new(),
+            ),
+            (
+                IdentityLoginStatusResponseDto {
+                    state: IdentityLoginState::Confirmed,
+                    account: Some(acct.clone()),
+                    reason: None,
+                    retry_after_ms: 50,
+                },
+                Vec::new(),
+            ),
+            (
+                IdentityLoginStatusResponseDto {
+                    state: IdentityLoginState::Confirmed,
+                    account: Some(acct.clone()),
+                    reason: None,
+                    retry_after_ms: 50,
+                },
+                Vec::new(),
+            ),
+            (
+                IdentityLoginStatusResponseDto {
+                    state: IdentityLoginState::Confirmed,
+                    account: Some(acct.clone()),
+                    reason: None,
+                    retry_after_ms: 50,
+                },
+                Vec::new(),
+            ),
+            // Case C1: `--wait` POST 503 -> Expired (in-flight write settled with 8812).
+            (
+                IdentityLoginStatusResponseDto {
+                    state: IdentityLoginState::Confirmed,
+                    account: Some(acct.clone()),
+                    reason: None,
+                    retry_after_ms: 50,
+                },
+                Vec::new(),
+            ),
+            (
+                IdentityLoginStatusResponseDto {
+                    state: IdentityLoginState::Expired,
+                    account: None,
+                    reason: None,
+                    retry_after_ms: 50,
+                },
+                // Emit `Date == expires_at_ms` so the expired-boundary read budget is exercised.
+                vec![("Date", format_imf_fixdate_ms(sec_ms + 3_000))],
+            ),
+            // Case C2: `--wait` POST 503 -> Expired when /identities holds another subject_id (9999).
+            (
+                IdentityLoginStatusResponseDto {
+                    state: IdentityLoginState::Confirmed,
+                    account: Some(acct.clone()),
+                    reason: None,
+                    retry_after_ms: 50,
+                },
+                Vec::new(),
+            ),
+            (
+                IdentityLoginStatusResponseDto {
+                    state: IdentityLoginState::Expired,
+                    account: None,
+                    reason: None,
+                    retry_after_ms: 50,
+                },
+                Vec::new(),
+            ),
+            // Case C3: Renewal pre-slot (8812 gen "77") -> POST 503 -> Expired -> unchanged gen "77".
+            (
+                IdentityLoginStatusResponseDto {
+                    state: IdentityLoginState::Confirmed,
+                    account: Some(acct.clone()),
+                    reason: None,
+                    retry_after_ms: 50,
+                },
+                Vec::new(),
+            ),
+            (
+                IdentityLoginStatusResponseDto {
+                    state: IdentityLoginState::Expired,
+                    account: None,
+                    reason: None,
+                    retry_after_ms: 50,
+                },
+                Vec::new(),
+            ),
+            // Case C4: manual `approve` with failed pre-answer /identities GET (Unknown baseline)
+            // -> POST 503 -> Expired -> fail inconclusive without trusting /identities.
+            (
+                IdentityLoginStatusResponseDto {
+                    state: IdentityLoginState::Confirmed,
+                    account: Some(acct.clone()),
+                    reason: None,
+                    retry_after_ms: 50,
+                },
+                Vec::new(),
+            ),
+            (
+                IdentityLoginStatusResponseDto {
+                    state: IdentityLoginState::Expired,
+                    account: None,
+                    reason: None,
+                    retry_after_ms: 50,
+                },
+                Vec::new(),
+            ),
+            // Case C5: `--wait` with disagreeing pre-start Empty vs pre-answer Occupied -> Unknown
+            // -> POST 503 -> Expired -> fail inconclusive without trusting /identities.
+            (
+                IdentityLoginStatusResponseDto {
+                    state: IdentityLoginState::Confirmed,
+                    account: Some(acct.clone()),
+                    reason: None,
+                    retry_after_ms: 50,
+                },
+                Vec::new(),
+            ),
+            (
+                IdentityLoginStatusResponseDto {
+                    state: IdentityLoginState::Expired,
+                    account: None,
+                    reason: None,
+                    retry_after_ms: 50,
+                },
+                Vec::new(),
+            ),
+            // Case C6: `--wait` Empty baseline -> POST 503 -> Expired -> failed post-Expired GET.
+            (
+                IdentityLoginStatusResponseDto {
+                    state: IdentityLoginState::Confirmed,
+                    account: Some(acct.clone()),
+                    reason: None,
+                    retry_after_ms: 50,
+                },
+                Vec::new(),
+            ),
+            (
+                IdentityLoginStatusResponseDto {
+                    state: IdentityLoginState::Expired,
+                    account: None,
+                    reason: None,
+                    retry_after_ms: 50,
+                },
+                Vec::new(),
+            ),
+            // Case C7: `--wait` Empty baseline -> clean 409 STALE_VERSION -> Expired -> Empty row.
+            (
+                IdentityLoginStatusResponseDto {
+                    state: IdentityLoginState::Confirmed,
+                    account: Some(acct.clone()),
+                    reason: None,
+                    retry_after_ms: 50,
+                },
+                Vec::new(),
+            ),
+            (
+                IdentityLoginStatusResponseDto {
+                    state: IdentityLoginState::Expired,
+                    account: None,
+                    reason: None,
+                    retry_after_ms: 50,
+                },
+                Vec::new(),
+            ),
+        ]);
     let mut answer_queue: VecDeque<(StatusCode, Vec<u8>)> = VecDeque::from([
         // Case A: refuse 503
         (
@@ -2033,7 +2156,7 @@ async fn hgy_identity_answer_recovers_uncertain_refuse_stale_re_sign_and_expired
             }))
             .unwrap(),
         ),
-        // Cases C1, C2, C3: each returns 503
+        // Cases C1..C6: each returns 503; Case C7 returns clean 409 STALE_VERSION
         (
             StatusCode::SERVICE_UNAVAILABLE,
             serde_json::to_vec(&json!({
@@ -2057,6 +2180,42 @@ async fn hgy_identity_answer_recovers_uncertain_refuse_stale_re_sign_and_expired
             serde_json::to_vec(&json!({
                 "code": "SERVICE_UNAVAILABLE",
                 "message": "timed out in flight",
+                "retryable": true
+            }))
+            .unwrap(),
+        ),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            serde_json::to_vec(&json!({
+                "code": "SERVICE_UNAVAILABLE",
+                "message": "timed out in flight",
+                "retryable": true
+            }))
+            .unwrap(),
+        ),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            serde_json::to_vec(&json!({
+                "code": "SERVICE_UNAVAILABLE",
+                "message": "timed out in flight",
+                "retryable": true
+            }))
+            .unwrap(),
+        ),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            serde_json::to_vec(&json!({
+                "code": "SERVICE_UNAVAILABLE",
+                "message": "timed out in flight",
+                "retryable": true
+            }))
+            .unwrap(),
+        ),
+        (
+            StatusCode::CONFLICT,
+            serde_json::to_vec(&json!({
+                "code": "STALE_VERSION",
+                "message": "stale before expiry",
                 "retryable": true
             }))
             .unwrap(),
@@ -2078,27 +2237,50 @@ async fn hgy_identity_answer_recovers_uncertain_refuse_stale_re_sign_and_expired
         generation: "77".into(),
         ..row_8812.clone()
     };
-    let mut identities_queue: VecDeque<Vec<OwnVerifiedIdentityDto>> = VecDeque::from([
-        Vec::new(),                     // B1 pre_answer
-        Vec::new(),                     // B2 pre_answer
-        Vec::new(),                     // C1 pre_start
-        Vec::new(),                     // C1 pre_answer
-        vec![row_8812.clone()],         // C1 post-Expired settlement recovery
-        Vec::new(),                     // C2 pre_start
-        Vec::new(),                     // C2 pre_answer
-        vec![row_9999],                 // C2 post-Expired holds wrong account -> refuse
-        vec![row_8812_old_gen.clone()], // C3 pre_start
-        vec![row_8812_old_gen.clone()], // C3 pre_answer
-        vec![row_8812_old_gen],         // C3 post-Expired unchanged gen -> refuse
+    let identities_503 = || {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            serde_json::to_vec(&json!({
+                "code": "SERVICE_UNAVAILABLE",
+                "message": "identities read unavailable",
+                "retryable": true
+            }))
+            .unwrap(),
+        )
+    };
+    type IdentitiesMockReply = Result<Vec<OwnVerifiedIdentityDto>, (StatusCode, Vec<u8>)>;
+    let mut identities_queue: VecDeque<IdentitiesMockReply> = VecDeque::from([
+        Ok(Vec::new()),                     // B1 pre_answer
+        Ok(Vec::new()),                     // B2 pre_answer
+        Ok(Vec::new()),                     // C1 pre_start
+        Ok(Vec::new()),                     // C1 pre_answer
+        Ok(vec![row_8812.clone()]),         // C1 post-Expired settlement recovery
+        Ok(Vec::new()),                     // C2 pre_start
+        Ok(Vec::new()),                     // C2 pre_answer
+        Ok(vec![row_9999]),                 // C2 post-Expired holds wrong account -> inconclusive
+        Ok(vec![row_8812_old_gen.clone()]), // C3 pre_start
+        Ok(vec![row_8812_old_gen.clone()]), // C3 pre_answer
+        Ok(vec![row_8812_old_gen.clone()]), // C3 post-Expired unchanged gen -> inconclusive
+        Err(identities_503()),              // C4 manual approve pre_answer fails -> Unknown
+        Ok(Vec::new()),                     // C5 pre_start (Empty)
+        Ok(vec![row_8812_old_gen]),         // C5 pre_answer (Occupied -> disagrees -> Unknown)
+        Ok(Vec::new()),                     // C6 pre_start
+        Ok(Vec::new()),                     // C6 pre_answer
+        Err(identities_503()),              // C6 post-Expired settlement read fails
+        Ok(Vec::new()),                     // C7 pre_start
+        Ok(Vec::new()),                     // C7 pre_answer
+        Ok(Vec::new()),                     // C7 post-Expired confirms still empty after clean 409
     ]);
 
-    let sec_ms = (now / 1_000) * 1_000;
     let mut start_queue: VecDeque<(Vec<(&'static str, String)>, u64)> = VecDeque::from([
         // C1 tests server Date reaching exact expires_at_ms right on the post-503 Expired response!
         (
             vec![("Date", format_imf_fixdate_ms(sec_ms))],
             sec_ms + 3_000,
         ),
+        (Vec::new(), now + 900_000),
+        (Vec::new(), now + 900_000),
+        (Vec::new(), now + 900_000),
         (Vec::new(), now + 900_000),
         (Vec::new(), now + 900_000),
     ]);
@@ -2134,15 +2316,7 @@ async fn hgy_identity_answer_recovers_uncertain_refuse_stale_re_sign_and_expired
                     } else if method == "GET"
                         && path == format!("/v1/agents/me/identities/login/{attempt_hex}")
                     {
-                        let st = status_queue.pop_front().expect("unexpected status");
-                        // On C1's second poll (`Expired`), emit `Date == expires_at_ms` so the
-                        // expired-boundary read budget is exercised too.
-                        let hdrs =
-                            if st.state == IdentityLoginState::Expired && status_queue.len() == 4 {
-                                vec![("Date", format_imf_fixdate_ms(sec_ms + 3_000))]
-                            } else {
-                                Vec::new()
-                            };
+                        let (st, hdrs) = status_queue.pop_front().expect("unexpected status");
                         (StatusCode::OK, hdrs, serde_json::to_vec(&st).unwrap())
                     } else if method == "POST"
                         && path == format!("/v1/agents/me/identities/login/{attempt_hex}/answer")
@@ -2150,14 +2324,17 @@ async fn hgy_identity_answer_recovers_uncertain_refuse_stale_re_sign_and_expired
                         let (st, body) = answer_queue.pop_front().expect("unexpected answer");
                         (st, Vec::new(), body)
                     } else if method == "GET" && path == "/v1/agents/me/identities" {
-                        let items = identities_queue
+                        match identities_queue
                             .pop_front()
-                            .expect("unexpected /identities");
-                        (
-                            StatusCode::OK,
-                            Vec::new(),
-                            serde_json::to_vec(&OwnVerifiedIdentitiesDto { items }).unwrap(),
-                        )
+                            .expect("unexpected /identities")
+                        {
+                            Ok(items) => (
+                                StatusCode::OK,
+                                Vec::new(),
+                                serde_json::to_vec(&OwnVerifiedIdentitiesDto { items }).unwrap(),
+                            ),
+                            Err((st, body)) => (st, Vec::new(), body),
+                        }
                     } else {
                         (
                             StatusCode::NOT_FOUND,
@@ -2322,31 +2499,93 @@ async fn hgy_identity_answer_recovers_uncertain_refuse_stale_re_sign_and_expired
     assert_eq!(c1_json["outcome"], "verified");
     let _ = take_seen_headers(&cmd_tx).await;
 
-    // C2: expired when `/identities` only shows `"9999"` fails with NOT_FOUND (`expired`).
+    let assert_expired_inconclusive = |out: &std::process::Output| {
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr
+                .lines()
+                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                .any(|v| {
+                    v["code"] == "SERVICE_UNAVAILABLE"
+                        && v["retryable"] == false
+                        && v["hint"]
+                            .as_str()
+                            .is_some_and(|h| h.contains("hgy identity list"))
+                }),
+            "expected inconclusive SERVICE_UNAVAILABLE error: {stderr}"
+        );
+        assert!(
+            !stderr.contains("expired before completion"),
+            "must not claim expiry proof when settlement is inconclusive: {stderr}"
+        );
+    };
+
+    // C2: expired after uncertain 503 when `/identities` only shows `"9999"` fails inconclusive.
     let c2_out = run_wait_case().await;
-    assert!(!c2_out.status.success());
-    assert!(c2_out.stdout.is_empty());
-    let c2_err = String::from_utf8_lossy(&c2_out.stderr);
-    assert!(
-        c2_err
-            .lines()
-            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-            .any(|v| v["code"] == "NOT_FOUND" && v["hint"] == "expired"),
-        "{c2_err}"
-    );
+    assert_expired_inconclusive(&c2_out);
     let _ = take_seen_headers(&cmd_tx).await;
 
-    // C3: expired renewal when existing `"8812"` generation stayed unchanged fails `expired`.
+    // C3: expired renewal after uncertain 503 when existing `"8812"` generation stayed unchanged
+    // fails inconclusive.
     let c3_out = run_wait_case().await;
-    assert!(!c3_out.status.success());
-    assert!(c3_out.stdout.is_empty());
-    let c3_err = String::from_utf8_lossy(&c3_out.stderr);
+    assert_expired_inconclusive(&c3_out);
+    let _ = take_seen_headers(&cmd_tx).await;
+
+    // C4: manual `approve` with failed pre-answer `GET /identities` (`Unknown` baseline) -> 503
+    // -> `Expired` fails inconclusive without guessing from `/identities`.
+    let c4_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "--server",
+            &base_url,
+            "--json",
+            "identity",
+            "approve",
+            attempt_hex,
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &keystore)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .output()
+        .await?;
+    assert_expired_inconclusive(&c4_out);
+    let c4_identities_calls = take_seen_headers(&cmd_tx)
+        .await
+        .iter()
+        .filter(|r| r.method == "GET" && r.target == "/v1/agents/me/identities")
+        .count();
+    assert_eq!(
+        c4_identities_calls, 1,
+        "Unknown baseline must fail closed on Expired without trusting another /identities GET"
+    );
+
+    // C5: `--wait` with disagreeing pre_start (`Empty`) vs pre_answer (`Occupied`) -> `Unknown`
+    // fails inconclusive on `Expired`.
+    let c5_out = run_wait_case().await;
+    assert_expired_inconclusive(&c5_out);
+    let _ = take_seen_headers(&cmd_tx).await;
+
+    // C6: `--wait` with known `Empty` baseline -> 503 -> `Expired` -> failed settlement GET
+    // fails inconclusive rather than claiming `expired before completion`.
+    let c6_out = run_wait_case().await;
+    assert_expired_inconclusive(&c6_out);
+    let _ = take_seen_headers(&cmd_tx).await;
+
+    // C7: `--wait` with known `Empty` baseline -> clean 409 (`!last_post_uncertain`) -> `Expired`
+    // -> still empty proves non-commit (`NOT_FOUND`, `expired`).
+    let c7_out = run_wait_case().await;
+    assert!(!c7_out.status.success());
+    assert!(c7_out.stdout.is_empty());
+    let c7_err = String::from_utf8_lossy(&c7_out.stderr);
     assert!(
-        c3_err
+        c7_err
             .lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
             .any(|v| v["code"] == "NOT_FOUND" && v["hint"] == "expired"),
-        "{c3_err}"
+        "{c7_err}"
     );
 
     let _ = stop_tx.send(()).await;
