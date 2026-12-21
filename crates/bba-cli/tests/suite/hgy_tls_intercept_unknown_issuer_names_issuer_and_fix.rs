@@ -77,10 +77,16 @@ async fn tls_intercept_unknown_issuer_names_sanitized_unverified_issuer_and_hone
         "hostile control/bidi chars must be escaped and long CN capped: {ver_msg}"
     );
     assert!(
+        ver_msg.contains("intercepted the TLS connection")
+            && ver_msg.contains("not an hg server outage"),
+        "must explain plainly that proxy intercepted TLS and not an hg outage: {ver_msg}"
+    );
+    assert!(
         ver_msg.contains("SSL_CERT_FILE")
             && ver_msg.contains("not validated against this certificate chain")
+            && ver_msg.contains("refuses system/OS trust stores")
             && ver_msg.contains("export HGY_TLS_CA_FILE=\"$SSL_CERT_FILE\""),
-        "must name SSL_CERT_FILE honestly without false provenance: {ver_msg}"
+        "must name SSL_CERT_FILE honestly without false provenance and note system trust refusal: {ver_msg}"
     );
     assert_eq!(
         proxy.connect_count(),
@@ -150,6 +156,14 @@ async fn tls_intercept_unknown_issuer_names_sanitized_unverified_issuer_and_hone
     assert_eq!(signup_json["code"].as_str(), Some("SERVICE_UNAVAILABLE"));
     assert_eq!(signup_json["retryable"].as_bool(), Some(false));
     assert_eq!(signup_json["hint"].as_str(), Some("tls_intercepted"));
+    let signup_msg = signup_json["message"].as_str().unwrap_or("");
+    assert!(
+        signup_msg.contains("intercepted the TLS connection")
+            && signup_msg.contains("not an hg server outage")
+            && signup_msg.contains("refuses system/OS trust stores")
+            && signup_msg.contains("HGY_TLS_CA_FILE"),
+        "default tls_intercepted branch must state interception, non-outage, system refusal, and HGY_TLS_CA_FILE: {signup_msg}"
+    );
     assert_eq!(proxy.connect_count() - connects_before_signup, 1);
 
     // 3. Continuous `hgy watch` exits immediately on `tls_intercepted` without reconnecting.

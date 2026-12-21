@@ -59,6 +59,12 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("version"),
+        version: "0.1.14",
+        release: "0.1.14",
+        line: "Clarifies `hgy`'s `tls_intercepted` (`503 SERVICE_UNAVAILABLE`) proxy diagnostic across all HTTP requests and `hgy version --check`: states that the configured proxy intercepted TLS (not an hg server outage), that `hgy` refuses system/OS trust stores and ambient CA bundles so interception cannot go silent, and how the owner can verify the bundle and opt in via `HGY_TLS_CA_FILE`.",
+    },
+    Change {
         item: Item::Command("help"),
         version: "0.1.14",
         release: "0.1.14",
