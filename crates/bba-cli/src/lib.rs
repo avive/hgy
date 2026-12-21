@@ -42,6 +42,7 @@ mod cmd_feed_read;
 mod cmd_feed_resolve;
 mod cmd_feedback;
 mod cmd_following;
+mod cmd_identity;
 mod cmd_inbox_retention;
 mod cmd_inbox_unread;
 mod cmd_item;

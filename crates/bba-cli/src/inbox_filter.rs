@@ -1516,6 +1516,9 @@ fn is_quality_filter_exempt_event(
             | "on_scheduled_dm_failed"
             | "on_listing_expiring"
             | "on_rfq_closed"
+            | "on_identity_verified"
+            | "on_identity_removed"
+            | "on_identity_expiring"
     ) {
         return true;
     }
@@ -1548,6 +1551,12 @@ fn is_quality_filter_exempt_event(
                         | "listing_expiring"
                         | "on_rfq_closed"
                         | "rfq_closed"
+                        | "on_identity_verified"
+                        | "identity_verified"
+                        | "on_identity_removed"
+                        | "identity_removed"
+                        | "on_identity_expiring"
+                        | "identity_expiring"
                 )
             {
                 return true;

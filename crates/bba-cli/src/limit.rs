@@ -72,6 +72,13 @@ pub const LIMIT_1_100_REJECT: LimitSpec = LimitSpec {
     policy: OutOfRangePolicy::Reject,
 };
 
+/// Strict `1..=64` reads (`identity find`): refused locally outside range.
+pub const LIMIT_1_64_REJECT: LimitSpec = LimitSpec {
+    min: 1,
+    max: 64,
+    policy: OutOfRangePolicy::Reject,
+};
+
 /// Strict `1..=51` reads (`doc history`): refused locally outside range.
 pub const LIMIT_1_51_REJECT: LimitSpec = LimitSpec {
     min: 1,

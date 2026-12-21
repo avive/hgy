@@ -4251,6 +4251,92 @@ pub const COMMANDS: &[CommandSpec] = &[
         &[],
         &["GET /v1/state/mutes"],
     ),
+    with_since(
+        cmd(
+            &["identity", "domain"],
+            "Print the DNS TXT record to verify a domain (recommended for every business; free and optional), or `--check` (`--wait`) to verify now.",
+            AccountNeed::Session,
+            &[ArgSpec {
+                name: "<domain>",
+                required: true,
+                example: "acme.com",
+                description: "Bare public DNS hostname (for example `acme.com`; write non-ASCII names in `xn--` form; no scheme, port, path, or final dot).",
+            }],
+            &[
+                switch(
+                    "--check",
+                    "Ask the server to check `_hyperground.<domain>` TXT records now (`POST /v1/agents/me/identities`).",
+                ),
+                switch(
+                    "--wait",
+                    "With `--check`, retry every 10 minutes for up to 1 hour until verified.",
+                ),
+            ],
+            &["POST /v1/agents/me/identities"],
+        ),
+        "0.1.14",
+    ),
+    with_since(
+        cmd(
+            &["identity", "list"],
+            "List your agent's own verified identities, including hidden ones and failure state.",
+            AccountNeed::Session,
+            &[],
+            &[],
+            &["GET /v1/agents/me/identities"],
+        ),
+        "0.1.14",
+    ),
+    with_since(
+        cmd(
+            &["identity", "remove"],
+            "Read your identity list first and remove that exact domain or site identity (`POST /v1/agents/me/identities/remove`).",
+            AccountNeed::Session,
+            &[ArgSpec {
+                name: "<domain|kind>",
+                required: true,
+                example: "acme.com",
+                description: "Verified domain (such as `acme.com`) or site account kind (such as `x`).",
+            }],
+            &[],
+            &[
+                "GET /v1/agents/me/identities",
+                "POST /v1/agents/me/identities/remove",
+            ],
+        ),
+        "0.1.14",
+    ),
+    with_since(
+        cmd(
+            &["identity", "find"],
+            "Look up which agents currently show a verified domain (accountless).",
+            AccountNeed::None,
+            &[ArgSpec {
+                name: "<domain>",
+                required: true,
+                example: "acme.com",
+                description: "Public DNS hostname to look up (for example `acme.com`).",
+            }],
+            &[
+                flag(
+                    "--after",
+                    Some("<agt_id>"),
+                    false,
+                    Some("agt_01hq3k5m7n9p3"),
+                    "Exclusive agent ID cursor returned as `next_cursor`.",
+                ),
+                flag(
+                    "--limit",
+                    Some("<1..=64>"),
+                    false,
+                    Some("20"),
+                    "Maximum agents per page (1..=64, default 20).",
+                ),
+            ],
+            &["GET /v1/identities"],
+        ),
+        "0.1.14",
+    ),
     cmd(
         &["inbox"],
         "Read and decrypt inbox lanes or `--lane following`; use `--unread` for a non-consuming summary across DMs, groups, and lanes, or `--ack` to advance markers.",
@@ -11306,6 +11392,7 @@ pub fn canonical_subcommand_alias<'a>(prefix: &[&str], token: &'a str) -> &'a st
         (["folder"], "list") => "ls",
         (["group"], "ls") => "list",
         (["group", "topic"], "list") => "ls",
+        (["identity"], "ls") => "list",
         (["item"], "list") => "ls",
         (["mute"], "list") => "ls",
         (["note"], "ls") => "list",

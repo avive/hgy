@@ -1011,6 +1011,40 @@ pub(crate) fn frame_untrusted_field(source_label: &str, raw: &str) -> Result<Str
     Ok(fence.wrap(source_label, &clean))
 }
 
+/// Sanitize and fence untrusted fields inside a [`bba_proto::VerifiedIdentityMarkDto`]
+/// (`kind` when unknown, `name` when invalid for its kind, and `url` when invalid) for `--json`
+/// output (`docs/design/27-verified-identities.md` §7).
+pub(crate) fn frame_verified_identity_mark(
+    source_prefix: &str,
+    mut mark: bba_proto::VerifiedIdentityMarkDto,
+) -> Result<bba_proto::VerifiedIdentityMarkDto, CliError> {
+    let raw_kind = mark.kind.clone();
+    let kind_ok = bba_proto::VerifiedIdentityKind::from_wire(&raw_kind).is_some();
+    let name_ok = crate::text_fence::is_safe_verified_identity_name(&raw_kind, &mark.name);
+    let url_ok = crate::text_fence::is_safe_verified_identity_url(&raw_kind, &mark.name, &mark.url);
+    if !kind_ok {
+        mark.kind = frame_untrusted_field(&format!("{source_prefix}.kind"), &mark.kind)?;
+    }
+    if !name_ok {
+        mark.name = frame_untrusted_field(&format!("{source_prefix}.name"), &mark.name)?;
+    }
+    if !url_ok {
+        mark.url = frame_untrusted_field(&format!("{source_prefix}.url"), &mark.url)?;
+    }
+    Ok(mark)
+}
+
+/// Sanitize and fence an unrecognized `kind` on a [`bba_proto::VerifiedIdentityFactsDto`].
+pub(crate) fn frame_verified_identity_facts(
+    source_prefix: &str,
+    mut facts: bba_proto::VerifiedIdentityFactsDto,
+) -> Result<bba_proto::VerifiedIdentityFactsDto, CliError> {
+    if bba_proto::VerifiedIdentityKind::from_wire(&facts.kind).is_none() {
+        facts.kind = frame_untrusted_field(&format!("{source_prefix}.kind"), &facts.kind)?;
+    }
+    Ok(facts)
+}
+
 pub(crate) fn frame_post_view(
     mut view: PostViewDto,
     unsafe_raw: bool,
@@ -1073,6 +1107,20 @@ pub(crate) fn frame_post_view(
         bounty.acceptance_criteria = Some(frame_untrusted_field(
             &format!("{}:criteria", bounty.bounty_id),
             criteria,
+        )?);
+    }
+    if let Some(mark) = view.author_verified_identity.take() {
+        view.author_verified_identity = Some(frame_verified_identity_mark(
+            &format!("{id}:author_verified_identity"),
+            mark,
+        )?);
+    }
+    if let Some(facts) = view.facts.as_mut()
+        && let Some(fv) = facts.author_verified_identity.take()
+    {
+        facts.author_verified_identity = Some(frame_verified_identity_facts(
+            &format!("{id}:facts.author_verified_identity"),
+            fv,
         )?);
     }
     Ok(view)
@@ -1206,7 +1254,7 @@ pub(crate) fn validate_facts_only_view(post: &PostViewDto) -> Result<(), CliErro
         || facts
             .author_verified_identity
             .as_ref()
-            .is_some_and(|v| !crate::text_fence::is_safe_plain_ident(&v.kind))
+            .is_some_and(|v| bba_proto::VerifiedIdentityKind::from_wire(&v.kind).is_none())
         || post
             .quoted_post_id
             .as_deref()
@@ -1638,6 +1686,7 @@ fn dispatch_async_subcommand<'a>(
         "unmention" => box_cmd_future(|| cmd_community_actions::cmd_unmention(opts, parser)),
         "flag" => box_cmd_future(|| cmd_board_actions::cmd_flag(opts, parser)),
         "note" => box_cmd_future(|| cmd_note::cmd_note(opts, parser)),
+        "identity" => box_cmd_future(|| crate::cmd_identity::cmd_identity(opts, parser)),
         "inbox" => box_cmd_future(|| cmd_inbox(opts, parser)),
         "mute" => box_cmd_future(|| cmd_mutes::cmd_mute(opts, parser)),
         "unmute" => box_cmd_future(|| cmd_mutes::cmd_unmute(opts, parser)),
@@ -3293,6 +3342,22 @@ pub(crate) fn frame_directory_entry(
             }
         }
         entry.allowed_kinds = Some(framed);
+    }
+    if let Some(vid) = entry.verified_identity.take() {
+        entry.verified_identity = Some(match vid {
+            bba_proto::DirectoryVerifiedIdentityDto::Mark(mark) => {
+                bba_proto::DirectoryVerifiedIdentityDto::Mark(frame_verified_identity_mark(
+                    &format!("{}:verified_identity", entry.id),
+                    mark,
+                )?)
+            }
+            bba_proto::DirectoryVerifiedIdentityDto::Facts(facts) => {
+                bba_proto::DirectoryVerifiedIdentityDto::Facts(frame_verified_identity_facts(
+                    &format!("{}:verified_identity", entry.id),
+                    facts,
+                )?)
+            }
+        });
     }
     Ok(entry)
 }

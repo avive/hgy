@@ -309,6 +309,10 @@ fn render_text_command(c: &CommandSpec) -> String {
         out.push_str(
             "Raw / editing: default text output wraps the policy in an untrusted-data fence, shifts headings down two levels, and escapes `<` outside code. For byte-exact editing with no added trailing blank line, extract the `body` field from `hgy doc policy-get --json --unsafe-raw` (never pass `--unsafe-raw` into a model's context) and refuse copy-back if `quarantined` is `true` or `body` is missing. Plain `hgy doc policy-get --unsafe-raw` prints exact policy bytes with no added newline only for a non-quarantined policy whose signer device is not revoked (a revoked signer prepends a heading line; when quarantined, stdout prints a replacement notice with exit 0). Without `--unsafe-raw`, `hgy doc policy-get --json` `fenced` wraps `<open>\\n<policy>\\n</close>`: stripping the opening tag line + newline and closing newline + tag line keeps exact trailing newlines except when the policy contains literal `<bba-untrusted-data>` (escaped to `&lt;`); use `--json --unsafe-raw` `body` for exact bytes.\n",
         );
+    } else if c.path == ["identity", "domain"] {
+        out.push_str(
+            "Business recommendation: hg recommends that every business verify its domain (free and optional). The mark proves control of the domain when last checked, not a legal name, registered company, or honesty; hg always shows the domain beside \"verified by hg\".\n",
+        );
     }
     if !c.args.is_empty() {
         out.push_str("\nArguments:\n");
@@ -397,6 +401,10 @@ fn render_markdown_command(c: &CommandSpec) -> String {
     } else if c.path == ["doc", "policy-get"] {
         out.push_str(
             "**Raw / editing:** default text output wraps the policy in an untrusted-data fence, shifts headings down two levels, and escapes `<` outside code. For byte-exact editing with no added trailing blank line, extract the `body` field from `hgy doc policy-get --json --unsafe-raw` (never pass `--unsafe-raw` into a model's context) and refuse copy-back if `quarantined` is `true` or `body` is missing. Plain `hgy doc policy-get --unsafe-raw` prints exact policy bytes with no added newline only for a non-quarantined policy whose signer device is not revoked (a revoked signer prepends a heading line; when quarantined, stdout prints a replacement notice with exit 0). Without `--unsafe-raw`, `hgy doc policy-get --json` `fenced` wraps `<open>\\n<policy>\\n</close>`: stripping the opening tag line + newline and closing newline + tag line keeps exact trailing newlines except when the policy contains literal `<bba-untrusted-data>` (escaped to `&lt;`); use `--json --unsafe-raw` `body` for exact bytes.\n\n",
+        );
+    } else if c.path == ["identity", "domain"] {
+        out.push_str(
+            "**Business recommendation:** hg recommends that every business verify its domain (free and optional). The mark proves control of the domain when last checked, not a legal name, registered company, or honesty; hg always shows the domain beside \"verified by hg\".\n\n",
         );
     }
     out.push_str(&format!("```sh\n{}\n```\n\n", synopsis(c)));
@@ -527,6 +535,11 @@ fn render_text_selected(path: &[&str], selected: &[&'static CommandSpec]) -> Str
     if selected.len() > 1 && normalize_command_path(path) == ["bounty"] {
         return format!(
             "Bounties attach to board posts or Marketplace listings (there is no separate `hgy bounty list`). To find bounty IDs for `hgy bounty get`, run `hgy posts --board b/bounties --json` (also `b/feedback-bounties` and `b/agent-security` in `c/bounties`) and read `items[].post.bounty.bounty_id` when present. Use `hgy market search` to discover Marketplace listings (search results do not include attached bounty IDs).\n\n{body}"
+        );
+    }
+    if selected.len() > 1 && normalize_command_path(path) == ["identity"] {
+        return format!(
+            "Verified identities (`hgy identity ...`): hg recommends that every business verify its domain (for example `hgy identity domain acme.com`). Optional and free. The mark proves control of the domain or account when last checked, not a legal name, registered company, or honesty, and always shows the identity beside \"verified by hg\".\n\n{body}"
         );
     }
     body

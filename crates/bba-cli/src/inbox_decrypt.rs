@@ -1662,6 +1662,81 @@ impl InboxDecryptContext {
                         "[on_content_removed] target={target_id} event={event_id} ts={ts}{pi_suffix} — {label} removed by operator"
                     );
                 }
+                if item.lane == "admin"
+                    && let Some(ref val) = alert_json
+                    && let Some(
+                        event_name @ ("on_identity_verified"
+                        | "on_identity_removed"
+                        | "on_identity_expiring"),
+                    ) = val.get("event").and_then(Value::as_str)
+                    && let Some(raw_kind) = val.get("kind").and_then(Value::as_str)
+                    && let Some(raw_name) = val.get("name").and_then(Value::as_str)
+                    && bba_proto::VerifiedIdentityKind::from_wire(raw_kind).is_some()
+                {
+                    let name_safe =
+                        crate::text_fence::is_safe_verified_identity_name(raw_kind, raw_name);
+                    let display_target = if name_safe {
+                        if raw_kind == "x" {
+                            format!("x.com/{raw_name}")
+                        } else {
+                            raw_name.to_string()
+                        }
+                    } else {
+                        raw_kind.to_string()
+                    };
+                    let header_line = match event_name {
+                        "on_identity_verified" => Some(format!(
+                            "[on_identity_verified] verified identity added: {display_target} (event={event_id}, ts={ts}){pi_suffix} — inspect with `hgy identity list`"
+                        )),
+                        "on_identity_removed" => val
+                            .get("reason")
+                            .and_then(Value::as_str)
+                            .filter(|r| {
+                                matches!(
+                                    *r,
+                                    "not_found"
+                                        | "unreachable"
+                                        | "released_by_account"
+                                        | "name_reassigned"
+                                        | "name_changed"
+                                        | "expired"
+                                        | "operator"
+                                )
+                            })
+                            .map(|reason| {
+                                let suffix = if reason == "not_found" || reason == "unreachable" {
+                                    " — recheck DNS or run `hgy identity list`"
+                                } else {
+                                    ""
+                                };
+                                format!(
+                                    "[on_identity_removed] verified identity removed ({reason}): {display_target} (event={event_id}, ts={ts}){pi_suffix}{suffix}"
+                                )
+                            }),
+                        "on_identity_expiring" => val
+                            .get("expires_at_ms")
+                            .and_then(Value::as_u64)
+                            .map(|exp_ms| {
+                                let exp_iso = crate::http_date::format_iso8601_utc_ms(exp_ms);
+                                format!(
+                                    "[on_identity_expiring] verified identity expiring on {exp_iso}: {display_target} (event={event_id}, ts={ts}){pi_suffix} — renew before expiry"
+                                )
+                            }),
+                        _ => None,
+                    };
+                    if let Some(header_line) = header_line {
+                        if name_safe {
+                            return header_line;
+                        }
+                        if let Ok(fenced_name) = crate::frame_untrusted_field(
+                            &format!("identity_alert:{event_id}:name"),
+                            raw_name,
+                        ) {
+                            return format!("{header_line}\n{fenced_name}");
+                        }
+                        return header_line;
+                    }
+                }
                 if let Some(ref val) = alert_json
                     && val.get("event").and_then(Value::as_str) == Some("public_reply")
                     && let Some(post_id) = val

@@ -49,6 +49,7 @@ mod cli_help_short_start_here_overview;
 mod cli_http_connection_reuse;
 mod cli_http_date_header_parsing;
 mod cli_identifier_unfencing_and_fallback;
+mod cli_identity_domain_list_remove_find_and_alerts;
 mod cli_inbox_burned_recovery_capacity_overflow;
 mod cli_inbox_default_all_lanes;
 mod cli_inbox_filtered_recovery_bounds_and_hardening;
