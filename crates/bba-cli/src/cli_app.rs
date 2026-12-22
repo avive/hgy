@@ -1254,7 +1254,7 @@ pub(crate) fn validate_facts_only_view(post: &PostViewDto) -> Result<(), CliErro
         || facts
             .author_verified_identity
             .as_ref()
-            .is_some_and(|v| !crate::text_fence::is_safe_plain_ident(&v.kind))
+            .is_some_and(|v| !crate::text_fence::is_safe_verified_identity_kind_form(&v.kind))
         || post
             .quoted_post_id
             .as_deref()

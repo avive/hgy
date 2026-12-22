@@ -250,6 +250,22 @@ pub fn plain_cursor(raw: &str) -> &str {
     }
 }
 
+/// Returns `true` strictly when `raw` matches the canonical wire form of a verified-identity
+/// `kind` word (`1..=32` ASCII bytes, starting with lowercase `a-z`, followed only by
+/// `[a-z0-9_]` — no dots, hyphens, uppercase letters, whitespace, or control chars).
+/// Used by `--mode facts_only` validation so future enum kinds (`bluesky`, `future_site_2`)
+/// pass cleanly while peer-chosen hosts, prose, or control strings fail closed.
+#[must_use]
+pub(crate) fn is_safe_verified_identity_kind_form(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 32
+        && bytes[0].is_ascii_lowercase()
+        && bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
+}
+
 /// Returns `true` strictly when `(kind, name)` matches the strict client-validated form of a
 /// built verified-identity kind (`is_safe_plain_host` + `normalize_identity_domain` for
 /// `"domain"` and `"website"`, `is_valid_x_username` for `"x"`, `is_valid_linkedin_name` for

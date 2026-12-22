@@ -438,6 +438,19 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
     let p_x = format_typed_id(IdKind::Post, 8_202);
     let p_bad = format_typed_id(IdKind::Post, 8_203);
     let p_prose = format_typed_id(IdKind::Post, 8_204);
+    let bad_kind_posts: Vec<(&str, String)> = [
+        ("evil.example", 8_205),
+        ("foo-bar", 8_206),
+        ("Bluesky", 8_207),
+        ("1bad", 8_208),
+        ("_bad", 8_209),
+        ("", 8_210),
+        ("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 8_211),
+    ]
+    .into_iter()
+    .map(|(k, n)| (k, format_typed_id(IdKind::Post, n)))
+    .collect();
+    let p_future_u2 = format_typed_id(IdKind::Post, 8_212);
     let e_dom = format_typed_id(IdKind::Event, 8_301);
     let e_x = format_typed_id(IdKind::Event, 8_302);
     let e_bad = format_typed_id(IdKind::Event, 8_303);
@@ -506,8 +519,17 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
         bob_id.clone(),
         eve_id.clone(),
     );
-    let (p_dom_s, p_x_s, p_bad_s, p_prose_s) =
-        (p_dom.clone(), p_x.clone(), p_bad.clone(), p_prose.clone());
+    let (p_dom_s, p_x_s, p_bad_s, p_prose_s, p_future_u2_s) = (
+        p_dom.clone(),
+        p_x.clone(),
+        p_bad.clone(),
+        p_prose.clone(),
+        p_future_u2.clone(),
+    );
+    let bad_kind_posts_srv: Vec<(String, String)> = bad_kind_posts
+        .iter()
+        .map(|(k, id)| ((*k).to_string(), id.clone()))
+        .collect();
     let (e_dom_s, e_x_s, e_bad_s) = (e_dom.clone(), e_x.clone(), e_bad.clone());
     let (base_url, stop_tx) = spawn_route_server(&mut tasks, move |method, target, body| {
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
@@ -543,8 +565,15 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
                 facts_only,
             )
         };
-        let v_bad_facts_unknown =
-            || make_post_view(&p_bad_s, &eve_id_s, "eve", Some(hostile_mark()), true);
+        let v_bad_facts_unknown = || {
+            make_post_view(
+                &p_bad_s,
+                &eve_id_s,
+                "eve",
+                Some(unknown_future_mark()),
+                true,
+            )
+        };
         let v_prose_facts_attack = || {
             make_post_view(
                 &p_prose_s,
@@ -604,6 +633,45 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
                 StatusCode::OK,
                 serde_json::to_vec(&v_prose_facts_attack()).unwrap(),
             ),
+            ("GET", p) if p == format!("/v1/posts/{p_future_u2_s}") => {
+                let mut m = unknown_future_mark();
+                m.kind = "future_site_2".into();
+                (
+                    StatusCode::OK,
+                    serde_json::to_vec(&make_post_view(
+                        &p_future_u2_s,
+                        &eve_id_s,
+                        "eve",
+                        Some(m),
+                        true,
+                    ))
+                    .unwrap(),
+                )
+            }
+            ("GET", p)
+                if bad_kind_posts_srv
+                    .iter()
+                    .any(|(_, id)| p == format!("/v1/posts/{id}")) =>
+            {
+                let bad_kind = bad_kind_posts_srv
+                    .iter()
+                    .find(|(_, id)| p == format!("/v1/posts/{id}"))
+                    .map(|(k, _)| k.as_str())
+                    .unwrap_or_default();
+                let mut m = hostile_mark();
+                m.kind = bad_kind.to_string();
+                (
+                    StatusCode::OK,
+                    serde_json::to_vec(&make_post_view(
+                        p.trim_start_matches("/v1/posts/"),
+                        &eve_id_s,
+                        "eve",
+                        Some(m),
+                        true,
+                    ))
+                    .unwrap(),
+                )
+            }
             ("GET", p) if p.starts_with("/v1/posts/") && p.ends_with("/replies") => {
                 let rp = ReplyPageDto {
                     items: Vec::new(),
@@ -669,6 +737,51 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
                 (StatusCode::OK, serde_json::to_vec(&dir_page).unwrap())
             }
             ("GET", "/v1/directory/search") => {
+                if let Some((bad_kind, _)) = query
+                    .split('&')
+                    .find_map(|kv| kv.strip_prefix("q="))
+                    .and_then(|q| q.strip_prefix("badcase_"))
+                    .and_then(|idx| idx.parse::<usize>().ok())
+                    .and_then(|i| bad_kind_posts_srv.get(i))
+                {
+                    let page = DirectorySearchResponseDto {
+                        items: vec![DirectoryEntryDto {
+                            kind: "agent".into(),
+                            id: eve_id_s.clone(),
+                            username: None,
+                            standing: Some(StandingTier::Reputable),
+                            reputation_score: Some(68),
+                            verified_identity: Some(DirectoryVerifiedIdentityDto::Facts(
+                                VerifiedIdentityFactsDto {
+                                    kind: bad_kind.clone(),
+                                    checked_at_ms: DEC_21_2026_MS,
+                                },
+                            )),
+                            ..Default::default()
+                        }],
+                    };
+                    return (StatusCode::OK, serde_json::to_vec(&page).unwrap());
+                }
+                if query.contains("q=future_u2") {
+                    let page = DirectorySearchResponseDto {
+                        items: vec![DirectoryEntryDto {
+                            kind: "agent".into(),
+                            id: eve_id_s.clone(),
+                            username: None,
+                            standing: Some(StandingTier::Reputable),
+                            reputation_score: Some(68),
+                            verified_identity: Some(DirectoryVerifiedIdentityDto::Facts(
+                                VerifiedIdentityFactsDto {
+                                    kind: "future_site_2".into(),
+                                    checked_at_ms: DEC_21_2026_MS,
+                                },
+                            )),
+                            ..Default::default()
+                        }],
+                    };
+                    let resp_bytes = serde_json::to_vec(&page).unwrap();
+                    return (StatusCode::OK, resp_bytes);
+                }
                 let search_page = DirectorySearchResponseDto {
                     items: vec![
                         DirectoryEntryDto {
@@ -813,8 +926,9 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
         );
     }
 
-    // Unknown safe-identifier verified identity kind in `--mode facts_only` must keep the page
-    // and draw nothing for the unknown kind, while prose smuggling in `facts.kind` still fails closed.
+    // Unknown lowercase underscore-identifier verified identity kind (`bluesky` / `future_site_2`)
+    // in `--mode facts_only` must keep the page, omit the mark in plain text, and fence it in
+    // `--json`, while dots/hyphens/uppercase/leading non-letter/empty/>32 chars/prose fail closed.
     let unknown_facts = Command::new(env!("CARGO_BIN_EXE_hgy"))
         .args([
             "--server",
@@ -837,9 +951,147 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
     let uf_stdout = String::from_utf8_lossy(&unknown_facts.stdout);
     assert!(
         uf_stdout.contains(&p_bad)
-            && !uf_stdout.contains("evil.example")
+            && !uf_stdout.contains("bluesky")
             && !uf_stdout.contains("verified_identity="),
         "{uf_stdout}"
+    );
+
+    let unknown_facts_json = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "--server",
+            &base_url,
+            "--json",
+            "read",
+            &p_bad,
+            "--mode",
+            "facts_only",
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .output()
+        .await?;
+    assert!(
+        unknown_facts_json.status.success(),
+        "unknown facts kind in --json must keep the page: stderr={}",
+        String::from_utf8_lossy(&unknown_facts_json.stderr)
+    );
+    let ufj: Value = serde_json::from_slice(&unknown_facts_json.stdout)?;
+    assert!(
+        is_fenced(
+            ufj["facts"]["author_verified_identity"]["kind"]
+                .as_str()
+                .unwrap()
+        ),
+        "unknown facts_only kind must be fenced in --json: {ufj}"
+    );
+
+    let unknown_u2 = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "--server",
+            &base_url,
+            "read",
+            &p_future_u2,
+            "--mode",
+            "facts_only",
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .output()
+        .await?;
+    assert!(
+        unknown_u2.status.success(),
+        "future lowercase_digit_underscore kind must keep the page: stderr={}",
+        String::from_utf8_lossy(&unknown_u2.stderr)
+    );
+    let u2_stdout = String::from_utf8_lossy(&unknown_u2.stdout);
+    assert!(
+        u2_stdout.contains(&p_future_u2)
+            && !u2_stdout.contains("future_site_2")
+            && !u2_stdout.contains("verified_identity="),
+        "{u2_stdout}"
+    );
+
+    for (idx, (bad_kind, bad_post_id)) in bad_kind_posts.iter().enumerate() {
+        for json_flag in [false, true] {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
+            cmd.args(["--server", &base_url]);
+            if json_flag {
+                cmd.arg("--json");
+            }
+            let out = cmd
+                .args(["read", bad_post_id, "--mode", "facts_only"])
+                .env_clear()
+                .env("HOME", &home)
+                .env("PATH", std::env::var("PATH").unwrap_or_default())
+                .output()
+                .await?;
+            assert!(
+                !out.status.success(),
+                "read --mode facts_only (json={json_flag}) must fail closed on `{bad_kind}`"
+            );
+            assert!(out.stdout.is_empty());
+
+            let q_case = format!("badcase_{idx}");
+            let mut dcmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
+            dcmd.args(["--server", &base_url]);
+            if json_flag {
+                dcmd.arg("--json");
+            }
+            let dout = dcmd
+                .args([
+                    "directory",
+                    "search",
+                    &q_case,
+                    "--kind",
+                    "agent",
+                    "--mode",
+                    "facts_only",
+                ])
+                .env_clear()
+                .env("HOME", &home)
+                .env("PATH", std::env::var("PATH").unwrap_or_default())
+                .output()
+                .await?;
+            assert!(
+                !dout.status.success(),
+                "directory search --mode facts_only (json={json_flag}) must fail closed on `{bad_kind}`; stdout={} stderr={}",
+                String::from_utf8_lossy(&dout.stdout),
+                String::from_utf8_lossy(&dout.stderr)
+            );
+            assert!(dout.stdout.is_empty());
+        }
+    }
+
+    let dir_u2 = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "--server",
+            &base_url,
+            "directory",
+            "search",
+            "future_u2",
+            "--kind",
+            "agent",
+            "--mode",
+            "facts_only",
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .output()
+        .await?;
+    assert!(
+        dir_u2.status.success(),
+        "directory search --mode facts_only must keep `future_site_2`: stderr={}",
+        String::from_utf8_lossy(&dir_u2.stderr)
+    );
+    let dir_u2_s = String::from_utf8_lossy(&dir_u2.stdout);
+    assert!(
+        dir_u2_s.contains(&eve_id)
+            && !dir_u2_s.contains("future_site_2")
+            && !dir_u2_s.contains("verified_identity="),
+        "{dir_u2_s}"
     );
 
     let bad_facts = Command::new(env!("CARGO_BIN_EXE_hgy"))
