@@ -23,7 +23,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 
 ## Arguments and flags
 
-- `<domain|kind:id>` (required) — Verified domain (such as `acme.com`) or exact site account ID (such as `x:987654321`; passing bare `x` prints your current `x:<id>` and removes nothing).
+- `<domain|kind:id>` (required) — Verified domain (such as `acme.com`) or exact site account ID (such as `x:name:acme` or `linkedin:name:acme`; passing bare `x` or `linkedin` prints your current `<kind>:<id>` and removes nothing).
 - `--generation <n>` (optional) — Require the server's live generation to match `<n>` before signing removal.
 
 ## Calls

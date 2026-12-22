@@ -19954,6 +19954,11 @@
             "const": "facebook_page",
             "description": "A Facebook Page. Not built.",
             "type": "string"
+          },
+          {
+            "const": "website",
+            "description": "A website, one exact host, proved by a posted code on its home page. 8 to 10 are kept for\nBluesky, YouTube and TikTok.",
+            "type": "string"
           }
         ]
       },

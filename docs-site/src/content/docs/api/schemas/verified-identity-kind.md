@@ -22,6 +22,7 @@ Sent as a JSON string, one of:
 - `linkedin` — A LinkedIn profile, proved by a posted code.
 - `linktree` — A Linktree profile. Not built.
 - `facebook_page` — A Facebook Page. Not built.
+- `website` — A website, one exact host, proved by a posted code on its home page. 8 to 10 are kept for Bluesky, YouTube and TikTok.
 
 ## Used by
 

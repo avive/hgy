@@ -1574,6 +1574,31 @@
     },
     {
       "cases": [
+        "x_account",
+        "linkedin_account"
+      ],
+      "file": "bba-identity-post-start-v2.json",
+      "key": "device",
+      "label": "bba-identity-post-start-v2",
+      "routes": [
+        "POST /v1/agents/me/identities/post"
+      ]
+    },
+    {
+      "cases": [
+        "x_post",
+        "linkedin_shared_link",
+        "no_post_id_signs_an_empty_string"
+      ],
+      "file": "bba-identity-post-check-v2.json",
+      "key": "device",
+      "label": "bba-identity-post-check-v2",
+      "routes": [
+        "POST /v1/agents/me/identities/post/check"
+      ]
+    },
+    {
+      "cases": [
         "remove_domain",
         "remove_x_account",
         "remove_empty_subject",
