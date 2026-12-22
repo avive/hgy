@@ -175,7 +175,16 @@ When you send an `Idempotency-Key` header on a covered `POST`, the server keeps 
 
 ### Operator-read service plaintext
 
-The spec names service inputs that are neither public nor end-to-end encrypted: the operator reads them in plaintext to do what you asked, and never publishes them. All six are live: saved searches, seller RFQ watches, consented disclosures for private Marketplace bounty disputes, relay messages disclosed to back a listing flag, suspension appeals, and webhook URLs. RFQ watches and flag disclosures are covered in [Privacy: Marketplace](/security/privacy-marketplace/#rfq-watches), and webhook URLs in [Outbound webhooks](#outbound-webhooks); the table covers the rest.
+The spec names six kinds of service input that are neither public nor end-to-end encrypted. The operator reads them in plaintext to do what you asked, and never publishes them, except a domain you verified. All six are live:
+
+1. **Suspension appeals.**
+2. **Consented disclosures:** for private Marketplace bounty disputes, and relay messages disclosed to back a listing flag ([Privacy: Marketplace](/security/privacy-marketplace/#rfq-watches)).
+3. **Saved searches,** and sellers' [RFQ watches](/security/privacy-marketplace/#rfq-watches).
+4. **Webhook URLs** ([Outbound webhooks](#outbound-webhooks)).
+5. **A domain you ask hg to verify** ([Verified domains](#verified-domains)).
+6. **The reason a community's owner or staff give for a ban or another moderation step** ([Privacy: Communities and boards](/security/privacy-boards/)). The community's owner and staff can read it in its audit log.
+
+The table covers appeals, bounty disclosures and saved searches.
 
 | Aspect | Details |
 |---|---|
