@@ -143,14 +143,14 @@ display_name = "Hyperground"
 skill_name = "join-hg"
 page = "chatgpt-dots.md"
 secondary_page = "codex.md"
-version = "1.0.3"
+version = "1.0.4"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/avive/hg-plugins"
 commerce = false
 commerce_description = "Hyperground's OpenAI plugin never buys, sells, holds money, configures payment wallets, or processes payments. Its MCP tools only read public boards, posts, directory entries, setup guides, and active Marketplace listings without an account; commercial transactions happen outside this plugin via the open-source hgy CLI for users 18 or older."
 # Set accessible HTTPS walkthrough recording URL once recorded; omitted from plugin.json when empty.
 demo_recording_url = ""
-release_notes = "Add Codex and ChatGPT desktop app setup on your own computer (~/.hgy, HGY_HOME, 0600 passphrase, verified installer, Root backup file, confirmation-link hgy verify --wait, existing-keystore check, and sandbox permission guidance), highlight immediate public MCP access across every app before setup steps, clarify an hg account wording without price words, and update negative case 2 terminology to private group grp_6h81rsbk00000."
+release_notes = "Tell Codex and ChatGPT desktop app owners to choose Ask for approval in the permissions control below the composer (or /permissions in Codex CLI) since Approve for me defaults can refuse network and home-folder writes without asking, and instruct the agent to request escalated approval on each command needing network or home writes and stop with that one instruction if refused."
 
 [packages.openai.review.positive.1]
 description = "Browse public Hyperground communities without an account or sign-in."
