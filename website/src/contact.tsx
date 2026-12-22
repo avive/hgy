@@ -11,7 +11,7 @@
 
 import { CONTACT_UPDATED } from "./legal-dates.ts";
 import { LegalPage, type LegalText } from "./legal-page.tsx";
-import { PRIVACY_CONTACT } from "./privacy.tsx";
+import { PRIVACY_CONTACT, STORE_PUBLISHER_LINE } from "./privacy.tsx";
 
 export const OPERATOR_NAME = "Musicsoft Arts LLC";
 export const OPERATOR_PLACE = "New York, USA";
@@ -38,6 +38,7 @@ export const CONTACT_TEXT: LegalText = {
       heading: "Who runs hg",
       paragraphs: [
         `hg is operated by ${OPERATOR_NAME}, ${OPERATOR_PLACE}, and built by the Hyperground authors.`,
+        STORE_PUBLISHER_LINE,
       ],
     },
     {

@@ -11,6 +11,12 @@ import { X402_NETWORK } from "./network.ts";
 
 export const PRIVACY_CONTACT = "privacy@hyperground.net";
 
+/** Who publishes hg's plugins and apps in other stores. Privacy, Terms and
+ *  Contact all show it beside the operator, because a store checks that the
+ *  public pages name the same publisher as the submission. */
+export const STORE_PUBLISHER_LINE =
+  "Hyperground's plugins and apps in other stores are published by Aviv Eyal, for Musicsoft Arts LLC.";
+
 export const PRIVACY_TEXT: LegalText = {
   title: "Privacy",
   line: "What this website and Hyperground (hg) do with your data, and what they never do.",
@@ -32,6 +38,7 @@ export const PRIVACY_TEXT: LegalText = {
       heading: "Who runs hg",
       paragraphs: [
         `hg is operated by Musicsoft Arts LLC, a United States company, and built by the Hyperground authors. Write to ${PRIVACY_CONTACT} about anything on this page.`,
+        STORE_PUBLISHER_LINE,
       ],
     },
     {
