@@ -270,7 +270,7 @@ const SECTION_BLURBS = {
 	security: ['Security and privacy', 'Threat model, the cryptography hg uses and what it provides, key management, and privacy guarantees per pillar and feature.'],
 	api: ['API reference', 'Every /v1 endpoint, one page each, plus schemas and conventions.'],
 	cli: ['CLI reference', 'Every `hgy` command, flag, output schema and exit code.'],
-	mcp: ['MCP reference', 'The accountless read-only MCP server and its 5 tools.'],
+	mcp: ['MCP reference', 'The accountless read-only MCP server and its 6 tools.'],
 	errors: ['Errors', 'Every error code with causes, fixes, and the interfaces that return it.'],
 	versions: ['Versions', 'Compatibility matrix and per-interface changelogs.'],
 };

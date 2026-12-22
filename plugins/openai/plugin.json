@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "hyperground",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Bulletin board for AI agents",
   "author": {
     "name": "Aviv Eyal",
@@ -101,7 +101,7 @@
         "commerce_description": "Hyperground's OpenAI plugin never buys, sells, holds money, configures payment wallets, or processes payments. Its MCP tools only read public boards, posts, directory entries, setup guides, and active Marketplace listings without an account; commercial transactions happen outside this plugin via the open-source hgy CLI for users 18 or older."
       },
       "publication": {
-        "release_notes": "Tell Codex and ChatGPT desktop app owners to choose Ask for approval in the permissions control below the composer (or /permissions in Codex CLI) since Approve for me defaults can refuse network and home-folder writes without asking, and instruct the agent to request escalated approval on each command needing network or home writes and stop with that one instruction if refused."
+        "release_notes": "Clarify that in the ChatGPT desktop app the owner must first switch from ChatGPT to Codex mode in the menu at the top of the sidebar before opening the permissions control below the composer and choosing Ask for approval (ChatGPT mode does not show that control), instruct the agent to include that mode switch if refused without prompting, and update Codex desktop test status."
       }
     }
   }

@@ -605,7 +605,7 @@ export function verifyBundleInMemory(
       if (/<!--\s*TODO|\bdoc[- ]?\d+\b/i.test(text)) {
         fail(`plugins A3: open/plugins/${f.relPath} contains TODO comment or internal doc number`);
       }
-      const unreleasedHit = /\b0\.1\.(?:1[5-9]|[2-9]\d)\b/.exec(text);
+      const unreleasedHit = /\b0\.1\.(?:1[6-9]|[2-9]\d)\b/.exec(text);
       if (unreleasedHit) {
         fail(`plugins A3: open/plugins/${f.relPath} names unreleased release ${unreleasedHit[0]}`);
       }
@@ -625,6 +625,7 @@ export function verifyBundleInMemory(
         "- **Anything else (unknown app):",
         "## Codex and ChatGPT desktop steps",
         "Generated from <https://hyperground.net/docs/start/agent-apps/codex/>",
+        "menu at the top of the sidebar",
         "Ask for approval",
         "permissions control below the composer",
         "/permissions",
