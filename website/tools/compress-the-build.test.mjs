@@ -316,6 +316,33 @@ describe("compress-the-build.ts (W5 parallel Brotli + cache)", () => {
     }
   });
 
+  it("compresses optional .well-known/openai-apps-challenge as .br-only without touching other extensionless files", () => {
+    const work = mkdtempSync(join(tmpdir(), "hg-br-openai-"));
+    try {
+      const dist = join(work, "dist");
+      mkdirSync(join(dist, ".well-known"), { recursive: true });
+      const challenge = Buffer.from("openai-verification-token\n", "utf8");
+      const other = Buffer.from("unrelated", "utf8");
+      writeFileSync(join(dist, ".well-known", "openai-apps-challenge"), challenge);
+      writeFileSync(join(dist, ".well-known", "unrelated"), other);
+
+      const out = runCompress([dist, "--strip-raw", "--no-cache"], {
+        HG_BROTLI_WORKERS: "1",
+      });
+      assert.match(out, /1 files compressed, 0 already fresh, 1 raw copies stripped \(\.br-only\)/);
+      assert.equal(existsSync(join(dist, ".well-known", "openai-apps-challenge")), false);
+      assert.equal(existsSync(join(dist, ".well-known", "openai-apps-challenge.br")), true);
+      assert.deepEqual(
+        brotliDecompressSync(readFileSync(join(dist, ".well-known", "openai-apps-challenge.br"))),
+        challenge,
+      );
+      assert.equal(existsSync(join(dist, ".well-known", "unrelated")), true);
+      assert.equal(existsSync(join(dist, ".well-known", "unrelated.br")), false);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
   it("refuses unknown flags and invalid HG_BROTLI_WORKERS fail-closed", () => {
     const work = mkdtempSync(join(tmpdir(), "hg-br-bad-"));
     try {

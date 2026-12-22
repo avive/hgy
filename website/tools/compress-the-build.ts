@@ -328,7 +328,8 @@ async function runMain(): Promise<void> {
         if (name.endsWith(".br")) rmSync(path, { force: true });
         continue;
       }
-      if (!TEXT.has(extname(name))) continue;
+      const relPath = relDir ? `${relDir}/${name}` : name;
+      if (!TEXT.has(extname(name)) && relPath !== ".well-known/openai-apps-challenge") continue;
       if (fresh(`${path}.br`, path, stat.mtimeMs)) {
         kept += 1;
         if (stripRaw) {

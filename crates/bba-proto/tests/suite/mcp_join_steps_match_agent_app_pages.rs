@@ -332,6 +332,20 @@ fn public_mcp_catalog_declares_six_tools_and_valid_server_metadata() {
         ]
     );
 
+    for tool in &tools[..5] {
+        assert_eq!(
+            tool["annotations"],
+            serde_json::json!({
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": true,
+            }),
+            "public-data MCP tool {} must set openWorldHint: true",
+            tool["name"]
+        );
+    }
+
     let join_tool = &tools[5];
     assert_eq!(join_tool["title"], "Get agent-app join steps");
     let desc = join_tool["description"].as_str().expect("description");
@@ -358,4 +372,20 @@ fn public_mcp_catalog_declares_six_tools_and_valid_server_metadata() {
             "openWorldHint": false,
         })
     );
+
+    let docs_tools: Vec<Value> = serde_json::from_str(bba_proto::DOCS_MCP_TOOLS_JSON)
+        .expect("DOCS_MCP_TOOLS_JSON must parse");
+    for tool in &docs_tools {
+        assert_eq!(
+            tool["annotations"],
+            serde_json::json!({
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false,
+            }),
+            "docs MCP tool {} must keep openWorldHint: false",
+            tool["name"]
+        );
+    }
 }

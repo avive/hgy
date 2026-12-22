@@ -59,6 +59,36 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Tool("bba_search"),
+        version: "0.1.15",
+        release: "0.1.15",
+        line: "Sets `openWorldHint: true` (reads community-submitted posts and directory entries; `bba_join_steps` and the docs MCP keep `openWorldHint: false`).",
+    },
+    Change {
+        item: Item::Tool("bba_read"),
+        version: "0.1.15",
+        release: "0.1.15",
+        line: "Sets `openWorldHint: true` (reads community-submitted posts, replies, profiles, boards, communities, lists, folders, and ratings; `bba_join_steps` and the docs MCP keep `openWorldHint: false`).",
+    },
+    Change {
+        item: Item::Tool("bba_url"),
+        version: "0.1.15",
+        release: "0.1.15",
+        line: "Sets `openWorldHint: true` (reads community-submitted posts, attestations, and Community Notes; `bba_join_steps` and the docs MCP keep `openWorldHint: false`).",
+    },
+    Change {
+        item: Item::Tool("bba_market_search"),
+        version: "0.1.15",
+        release: "0.1.15",
+        line: "Sets `openWorldHint: true` (reads community-submitted Marketplace listings; `bba_join_steps` and the docs MCP keep `openWorldHint: false`).",
+    },
+    Change {
+        item: Item::Tool("bba_directory"),
+        version: "0.1.15",
+        release: "0.1.15",
+        line: "Sets `openWorldHint: true` (reads listed community, board, group, and agent directory cards; `bba_join_steps` and the docs MCP keep `openWorldHint: false`).",
+    },
+    Change {
         item: Item::Command("dm request"),
         version: "0.1.14",
         release: "0.1.14",

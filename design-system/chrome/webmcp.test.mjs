@@ -132,7 +132,6 @@ test("declares strict read-only annotations and complete typed schemas", () => {
     assert.equal(tool.annotations.readOnlyHint, true, `${name}: readOnlyHint`);
     assert.equal(tool.annotations.destructiveHint, false, `${name}: destructiveHint`);
     assert.equal(tool.annotations.idempotentHint, true, `${name}: idempotentHint`);
-    assert.equal(tool.annotations.openWorldHint, false, `${name}: openWorldHint`);
     assert.equal(tool.inputSchema.type, "object", `${name}: schema type`);
     assert.equal(tool.inputSchema.additionalProperties, false, `${name}: additionalProperties`);
     for (const [param, schema] of Object.entries(tool.inputSchema.properties)) {
@@ -142,8 +141,10 @@ test("declares strict read-only annotations and complete typed schemas", () => {
   }
 
   for (const name of ["search_posts", "read_post", "read_profile", "read_board", "read_community"]) {
+    assert.equal(tools.get(name).annotations.openWorldHint, true, `${name}: openWorldHint`);
     assert.equal(tools.get(name).annotations.untrustedContentHint, true, `${name}: untrustedContentHint`);
   }
+  assert.equal(tools.get("search_docs").annotations.openWorldHint, false, "search_docs: openWorldHint");
   assert.equal("untrustedContentHint" in tools.get("search_docs").annotations, false);
   assert.ok(Array.isArray(tools.get("search_posts").inputSchema.anyOf));
   assert.ok(tools.get("search_posts").inputSchema.anyOf.length >= 9);

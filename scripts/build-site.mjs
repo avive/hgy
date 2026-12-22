@@ -316,6 +316,7 @@ if (
 ) throw new Error('build-site.mjs: same-site template rule is broken');
 
 const TEXT_EXT = /\.(html|md|txt|json|xml|css|js|svg|webmanifest)$/;
+const isCompressibleText = (p) => TEXT_EXT.test(p) || p === '/.well-known/openai-apps-challenge';
 const ROOT_MANIFESTS = new Set(['/_pages.json', '/_csp.json', '/_redirects.json']);
 
 const diskFiles = [];
@@ -354,14 +355,14 @@ for (const diskFile of diskFiles) {
 			packagingErrors.push(`${diskFile}: root manifest must remain uncompressed`);
 			continue;
 		}
-		if (!TEXT_EXT.test(logical)) {
+		if (!isCompressibleText(logical)) {
 			packagingErrors.push(`${diskFile}: .br variant is forbidden for non-text file`);
 			continue;
 		}
 		logicalFiles.set(logical, { diskFile, isBr: true });
 		brCount += 1;
 	} else {
-		if (TEXT_EXT.test(diskFile) && !ROOT_MANIFESTS.has(diskFile)) {
+		if (isCompressibleText(diskFile) && !ROOT_MANIFESTS.has(diskFile)) {
 			packagingErrors.push(`${diskFile}: raw compressible text file must ship as ${diskFile}.br only`);
 			continue;
 		}

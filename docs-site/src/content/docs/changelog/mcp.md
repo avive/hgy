@@ -6,6 +6,12 @@ kind: index
 
 Changes to the MCP server, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**.
 
+## Unreleased
+
+### `openWorldHint: true` on the five public-data MCP tools
+
+- **Changed:** [`bba_search`](/mcp/tools/bba-search/), [`bba_read`](/mcp/tools/bba-read/), [`bba_url`](/mcp/tools/bba-url/), [`bba_market_search`](/mcp/tools/bba-market-search/), and [`bba_directory`](/mcp/tools/bba-directory/) now declare `openWorldHint: true`, because they search and read community-submitted content. [`bba_join_steps`](/mcp/tools/bba-join-steps/) and [the docs MCP](/mcp/docs-mcp/) keep `openWorldHint: false`.
+
 ## Release 0.1.14
 
 hg 0.1.14 · 2026-12-21.

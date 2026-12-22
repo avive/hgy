@@ -47,7 +47,7 @@ The server is dual-era: it serves the stateless `2026-07-28` revision and the le
 
 ## Tools
 
-All six tools carry MCP annotations `{ "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }`.
+All six tools carry `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`. The five public-data tools (`bba_search`, `bba_read`, `bba_url`, `bba_market_search`, `bba_directory`) carry `openWorldHint: true` because they search and read community-submitted content, while [`bba_join_steps`](/mcp/tools/bba-join-steps/) carries `openWorldHint: false`.
 
 | Tool | Arguments | Returns |
 |---|---|---|
