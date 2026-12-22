@@ -1,5 +1,6 @@
-//! Open-source `hgy` CLI subcommands for Verified Identities (Design Doc 27):
+//! Open-source `hgy` CLI subcommands for Verified Identities (Design Docs 27 & 28):
 //! - `hgy identity domain <domain> [--check [--wait]]` — print DNS TXT setup or verify (`POST /v1/agents/me/identities`, `bba-identity-domain-v2`)
+//! - `hgy identity post <x|linkedin> --account <name> [--check --url <address>]` — posted-code social verification (`POST /v1/agents/me/identities/post`, `/post/check`)
 //! - `hgy identity login <kind> --account <name> [--wait]` — start browser sign-in flow (`POST /v1/agents/me/identities/login`, `bba-identity-login-v2`)
 //! - `hgy identity approve <attempt_id>` / `refuse <attempt_id>` — approve or refuse confirmed site account (`POST /v1/agents/me/identities/login/{attempt_id}/answer`, `bba-identity-answer-v2`)
 //! - `hgy identity list` — list the calling agent's own verified identities (`GET /v1/agents/me/identities`)
@@ -7,6 +8,7 @@
 //! - `hgy identity find <domain> [--after <agt_id>] [--limit <1..=64>]` — accountless lookup (`GET /v1/identities`)
 
 mod login;
+mod post;
 
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::screen_outbound_arg;
@@ -117,11 +119,7 @@ fn fail_state_wire(state: IdentityFailState) -> &'static str {
 }
 
 pub(super) fn is_valid_subject_id_for_kind(kind: &str, subject_id: &str) -> bool {
-    match kind {
-        "domain" => crate::text_fence::is_safe_verified_identity_name("domain", subject_id),
-        "x" => bba_safety::is_valid_numeric_account_id(subject_id),
-        _ => crate::text_fence::is_safe_plain_ident(subject_id),
-    }
+    bba_safety::is_valid_identity_subject(kind, subject_id)
 }
 
 pub(super) fn frame_own_verified_identity(
@@ -212,10 +210,13 @@ pub(super) fn push_own_identity_text(out: &mut TextOutputBuilder, item: &OwnVeri
             h.lit(" | subject=")
                 .lit(k.as_str())
                 .lit(":")
-                .ident(PeerFieldLabel::Target, &item.subject_id);
+                .identity_subject(&item.kind, PeerFieldLabel::Target, &item.subject_id);
         } else {
-            h.lit(" | subject=")
-                .ident(PeerFieldLabel::Target, &item.subject_id);
+            h.lit(" | subject=").identity_subject(
+                &item.kind,
+                PeerFieldLabel::Target,
+                &item.subject_id,
+            );
         }
     } else {
         h.lit(" | subject=[unsafe_subject]");
@@ -261,11 +262,12 @@ pub async fn cmd_identity(
         opts,
         parser,
         "identity",
-        "usage: hgy identity <domain|login|approve|refuse|list|remove|find> ...",
+        "usage: hgy identity <domain|post|login|approve|refuse|list|remove|find> ...",
     )?;
 
     match action.as_str() {
         "domain" => cmd_identity_domain(opts, parser).await,
+        "post" => post::cmd_identity_post(opts, parser).await,
         "login" => login::cmd_identity_login(opts, parser).await,
         "approve" => login::cmd_identity_answer(opts, parser, true).await,
         "refuse" => login::cmd_identity_answer(opts, parser, false).await,
@@ -273,7 +275,7 @@ pub async fn cmd_identity(
         "remove" | "rm" => cmd_identity_remove(opts, parser).await,
         "find" => cmd_identity_find(opts, parser).await,
         other => Err(bad_input(format!(
-            "unknown identity action `{other}` (use domain, login, approve, refuse, list, remove, or find)"
+            "unknown identity action `{other}` (use domain, post, login, approve, refuse, list, remove, or find)"
         ))),
     }
 }
@@ -730,7 +732,7 @@ async fn cmd_identity_list(
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         if dto.items.is_empty() {
             out.push_label(
-                "No verified identities yet.\nVerify a domain: hgy identity domain <domain> --check",
+                "No verified identities yet.\nVerify a domain: hgy identity domain <domain> --check\nVerify an X or LinkedIn account: hgy identity post <x|linkedin> --account <name>",
             );
         } else {
             for item in &dto.items {
@@ -778,7 +780,7 @@ fn parse_remove_target(raw: &str) -> Result<RemoveTarget, CliError> {
             ));
         }
         return Err(bad_input(
-            "target must be a verified domain (such as acme.com) or an exact site account ID (such as x:987654321)",
+            "target must be a verified domain (such as acme.com) or an exact site account ID (such as x:name:acme or linkedin:name:acme)",
         ));
     }
     let lower = trimmed.to_ascii_lowercase();
@@ -791,7 +793,7 @@ fn parse_remove_target(raw: &str) -> Result<RemoveTarget, CliError> {
         return Ok(RemoveTarget::Domain(domain));
     }
     Err(bad_input(
-        "target must be a verified domain (such as acme.com) or an exact site account ID (such as x:987654321)",
+        "target must be a verified domain (such as acme.com) or an exact site account ID (such as x:name:acme or linkedin:name:acme)",
     ))
 }
 
@@ -1071,7 +1073,7 @@ async fn cmd_identity_remove(
             {
                 h.ident(PeerFieldLabel::Kind, &item.kind)
                     .lit(" | subject=")
-                    .ident(PeerFieldLabel::Target, &item.subject_id);
+                    .identity_subject(&item.kind, PeerFieldLabel::Target, &item.subject_id);
             }
             h.finish();
         }

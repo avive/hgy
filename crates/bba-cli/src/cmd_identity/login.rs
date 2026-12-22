@@ -194,9 +194,28 @@ fn is_provider_not_configured(err: &CliError) -> bool {
         && err.body.hint.as_deref() == Some("provider_not_configured")
 }
 
-fn clear_provider_not_configured_uncertainty(mut err: CliError) -> CliError {
+fn clear_provider_not_configured_uncertainty(
+    mut err: CliError,
+    target_hint: Option<(VerifiedIdentityKind, &str)>,
+) -> CliError {
     if is_provider_not_configured(&err) {
         err.delivery_uncertain = false;
+        let post_target = match target_hint {
+            Some((VerifiedIdentityKind::X, name)) => Some(name),
+            Some(_) => None,
+            None if err.body.message.contains("x.com") || err.body.message.contains("`x`") => {
+                Some("<name>")
+            }
+            None => None,
+        };
+        if let Some(name) = post_target
+            && !err.body.message.contains("hgy identity post")
+        {
+            err.body.message = format!(
+                "{}; verify with `hgy identity post x --account {name}`",
+                err.body.message.trim_end_matches(['.', ';', ' '])
+            );
+        }
     }
     err
 }
@@ -803,7 +822,7 @@ fn push_prior_account_note(
                 .ident(PeerFieldLabel::Target, &prior.name);
         }
         b.lit(" (id ")
-            .ident(PeerFieldLabel::Id, &prior.subject_id)
+            .identity_subject(&prior.kind, PeerFieldLabel::Id, &prior.subject_id)
             .lit(")");
     } else {
         b.lit("[quarantined prior account]");
@@ -902,7 +921,7 @@ fn print_answer_output(
                 } else {
                     out.header()
                         .lit("Renewed existing verified account (same provider ID ")
-                        .ident(PeerFieldLabel::Id, &item.subject_id)
+                        .identity_subject(&item.kind, PeerFieldLabel::Id, &item.subject_id)
                         .lit(").")
                         .finish();
                 }
@@ -1217,7 +1236,10 @@ async fn drive_attempt_to_answer(
                 s
             }
             Err(err) if is_provider_not_configured(&err) => {
-                return Err(clear_provider_not_configured_uncertainty(err));
+                return Err(clear_provider_not_configured_uncertainty(
+                    err,
+                    expected.map(|e| (e.kind, e.name)),
+                ));
             }
             Err(mut err)
                 if err.parsed_from_api_error
@@ -1469,7 +1491,10 @@ async fn drive_attempt_to_answer(
                     }
                     Err(mut err) => {
                         if is_provider_not_configured(&err) {
-                            return Err(clear_provider_not_configured_uncertainty(err));
+                            return Err(clear_provider_not_configured_uncertainty(
+                                err,
+                                expected.map(|e| (e.kind, e.name)),
+                            ));
                         }
                         let transient_service = err.parsed_from_api_error
                             && matches!(
@@ -1720,7 +1745,10 @@ pub(super) async fn cmd_identity_login(
             match tokio::time::timeout_at(budget.tokio_deadline(), post_fut).await {
                 Ok(Ok(ok)) => ok,
                 Ok(Err(err)) => {
-                    let err = clear_provider_not_configured_uncertainty(err);
+                    let err = clear_provider_not_configured_uncertainty(
+                        err,
+                        Some((kind, account_name.as_str())),
+                    );
                     if !is_provider_not_configured(&err)
                         && !err.parsed_from_api_error
                         && budget.is_exhausted()
@@ -1749,7 +1777,12 @@ pub(super) async fn cmd_identity_login(
                     pass,
                 )
                 .await
-                .map_err(clear_provider_not_configured_uncertainty)?
+                .map_err(|err| {
+                    clear_provider_not_configured_uncertainty(
+                        err,
+                        Some((kind, account_name.as_str())),
+                    )
+                })?
         };
 
     let (attempt_id, canonical_login_url) =

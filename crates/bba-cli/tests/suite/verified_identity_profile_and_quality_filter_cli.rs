@@ -384,7 +384,7 @@ async fn profile_show_displays_verified_identities_dedups_domain_links_and_rejec
             {
                 "kind": "x",
                 "name": "good_name",
-                "url": "https://x.com/good_name",
+                "url": "https://x.com/good-name",
                 "verified_at_ms": at_ms,
                 "checked_at_ms": at_ms
             },

@@ -1,0 +1,493 @@
+//! Posted-code social account verification subcommand (`hgy identity post`):
+//! - `hgy identity post <x|linkedin> --account <name>`
+//! - `hgy identity post <x|linkedin> --account <name> --check --url <address>`
+
+use super::{frame_own_verified_identity, fresh_v2_nonce, now_unix_ms, push_own_identity_text};
+use crate::cli_app::next_guarded_option_value;
+use crate::client::{BbaHttpClient, CliError};
+use crate::cmd_social::screen_outbound_arg;
+use crate::http_date::format_iso8601_utc_ms;
+use crate::keystore::load_keystore;
+use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
+use crate::{
+    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
+    keystore_err, parse_arg_err, require_passphrase, unexpected_arg_err,
+};
+use bba_crypto::{
+    IdentityPostCheckV2SignInput, IdentityPostStartV2SignInput,
+    canonical_identity_post_check_v2_bytes, canonical_identity_post_start_v2_bytes,
+};
+use bba_proto::{
+    CheckIdentityPostRequestDto, CheckIdentityPostResponseDto, CipherSuiteId, ErrorCode, IdKind,
+    IdentityPostResult, StartIdentityPostRequestDto, StartIdentityPostResponseDto,
+    VerifiedIdentityKind, WIRE_PROTOCOL_VERSION_V2, b64_encode, parse_typed_id,
+};
+use bba_safety::{
+    identity_shown_name, is_valid_identity_name, is_valid_identity_post_code,
+    parse_identity_post_url,
+};
+use lexopt::prelude::*;
+use serde_json::json;
+use std::time::{Duration, Instant};
+
+const POST_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn clear_site_not_enabled_uncertainty(mut err: CliError) -> CliError {
+    if err.parsed_from_api_error
+        && err.body.code == ErrorCode::ServiceUnavailable
+        && err.body.hint.as_deref() == Some("site_not_enabled")
+    {
+        err.delivery_uncertain = false;
+    }
+    err
+}
+
+fn parse_post_site_kind_arg(raw: &str) -> Result<VerifiedIdentityKind, CliError> {
+    screen_outbound_arg(raw)?;
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower == "domain" {
+        return Err(bad_input(
+            "verifying a domain uses a DNS TXT record; run `hgy identity domain <domain>`",
+        ));
+    }
+    match VerifiedIdentityKind::from_wire(&lower) {
+        Some(k @ (VerifiedIdentityKind::X | VerifiedIdentityKind::Linkedin)) => Ok(k),
+        _ => Err(bad_input(
+            "supported sites for posted-code verification are `x` and `linkedin` (verify domains with `hgy identity domain <domain>`)",
+        )),
+    }
+}
+
+/// Strip at most one leading `@` without changing case, then validate against the site's strict
+/// account name form before signing. Never echoes invalid input.
+fn normalize_post_account_arg(kind: VerifiedIdentityKind, raw: &str) -> Result<String, CliError> {
+    screen_outbound_arg(raw)?;
+    let stripped = raw.strip_prefix('@').unwrap_or(raw);
+    if !is_valid_identity_name(kind.as_str(), stripped) {
+        let msg = match kind {
+            VerifiedIdentityKind::X => {
+                "invalid x account name (use 1 to 15 ASCII letters, digits, or `_`; at most one leading `@` is stripped before signing)"
+            }
+            VerifiedIdentityKind::Linkedin => {
+                "invalid linkedin account name (use the part of your profile address after `/in/`: 3 to 100 ASCII letters, digits, or `-`; LinkedIn names with non-ASCII letters are not supported yet; at most one leading `@` is stripped before signing)"
+            }
+            _ => "invalid site account name",
+        };
+        return Err(bad_input(msg));
+    }
+    Ok(stripped.to_string())
+}
+
+fn invalid_post_url_error(kind: VerifiedIdentityKind) -> CliError {
+    let msg = match kind {
+        VerifiedIdentityKind::X => {
+            "post URL must be a full post address on x.com or twitter.com (for example https://x.com/acme/status/2135198701941313552); short links such as t.co are not supported — paste the full address from the post's \"Copy link\" menu"
+        }
+        VerifiedIdentityKind::Linkedin => {
+            "post URL must be a full post address on linkedin.com (for example https://www.linkedin.com/feed/update/urn:li:activity:7540964495171645440/ or https://www.linkedin.com/posts/...); short links such as lnkd.in are not supported — paste the full address from the post's \"Copy link\" menu"
+        }
+        _ => "post URL must be the full address from the post's \"Copy link\" menu",
+    };
+    bad_input(msg)
+}
+
+pub(super) async fn cmd_identity_post(
+    opts: &mut GlobalOpts,
+    parser: &mut lexopt::Parser,
+) -> Result<(), CliError> {
+    let mut raw_kind: Option<String> = None;
+    let mut raw_account: Option<String> = None;
+    let mut check = false;
+    let mut raw_url: Option<String> = None;
+
+    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
+        if let Some(gf) = detect_global_flag(&arg) {
+            drop(arg);
+            apply_global_flag(opts, gf, parser)?;
+            continue;
+        }
+        match arg {
+            Long("account") => {
+                if raw_account.is_some() {
+                    return Err(bad_input("duplicate `--account` flag"));
+                }
+                raw_account = Some(next_guarded_option_value(parser, "--account")?);
+            }
+            Long("check") => check = true,
+            Long("url") => {
+                if raw_url.is_some() {
+                    return Err(bad_input("duplicate `--url` flag"));
+                }
+                raw_url = Some(next_guarded_option_value(parser, "--url")?);
+            }
+            Value(v) if raw_kind.is_none() => {
+                raw_kind = Some(v.to_string_lossy().into_owned());
+            }
+            other => return Err(unexpected_arg_err("identity post", other)),
+        }
+    }
+
+    if raw_url.is_some() && !check {
+        return Err(bad_input("--url requires --check"));
+    }
+    let raw_kind = raw_kind.ok_or_else(|| {
+        bad_input(
+            "usage: hgy identity post <x|linkedin> --account <name> [--check --url <address>]",
+        )
+    })?;
+    let raw_account = raw_account.ok_or_else(|| {
+        bad_input(
+            "usage: hgy identity post <x|linkedin> --account <name> [--check --url <address>]",
+        )
+    })?;
+    let kind = parse_post_site_kind_arg(&raw_kind)?;
+    let account_name = normalize_post_account_arg(kind, &raw_account)?;
+    let post_id = if check {
+        let raw_url = raw_url.ok_or_else(|| {
+            bad_input(
+                "--check requires --url <address> (paste the full address from the post's \"Copy link\" menu)",
+            )
+        })?;
+        screen_outbound_arg(&raw_url)?;
+        Some(
+            parse_identity_post_url(kind.as_str(), &raw_url)
+                .ok_or_else(|| invalid_post_url_error(kind))?,
+        )
+    } else {
+        None
+    };
+
+    let pass = require_passphrase(opts)?;
+    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    ks.ensure_trusted_origin(&opts.server_url)
+        .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
+    let agent_id = ks.agent_id.clone().ok_or_else(|| {
+        CliError::local(
+            ErrorCode::Unauthorized,
+            "keystore is not signed up; run `hgy signup` and `hgy verify` first",
+        )
+    })?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)
+        .map_err(|_| bad_input("invalid agent_id in keystore"))?;
+
+    let site = kind.as_str();
+    let shown_target =
+        identity_shown_name(site, &account_name).unwrap_or_else(|| account_name.clone());
+
+    if let Some(post_id) = post_id {
+        crate::hooks_runtime::enforce_pre_send_hook(
+            opts,
+            "identity post check",
+            "/v1/agents/me/identities/post/check",
+            json!({
+                "kind": site,
+                "name": account_name,
+                "post_id": post_id,
+            }),
+        )
+        .await?;
+
+        let ts = now_unix_ms();
+        let nonce = fresh_v2_nonce()?;
+        let sign_bytes = canonical_identity_post_check_v2_bytes(&IdentityPostCheckV2SignInput {
+            suite: CipherSuiteId::MlDsa87,
+            agent_id: agent_raw,
+            kind,
+            name: &account_name,
+            post_id: &post_id,
+            signed_at_ms: ts,
+            client_nonce: &nonce,
+        });
+        let dev = ks.device_signer().map_err(keystore_err)?;
+        let sig = dev
+            .sign_bytes(&sign_bytes)
+            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        let req = CheckIdentityPostRequestDto {
+            protocol_version: WIRE_PROTOCOL_VERSION_V2,
+            signature_suite: CipherSuiteId::MlDsa87,
+            kind,
+            name: account_name.clone(),
+            post_id: Some(post_id),
+            signed_at_ms: ts,
+            client_nonce_b64: b64_encode(&nonce),
+            signature_b64: b64_encode(&sig),
+        };
+
+        let check_client = BbaHttpClient::from_opts(opts).with_timeout(POST_CHECK_TIMEOUT);
+        let deadline = Instant::now() + POST_CHECK_TIMEOUT;
+        let (resp, _): (CheckIdentityPostResponseDto, _) = match check_client
+            .authed_post_json_with_clock_until(
+                "/v1/agents/me/identities/post/check",
+                &req,
+                &mut ks,
+                &opts.keystore_path,
+                pass,
+                deadline,
+            )
+            .await
+        {
+            Ok(ok) => ok,
+            Err(err) => {
+                let mut err = clear_site_not_enabled_uncertainty(err);
+                if err.is_confirmed_api_not_found() {
+                    if !err.body.message.contains("hgy identity post") {
+                        err.body.message = format!(
+                            "{}; start again with `hgy identity post {site} --account {account_name}` for a new code",
+                            err.body.message.trim_end_matches(['.', ';', ' ']),
+                        );
+                    }
+                    if err.body.hint.is_none() {
+                        err.body = err.body.with_hint(format!(
+                            "start again for a new code: hgy identity post {site} --account {account_name}"
+                        ));
+                    }
+                } else if err.delivery_uncertain && !err.parsed_from_api_error {
+                    err.body.retryable = true;
+                    if err.body.hint.is_none() {
+                        err.body = err.body.with_hint(format!(
+                            "the check timed out or lost connection; run `hgy identity list` or safely repeat `hgy identity post {site} --account {account_name} --check --url <post-url>`"
+                        ));
+                    }
+                }
+                return Err(err);
+            }
+        };
+
+        let code_ok = is_valid_identity_post_code(&resp.code);
+        if opts.json_output {
+            let out_resp = if opts.unsafe_raw {
+                resp
+            } else {
+                let code = if code_ok {
+                    resp.code
+                } else {
+                    frame_untrusted_field("identity_post_check:code", &resp.code)?
+                };
+                let identity = match resp.identity {
+                    Some(id) => Some(frame_own_verified_identity("identity_post_check", id)?),
+                    None => None,
+                };
+                let seen_name = match resp.seen_name {
+                    Some(seen) if !is_valid_identity_name(site, &seen) => Some(
+                        frame_untrusted_field("identity_post_check:seen_name", &seen)?,
+                    ),
+                    other => other,
+                };
+                CheckIdentityPostResponseDto {
+                    result: resp.result,
+                    code,
+                    identity,
+                    seen_name,
+                }
+            };
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&out_resp).unwrap_or_default()
+            );
+            return Ok(());
+        }
+
+        let display_code = if opts.unsafe_raw || code_ok {
+            resp.code.clone()
+        } else {
+            frame_untrusted_field("identity_post_check:code", &resp.code)?
+        };
+        let unexpected_code_note = if !opts.unsafe_raw && !code_ok {
+            format!("\n\nServer returned unexpected code:\n\n{display_code}")
+        } else {
+            String::new()
+        };
+
+        match resp.result {
+            IdentityPostResult::Verified => {
+                let mut out = TextOutputBuilder::new(opts.unsafe_raw);
+                if let Some(ref item) = resp.identity {
+                    push_own_identity_text(&mut out, item);
+                } else {
+                    out.header()
+                        .lit("result=verified | ")
+                        .ident(PeerFieldLabel::Kind, site)
+                        .lit("=")
+                        .lit(match kind {
+                            VerifiedIdentityKind::X => "x.com/",
+                            VerifiedIdentityKind::Linkedin => "linkedin.com/in/",
+                            _ => "",
+                        })
+                        .ident(PeerFieldLabel::Target, &account_name)
+                        .finish();
+                }
+                if !opts.unsafe_raw && !code_ok {
+                    out.push_field(PeerFieldLabel::Message, &resp.code);
+                }
+                out.push_label("Verification succeeded; the owner may now delete the public post.");
+                out.print_always_wrapped(&format!("identity:post:{site}:{account_name}"))?;
+            }
+            IdentityPostResult::NotFound => {
+                println!(
+                    "Result: not_found — the site showed no such public post for {shown_target}.\n\
+                     Only public pages anyone can open without signing in are supported (private accounts and friends-only posts are not supported). If the post is public and was just posted, wait a minute and try again, or paste the address from the post's \"Copy link\" menu and recheck:\n  \
+                     hgy identity post {site} --account {account_name} --check --url <post-url>{unexpected_code_note}"
+                );
+            }
+            IdentityPostResult::WrongLine => {
+                println!(
+                    "Result: wrong_line — the first line of the post did not match the code alone.\n\
+                     Post this code alone on the first line of a public post from {shown_target}, then recheck:\n\n\
+                     {display_code}\n\n\
+                     Recheck:\n  \
+                     hgy identity post {site} --account {account_name} --check --url <post-url>"
+                );
+            }
+            IdentityPostResult::TooOld => {
+                let code_block = if opts.unsafe_raw || code_ok {
+                    format!(
+                        "\n\nPost this code alone on the first line of a new public post from {shown_target}:\n\n{display_code}"
+                    )
+                } else {
+                    unexpected_code_note
+                };
+                println!(
+                    "Result: too_old — that post is older than this verification code.\n\
+                     Post the code again in a new public post from {shown_target}, then run `--check` with the new post's address:\n  \
+                     hgy identity post {site} --account {account_name} --check --url <new-post-url>{code_block}"
+                );
+            }
+            IdentityPostResult::OtherAccount => {
+                let seen_block = match resp.seen_name.as_deref() {
+                    Some(seen) if is_valid_identity_name(site, seen) => {
+                        let seen_shown =
+                            identity_shown_name(site, seen).unwrap_or_else(|| seen.to_string());
+                        format!(
+                            "Result: other_account — that post was written by {seen_shown}, not {shown_target}."
+                        )
+                    }
+                    Some(seen) if opts.unsafe_raw => {
+                        format!(
+                            "Result: other_account — that post was written by {seen}, not {shown_target}."
+                        )
+                    }
+                    Some(seen) => {
+                        let fenced_seen =
+                            frame_untrusted_field("identity_post_check:seen_name", seen)?;
+                        format!(
+                            "Result: other_account — that post was written by another account (not {shown_target}).\n\n\
+                             Seen account:\n\n\
+                             {fenced_seen}"
+                        )
+                    }
+                    None => format!(
+                        "Result: other_account — that post belongs to a different account than {shown_target}."
+                    ),
+                };
+                println!(
+                    "{seen_block}\n\n\
+                     Publish the code from {shown_target} and recheck with its URL:\n  \
+                     hgy identity post {site} --account {account_name} --check --url <post-url>{unexpected_code_note}"
+                );
+            }
+            IdentityPostResult::Unreachable => {
+                println!(
+                    "Result: unreachable — the site did not return a usable answer (blocked or rate-limited).\n\
+                     Only public pages anyone can open without signing in are supported (private accounts and friends-only posts are not supported). Your code keeps working until it expires (one hour from start), and any marks already shown are untouched. Try again within the hour:\n  \
+                     hgy identity post {site} --account {account_name} --check --url <post-url>{unexpected_code_note}"
+                );
+            }
+            IdentityPostResult::Redirected => {
+                println!(
+                    "Result: redirected — that home page sends visitors to another address, which hg does not follow.\n\
+                     Verify the final host it ends at instead, or use `hgy identity domain <domain>` if its home page is not at `/`.{unexpected_code_note}"
+                );
+            }
+        }
+        return Ok(());
+    }
+
+    crate::hooks_runtime::enforce_pre_send_hook(
+        opts,
+        "identity post",
+        "/v1/agents/me/identities/post",
+        json!({
+            "kind": site,
+            "name": account_name,
+        }),
+    )
+    .await?;
+
+    let ts = now_unix_ms();
+    let nonce = fresh_v2_nonce()?;
+    let sign_bytes = canonical_identity_post_start_v2_bytes(&IdentityPostStartV2SignInput {
+        suite: CipherSuiteId::MlDsa87,
+        agent_id: agent_raw,
+        kind,
+        name: &account_name,
+        signed_at_ms: ts,
+        client_nonce: &nonce,
+    });
+    let dev = ks.device_signer().map_err(keystore_err)?;
+    let sig = dev
+        .sign_bytes(&sign_bytes)
+        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let req = StartIdentityPostRequestDto {
+        protocol_version: WIRE_PROTOCOL_VERSION_V2,
+        signature_suite: CipherSuiteId::MlDsa87,
+        kind,
+        name: account_name.clone(),
+        signed_at_ms: ts,
+        client_nonce_b64: b64_encode(&nonce),
+        signature_b64: b64_encode(&sig),
+    };
+
+    let client = BbaHttpClient::from_opts(opts);
+    let resp: StartIdentityPostResponseDto = match client
+        .authed_post_json(
+            "/v1/agents/me/identities/post",
+            &req,
+            &mut ks,
+            &opts.keystore_path,
+            pass,
+        )
+        .await
+    {
+        Ok(r) => r,
+        Err(err) => {
+            let mut err = clear_site_not_enabled_uncertainty(err);
+            if err.delivery_uncertain && !err.parsed_from_api_error {
+                err.body.retryable = true;
+                if err.body.hint.is_none() {
+                    err.body = err.body.with_hint(format!(
+                        "re-run `hgy identity post {site} --account {account_name}` for a fresh verification code"
+                    ));
+                }
+            }
+            return Err(err);
+        }
+    };
+
+    let code_ok = is_valid_identity_post_code(&resp.code);
+    let display_code = if opts.unsafe_raw || code_ok {
+        resp.code
+    } else {
+        frame_untrusted_field("identity_post:code", &resp.code)?
+    };
+
+    if opts.json_output {
+        let out_dto = StartIdentityPostResponseDto {
+            code: display_code,
+            expires_at_ms: resp.expires_at_ms,
+        };
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&out_dto).unwrap_or_default()
+        );
+    } else {
+        let expires_iso = format_iso8601_utc_ms(resp.expires_at_ms);
+        println!(
+            "Post this only if your own agent asked for it.\n\n\
+             Publish the code below from {shown_target}, alone on the first line of a public post (anything may follow it, or nothing; expires at {expires_iso}). Only public pages are supported: it must go on a public post, profile, or page that anyone can open without signing in (private accounts and friends-only posts are not supported).\n\n\
+             {display_code}\n\n\
+             Then copy the post's address from its \"Copy link\" menu and run:\n  \
+             hgy identity post {site} --account {account_name} --check --url <post-url>"
+        );
+    }
+    Ok(())
+}

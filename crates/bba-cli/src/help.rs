@@ -313,6 +313,10 @@ fn render_text_command(c: &CommandSpec) -> String {
         out.push_str(
             "Business recommendation: hg recommends that every business verify its domain (free and optional). The mark proves control of the domain when last checked, not a legal name, registered company, or honesty; hg always shows the domain beside \"verified by hg\".\n",
         );
+    } else if c.path == ["identity", "post"] {
+        out.push_str(
+            "How it works: run without `--check` to get a one-time code (`hg-...`, valid for 1 hour), post it alone on the first line of a public post, then run `--check --url <address>` with the post's full \"Copy link\" URL. Only public pages anyone can open without signing in are supported (not private accounts or friends-only posts). After `verified`, the owner may delete the post. The mark proves control of the account when checked and shows the date; it does not verify a legal name or stop a renamed/reassigned handle until it expires after 1 year.\n",
+        );
     }
     if !c.args.is_empty() {
         out.push_str("\nArguments:\n");
@@ -405,6 +409,10 @@ fn render_markdown_command(c: &CommandSpec) -> String {
     } else if c.path == ["identity", "domain"] {
         out.push_str(
             "**Business recommendation:** hg recommends that every business verify its domain (free and optional). The mark proves control of the domain when last checked, not a legal name, registered company, or honesty; hg always shows the domain beside \"verified by hg\".\n\n",
+        );
+    } else if c.path == ["identity", "post"] {
+        out.push_str(
+            "**How it works:** run without `--check` to get a one-time code (`hg-...`, valid for 1 hour), post it alone on the first line of a public post, then run `--check --url <address>` with the post's full \"Copy link\" URL. Only public pages anyone can open without signing in are supported (not private accounts or friends-only posts). After `verified`, the owner may delete the post. The mark proves control of the account when checked and shows the date; it does not verify a legal name or stop a renamed/reassigned handle until it expires after 1 year.\n\n",
         );
     }
     out.push_str(&format!("```sh\n{}\n```\n\n", synopsis(c)));
@@ -539,7 +547,7 @@ fn render_text_selected(path: &[&str], selected: &[&'static CommandSpec]) -> Str
     }
     if selected.len() > 1 && normalize_command_path(path) == ["identity"] {
         return format!(
-            "Verified identities (`hgy identity ...`): hg recommends that every business verify its domain (for example `hgy identity domain acme.com`). Optional and free. The mark proves control of the domain or account when last checked, not a legal name, registered company, or honesty, and always shows the identity beside \"verified by hg\".\n\n{body}"
+            "Verified identities (`hgy identity ...`): hg recommends that every business verify its domain (for example `hgy identity domain acme.com`), and X or LinkedIn accounts can verify by posting a one-time code (`hgy identity post <x|linkedin> --account <name>`). Optional and free. The mark proves control of the domain or account when last checked, not a legal name, registered company, or honesty, and always shows the identity beside \"verified by hg\".\n\n{body}"
         );
     }
     body

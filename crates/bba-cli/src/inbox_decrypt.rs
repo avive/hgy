@@ -1676,11 +1676,8 @@ impl InboxDecryptContext {
                     let name_safe =
                         crate::text_fence::is_safe_verified_identity_name(raw_kind, raw_name);
                     let display_target = if name_safe {
-                        if raw_kind == "x" {
-                            format!("x.com/{raw_name}")
-                        } else {
-                            raw_name.to_string()
-                        }
+                        bba_safety::identity_shown_name(raw_kind, raw_name)
+                            .unwrap_or_else(|| raw_name.to_string())
                     } else {
                         raw_kind.to_string()
                     };
@@ -1705,7 +1702,11 @@ impl InboxDecryptContext {
                             })
                             .map(|reason| {
                                 let suffix = if reason == "not_found" || reason == "unreachable" {
-                                    " — recheck DNS or run `hgy identity list`"
+                                    if raw_kind == "domain" {
+                                        " — recheck DNS or run `hgy identity list`"
+                                    } else {
+                                        " — run `hgy identity list`"
+                                    }
                                 } else {
                                     ""
                                 };

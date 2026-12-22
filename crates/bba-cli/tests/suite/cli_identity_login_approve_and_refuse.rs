@@ -1259,6 +1259,12 @@ async fn hgy_identity_login_approve_and_refuse_fail_closed_when_provider_unconfi
         assert_eq!(err_json["code"], "SERVICE_UNAVAILABLE");
         assert_eq!(err_json["retryable"], false);
         assert_eq!(err_json["hint"], "provider_not_configured");
+        assert!(
+            err_json["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("hgy identity post x --account JaneDoe")),
+            "provider_not_configured message must point to `hgy identity post`: {err_json}"
+        );
     }
     let seen_starts = take_seen(&cmd_tx).await;
     assert_eq!(seen_starts.len(), 2, "must make one POST per command only");
@@ -1318,6 +1324,12 @@ async fn hgy_identity_login_approve_and_refuse_fail_closed_when_provider_unconfi
     assert_eq!(unconf_err["code"], "SERVICE_UNAVAILABLE");
     assert_eq!(unconf_err["retryable"], false);
     assert_eq!(unconf_err["hint"], "provider_not_configured");
+    assert!(
+        unconf_err["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("hgy identity post x --account <name>")),
+        "provider_not_configured status message must point to `hgy identity post`: {unconf_err}"
+    );
     assert_eq!(take_seen(&cmd_tx).await.len(), 1);
 
     assert_eq!(

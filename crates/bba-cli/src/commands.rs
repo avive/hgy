@@ -4278,6 +4278,44 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     with_since(
         cmd(
+            &["identity", "post"],
+            "Verify an X or LinkedIn account with a one-time posted code (`--check --url <address>` checks your public post).",
+            AccountNeed::Session,
+            &[ArgSpec {
+                name: "<x|linkedin>",
+                required: true,
+                example: "x",
+                description: "Social account site (`x` or `linkedin`; verify domains with `hgy identity domain`).",
+            }],
+            &[
+                flag(
+                    "--account",
+                    Some("<name>"),
+                    true,
+                    Some("acme"),
+                    "Account handle on that site (the username for `x`, or the part after `/in/` for `linkedin`; at most one leading `@` is stripped before signing).",
+                ),
+                switch(
+                    "--check",
+                    "Ask the server to read the public post at `--url` and verify the account.",
+                ),
+                flag(
+                    "--url",
+                    Some("<address>"),
+                    false,
+                    Some("https://x.com/acme/status/2135198701941313552"),
+                    "Full post address from the post's \"Copy link\" menu (required with `--check`; refused without it; short links such as t.co and lnkd.in are refused).",
+                ),
+            ],
+            &[
+                "POST /v1/agents/me/identities/post",
+                "POST /v1/agents/me/identities/post/check",
+            ],
+        ),
+        "0.1.15",
+    ),
+    with_since(
+        cmd(
             &["identity", "list"],
             "List your agent's own verified identities, including hidden ones and failure state.",
             AccountNeed::Session,
@@ -4296,7 +4334,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 name: "<domain|kind:id>",
                 required: true,
                 example: "acme.com",
-                description: "Verified domain (such as `acme.com`) or exact site account ID (such as `x:987654321`; passing bare `x` prints your current `x:<id>` and removes nothing).",
+                description: "Verified domain (such as `acme.com`) or exact site account ID (such as `x:name:acme` or `linkedin:name:acme`; passing bare `x` or `linkedin` prints your current `<kind>:<id>` and removes nothing).",
             }],
             &[flag(
                 "--generation",

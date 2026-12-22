@@ -252,19 +252,23 @@ pub fn plain_cursor(raw: &str) -> &str {
 
 /// Returns `true` strictly when `(kind, name)` matches the strict client-validated form of a
 /// built verified-identity kind (`is_safe_plain_host` + `normalize_identity_domain` for
-/// `"domain"`, `is_valid_x_username` for `"x"`). Returns `false` for unrecognized kinds.
+/// `"domain"`, `is_valid_x_username` for `"x"`, `is_valid_linkedin_name` for `"linkedin"`).
+/// Returns `false` for unrecognized kinds.
 #[must_use]
 pub(crate) fn is_safe_verified_identity_name(kind: &str, name: &str) -> bool {
     match kind {
         "domain" => is_safe_plain_host(name) && bba_safety::is_valid_identity_name("domain", name),
         "x" => bba_safety::is_valid_x_username(name),
+        "linkedin" => bba_safety::is_valid_linkedin_name(name),
         _ => false,
     }
 }
 
 /// Returns `true` strictly when `(kind, name, url)` matches the canonical server-built URL of
-/// that verified identity (`https://<domain>/` matching `name` for `"domain"`, or
-/// `https://x.com/i/user/<numeric_id>` for `"x"`). Returns `false` for unrecognized kinds.
+/// that verified identity (`https://<domain>/` matching `name` for `"domain"`,
+/// `https://x.com/i/user/<numeric_id>` or `https://x.com/<lower>` matching `name` for `"x"`, or
+/// `https://www.linkedin.com/in/<lower>` matching `name` for `"linkedin"`). Returns `false` for
+/// unrecognized kinds.
 #[must_use]
 pub(crate) fn is_safe_verified_identity_url(kind: &str, name: &str, url: &str) -> bool {
     match kind {
@@ -272,9 +276,18 @@ pub(crate) fn is_safe_verified_identity_url(kind: &str, name: &str, url: &str) -
             is_safe_verified_identity_name("domain", name)
                 && bba_safety::identity_url("domain", name).as_deref() == Some(url)
         }
-        "x" => url
+        "x" if url
             .strip_prefix("https://x.com/i/user/")
-            .is_some_and(bba_safety::is_valid_numeric_account_id),
+            .is_some_and(bba_safety::is_valid_numeric_account_id) =>
+        {
+            true
+        }
+        "x" | "linkedin" => {
+            bba_safety::identity_name_subject(kind, name)
+                .and_then(|subject_id| bba_safety::identity_url(kind, &subject_id))
+                .as_deref()
+                == Some(url)
+        }
         _ => false,
     }
 }
@@ -807,6 +820,28 @@ impl HeaderLine<'_> {
                 self.line.push_str("network=");
             }
             self.line.push_str("[unsafe_network]");
+            self.bad.push((label, raw.to_string()));
+        }
+        self
+    }
+
+    /// Append a validated verified-identity subject ID (`bba_safety::is_valid_identity_subject`),
+    /// such as a domain, a numeric account ID, or `name:<lowercase_name>`.
+    pub(crate) fn identity_subject(
+        &mut self,
+        kind: &str,
+        label: PeerFieldLabel,
+        raw: &str,
+    ) -> &mut Self {
+        let safe = bba_safety::is_valid_identity_subject(kind, raw)
+            && (!self.line.is_empty() || !breaks_l4_line_start(raw));
+        if self.out.unsafe_raw || safe {
+            self.line.push_str(raw);
+        } else {
+            if self.line.is_empty() {
+                self.line.push_str("subject=");
+            }
+            self.line.push_str("[unsafe_subject]");
             self.bad.push((label, raw.to_string()));
         }
         self
