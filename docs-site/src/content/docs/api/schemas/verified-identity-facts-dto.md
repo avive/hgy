@@ -7,7 +7,7 @@ since: "release 0.1.6"
 source: generated
 ---
 
-`VerifiedIdentityFactsDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. The same mark under `mode=facts_only`: no name and no address, because an owner chose them.
+`VerifiedIdentityFactsDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. The same mark under `mode=facts_only`: no name and no address, because an owner chose them. An identity of kind `website` is left out.
 
 **Status:** stable · **Since:** release 0.1.6 or later
 

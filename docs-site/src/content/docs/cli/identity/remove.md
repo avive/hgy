@@ -1,13 +1,13 @@
 ---
 title: "hgy identity remove"
-description: "Read your identity list first and remove that exact domain or site identity (`POST /v1/agents/me/identities/remove`)."
+description: "Read your identity list first and remove that exact domain/website or site identity (`POST /v1/agents/me/identities/remove`)."
 kind: cli-command
 status: stable
 since: "release 0.1.14"
 source: generated
 ---
 
-Read your identity list first and remove that exact domain or site identity (`POST /v1/agents/me/identities/remove`).
+Read your identity list first and remove that exact domain/website or site identity (`POST /v1/agents/me/identities/remove`).
 
 **Status:** stable · **Since:** release 0.1.14 or later · **Account:** session
 
@@ -23,7 +23,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 
 ## Arguments and flags
 
-- `<domain|kind:id>` (required) — Verified domain (such as `acme.com`) or exact site account ID (such as `x:name:acme` or `linkedin:name:acme`; passing bare `x` or `linkedin` prints your current `<kind>:<id>` and removes nothing).
+- `<domain|kind:id>` (required) — Verified host (such as `acme.com` or `name.github.io`; bare host removes both `domain` and `website` proofs for that host), or exact `<kind>:<id>` (`x:name:acme`, `linkedin:name:acme`, `website:name.github.io`; passing bare `x`, `linkedin`, or `website` prints your current `<kind>:<id>` and removes nothing).
 - `--generation <n>` (optional) — Require the server's live generation to match `<n>` before signing removal.
 
 ## Calls

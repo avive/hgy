@@ -19898,7 +19898,7 @@
         "type": "object"
       },
       "VerifiedIdentityFactsDto": {
-        "description": "The same mark under `mode=facts_only`: no name and no address, because an owner chose them.",
+        "description": "The same mark under `mode=facts_only`: no name and no address, because an owner chose them. An\nidentity of kind `website` is left out.",
         "properties": {
           "checked_at_ms": {
             "description": "When the proof was last confirmed.",

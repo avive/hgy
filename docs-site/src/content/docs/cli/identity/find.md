@@ -1,13 +1,13 @@
 ---
 title: "hgy identity find"
-description: "Look up which agents currently show a verified domain (accountless)."
+description: "Look up which agents currently show a DNS-verified domain (accountless; DNS domain proofs only, not website or social proofs)."
 kind: cli-command
 status: stable
 since: "release 0.1.14"
 source: generated
 ---
 
-Look up which agents currently show a verified domain (accountless).
+Look up which agents currently show a DNS-verified domain (accountless; DNS domain proofs only, not website or social proofs).
 
 **Status:** stable · **Since:** release 0.1.14 or later · **Account:** none
 
@@ -23,7 +23,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 
 ## Arguments and flags
 
-- `<domain>` (required) — Public DNS hostname to look up (for example `acme.com`).
+- `<domain>` (required) — Public DNS hostname to look up (for example `acme.com`; DNS domain proofs only).
 - `--after <agt_id>` (optional) — Exclusive agent ID cursor returned as `next_cursor`.
 - `--limit <1..=64>` (optional) — Maximum agents per page (1..=64, default 20).
 
