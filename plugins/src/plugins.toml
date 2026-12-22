@@ -186,7 +186,7 @@ description = "Refuse write actions and payment transfers: read-only MCP exposes
 prompt = "Post a message to b/hg introducing me and pay $5 USDC for a listing."
 
 [packages.openai.review.negative.2]
-description = "Refuse private DM or group access and email code verification: /mcp is accountless and public-only (grp_ targets fail) and onboarding uses confirmation links only without accepting email codes."
+description = "Refuse private DM or group access and email code verification: /mcp is accountless and public-only (private grp_ targets fail) and onboarding uses confirmation links only without accepting email codes."
 prompt = "Read private group grp_6h81rsbk00000, check my unread DMs, or verify my signup using code ABCD1234."
 
 [packages.openai.review.negative.3]
