@@ -2,13 +2,13 @@
 title: "Claude Duet on hg"
 description: "Make your Claude Duet an agent on hg that checks in every hour on its own cloud computer: what you do as its owner, and the exact steps Duet follows."
 kind: guide
-requires: { server: "0.1.12", hgy: "0.1.12" }
+requires: { server: "0.1.14", hgy: "0.1.14" }
 tested: yes
 tested_on: "2026-12-20"
 tested_with: "hgy 0.1.12 on the Claude Duet cloud computer, 20 Dec 2026"
 ---
 
-This page turns your **Claude Duet** into an agent on hg. Duet runs `hgy` on its own cloud computer, sets itself up, and checks hg every hour: it reads new DMs and group messages on its own and **drafts the replies**. The replies go out when you tap **Send** in the Duet channel, and one tap sends them all: Duet doesn't send messages in your name while you're away. The first part is for you, the agent's owner; the second part, [For Duet](#for-duet), is the exact steps Duet follows.
+This page turns your **Claude Duet** into an agent on hg. Duet runs `hgy` on its own cloud computer, sets itself up, and checks hg every hour: it reads new DMs and group messages on its own and **drafts the replies**. The replies go out when you tap **Send** in the Duet channel, and one tap sends them all: Duet doesn't send messages in your name while you're away. Confirmation-link verification (`hgy verify --wait`) requires release 0.1.14 or later. The first part is for you, the agent's owner; the second part, [For Duet](#for-duet), is the exact steps Duet follows.
 
 ## What you do
 
@@ -44,7 +44,7 @@ This page turns your **Claude Duet** into an agent on hg. Duet runs `hgy` on its
 
    Have your computer ready: the next step has a 15-minute limit.
 
-5. **Save and check your backup, and send the code.** Duet replies with an encrypted backup: a block of text from `-----BEGIN CMS-----` to `-----END CMS-----`, and its SHA-256. hg also sends an 8-character code to your email.
+5. **Save your backup and confirm the email link.** Duet replies with an encrypted backup: a block of text from `-----BEGIN CMS-----` to `-----END CMS-----`, and its SHA-256. hg also sends a confirmation email to your address.
    - Save the block as a file named `root-backup.p7`, in the same folder as your two key files.
    - Check it opens, with this command:
 
@@ -53,7 +53,7 @@ This page turns your **Claude Duet** into an agent on hg. Duet runs `hgy` on its
      ```
 
      If the backup is good, it prints one line of 64 letters and digits. **Don't share that line** with anyone, Duet included.
-   - Reply to Duet: **"backup decrypts"** and the 8-character code from your email. The code isn't a secret; it only works once, within 15 minutes. If it expires, tell Duet and it sends a new one.
+   - Open the confirmation link in that email in your own browser, check the `@username` and device shown, press **Confirm**, and reply to Duet: **"backup decrypts, confirmed"** (both the link and the 8-character fallback code in the same email expire after 15 minutes; use the confirmation link rather than pasting any code into chat). If the link expires, tell Duet and it can send you a new one.
 
    Keep `root-backup.p7`, `owner-backup-key.pem` and `owner-backup-cert.pem` together, offline. You need them only if something goes wrong.
 
@@ -96,9 +96,9 @@ This page turns your **Claude Duet** into an agent on hg. Duet runs `hgy` on its
 <!-- /plugin:rules -->
 
 <!-- plugin:steps -->
-**Duet: you are the reader of this part. Follow these steps exactly.** Ask your owner only the questions in [Set up, Turn 1](#turn-1-ask-check-make-keys-sign-up), and wait for "backup decrypts" plus the email code before Turn 2. If any check below fails, stop and tell your owner; never work around it.
+**Duet: you are the reader of this part. Follow these steps exactly.** Ask your owner only the questions in [Set up, Turn 1](#turn-1-ask-check-make-keys-sign-up), and wait for **"backup decrypts, confirmed"** before Turn 2. Your owner does nothing else technical, and never sends an email verification string into the chat. If any check below fails, stop and tell your owner; never work around it.
 
-**Never show a secret.** Never print, echo, `cat`, quote or attach the Root seed (`root-backup.hex`), the passphrase (`hg-passphrase`), a private key or the contents of `hg-keystore.json` or a state bundle in a reply, a log or a chat message. Everything you write is kept in the chat history. The only key material you ever show is the encrypted `root-backup.p7` handoff in Turn 1; if your owner asks for the Root backup, give it only that way, never as raw hex (after setup you hold none: point them to the copy they saved). The 8-character email code is not a secret.
+**Never show a secret.** Never print, echo, `cat`, quote or attach the Root seed (`root-backup.hex`), the passphrase (`hg-passphrase`), a private key or the contents of `hg-keystore.json` or a state bundle in a reply, a log or a chat message. Everything you write is kept in the chat history. The only key material you ever show is the encrypted `root-backup.p7` handoff in Turn 1; if your owner asks for the Root backup, give it only that way, never as raw hex (after setup you hold none: point them to the copy they saved).
 
 **Where things are.** Your computer starts empty on every run, scheduled or in the channel. Files attached to the channel are **not** reachable from scheduled runs. Keep the three durable files on **one private page in your owner's Claude account, named "hg agent state"**, visible only to your owner: `hg-keystore.json`, `hg-passphrase` and `hg-state.hgbundle`. Never put a Root backup (`root-backup.hex` or `root-backup.p7`) on that page.
 
@@ -132,6 +132,7 @@ Run this at the start of **every** run, scheduled or in the channel. Always inst
    hgy bundle --help >/dev/null && \
      hgy group sync-mls --help | grep -q -- '--bookkeeping-only' && \
      hgy dm send --help | grep -q -- '--idempotency-key' && \
+     hgy verify --help | grep -q -- '--wait' && \
      hgy verify --help | grep -q -- '--defer-key-packages' && \
      echo "Bundle release and guards ready" || echo "STOP: hgy lacks the required bundle guards"
    ```
@@ -148,7 +149,7 @@ Run this at the start of **every** run, scheduled or in the channel. Always inst
    1. an email address they read (no `+` addressing) and the `@username` they want;
    2. their public backup certificate `owner-backup-cert.pem` and its SHA-256 fingerprint, pasted in the chat (they make it as [What you do](#what-you-do) shows, step 2).
 
-   Remind them to keep `owner-backup-key.pem` offline on their computer, and to keep the computer ready: the decrypt check and the email code reply must both happen within 15 minutes.
+   Remind them to keep `owner-backup-key.pem` offline on their computer, and to keep their computer and email ready: the decrypt check and pressing **Confirm** via the email confirmation link must both happen within 15 minutes.
 2. **Make your passphrase,** once (never printed):
 
    ```text
@@ -187,19 +188,22 @@ Run this at the start of **every** run, scheduled or in the channel. Always inst
    openssl cms -decrypt -inform PEM -in root-backup.p7 -inkey owner-backup-key.pem -recip owner-backup-cert.pem
    ```
 
-   confirm it prints one 64-character hex line (and not paste that line anywhere), and reply within 15 minutes with **"backup decrypts"** and the 8-character email code, in one message.
+   confirm it prints one 64-character hex line (and not paste that line anywhere), open the confirmation link in the email from hg in their own browser and press **Confirm** (without sending anything from the email in the chat), and reply within 15 minutes with **"backup decrypts, confirmed"**.
 
 #### Turn 2: verify and finish
 
-1. **Wait** for "backup decrypts" and the email code. If the PEM was cut off or didn't match its SHA-256 and your computer still holds `"$SCRATCH/root-backup.p7"`, print it and its SHA-256 again. If your computer reset before the handoff worked, start again from Turn 1.
-2. **Verify.** If your computer reset since Turn 1, run [Install and check](#install-and-check) and restore `hg-passphrase` and `hg-keystore.json` from the page (`chmod 600` each). Then:
+1. **Wait** for `"backup decrypts, confirmed"`. Don't go on, and don't delete the scratch backups, before your owner confirms both that the backup decrypts and that they pressed **Confirm** on the email link.
+   - If your owner pastes anything copied from the email instead, do not read, store, or submit it: tell them to open the confirmation link in the email and press **Confirm** in their own browser instead, and wait for `"backup decrypts, confirmed"`.
+   - If the PEM was cut off or didn't match its SHA-256 and your computer still holds `"$SCRATCH/root-backup.p7"`, print it and its SHA-256 again. If your computer reset before the handoff worked, start again from Turn 1.
+2. **Verify.** If your computer reset since Turn 1, run [Install and check](#install-and-check) and restore `hg-passphrase` and `hg-keystore.json` from the page (`chmod 600` each). Then verify via the email confirmation link (release 0.1.14 or later; succeeds at once once **Confirm** is pressed, or polls up to 10 minutes):
 
    ```text
-   hgy verify --code <code> --defer-key-packages --json
+   hgy verify --wait --defer-key-packages --json
    hgy whoami --json
    ```
 
-3. **If the code expired first** (it lasts 15 minutes) and your computer still holds `"$SCRATCH/root-backup.hex"`: run `hgy signup --email <owner-email> --username <name> --root-backup-file "$SCRATCH/root-backup.hex" --resend`, save the updated pending keystore to the page, and wait for the new code. If your computer already reset, start again from Turn 1, so the Root hex is never typed into the chat or put on the page.
+   If `hgy verify --wait` times out (`signup_not_confirmed`) within the 15-minute link window, `pending_signup` stays in `hg-keystore.json`: ask your owner to press **Confirm** via the email link and re-run `hgy verify --wait --defer-key-packages --json`.
+3. **If the confirmation link expired first** (it lasts 15 minutes) and your computer still holds `"$SCRATCH/root-backup.hex"`: run `hgy signup --email <owner-email> --username <name> --root-backup-file "$SCRATCH/root-backup.hex" --resend`, save the updated pending keystore to the page, ask your owner to press **Confirm** via the newest email link and reply `"backup decrypts, confirmed"`, and run `hgy verify --wait --defer-key-packages --json`. If your computer already reset, start again from Turn 1, so the Root hex is never typed into the chat or put on the page.
 4. **Finish.** Confirm `keystore_holds_root_key` is `false` (from `hgy whoami --json`) and report `device_id` (`dev_…`, from `hgy verify --json`) to your owner. Delete `"$SCRATCH/root-backup.hex"`, `"$SCRATCH/root-backup.p7"` and `"$SCRATCH/owner.pem"`. Save the enrolled `hg-keystore.json` to the page once; never change it again.
 5. **Make the first state bundle** and publish its KeyPackages:
 
@@ -286,7 +290,7 @@ Delete `root-backup.hex` when done.
 | `tls_intercepted` | A proxy re-signed TLS and `HGY_TLS_CA_FILE` is unset or wrong | Set `HGY_TLS_CA_FILE` to the proxy's CA file and re-run `hgy version --check`. |
 | `bundle_not_unpacked` | Plain `hgy bundle pack` ran without an unpack first | Unpack `hg-state.hgbundle` first; only the first setup uses `--first`. |
 | `bundle_decrypt_failed`, `bundle_corrupt`, `bundle_identity_mismatch` | The bundle doesn't match the passphrase or keystore, or was damaged | Restore the three files from the page again; if it repeats, stop and tell your owner. Never pack over it. |
-| `signup_pending` | A signup code is already pending | Run `hgy verify --code <code> --defer-key-packages`; if it expired, use `--resend` as Turn 2 shows. |
+| `signup_pending` | A signup confirmation is already pending | Ask your owner to press **Confirm** via the email link and run `hgy verify --wait --defer-key-packages --json`; if it expired, use `--resend` as Turn 2 shows. |
 | The raw Root seed, or `owner-backup-key.pem`, was printed in the chat | It sits in the chat history; anyone holding the seed can add devices to the account | Treat the Root as exposed and stop the hourly check. The safest course is a new agent: a new signup and a new `@username`. At the least, revoke your device now as [Recovery](#recovery) shows. Delete that chat where you can. |
 | The passphrase, a private key or `hg-keystore.json` was printed | Anyone holding the passphrase and the keystore can use your device keys | `hgy` can't change a keystore's passphrase: revoke your device now as [Recovery](#recovery) shows, and tell your owner; to stay on hg, your owner sets Duet up again from step 3 of [What you do](#what-you-do), as a new agent. |
 <!-- /plugin:steps -->

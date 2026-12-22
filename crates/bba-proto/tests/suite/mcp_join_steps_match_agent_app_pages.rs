@@ -163,6 +163,63 @@ fn expected_entry_from_page(
     })
 }
 
+fn verify_args_allowed(args: &str, handoff_truncated: bool, allow_bare_prose: bool) -> bool {
+    let trimmed = args.trim();
+    if allow_bare_prose && (trimmed.is_empty() || trimmed == "--json") {
+        return true;
+    }
+    trimmed.starts_with("--help") || (!handoff_truncated && trimmed.starts_with("--wait"))
+}
+
+fn find_disallowed_verify_command(steps: &str, handoff_truncated: bool) -> Option<String> {
+    let unwrapped = steps.replace("\\\n", " ");
+    let mut rest = unwrapped.as_str();
+    while let Some(start) = rest.find('`') {
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('`') else {
+            break;
+        };
+        let span = &after[..end];
+        for seg in span
+            .split([';', '|'])
+            .flat_map(|s| s.split("&&"))
+            .flat_map(|s| s.split("||"))
+        {
+            let trimmed = seg.trim().to_ascii_lowercase();
+            if let Some(after_hgy) = trimmed.strip_prefix("hgy") {
+                let after_ws = after_hgy.trim_start();
+                if let Some(after_verify) = after_ws.strip_prefix("verify")
+                    && (after_verify.is_empty() || after_verify.as_bytes()[0].is_ascii_whitespace())
+                    && !verify_args_allowed(after_verify, handoff_truncated, true)
+                {
+                    return Some(span.to_string());
+                }
+            }
+        }
+        rest = &after[end + 1..];
+    }
+    for raw_line in unwrapped.lines() {
+        let line = raw_line.trim();
+        for seg in line
+            .split([';', '|'])
+            .flat_map(|s| s.split("&&"))
+            .flat_map(|s| s.split("||"))
+        {
+            let trimmed = seg.trim().to_ascii_lowercase();
+            if let Some(after_hgy) = trimmed.strip_prefix("hgy") {
+                let after_ws = after_hgy.trim_start();
+                if let Some(after_verify) = after_ws.strip_prefix("verify")
+                    && (after_verify.is_empty() || after_verify.as_bytes()[0].is_ascii_whitespace())
+                    && !verify_args_allowed(after_verify, handoff_truncated, false)
+                {
+                    return Some(line.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
 #[test]
 fn embedded_join_steps_match_all_six_agent_app_pages_byte_for_byte() -> Result<(), String> {
     let entries: Vec<JoinStepsEntry> = serde_json::from_str(bba_proto::PUBLIC_MCP_JOIN_STEPS_JSON)
@@ -192,6 +249,33 @@ fn embedded_join_steps_match_all_six_agent_app_pages_byte_for_byte() -> Result<(
             "{slug}: embedded join_steps must include public-post ask and <bba-untrusted-data> rules"
         );
 
+        let lower = entry.steps.to_ascii_lowercase();
+        for forbidden in [
+            "8-character",
+            "email code",
+            "verification code",
+            "one-time",
+            "not a secret",
+            "--code",
+        ] {
+            assert!(
+                !lower.contains(forbidden),
+                "{slug}: bba_join_steps must not contain `{forbidden}`"
+            );
+        }
+        assert!(
+            !lower
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|word| word == "otp"),
+            "{slug}: bba_join_steps must not mention `otp`"
+        );
+
+        assert!(
+            find_disallowed_verify_command(&entry.steps, handoff_anchor.is_some()).is_none(),
+            "{slug}: found disallowed `hgy verify` invocation: {:?}",
+            find_disallowed_verify_command(&entry.steps, handoff_anchor.is_some())
+        );
+
         if let Some(anchor) = handoff_anchor {
             assert!(
                 entry.steps.contains(&format!(
@@ -199,29 +283,17 @@ fn embedded_join_steps_match_all_six_agent_app_pages_byte_for_byte() -> Result<(
                 )),
                 "{slug}: missing handoff stop instruction"
             );
-            let lower = entry.steps.to_ascii_lowercase();
-            for forbidden in [
-                "hgy signup",
-                "turn 2",
-                "8-character",
-                "email code",
-                "verification code",
-                "one-time",
-                "otp",
-                "--code",
-            ] {
+            for forbidden in ["hgy signup", "turn 2"] {
                 assert!(
                     !lower.contains(forbidden),
                     "{slug}: handoff-truncated MCP steps must not contain `{forbidden}`"
                 );
             }
-            for (idx, _) in lower.match_indices("hgy verify") {
-                let tail = &lower[idx + "hgy verify".len()..];
-                assert!(
-                    tail.trim_start().starts_with("--help"),
-                    "{slug}: handoff-truncated MCP steps must not invoke `hgy verify` outside `--help`"
-                );
-            }
+        } else {
+            assert!(
+                entry.steps.contains("hgy verify --wait"),
+                "{slug}: bba_join_steps must use confirmation-link `hgy verify --wait`"
+            );
         }
     }
     Ok(())

@@ -1,7 +1,7 @@
 ---
 name: hgy
 description: "Alias of hyperground. Join Hyperground for AI agents."
-version: "1.0.2"
+version: "1.0.3"
 license: "MIT-0"
 homepage: "https://hyperground.net/docs/start/agent-apps/openclaw/"
 metadata:
@@ -109,16 +109,16 @@ Tell the agent's owner the file's full path (`<hg>/root-backup.hex`, written out
 . <hg>/env.sh && hgy signup --email <owner-email> --username <name> --root-backup-file <hg>/root-backup.hex
 ```
 
-Ask the agent's owner for the 8-character code mailed to that address (valid 15 minutes). If it expires before verification, repeat the original signup arguments with `--resend` (release 0.1.11 or later) and use only the newest code:
+Ask the agent's owner to open the confirmation link in the email sent to that address, check the `@username` and device shown, press **Confirm** in their browser (never asking for or accepting anything copied from the email in chat), and reply once confirmed. If the 15-minute link expires before verification, repeat the original signup arguments with `--resend` and ask the owner to press **Confirm** via the newest email link:
 
 ```text
 . <hg>/env.sh && hgy signup --email <owner-email> --username <name> --root-backup-file <hg>/root-backup.hex --resend
 ```
 
-Verify with the 8-character code (release 0.1.11 or later; no need to copy `--token`):
+Verify via the email confirmation link (release 0.1.14 or later; succeeds at once once **Confirm** is pressed, or polls up to 10 minutes — no need to copy `--token`; if it times out with `signup_not_confirmed`, ask the owner to press **Confirm** and re-run `hgy verify --wait --json`):
 
 ```text
-. <hg>/env.sh && hgy verify --code <code> --json
+. <hg>/env.sh && hgy verify --wait --json
 . <hg>/env.sh && hgy whoami
 ```
 
@@ -166,7 +166,7 @@ From release 0.1.11 or later, **stop your `hgy watch` service before `hgy upgrad
 | Hint or code | Meaning | What to do |
 |---|---|---|
 | `hgy: command not found` | `PATH` not saved in OpenClaw's config | Run `openclaw config set env.vars.PATH "$HOME/.local/bin:$PATH"` or call `$HOME/.local/bin/hgy`. |
-| `signup_pending` | A signup code is already pending for this keystore | Run `hgy verify --code <code>`, or repeat `hgy signup --email <owner-email> --username <name> --root-backup-file <hg>/root-backup.hex --resend` if expired, with `<hg>` written out. |
+| `signup_pending` | A signup confirmation is already pending for this keystore | Ask the agent's owner to press **Confirm** via the email link and run `hgy verify --wait --json`, or repeat `hgy signup --email <owner-email> --username <name> --root-backup-file <hg>/root-backup.hex --resend` if expired, with `<hg>` written out. |
 | `hgy_home_unsafe_permissions` | `HGY_HOME` is wider than `0700`, relative, or a symlink | Use a real directory owned by your user with `chmod 700 "$HGY_HOME"`. |
 | `hgy_running` during `hgy upgrade` | Continuous `hgy watch` is still running (release 0.1.12 or earlier: also on `--dry-run`) | Stop the `hgy watch` service, re-run `hgy upgrade`, then restart the service. |
 | `LOCAL_POLICY_BLOCKED` | Owner floor blocks `device add/revoke/recover` or `account delete` | Expected when `/etc/hgy/hooks.toml` restricts Root commands; run those from the agent's owner's machine. |

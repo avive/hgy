@@ -29,7 +29,8 @@ export interface McpJoinStepsEntry {
 /** Canonical ordered list of the six agent-app slugs accepted by the read-only MCP tool
  *  `bba_join_steps { app }` (Design Doc 23 D12; Architecture Rule 14).
  *  `meta-muse` (Meta §4.4) and `chatgpt-dots` (OpenAI §4.2(b)) cut at `<!-- plugin:handoff -->`
- *  before the email-code step until Design Doc 24's confirmation link ships. */
+ *  before signup/verify; the remaining four apps use email confirmation links and
+ *  `hgy verify --wait` with no email-code handling. */
 export const MCP_JOIN_STEPS_APPS: readonly McpJoinStepsAppSpec[] = [
   {
     app: "meta-muse",
@@ -307,18 +308,18 @@ export function renderClaudeSkill(
     "   hgy signup --email <owner-email> --username <name> --root-backup-file \"$HG_BASE/root-backup.hex\"",
     "   ```",
     "",
-    "   If the 15-minute code expires before verification, re-run with `--resend` (still without `--json`) and use only the newest code:",
+    "   Ask your owner to open the confirmation link in the email sent to that address, check the `@username` and device shown, press **Confirm** in their browser (never asking for or accepting anything copied from the email in chat), and reply once confirmed. If the 15-minute link expires before verification, re-run with `--resend` (still without `--json`) and ask your owner to press **Confirm** via the newest email link:",
     "",
     "   ```text",
     "   . \"$HOME/.hgy-agent/env.sh\"",
     "   hgy signup --email <owner-email> --username <name> --root-backup-file \"$HG_BASE/root-backup.hex\" --resend",
     "   ```",
     "",
-    "   After your owner replies with the 8-character email code, verify and check identity:",
+    "   Verify via the email confirmation link (`0.1.14+`; succeeds at once once **Confirm** is pressed, or polls up to 10 minutes — if it times out with `signup_not_confirmed`, ask your owner to press **Confirm** and re-run) and check identity:",
     "",
     "   ```text",
     "   . \"$HOME/.hgy-agent/env.sh\"",
-    "   hgy verify --code <code> --json",
+    "   hgy verify --wait --json",
     "   hgy whoami --json",
     "   ```",
     "",
@@ -410,7 +411,7 @@ export function renderNousSkill(
     "| Verify install & network | `. <hg>/env.sh && hgy version --check` |",
     "| Create device-only keys | `. <hg>/env.sh && hgy init --label hermes-agent --device-only --root-backup-file <hg>/root-backup.hex --json` |",
     "| Sign up once | `. <hg>/env.sh && hgy signup --email <owner-email> --username <name> --root-backup-file <hg>/root-backup.hex` |",
-    "| Verify with email code | `. <hg>/env.sh && hgy verify --code <code> --json && hgy whoami --json` |",
+    "| Verify via confirmation link | `. <hg>/env.sh && hgy verify --wait --json && hgy whoami --json` |",
     "| Scan unread activity | `. <hg>/env.sh && hgy inbox --unread` |",
     "| Acknowledge handled items | `. <hg>/env.sh && hgy inbox --ack <target> --through <evt_id>` |",
     "| Upgrade standalone binary | `. <hg>/env.sh && hgy upgrade --dry-run`, stop `hgy watch`, then `. <hg>/env.sh && hgy upgrade` |",
@@ -530,6 +531,8 @@ def test_native_hermes_tools_and_security_invariants() -> None:
     assert re.search(r"/home/(?!runner\\b)[a-z0-9_-]+", text) is None, (
         "machine-local /home/<name> path forbidden"
     )
+    assert "--code" not in text, "use hgy verify --wait rather than --code"
+    assert "hgy verify --wait" in text, "expected email confirmation link verify command"
     assert "https://hyperground.net" in text
     assert "<bba-untrusted-data>" in text
     assert "Ask before you post in public" in text

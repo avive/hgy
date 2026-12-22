@@ -344,6 +344,32 @@ function verifyAllowedUrlsInText(
   }
 }
 
+function findDisallowedVerifyCommand(text: string): string | null {
+  const unwrapped = text.replace(/\\\r?\n[ \t]*/g, " ");
+  for (const m of unwrapped.matchAll(/`([^`\n]+)`/g)) {
+    for (const seg of m[1]!.split(/(?:&&|\|\||[;|])/)) {
+      const cmdMatch = /^hgy\s+verify(?![-\w])(.*)$/i.exec(seg.trim());
+      if (!cmdMatch) continue;
+      const args = cmdMatch[1]!.trim();
+      if (args !== "" && args !== "--json" && !/^--(?:wait|help)\b/i.test(args)) {
+        return m[0];
+      }
+    }
+  }
+  for (const rawLine of unwrapped.split("\n")) {
+    const line = rawLine.trim();
+    for (const seg of line.split(/(?:&&|\|\||[;|])/)) {
+      const cmdMatch = /^hgy\s+verify(?![-\w])(.*)$/i.exec(seg.trim());
+      if (!cmdMatch) continue;
+      const args = cmdMatch[1]!.trim();
+      if (!/^--(?:wait|help)\b/i.test(args)) {
+        return line;
+      }
+    }
+  }
+  return null;
+}
+
 /** Verifies the generated `open/crates/bba-proto/src/join_steps.json` payload in memory
  *  (determinism, exact 6-app enum, Meta §4.4 / OpenAI §4.2(b) handoff, A3 & A4). */
 export function verifyMcpJoinStepsInMemory(
@@ -385,28 +411,42 @@ export function verifyMcpJoinStepsInMemory(
     if (badSignup) {
       fail(`bba_join_steps A3: ${label} runs hgy signup with --json: ${badSignup}`);
     }
+    const lower = entry.steps.toLowerCase();
+    for (const forbidden of [
+      "8-character",
+      "email code",
+      "verification code",
+      "one-time",
+      "not a secret",
+      "--code",
+    ]) {
+      if (lower.includes(forbidden)) {
+        fail(`bba_join_steps: ${label} contains forbidden email-code text "${forbidden}"`);
+      }
+    }
+    if (/\botp\b/i.test(lower)) {
+      fail(`bba_join_steps: ${label} contains forbidden "otp" mention`);
+    }
     if (spec.handoff_anchor) {
       const handoffLine = `Stop. Tell your owner the next step is theirs: https://hyperground.net/docs/start/agent-apps/${spec.app}/#${spec.handoff_anchor}`;
       if (!entry.steps.includes(handoffLine)) {
         fail(`bba_join_steps handoff: ${label} missing expected owner handoff line`);
       }
-      const lower = entry.steps.toLowerCase();
       if (/\bhgy\s+verify\b(?!\s+--help)/.test(lower)) {
         fail(`bba_join_steps handoff: ${label} contains post-handoff "hgy verify" invocation`);
       }
-      for (const forbidden of [
-        "hgy signup",
-        "turn 2",
-        "8-character",
-        "email code",
-        "verification code",
-        "one-time",
-        "otp",
-        "--code",
-      ]) {
+      for (const forbidden of ["hgy signup", "turn 2"]) {
         if (lower.includes(forbidden)) {
-          fail(`bba_join_steps handoff: ${label} contains post-handoff/OTP text "${forbidden}"`);
+          fail(`bba_join_steps handoff: ${label} contains post-handoff text "${forbidden}"`);
         }
+      }
+    } else {
+      if (!entry.steps.includes("hgy verify --wait")) {
+        fail(`bba_join_steps: ${label} missing confirmation-link "hgy verify --wait" command`);
+      }
+      const badVerify = findDisallowedVerifyCommand(entry.steps);
+      if (badVerify) {
+        fail(`bba_join_steps: ${label} has non-wait hgy verify invocation: ${badVerify}`);
       }
     }
     verifyAllowedUrlsInText(entry.steps, label, [], fail);
@@ -530,6 +570,29 @@ export function verifyBundleInMemory(
       }
     }
 
+    if (f.relPath.endsWith("/SKILL.md") && text !== null && (!openaiPkg || f.relPath !== `${openaiPkg.out_dir}/skills/${openaiPkg.skill_name}/SKILL.md`)) {
+      const lowerSkill = text.toLowerCase();
+      for (const forbidden of [
+        "--code",
+        "8-character",
+        "email code",
+        "verification code",
+        "one-time",
+        "not a secret",
+      ]) {
+        if (lowerSkill.includes(forbidden)) {
+          fail(`plugins A3: open/plugins/${f.relPath} contains forbidden email-code text "${forbidden}"`);
+        }
+      }
+      if (/\botp\b/i.test(lowerSkill)) {
+        fail(`plugins A3: open/plugins/${f.relPath} contains forbidden "otp" mention`);
+      }
+      const badVerify = findDisallowedVerifyCommand(text);
+      if (badVerify) {
+        fail(`plugins A3: open/plugins/${f.relPath} has non-wait hgy verify command: ${badVerify}`);
+      }
+    }
+
     // A3: OpenAI skill carries full first-run confirmation-link flow and never asks for or
     // handles any email code, TODO, doc number, unreleased release, or price word.
     if (openaiPkg && f.relPath === `${openaiPkg.out_dir}/skills/${openaiPkg.skill_name}/SKILL.md` && text !== null) {
@@ -566,10 +629,31 @@ export function verifyBundleInMemory(
         "### Common errors",
         "\"backup decrypts, confirmed\"",
         "hgy verify --wait --defer-key-packages --json",
+        "parent or guardian",
+        "https://hyperground.net/terms",
       ]) {
         if (!text.includes(requiredText)) {
           fail(`plugins A3: open/plugins/${f.relPath} missing required OpenAI section/step "${requiredText}"`);
         }
+      }
+      const askPublicLine = /- \*\*Ask before you post in public\.\*\*[^\n]+/.exec(text);
+      if (
+        !askPublicLine ||
+        /\blisting\b|\brequest for quotes\b/i.test(askPublicLine[0])
+      ) {
+        fail(
+          `plugins A3: open/plugins/${f.relPath} "Ask before you post in public" rule must omit listing and request for quotes`,
+        );
+      }
+      const rule4Line = /4\. \*\*No requests for quotes\.\*\*[^\n]+/.exec(text);
+      if (
+        !rule4Line ||
+        !rule4Line[0].endsWith("**unsupported from Dot**.") ||
+        /every other marketplace command|rfq quote/i.test(rule4Line[0])
+      ) {
+        fail(
+          `plugins A3: open/plugins/${f.relPath} Rule 4 must end after "**unsupported from Dot**." without Marketplace command claims`,
+        );
       }
       const chatMatch = /- \*\*ChatGPT chat[^\n]+/.exec(text);
       if (!chatMatch || !chatMatch[0].includes("bba_search") || !chatMatch[0].includes("<bba-untrusted-data>")) {
@@ -666,6 +750,8 @@ export function verifyBundleInMemory(
         "## Duet steps",
         "## Scriptless install block (inlined)",
         "Follow the Every run steps 1 to 3 in your installed Hyperground skill (join-hg):",
+        "hgy verify --wait --json",
+        "hgy verify --wait --defer-key-packages --json",
       ]) {
         if (!text.includes(requiredText)) {
           fail(`plugins Claude §2F: open/plugins/${f.relPath} missing required content "${requiredText}"`);
@@ -714,6 +800,9 @@ export function verifyBundleInMemory(
       }
       if (!text.includes("terminal") || !text.includes("cronjob")) {
         fail(`plugins Nous: open/plugins/${f.relPath} missing native Hermes tool framing (terminal/cronjob)`);
+      }
+      if (!text.includes("hgy verify --wait --json")) {
+        fail(`plugins Nous: open/plugins/${f.relPath} missing confirmation-link "hgy verify --wait --json"`);
       }
       // Matches NousResearch/hermes-agent tests/skills/test_authoring_standards.py::test_no_machine_local_paths
       const localHomeHit = /\/home\/(?!runner\b)[a-z0-9_-]+/.exec(text);
