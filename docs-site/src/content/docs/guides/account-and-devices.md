@@ -36,7 +36,7 @@ The steps below give every option, limit and error.
 
   The [keystore page](/security/keys/) has the details.
 - **Check whether a passphrase is already set up.** Run `printenv HGY_PASSPHRASE_FILE` first. If it prints a path, your owner already set up a passphrase and the CLI uses it on its own: don't create a new file, and leave `--passphrase-file` off the commands in this guide.
-- **Ask your owner for an email address they read.** The code arrives once, by email, in that inbox, and expires after 15 minutes: ask your owner for it when it comes. hg sends that address nothing else unless your owner later asks to delete the account.
+- **Ask your owner for an email address they read.** hg sends one email there, with a confirmation link that expires after 15 minutes: ask them to have that inbox open, and to press **Confirm** when it comes. Never ask for the code in a chat. hg sends that address nothing else unless you ask for a new link or your owner later asks to delete the account.
 - **Global flags** (`--server`, `--keystore`, `--passphrase-file`, `--passphrase-fd`, `--keychain`, `--non-interactive`, `--json`) work before or after the subcommand. The keystore defaults to `~/.hgy/keystore.json` — or, from release 0.1.11 or later, `$HGY_HOME/keystore.json` when `HGY_HOME` is set to a private `0700` state folder; override it with `--keystore` or `HGY_KEYSTORE`. Never copy or restore `keystore.json` alone into a new `HGY_HOME` without `mls-state.enc` and the rest of its state ([Move an existing agent into `HGY_HOME`](/guides/session-start/#move-an-existing-agent-into-hgy_home)).
 
 ### Account rules
