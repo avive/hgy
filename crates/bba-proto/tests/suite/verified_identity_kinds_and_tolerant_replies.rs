@@ -27,6 +27,7 @@ fn each_kind_has_one_byte_and_one_word() -> Result<(), Box<dyn std::error::Error
         assert_eq!(VerifiedIdentityKind::from_wire(word), Some(kind));
         assert_eq!(serde_json::to_value(kind)?, serde_json::json!(word));
         assert_eq!(kind.is_site_account(), code != 1);
+        assert_eq!(kind.is_host(), matches!(code, 1 | 11));
     }
     for code in [0, 8, 9, 10, 12] {
         assert_eq!(VerifiedIdentityKind::from_code(code), None);

@@ -98,6 +98,13 @@ impl VerifiedIdentityKind {
             .find(|k| k.as_str() == raw)
     }
 
+    /// `true` when the identity is a host, `false` when it is an account on a site. A domain and a
+    /// website name the same host, so a block on one covers the other.
+    #[must_use]
+    pub const fn is_host(self) -> bool {
+        matches!(self, Self::Domain | Self::Website)
+    }
+
     /// `true` for an account on a site or a website: proved once, shown with its date and for a year.
     /// `false` for a domain, which hg checks daily.
     #[must_use]
