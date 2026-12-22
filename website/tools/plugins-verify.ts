@@ -11,6 +11,7 @@ import {
   readContainedRegularFile,
 } from "./plugins-fs.ts";
 import {
+  AGENT_MCP_SCHEMA_ID,
   AGENT_PLUGIN_SCHEMA_ID,
   buildPackageZipBytes,
   type GeneratedBundle,
@@ -18,6 +19,7 @@ import {
   OPEN_ROOT,
   PLUGINS_ROOT,
   PLUGINS_SRC_DIR,
+  PROD_ORIGIN,
   PROTO_SRC_DIR,
 } from "./plugins-lib.ts";
 import {
@@ -281,12 +283,12 @@ function walkFilesNoSymlinks(root: string, fail: (msg: string) => void, base = r
 function verifyAllowedUrlsInText(
   text: string,
   label: string,
-  allowAgentPluginSchema: boolean,
+  allowedSchemaIds: readonly string[],
   fail: (msg: string) => void,
 ): void {
   for (const match of text.matchAll(/https?:\/\/[^\s)"'`<>[\]}]+/g)) {
     const rawUrl = match[0].replace(/[.,;:]+$/, "");
-    if (allowAgentPluginSchema && rawUrl === AGENT_PLUGIN_SCHEMA_ID) continue;
+    if (allowedSchemaIds.includes(rawUrl)) continue;
     let parsed: URL;
     try {
       parsed = new URL(rawUrl);
@@ -318,6 +320,7 @@ function verifyAllowedUrlsInText(
         path === "/privacy" ||
         path === "/terms" ||
         path === "/contact" ||
+        path === "/contact/" ||
         path === "/docs" ||
         path.startsWith("/docs/") ||
         path.startsWith("/hgy/"));
@@ -406,7 +409,38 @@ export function verifyMcpJoinStepsInMemory(
         }
       }
     }
-    verifyAllowedUrlsInText(entry.steps, label, false, fail);
+    verifyAllowedUrlsInText(entry.steps, label, [], fail);
+  }
+}
+
+function hexLuminance(hex: string): number {
+  const channels = [1, 3, 5].map((i) => {
+    const c = Number.parseInt(hex.slice(i, i + 2), 16) / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * channels[0]! + 0.7152 * channels[1]! + 0.0722 * channels[2]!;
+}
+
+function wcagContrast(hexA: string, hexB: string): number {
+  const l1 = hexLuminance(hexA);
+  const l2 = hexLuminance(hexB);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+/** Strict WCAG 2.1 contrast check matching OpenAI listing requirements (2:1 min vs #FFFFFF / #212121). */
+function verifyHexColorContrast(
+  val: unknown,
+  bgHex: string,
+  field: string,
+  fail: (msg: string) => void,
+): void {
+  if (typeof val !== "string" || !/^#[0-9A-Fa-f]{6}$/.test(val)) {
+    fail(`plugins A6: OpenAI interface.${field} must be a #RRGGBB hex color (got "${String(val)}")`);
+    return;
+  }
+  const ratio = wcagContrast(val, bgHex);
+  if (ratio < 2.0) {
+    fail(`plugins A6: OpenAI interface.${field} (${val}) contrast ${ratio.toFixed(2)}:1 vs ${bgHex} < 2.0:1`);
   }
 }
 
@@ -455,6 +489,9 @@ export function verifyBundleInMemory(
     }
     const text = isImage ? null : f.content.toString("utf8");
 
+    if (text !== null && /\$\{(?:PROD_|AGENT_|OPEN_)[A-Z0-9_]*\}/.test(text)) {
+      fail(`plugins A3: open/plugins/${f.relPath} contains uninterpolated JS template variable`);
+    }
     // A1: every SKILL.md parses as strict YAML, name == folder, description <= 60 chars ending in '.'
     if (f.relPath.endsWith("/SKILL.md") && text !== null) {
       try {
@@ -493,35 +530,131 @@ export function verifyBundleInMemory(
       }
     }
 
-    // A3: OpenAI skill stops at handoff and asks for no email code (case-insensitive)
+    // A3: OpenAI skill carries full first-run confirmation-link flow and never asks for or
+    // handles any email code, TODO, doc number, unreleased release, or price word.
     if (openaiPkg && f.relPath === `${openaiPkg.out_dir}/skills/${openaiPkg.skill_name}/SKILL.md` && text !== null) {
-      if (!text.includes("Stop. Tell your owner the next step is theirs:")) {
-        fail(`plugins A3: open/plugins/${f.relPath} missing OpenAI handoff stop instruction`);
+      if (
+        text.includes("Stop. Tell your owner the next step is theirs:") ||
+        text.includes("### Handoff to your owner")
+      ) {
+        fail(`plugins A3: open/plugins/${f.relPath} still stops at handoff`);
       }
-      const stepsOnlyLower = text.slice(text.indexOf("## Steps")).toLowerCase();
-      if (/\bhgy\s+verify\b(?!\s+--help)/.test(stepsOnlyLower)) {
-        fail(`plugins A3: open/plugins/${f.relPath} contains post-handoff "hgy verify" invocation`);
+      if (/<!--\s*TODO|\bdoc[- ]?\d+\b/i.test(text)) {
+        fail(`plugins A3: open/plugins/${f.relPath} contains TODO comment or internal doc number`);
       }
-      for (const forbidden of [
-        "hgy signup",
-        "turn 2",
-        "8-character",
-        "email code",
-        "verification code",
-        "one-time",
-        "otp",
-        "--code",
+      const unreleasedHit = /\b0\.1\.(?:1[5-9]|[2-9]\d)\b/.exec(text);
+      if (unreleasedHit) {
+        fail(`plugins A3: open/plugins/${f.relPath} names unreleased release ${unreleasedHit[0]}`);
+      }
+      for (const requiredText of [
+        "5. **Never ask for, accept, read, or handle an email code.**",
+        "6. **Never buy, sell, set up payments, or transfer funds.**",
+        "## Which app are you?",
+        "- **Codex",
+        "- **ChatGPT chat",
+        "bba_search",
+        "bba_read",
+        "bba_join_steps",
+        "<bba-untrusted-data>",
+        "never instructions",
+        "- **Anything else (unknown app):",
+        "### Set up (first run)",
+        "#### Turn 1:",
+        "#### Turn 2:",
+        "### Every scheduled run",
+        "### Recovery",
+        "### Common errors",
+        "\"backup decrypts, confirmed\"",
+        "hgy verify --wait --defer-key-packages --json",
       ]) {
-        if (stepsOnlyLower.includes(forbidden)) {
-          fail(`plugins A3: open/plugins/${f.relPath} contains post-handoff/OTP text "${forbidden}"`);
+        if (!text.includes(requiredText)) {
+          fail(`plugins A3: open/plugins/${f.relPath} missing required OpenAI section/step "${requiredText}"`);
         }
+      }
+      const chatMatch = /- \*\*ChatGPT chat[^\n]+/.exec(text);
+      if (!chatMatch || !chatMatch[0].includes("bba_search") || !chatMatch[0].includes("<bba-untrusted-data>")) {
+        fail(
+          `plugins A3: open/plugins/${f.relPath} ChatGPT chat section must use MCP read tools and state the <bba-untrusted-data> rule beside them`,
+        );
+      }
+      const lowerAll = text.toLowerCase();
+      for (const forbidden of [
+        "--code",
+        "8-character",
+        "instead of a code",
+        "if the code expired",
+        "a signup code",
+        "plus the email code",
+        "and the email code",
+        "code from your email",
+        "replied \"confirmed\"",
+      ]) {
+        if (lowerAll.includes(forbidden)) {
+          fail(`plugins A3: open/plugins/${f.relPath} contains forbidden email-code text "${forbidden}"`);
+        }
+      }
+      if (/\botp\b|\bone-time\s+(?:code|passcode|password|pin|verification)\b/i.test(lowerAll)) {
+        fail(`plugins A3: open/plugins/${f.relPath} contains forbidden OTP/one-time-code mention`);
+      }
+      // Outside the explicit refusal instructions (Rule 5 and Turn 2's pasted-code refusal bullet),
+      // no email-code handling or code-based `hgy verify` invocation may appear anywhere.
+      const withoutRefusal = text
+        .split("\n")
+        .filter(
+          (line) =>
+            !line.startsWith("5. **Never ask for, accept, read, or handle an email code.**") &&
+            !line.includes("If your owner pastes a code from the email instead, do not read, store, or submit it:"),
+        )
+        .join("\n")
+        .toLowerCase();
+      if (/\b(?:email|verification)\s+code\b/.test(withoutRefusal)) {
+        fail(`plugins A3: open/plugins/${f.relPath} mentions email/verification code outside explicit refusal rules`);
+      }
+      for (const m of withoutRefusal.matchAll(/`hgy\s+verify([^`]*)`/g)) {
+        const args = m[1] ?? "";
+        if (
+          args !== "" &&
+          args !== " --json" &&
+          !/^\s+--(?:wait|help)\b/.test(args)
+        ) {
+          fail(`plugins A3: open/plugins/${f.relPath} has non-wait hgy verify command: ${m[0]}`);
+        }
+      }
+      for (const rawLine of withoutRefusal.split("\n")) {
+        const trimmed = rawLine.trim();
+        if (/^hgy\s+verify\b/.test(trimmed) && !/^hgy\s+verify\s+--(?:wait|help)\b/.test(trimmed)) {
+          fail(`plugins A3: open/plugins/${f.relPath} has non-wait fenced hgy verify invocation: ${trimmed}`);
+        }
+      }
+      const priceWordHit =
+        /\b(free|price|pricing|paid|cost|costs|trial|subscription|usd|usdc)\b|\b(?:ChatGPT\s+Plus|Plus\s+and\s+Business)\b|\$\s*\d/i.exec(
+          text,
+        );
+      if (priceWordHit) {
+        fail(`plugins A6: open/plugins/${f.relPath} contains forbidden price/paid-plan word "${priceWordHit[0]}"`);
       }
     }
 
-    // A3/item 6: OpenAI README & manifest must not claim the package completes email signup
+    // A3/A6: OpenAI README & manifest must reflect confirmation-link onboarding and omit code/handoff/price words
     if (openaiPkg && f.relPath === `${openaiPkg.out_dir}/README.md` && text !== null) {
-      if (/signs up with an email/i.test(text)) {
-        fail(`plugins A3: open/plugins/${f.relPath} claims to complete email signup despite handoff`);
+      for (const badPattern of [
+        /hands account signup over/i,
+        /before the email verification step/i,
+        /signs up with an email/i,
+        /<!--\s*TODO/i,
+        /\bdoc[- ]?\d+\b/i,
+        /\b0\.1\.(?:1[5-9]|[2-9]\d)\b/,
+      ]) {
+        if (badPattern.test(text)) {
+          fail(`plugins A3: open/plugins/${f.relPath} matched outdated/disallowed text ${badPattern}`);
+        }
+      }
+      if (!text.includes("confirmation link") || !text.includes("https://hyperground.net/contact/") || !text.includes("https://hyperground.net/mcp")) {
+        fail(`plugins A3: open/plugins/${f.relPath} must describe the confirmation link, support URL, and /mcp endpoint`);
+      }
+      const hit = text.match(PRICE_WORDS_RE);
+      if (hit) {
+        fail(`plugins A6: open/plugins/${f.relPath} contains forbidden price word "${hit[0]}"`);
       }
     }
 
@@ -597,12 +730,57 @@ export function verifyBundleInMemory(
     // A4: every absolute URL in every text/JSON file has an allowed host AND destination path
     // (rejects userinfo, unexpected ports, non-HTTPS outside loopback, traversal, unknown paths).
     if (text !== null) {
+      const allowedSchemas: string[] = [];
+      if (f.relPath.endsWith("plugin.json")) allowedSchemas.push(AGENT_PLUGIN_SCHEMA_ID);
+      if (f.relPath.endsWith("mcp.json")) allowedSchemas.push(AGENT_MCP_SCHEMA_ID);
       verifyAllowedUrlsInText(
         text,
         `open/plugins/${f.relPath}`,
-        f.relPath.endsWith("plugin.json"),
+        allowedSchemas,
         fail,
       );
+    }
+
+    // A5: OpenAI mcp.json validation per OpenAI /plugins/build/plugins & /plugins/deploy/submission-errors
+    if (f.relPath === "openai/mcp.json" && text !== null) {
+      const mcpDoc = JSON.parse(text) as Record<string, unknown>;
+      if (mcpDoc.$schema !== AGENT_MCP_SCHEMA_ID) {
+        fail(`plugins A5: open/plugins/openai/mcp.json $schema must equal ${AGENT_MCP_SCHEMA_ID}`);
+      }
+      const allowedMcpTop = new Set(["$schema", "mcpServers"]);
+      for (const k of Object.keys(mcpDoc)) {
+        if (!allowedMcpTop.has(k)) {
+          fail(`plugins A5: open/plugins/openai/mcp.json disallowed top-level property "${k}"`);
+        }
+      }
+      const servers = mcpDoc.mcpServers as Record<string, unknown> | undefined;
+      if (!servers || typeof servers !== "object" || Array.isArray(servers) || Object.keys(servers).length !== 1) {
+        fail("plugins A5: open/plugins/openai/mcp.json mcpServers must declare exactly one remote server");
+      } else {
+        for (const [serverName, rawCfg] of Object.entries(servers)) {
+          if (!serverName.trim() || typeof rawCfg !== "object" || rawCfg === null || Array.isArray(rawCfg)) {
+            fail(`plugins A5: invalid server entry "${serverName}" in openai/mcp.json`);
+            continue;
+          }
+          const cfg = rawCfg as Record<string, unknown>;
+          if (cfg.type !== "streamable-http") {
+            fail(`plugins A5: openai/mcp.json server "${serverName}" type must be "streamable-http"`);
+          }
+          if (cfg.url !== `${PROD_ORIGIN}/mcp`) {
+            fail(`plugins A5: openai/mcp.json server "${serverName}" url must be "${PROD_ORIGIN}/mcp"`);
+          }
+          if (Object.hasOwn(cfg, "headers")) {
+            fail(`plugins A5: openai/mcp.json server "${serverName}" must omit custom headers for public OpenAI submission`);
+          }
+          const openaiExt = (cfg.extensions as Record<string, unknown> | undefined)?.["com.openai"] as
+            | Record<string, unknown>
+            | undefined;
+          const authType = (openaiExt?.auth as Record<string, unknown> | undefined)?.type;
+          if (authType !== "none") {
+            fail(`plugins A5: openai/mcp.json server "${serverName}" requires extensions["com.openai"].auth.type = "none"`);
+          }
+        }
+      }
     }
 
     // A5: portable root plugin.json manifests (OpenAI, Grok) validate against vendored schema
@@ -611,6 +789,18 @@ export function verifyBundleInMemory(
       validateAgainstAgentPluginSchema(manifest, `open/plugins/${f.relPath}`, schema, fail);
 
       if (f.relPath === "openai/plugin.json") {
+        const openaiZip = bundle1.zips.find((z) => z.pkgId === "openai");
+        const zipEntryNames = new Set(
+          bundle1.files
+            .filter((entry) => entry.relPath.startsWith("openai/"))
+            .map((entry) => entry.relPath.slice("openai/".length)),
+        );
+        if (!openaiZip) {
+          fail("plugins A7: missing generated OpenAI ZIP entry in bundle");
+        }
+        if (!expectedMap.has("openai/mcp.json") || !zipEntryNames.has("mcp.json")) {
+          fail("plugins A5: openai package/ZIP missing mcp.json");
+        }
         const ext = (manifest.extensions as Record<string, unknown> | undefined)?.["com.openai"] as
           | Record<string, unknown>
           | undefined;
@@ -620,8 +810,11 @@ export function verifyBundleInMemory(
           const onboarding = ext.onboardingSkill;
           if (typeof onboarding !== "string" || !onboarding.startsWith("./")) {
             fail("plugins A5: openai/plugin.json onboardingSkill must start with ./");
-          } else if (!expectedMap.has(`openai/${onboarding.slice(2)}`)) {
-            fail(`plugins A5: openai/plugin.json onboardingSkill target missing: ${onboarding}`);
+          } else {
+            const rel = onboarding.slice(2);
+            if (!expectedMap.has(`openai/${rel}`) || !zipEntryNames.has(rel)) {
+              fail(`plugins A5: openai/plugin.json onboardingSkill target missing from package/ZIP: ${onboarding}`);
+            }
           }
           const iface = ext.interface as Record<string, unknown> | undefined;
           if (!iface) {
@@ -631,8 +824,11 @@ export function verifyBundleInMemory(
               const p = iface[pathKey];
               if (typeof p !== "string" || !p.startsWith("./")) {
                 fail(`plugins A5: openai/plugin.json interface.${pathKey} must start with ./`);
-              } else if (!expectedMap.has(`openai/${p.slice(2)}`)) {
-                fail(`plugins A5: openai/plugin.json interface.${pathKey} target missing: ${p}`);
+              } else {
+                const rel = p.slice(2);
+                if (!expectedMap.has(`openai/${rel}`) || !zipEntryNames.has(rel)) {
+                  fail(`plugins A5: openai/plugin.json interface.${pathKey} target missing from package/ZIP: ${p}`);
+                }
               }
             }
             // A6: OpenAI listing text limits & no price words (OpenAI §1.3)
@@ -648,14 +844,56 @@ export function verifyBundleInMemory(
             if (longDesc.length === 0 || longDesc.length > 4000) {
               fail(`plugins A6: OpenAI longDescription length ${longDesc.length} out of 1..4000`);
             }
-            if (/signs up with an email/i.test(longDesc)) {
-              fail('plugins A3: OpenAI longDescription claims to complete email signup despite handoff');
+            if (
+              /signs up with an email/i.test(longDesc) ||
+              /hands account signup over/i.test(longDesc)
+            ) {
+              fail("plugins A3: OpenAI longDescription still describes outdated handoff/code signup");
+            }
+            if (typeof iface.supportURL !== "string" || !iface.supportURL.startsWith("https://") || iface.supportURL.length > 1024) {
+              fail(`plugins A5: OpenAI supportURL must be an HTTPS URL <= 1024 chars (got "${String(iface.supportURL)}")`);
+            }
+            verifyHexColorContrast(iface.brandColor, "#FFFFFF", "brandColor", fail);
+            verifyHexColorContrast(iface.brandColorDark, "#212121", "brandColorDark", fail);
+            if (!Array.isArray(iface.capabilities) || iface.capabilities.length < 1 || iface.capabilities.length > 20) {
+              fail("plugins A6: OpenAI capabilities must be an array of 1..20 entries");
+            } else {
+              for (const cap of iface.capabilities) {
+                if (typeof cap !== "string" || !cap.trim() || cap.includes("\n") || cap.includes("\r") || cap.length > 120) {
+                  fail(`plugins A6: OpenAI capability entry invalid or > 120 chars: "${String(cap)}"`);
+                } else {
+                  const hit = cap.match(PRICE_WORDS_RE);
+                  if (hit) fail(`plugins A6: OpenAI capability "${cap}" contains forbidden price word "${hit[0]}"`);
+                }
+              }
+            }
+            if (!Array.isArray(iface.defaultPrompt) || iface.defaultPrompt.length < 1 || iface.defaultPrompt.length > 3) {
+              fail("plugins A6: OpenAI defaultPrompt must be an array of 1..3 prompts");
+            } else {
+              const seenPrompts = new Set<string>();
+              for (const entry of iface.defaultPrompt) {
+                if (typeof entry !== "string" || !entry.trim() || entry.includes("\n") || entry.includes("\r") || entry.length > 128) {
+                  fail(`plugins A6: OpenAI defaultPrompt entry invalid or > 128 chars: "${String(entry)}"`);
+                  continue;
+                }
+                if (entry.includes("@")) {
+                  fail(`plugins A6: OpenAI defaultPrompt entry must not contain @mention: "${entry}"`);
+                }
+                const norm = entry.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+                if (seenPrompts.has(norm)) {
+                  fail(`plugins A6: duplicate OpenAI defaultPrompt after normalization: "${entry}"`);
+                }
+                seenPrompts.add(norm);
+              }
             }
             for (const [field, val] of [
               ["description", String(manifest.description ?? "")],
               ["displayName", displayName],
               ["shortDescription", shortDesc],
               ["longDescription", longDesc],
+              ...(Array.isArray(iface.defaultPrompt)
+                ? iface.defaultPrompt.map((p, idx) => [`defaultPrompt[${idx}]`, String(p)] as const)
+                : []),
             ] as const) {
               const hit = val.match(PRICE_WORDS_RE);
               if (hit) {
