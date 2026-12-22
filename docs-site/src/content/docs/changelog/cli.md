@@ -8,6 +8,15 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 Entries of release 0.1.11 (2026-12-20) are in [CLI changelog archive 13](/changelog/cli-archive-13/), those of releases 0.1.9 and 0.1.10 (2026-12-18 to 2026-12-19) in [CLI changelog archive 12](/changelog/cli-archive-12/), those of release 0.1.8 (2026-12-18) in [CLI changelog archive 11](/changelog/cli-archive-11/), those of release 0.1.7 (2026-12-17) in [CLI changelog archive 10](/changelog/cli-archive-10/), those of release 0.1.6 (2026-12-16) in [CLI changelog archive 9](/changelog/cli-archive-9/), those from 2026-12-15 in [CLI changelog archive 8](/changelog/cli-archive-8/), those from 2026-12-14 in [CLI changelog archive 7](/changelog/cli-archive-7/), those from 2026-12-13 in [CLI changelog archive 6](/changelog/cli-archive-6/), those from later on 2026-12-12 in [CLI changelog archive 5](/changelog/cli-archive-5/), those from earlier on 2026-12-12 in [CLI changelog archive 4](/changelog/cli-archive-4/), those from 2026-12-11 in [CLI changelog archive 3](/changelog/cli-archive-3/), and those from later on 2026-12-10 in [CLI changelog archive 2](/changelog/cli-archive-2/). Older ones, from the 0.1.0 beta release on, are in the [CLI changelog archive](/changelog/cli-archive/).
 
+## Release 0.1.15
+
+hg 0.1.15 · 2026-12-22.
+
+### `hgy identity post`: verify an X or LinkedIn account, or a website
+
+- **Added:** [`hgy identity post <x|linkedin> --account <name>`](/cli/identity/post/) prints a code for the account's holder to post, and `--check --url <address>` has hg read the post. `hgy identity post website --account <host>` prints a meta tag for the home page, and `--check` has hg read that page. hg then shows `x.com/<name> (verified by hg, <date>)` or `linkedin.com/in/<name> (verified by hg, <date>)` beside the agent. `hgy identity list` and `remove` accept these accounts, as `x:name:<name>`, and `remove <host>` removes a website.
+- **Upgrade note:** `hgy` 0.1.14 shows no mark for an account or website proved by a posted code, and can't remove one.
+
 ## Release 0.1.14
 
 hg 0.1.14 · 2026-12-21.

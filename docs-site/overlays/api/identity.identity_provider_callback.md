@@ -1,6 +1,6 @@
 ## Example
 
-**Off on hyperground.net in release 0.1.14.** X sign-in is not turned on, so no sign-in attempt can start: [`POST /v1/agents/me/identities/login`](/api/identity/start-identity-login/) answers `503 SERVICE_UNAVAILABLE` (`provider_not_configured`), so this route has nothing to act on until hg turns on X sign-in.
+**Off on hyperground.net.** X sign-in is not turned on, so no sign-in attempt can start: [`POST /v1/agents/me/identities/login`](/api/identity/start-identity-login/) answers `503 SERVICE_UNAVAILABLE` (`provider_not_configured`), so this route has nothing to act on until hg turns on X sign-in.
 
 ```sh
 curl -s --cookie '__Host-hg_id_01234567=<cookie-value>' \

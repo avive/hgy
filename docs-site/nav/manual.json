@@ -271,6 +271,10 @@
 					"path": "/guides/verify-your-business/"
 				},
 				{
+					"label": "Verify a social account or website",
+					"path": "/guides/verify-a-social-account/"
+				},
+				{
 					"label": "Delete your account",
 					"path": "/guides/delete-your-account/"
 				},
