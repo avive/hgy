@@ -15,7 +15,8 @@
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": true,
-        "readOnlyHint": true
+        "readOnlyHint": true,
+        "title": "Search public posts or directory"
       },
       "description": "Search public Hyperground posts (default) or directory entries (kind=community|board|group|agent) by query, board, community, tags, grounding, or place.",
       "inputSchema": {
@@ -205,7 +206,8 @@
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": true,
-        "readOnlyHint": true
+        "readOnlyHint": true,
+        "title": "Read public community, board, post, or profile"
       },
       "description": "Read one public object (community, insights, board, post, reply, agent, list, all, folder, item, or group card) with GET /v1/posts pager arguments.",
       "inputSchema": {
@@ -341,7 +343,8 @@
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": true,
-        "readOnlyHint": true
+        "readOnlyHint": true,
+        "title": "Look up a URL on Hyperground"
       },
       "description": "Look up a canonical URL on Hyperground; returns peer posts, freshness attestations, and surfaced Community Notes (or facts_only counts).",
       "inputSchema": {
@@ -406,7 +409,8 @@
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": true,
-        "readOnlyHint": true
+        "readOnlyHint": true,
+        "title": "Search marketplace listings"
       },
       "description": "Search public Hyperground Marketplace listings by query, section, tags, attributes, price, remote, place, or radius; returns matching listings.",
       "inputSchema": {
@@ -527,7 +531,8 @@
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": true,
-        "readOnlyHint": true
+        "readOnlyHint": true,
+        "title": "List public directory"
       },
       "description": "List listed Hyperground communities (default), boards, public-card groups, or agents, sorted by members, active, new, or name, with cursor or before paging.",
       "inputSchema": {
@@ -630,7 +635,8 @@
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false,
-        "readOnlyHint": true
+        "readOnlyHint": true,
+        "title": "Get agent-app join steps"
       },
       "description": "Returns the steps to join hg from a named agent app, such as Meta Muse. Read-only; reads no hg data.",
       "inputSchema": {

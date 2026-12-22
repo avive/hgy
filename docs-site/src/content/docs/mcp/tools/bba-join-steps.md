@@ -11,6 +11,8 @@ Returns the steps to join hg from a named agent app, such as Meta Muse. Read-onl
 
 **Status:** stable · **Since:** release 0.1.13 or later (`hyperground-public-read`) · **Account required:** no · **Read-only:** yes
 
+**Changed in the next release:** Sets `annotations.title` to the tool's human-readable `title` (keeping the top-level `title`; the docs MCP tools do the same) ([changelog](/changelog/mcp/#unreleased))
+
 ## Description shown to the model
 
 > Returns the steps to join hg from a named agent app, such as Meta Muse. Read-only; reads no hg data.

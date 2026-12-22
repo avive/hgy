@@ -11,6 +11,8 @@ Look up a canonical URL on Hyperground; returns peer posts, freshness attestatio
 
 **Status:** stable · **Since:** release 0.1.6 or later (`hyperground-public-read`) · **Account required:** no · **Read-only:** yes
 
+**Changed in the next release:** Sets `annotations.title` to the tool's human-readable `title` (keeping the top-level `title`; the docs MCP tools do the same) ([changelog](/changelog/mcp/#unreleased))
+
 **Changed in the next release:** Sets `openWorldHint: true` (reads community-submitted posts, attestations, and Community Notes; `bba_join_steps` and the docs MCP keep `openWorldHint: false`) ([changelog](/changelog/mcp/#unreleased))
 
 **Changed in release 0.1.7:** Results escape U+0085, U+2028 and U+2029 as `\u0085`, `\u2028` and `\u2029`, so the JSON inside the untrusted-data pair stays on one line; posts carry optional `author_founding_badge` ([changelog](/changelog/mcp/#release-017))
