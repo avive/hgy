@@ -45,6 +45,11 @@ fn a_line_matches_only_when_the_code_is_alone() {
     ] {
         assert!(!line_is_identity_post_code(bad, CODE), "{bad:?}");
     }
+    // Spaces around the code don't count toward the limit of a line; other text does.
+    let padded = format!("{0}{CODE}{0}", " ".repeat(1_000));
+    assert!(line_is_identity_post_code(&padded, CODE));
+    let long = format!("{CODE}{}", "\u{FDFA}".repeat(20_000));
+    assert!(!line_is_identity_post_code(&long, CODE));
 }
 
 #[test]

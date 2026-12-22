@@ -14,6 +14,8 @@ pub const IDENTITY_POST_CODE_CHARS: usize = 8;
 /// The 30 characters of a code: no `0`, `O`, `1`, `I`, `L` or `U`, which people misread.
 pub const IDENTITY_POST_CODE_ALPHABET: &[u8; 30] = b"23456789ABCDEFGHJKMNPQRSTVWXYZ";
 
+/// Longest line compared with a code. The widest spelling of a code that NFKC folds is shorter.
+const MAX_CODE_LINE_BYTES: usize = 256;
 /// Longest post address read.
 const MAX_POST_URL_BYTES: usize = 2_048;
 /// The post types a LinkedIn address names, in the spelling its own IDs use.
@@ -36,10 +38,19 @@ pub fn is_valid_identity_post_code(code: &str) -> bool {
 }
 
 /// `true` when `line` is the code and nothing else, after Unicode NFKC and trimming, in any case.
+///
+/// The line comes from a stranger's page, so its folded form is never stored: the comparison reads
+/// it one character at a time and stops at the first that differs.
 #[must_use]
 pub fn line_is_identity_post_code(line: &str, code: &str) -> bool {
-    let folded: String = line.nfkc().collect();
-    folded.trim().eq_ignore_ascii_case(code)
+    let line = line.trim();
+    if line.len() > MAX_CODE_LINE_BYTES {
+        return false;
+    }
+    let mut folded = line.nfkc().skip_while(|c| c.is_whitespace());
+    code.chars()
+        .all(|want| folded.next().is_some_and(|c| c.eq_ignore_ascii_case(&want)))
+        && folded.all(char::is_whitespace)
 }
 
 /// The number in a post ID, in its one spelling.
