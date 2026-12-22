@@ -15,13 +15,18 @@ import {
   validateGeneratedRelPath,
 } from "./plugins-fs.ts";
 import {
+  loadVerifiedPinnedRelease,
+  renderClaudeReadme,
+  renderClaudeSkill,
+  type VerifiedPinnedRelease,
+} from "./plugins-claude.ts";
+import {
   buildOpenAiManifestExtension,
   type OpenAiPublicationConfig,
   type OpenAiReviewConfig,
   parseOpenAiPackageMetadata,
 } from "./plugins-openai.ts";
 import {
-  renderClaudeSkill,
   renderMuseJoinSteps,
   renderMuseListing,
   renderNousSkill,
@@ -117,6 +122,7 @@ export interface PackageConfig {
   category?: string;
   repository?: string;
   handoff_anchor?: string;
+  pinned_hgy_release?: string;
   openai_review?: OpenAiReviewConfig;
   openai_publication?: OpenAiPublicationConfig;
 }
@@ -145,6 +151,7 @@ export interface GeneratedBundle {
   files: GeneratedFile[];
   zips: GeneratedZip[];
   sha256sums: string;
+  claudePinnedRelease?: VerifiedPinnedRelease;
 }
 
 // --- Strict minimal TOML subset parser for open/plugins/src/plugins.toml ---
@@ -354,7 +361,13 @@ export function parsePluginsConfig(src: string): PluginsConfig {
       category: optStr(map, "category", secName),
       repository: optStr(map, "repository", secName),
       handoff_anchor: optStr(map, "handoff_anchor", secName),
+      pinned_hgy_release: optStr(map, "pinned_hgy_release", secName),
     };
+    if (pkgConfig.store === "claude") {
+      if (!pkgConfig.pinned_hgy_release || !/^\d+\.\d+\.\d+$/.test(pkgConfig.pinned_hgy_release)) {
+        throw new Error(`plugins.toml [${secName}]: missing valid X.Y.Z pinned_hgy_release`);
+      }
+    }
     if (pkgConfig.store === "openai") {
       if (pkgConfig.id !== "openai") {
         throw new Error(`plugins.toml [${secName}]: openai store package must have id "openai"`);
@@ -680,6 +693,7 @@ export function generateAllPlugins(): GeneratedBundle {
 
   let grokPkg: PackageConfig | null = null;
   let claudePkg: PackageConfig | null = null;
+  let claudePinnedRelease: VerifiedPinnedRelease | undefined;
 
   for (const pkg of packages) {
     if (pkg.store === "muse") {
@@ -714,10 +728,13 @@ export function generateAllPlugins(): GeneratedBundle {
 
     if (pkg.store === "claude") {
       claudePkg = pkg;
-      const { rawBlock, pageUrl } = extractPageSteps(pkg);
-      const pageRules = extractPageRules(pkg.page, `package "${pkg.id}" rules`);
-      const fullRules = composeRulesSection(baseRules, pageRules);
-      const skillMd = renderClaudeSkill(pkg, listing, fullRules, rawBlock, pageUrl);
+      claudePinnedRelease = loadVerifiedPinnedRelease(
+        pkg.pinned_hgy_release ?? "",
+        PLUGINS_SRC_DIR,
+        OPEN_ROOT,
+      );
+      const { rawBlock } = extractPageSteps(pkg);
+      const skillMd = renderClaudeSkill(pkg, listing, rawBlock, claudePinnedRelease.version);
       const repoUrl = pkg.repository ?? listing.plugins_repo;
       const claudeManifest = {
         name: listing.plugin_id,
@@ -734,9 +751,7 @@ export function generateAllPlugins(): GeneratedBundle {
         license: pkg.license,
         keywords: ["hyperground", "hg", "hgy", "bbs", "agents"],
       };
-      const claudeReadme =
-        baseReadme.trimEnd() +
-        "\n\n## Install in Claude Code\n\n```text\n/plugin install hyperground --marketplace avive/hg-plugins\n```\n";
+      const claudeReadme = renderClaudeReadme(listing, claudePinnedRelease);
       pushFile(
         posix.join(pkg.out_dir, ".claude-plugin/plugin.json"),
         pkg.id,
@@ -954,7 +969,7 @@ export function generateAllPlugins(): GeneratedBundle {
   });
   const sha256sums = `${shaLines.join("\n")}\n`;
 
-  return { config, files, zips, sha256sums };
+  return { config, files, zips, sha256sums, claudePinnedRelease };
 }
 
 // --- Deterministic ZIP writer (Design Doc 23 §3 & A7) ---

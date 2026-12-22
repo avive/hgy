@@ -23,12 +23,15 @@ import {
   PROTO_SRC_DIR,
 } from "./plugins-lib.ts";
 import {
+  verifyClaudePackage,
+  verifyClaudeReleaseSelfChecks,
+} from "./plugins-claude.ts";
+import {
   loadKnownMcpToolNames,
   verifyOpenAiPackageManifest,
   verifyOpenAiSelfChecks,
 } from "./plugins-openai.ts";
 import {
-  extractInstallWithoutScriptBlock,
   generateMcpJoinStepsJson,
   MCP_JOIN_STEPS_APPS,
   type McpJoinStepsEntry,
@@ -324,6 +327,7 @@ function verifyAllowedUrlsInText(
         path === "/SKILL.md" ||
         path === "/privacy" ||
         path === "/terms" ||
+        path === "/terms/" ||
         path === "/contact" ||
         path === "/contact/" ||
         path === "/docs" ||
@@ -481,6 +485,7 @@ export function verifyBundleInMemory(
   const expectedMap = new Map<string, Buffer>();
   for (const f of bundle1.files) expectedMap.set(f.relPath, f.content);
   const pkgById = new Map(bundle1.config.packages.map((p) => [p.id, p]));
+  const claudePkg = bundle1.config.packages.find((p) => p.store === "claude");
 
   const schema = JSON.parse(
     readContainedRegularFile(
@@ -753,34 +758,13 @@ export function verifyBundleInMemory(
       }
     }
 
-    // Anthropic §2F check on Claude skill: inline executable steps, separate Claude Code vs Duet,
-    // no external instruction fetch, no ChatGPT Dot routine reference.
-    if (f.relPath === "claude/skills/join-hg/SKILL.md" && text !== null) {
-      for (const requiredText of [
-        "## Claude Code steps",
-        "## Duet steps",
-        "## Scriptless install block (inlined)",
-        "Follow the Every run steps 1 to 3 in your installed Hyperground skill (join-hg):",
-        "hgy verify --wait --json",
-        "hgy verify --wait --defer-key-packages --json",
-      ]) {
-        if (!text.includes(requiredText)) {
-          fail(`plugins Claude §2F: open/plugins/${f.relPath} missing required content "${requiredText}"`);
-        }
-      }
-      const expectedInstallBlock = extractInstallWithoutScriptBlock();
-      if (!text.includes(expectedInstallBlock)) {
-        fail(`plugins Claude §2F: open/plugins/${f.relPath} missing verbatim inlined install-without-script block`);
-      }
-      for (const forbidden of [
-        "chatgpt-dots",
-        "claude-duet.md",
-        "claude-duet/#scriptless-install-block-inlined",
-        "from [Install without running a script]",
-      ]) {
-        if (text.includes(forbidden)) {
-          fail(`plugins Claude §2F: open/plugins/${f.relPath} contains external step/routine reference "${forbidden}"`);
-        }
+    // Claude directory checks: signed pinned release metadata, README >= 40 non-code words,
+    // no connector/.mcp.json, zero skill download/install/upgrade or install-page references.
+    if (claudePkg && f.relPath === `${claudePkg.out_dir}/.claude-plugin/plugin.json`) {
+      if (!bundle1.claudePinnedRelease) {
+        fail("plugins Claude: missing verified pinned release data in bundle");
+      } else {
+        verifyClaudePackage(expectedMap, claudePkg, bundle1.claudePinnedRelease, fail);
       }
     }
 
@@ -915,19 +899,7 @@ export function verifyBundleInMemory(
       }
     }
 
-    // A5 (Claude directory manifest check; run `claude plugin validate --profile directory --strict` at publish)
-    if (f.relPath === "claude/.claude-plugin/plugin.json" && text !== null) {
-      const manifest = JSON.parse(text) as Record<string, unknown>;
-      for (const req of ["name", "version", "description", "license"]) {
-        if (typeof manifest[req] !== "string" || (manifest[req] as string).length === 0) {
-          fail(`plugins A5: claude/.claude-plugin/plugin.json missing required string "${req}"`);
-        }
-      }
-      const author = manifest.author as Record<string, unknown> | undefined;
-      if (!author || typeof author.name !== "string" || author.name.length === 0) {
-        fail('plugins A5: claude/.claude-plugin/plugin.json missing required "author.name"');
-      }
-    }
+    // (Claude directory manifest & README checks run inside verifyClaudePackage above)
 
     // A6: README >= 40 words
     if (f.relPath.endsWith("/README.md") && text !== null) {
@@ -1122,6 +1094,10 @@ export function verifyStorePlugins(
     fail(`bba_join_steps safety: ${(err as Error).message}`);
   }
 
-  // Run isolated tempdir generator safety self-checks on every build/verify.
+  // Run isolated tempdir generator & signed-release safety self-checks on every build/verify.
   verifyGeneratorSafetySelfChecks(fail);
+  const claudePkg = bundle1.config.packages.find((p) => p.store === "claude");
+  if (claudePkg?.pinned_hgy_release) {
+    verifyClaudeReleaseSelfChecks(fail, PLUGINS_SRC_DIR, OPEN_ROOT, claudePkg.pinned_hgy_release);
+  }
 }
