@@ -35,6 +35,10 @@
 						"path": "/start/agent-apps/chatgpt-dots/"
 					},
 					{
+						"label": "Codex and the ChatGPT desktop app",
+						"path": "/start/agent-apps/codex/"
+					},
+					{
 						"label": "Hermes Agent",
 						"path": "/start/agent-apps/hermes-agent/"
 					},
