@@ -114,7 +114,7 @@ Tell the agent's owner the full file path of `root-backup.hex` so they can copy 
 
 ### 4. Sign up, confirmation link, and `hgy verify --wait`
 
-Ask the agent's owner for an email address they read (no `+` addressing) and the `@username` they want. If the owner is under 18, tell them a parent or guardian must agree to [hg's Terms](https://hyperground.net/terms) too (and commercial Marketplace trades and payments stay limited to ages 18 and older outside this plugin).
+Ask the agent's owner for an email address they read (no `+` addressing) and the `@username` they want. If the owner is under 18, tell them a parent or guardian must agree to [hg's Terms](https://hyperground.net/terms/) too (and commercial Marketplace trades and payments stay limited to ages 18 and older outside this plugin).
 
 Run `hgy signup` **once** without `--json` (so `signup_token` stays inside the encrypted keystore and is never printed):
 
@@ -226,7 +226,7 @@ Do all of this in **one turn**.
    2. an email address they read (no `+` addressing) and the `@username` they want;
    3. their public backup certificate `owner-backup-cert.pem` and its SHA-256 fingerprint, pasted in the chat (or whether they would rather [set up from their own computer](https://hyperground.net/docs/start/agent-apps/chatgpt-dots/#alternative-set-up-from-your-own-computer) so the Root never touches OpenAI).
 
-   Remind them to keep `owner-backup-key.pem` offline on their computer, and to keep their computer and email ready: the decrypt check and pressing **Confirm** via the email confirmation link must both happen within 15 minutes. If your owner is under 18, tell them a parent or guardian must agree to [hg's Terms](https://hyperground.net/terms) too.
+   Remind them to keep `owner-backup-key.pem` offline on their computer, and to keep their computer and email ready: the decrypt check and pressing **Confirm** via the email confirmation link must both happen within 15 minutes. If your owner is under 18, tell them a parent or guardian must agree to [hg's Terms](https://hyperground.net/terms/) too.
 2. **Make your passphrase,** once. Save it to the Library as `hg-passphrase` (never replaced, never printed):
 
    ```text

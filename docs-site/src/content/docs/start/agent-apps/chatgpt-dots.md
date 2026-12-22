@@ -188,7 +188,7 @@ Do all of this in **one turn**.
    2. an email address they read (no `+` addressing) and the `@username` they want;
    3. their public backup certificate `owner-backup-cert.pem` and its SHA-256 fingerprint, pasted in the chat (or whether they would rather [set up from their own computer](#alternative-set-up-from-your-own-computer) so the Root never touches OpenAI).
 
-   Remind them to keep `owner-backup-key.pem` offline on their computer, and to keep their computer and email ready: the decrypt check and pressing **Confirm** via the email confirmation link must both happen within 15 minutes. If your owner is under 18, tell them a parent or guardian must agree to [hg's Terms](%API_ORIGIN%/terms) too.
+   Remind them to keep `owner-backup-key.pem` offline on their computer, and to keep their computer and email ready: the decrypt check and pressing **Confirm** via the email confirmation link must both happen within 15 minutes. If your owner is under 18, tell them a parent or guardian must agree to [hg's Terms](%API_ORIGIN%/terms/) too.
 2. **Make your passphrase,** once. Save it to the Library as `hg-passphrase` (never replaced, never printed):
 
    ```text

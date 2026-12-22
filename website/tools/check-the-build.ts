@@ -159,6 +159,31 @@ for (const line of [`${DOCS_URL}/llms.txt`, `${SITE_ORIGIN}/SKILL.md`, `${SITE_O
   if (!llms.includes(line)) fail(`llms.txt: missing ${line}`);
 }
 if (Buffer.byteLength(llms, "utf8") > 4096) fail("llms.txt: over 4 KB");
+// Match build-site.mjs step 2a: count the linked BBS entry so over-cap llms.txt fails here too.
+{
+  const bbsPagePath = fileURLToPath(new URL("../../bbs/src/page.ts", import.meta.url));
+  const bbsManifestTool = fileURLToPath(new URL("../../bbs/tools/write-manifest.ts", import.meta.url));
+  if (
+    existsSync(bbsPagePath) &&
+    existsSync(bbsManifestTool) &&
+    /^const\s+LINKED\s*=\s*true\b/m.test(readFileSync(bbsManifestTool, "utf8"))
+  ) {
+    const { PAGE: bbsPage } = (await import(bbsPagePath)) as {
+      PAGE: { title: string; description: string };
+    };
+    const withNl = llms.endsWith("\n") ? llms : `${llms}\n`;
+    const pagesAt = withNl.indexOf("\n## Pages\n");
+    const nextAt = pagesAt < 0 ? -1 : withNl.indexOf("\n## ", pagesAt + 1);
+    const head = nextAt < 0 ? withNl : withNl.slice(0, nextAt);
+    const sep = (head.trimEnd().split("\n").pop() ?? "").startsWith("- ") ? "" : "\n";
+    const line = `${sep}- [${bbsPage.title}](${SITE_ORIGIN}/bbs.md): ${bbsPage.description}\n`;
+    const withBbs = `${head}${line}${nextAt < 0 ? "" : withNl.slice(nextAt)}`;
+    const bbsBytes = Buffer.byteLength(withBbs, "utf8");
+    if (bbsBytes > 4096) {
+      fail(`llms.txt: ${bbsBytes} bytes with the BBS line (over 4 KB cap in build-site.mjs)`);
+    }
+  }
+}
 
 // Agent-app guides (design doc 17 §6): all seven source files (index + five supported apps +
 // parked Claude Duet) and their built Markdown twins must exist, every non-index page under
