@@ -35,6 +35,7 @@ import {
   generateMcpJoinStepsJson,
   MCP_JOIN_STEPS_APPS,
   type McpJoinStepsEntry,
+  renderRepoRootLicense,
 } from "./plugins-render.ts";
 import {
   findSignupWithJsonCommand,
@@ -501,6 +502,14 @@ export function verifyBundleInMemory(
   const PRICE_WORDS_RE = /\b(free|price|pricing|paid|cost|costs|trial|subscription|usd|usdc)\b|\$/i;
   const MAX_NON_IMAGE_BYTES = 256 * 1024;
   const knownMcpToolNames = loadKnownMcpToolNames(PROTO_SRC_DIR);
+  const APACHE_LICENSE_URLS = [
+    "http://www.apache.org/licenses/",
+    "http://www.apache.org/licenses/LICENSE-2.0",
+  ] as const;
+  const hasRepoRootPkg = bundle1.config.packages.some((p) => p.store === "grok" || p.store === "claude");
+  if (hasRepoRootPkg && !expectedMap.has("grok-repo-root/LICENSE")) {
+    fail("plugins grok-repo-root: missing open/plugins/grok-repo-root/LICENSE");
+  }
 
   for (const f of bundle1.files) {
     const isImage = /\.(png|jpg|jpeg|webp|svg)$/i.test(f.relPath);
@@ -813,16 +822,35 @@ export function verifyBundleInMemory(
 
     // A4: every absolute URL in every text/JSON file has an allowed host AND destination path
     // (rejects userinfo, unexpected ports, non-HTTPS outside loopback, traversal, unknown paths).
+    // The official Apache 2.0 text in `grok-repo-root/LICENSE` embeds two canonical apache.org URLs.
     if (text !== null) {
-      const allowedSchemas: string[] = [];
-      if (f.relPath.endsWith("plugin.json")) allowedSchemas.push(AGENT_PLUGIN_SCHEMA_ID);
-      if (f.relPath.endsWith("mcp.json")) allowedSchemas.push(AGENT_MCP_SCHEMA_ID);
+      const allowedUrls: string[] = [];
+      if (f.relPath.endsWith("plugin.json")) allowedUrls.push(AGENT_PLUGIN_SCHEMA_ID);
+      if (f.relPath.endsWith("mcp.json")) allowedUrls.push(AGENT_MCP_SCHEMA_ID);
+      if (f.relPath === "grok-repo-root/LICENSE") allowedUrls.push(...APACHE_LICENSE_URLS);
       verifyAllowedUrlsInText(
         text,
         `open/plugins/${f.relPath}`,
-        allowedSchemas,
+        allowedUrls,
         fail,
       );
+    }
+
+    if (f.relPath === "grok-repo-root/LICENSE" && text !== null) {
+      const publisher = bundle1.config.listing.publisher_name.trim();
+      const expectedLicense = renderRepoRootLicense(publisher);
+      if (text !== expectedLicense) {
+        fail("plugins grok-repo-root: LICENSE differs from renderRepoRootLicense(listing.publisher_name)");
+      }
+      if (!text.includes("(SPDX: MIT OR Apache-2.0)")) {
+        fail("plugins grok-repo-root: LICENSE missing SPDX header MIT OR Apache-2.0");
+      }
+      if (!text.includes(`Copyright (c) 2026 ${publisher}`) || text.includes("BBA Contributors")) {
+        fail("plugins grok-repo-root: LICENSE missing configured publisher copyright notice");
+      }
+      if (!text.includes("Apache License") || !text.includes("Version 2.0, January 2004")) {
+        fail("plugins grok-repo-root: LICENSE missing official Apache 2.0 header");
+      }
     }
 
     // A5: OpenAI mcp.json validation per OpenAI /plugins/build/plugins & /plugins/deploy/submission-errors

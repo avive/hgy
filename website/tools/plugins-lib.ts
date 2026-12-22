@@ -32,6 +32,7 @@ import {
   renderNousSkill,
   renderNousSkillTest,
   renderOpenAiReadme,
+  renderRepoRootLicense,
 } from "./plugins-render.ts";
 
 export type { StoreKind };
@@ -135,7 +136,7 @@ export interface PluginsConfig {
 export interface GeneratedFile {
   /** POSIX path relative to `open/plugins/` (e.g. `grok/plugin.json`). */
   relPath: string;
-  /** Which package ID owns this file (or `"grok-repo-root"`). */
+  /** Which package ID owns this file (or `"grok-repo-root-cursor"`, `"grok-repo-root-claude"`, `"grok-repo-root-license"`). */
   owner: string;
   content: Buffer;
 }
@@ -936,6 +937,13 @@ export function generateAllPlugins(): GeneratedBundle {
       "grok-repo-root/.claude-plugin/marketplace.json",
       "grok-repo-root-claude",
       canonicalJson(claudeMarketplace),
+    );
+  }
+  if (grokPkg || claudePkg) {
+    pushFile(
+      "grok-repo-root/LICENSE",
+      "grok-repo-root-license",
+      renderRepoRootLicense(listing.publisher_name),
     );
   }
 

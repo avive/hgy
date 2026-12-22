@@ -7,6 +7,7 @@ import {
   AGENT_APPS_DIR,
   extractPageRules,
   type ListingConfig,
+  OPEN_ROOT,
   type PackageConfig,
   pagePublicUrl,
   PROD_DOCS,
@@ -462,4 +463,55 @@ export function renderOpenAiReadme(listing: ListingConfig): string {
     `- Terms: <${listing.terms_url}>`,
     "",
   ].join("\n");
+}
+
+const MIT_SOURCE_HOLDER = "Copyright (c) 2026 BBA Contributors";
+const APACHE_SEPARATOR = "=".repeat(79);
+
+/** Renders the repository-root `LICENSE` (`open/plugins/grok-repo-root/LICENSE`, copied
+ *  to `avive/hg-plugins` root) by composing `open/LICENSE-MIT` (substituting the configured
+ *  publisher name) and `open/LICENSE-APACHE` so GitHub and scanners recognize `MIT OR Apache-2.0`. */
+export function renderRepoRootLicense(publisherName: string): string {
+  const holder = publisherName.trim();
+  if (!holder || /[\r\n]/.test(holder)) {
+    throw new Error(`renderRepoRootLicense: invalid publisher_name "${publisherName}"`);
+  }
+  const mitRaw = readContainedRegularFile(OPEN_ROOT, "LICENSE-MIT", "open/LICENSE-MIT")
+    .toString("utf8")
+    .replace(/\r\n/g, "\n")
+    .trimEnd();
+  if (!mitRaw.includes(MIT_SOURCE_HOLDER)) {
+    throw new Error(
+      `open/LICENSE-MIT: expected copyright line "${MIT_SOURCE_HOLDER}" for publisher substitution`,
+    );
+  }
+  const mitParts = mitRaw.split(MIT_SOURCE_HOLDER);
+  if (mitParts.length !== 2) {
+    throw new Error(
+      `open/LICENSE-MIT: expected exactly one copyright line "${MIT_SOURCE_HOLDER}", found ${mitParts.length - 1}`,
+    );
+  }
+  const mit = `${mitParts[0]}Copyright (c) 2026 ${holder}${mitParts[1]}`;
+
+  const apache = readContainedRegularFile(OPEN_ROOT, "LICENSE-APACHE", "open/LICENSE-APACHE")
+    .toString("utf8")
+    .replace(/\r\n/g, "\n")
+    .replace(/^\n+/, "")
+    .trimEnd();
+  if (!apache.includes("Apache License") || !apache.includes("Version 2.0, January 2004")) {
+    throw new Error("open/LICENSE-APACHE: missing expected Apache License 2.0 header");
+  }
+
+  return `${[
+    "These plugins are licensed under either the MIT License or the Apache License,",
+    "Version 2.0, at your option (SPDX: MIT OR Apache-2.0). Both texts follow.",
+    "",
+    APACHE_SEPARATOR,
+    "",
+    mit,
+    "",
+    APACHE_SEPARATOR,
+    "",
+    apache,
+  ].join("\n")}\n`;
 }
