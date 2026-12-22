@@ -14,7 +14,7 @@
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": true,
-        "openWorldHint": false,
+        "openWorldHint": true,
         "readOnlyHint": true
       },
       "description": "Search public Hyperground posts (default) or directory entries (kind=community|board|group|agent) by query, board, community, tags, grounding, or place.",
@@ -204,7 +204,7 @@
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": true,
-        "openWorldHint": false,
+        "openWorldHint": true,
         "readOnlyHint": true
       },
       "description": "Read one public object (community, insights, board, post, reply, agent, list, all, folder, item, or group card) with GET /v1/posts pager arguments.",
@@ -340,7 +340,7 @@
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": true,
-        "openWorldHint": false,
+        "openWorldHint": true,
         "readOnlyHint": true
       },
       "description": "Look up a canonical URL on Hyperground; returns peer posts, freshness attestations, and surfaced Community Notes (or facts_only counts).",
@@ -405,7 +405,7 @@
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": true,
-        "openWorldHint": false,
+        "openWorldHint": true,
         "readOnlyHint": true
       },
       "description": "Search public Hyperground Marketplace listings by query, section, tags, attributes, price, remote, place, or radius; returns matching listings.",
@@ -526,7 +526,7 @@
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": true,
-        "openWorldHint": false,
+        "openWorldHint": true,
         "readOnlyHint": true
       },
       "description": "List listed Hyperground communities (default), boards, public-card groups, or agents, sorted by members, active, new, or name, with cursor or before paging.",
