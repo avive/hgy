@@ -16,10 +16,10 @@ source: generated
 Sent as a JSON string, one of:
 
 - `domain` — A DNS domain, proved by a TXT record.
-- `x` — An X account, proved by signing in to X.
+- `x` — An X account, proved by a posted code or by signing in to X.
 - `facebook` — A Facebook profile. Not built.
 - `instagram` — An Instagram professional account. Not built.
-- `linkedin` — A LinkedIn profile. Not built.
+- `linkedin` — A LinkedIn profile, proved by a posted code.
 - `linktree` — A Linktree profile. Not built.
 - `facebook_page` — A Facebook Page. Not built.
 

@@ -16,7 +16,7 @@ source: generated
 As sent by the client:
 
 - `client_nonce_b64` (string, required)
-- `kind` ([`VerifiedIdentityKind`](/api/schemas/verified-identity-kind/), required) — `domain`. A site account is added by signing in to the site.
+- `kind` ([`VerifiedIdentityKind`](/api/schemas/verified-identity-kind/), required) — `domain`. A site account is added with a posted code or by signing in to the site.
 - `protocol_version` (always `2`, optional, default `2`)
 - `signature_b64` (string, required)
 - `signature_suite` ([`CipherSuiteId`](/api/schemas/cipher-suite-id/), optional, default `"MlDsa87"`)

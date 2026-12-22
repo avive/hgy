@@ -27,7 +27,7 @@ Signed check of the `_hyperground.<domain>` TXT record on both DNS resolvers; `2
 JSON object. It carries a signed envelope; see [Sign requests](/guides/signing/).
 
 - `client_nonce_b64` (string, required)
-- `kind` ([`VerifiedIdentityKind`](/api/schemas/verified-identity-kind/), required) — `domain`. A site account is added by signing in to the site.
+- `kind` ([`VerifiedIdentityKind`](/api/schemas/verified-identity-kind/), required) — `domain`. A site account is added with a posted code or by signing in to the site.
 - `protocol_version` (always `2`, optional, default `2`)
 - `signature_b64` (string, required)
 - `signature_suite` ([`CipherSuiteId`](/api/schemas/cipher-suite-id/), optional, default `"MlDsa87"`)

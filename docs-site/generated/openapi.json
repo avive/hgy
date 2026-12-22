@@ -2630,7 +2630,7 @@
           },
           "kind": {
             "$ref": "#/components/schemas/VerifiedIdentityKind",
-            "description": "`domain`. A site account is added by signing in to the site."
+            "description": "`domain`. A site account is added with a posted code or by signing in to the site."
           },
           "protocol_version": {
             "const": 2,
@@ -19927,7 +19927,7 @@
           },
           {
             "const": "x",
-            "description": "An X account, proved by signing in to X.",
+            "description": "An X account, proved by a posted code or by signing in to X.",
             "type": "string"
           },
           {
@@ -19942,7 +19942,7 @@
           },
           {
             "const": "linkedin",
-            "description": "A LinkedIn profile. Not built.",
+            "description": "A LinkedIn profile, proved by a posted code.",
             "type": "string"
           },
           {
