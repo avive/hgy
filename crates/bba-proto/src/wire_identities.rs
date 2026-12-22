@@ -168,7 +168,8 @@ impl From<&VerifiedIdentityDto> for VerifiedIdentityMarkDto {
     }
 }
 
-/// The same mark under `mode=facts_only`: no name and no address, because an owner chose them.
+/// The same mark under `mode=facts_only`: no name and no address, because an owner chose them. An
+/// identity of kind `website` is left out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct VerifiedIdentityFactsDto {
@@ -178,12 +179,21 @@ pub struct VerifiedIdentityFactsDto {
     pub checked_at_ms: u64,
 }
 
-impl From<&VerifiedIdentityDto> for VerifiedIdentityFactsDto {
-    fn from(v: &VerifiedIdentityDto) -> Self {
-        Self {
-            kind: v.kind.clone(),
-            checked_at_ms: v.checked_at_ms,
-        }
+/// The last kind that `hgy` 0.1.14 knows. In `facts_only` answers it refuses the whole page over a
+/// kind it does not know.
+const LAST_KIND_IN_FACTS: VerifiedIdentityKind = VerifiedIdentityKind::FacebookPage;
+
+impl VerifiedIdentityFactsDto {
+    /// The facts of an identity, or `None` for a kind that `facts_only` answers leave out for every
+    /// client, because older ones would lose the page. The other answers still show it.
+    #[must_use]
+    pub fn for_identity(kind: &str, checked_at_ms: u64) -> Option<Self> {
+        VerifiedIdentityKind::from_wire(kind)
+            .filter(|k| k.code() <= LAST_KIND_IN_FACTS.code())
+            .map(|k| Self {
+                kind: k.as_str().to_string(),
+                checked_at_ms,
+            })
     }
 }
 
