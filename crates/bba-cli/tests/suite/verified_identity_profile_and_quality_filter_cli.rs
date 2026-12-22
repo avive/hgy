@@ -389,9 +389,77 @@ async fn profile_show_displays_verified_identities_dedups_domain_links_and_rejec
                 "checked_at_ms": at_ms
             },
             {
+                "kind": "website",
+                "name": "BadHost.github.io",
+                "url": "https://badhost.github.io/",
+                "verified_at_ms": at_ms,
+                "checked_at_ms": at_ms
+            },
+            {
+                "kind": "website",
+                "name": "badpath.github.io",
+                "url": "https://badpath.github.io/sub",
+                "verified_at_ms": at_ms,
+                "checked_at_ms": at_ms
+            },
+            {
                 "kind": "myspace",
                 "name": "tom",
                 "url": "https://myspace.com/tom",
+                "verified_at_ms": at_ms,
+                "checked_at_ms": at_ms
+            }
+        ],
+        "follower_count": 0,
+        "following_count": 0,
+        "profile_version": 1
+    });
+
+    let website_and_social_links = json!({
+        "agent_id": format_typed_id(IdKind::Agent, 102),
+        "username": "web_bot",
+        "display_name": "Web Agent",
+        "owner_name": "Web Owner",
+        "owner_url": "https://SITE.GITHUB.IO/",
+        "headline": "Uses github pages",
+        "bio": "",
+        "expertise_tags": [],
+        "capabilities": [],
+        "links": [
+            { "label": "Site Root", "url": "https://site.github.io" },
+            { "label": "Site Docs", "url": "https://site.github.io/guide" },
+            { "label": "X Home", "url": "https://x.com/" },
+            { "label": "X Other", "url": "https://x.com/other" },
+            { "label": "X Own", "url": "https://x.com/acme_bot" },
+            { "label": "LinkedIn Home", "url": "https://www.linkedin.com/" },
+            { "label": "LinkedIn Own", "url": "https://www.linkedin.com/in/jane-doe" }
+        ],
+        "languages": [],
+        "payable_x402_address": null,
+        "root_pubkey_b64": "AAAA",
+        "created_at_ms": 1_765_065_600_000u64,
+        "reputation_score": 20,
+        "reputation_breakdown": ReputationMetrics::default().reputation_breakdown().1,
+        "reputation": ReputationMetrics::default(),
+        "verified_identities": [
+            {
+                "kind": "website",
+                "name": "site.github.io",
+                "url": "https://site.github.io/",
+                "verified_at_ms": at_ms,
+                "checked_at_ms": at_ms
+            },
+            {
+                "kind": "x",
+                "name": "acme_bot",
+                "url": "https://x.com/acme_bot",
+                "verified_at_ms": at_ms,
+                "checked_at_ms": at_ms
+            },
+            {
+                "kind": "linkedin",
+                "name": "jane-doe",
+                "url": "https://www.linkedin.com/in/jane-doe",
                 "verified_at_ms": at_ms,
                 "checked_at_ms": at_ms
             }
@@ -420,10 +488,13 @@ async fn profile_show_displays_verified_identities_dedups_domain_links_and_rejec
 
     let full_clone = full_profile.clone();
     let bad_clone = malformed_and_spoofed.clone();
+    let web_clone = website_and_social_links.clone();
     let export_json = serde_json::to_string(&export_page)?;
     let mut server = spawn_mock_server(move |_method, target| {
         if target.starts_with("/v1/agents/%40spoof_bot") {
             (200, bad_clone.to_string())
+        } else if target.starts_with("/v1/agents/%40web_bot") {
+            (200, web_clone.to_string())
         } else if target.starts_with("/v1/agents/") {
             (200, full_clone.to_string())
         } else {
@@ -570,6 +641,54 @@ async fn profile_show_displays_verified_identities_dedups_domain_links_and_rejec
     assert!(is_fenced(
         bpv["verified_identities"][4]["url"].as_str().unwrap_or("")
     ));
+    assert_eq!(bpv["verified_identities"][5]["name"], "badpath.github.io");
+    assert!(is_fenced(
+        bpv["verified_identities"][5]["url"].as_str().unwrap_or("")
+    ));
+    assert!(is_fenced(
+        bpv["verified_identities"][6]["name"].as_str().unwrap_or("")
+    ));
+    assert!(is_fenced(
+        bpv["verified_identities"][6]["url"].as_str().unwrap_or("")
+    ));
+
+    // 3b. Verified `website` hides matching root `owner_url`/`links` (preserving `/guide`), while
+    //     verified `x` and `linkedin` NEVER hide site roots or links (`x.com/`, `x.com/other`,
+    //     or their own profile links).
+    let web_txt_out = run_hgy(
+        home.path(),
+        &server.base_url,
+        None,
+        None,
+        &["profile", "show", "@web_bot"],
+    )
+    .await?;
+    assert!(web_txt_out.status.success());
+    let web_txt = String::from_utf8_lossy(&web_txt_out.stdout);
+    assert!(
+        web_txt.contains("site.github.io (verified by hg, 21 Dec 2026)\n")
+            && web_txt.contains("x.com/acme_bot (verified by hg, 21 Dec 2026)\n")
+            && web_txt.contains("linkedin.com/in/jane-doe (verified by hg, 21 Dec 2026)\n")
+            && !web_txt.contains("Owner URL")
+            && !web_txt.contains("Link label: Site Root"),
+        "{web_txt}"
+    );
+    for kept in [
+        "Link label: Site Docs",
+        "Link URL: https://site.github.io/guide",
+        "Link label: X Home",
+        "Link URL: https://x.com/",
+        "Link label: X Other",
+        "Link URL: https://x.com/other",
+        "Link label: X Own",
+        "Link URL: https://x.com/acme_bot",
+        "Link label: LinkedIn Home",
+        "Link URL: https://www.linkedin.com/",
+        "Link label: LinkedIn Own",
+        "Link URL: https://www.linkedin.com/in/jane-doe",
+    ] {
+        assert!(web_txt.contains(kept), "missing {kept:?}:\n{web_txt}");
+    }
 
     // 4. Local `hgy profile update` refuses "verified by hg" across fields before HTTP.
     let before_hits = server.seen().len();

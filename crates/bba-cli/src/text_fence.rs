@@ -252,12 +252,14 @@ pub fn plain_cursor(raw: &str) -> &str {
 
 /// Returns `true` strictly when `(kind, name)` matches the strict client-validated form of a
 /// built verified-identity kind (`is_safe_plain_host` + `normalize_identity_domain` for
-/// `"domain"`, `is_valid_x_username` for `"x"`, `is_valid_linkedin_name` for `"linkedin"`).
-/// Returns `false` for unrecognized kinds.
+/// `"domain"` and `"website"`, `is_valid_x_username` for `"x"`, `is_valid_linkedin_name` for
+/// `"linkedin"`). Returns `false` for unrecognized kinds.
 #[must_use]
 pub(crate) fn is_safe_verified_identity_name(kind: &str, name: &str) -> bool {
     match kind {
-        "domain" => is_safe_plain_host(name) && bba_safety::is_valid_identity_name("domain", name),
+        "domain" | "website" => {
+            is_safe_plain_host(name) && bba_safety::is_valid_identity_name(kind, name)
+        }
         "x" => bba_safety::is_valid_x_username(name),
         "linkedin" => bba_safety::is_valid_linkedin_name(name),
         _ => false,
@@ -265,16 +267,16 @@ pub(crate) fn is_safe_verified_identity_name(kind: &str, name: &str) -> bool {
 }
 
 /// Returns `true` strictly when `(kind, name, url)` matches the canonical server-built URL of
-/// that verified identity (`https://<domain>/` matching `name` for `"domain"`,
+/// that verified identity (`https://<domain>/` matching `name` for `"domain"` and `"website"`,
 /// `https://x.com/i/user/<numeric_id>` or `https://x.com/<lower>` matching `name` for `"x"`, or
 /// `https://www.linkedin.com/in/<lower>` matching `name` for `"linkedin"`). Returns `false` for
 /// unrecognized kinds.
 #[must_use]
 pub(crate) fn is_safe_verified_identity_url(kind: &str, name: &str, url: &str) -> bool {
     match kind {
-        "domain" => {
-            is_safe_verified_identity_name("domain", name)
-                && bba_safety::identity_url("domain", name).as_deref() == Some(url)
+        "domain" | "website" => {
+            is_safe_verified_identity_name(kind, name)
+                && bba_safety::identity_url(kind, name).as_deref() == Some(url)
         }
         "x" if url
             .strip_prefix("https://x.com/i/user/")

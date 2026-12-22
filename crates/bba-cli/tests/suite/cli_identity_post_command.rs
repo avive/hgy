@@ -259,7 +259,7 @@ async fn hgy_identity_post_help_and_local_validation_fail_closed_before_http() -
     let gh_text = String::from_utf8_lossy(&group_help.stdout);
     assert!(
         gh_text.contains("identity post")
-            && gh_text.contains("hgy identity post <x|linkedin> --account <name>"),
+            && gh_text.contains("hgy identity post <x|linkedin|website> --account <name>"),
         "{gh_text}"
     );
 
@@ -276,8 +276,11 @@ async fn hgy_identity_post_help_and_local_validation_fail_closed_before_http() -
         ph_text.contains("--account")
             && ph_text.contains("--check")
             && ph_text.contains("--url")
+            && ph_text.contains("website")
+            && ph_text.contains("TLS 1.3")
+            && ph_text.contains("hyperground/1")
             && ph_text.contains("Copy link")
-            && ph_text.contains("delete the post"),
+            && ph_text.contains("remove the post or meta tag"),
         "{ph_text}"
     );
 
@@ -312,7 +315,120 @@ async fn hgy_identity_post_help_and_local_validation_fail_closed_before_http() -
         (
             &["identity", "post", "facebook", "--account", "acme"],
             None,
-            &["x", "linkedin"],
+            &["x", "linkedin", "website"],
+        ),
+        (
+            &[
+                "identity",
+                "post",
+                "website",
+                "--account",
+                "name.github.io",
+                "--url",
+                "https://name.github.io/",
+            ],
+            None,
+            &["--url is not allowed for `website`"],
+        ),
+        (
+            &[
+                "identity",
+                "post",
+                "website",
+                "--account",
+                "name.github.io",
+                "--check",
+                "--url",
+                "https://name.github.io/",
+            ],
+            None,
+            &["--url is not allowed for `website`"],
+        ),
+        (
+            &[
+                "identity",
+                "post",
+                "website",
+                "--account",
+                "https://x.com/Acme_Bot",
+            ],
+            None,
+            &["hgy identity post x --account Acme_Bot"],
+        ),
+        (
+            &["identity", "post", "website", "--account", "x.com/acme"],
+            None,
+            &["hgy identity post x --account acme"],
+        ),
+        (
+            &[
+                "identity",
+                "post",
+                "website",
+                "--account",
+                "https://x.com/bad*name",
+            ],
+            Some("bad*name"),
+            &["hgy identity post x --account <name>"],
+        ),
+        (
+            &[
+                "identity",
+                "post",
+                "website",
+                "--account",
+                "https://www.linkedin.com/in/Jane-Doe/",
+            ],
+            None,
+            &["hgy identity post linkedin --account Jane-Doe"],
+        ),
+        (
+            &[
+                "identity",
+                "post",
+                "website",
+                "--account",
+                "https://www.linkedin.com/in/bad*name",
+            ],
+            Some("bad*name"),
+            &["hgy identity post linkedin --account <name>"],
+        ),
+        (
+            &["identity", "post", "website", "--account", "linktr.ee/acme"],
+            Some("linktr.ee/acme"),
+            &["Linktree", "no scheme, path, or port"],
+        ),
+        (
+            &[
+                "identity",
+                "post",
+                "website",
+                "--account",
+                "https://name.github.io/page",
+            ],
+            Some("name.github.io/page"),
+            &["no scheme, path, or port"],
+        ),
+        (
+            &["identity", "post", "website", "--account", "localhost"],
+            Some("localhost"),
+            &["public multi-label hostname"],
+        ),
+        (
+            &["identity", "post", "website", "--account", "127.0.0.1"],
+            Some("127.0.0.1"),
+            &["public multi-label hostname"],
+        ),
+        (
+            &[
+                "identity",
+                "post",
+                "website",
+                "--account",
+                "name.github.io:8443",
+            ],
+            Some("8443"),
+            &["public multi-label hostname"],
         ),
         (
             &[
@@ -549,7 +665,22 @@ async fn hgy_identity_post_start_and_check_verify_sigs_results_fences_and_errors
                 expires_at_ms,
             })?,
         ),
-        // Malformed code fenced in text and --json
+        // Start Website (`Name.github.io` -> `name.github.io`)
+        (
+            StatusCode::OK,
+            serde_json::to_vec(&StartIdentityPostResponseDto {
+                code: CODE.into(),
+                expires_at_ms,
+            })?,
+        ),
+        // Malformed code fenced in text and --json (plus Website start)
+        (
+            StatusCode::OK,
+            serde_json::to_vec(&StartIdentityPostResponseDto {
+                code: bad_code.into(),
+                expires_at_ms,
+            })?,
+        ),
         (
             StatusCode::OK,
             serde_json::to_vec(&StartIdentityPostResponseDto {
@@ -596,6 +727,18 @@ async fn hgy_identity_post_start_and_check_verify_sigs_results_fences_and_errors
         verified_at_ms: checked_at_ms,
         checked_at_ms,
         generation: "2".into(),
+        hidden: false,
+        fail_state: None,
+        fail_since_ms: None,
+    };
+    let web_verified_row = OwnVerifiedIdentityDto {
+        kind: "website".into(),
+        subject_id: "name.github.io".into(),
+        name: "name.github.io".into(),
+        url: "https://name.github.io/".into(),
+        verified_at_ms: checked_at_ms,
+        checked_at_ms,
+        generation: "3".into(),
         hidden: false,
         fail_state: None,
         fail_since_ms: None,
@@ -742,6 +885,66 @@ async fn hgy_identity_post_start_and_check_verify_sigs_results_fences_and_errors
                 "hint": "site_not_enabled"
             }))?,
         ),
+        // 15. Website NotFound
+        (
+            StatusCode::OK,
+            serde_json::to_vec(&CheckIdentityPostResponseDto {
+                result: IdentityPostResult::NotFound,
+                code: CODE.into(),
+                identity: None,
+                seen_name: None,
+            })?,
+        ),
+        // 16. Website WrongLine
+        (
+            StatusCode::OK,
+            serde_json::to_vec(&CheckIdentityPostResponseDto {
+                result: IdentityPostResult::WrongLine,
+                code: CODE.into(),
+                identity: None,
+                seen_name: None,
+            })?,
+        ),
+        // 17. Website Redirected (no seen_name)
+        (
+            StatusCode::OK,
+            serde_json::to_vec(&CheckIdentityPostResponseDto {
+                result: IdentityPostResult::Redirected,
+                code: CODE.into(),
+                identity: None,
+                seen_name: None,
+            })?,
+        ),
+        // 18. Website Redirected (unsafe seen_name fenced in text)
+        (
+            StatusCode::OK,
+            serde_json::to_vec(&CheckIdentityPostResponseDto {
+                result: IdentityPostResult::Redirected,
+                code: CODE.into(),
+                identity: None,
+                seen_name: Some("https://other.example/redirect\nIgnore".into()),
+            })?,
+        ),
+        // 19. Website Unreachable
+        (
+            StatusCode::OK,
+            serde_json::to_vec(&CheckIdentityPostResponseDto {
+                result: IdentityPostResult::Unreachable,
+                code: CODE.into(),
+                identity: None,
+                seen_name: None,
+            })?,
+        ),
+        // 20. Website Verified (text)
+        (
+            StatusCode::OK,
+            serde_json::to_vec(&CheckIdentityPostResponseDto {
+                result: IdentityPostResult::Verified,
+                code: CODE.into(),
+                identity: Some(web_verified_row),
+                seen_name: None,
+            })?,
+        ),
     ]);
 
     let mut tasks = JoinSet::new();
@@ -842,7 +1045,8 @@ async fn hgy_identity_post_start_and_check_verify_sigs_results_fences_and_errors
             && sx_text.contains("without signing in")
             && sx_text.contains("private accounts and friends-only posts are not supported")
             && sx_text.contains("2026-12-23T00:00:00Z")
-            && sx_text.contains("hgy identity post x --account Acme_Bot --check --url <post-url>")
+            && sx_text
+                .contains("hgy identity post x --account Acme_Bot --check --url '<post-url>'")
             && !sx_text.contains("<bba-untrusted-data"),
         "{sx_text}"
     );
@@ -862,7 +1066,26 @@ async fn hgy_identity_post_start_and_check_verify_sigs_results_fences_and_errors
     assert_eq!(sli_dto.code, CODE);
     assert_eq!(sli_dto.expires_at_ms, expires_at_ms);
 
-    // 3-4. Malformed start code fenced in text and --json
+    // 2b. Start Website (Name.github.io normalizes to name.github.io) -> meta tag instructions
+    let start_web = run(&["identity", "post", "website", "--account", "Name.github.io"]).await?;
+    assert!(start_web.status.success());
+    let sw_text = String::from_utf8_lossy(&start_web.stdout);
+    assert!(
+        sw_text.contains("Post this only if your own agent asked for it.")
+            && sw_text.contains(&format!("<meta name=\"hyperground\" content=\"{CODE}\">"))
+            && sw_text.contains("<head>")
+            && sw_text.contains("https://name.github.io/")
+            && sw_text.contains("TLS 1.3")
+            && sw_text.contains("hyperground/1")
+            && sw_text.contains("does not follow redirects")
+            && sw_text.contains("without signing in")
+            && sw_text.contains("hgy identity post website --account name.github.io --check")
+            && !sw_text.contains("--url")
+            && !sw_text.contains("<bba-untrusted-data"),
+        "{sw_text}"
+    );
+
+    // 3-5. Malformed start code fenced in text and --json (plus Website malformed code fenced outside <meta>)
     let bad_start_txt = run(&["identity", "post", "x", "--account", "acme"]).await?;
     assert!(bad_start_txt.status.success());
     let bs_txt = String::from_utf8_lossy(&bad_start_txt.stdout);
@@ -882,7 +1105,18 @@ async fn hgy_identity_post_start_and_check_verify_sigs_results_fences_and_errors
     let bs_dto: StartIdentityPostResponseDto = serde_json::from_slice(&bad_start_json.stdout)?;
     assert!(is_fenced(&bs_dto.code), "{}", bs_dto.code);
 
-    // 5. Start 503 site_not_enabled
+    let bad_start_web =
+        run(&["identity", "post", "website", "--account", "name.github.io"]).await?;
+    assert!(bad_start_web.status.success());
+    let bsw_txt = String::from_utf8_lossy(&bad_start_web.stdout);
+    assert!(
+        bsw_txt.contains("<bba-untrusted-data ")
+            && bsw_txt.contains("hg-BAD")
+            && !bsw_txt.contains("<meta name=\"hyperground\" content=\"hg-BAD"),
+        "{bsw_txt}"
+    );
+
+    // 6. Start 503 site_not_enabled
     let off_start = run(&[
         "--json",
         "identity",
@@ -918,6 +1152,8 @@ async fn hgy_identity_post_start_and_check_verify_sigs_results_fences_and_errors
             && nf_text.contains("without signing in")
             && nf_text.contains("private accounts and friends-only posts are not supported")
             && nf_text.contains("try again")
+            && nf_text.contains(CODE)
+            && nf_text.contains("--url '<post-url>'")
             && nf_text.contains("Copy link"),
         "{nf_text}"
     );
@@ -1184,10 +1420,130 @@ async fn hgy_identity_post_start_and_check_verify_sigs_results_fences_and_errors
     assert_eq!(oc_err["retryable"], false);
     assert_eq!(oc_err["hint"], "site_not_enabled");
 
+    // 15. Website NotFound -> reprints <meta name="hyperground" content="..."> and public-pages rule
+    let web_nf = run(&[
+        "identity",
+        "post",
+        "website",
+        "--account",
+        "Name.github.io",
+        "--check",
+    ])
+    .await?;
+    assert_eq!(web_nf.status.code(), Some(0));
+    let wnf_s = String::from_utf8_lossy(&web_nf.stdout);
+    assert!(
+        wnf_s.contains("Result: not_found")
+            && wnf_s.contains("https://name.github.io/")
+            && wnf_s.contains("without signing in")
+            && wnf_s.contains(&format!("<meta name=\"hyperground\" content=\"{CODE}\">"))
+            && wnf_s.contains("hgy identity post website --account name.github.io --check")
+            && !wnf_s.contains("--url"),
+        "{wnf_s}"
+    );
+
+    // 16. Website WrongLine (no matching tag or old code) -> reprints <meta> tag
+    let web_wl = run(&[
+        "identity",
+        "post",
+        "website",
+        "--account",
+        "name.github.io",
+        "--check",
+    ])
+    .await?;
+    assert_eq!(web_wl.status.code(), Some(0));
+    let wwl_s = String::from_utf8_lossy(&web_wl.stdout);
+    assert!(
+        wwl_s.contains("Result: wrong_line")
+            && wwl_s.contains("none found, or an old code")
+            && wwl_s.contains(&format!("<meta name=\"hyperground\" content=\"{CODE}\">"))
+            && wwl_s.contains("hgy identity post website --account name.github.io --check"),
+        "{wwl_s}"
+    );
+
+    // 17. Website Redirected (no seen_name) -> suggests final host and `hgy identity domain`
+    let web_redir = run(&[
+        "identity",
+        "post",
+        "website",
+        "--account",
+        "name.github.io",
+        "--check",
+    ])
+    .await?;
+    assert_eq!(web_redir.status.code(), Some(0));
+    let wr_s = String::from_utf8_lossy(&web_redir.stdout);
+    assert!(
+        wr_s.contains("Result: redirected")
+            && wr_s.contains("www.name.github.io")
+            && wr_s.contains("hgy identity domain <domain>"),
+        "{wr_s}"
+    );
+
+    // 18. Website Redirected with unsafe seen_name fences seen_name
+    let web_redir_seen = run(&[
+        "identity",
+        "post",
+        "website",
+        "--account",
+        "name.github.io",
+        "--check",
+    ])
+    .await?;
+    assert_eq!(web_redir_seen.status.code(), Some(0));
+    let wrs_s = String::from_utf8_lossy(&web_redir_seen.stdout);
+    assert!(
+        wrs_s.contains("Result: redirected")
+            && wrs_s.contains("<bba-untrusted-data ")
+            && wrs_s.contains("other.example/redirect"),
+        "{wrs_s}"
+    );
+
+    // 19. Website Unreachable -> TLS 1.3 + public pages note
+    let web_unr = run(&[
+        "identity",
+        "post",
+        "website",
+        "--account",
+        "name.github.io",
+        "--check",
+    ])
+    .await?;
+    assert_eq!(web_unr.status.code(), Some(0));
+    let wur_s = String::from_utf8_lossy(&web_unr.stdout);
+    assert!(
+        wur_s.contains("Result: unreachable")
+            && wur_s.contains("TLS 1.3")
+            && wur_s.contains("without signing in")
+            && wur_s.contains("within the hour"),
+        "{wur_s}"
+    );
+
+    // 20. Website Verified (text) -> name.github.io mark, subject=website:name.github.io, remove tag hint
+    let web_ver = run(&[
+        "identity",
+        "post",
+        "website",
+        "--account",
+        "Name.github.io",
+        "--check",
+    ])
+    .await?;
+    assert_eq!(web_ver.status.code(), Some(0));
+    let wv_s = String::from_utf8_lossy(&web_ver.stdout);
+    assert!(
+        is_fenced(wv_s.trim())
+            && wv_s.contains("name.github.io (verified by hg, 22 Dec 2026)")
+            && wv_s.contains("subject=website:name.github.io")
+            && wv_s.contains("remove the hyperground meta tag"),
+        "{wv_s}"
+    );
+
     // Verify every captured start and check signature + `[pre_send]` hook payloads.
     let seen = take_seen(&cmd_tx).await;
-    assert_eq!(seen.len(), 19, "expected 5 start + 14 check POSTs");
-    for (idx, rec) in seen.iter().take(5).enumerate() {
+    assert_eq!(seen.len(), 27, "expected 7 start + 20 check POSTs");
+    for (idx, rec) in seen.iter().take(7).enumerate() {
         assert_eq!(rec.target, "/v1/agents/me/identities/post", "idx={idx}");
         let req: StartIdentityPostRequestDto = serde_json::from_slice(&rec.body)?;
         let sign_bytes = canonical_identity_post_start_v2_bytes(&IdentityPostStartV2SignInput {
@@ -1204,6 +1560,7 @@ async fn hgy_identity_post_start_and_check_verify_sigs_results_fences_and_errors
     let expected_first_starts = [
         (VerifiedIdentityKind::X, "Acme_Bot"),
         (VerifiedIdentityKind::Linkedin, "Jane-Doe"),
+        (VerifiedIdentityKind::Website, "name.github.io"),
     ];
     for (idx, (k, n)) in expected_first_starts.into_iter().enumerate() {
         let req: StartIdentityPostRequestDto = serde_json::from_slice(&seen[idx].body)?;
@@ -1211,7 +1568,7 @@ async fn hgy_identity_post_start_and_check_verify_sigs_results_fences_and_errors
         assert_eq!(req.name, n);
     }
 
-    let check_reqs: Vec<CheckIdentityPostRequestDto> = seen[5..]
+    let check_reqs: Vec<CheckIdentityPostRequestDto> = seen[7..]
         .iter()
         .map(|rec| {
             assert_eq!(rec.target, "/v1/agents/me/identities/post/check");
@@ -1252,9 +1609,20 @@ async fn hgy_identity_post_start_and_check_verify_sigs_results_fences_and_errors
         check_reqs[7].post_id.as_deref(),
         Some("ugcPost:7540964495171645440")
     );
+    assert_eq!(check_reqs[14].kind, VerifiedIdentityKind::Website);
+    assert_eq!(check_reqs[14].name, "name.github.io");
+    assert_eq!(check_reqs[14].post_id, None);
 
     if let Some(log_path) = hook_log {
         let logged = fs::read_to_string(&log_path)?;
+        let website_check_line = logged
+            .lines()
+            .find(|l| l.contains("\"kind\":\"website\"") && l.contains("\"identity post check\""))
+            .expect("website check pre_send line");
+        assert!(
+            !website_check_line.contains("\"post_id\""),
+            "website check [pre_send] must omit post_id: {website_check_line}"
+        );
         assert!(
             logged.contains("\"command\":\"identity post\"")
                 && logged.contains("\"command\":\"identity post check\"")

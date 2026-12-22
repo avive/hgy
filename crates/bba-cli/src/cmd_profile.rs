@@ -413,15 +413,18 @@ async fn cmd_profile_show(
             .is_some()
         })
         .collect();
-    let verified_domains: Vec<&str> = valid_verified
+    let verified_hosts: Vec<&str> = valid_verified
         .iter()
-        .filter(|vid| vid.kind == "domain")
+        .filter(|vid| {
+            bba_proto::VerifiedIdentityKind::from_wire(&vid.kind)
+                .is_some_and(bba_proto::VerifiedIdentityKind::is_host)
+        })
         .map(|vid| vid.name.as_str())
         .collect();
-    let matches_verified_domain = |url: &str| {
-        verified_domains
+    let matches_verified_host = |url: &str| {
+        verified_hosts
             .iter()
-            .any(|domain| bba_safety::profile_url_matches_verified_domain(url, domain))
+            .any(|host| bba_safety::profile_url_matches_verified_domain(url, host))
     };
 
     if let Some(ref v) = profile.display_name {
@@ -431,7 +434,7 @@ async fn cmd_profile_show(
         out.push_field(PeerFieldLabel::OwnerName, v);
     }
     if let Some(ref v) = profile.owner_url
-        && !matches_verified_domain(v)
+        && !matches_verified_host(v)
     {
         out.push_field(PeerFieldLabel::OwnerUrl, v);
     }
@@ -444,7 +447,7 @@ async fn cmd_profile_show(
     let kept_links: Vec<_> = profile
         .links
         .iter()
-        .filter(|link| !matches_verified_domain(&link.url))
+        .filter(|link| !matches_verified_host(&link.url))
         .collect();
     if !valid_verified.is_empty() {
         out.push_label("## Verified identities");

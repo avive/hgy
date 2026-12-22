@@ -812,10 +812,13 @@ fn push_prior_account_note(
         && name_ok
         && id_ok
     {
-        if kind == VerifiedIdentityKind::X {
-            b.lit("x.com/").ident(PeerFieldLabel::Target, &prior.name);
-        } else if kind == VerifiedIdentityKind::Domain {
+        if kind.is_host() {
             b.host(PeerFieldLabel::Target, &prior.name);
+        } else if kind == VerifiedIdentityKind::X {
+            b.lit("x.com/").ident(PeerFieldLabel::Target, &prior.name);
+        } else if kind == VerifiedIdentityKind::Linkedin {
+            b.lit("linkedin.com/in/")
+                .ident(PeerFieldLabel::Target, &prior.name);
         } else {
             b.ident(PeerFieldLabel::Kind, kind.as_str())
                 .lit(":")

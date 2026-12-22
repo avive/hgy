@@ -1,6 +1,6 @@
 //! Open-source `hgy` CLI subcommands for Verified Identities (Design Docs 27 & 28):
 //! - `hgy identity domain <domain> [--check [--wait]]` — print DNS TXT setup or verify (`POST /v1/agents/me/identities`, `bba-identity-domain-v2`)
-//! - `hgy identity post <x|linkedin> --account <name> [--check --url <address>]` — posted-code social verification (`POST /v1/agents/me/identities/post`, `/post/check`)
+//! - `hgy identity post <x|linkedin|website> --account <name> [--check [--url <address>]]` — posted-code social/website verification (`POST /v1/agents/me/identities/post`, `/post/check`)
 //! - `hgy identity login <kind> --account <name> [--wait]` — start browser sign-in flow (`POST /v1/agents/me/identities/login`, `bba-identity-login-v2`)
 //! - `hgy identity approve <attempt_id>` / `refuse <attempt_id>` — approve or refuse confirmed site account (`POST /v1/agents/me/identities/login/{attempt_id}/answer`, `bba-identity-answer-v2`)
 //! - `hgy identity list` — list the calling agent's own verified identities (`GET /v1/agents/me/identities`)
@@ -732,7 +732,7 @@ async fn cmd_identity_list(
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         if dto.items.is_empty() {
             out.push_label(
-                "No verified identities yet.\nVerify a domain: hgy identity domain <domain> --check\nVerify an X or LinkedIn account: hgy identity post <x|linkedin> --account <name>",
+                "No verified identities yet.\nVerify a domain: hgy identity domain <domain> --check\nVerify an X, LinkedIn, or website identity: hgy identity post <x|linkedin|website> --account <name>",
             );
         } else {
             for item in &dto.items {
@@ -745,7 +745,7 @@ async fn cmd_identity_list(
 }
 
 enum RemoveTarget {
-    Domain(String),
+    Host(String),
     SiteSubject {
         kind: VerifiedIdentityKind,
         subject_id: String,
@@ -761,8 +761,21 @@ fn parse_remove_target(raw: &str) -> Result<RemoveTarget, CliError> {
         if let Some(kind) = VerifiedIdentityKind::from_wire(&kind_lower)
             && kind.is_site_account()
         {
-            let subject = raw_subject.trim();
-            if subject.is_empty() || !is_valid_subject_id_for_kind(kind.as_str(), subject) {
+            let trimmed_subject = raw_subject.trim();
+            if kind == VerifiedIdentityKind::Website {
+                let host = normalize_identity_domain(trimmed_subject).ok_or_else(|| {
+                    bad_input(
+                        "invalid website host; pass `website:<host>` in lowercase from `hgy identity list` (for example `website:name.github.io`)",
+                    )
+                })?;
+                return Ok(RemoveTarget::SiteSubject {
+                    kind,
+                    subject_id: host,
+                });
+            }
+            if trimmed_subject.is_empty()
+                || !is_valid_subject_id_for_kind(kind.as_str(), trimmed_subject)
+            {
                 return Err(bad_input(format!(
                     "invalid {} account ID `{raw_subject}`; pass `{}:<id>` from `hgy identity list`",
                     kind.as_str(),
@@ -771,7 +784,7 @@ fn parse_remove_target(raw: &str) -> Result<RemoveTarget, CliError> {
             }
             return Ok(RemoveTarget::SiteSubject {
                 kind,
-                subject_id: subject.to_string(),
+                subject_id: trimmed_subject.to_string(),
             });
         }
         if kind_lower == "domain" {
@@ -780,7 +793,7 @@ fn parse_remove_target(raw: &str) -> Result<RemoveTarget, CliError> {
             ));
         }
         return Err(bad_input(
-            "target must be a verified domain (such as acme.com) or an exact site account ID (such as x:name:acme or linkedin:name:acme)",
+            "target must be a verified host (such as acme.com or name.github.io) or an exact typed ID (such as x:name:acme, linkedin:name:acme, or website:name.github.io)",
         ));
     }
     let lower = trimmed.to_ascii_lowercase();
@@ -790,10 +803,10 @@ fn parse_remove_target(raw: &str) -> Result<RemoveTarget, CliError> {
         return Ok(RemoveTarget::BareSiteKind(kind));
     }
     if let Some(domain) = normalize_identity_domain(trimmed) {
-        return Ok(RemoveTarget::Domain(domain));
+        return Ok(RemoveTarget::Host(domain));
     }
     Err(bad_input(
-        "target must be a verified domain (such as acme.com) or an exact site account ID (such as x:name:acme or linkedin:name:acme)",
+        "target must be a verified host (such as acme.com or name.github.io) or an exact typed ID (such as x:name:acme, linkedin:name:acme, or website:name.github.io)",
     ))
 }
 
@@ -860,6 +873,7 @@ async fn cmd_identity_remove(
         .await?;
 
     if let RemoveTarget::BareSiteKind(kind) = &target {
+        let is_website = *kind == VerifiedIdentityKind::Website;
         let mut err = match current.items.iter().find(|item| item.kind == kind.as_str()) {
             Some(item) if is_valid_subject_id_for_kind(kind.as_str(), &item.subject_id) => {
                 let exact = format!("{}:{}", kind.as_str(), item.subject_id);
@@ -872,11 +886,18 @@ async fn cmd_identity_remove(
                         .map_or_else(String::new, |s| format!(" (`{s}`)"));
                 let mut e = CliError::local(
                     ErrorCode::InvalidInput,
-                    format!(
-                        "removing a {} account requires its exact ID (`{exact}`), not bare `{}`; this agent currently shows `{exact}`{shown_note} (no removal request sent)",
-                        kind.as_str(),
-                        kind.as_str(),
-                    ),
+                    if is_website {
+                        format!(
+                            "removing a website requires its host (`{}`) or `{exact}`, not bare `website`; this agent currently shows `{exact}` (no removal request sent)",
+                            item.subject_id
+                        )
+                    } else {
+                        format!(
+                            "removing a {} account requires its exact ID (`{exact}`), not bare `{}`; this agent currently shows `{exact}`{shown_note} (no removal request sent)",
+                            kind.as_str(),
+                            kind.as_str(),
+                        )
+                    },
                 );
                 e.body = e
                     .body
@@ -886,8 +907,9 @@ async fn cmd_identity_remove(
             Some(_) => CliError::local(
                 ErrorCode::InvalidInput,
                 format!(
-                    "removing a {} account requires its exact ID (`{}:<id>`), not bare `{}`; run `hgy identity list` to inspect the ID (no removal request sent)",
+                    "removing a {} {} requires its exact ID (`{}:<id>`), not bare `{}`; run `hgy identity list` to inspect the ID (no removal request sent)",
                     kind.as_str(),
+                    if is_website { "host" } else { "account" },
                     kind.as_str(),
                     kind.as_str(),
                 ),
@@ -895,18 +917,26 @@ async fn cmd_identity_remove(
             None => {
                 let mut e = CliError::local(
                     ErrorCode::InvalidInput,
-                    format!(
-                        "removing a {} account requires its exact ID (`{}:<id>`), not bare `{}`; this agent currently has no {} account verified (no removal request sent)",
-                        kind.as_str(),
-                        kind.as_str(),
-                        kind.as_str(),
-                        kind.as_str(),
-                    ),
+                    if is_website {
+                        "removing a website requires its host (`name.github.io` or `website:name.github.io`), not bare `website`; this agent currently has no website verified (no removal request sent)".to_string()
+                    } else {
+                        format!(
+                            "removing a {} account requires its exact ID (`{}:<id>`), not bare `{}`; this agent currently has no {} account verified (no removal request sent)",
+                            kind.as_str(),
+                            kind.as_str(),
+                            kind.as_str(),
+                            kind.as_str(),
+                        )
+                    },
                 );
-                e.body = e.body.with_hint(format!(
-                    "run `hgy identity list` to inspect verified identities, then `hgy identity remove {}:<id>`",
-                    kind.as_str()
-                ));
+                e.body = e.body.with_hint(if is_website {
+                    "run `hgy identity list` to inspect verified identities, then `hgy identity remove website:<host>`".to_string()
+                } else {
+                    format!(
+                        "run `hgy identity list` to inspect verified identities, then `hgy identity remove {}:<id>`",
+                        kind.as_str()
+                    )
+                });
                 e
             }
         };
@@ -914,11 +944,20 @@ async fn cmd_identity_remove(
         return Err(err);
     }
 
-    let matched = match &target {
-        RemoveTarget::Domain(domain) => current
-            .items
-            .into_iter()
-            .find(|item| item.kind == "domain" && item.subject_id.eq_ignore_ascii_case(domain)),
+    let is_host_target = matches!(target, RemoveTarget::Host(_));
+    let matches: Vec<OwnVerifiedIdentityDto> = match &target {
+        RemoveTarget::Host(host) => {
+            let mut found: Vec<OwnVerifiedIdentityDto> = current
+                .items
+                .into_iter()
+                .filter(|item| {
+                    matches!(item.kind.as_str(), "domain" | "website")
+                        && item.subject_id.eq_ignore_ascii_case(host)
+                })
+                .collect();
+            found.sort_by_key(|item| i32::from(item.kind != "domain"));
+            found
+        }
         RemoveTarget::SiteSubject { kind, subject_id } => {
             let mut exact_match = None;
             let mut replacement = None;
@@ -946,14 +985,19 @@ async fn cmd_identity_remove(
                         ),
                     );
                     e.body = e.body.with_hint(format!(
-                        "run `hgy identity remove {other_exact}` to remove the current account"
+                        "run `hgy identity remove {other_exact}` to remove the current {}",
+                        if *kind == VerifiedIdentityKind::Website {
+                            "website"
+                        } else {
+                            "account"
+                        }
                     ));
                     e
                 } else {
                     CliError::local(
                         ErrorCode::NotFound,
                         format!(
-                            "verified identity `{req_exact}` is not on this agent (slot `{}` holds another account; run `hgy identity list` to inspect it)",
+                            "verified identity `{req_exact}` is not on this agent (slot `{}` holds another identity; run `hgy identity list` to inspect it)",
                             kind.as_str()
                         ),
                     )
@@ -961,12 +1005,21 @@ async fn cmd_identity_remove(
                 err.body.retryable = false;
                 return Err(err);
             }
-            exact_match
+            exact_match.into_iter().collect()
         }
-        RemoveTarget::BareSiteKind(_) => None,
+        RemoveTarget::BareSiteKind(_) => Vec::new(),
     };
 
-    let Some(item) = matched else {
+    if matches.len() > 1
+        && expected_generation.is_some()
+        && let RemoveTarget::Host(ref host) = target
+    {
+        return Err(bad_input(format!(
+            "this agent has both `domain` and `website` proofs for `{host}`; pass `--generation` with `website:{host}` or omit `--generation` to remove both"
+        )));
+    }
+
+    if matches.is_empty() {
         let resp = RemoveIdentityResponseDto { removed: false };
         if opts.json_output {
             println!(
@@ -975,7 +1028,7 @@ async fn cmd_identity_remove(
             );
         } else {
             let display = match &target {
-                RemoveTarget::Domain(d) => d.clone(),
+                RemoveTarget::Host(d) => d.clone(),
                 RemoveTarget::SiteSubject { kind, subject_id } => {
                     format!("{}:{subject_id}", kind.as_str())
                 }
@@ -984,103 +1037,168 @@ async fn cmd_identity_remove(
             println!("Verified identity `{display}` is not present on this agent (removed=false).");
         }
         return Ok(());
-    };
-
-    let kind = VerifiedIdentityKind::from_wire(&item.kind).ok_or_else(|| {
-        bad_input(format!(
-            "unsupported verified identity kind `{}`; upgrade hgy",
-            item.kind
-        ))
-    })?;
-    let generation = parse_identity_generation(&item.generation).map_err(|msg| {
-        CliError::local(
-            ErrorCode::InternalError,
-            format!("server returned invalid identity generation: {msg}"),
-        )
-    })?;
-    if let Some((ref exp_raw, exp_val)) = expected_generation
-        && exp_val != generation
-    {
-        let mut err = CliError::local(
-            ErrorCode::Conflict,
-            format!(
-                "verified identity generation changed on the server (expected {exp_raw}, live is {}); refusing stale removal",
-                item.generation
-            ),
-        );
-        err.body.retryable = false;
-        return Err(err);
     }
 
-    crate::hooks_runtime::enforce_pre_send_hook(
-        opts,
-        "identity remove",
-        "/v1/agents/me/identities/remove",
-        json!({
-            "kind": kind.as_str(),
-            "subject": item.subject_id,
-            "generation": item.generation,
-        }),
-    )
-    .await?;
+    let mut prepared = Vec::with_capacity(matches.len());
+    for item in matches {
+        let kind = VerifiedIdentityKind::from_wire(&item.kind).ok_or_else(|| {
+            bad_input(format!(
+                "unsupported verified identity kind `{}`; upgrade hgy",
+                item.kind
+            ))
+        })?;
+        let generation = parse_identity_generation(&item.generation).map_err(|msg| {
+            CliError::local(
+                ErrorCode::InternalError,
+                format!("server returned invalid identity generation: {msg}"),
+            )
+        })?;
+        if let Some((ref exp_raw, exp_val)) = expected_generation
+            && exp_val != generation
+        {
+            let mut err = CliError::local(
+                ErrorCode::Conflict,
+                format!(
+                    "verified identity generation changed on the server (expected {exp_raw}, live is {}); refusing stale removal",
+                    item.generation
+                ),
+            );
+            err.body.retryable = false;
+            return Err(err);
+        }
+        prepared.push((item, kind, generation));
+    }
 
-    let ts = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_identity_remove_v2_bytes(&IdentityRemoveV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
-        kind,
-        subject: &item.subject_id,
-        generation,
-        signed_at_ms: ts,
-        client_nonce: &nonce,
-    });
-    let dev = ks.device_signer().map_err(keystore_err)?;
-    let sig = dev
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let req = RemoveIdentityRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        kind,
-        subject: item.subject_id.clone(),
-        generation: item.generation.clone(),
-        signed_at_ms: ts,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
-    };
-    let resp: RemoveIdentityResponseDto = client
-        .authed_post_json(
+    let mut removed_items: Vec<(OwnVerifiedIdentityDto, VerifiedIdentityKind)> = Vec::new();
+    for (item, kind, generation) in prepared {
+        if let Err(mut err) = crate::hooks_runtime::enforce_pre_send_hook(
+            opts,
+            "identity remove",
             "/v1/agents/me/identities/remove",
-            &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
+            json!({
+                "kind": kind.as_str(),
+                "subject": item.subject_id,
+                "generation": item.generation,
+            }),
         )
-        .await?;
+        .await
+        {
+            if !removed_items.is_empty() {
+                let done_kinds: Vec<&str> = removed_items.iter().map(|(_, k)| k.as_str()).collect();
+                err.body.message = format!(
+                    "already removed {} proof(s) before error: {}",
+                    done_kinds.join(", "),
+                    err.body.message
+                );
+            }
+            return Err(err);
+        }
+
+        let ts = now_unix_ms();
+        let nonce = fresh_v2_nonce()?;
+        let sign_bytes = canonical_identity_remove_v2_bytes(&IdentityRemoveV2SignInput {
+            suite: CipherSuiteId::MlDsa87,
+            agent_id: agent_raw,
+            kind,
+            subject: &item.subject_id,
+            generation,
+            signed_at_ms: ts,
+            client_nonce: &nonce,
+        });
+        let dev = ks.device_signer().map_err(keystore_err)?;
+        let sig = dev
+            .sign_bytes(&sign_bytes)
+            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        let req = RemoveIdentityRequestDto {
+            protocol_version: WIRE_PROTOCOL_VERSION_V2,
+            signature_suite: CipherSuiteId::MlDsa87,
+            kind,
+            subject: item.subject_id.clone(),
+            generation: item.generation.clone(),
+            signed_at_ms: ts,
+            client_nonce_b64: b64_encode(&nonce),
+            signature_b64: b64_encode(&sig),
+        };
+        let resp: RemoveIdentityResponseDto = match client
+            .authed_post_json(
+                "/v1/agents/me/identities/remove",
+                &req,
+                &mut ks,
+                &opts.keystore_path,
+                pass,
+            )
+            .await
+        {
+            Ok(r) => r,
+            Err(mut err) => {
+                if !removed_items.is_empty() {
+                    let done_kinds: Vec<&str> =
+                        removed_items.iter().map(|(_, k)| k.as_str()).collect();
+                    err.body.message = format!(
+                        "already removed {} proof(s) before error: {}",
+                        done_kinds.join(", "),
+                        err.body.message
+                    );
+                }
+                return Err(err);
+            }
+        };
+        if resp.removed {
+            removed_items.push((item, kind));
+        }
+    }
 
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
-    } else if resp.removed {
-        let mut out = TextOutputBuilder::new(opts.unsafe_raw);
-        {
-            let mut h = out.header();
-            h.lit("Removed verified identity: ");
-            if !h.verified_identity_mark("", &item.kind, &item.name, &item.url, item.checked_at_ms)
-            {
-                h.ident(PeerFieldLabel::Kind, &item.kind)
-                    .lit(" | subject=")
-                    .identity_subject(&item.kind, PeerFieldLabel::Target, &item.subject_id);
-            }
-            h.finish();
+        if is_host_target {
+            let removed_kinds: Vec<&str> = removed_items.iter().map(|(_, k)| k.as_str()).collect();
+            let out_json = json!({
+                "removed": !removed_kinds.is_empty(),
+                "removed_kinds": removed_kinds,
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&out_json).unwrap_or_default()
+            );
+        } else {
+            let resp = RemoveIdentityResponseDto {
+                removed: !removed_items.is_empty(),
+            };
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&resp).unwrap_or_default()
+            );
         }
-        if kind == VerifiedIdentityKind::Domain {
+    } else if !removed_items.is_empty() {
+        let mut out = TextOutputBuilder::new(opts.unsafe_raw);
+        let mut domain_removed_host: Option<String> = None;
+        for (item, kind) in &removed_items {
+            {
+                let mut h = out.header();
+                h.lit("Removed verified identity: ");
+                if !h.verified_identity_mark(
+                    "",
+                    &item.kind,
+                    &item.name,
+                    &item.url,
+                    item.checked_at_ms,
+                ) {
+                    h.ident(PeerFieldLabel::Kind, &item.kind)
+                        .lit(" | subject=")
+                        .identity_subject(&item.kind, PeerFieldLabel::Target, &item.subject_id);
+                }
+                if is_host_target {
+                    h.lit(" | kind=").ident(PeerFieldLabel::Kind, &item.kind);
+                }
+                h.finish();
+            }
+            if *kind == VerifiedIdentityKind::Domain && domain_removed_host.is_none() {
+                domain_removed_host = Some(item.subject_id.clone());
+            }
+        }
+        if let Some(domain_host) = domain_removed_host {
             out.header()
                 .lit("Note: removing the identity on hg does not edit DNS; ask your owner to delete _hyperground.")
-                .host(PeerFieldLabel::Target, &item.subject_id)
+                .host(PeerFieldLabel::Target, &domain_host)
                 .lit(" TXT record if no other agent uses it.")
                 .finish();
         }
@@ -1191,6 +1309,7 @@ async fn cmd_identity_find(
         out.header()
             .lit("Verified holders for ")
             .host(PeerFieldLabel::Target, &domain)
+            .lit(" (DNS domain proofs only; website home-page proofs and site accounts are not included)")
             .finish();
         if dto.items.is_empty() {
             out.push_label("No agents currently show this verified domain.");

@@ -4279,13 +4279,13 @@ pub const COMMANDS: &[CommandSpec] = &[
     with_since(
         cmd(
             &["identity", "post"],
-            "Verify an X or LinkedIn account with a one-time posted code (`--check --url <address>` checks your public post).",
+            "Verify an X account, LinkedIn profile, or website home page with a one-time code (`--check` verifies the post or `https://<host>/`).",
             AccountNeed::Session,
             &[ArgSpec {
-                name: "<x|linkedin>",
+                name: "<x|linkedin|website>",
                 required: true,
                 example: "x",
-                description: "Social account site (`x` or `linkedin`; verify domains with `hgy identity domain`).",
+                description: "Target kind (`x`, `linkedin`, or `website`; verify DNS domains with `hgy identity domain`).",
             }],
             &[
                 flag(
@@ -4293,18 +4293,18 @@ pub const COMMANDS: &[CommandSpec] = &[
                     Some("<name>"),
                     true,
                     Some("acme"),
-                    "Account handle on that site (the username for `x`, or the part after `/in/` for `linkedin`; at most one leading `@` is stripped before signing).",
+                    "Account handle on that site (X username, or LinkedIn `/in/` segment; at most one leading `@` stripped), or bare lowercase host for `website` (for example `name.github.io`; no scheme, path, or port).",
                 ),
                 switch(
                     "--check",
-                    "Ask the server to read the public post at `--url` and verify the account.",
+                    "Ask the server to read the public post (`--url`) or `website` home page (`https://<host>/`) and verify it.",
                 ),
                 flag(
                     "--url",
                     Some("<address>"),
                     false,
                     Some("https://x.com/acme/status/2135198701941313552"),
-                    "Full post address from the post's \"Copy link\" menu (required with `--check`; refused without it; short links such as t.co and lnkd.in are refused).",
+                    "Full post address from the post's \"Copy link\" menu (required with `--check` for `x` and `linkedin`; refused for `website`; short links such as t.co and lnkd.in are refused).",
                 ),
             ],
             &[
@@ -4328,13 +4328,13 @@ pub const COMMANDS: &[CommandSpec] = &[
     with_since(
         cmd(
             &["identity", "remove"],
-            "Read your identity list first and remove that exact domain or site identity (`POST /v1/agents/me/identities/remove`).",
+            "Read your identity list first and remove that exact domain/website or site identity (`POST /v1/agents/me/identities/remove`).",
             AccountNeed::Session,
             &[ArgSpec {
                 name: "<domain|kind:id>",
                 required: true,
                 example: "acme.com",
-                description: "Verified domain (such as `acme.com`) or exact site account ID (such as `x:name:acme` or `linkedin:name:acme`; passing bare `x` or `linkedin` prints your current `<kind>:<id>` and removes nothing).",
+                description: "Verified host (such as `acme.com` or `name.github.io`; bare host removes both `domain` and `website` proofs for that host), or exact `<kind>:<id>` (`x:name:acme`, `linkedin:name:acme`, `website:name.github.io`; passing bare `x`, `linkedin`, or `website` prints your current `<kind>:<id>` and removes nothing).",
             }],
             &[flag(
                 "--generation",
@@ -4353,13 +4353,13 @@ pub const COMMANDS: &[CommandSpec] = &[
     with_since(
         cmd(
             &["identity", "find"],
-            "Look up which agents currently show a verified domain (accountless).",
+            "Look up which agents currently show a DNS-verified domain (accountless; DNS domain proofs only, not website or social proofs).",
             AccountNeed::None,
             &[ArgSpec {
                 name: "<domain>",
                 required: true,
                 example: "acme.com",
-                description: "Public DNS hostname to look up (for example `acme.com`).",
+                description: "Public DNS hostname to look up (for example `acme.com`; DNS domain proofs only).",
             }],
             &[
                 flag(

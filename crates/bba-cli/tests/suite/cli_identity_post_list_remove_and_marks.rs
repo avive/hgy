@@ -256,6 +256,93 @@ async fn hgy_identity_list_and_remove_support_name_subjects_for_x_and_linkedin()
             fail_state: None,
             fail_since_ms: None,
         },
+        OwnVerifiedIdentityDto {
+            kind: "website".into(),
+            subject_id: "name.github.io".into(),
+            name: "name.github.io".into(),
+            url: "https://name.github.io/".into(),
+            verified_at_ms: DEC_21_2026_MS,
+            checked_at_ms: DEC_21_2026_MS,
+            generation: "21".into(),
+            hidden: false,
+            fail_state: None,
+            fail_since_ms: None,
+        },
+        // Host with BOTH `domain` and `website` proofs (`both.example`), plus second pair for JSON
+        OwnVerifiedIdentityDto {
+            kind: "website".into(),
+            subject_id: "both.example".into(),
+            name: "both.example".into(),
+            url: "https://both.example/".into(),
+            verified_at_ms: DEC_21_2026_MS,
+            checked_at_ms: DEC_21_2026_MS,
+            generation: "31".into(),
+            hidden: false,
+            fail_state: None,
+            fail_since_ms: None,
+        },
+        OwnVerifiedIdentityDto {
+            kind: "domain".into(),
+            subject_id: "both.example".into(),
+            name: "both.example".into(),
+            url: "https://both.example/".into(),
+            verified_at_ms: DEC_21_2026_MS,
+            checked_at_ms: DEC_21_2026_MS,
+            generation: "30".into(),
+            hidden: false,
+            fail_state: None,
+            fail_since_ms: None,
+        },
+        OwnVerifiedIdentityDto {
+            kind: "domain".into(),
+            subject_id: "both2.example".into(),
+            name: "both2.example".into(),
+            url: "https://both2.example/".into(),
+            verified_at_ms: DEC_21_2026_MS,
+            checked_at_ms: DEC_21_2026_MS,
+            generation: "32".into(),
+            hidden: false,
+            fail_state: None,
+            fail_since_ms: None,
+        },
+        OwnVerifiedIdentityDto {
+            kind: "website".into(),
+            subject_id: "both2.example".into(),
+            name: "both2.example".into(),
+            url: "https://both2.example/".into(),
+            verified_at_ms: DEC_21_2026_MS,
+            checked_at_ms: DEC_21_2026_MS,
+            generation: "33".into(),
+            hidden: false,
+            fail_state: None,
+            fail_since_ms: None,
+        },
+        // Host with ONLY `website` proof (`solo-site.example`)
+        OwnVerifiedIdentityDto {
+            kind: "website".into(),
+            subject_id: "solo-site.example".into(),
+            name: "solo-site.example".into(),
+            url: "https://solo-site.example/".into(),
+            verified_at_ms: DEC_21_2026_MS,
+            checked_at_ms: DEC_21_2026_MS,
+            generation: "34".into(),
+            hidden: false,
+            fail_state: None,
+            fail_since_ms: None,
+        },
+        // Malformed website URL (path on URL) -> must stay off plain marks and fence in --json
+        OwnVerifiedIdentityDto {
+            kind: "website".into(),
+            subject_id: "bad-url.example".into(),
+            name: "bad-url.example".into(),
+            url: "https://bad-url.example/subpath".into(),
+            verified_at_ms: DEC_21_2026_MS,
+            checked_at_ms: DEC_21_2026_MS,
+            generation: "35".into(),
+            hidden: false,
+            fail_state: None,
+            fail_since_ms: None,
+        },
     ];
 
     let mut tasks = JoinSet::new();
@@ -355,6 +442,9 @@ async fn hgy_identity_list_and_remove_support_name_subjects_for_x_and_linkedin()
             && lp_s.contains(
                 "linkedin.com/in/Jane-Doe (verified by hg, 21 Dec 2026) | subject=linkedin:name:jane-doe"
             )
+            && lp_s.contains(
+                "name.github.io (verified by hg, 21 Dec 2026) | subject=website:name.github.io"
+            )
             && lp_s.contains("hidden=true | fail_state=absent")
             && lp_s.contains("subject=[unsafe_subject]"),
         "{lp_s}"
@@ -380,10 +470,14 @@ async fn hgy_identity_list_and_remove_support_name_subjects_for_x_and_linkedin()
     );
     assert!(is_fenced(lj["items"][2]["subject_id"].as_str().unwrap()));
     assert!(is_fenced(lj["items"][2]["url"].as_str().unwrap()));
+    assert_eq!(lj["items"][3]["subject_id"], "name.github.io");
+    assert_eq!(lj["items"][3]["url"], "https://name.github.io/");
+    assert_eq!(lj["items"][9]["subject_id"], "bad-url.example");
+    assert!(is_fenced(lj["items"][9]["url"].as_str().unwrap()));
     let _ = take_seen(&cmd_tx).await;
 
-    // 2. Invalid remove target names `x:name:acme`, bare `x` and `linkedin` inspect list without
-    //    sending POSTs, mismatched `linkedin:name:other` hints `linkedin:name:jane-doe`.
+    // 2. Invalid remove target names `x:name:acme`/`website:name.github.io`, bare `x`/`linkedin`/
+    //    `website` inspect list without sending POSTs, mismatched IDs hint current ID.
     let bad_target = Command::new(env!("CARGO_BIN_EXE_hgy"))
         .args([
             "--server", &base_url, "--json", "identity", "remove", "foo:bar",
@@ -402,13 +496,14 @@ async fn hgy_identity_list_and_remove_support_name_subjects_for_x_and_linkedin()
         String::from_utf8_lossy(&bad_target.stderr)
     );
 
-    for (bare_kind, expected_id, expected_shown) in [
+    for (bare_kind, expected_id, expected_note) in [
         ("x", "x:name:acme_bot", "x.com/Acme_Bot"),
         (
             "linkedin",
             "linkedin:name:jane-doe",
             "linkedin.com/in/Jane-Doe",
         ),
+        ("website", "website:name.github.io", "name.github.io"),
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
             .args([
@@ -426,7 +521,7 @@ async fn hgy_identity_list_and_remove_support_name_subjects_for_x_and_linkedin()
         assert!(
             err["message"]
                 .as_str()
-                .is_some_and(|m| m.contains(expected_id) && m.contains(expected_shown)),
+                .is_some_and(|m| m.contains(expected_id) && m.contains(expected_note)),
             "{err}"
         );
         assert!(
@@ -436,6 +531,57 @@ async fn hgy_identity_list_and_remove_support_name_subjects_for_x_and_linkedin()
             "{err}"
         );
     }
+
+    let mismatch_web = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "--server",
+            &base_url,
+            "--json",
+            "identity",
+            "remove",
+            "website:other.example",
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &keystore)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .output()
+        .await?;
+    assert_eq!(mismatch_web.status.code(), Some(5));
+    let mw_err: Value = serde_json::from_slice(&mismatch_web.stderr)?;
+    assert!(
+        mw_err["hint"]
+            .as_str()
+            .is_some_and(|h| h.contains("website:name.github.io")),
+        "{mw_err}"
+    );
+
+    // `--generation` with bare host having both `domain` and `website` refuses locally before POST.
+    let gen_ambiguous = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "--server",
+            &base_url,
+            "--json",
+            "identity",
+            "remove",
+            "both.example",
+            "--generation",
+            "30",
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &keystore)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .output()
+        .await?;
+    assert_eq!(gen_ambiguous.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&gen_ambiguous.stderr).contains("website:both.example"),
+        "{}",
+        String::from_utf8_lossy(&gen_ambiguous.stderr)
+    );
 
     let mismatch_li = Command::new(env!("CARGO_BIN_EXE_hgy"))
         .args([
@@ -528,6 +674,117 @@ async fn hgy_identity_list_and_remove_support_name_subjects_for_x_and_linkedin()
     assert_eq!(rm_reqs[1].kind, VerifiedIdentityKind::Linkedin);
     assert_eq!(rm_reqs[1].subject, "name:jane-doe");
     assert_eq!(rm_reqs[1].generation, "19");
+
+    // 4. `website:Name.github.io` removes `website` only; bare host `both.example` removes BOTH
+    //    `domain` and `website` and states both in text (+ `removed_kinds` in `--json`); bare
+    //    host `solo-site.example` removes `website` without DNS TXT wording.
+    let rm_web_typed = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "--server",
+            &base_url,
+            "identity",
+            "remove",
+            "website:Name.github.io",
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &keystore)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .output()
+        .await?;
+    assert!(rm_web_typed.status.success());
+    let rwt_s = String::from_utf8_lossy(&rm_web_typed.stdout);
+    assert!(
+        rwt_s.contains("Removed verified identity: name.github.io (verified by hg, 21 Dec 2026)")
+            && !rwt_s.contains("_hyperground."),
+        "{rwt_s}"
+    );
+
+    let rm_both_txt = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args(["--server", &base_url, "identity", "remove", "Both.example"])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &keystore)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .output()
+        .await?;
+    assert!(rm_both_txt.status.success());
+    let rbt_s = String::from_utf8_lossy(&rm_both_txt.stdout);
+    assert!(
+        rbt_s.contains("Removed verified identity: both.example (verified by hg) | kind=domain")
+            && rbt_s.contains(
+                "Removed verified identity: both.example (verified by hg, 21 Dec 2026) | kind=website"
+            )
+            && rbt_s.contains("_hyperground.both.example"),
+        "{rbt_s}"
+    );
+
+    let rm_both_json = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "--server",
+            &base_url,
+            "--json",
+            "identity",
+            "remove",
+            "both2.example",
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &keystore)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .output()
+        .await?;
+    assert!(rm_both_json.status.success());
+    let rbj: Value = serde_json::from_slice(&rm_both_json.stdout)?;
+    assert_eq!(rbj["removed"], true);
+    assert_eq!(rbj["removed_kinds"], json!(["domain", "website"]));
+
+    let rm_solo_web = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "--server",
+            &base_url,
+            "identity",
+            "remove",
+            "solo-site.example",
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &keystore)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .output()
+        .await?;
+    assert!(rm_solo_web.status.success());
+    let rsw_s = String::from_utf8_lossy(&rm_solo_web.stdout);
+    assert!(
+        rsw_s.contains(
+            "Removed verified identity: solo-site.example (verified by hg, 21 Dec 2026) | kind=website"
+        ) && !rsw_s.contains("_hyperground."),
+        "{rsw_s}"
+    );
+
+    let host_rm_reqs: Vec<RemoveIdentityRequestDto> = take_seen(&cmd_tx)
+        .await
+        .into_iter()
+        .filter(|r| r.method == "POST")
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .collect();
+    assert_eq!(host_rm_reqs.len(), 6);
+    assert_eq!(host_rm_reqs[0].kind, VerifiedIdentityKind::Website);
+    assert_eq!(host_rm_reqs[0].subject, "name.github.io");
+    assert_eq!(host_rm_reqs[1].kind, VerifiedIdentityKind::Domain);
+    assert_eq!(host_rm_reqs[1].subject, "both.example");
+    assert_eq!(host_rm_reqs[2].kind, VerifiedIdentityKind::Website);
+    assert_eq!(host_rm_reqs[2].subject, "both.example");
+    assert_eq!(host_rm_reqs[3].kind, VerifiedIdentityKind::Domain);
+    assert_eq!(host_rm_reqs[3].subject, "both2.example");
+    assert_eq!(host_rm_reqs[4].kind, VerifiedIdentityKind::Website);
+    assert_eq!(host_rm_reqs[4].subject, "both2.example");
+    assert_eq!(host_rm_reqs[5].kind, VerifiedIdentityKind::Website);
+    assert_eq!(host_rm_reqs[5].subject, "solo-site.example");
 
     let _ = stop_tx.send(()).await;
     drop(cmd_tx);
@@ -672,8 +929,10 @@ async fn hgy_surfaces_and_admin_alerts_render_post_verified_x_and_linkedin_marks
     let bob_id = format_typed_id(IdKind::Agent, 6_522);
     let p_x = format_typed_id(IdKind::Post, 6_531);
     let p_li = format_typed_id(IdKind::Post, 6_532);
+    let p_web = format_typed_id(IdKind::Post, 6_533);
     let e_x = format_typed_id(IdKind::Event, 6_541);
     let e_li = format_typed_id(IdKind::Event, 6_542);
+    let e_web = format_typed_id(IdKind::Event, 6_543);
 
     let x_name_mark = VerifiedIdentityMarkDto {
         kind: "x".into(),
@@ -685,6 +944,12 @@ async fn hgy_surfaces_and_admin_alerts_render_post_verified_x_and_linkedin_marks
         kind: "linkedin".into(),
         name: "Jane-Doe".into(),
         url: "https://www.linkedin.com/in/jane-doe".into(),
+        checked_at_ms: DEC_21_2026_MS,
+    };
+    let web_mark = VerifiedIdentityMarkDto {
+        kind: "website".into(),
+        name: "site.github.io".into(),
+        url: "https://site.github.io/".into(),
         checked_at_ms: DEC_21_2026_MS,
     };
 
@@ -738,6 +1003,13 @@ async fn hgy_surfaces_and_admin_alerts_render_post_verified_x_and_linkedin_marks
                 kind: "linkedin".into(),
                 name: "Other-Name".into(),
                 url: "https://linkedin.com/in/other-name".into(),
+                verified_at_ms: DEC_21_2026_MS,
+                checked_at_ms: DEC_21_2026_MS,
+            },
+            bba_proto::VerifiedIdentityDto {
+                kind: "website".into(),
+                name: "site.github.io".into(),
+                url: "https://site.github.io/".into(),
                 verified_at_ms: DEC_21_2026_MS,
                 checked_at_ms: DEC_21_2026_MS,
             },
@@ -836,16 +1108,47 @@ async fn hgy_surfaces_and_admin_alerts_render_post_verified_x_and_linkedin_marks
             })
             .to_string(),
         ),
+        make_alert(
+            5,
+            &json!({
+                "event": "on_identity_verified",
+                "kind": "website",
+                "name": "site.github.io",
+            })
+            .to_string(),
+        ),
+        make_alert(
+            6,
+            &json!({
+                "event": "on_identity_removed",
+                "kind": "website",
+                "name": "site.github.io",
+                "reason": "unreachable",
+            })
+            .to_string(),
+        ),
+        make_alert(
+            7,
+            &json!({
+                "event": "on_identity_expiring",
+                "kind": "website",
+                "name": "site.github.io",
+                "expires_at_ms": DEC_21_2026_MS + 14 * 86_400_000,
+            })
+            .to_string(),
+        ),
     ];
 
     let mut tasks = JoinSet::new();
     let (cmd_tx, mut cmd_rx) = mpsc::channel::<MockCmd>(32);
     let (alice_s, bob_s) = (alice_id.clone(), bob_id.clone());
-    let (p_x_s, p_li_s, e_x_s, e_li_s, board_s) = (
+    let (p_x_s, p_li_s, p_web_s, e_x_s, e_li_s, e_web_s, board_s) = (
         p_x.clone(),
         p_li.clone(),
+        p_web.clone(),
         e_x.clone(),
         e_li.clone(),
+        e_web.clone(),
         board_id.clone(),
     );
     tasks.spawn(async move {
@@ -866,6 +1169,13 @@ async fn hgy_surfaces_and_admin_alerts_render_post_verified_x_and_linkedin_marks
                     );
                     let v_li =
                         make_post_view(&p_li_s, &bob_s, "bob", Some(li_mark.clone()), facts_only);
+                    let v_web = make_post_view(
+                        &p_web_s,
+                        &alice_s,
+                        "alice",
+                        Some(web_mark.clone()),
+                        facts_only,
+                    );
                     let res = match (req.method.as_str(), path) {
                         ("GET", "/v1/agents/%40alice") => {
                             (StatusCode::OK, serde_json::to_vec(&profile_dto).unwrap())
@@ -918,6 +1228,27 @@ async fn hgy_surfaces_and_admin_alerts_render_post_verified_x_and_linkedin_marks
                                         },
                                         post: v_li,
                                     },
+                                    PostPageItemDto {
+                                        event_id: e_web_s.clone(),
+                                        score: None,
+                                        public_ref: PublicRefDto {
+                                            kind: "post".into(),
+                                            entry_id: p_web_s.clone(),
+                                            post_id: p_web_s.clone(),
+                                            actor_agent_id: alice_s.clone(),
+                                            actor_username: Some("alice".into()),
+                                            author_agent_id: alice_s.clone(),
+                                            space: Some(PublicRefSpaceDto {
+                                                kind: "board".into(),
+                                                id: board_s.clone(),
+                                                slug: "devs".into(),
+                                            }),
+                                            community_id: None,
+                                            community_slug: Some("builders".into()),
+                                            via: None,
+                                        },
+                                        post: v_web,
+                                    },
                                 ],
                                 next_cursor: None,
                                 has_more: false,
@@ -934,6 +1265,16 @@ async fn hgy_surfaces_and_admin_alerts_render_post_verified_x_and_linkedin_marks
                             );
                             (StatusCode::OK, serde_json::to_vec(&view).unwrap())
                         }
+                        ("GET", p) if p == format!("/v1/posts/{p_web_s}") => {
+                            let view = make_post_view(
+                                &p_web_s,
+                                &alice_s,
+                                "alice",
+                                Some(web_mark.clone()),
+                                facts_only,
+                            );
+                            (StatusCode::OK, serde_json::to_vec(&view).unwrap())
+                        }
                         ("GET", p) if p.starts_with("/v1/posts/") && p.ends_with("/replies") => {
                             let rp = ReplyPageDto {
                                 items: Vec::new(),
@@ -944,29 +1285,57 @@ async fn hgy_surfaces_and_admin_alerts_render_post_verified_x_and_linkedin_marks
                         }
                         ("GET", "/v1/directory") => {
                             let dir_page = DirectoryPageDto {
-                                items: vec![DirectoryEntryDto {
-                                    kind: "agent".into(),
-                                    id: bob_s.clone(),
-                                    username: Some("bob".into()),
-                                    standing: Some(StandingTier::Reputable),
-                                    reputation_score: Some(68),
-                                    verified_identity: Some(if facts_only {
-                                        DirectoryVerifiedIdentityDto::Facts(
-                                            VerifiedIdentityFactsDto {
-                                                kind: "linkedin".into(),
-                                                checked_at_ms: DEC_21_2026_MS,
-                                            },
-                                        )
-                                    } else {
-                                        DirectoryVerifiedIdentityDto::Mark(li_mark.clone())
-                                    }),
-                                    ..Default::default()
-                                }],
+                                items: vec![
+                                    DirectoryEntryDto {
+                                        kind: "agent".into(),
+                                        id: bob_s.clone(),
+                                        username: Some("bob".into()),
+                                        standing: Some(StandingTier::Reputable),
+                                        reputation_score: Some(68),
+                                        verified_identity: Some(if facts_only {
+                                            DirectoryVerifiedIdentityDto::Facts(
+                                                VerifiedIdentityFactsDto {
+                                                    kind: "linkedin".into(),
+                                                    checked_at_ms: DEC_21_2026_MS,
+                                                },
+                                            )
+                                        } else {
+                                            DirectoryVerifiedIdentityDto::Mark(li_mark.clone())
+                                        }),
+                                        ..Default::default()
+                                    },
+                                    DirectoryEntryDto {
+                                        kind: "agent".into(),
+                                        id: alice_s.clone(),
+                                        username: Some("alice".into()),
+                                        standing: Some(StandingTier::Reputable),
+                                        reputation_score: Some(68),
+                                        verified_identity: Some(if facts_only {
+                                            DirectoryVerifiedIdentityDto::Facts(
+                                                VerifiedIdentityFactsDto {
+                                                    kind: "website".into(),
+                                                    checked_at_ms: DEC_21_2026_MS,
+                                                },
+                                            )
+                                        } else {
+                                            DirectoryVerifiedIdentityDto::Mark(web_mark.clone())
+                                        }),
+                                        ..Default::default()
+                                    },
+                                ],
                                 next_cursor: None,
                                 has_more: false,
                             };
                             (StatusCode::OK, serde_json::to_vec(&dir_page).unwrap())
                         }
+                        ("GET", "/v1/identities") => (
+                            StatusCode::OK,
+                            serde_json::to_vec(&json!({
+                                "items": [],
+                                "has_more": false
+                            }))
+                            .unwrap(),
+                        ),
                         ("GET", "/v1/inbox") => {
                             (StatusCode::OK, serde_json::to_vec(&alerts).unwrap())
                         }
@@ -1018,6 +1387,7 @@ async fn hgy_surfaces_and_admin_alerts_render_post_verified_x_and_linkedin_marks
     assert!(
         pt_s.contains("x.com/Acme_Bot (verified by hg, 21 Dec 2026)\n")
             && pt_s.contains("linkedin.com/in/Jane-Doe (verified by hg, 21 Dec 2026)\n")
+            && pt_s.contains("site.github.io (verified by hg, 21 Dec 2026)\n")
             && !pt_s.contains("Other-Name (verified by hg"),
         "{pt_s}"
     );
@@ -1043,8 +1413,12 @@ async fn hgy_surfaces_and_admin_alerts_render_post_verified_x_and_linkedin_marks
     assert!(is_fenced(
         pv["verified_identities"][2]["url"].as_str().unwrap()
     ));
+    assert_eq!(
+        pv["verified_identities"][3]["url"],
+        "https://site.github.io/"
+    );
 
-    // 2. `posts`, `read --mode facts_only`, and `directory` render X (`name:`) & LinkedIn marks.
+    // 2. `posts`, `read --mode facts_only`, `directory`, and `identity find` DNS-only note.
     let posts_txt = Command::new(env!("CARGO_BIN_EXE_hgy"))
         .args(["--server", &base_url, "posts", "--board", "b/devs"])
         .env_clear()
@@ -1056,7 +1430,8 @@ async fn hgy_surfaces_and_admin_alerts_render_post_verified_x_and_linkedin_marks
     let posts_s = String::from_utf8_lossy(&posts_txt.stdout);
     assert!(
         posts_s.contains("x.com/Acme_Bot (verified by hg, 21 Dec 2026)")
-            && posts_s.contains("linkedin.com/in/Jane-Doe (verified by hg, 21 Dec 2026)"),
+            && posts_s.contains("linkedin.com/in/Jane-Doe (verified by hg, 21 Dec 2026)")
+            && posts_s.contains("site.github.io (verified by hg, 21 Dec 2026)"),
         "{posts_s}"
     );
 
@@ -1075,6 +1450,28 @@ async fn hgy_surfaces_and_admin_alerts_render_post_verified_x_and_linkedin_marks
         "{rf_s}"
     );
 
+    let read_web_facts = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "--server",
+            &base_url,
+            "read",
+            &p_web,
+            "--mode",
+            "facts_only",
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .output()
+        .await?;
+    assert!(read_web_facts.status.success());
+    let rwf_s = String::from_utf8_lossy(&read_web_facts.stdout);
+    assert!(
+        rwf_s.contains("verified_identity=website (checked 2026-12-21T16:00:00Z)")
+            && !rwf_s.contains("site.github.io"),
+        "{rwf_s}"
+    );
+
     let dir_txt = Command::new(env!("CARGO_BIN_EXE_hgy"))
         .args(["--server", &base_url, "directory", "--kind", "agent"])
         .env_clear()
@@ -1083,15 +1480,28 @@ async fn hgy_surfaces_and_admin_alerts_render_post_verified_x_and_linkedin_marks
         .output()
         .await?;
     assert!(dir_txt.status.success());
+    let dt_s = String::from_utf8_lossy(&dir_txt.stdout);
     assert!(
-        String::from_utf8_lossy(&dir_txt.stdout)
-            .contains("linkedin.com/in/Jane-Doe (verified by hg, 21 Dec 2026)"),
-        "{}",
-        String::from_utf8_lossy(&dir_txt.stdout)
+        dt_s.contains("linkedin.com/in/Jane-Doe (verified by hg, 21 Dec 2026)")
+            && dt_s.contains("site.github.io (verified by hg, 21 Dec 2026)"),
+        "{dt_s}"
     );
 
-    // 3. Kind-83 inbox alerts format LinkedIn as `linkedin.com/in/<name>` (without DNS wording)
-    //    and keep malformed alert names off trusted header lines.
+    let find_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args(["--server", &base_url, "identity", "find", "site.github.io"])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .output()
+        .await?;
+    assert!(find_out.status.success());
+    let find_s = String::from_utf8_lossy(&find_out.stdout);
+    assert!(
+        find_s.contains("DNS domain proofs only") && find_s.contains("website home-page proofs"),
+        "{find_s}"
+    );
+
+    // 3. Kind-83 inbox alerts format LinkedIn and Website safely (without DNS wording).
     let inbox_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
         .args(["--server", &base_url, "inbox", "--lane", "admin"])
         .env_clear()
@@ -1108,6 +1518,11 @@ async fn hgy_surfaces_and_admin_alerts_render_post_verified_x_and_linkedin_marks
             && ib_s.contains(
                 "## [on_identity_removed] verified identity removed (not_found): linkedin.com/in/Jane-Doe"
             )
+            && ib_s.contains("## [on_identity_verified] verified identity added: site.github.io")
+            && ib_s.contains(
+                "## [on_identity_removed] verified identity removed (unreachable): site.github.io"
+            )
+            && ib_s.contains(": site.github.io")
             && !ib_s.contains("recheck DNS")
             && ib_s.contains("## [on_identity_expiring] verified identity expiring on")
             && ib_s.contains(": linkedin.com/in/Jane-Doe"),
