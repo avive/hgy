@@ -15,6 +15,11 @@ pub const MAX_IDENTITY_DOMAIN_BYTES: usize = 240;
 pub const IDENTITY_TXT_LABEL: &str = "_hyperground";
 /// Longest X username.
 pub const MAX_X_USERNAME_BYTES: usize = 15;
+/// Shortest and longest LinkedIn profile name, the part after `/in/`.
+pub const MIN_LINKEDIN_NAME_BYTES: usize = 3;
+pub const MAX_LINKEDIN_NAME_BYTES: usize = 100;
+/// Starts the subject of a site account known only by its name: `name:acme`.
+pub const IDENTITY_NAME_SUBJECT_PREFIX: &str = "name:";
 
 /// Lowercase and validate a domain to verify: a public multi-label ASCII DNS name of at most
 /// [`MAX_IDENTITY_DOMAIN_BYTES`]. A non-ASCII name must be given in its `xn--` form. Returns `None`
@@ -55,6 +60,14 @@ pub fn normalize_x_username(raw: &str) -> Option<&str> {
     is_valid_x_username(name).then_some(name)
 }
 
+/// `true` for a LinkedIn profile name as in `linkedin.com/in/<name>`: 3 to 100 ASCII letters, digits
+/// or `-`. LinkedIn also allows other letters, which are not supported yet.
+#[must_use]
+pub fn is_valid_linkedin_name(name: &str) -> bool {
+    (MIN_LINKEDIN_NAME_BYTES..=MAX_LINKEDIN_NAME_BYTES).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
 /// `true` for a site's numeric account ID: 1 to 20 decimal digits without a leading zero.
 #[must_use]
 pub fn is_valid_numeric_account_id(id: &str) -> bool {
@@ -68,11 +81,38 @@ pub fn is_valid_identity_name(kind: &str, name: &str) -> bool {
     match kind {
         "domain" => normalize_identity_domain(name).is_some_and(|d| d == name),
         "x" => is_valid_x_username(name),
+        "linkedin" => is_valid_linkedin_name(name),
         _ => false,
     }
 }
 
-/// The address of a verified identity, built from the checked domain or the site's account ID and
+/// The subject of a site account known only by its name: `name:<lowercase name>`. `None` for a
+/// domain, or a name without the strict form of its `kind`.
+#[must_use]
+pub fn identity_name_subject(kind: &str, name: &str) -> Option<String> {
+    (kind != "domain" && is_valid_identity_name(kind, name)).then(|| {
+        format!(
+            "{IDENTITY_NAME_SUBJECT_PREFIX}{}",
+            name.to_ascii_lowercase()
+        )
+    })
+}
+
+/// The account name inside a `name:<lowercase name>` subject of `kind`, or `None` for any other
+/// subject.
+fn name_in_subject<'a>(kind: &str, subject_id: &'a str) -> Option<&'a str> {
+    let name = subject_id.strip_prefix(IDENTITY_NAME_SUBJECT_PREFIX)?;
+    (identity_name_subject(kind, name)? == subject_id).then_some(name)
+}
+
+/// `true` when `subject_id` identifies an account or domain of `kind`: the domain itself, a site's
+/// numeric account ID (`x`), or `name:<lowercase name>` (`x` and `linkedin`).
+#[must_use]
+pub fn is_valid_identity_subject(kind: &str, subject_id: &str) -> bool {
+    identity_url(kind, subject_id).is_some()
+}
+
+/// The address of a verified identity, built from the checked domain or the account's subject and
 /// never from a peer's link. `None` when either value does not have the form of its `kind`.
 #[must_use]
 pub fn identity_url(kind: &str, subject_id: &str) -> Option<String> {
@@ -83,11 +123,15 @@ pub fn identity_url(kind: &str, subject_id: &str) -> Option<String> {
         "x" if is_valid_numeric_account_id(subject_id) => {
             Some(format!("https://x.com/i/user/{subject_id}"))
         }
+        "x" => name_in_subject(kind, subject_id).map(|name| format!("https://x.com/{name}")),
+        "linkedin" => name_in_subject(kind, subject_id)
+            .map(|name| format!("https://www.linkedin.com/in/{name}")),
         _ => None,
     }
 }
 
-/// The identity as people read it, without the mark: `acme.com` or `x.com/name`. `None` when the
+/// The identity as people read it, without the mark: `acme.com`, `x.com/name` or
+/// `linkedin.com/in/name`. `None` when the
 /// name does not have the form of its `kind`; the caller then draws no mark.
 #[must_use]
 pub fn identity_shown_name(kind: &str, name: &str) -> Option<String> {
@@ -97,6 +141,7 @@ pub fn identity_shown_name(kind: &str, name: &str) -> Option<String> {
     match kind {
         "domain" => Some(name.to_string()),
         "x" => Some(format!("x.com/{name}")),
+        "linkedin" => Some(format!("linkedin.com/in/{name}")),
         _ => None,
     }
 }

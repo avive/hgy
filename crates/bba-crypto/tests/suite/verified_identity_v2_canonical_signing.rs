@@ -1,9 +1,11 @@
-//! Canonical byte layouts of the four `bba-identity-*-v2` labels (Design Doc 27 §4).
+//! Canonical byte layouts of the six `bba-identity-*-v2` labels (Design Docs 27 §4 and 28 §4).
 
 use bba_crypto::{
     DeviceKeyMaterial, IdentityAnswerV2SignInput, IdentityDomainV2SignInput,
-    IdentityLoginV2SignInput, IdentityRemoveV2SignInput, canonical_identity_answer_v2_bytes,
+    IdentityLoginV2SignInput, IdentityPostCheckV2SignInput, IdentityPostStartV2SignInput,
+    IdentityRemoveV2SignInput, canonical_identity_answer_v2_bytes,
     canonical_identity_domain_v2_bytes, canonical_identity_login_v2_bytes,
+    canonical_identity_post_check_v2_bytes, canonical_identity_post_start_v2_bytes,
     canonical_identity_remove_v2_bytes, verify_ml_dsa_87,
 };
 use bba_proto::{CipherSuiteId, VerifiedIdentityKind};
@@ -107,6 +109,46 @@ fn each_layout_matches_its_documented_bytes() {
         }),
         want
     );
+}
+
+#[test]
+fn posted_code_layouts_match_their_documented_bytes_and_bind_the_post() {
+    let mut want = hdr("bba-identity-post-start-v2");
+    want.push(5);
+    lp(&mut want, b"Jane-Doe");
+    tail(&mut want);
+    assert_eq!(
+        canonical_identity_post_start_v2_bytes(&IdentityPostStartV2SignInput {
+            suite: CipherSuiteId::MlDsa87,
+            agent_id: AGENT,
+            kind: VerifiedIdentityKind::Linkedin,
+            name: "Jane-Doe",
+            signed_at_ms: AT,
+            client_nonce: &NONCE,
+        }),
+        want
+    );
+
+    // An absent post ID is signed as an empty string.
+    for post_id in ["2135198701941313552", ""] {
+        let mut want = hdr("bba-identity-post-check-v2");
+        want.push(2);
+        lp(&mut want, b"JaneDoe");
+        lp(&mut want, post_id.as_bytes());
+        tail(&mut want);
+        assert_eq!(
+            canonical_identity_post_check_v2_bytes(&IdentityPostCheckV2SignInput {
+                suite: CipherSuiteId::MlDsa87,
+                agent_id: AGENT,
+                kind: VerifiedIdentityKind::X,
+                name: "JaneDoe",
+                post_id,
+                signed_at_ms: AT,
+                client_nonce: &NONCE,
+            }),
+            want
+        );
+    }
 }
 
 #[test]

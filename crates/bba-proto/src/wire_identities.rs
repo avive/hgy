@@ -35,13 +35,13 @@ fn default_sig_suite() -> CipherSuiteId {
 pub enum VerifiedIdentityKind {
     /// A DNS domain, proved by a TXT record.
     Domain = 1,
-    /// An X account, proved by signing in to X.
+    /// An X account, proved by a posted code or by signing in to X.
     X = 2,
     /// A Facebook profile. Not built.
     Facebook = 3,
     /// An Instagram professional account. Not built.
     Instagram = 4,
-    /// A LinkedIn profile. Not built.
+    /// A LinkedIn profile, proved by a posted code.
     Linkedin = 5,
     /// A Linktree profile. Not built.
     Linktree = 6,
@@ -282,7 +282,7 @@ pub struct CheckIdentityRequestDto {
     pub protocol_version: u16,
     #[serde(default = "default_sig_suite")]
     pub signature_suite: CipherSuiteId,
-    /// `domain`. A site account is added by signing in to the site.
+    /// `domain`. A site account is added with a posted code or by signing in to the site.
     pub kind: VerifiedIdentityKind,
     /// The domain, such as `acme.com`. Give a non-ASCII name in its `xn--` form.
     pub subject: String,

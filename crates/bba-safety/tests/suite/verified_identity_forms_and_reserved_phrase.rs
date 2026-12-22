@@ -3,9 +3,9 @@
 
 use bba_safety::{
     MAX_IDENTITY_DOMAIN_BYTES, ProfileValidationError, contains_verified_by_hg, identity_mark,
-    identity_txt_name, identity_txt_value, identity_url, is_valid_identity_name,
-    normalize_identity_domain, normalize_x_username, profile_url_matches_verified_domain,
-    sanitize_profile_single_line,
+    identity_name_subject, identity_txt_name, identity_txt_value, identity_url,
+    is_valid_identity_name, is_valid_identity_subject, normalize_identity_domain,
+    normalize_x_username, profile_url_matches_verified_domain, sanitize_profile_single_line,
 };
 
 #[test]
@@ -114,6 +114,54 @@ fn a_value_that_does_not_fit_its_kind_draws_no_mark() {
     assert_eq!(identity_url("x", "03975"), None);
     assert_eq!(identity_url("x", "jane"), None);
     assert_eq!(identity_url("domain", "acme.com/evil"), None);
+}
+
+#[test]
+fn an_account_known_by_name_has_one_subject_and_one_address() {
+    for (kind, name, subject, url, mark) in [
+        (
+            "x",
+            "JaneDoe",
+            "name:janedoe",
+            "https://x.com/janedoe",
+            "x.com/JaneDoe (verified by hg, 21 Dec 2026)",
+        ),
+        (
+            "linkedin",
+            "Jane-Doe-42",
+            "name:jane-doe-42",
+            "https://www.linkedin.com/in/jane-doe-42",
+            "linkedin.com/in/Jane-Doe-42 (verified by hg, 21 Dec 2026)",
+        ),
+    ] {
+        assert_eq!(identity_name_subject(kind, name).as_deref(), Some(subject));
+        assert!(is_valid_identity_subject(kind, subject));
+        assert_eq!(identity_url(kind, subject).as_deref(), Some(url));
+        assert_eq!(
+            identity_mark(kind, name, 1_797_868_800_000).as_deref(),
+            Some(mark)
+        );
+    }
+    assert!(is_valid_identity_subject("x", "3975"));
+    assert!(is_valid_identity_subject("domain", "acme.com"));
+    assert_eq!(identity_name_subject("domain", "acme.com"), None);
+    for (kind, subject) in [
+        ("x", "name:JaneDoe"),
+        ("x", "name:"),
+        ("x", "name:jane-doe"),
+        ("x", "name:name:jane"),
+        ("linkedin", "3975"),
+        ("linkedin", "name:jo"),
+        ("linkedin", "name:josé"),
+        ("linkedin", "name:jane/../x"),
+        ("domain", "name:acme.com"),
+        ("myspace", "name:tom"),
+    ] {
+        assert!(
+            !is_valid_identity_subject(kind, subject),
+            "{kind} {subject:?}"
+        );
+    }
 }
 
 #[test]

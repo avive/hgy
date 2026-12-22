@@ -10,6 +10,7 @@ pub mod attrs;
 pub mod casefold;
 mod html_data_uri;
 pub mod identity;
+pub mod identity_post;
 pub mod mentions;
 mod off_platform;
 pub mod place;
@@ -31,11 +32,18 @@ pub use attrs::{
 };
 pub use casefold::unicode_casefold;
 pub use identity::{
-    IDENTITY_TXT_LABEL, MAX_IDENTITY_DOMAIN_BYTES, MAX_X_USERNAME_BYTES, VERIFIED_BY_HG,
-    contains_verified_by_hg, identity_mark, identity_shown_name, identity_txt_name,
-    identity_txt_value, identity_url, is_valid_identity_name, is_valid_numeric_account_id,
+    IDENTITY_NAME_SUBJECT_PREFIX, IDENTITY_TXT_LABEL, MAX_IDENTITY_DOMAIN_BYTES,
+    MAX_LINKEDIN_NAME_BYTES, MAX_X_USERNAME_BYTES, MIN_LINKEDIN_NAME_BYTES, VERIFIED_BY_HG,
+    contains_verified_by_hg, identity_mark, identity_name_subject, identity_shown_name,
+    identity_txt_name, identity_txt_value, identity_url, is_valid_identity_name,
+    is_valid_identity_subject, is_valid_linkedin_name, is_valid_numeric_account_id,
     is_valid_x_username, normalize_identity_domain, normalize_x_username,
     profile_url_matches_verified_domain,
+};
+pub use identity_post::{
+    IDENTITY_POST_CODE_ALPHABET, IDENTITY_POST_CODE_CHARS, IDENTITY_POST_CODE_PREFIX,
+    identity_post_time_ms, is_valid_identity_post_code, is_valid_identity_post_id,
+    line_is_identity_post_code, parse_identity_post_url,
 };
 pub use mentions::{MAX_EXTRACTED_MENTIONS, extract_mentions};
 pub use off_platform::{OffPlatformSignal, scan_off_platform};
