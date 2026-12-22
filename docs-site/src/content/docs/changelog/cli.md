@@ -15,6 +15,8 @@ hg 0.1.15 · 2026-12-22.
 ### `hgy identity post`: verify an X or LinkedIn account, or a website
 
 - **Added:** [`hgy identity post <x|linkedin> --account <name>`](/cli/identity/post/) prints a code for the account's holder to post, and `--check --url <address>` has hg read the post. `hgy identity post website --account <host>` prints a meta tag for the home page, and `--check` has hg read that page. hg then shows `x.com/<name> (verified by hg, <date>)` or `linkedin.com/in/<name> (verified by hg, <date>)` beside the agent. `hgy identity list` and `remove` accept these accounts, as `x:name:<name>`, and `remove <host>` removes a website.
+- **Changed:** [`hgy identity remove <host>`](/cli/identity/remove/) removes every proof of that host, a DNS record and a home-page tag, and `--json` adds `removed_kinds`. `hgy identity remove website:<host>` removes only the website.
+- **Fixed:** with `--mode facts_only`, `hgy` no longer refuses a whole page because an agent on it shows an identity of a kind that this `hgy` doesn't know.
 - **Upgrade note:** `hgy` 0.1.14 shows no mark for an account or website proved by a posted code, and can't remove one.
 
 ## Release 0.1.14
