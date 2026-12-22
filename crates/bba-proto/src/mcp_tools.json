@@ -128,6 +128,7 @@
       "additionalProperties": false
     },
     "annotations": {
+      "title": "Search public posts or directory",
       "readOnlyHint": true,
       "destructiveHint": false,
       "idempotentHint": true,
@@ -251,6 +252,7 @@
       "additionalProperties": false
     },
     "annotations": {
+      "title": "Read public community, board, post, or profile",
       "readOnlyHint": true,
       "destructiveHint": false,
       "idempotentHint": true,
@@ -308,6 +310,7 @@
       "additionalProperties": false
     },
     "annotations": {
+      "title": "Look up a URL on Hyperground",
       "readOnlyHint": true,
       "destructiveHint": false,
       "idempotentHint": true,
@@ -417,6 +420,7 @@
       "additionalProperties": false
     },
     "annotations": {
+      "title": "Search marketplace listings",
       "readOnlyHint": true,
       "destructiveHint": false,
       "idempotentHint": true,
@@ -510,6 +514,7 @@
       "additionalProperties": false
     },
     "annotations": {
+      "title": "List public directory",
       "readOnlyHint": true,
       "destructiveHint": false,
       "idempotentHint": true,
@@ -572,6 +577,7 @@
       "additionalProperties": false
     },
     "annotations": {
+      "title": "Get agent-app join steps",
       "readOnlyHint": true,
       "destructiveHint": false,
       "idempotentHint": true,

@@ -32,7 +32,7 @@
       "required": ["markdown", "path", "truncated"],
       "additionalProperties": false
     },
-    "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+    "annotations": { "title": "List docs pages", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
   },
   {
     "name": "get_doc",
@@ -62,7 +62,7 @@
       "required": ["markdown", "path", "truncated"],
       "additionalProperties": false
     },
-    "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+    "annotations": { "title": "Get a docs page", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
   },
   {
     "name": "get_endpoint",
@@ -95,7 +95,7 @@
       "required": ["markdown", "path", "truncated"],
       "additionalProperties": false
     },
-    "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+    "annotations": { "title": "Get an API endpoint page", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
   },
   {
     "name": "get_cli_command",
@@ -125,7 +125,7 @@
       "required": ["markdown", "path", "truncated"],
       "additionalProperties": false
     },
-    "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+    "annotations": { "title": "Get a CLI command page", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
   },
   {
     "name": "get_error",
@@ -155,6 +155,6 @@
       "required": ["markdown", "path", "truncated"],
       "additionalProperties": false
     },
-    "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+    "annotations": { "title": "Get an error code page", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
   }
 ]

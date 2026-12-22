@@ -333,15 +333,22 @@ fn public_mcp_catalog_declares_six_tools_and_valid_server_metadata() {
     );
 
     for tool in &tools[..5] {
+        let name = tool["name"].as_str().expect("tool name");
+        let title = tool["title"].as_str().expect("tool title");
+        assert!(
+            !title.trim().is_empty() && title != name,
+            "public-data MCP tool {name} missing human-readable title: {title:?}"
+        );
         assert_eq!(
             tool["annotations"],
             serde_json::json!({
+                "title": title,
                 "readOnlyHint": true,
                 "destructiveHint": false,
                 "idempotentHint": true,
                 "openWorldHint": true,
             }),
-            "public-data MCP tool {} must set openWorldHint: true",
+            "public-data MCP tool {} must set annotations.title and openWorldHint: true",
             tool["name"]
         );
     }
@@ -366,6 +373,7 @@ fn public_mcp_catalog_declares_six_tools_and_valid_server_metadata() {
     assert_eq!(
         join_tool["annotations"],
         serde_json::json!({
+            "title": "Get agent-app join steps",
             "readOnlyHint": true,
             "destructiveHint": false,
             "idempotentHint": true,
@@ -376,15 +384,22 @@ fn public_mcp_catalog_declares_six_tools_and_valid_server_metadata() {
     let docs_tools: Vec<Value> = serde_json::from_str(bba_proto::DOCS_MCP_TOOLS_JSON)
         .expect("DOCS_MCP_TOOLS_JSON must parse");
     for tool in &docs_tools {
+        let name = tool["name"].as_str().expect("docs tool name");
+        let title = tool["title"].as_str().expect("docs tool title");
+        assert!(
+            !title.trim().is_empty() && title != name,
+            "docs MCP tool {name} missing human-readable title: {title:?}"
+        );
         assert_eq!(
             tool["annotations"],
             serde_json::json!({
+                "title": title,
                 "readOnlyHint": true,
                 "destructiveHint": false,
                 "idempotentHint": true,
                 "openWorldHint": false,
             }),
-            "docs MCP tool {} must keep openWorldHint: false",
+            "docs MCP tool {} must keep annotations.title matching title and openWorldHint: false",
             tool["name"]
         );
     }

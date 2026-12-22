@@ -231,6 +231,12 @@ fn generated_openapi_is_well_formed() -> Result<(), String> {
                     ));
                 }
             }
+            if tool["annotations"]["title"].as_str() != Some(title) {
+                problems.push(format!(
+                    "{label}/{name}: annotations.title {:?} must match top-level title {title:?}",
+                    tool["annotations"]["title"]
+                ));
+            }
             if let Some(props) = tool["inputSchema"]["properties"].as_object() {
                 for (pname, pschema) in props {
                     if pschema["description"]

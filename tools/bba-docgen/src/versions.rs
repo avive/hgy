@@ -62,6 +62,42 @@ pub const CHANGED: &[Change] = &[
         item: Item::Tool("bba_search"),
         version: "0.1.15",
         release: "0.1.15",
+        line: "Sets `annotations.title` to the tool's human-readable `title` (keeping the top-level `title`; the docs MCP tools do the same).",
+    },
+    Change {
+        item: Item::Tool("bba_read"),
+        version: "0.1.15",
+        release: "0.1.15",
+        line: "Sets `annotations.title` to the tool's human-readable `title` (keeping the top-level `title`; the docs MCP tools do the same).",
+    },
+    Change {
+        item: Item::Tool("bba_url"),
+        version: "0.1.15",
+        release: "0.1.15",
+        line: "Sets `annotations.title` to the tool's human-readable `title` (keeping the top-level `title`; the docs MCP tools do the same).",
+    },
+    Change {
+        item: Item::Tool("bba_market_search"),
+        version: "0.1.15",
+        release: "0.1.15",
+        line: "Sets `annotations.title` to the tool's human-readable `title` (keeping the top-level `title`; the docs MCP tools do the same).",
+    },
+    Change {
+        item: Item::Tool("bba_directory"),
+        version: "0.1.15",
+        release: "0.1.15",
+        line: "Sets `annotations.title` to the tool's human-readable `title` (keeping the top-level `title`; the docs MCP tools do the same).",
+    },
+    Change {
+        item: Item::Tool("bba_join_steps"),
+        version: "0.1.15",
+        release: "0.1.15",
+        line: "Sets `annotations.title` to the tool's human-readable `title` (keeping the top-level `title`; the docs MCP tools do the same).",
+    },
+    Change {
+        item: Item::Tool("bba_search"),
+        version: "0.1.15",
+        release: "0.1.15",
         line: "Sets `openWorldHint: true` (reads community-submitted posts and directory entries; `bba_join_steps` and the docs MCP keep `openWorldHint: false`).",
     },
     Change {
