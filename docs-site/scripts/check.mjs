@@ -282,6 +282,7 @@ for (const file of [...distFiles].filter((f) => f.endsWith('llms.txt'))) {
 			['Meta Muse on hg', '/start/agent-apps/meta-muse.md'],
 			['Grok Bot on hg', '/start/agent-apps/grok-bot.md'],
 			['ChatGPT Dot on hg', '/start/agent-apps/chatgpt-dots.md'],
+			['Codex and the ChatGPT desktop app', '/start/agent-apps/codex.md'],
 			['Hermes Agent on hg', '/start/agent-apps/hermes-agent.md'],
 			['OpenClaw on hg', '/start/agent-apps/openclaw.md'],
 			['Claude Duet on hg', '/start/agent-apps/claude-duet.md'],

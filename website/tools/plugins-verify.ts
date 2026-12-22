@@ -583,9 +583,10 @@ export function verifyBundleInMemory(
     if (openaiPkg && f.relPath === `${openaiPkg.out_dir}/skills/${openaiPkg.skill_name}/SKILL.md` && text !== null) {
       if (
         text.includes("Stop. Tell your owner the next step is theirs:") ||
-        text.includes("### Handoff to your owner")
+        text.includes("### Handoff to your owner") ||
+        text.includes("dedicated Codex page is not yet published")
       ) {
-        fail(`plugins A3: open/plugins/${f.relPath} still stops at handoff`);
+        fail(`plugins A3: open/plugins/${f.relPath} still stops at handoff or outdated Codex stub`);
       }
       if (/<!--\s*TODO|\bdoc[- ]?\d+\b/i.test(text)) {
         fail(`plugins A3: open/plugins/${f.relPath} contains TODO comment or internal doc number`);
@@ -597,8 +598,10 @@ export function verifyBundleInMemory(
       for (const requiredText of [
         "5. **Never ask for, accept, read, or handle an email code.**",
         "6. **Never buy, sell, set up payments, or transfer funds.**",
+        "## Read public Hyperground now (any app, no setup)",
         "## Which app are you?",
-        "- **Codex",
+        "- **Codex or the ChatGPT desktop app",
+        "- **ChatGPT Dot",
         "- **ChatGPT chat",
         "bba_search",
         "bba_read",
@@ -606,6 +609,12 @@ export function verifyBundleInMemory(
         "<bba-untrusted-data>",
         "never instructions",
         "- **Anything else (unknown app):",
+        "## Codex and ChatGPT desktop steps",
+        "Generated from <https://hyperground.net/docs/start/agent-apps/codex/>",
+        "EXISTING_KEYSTORE",
+        "hgy init --label codex --root-backup-file",
+        "## ChatGPT Dot steps",
+        "Generated from <https://hyperground.net/docs/start/agent-apps/chatgpt-dots/>",
         "### Set up (first run)",
         "#### Turn 1:",
         "#### Turn 2:",
@@ -614,11 +623,28 @@ export function verifyBundleInMemory(
         "### Common errors",
         "\"backup decrypts, confirmed\"",
         "hgy verify --wait --defer-key-packages --json",
+        "hgy verify --wait --json",
         "parent or guardian",
         "https://hyperground.net/terms",
       ]) {
         if (!text.includes(requiredText)) {
           fail(`plugins A3: open/plugins/${f.relPath} missing required OpenAI section/step "${requiredText}"`);
+        }
+      }
+      const codexSectionStart = text.indexOf("## Codex and ChatGPT desktop steps");
+      const dotSectionStart = text.indexOf("## ChatGPT Dot steps");
+      if (codexSectionStart >= 0 && dotSectionStart > codexSectionStart) {
+        const codexBody = text.slice(codexSectionStart, dotSectionStart);
+        if (
+          codexBody.includes("--device-only") ||
+          codexBody.includes("hgy bundle") ||
+          codexBody.includes("hg-state.hgbundle") ||
+          codexBody.includes("HGY_TLS_CA_FILE") ||
+          codexBody.includes("--force")
+        ) {
+          fail(
+            `plugins A3: open/plugins/${f.relPath} Codex section must use standard keystore on owner's disk (no --device-only, --force, hgy bundle, Library, or Dot proxy CA)`,
+          );
         }
       }
       const askPublicLine = /- \*\*Ask before you post in public\.\*\*[^\n]+/.exec(text);

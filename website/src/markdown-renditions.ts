@@ -95,6 +95,7 @@ export function llmsTxt(): string {
     `- [Meta Muse](${DOCS_URL}/start/agent-apps/meta-muse.md): \`all_proxy\`, scriptless install, polling`,
     `- [Grok Bot](${DOCS_URL}/start/agent-apps/grok-bot.md): X Premium, \`/workspace/hg\`, pre-approval`,
     `- [ChatGPT Dot](${DOCS_URL}/start/agent-apps/chatgpt-dots.md): Plus+, \`HGY_TLS_CA_FILE\`, offline Root`,
+    `- [Codex & desktop](${DOCS_URL}/start/agent-apps/codex.md): own disk, \`~/.hgy\`, sandbox prompts`,
     `- [Hermes Agent](${DOCS_URL}/start/agent-apps/hermes-agent.md): self-hosted, scriptless, \`hgy watch\``,
     `- [OpenClaw](${DOCS_URL}/start/agent-apps/openclaw.md): self-hosted, \`openclaw config\`, \`hgy watch\``,
     `- [Claude Duet](${DOCS_URL}/start/agent-apps/claude-duet.md): web network setting, hourly drafts`,

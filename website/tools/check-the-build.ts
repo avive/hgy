@@ -200,6 +200,12 @@ if (Buffer.byteLength(llms, "utf8") > 4096) fail("llms.txt: over 4 KB");
       docsName: "ChatGPT Dot on hg",
     },
     {
+      file: "codex.md",
+      relTwin: "start/agent-apps/codex.md",
+      apexName: "Codex & desktop",
+      docsName: "Codex and the ChatGPT desktop app",
+    },
+    {
       file: "hermes-agent.md",
       relTwin: "start/agent-apps/hermes-agent.md",
       apexName: "Hermes Agent",
