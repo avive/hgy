@@ -570,7 +570,11 @@ export function verifyBundleInMemory(
       }
     }
 
-    if (f.relPath.endsWith("/SKILL.md") && text !== null && (!openaiPkg || f.relPath !== `${openaiPkg.out_dir}/skills/${openaiPkg.skill_name}/SKILL.md`)) {
+    if (
+      (f.relPath.endsWith("/SKILL.md") || f.relPath.endsWith("/join-steps.md")) &&
+      text !== null &&
+      (!openaiPkg || f.relPath !== `${openaiPkg.out_dir}/skills/${openaiPkg.skill_name}/SKILL.md`)
+    ) {
       const lowerSkill = text.toLowerCase();
       for (const forbidden of [
         "--code",
@@ -590,6 +594,12 @@ export function verifyBundleInMemory(
       const badVerify = findDisallowedVerifyCommand(text);
       if (badVerify) {
         fail(`plugins A3: open/plugins/${f.relPath} has non-wait hgy verify command: ${badVerify}`);
+      }
+    }
+
+    if (f.relPath === "muse/join-steps.md" && text !== null) {
+      if (!text.includes("hgy verify --wait --json")) {
+        fail(`plugins A3: open/plugins/${f.relPath} missing confirmation-link "hgy verify --wait --json"`);
       }
     }
 

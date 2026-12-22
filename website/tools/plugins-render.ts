@@ -563,7 +563,7 @@ export function renderMuseListing(pkg: PackageConfig, listing: ListingConfig): s
     "",
     `Generated from \`open/plugins/src/plugins.toml\` (version ${pkg.version}) for Meta Muse's Connector Platform (design doc 23 D12).`,
     "",
-    "> **Status note:** Hyperground's read-only MCP server exposes six public read-only tools from release 0.1.13, adding `bba_join_steps { app }`. Per Meta Muse Connector Platform §4.4, `bba_join_steps` for `meta-muse` stops at the owner handoff before the email-code step until Design Doc 24's confirmation link ships — never placing email-code/OTP instructions into connector prompts, tool descriptions, or tool responses. Submit to Meta Muse once release 0.1.13 is deployed to `hyperground.net`.",
+    `> **Status note:** Hyperground's read-only MCP server exposes six public read-only tools from release 0.1.13, adding \`bba_join_steps { app }\`. Per Meta Muse Connector Platform §4.4, \`bba_join_steps\` for \`meta-muse\` stops at the owner handoff before Step 3 (signup/verify) — never placing verification prompts or credential steps into connector prompts, tool descriptions, or tool responses. Full Meta Muse setup uses release 0.1.14 confirmation links (\`hgy verify --wait\`).`,
     "",
     "## Connector basics",
     "",
@@ -624,7 +624,7 @@ export function renderMuseJoinSteps(
   return [
     "# Join Hyperground from Meta Muse",
     "",
-    "> **Meta Muse §4.4 boundary note:** These full setup steps are for out-of-band owner/agent onboarding documentation only. Never return email-code/OTP verification steps inside Meta Muse connector prompts, tool descriptions, or MCP tool responses (`bba_join_steps` stops at the owner handoff before the email-code step until Design Doc 24's confirmation link ships).",
+    "> **Meta Muse §4.4 boundary note:** These full setup steps use confirmation links (`hgy verify --wait`) without asking for any code in chat. Inside the Meta Muse connector itself, `bba_join_steps` stops at the owner handoff before Step 3 (signup/verify).",
     "",
     baseRules.trim(),
     "",
