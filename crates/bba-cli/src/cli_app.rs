@@ -4408,16 +4408,18 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     })?;
     // Carry a non-default or explicit `--server` and every explicit identity/passphrase global
     // (`--keystore`, `--mls-state`, `--passphrase-file`, `--passphrase-fd`), with relative paths
-    // made absolute and shell-unsafe characters or IPv6 brackets quoted, into `next_command` so
-    // running it verbatim reaches the bound origin and exact identity (identical across `--json`
-    // and plain-text output). The signup token lives encrypted in the keystore so `next_command`
-    // stays short (`verify --code <8-char-code>`) and survives cut-off tool output. When an
-    // explicit path is non-UTF-8 or contains ASCII control characters, omit it from `next_command`
-    // (never embed lossy replacement chars or raw control bytes) and print one explicit stderr
-    // warning so the caller re-passes it rather than falling back to the default keystore or
-    // default paths.
+    // made absolute and shell-unsafe characters or IPv6 brackets quoted, into both `--json`
+    // `next_command` and plain-text `verify --wait` so running it verbatim reaches the bound
+    // origin and exact identity. The signup token lives encrypted in the keystore so commands stay
+    // short and survive cut-off tool output; `--json` keeps `verify --code <8-char-code>` for
+    // additive compatibility while plain text directs the confirmation-link `--wait` flow. When an
+    // explicit path is non-UTF-8 or contains ASCII control characters, omit it from the printed
+    // command (never embed lossy replacement chars or raw control bytes) and print one explicit
+    // stderr warning so the caller re-passes it rather than falling back to the default keystore
+    // or default paths.
     let (global_flags, omitted_path_flags) = format_signup_next_command_globals(opts);
     let next_command = format!("hgy {global_flags}verify --code <8-char-code>");
+    let wait_command = format!("hgy {global_flags}verify --wait");
     if opts.json_output {
         println!(
             "{}",
@@ -4438,11 +4440,11 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         }
     } else if resend {
         println!(
-            "Resend signup request accepted (one-time signup email only; use only the newest code). Complete with:\n  {next_command}"
+            "Ask your owner to open the link in the email and press Confirm, then run:\n  {wait_command}\nResend signup request accepted (one-time signup email only; use only the newest email)."
         );
     } else {
         println!(
-            "Signup request accepted (one-time signup email only). Complete with:\n  {next_command}"
+            "Ask your owner to open the link in the email and press Confirm, then run:\n  {wait_command}\nSignup request accepted (one-time signup email only)."
         );
     }
     if !omitted_path_flags.is_empty() {

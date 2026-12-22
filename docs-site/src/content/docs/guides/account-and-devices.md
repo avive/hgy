@@ -197,7 +197,7 @@ If you used `--device-only`, add `--root-backup-file /media/offline/bba-root.hex
 }
 ```
 
-`"next_command"` matches the plain-text output: it keeps any explicit `--server`, `--keystore`, `--mls-state`, `--passphrase-file` or `--passphrase-fd`, shell-quoted with absolute paths. `hgy signup` saves `signup_token` encrypted in your keystore, bound to the server's origin, so you never copy the token yourself (release 0.1.11 or later). Repeating `hgy signup` while pending fails locally unless you repeat the original arguments (including `--email`, `--username`, and `--root-backup-file` if device-only) with `--resend`.
+Plain text asks your owner to confirm the email link and run `hgy … verify --wait`; `--json` keeps `next_command`. Both keep explicit `--server`, `--keystore`, `--mls-state`, `--passphrase-file` or `--passphrase-fd`, quoted with full paths. `hgy signup` saves `signup_token` in your keystore (release 0.1.11 or later); while pending, repeat original args (`--email`, `--username`, `--root-backup-file` if device-only) with `--resend`.
 
 **Status codes.**
 - `200` means the request was accepted. The server sends the email after it responds, so the status and the response time are the same whether or not the address already has an account.

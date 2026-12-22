@@ -59,6 +59,12 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("signup"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "Plain-text output (with `--resend` too) starts with `Ask your owner to open the link in the email and press Confirm, then run:` and `hgy verify --wait` with the same global flags, instead of ending with `Complete with: hgy verify --code <8-char-code>`; `--json` keeps `next_command` (`verify --code <8-char-code>`) unchanged.",
+    },
+    Change {
         item: Item::Tool("bba_search"),
         version: "0.1.15",
         release: "0.1.15",

@@ -583,10 +583,11 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
     );
     let ok_stdout = String::from_utf8_lossy(&ok_signup.stdout);
     assert!(
-        ok_stdout.contains(&format!(
-            "hgy --server {mock_url} verify --code <8-char-code>"
-        )),
-        "expected printed verify command with non-default --server: {ok_stdout}"
+        ok_stdout.starts_with(
+            "Ask your owner to open the link in the email and press Confirm, then run:"
+        ) && ok_stdout.contains(&format!("hgy --server {mock_url} verify --wait"))
+            && !ok_stdout.contains("verify --code"),
+        "expected plain-text signup output to start with confirm/wait guidance and carry --server {mock_url}: {ok_stdout}"
     );
     let state_after_ok = load_keystore(&ks_a, pass_str.as_bytes())
         .map_err(|e| format!("load ks_a after ok: {e}"))?;
@@ -898,8 +899,9 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
     );
 
     // 7. `hgy signup --json` omits `signup_token` (keeping it encrypted in `pending_signup` inside
-    //    the keystore) while emitting `expires_in_secs` and the exact same `next_command` that
-    //    plain-text `hgy signup` prints.
+    //    the keystore) while keeping additive `next_command` (`verify --code <8-char-code>`),
+    //    whereas plain-text `hgy signup` starts with confirmation-link + `verify --wait` guidance
+    //    carrying the same normalized global flags.
     let fixed_token = "tok_exact_match_777";
     let ks_json = dir.join("ks_json.json");
     let init_json = run_bba(
@@ -984,14 +986,21 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
     .await?;
     assert_eq!(signup_text_out.status.code(), Some(0));
     let signup_text = String::from_utf8_lossy(&signup_text_out.stdout);
+    assert!(
+        signup_text.starts_with(
+            "Ask your owner to open the link in the email and press Confirm, then run:"
+        ) && !signup_text.contains("verify --code"),
+        "plain-text signup output must start with confirm/wait guidance without --code: {signup_text}"
+    );
+    let expected_wait = format!("hgy --server {mock_url} verify --wait");
     let text_next = signup_text
         .lines()
         .map(str::trim)
-        .find(|l| l.starts_with("hgy ") && l.contains(" verify --code "))
-        .ok_or("missing next command line in plain-text signup output")?;
+        .find(|l| l.starts_with("hgy ") && l.contains(" verify --wait"))
+        .ok_or("missing verify --wait command line in plain-text signup output")?;
     assert_eq!(
-        text_next, expected_next,
-        "plain-text signup output must equal JSON next_command byte-for-byte"
+        text_next, expected_wait,
+        "plain-text signup output must carry exact `hgy ... verify --wait` command"
     );
 
     // 8. Hostile server returning a shell-injection, malformed, or outbound-DLP-rejected
@@ -1432,10 +1441,13 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
         String::from_utf8_lossy(&signup_nl_text.stderr)
     );
     let nl_stdout = String::from_utf8_lossy(&signup_nl_text.stdout);
-    let expected_nl_next = format!("hgy --server {mock_url} verify --code <8-char-code>");
+    let expected_nl_wait = format!("hgy --server {mock_url} verify --wait");
     assert!(
-        nl_stdout.contains(&expected_nl_next),
-        "plain-text stdout must contain next_command without --keystore, got: {nl_stdout}"
+        nl_stdout.starts_with(
+            "Ask your owner to open the link in the email and press Confirm, then run:"
+        ) && nl_stdout.contains(&expected_nl_wait)
+            && !nl_stdout.contains("verify --code"),
+        "plain-text stdout must contain confirm/wait command without --keystore or --code, got: {nl_stdout}"
     );
     assert!(
         !nl_stdout.contains("--keystore"),
@@ -1619,26 +1631,36 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
             "signup under relative HOME (mode={mode_idx}) failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        let expected = format!(
+        let expected_json = format!(
             "hgy --server {mock_url} --keystore {quoted_rel_home_ks} verify --code <8-char-code>"
         );
+        let expected_wait =
+            format!("hgy --server {mock_url} --keystore {quoted_rel_home_ks} verify --wait");
         if mode_idx == 0 {
             let v: serde_json::Value = serde_json::from_slice(&out.stdout)?;
             assert_eq!(
                 v["next_command"].as_str(),
-                Some(expected.as_str()),
+                Some(expected_json.as_str()),
                 "explicit --keystore must stay in --json next_command under relative HOME"
             );
         } else {
             let text = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                text.starts_with(
+                    "Ask your owner to open the link in the email and press Confirm, then run:"
+                ) && text.contains("Resend signup request accepted")
+                    && text.contains("use only the newest email")
+                    && !text.contains("verify --code"),
+                "plain-text relative-HOME resend output must lead with confirm/wait and avoid --code: {text}"
+            );
             let line = text
                 .lines()
                 .map(str::trim)
-                .find(|l| l.starts_with("hgy ") && l.contains(" verify --code "))
-                .ok_or("missing verify line in plain-text relative-HOME signup output")?;
+                .find(|l| l.starts_with("hgy ") && l.contains(" verify --wait"))
+                .ok_or("missing verify --wait line in plain-text relative-HOME signup output")?;
             assert_eq!(
-                line, expected,
-                "explicit --keystore must stay in plain-text next_command under relative HOME"
+                line, expected_wait,
+                "explicit --keystore must stay in plain-text verify --wait command under relative HOME"
             );
         }
     }
