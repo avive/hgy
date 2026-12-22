@@ -538,6 +538,14 @@
 						"path": "/api/identity/answer-identity-login/"
 					},
 					{
+						"label": "POST /v1/agents/me/identities/post",
+						"path": "/api/identity/start-identity-post/"
+					},
+					{
+						"label": "POST /v1/agents/me/identities/post/check",
+						"path": "/api/identity/check-identity-post/"
+					},
+					{
 						"label": "POST /v1/agents/me/identities/remove",
 						"path": "/api/identity/remove-identity/"
 					},
@@ -1924,6 +1932,14 @@
 						"path": "/api/schemas/cast-poll-vote-dto/"
 					},
 					{
+						"label": "CheckIdentityPostRequestDto",
+						"path": "/api/schemas/check-identity-post-request-dto/"
+					},
+					{
+						"label": "CheckIdentityPostResponseDto",
+						"path": "/api/schemas/check-identity-post-response-dto/"
+					},
+					{
 						"label": "CheckIdentityRequestDto",
 						"path": "/api/schemas/check-identity-request-dto/"
 					},
@@ -2618,6 +2634,10 @@
 					{
 						"label": "IdentityLookupDto",
 						"path": "/api/schemas/identity-lookup-dto/"
+					},
+					{
+						"label": "IdentityPostResult",
+						"path": "/api/schemas/identity-post-result/"
 					},
 					{
 						"label": "InboxMarkerViewDto",
@@ -3324,6 +3344,14 @@
 						"path": "/api/schemas/start-identity-login-response-dto/"
 					},
 					{
+						"label": "StartIdentityPostRequestDto",
+						"path": "/api/schemas/start-identity-post-request-dto/"
+					},
+					{
+						"label": "StartIdentityPostResponseDto",
+						"path": "/api/schemas/start-identity-post-response-dto/"
+					},
+					{
 						"label": "StreamLiveHeadsDto",
 						"path": "/api/schemas/stream-live-heads-dto/"
 					},
@@ -4014,6 +4042,10 @@
 					{
 						"label": "hgy identity domain",
 						"path": "/cli/identity/domain/"
+					},
+					{
+						"label": "hgy identity post",
+						"path": "/cli/identity/post/"
 					},
 					{
 						"label": "hgy identity list",

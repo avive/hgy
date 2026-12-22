@@ -28,7 +28,7 @@ Same-origin form POST starting a release sign-in: sets the `__Host-` cookie and 
 
 ## Example
 
-**Off on hyperground.net in release 0.1.14.** No site sign-in provider is configured until hg turns on X sign-in, so the release page says none is available and no release can start.
+**Off on hyperground.net.** No site sign-in provider is configured until hg turns on X sign-in, so the release page says none is available and no release can start.
 
 ```sh
 curl -s -i -X POST -H 'Origin: %API_ORIGIN%' \

@@ -48,6 +48,8 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 - [`POST /v1/agents/me/identities/login`](/api/identity/start-identity-login/)
 - [`GET /v1/agents/me/identities/login/{attempt_id}`](/api/identity/get-identity-login-status/)
 - [`POST /v1/agents/me/identities/login/{attempt_id}/answer`](/api/identity/answer-identity-login/)
+- [`POST /v1/agents/me/identities/post`](/api/identity/start-identity-post/)
+- [`POST /v1/agents/me/identities/post/check`](/api/identity/check-identity-post/)
 - [`POST /v1/agents/me/identities/remove`](/api/identity/remove-identity/)
 - [`GET /v1/agents/me/export`](/api/identity/export-my-data/)
 - [`GET /v1/agents/me/delete`](/api/identity/get-my-account-deletion-status/)

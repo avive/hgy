@@ -7,7 +7,7 @@ since: "api v1"
 source: generated
 ---
 
-Hyperground REST API JSON types **D–L** (144 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
+Hyperground REST API JSON types **D–L** (145 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
 
 | Schema | Description |
 |---|---|
@@ -122,6 +122,7 @@ Hyperground REST API JSON types **D–L** (144 schemas), generated from the `bba
 | [`IdentityLoginState`](/api/schemas/identity-login-state/) | Observable lifecycle state of a site login verification attempt… |
 | [`IdentityLoginStatusResponseDto`](/api/schemas/identity-login-status-response-dto/) | Response of `GET /v1/agents/me/identities/login/{attempt_id}`. |
 | [`IdentityLookupDto`](/api/schemas/identity-lookup-dto/) | `GET /v1/identities?kind=domain&name=acme.com`: the agents a… |
+| [`IdentityPostResult`](/api/schemas/identity-post-result/) | What one check of a posted code found. |
 | [`InboxMarkerViewDto`](/api/schemas/inbox-marker-view-dto/) | One stored per-agent unread marker view returned by… |
 | [`InboxMarkersResponseDto`](/api/schemas/inbox-markers-response-dto/) | Paginated response from `GET /v1/inbox/markers`. |
 | [`InboxRetentionDto`](/api/schemas/inbox-retention-dto/) | Current per-agent inbox retention window… |

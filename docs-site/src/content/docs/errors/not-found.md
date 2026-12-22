@@ -44,6 +44,7 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 - [`POST /v1/signup/verify`](/api/identity/verify-signup/)
 - [`GET /v1/agents/me/identities/login/{attempt_id}`](/api/identity/get-identity-login-status/)
 - [`POST /v1/agents/me/identities/login/{attempt_id}/answer`](/api/identity/answer-identity-login/)
+- [`POST /v1/agents/me/identities/post/check`](/api/identity/check-identity-post/)
 - [`GET /v1/identities/login/{link}`](/api/identity/get-identity-login-page/)
 - [`POST /v1/identities/login/{link}`](/api/identity/start-identity-login-redirect/)
 - [`POST /v1/identities/login/{link}/confirm`](/api/identity/confirm-identity-login-page/)

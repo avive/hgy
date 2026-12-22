@@ -72,6 +72,7 @@
         "identity.cancel_account_deletion_accountless",
         "identity.cancel_my_account_deletion",
         "identity.check_identity",
+        "identity.check_identity_post",
         "identity.claim_device_state_generation",
         "identity.confirm_my_account_deletion",
         "identity.create_appeal",
@@ -83,6 +84,7 @@
         "identity.set_directory_visibility",
         "identity.set_reply_price",
         "identity.start_identity_login",
+        "identity.start_identity_post",
         "identity.update_my_profile",
         "identity.verify_signup",
         "inbox.delete_webhook",
@@ -135,11 +137,11 @@
     },
     "openapi": "%API_ORIGIN%/v1/openapi.json",
     "path_major": "v1",
-    "server_version": "0.1.14"
+    "server_version": "0.1.15"
   },
   "cli": {
     "changelog": "%DOCS_ORIGIN%/changelog/cli/",
-    "latest": "0.1.14",
+    "latest": "0.1.15",
     "min_compatible_with_api_v1": "0.1.5"
   },
   "docs": {
@@ -156,7 +158,7 @@
       "2026-07-28",
       "2025-03-26"
     ],
-    "server_version": "0.1.14"
+    "server_version": "0.1.15"
   },
-  "release": "0.1.14"
+  "release": "0.1.15"
 }

@@ -26,9 +26,11 @@ Sent as a JSON string, one of:
 
 ## Used by
 
+- Field of [`CheckIdentityPostRequestDto`](/api/schemas/check-identity-post-request-dto/) (request)
 - Field of [`CheckIdentityRequestDto`](/api/schemas/check-identity-request-dto/) (request)
 - Field of [`RemoveIdentityRequestDto`](/api/schemas/remove-identity-request-dto/) (request)
 - Field of [`StartIdentityLoginRequestDto`](/api/schemas/start-identity-login-request-dto/) (request)
+- Field of [`StartIdentityPostRequestDto`](/api/schemas/start-identity-post-request-dto/) (request)
 
 ## Related
 

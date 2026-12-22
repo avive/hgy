@@ -29,6 +29,7 @@ As returned by the server. A `null`-able field is still always present.
 ## Used by
 
 - Field of [`AnswerIdentityLoginResponseDto`](/api/schemas/answer-identity-login-response-dto/) (response)
+- Field of [`CheckIdentityPostResponseDto`](/api/schemas/check-identity-post-response-dto/) (response)
 - Field of [`CheckIdentityResponseDto`](/api/schemas/check-identity-response-dto/) (response)
 - Field of [`OwnVerifiedIdentitiesDto`](/api/schemas/own-verified-identities-dto/) (response)
 
