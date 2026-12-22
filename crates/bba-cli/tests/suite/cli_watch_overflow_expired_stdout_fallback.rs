@@ -2,6 +2,7 @@
 //! disappearing message expires locally before entering the callback queue, plus metadata-only
 //! stderr reporting when failed callbacks expire before DLQ persistence.
 
+use crate::common::callback_capture::{CallbackCapture, json_lines_strict};
 use bba_cli::hooks_state::{
     WatchDlqAppendOutcome, WatchDlqEntry, WatchDlqEntryKind, append_watch_dlq_entry,
 };
@@ -213,28 +214,23 @@ async fn watch_sse_rate_limit_overflow_expired_delivers_once_on_stdout_without_d
     );
     save_keystore(&ks_path, pass.as_bytes(), &bob_ks).map_err(std::io::Error::other)?;
 
-    let post_decrypt_log = dir.join("post_decrypt.log");
+    let post_decrypt_cap = CallbackCapture::new(&dir, "post-decrypt-capture");
     let post_decrypt_sh = dir.join("slow_post_decrypt.sh");
     write_mode(
         &post_decrypt_sh,
         format!(
-            "#!/bin/sh\npayload=$(cat)\nprintf '%s\\n' \"$payload\" >> \"{}\"\ncase \"$payload\" in\n  *SSE_RATE_LIMIT_FIRST_SLOT*) sleep 0.6 ;;\n  *SSE_RATE_LIMIT_SECOND_EXPIRED*) sleep 1.2 ;;\nesac\nprintf '{{\"allow\":true,\"quarantine\":false}}\\n'\nexit 0\n",
-            post_decrypt_log.display()
+            "#!/bin/sh\n{cap}if grep -Fq 'SSE_RATE_LIMIT_FIRST_SLOT' \"$__cap_file\"; then\n  sleep 0.6\nelif grep -Fq 'SSE_RATE_LIMIT_SECOND_EXPIRED' \"$__cap_file\"; then\n  sleep 1.2\nfi\nprintf '{{\"allow\":true,\"quarantine\":false}}\\n'\nexit 0\n",
+            cap = post_decrypt_cap.shell_capture_stdin()
         )
         .as_bytes(),
         0o700,
     )?;
 
-    let cb_log = dir.join("cb.log");
+    let cb_cap = CallbackCapture::new(&dir, "cb-capture");
     let cb_sh = dir.join("cb.sh");
     write_mode(
         &cb_sh,
-        format!(
-            "#!/bin/sh\ncat >> \"{}\"\nprintf '\\n' >> \"{}\"\nexit 0\n",
-            cb_log.display(),
-            cb_log.display()
-        )
-        .as_bytes(),
+        format!("#!/bin/sh\n{}exit 0\n", cb_cap.shell_capture_stdin()).as_bytes(),
         0o700,
     )?;
 
@@ -307,16 +303,12 @@ async fn watch_sse_rate_limit_overflow_expired_delivers_once_on_stdout_without_d
         String::from_utf8_lossy(&watch_out.stderr)
     );
 
-    let cb_raw = fs::read_to_string(&cb_log)?;
-    let cb_lines: Vec<serde_json::Value> = cb_raw
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(serde_json::from_str)
-        .collect::<Result<Vec<_>, _>>()?;
+    let _ = post_decrypt_cap.records();
+    let cb_lines = cb_cap.records();
     assert_eq!(
         cb_lines.len(),
         1,
-        "max_callbacks_per_min = 1 must be strictly respected (cb_log={cb_raw})"
+        "max_callbacks_per_min = 1 must be strictly respected (cb_lines={cb_lines:?})"
     );
     assert_eq!(cb_lines[0]["event_id"].as_str(), Some(evt1_id.as_str()));
 
@@ -373,9 +365,11 @@ async fn watch_sse_rate_limit_overflow_expired_delivers_once_on_stdout_without_d
         "stderr notice must never leak message plaintext:\n{watch_stderr}"
     );
 
+    assert!(json_lines_strict(&dlq_path).is_empty());
     // Sub-case B: Same rate-limit scenario WITH `--stdout`: event 2 must STILL appear on stdout
     // only ONCE (never double-emitted by both the fallback branch and the `--stdout` mirror).
-    let _ = fs::remove_file(&cb_log);
+    cb_cap.clear();
+    post_decrypt_cap.clear();
     let _ = fs::remove_file(&cursor_path);
     let evt3_id = format_typed_id(IdKind::Event, 97_103);
     let evt4_id = format_typed_id(IdKind::Event, 97_104);
@@ -441,6 +435,10 @@ async fn watch_sse_rate_limit_overflow_expired_delivers_once_on_stdout_without_d
         "with --stdout enabled, overflowed expired event must appear on stdout exactly once:\n{stdout_b_raw}"
     );
     assert!(!dlq_path.exists());
+    let cb_b_records = cb_cap.records();
+    assert_eq!(cb_b_records.len(), 1);
+    assert_eq!(cb_b_records[0]["event_id"].as_str(), Some(evt3_id.as_str()));
+    assert_eq!(post_decrypt_cap.records().len(), 2);
 
     // Sub-case C: Direct `append_watch_dlq_entry` outcome distinguishes skipped-expired vs stored.
     let unit_dlq = dir.join("unit-outcome-dlq.jsonl");

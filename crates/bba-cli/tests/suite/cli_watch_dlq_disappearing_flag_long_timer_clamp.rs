@@ -22,6 +22,7 @@
 //!      and `hgy watch --replay-dlq` prunes expired `disappearing: true` rows once server time
 //!      advances past `+15 min` (still days before `expires_at_ms`) while replaying ordinary rows.
 
+use crate::common::callback_capture::{CallbackCapture, json_lines_strict};
 use bba_cli::client::HTTP_DATE_TRUNCATION_SLACK_MS;
 use bba_cli::hooks_state::{
     WatchDlqEntry, callback_failure_retain_deadlines_for_item_at_server_time,
@@ -405,19 +406,19 @@ async fn hgy_inbox_watch_and_replay_dlq_clamp_long_timer_disappearing_flag_end_t
     let hooks_path = dir.join("hooks.toml");
     let dlq_path = dir.join("watch-dlq.jsonl");
     let cursor_path = dir.join("watch-cursor.json");
-    let cb_log = dir.join("cb-deliveries.log");
+    let cb_cap = CallbackCapture::new(&dir, "cb-deliveries-capture");
     let fail_marker = dir.join("fail-callbacks");
     let cb_script = dir.join("cb.sh");
 
-    // Callback script logs every delivery atomically as one JSON line, then fails while
+    // Callback script captures each delivery atomically into its own JSON file, then fails while
     // `fail_marker` exists and succeeds once `fail_marker` is removed (proving BOTH exact
     // single first-receipt delivery and `--replay-dlq`).
     write_mode(
         &cb_script,
         format!(
-            "#!/bin/sh\npayload=\"$(cat)\"\nprintf '%s\\n' \"$payload\" >> \"{}\"\nif [ -f \"{}\" ]; then\n  exit 1\nfi\nexit 0\n",
-            cb_log.display(),
-            fail_marker.display(),
+            "#!/bin/sh\n{cap}if [ -f \"{flag}\" ]; then\n  exit 1\nfi\nexit 0\n",
+            cap = cb_cap.shell_capture_stdin(),
+            flag = fail_marker.display(),
         )
         .as_bytes(),
         0o700,
@@ -732,16 +733,16 @@ async fn hgy_inbox_watch_and_replay_dlq_clamp_long_timer_disappearing_flag_end_t
     );
 
     // Confirm all 5 items were delivered strictly ONCE on first receipt before failing into DLQ.
-    let first_deliveries = fs::read_to_string(&cb_log)
-        .map_err(|e| format!("read cb_log {}: {e}", cb_log.display()))?;
+    let first_deliveries = cb_cap.records();
     let first_delivery_events: Vec<String> = first_deliveries
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| {
-            let v: Value = serde_json::from_str(l)?;
-            Ok::<String, serde_json::Error>(v["event_id"].as_str().unwrap_or_default().to_string())
+        .iter()
+        .map(|v| {
+            v["event_id"]
+                .as_str()
+                .unwrap_or_else(|| panic!("callback delivery missing event_id: {v}"))
+                .to_string()
         })
-        .collect::<Result<_, _>>()?;
+        .collect();
     assert_eq!(
         first_delivery_events.len(),
         5,
@@ -859,7 +860,7 @@ async fn hgy_inbox_watch_and_replay_dlq_clamp_long_timer_disappearing_flag_end_t
         .as_bytes(),
         0o600,
     )?;
-    fs::write(&cb_log, b"")?;
+    cb_cap.clear();
     let withheld_out = Command::new(hgy_bin())
         .args([
             "--server",
@@ -891,7 +892,7 @@ async fn hgy_inbox_watch_and_replay_dlq_clamp_long_timer_disappearing_flag_end_t
     );
     assert_eq!(withheld_summary["replayed"], 2, "{withheld_summary}");
     assert_eq!(withheld_summary["failed"], 2, "{withheld_summary}");
-    let withheld_cb = fs::read_to_string(&cb_log)?;
+    let withheld_cb = cb_cap.raw_records_text();
     for id in [
         &evt_inbox_disappearing,
         &evt_inbox_zero_exp_disappearing,
@@ -910,7 +911,7 @@ async fn hgy_inbox_watch_and_replay_dlq_clamp_long_timer_disappearing_flag_end_t
     //    - BOTH ordinary rows replay and succeed cleanly.
     // -------------------------------------------------------------------------
     fs::remove_file(&fail_marker)?;
-    fs::write(&cb_log, b"")?;
+    cb_cap.clear();
     server_clock_offset_ms.store((16 * MIN_MS) as i64, Ordering::SeqCst);
 
     let replay_out = Command::new(hgy_bin())
@@ -947,15 +948,16 @@ async fn hgy_inbox_watch_and_replay_dlq_clamp_long_timer_disappearing_flag_end_t
         "online --replay-dlq must probe HEAD /v1 for timed disappearing DLQ entries"
     );
 
-    let replayed_deliveries = fs::read_to_string(&cb_log)?;
+    let replayed_deliveries = cb_cap.records();
     let replayed_events: Vec<String> = replayed_deliveries
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| {
-            let v: Value = serde_json::from_str(l)?;
-            Ok::<String, serde_json::Error>(v["event_id"].as_str().unwrap_or_default().to_string())
+        .iter()
+        .map(|v| {
+            v["event_id"]
+                .as_str()
+                .unwrap_or_else(|| panic!("replayed callback missing event_id: {v}"))
+                .to_string()
         })
-        .collect::<Result<_, _>>()?;
+        .collect();
     assert_eq!(
         replayed_events.len(),
         2,
@@ -986,14 +988,9 @@ async fn hgy_inbox_watch_and_replay_dlq_clamp_long_timer_disappearing_flag_end_t
         );
     }
 
-    let dlq_after = if dlq_path.exists() {
-        fs::read_to_string(&dlq_path)?
-    } else {
-        String::new()
-    };
     assert!(
-        dlq_after.trim().is_empty(),
-        "DLQ should be empty after pruning expired disappearing rows and replaying ordinary rows: {dlq_after}"
+        json_lines_strict(&dlq_path).is_empty(),
+        "DLQ should be empty after pruning expired disappearing rows and replaying ordinary rows"
     );
 
     let _ = stop_tx.send(());

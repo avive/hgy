@@ -9,6 +9,7 @@
 //!   startup and `hgy watch --replay-dlq` across burned, timed disappearing, and non-disappearing
 //!   messages.
 
+use crate::common::callback_capture::CallbackCapture;
 use bba_cli::hooks_state::{
     WatchDlqEntry, WatchDlqEntryKind, append_watch_dlq_entry,
     callback_failure_retain_deadlines_for_item_at_server_time, claim_watch_dlq_batch_at,
@@ -1212,14 +1213,10 @@ async fn watch_dlq_callback_failure_clamps_disappearing_and_prunes_on_start_and_
     let hooks_path = dir.join("hooks.toml");
     let fail_cb = dir.join("fail_cb.sh");
     let ok_cb = dir.join("ok_cb.sh");
-    let replay_log = dir.join("replayed_events.log");
+    let replay_cap = CallbackCapture::new(&dir, "replayed_events_capture");
 
     write_mode(&fail_cb, b"#!/bin/sh\nexit 1\n", 0o700)?;
-    let ok_cb_body = format!(
-        "#!/bin/sh\ncat >> \"{}\"\nprintf '\\n' >> \"{}\"\nexit 0\n",
-        replay_log.display(),
-        replay_log.display(),
-    );
+    let ok_cb_body = format!("#!/bin/sh\n{}exit 0\n", replay_cap.shell_capture_stdin());
     write_mode(&ok_cb, ok_cb_body.as_bytes(), 0o700)?;
 
     let write_watch_hooks = |cb_script: &Path| -> Result<(), std::io::Error> {
@@ -1486,7 +1483,7 @@ async fn watch_dlq_callback_failure_clamps_disappearing_and_prunes_on_start_and_
         replay_json["pruned_expired_callback_failures"].as_u64(),
         Some(1)
     );
-    let replayed_log = fs::read_to_string(&replay_log)?;
+    let replayed_log = replay_cap.raw_records_text();
     assert!(
         replayed_log.contains("DLQ_BURNED_SECRET") && replayed_log.contains("DLQ_NORMAL_SECRET"),
         "replay must dispatch unexpired burned and non-disappearing rows:\n{replayed_log}"
@@ -1515,15 +1512,11 @@ async fn watch_deliver_once_after_processing_delay_and_no_expired_redisplay()
     let dlq_path = dir.join("watch-dlq.jsonl");
     let cursor_path = dir.join("watch-cursor.json");
     let hooks_path = dir.join("hooks.toml");
-    let cb_log = dir.join("dispatched.log");
+    let cb_cap = CallbackCapture::new(&dir, "dispatched_capture");
     let cb_script = dir.join("record_cb.sh");
     let fail_cb_script = dir.join("fail_cb.sh");
     let slow_post_decrypt = dir.join("slow_pd.sh");
-    let cb_body = format!(
-        "#!/bin/sh\ncat >> \"{}\"\nprintf '\\n' >> \"{}\"\nexit 0\n",
-        cb_log.display(),
-        cb_log.display(),
-    );
+    let cb_body = format!("#!/bin/sh\n{}exit 0\n", cb_cap.shell_capture_stdin());
     write_mode(&cb_script, cb_body.as_bytes(), 0o700)?;
     write_mode(&fail_cb_script, b"#!/bin/sh\nexit 1\n", 0o700)?;
     write_mode(
@@ -1704,7 +1697,7 @@ async fn watch_deliver_once_after_processing_delay_and_no_expired_redisplay()
         String::from_utf8_lossy(&inbox_run.stderr)
     );
     let inbox_stdout = String::from_utf8_lossy(&inbox_run.stdout);
-    let log_after_inbox = fs::read_to_string(&cb_log)?;
+    let log_after_inbox = cb_cap.raw_records_text();
     assert!(
         inbox_stdout.contains("INBOX_DELIVER_ONCE_PAST_DEBOUNCE")
             && log_after_inbox.contains("INBOX_DELIVER_ONCE_PAST_DEBOUNCE"),
@@ -1747,7 +1740,7 @@ async fn watch_deliver_once_after_processing_delay_and_no_expired_redisplay()
         String::from_utf8_lossy(&watch_ok_run.stderr)
     );
     let watch_stdout = String::from_utf8_lossy(&watch_ok_run.stdout);
-    let log_after_watch = fs::read_to_string(&cb_log)?;
+    let log_after_watch = cb_cap.raw_records_text();
     assert!(
         watch_stdout.contains("WATCH_SLOW_HOOK_DELIVER_ONCE_95100")
             && log_after_watch.contains("WATCH_SLOW_HOOK_DELIVER_ONCE_95100"),
@@ -1882,7 +1875,9 @@ async fn watch_deliver_once_after_processing_delay_and_no_expired_redisplay()
         Some(1)
     );
     assert!(
-        !fs::read_to_string(&cb_log)?.contains("EXPIRED_DLQ_MUST_NOT_REPLAY"),
+        !cb_cap
+            .raw_records_text()
+            .contains("EXPIRED_DLQ_MUST_NOT_REPLAY"),
         "expired DLQ row MUST NOT be replayed after deadline"
     );
     assert!(!dlq_path.exists());
@@ -1894,16 +1889,11 @@ async fn watch_deliver_once_after_processing_delay_and_no_expired_redisplay()
     let rl_dlq = rl_dir.join("watch-dlq.jsonl");
     let rl_cursor = rl_dir.join("watch-cursor.json");
     let rl_hooks = rl_dir.join("hooks.toml");
-    let rl_log = rl_dir.join("rl.log");
+    let rl_cap = CallbackCapture::new(&rl_dir, "rl_capture");
     let rl_cb = rl_dir.join("rl_cb.sh");
     write_mode(
         &rl_cb,
-        format!(
-            "#!/bin/sh\ncat >> \"{}\"\nprintf '\\n' >> \"{}\"\nexit 0\n",
-            rl_log.display(),
-            rl_log.display()
-        )
-        .as_bytes(),
+        format!("#!/bin/sh\n{}exit 0\n", rl_cap.shell_capture_stdin()).as_bytes(),
         0o700,
     )?;
     write_mode(
@@ -1984,6 +1974,7 @@ async fn watch_deliver_once_after_processing_delay_and_no_expired_redisplay()
         .output()
         .await?;
     assert_eq!(rl_out.status.code(), Some(0));
+    assert_eq!(rl_cap.records().len(), 1);
     let rl_dlq_raw = fs::read_to_string(&rl_dlq)?;
     assert!(
         !rl_dlq_raw.contains("RL_ALREADY_EXPIRED_SKIPPED"),

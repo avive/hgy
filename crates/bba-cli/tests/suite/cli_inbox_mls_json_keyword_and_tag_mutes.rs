@@ -26,6 +26,7 @@
 //! - Lock-release guarantee: `hgy inbox --json` releases `.bba-mls-state.lock` before entering its
 //!   async item loop so concurrent MLS writers (`hgy dm send` / `hgy group read`) are not starved.
 
+use crate::common::callback_capture::CallbackCapture;
 use bba_cli::inbox_recovery::{
     InboxRecoveryContext, MAX_INBOX_RECOVERY_FILE_BYTES, MAX_SUPPRESSED_MLS_FINGERPRINT_BYTES,
     MAX_SUPPRESSED_MLS_FINGERPRINTS, SuppressedMlsFingerprintRecord, drain_recovered_inbox_items,
@@ -1052,14 +1053,14 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
         fs::create_dir_all(&sub)?;
         let ks4 = sub.join("keystore.json");
         let mls4 = sub.join("mls-state.enc");
-        let watch_log = sub.join("watch-hook.log");
+        let watch_cap = CallbackCapture::new(&sub, "watch-hook-capture");
         let watch_script = sub.join("watch-hook.sh");
         let cursor_path = sub.join("watch-cursor.json");
         let dlq_path = sub.join("watch-dlq.jsonl");
         let hooks_cfg = sub.join("hooks.toml");
         write_mode(
             &watch_script,
-            format!("#!/bin/sh\necho fired >> \"{}\"\n", watch_log.display()).as_bytes(),
+            format!("#!/bin/sh\n{}", watch_cap.shell_capture_stdin()).as_bytes(),
             0o700,
         )?;
         write_mode(
@@ -1116,7 +1117,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
             "case 4a must suppress muted item: {first_arr:?}"
         );
         assert!(
-            !watch_log.exists(),
+            watch_cap.is_empty(),
             "case 4a must not dispatch [watch] hook for muted MLS item"
         );
 
@@ -1169,7 +1170,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
             "post-ratchet muted MLS item must remain suppressed: {post_arr:?}"
         );
         assert!(
-            !watch_log.exists(),
+            watch_cap.is_empty(),
             "post-ratchet muted MLS item must not fire [watch] hook"
         );
         assert!(
@@ -1252,7 +1253,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
             "prior-epoch muted MLS item must remain suppressed after epoch advance: {post_epoch_arr:?}"
         );
         assert!(
-            !watch_log.exists(),
+            watch_cap.is_empty(),
             "prior-epoch muted MLS item must not fire [watch] hook"
         );
 
@@ -1362,7 +1363,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
             arr_4d_muted.is_empty(),
             "direct-read tombstone must suppress first inbox poll after ratchet advance: {arr_4d_muted:?}"
         );
-        assert!(!watch_log.exists());
+        assert!(watch_cap.is_empty());
         let _ = stop_4d.send(());
         let _ = tasks_4d.join_next().await;
 
@@ -1518,7 +1519,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
             "expected both duplicate muted copies counted on stderr:\n{stderr_dup}"
         );
         assert!(
-            !watch_log.exists(),
+            watch_cap.is_empty(),
             "duplicate muted MLS ciphertext must not fire [watch] hook"
         );
         let _ = stop_dup.send(());
@@ -1618,14 +1619,14 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
         fs::create_dir_all(&sub)?;
         let ks6 = sub.join("keystore.json");
         let mls6 = sub.join("mls-state.enc");
-        let watch_log = sub.join("watch-hook.log");
+        let watch_cap = CallbackCapture::new(&sub, "watch-hook-capture");
         let watch_script = sub.join("watch-hook.sh");
         let cursor_path = sub.join("watch-cursor.json");
         let dlq_path = sub.join("watch-dlq.jsonl");
         let hooks_cfg = sub.join("hooks.toml");
         write_mode(
             &watch_script,
-            format!("#!/bin/sh\necho fired >> \"{}\"\n", watch_log.display()).as_bytes(),
+            format!("#!/bin/sh\n{}", watch_cap.shell_capture_stdin()).as_bytes(),
             0o700,
         )?;
         write_mode(
@@ -1874,7 +1875,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
             "both dar=0 and dar=1ms partially-read muted messages must stay suppressed in inbox --json: {arr_6:?}"
         );
         assert!(
-            !watch_log.exists(),
+            watch_cap.is_empty(),
             "partially-read muted messages must not dispatch [watch] hooks after dm read"
         );
 
@@ -2067,14 +2068,14 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
         fs::create_dir_all(&sub)?;
         let ks7 = sub.join("keystore.json");
         let mls7 = sub.join("mls-state.enc");
-        let watch_log = sub.join("watch-hook.log");
+        let watch_cap = CallbackCapture::new(&sub, "watch-hook-capture");
         let watch_script = sub.join("watch-hook.sh");
         let cursor_path = sub.join("watch-cursor.json");
         let dlq_path = sub.join("watch-dlq.jsonl");
         let hooks_cfg = sub.join("hooks.toml");
         write_mode(
             &watch_script,
-            format!("#!/bin/sh\necho fired >> \"{}\"\n", watch_log.display()).as_bytes(),
+            format!("#!/bin/sh\n{}", watch_cap.shell_capture_stdin()).as_bytes(),
             0o700,
         )?;
         write_mode(
@@ -2187,7 +2188,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
             String::from_utf8_lossy(&out_first_7.stderr)
         );
         assert!(
-            !watch_log.exists(),
+            watch_cap.is_empty(),
             "case 7 ({label}) first run must never fire [watch] hook for muted item"
         );
 
@@ -2248,7 +2249,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
             "case 7 ({label}) must stay suppressed after inspection-first + epoch advance: {arr_7:?}"
         );
         assert!(
-            !watch_log.exists(),
+            watch_cap.is_empty(),
             "case 7 ({label}) must not fire [watch] hook after epoch advance"
         );
         let _ = stop_7.send(());
@@ -2609,14 +2610,14 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
         fs::create_dir_all(&sub_ext)?;
         let ks_ext = sub_ext.join("keystore.json");
         let mls_ext = sub_ext.join("mls-state.enc");
-        let watch_log_ext = sub_ext.join("watch-hook.log");
+        let watch_cap_ext = CallbackCapture::new(&sub_ext, "watch-hook-capture");
         let watch_script_ext = sub_ext.join("watch-hook.sh");
         let cursor_ext = sub_ext.join("watch-cursor.json");
         let dlq_ext = sub_ext.join("watch-dlq.jsonl");
         let hooks_ext = sub_ext.join("hooks.toml");
         write_mode(
             &watch_script_ext,
-            format!("#!/bin/sh\necho fired >> \"{}\"\n", watch_log_ext.display()).as_bytes(),
+            format!("#!/bin/sh\n{}", watch_cap_ext.shell_capture_stdin()).as_bytes(),
             0o700,
         )?;
         write_mode(
@@ -2855,7 +2856,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
             "extended mute must keep post-ratchet message suppressed after original cutoff: {arr_ext_after:?}"
         );
         assert!(
-            !watch_log_ext.exists(),
+            watch_cap_ext.is_empty(),
             "extended mute must keep [watch] hook silent after original cutoff"
         );
 

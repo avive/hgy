@@ -20,6 +20,7 @@
 //! - In-place `hgy device recover` rotation (`rotate_inbox_recovery_for_device_recovery`:
 //!   `NotPresent`, `LeftUntouchedForeign`, `Rotated`, and `RemovedExpired`).
 
+use crate::common::callback_capture::CallbackCapture;
 use bba_cli::inbox_recovery::{
     INBOX_RECOVERY_TTL_MS, InboxRecoveryContext, InboxRecoveryRotationOutcome,
     MAX_INBOX_RECOVERY_IRREPLACEABLE_BYTES, MAX_INBOX_RECOVERY_IRREPLACEABLE_ITEMS,
@@ -1328,13 +1329,9 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
         bba_cli::keystore::save_keystore(&sub_ks_path, sub_pass.as_bytes(), &sub_ks)
             .expect("save sub ks");
 
-        let cb_log = sub_dir.join("cb-invocations.log");
+        let cb_cap = CallbackCapture::new(&sub_dir, "cb-invocations-capture");
         let cb_script = sub_dir.join("cb.sh");
-        let script_body = format!(
-            "#!/bin/sh\ncat >> \"{}\"\nprintf '\\n' >> \"{}\"\n",
-            cb_log.display(),
-            cb_log.display()
-        );
+        let script_body = format!("#!/bin/sh\n{}", cb_cap.shell_capture_stdin());
         fs::write(&cb_script, script_body.as_bytes()).expect("write cb.sh");
         fs::set_permissions(&cb_script, fs::Permissions::from_mode(0o700)).expect("chmod cb.sh");
 
@@ -1457,7 +1454,7 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
             "expired SuppressedRecoveryOnly row must be pruned"
         );
 
-        let cb_seen = fs::read_to_string(&cb_log).expect("read callback log");
+        let cb_seen = cb_cap.raw_records_text();
         assert!(
             cb_seen.contains("CALLBACK_SHOULD_RECEIVE_ONLY_THIS")
                 && !cb_seen.contains("MUST_NEVER_DISPATCH_LIVE_MUTED")
@@ -1787,11 +1784,11 @@ async fn inbox_filtered_recovery_full_256_fetches_page1_live_inspection_drains_a
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        let cb_log = dir.join("live-inspect-cb.log");
+        let cb_cap = CallbackCapture::new(&dir, "live-inspect-cb-capture");
         let cb_script = dir.join("live-inspect-cb.sh");
         fs::write(
             &cb_script,
-            format!("#!/bin/sh\necho FIRED >> \"{}\"\n", cb_log.display()),
+            format!("#!/bin/sh\n{}", cb_cap.shell_capture_stdin()),
         )?;
         fs::set_permissions(&cb_script, fs::Permissions::from_mode(0o700))?;
         let dlq_path = dir.join("idle-watch-dlq.jsonl");
@@ -1811,7 +1808,7 @@ async fn inbox_filtered_recovery_full_256_fetches_page1_live_inspection_drains_a
         serve_live_dup.store(true, std::sync::atomic::Ordering::SeqCst);
         for flag in ["--include-filtered", "--no-filter"] {
             let _ = fs::remove_file(&rec_path);
-            let _ = fs::remove_file(&cb_log);
+            cb_cap.clear();
             save_suppressed_inbox_items(
                 &rec_ctx,
                 &[(live_dup_item.clone(), "muted_dm".to_string())],
@@ -1854,7 +1851,7 @@ async fn inbox_filtered_recovery_full_256_fetches_page1_live_inspection_drains_a
             );
             assert_eq!(arr[0]["event_id"].as_str(), Some(live_dup_evt_id.as_str()));
             assert!(
-                !cb_log.exists(),
+                cb_cap.is_empty(),
                 "[watch] callback MUST stay muted on still-live recovered item under {flag} --run-hooks"
             );
             assert!(
@@ -1918,6 +1915,11 @@ async fn inbox_filtered_recovery_full_256_fetches_page1_live_inspection_drains_a
         assert!(
             !dlq_path.exists(),
             "ordinary idle watch startup must prune expired recovery-only DLQ rows and unlink empty DLQ"
+        );
+        assert!(
+            cb_cap.is_empty(),
+            "ordinary idle watch startup pruning expired recovery rows must dispatch zero callbacks: {:?}",
+            cb_cap.records()
         );
     }
 

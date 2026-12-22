@@ -12,6 +12,7 @@
 //! - Merging preflight `suppressed_mls_fingerprints` across all lanes keeps muted DM MLS items
 //!   suppressed and hooks silent until unmuted.
 
+use crate::common::callback_capture::CallbackCapture;
 use bba_cli::inbox_recovery::{
     InboxRecoveryContext, SuppressedMlsFingerprintRecord, preflight_inbox_recovery_cached,
     save_suppressed_inbox_items_with_mls_fingerprints_cached,
@@ -1205,11 +1206,11 @@ async fn default_inbox_preserves_dm_suppressed_mls_fingerprints_and_keeps_hooks_
     )
     .map_err(|e| e.body.message)?;
 
-    let hook_log = dir.join("watch-hook.log");
+    let hook_cap = CallbackCapture::new(&dir, "watch-hook-capture");
     let hook_script = dir.join("watch-hook.sh");
     write_mode(
         &hook_script,
-        format!("#!/bin/sh\necho FIRED >> \"{}\"\n", hook_log.display()).as_bytes(),
+        format!("#!/bin/sh\n{}", hook_cap.shell_capture_stdin()).as_bytes(),
         0o700,
     )?;
     let hooks_path = dir.join("hooks.toml");
@@ -1256,7 +1257,7 @@ async fn default_inbox_preserves_dm_suppressed_mls_fingerprints_and_keeps_hooks_
         "default all-lanes hgy inbox must keep dm-lane muted MLS tombstone suppressed: {muted_arr:?}"
     );
     assert!(
-        !hook_log.exists(),
+        hook_cap.is_empty(),
         "default all-lanes hgy inbox --run-hooks must not fire callbacks for dm-lane muted MLS tombstone"
     );
 
@@ -1292,8 +1293,9 @@ async fn default_inbox_preserves_dm_suppressed_mls_fingerprints_and_keeps_hooks_
         unmuted_arr[0]["event_id"].as_str(),
         Some(evt_mls_dm.as_str())
     );
-    assert!(
-        hook_log.exists(),
+    assert_eq!(
+        hook_cap.records().len(),
+        1,
         "default all-lanes hgy inbox --run-hooks must fire callback after unmute"
     );
 

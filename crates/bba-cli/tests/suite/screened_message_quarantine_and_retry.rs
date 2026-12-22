@@ -14,6 +14,7 @@
 //! - Unrouted stdout fallback (`hgy watch --once --stdout` with no matching route) and
 //!   `ScreenedMessage::KeptForRetry` never expose commitment signatures or quarantined fields.
 
+use crate::common::callback_capture::CallbackCapture;
 use bba_cli::hooks_state::{
     DlqMlsReplay, DlqRowBody, DlqScreenedExtras, MAX_WATCH_DLQ_LINES, WatchDlqEntry,
 };
@@ -663,15 +664,15 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
         0o700,
     )?;
 
-    let cb_log = dir.join("cb.jsonl");
+    let cb_cap = CallbackCapture::new(&dir, "cb-capture");
     let cb_fail_flag = dir.join("cb-fail.flag");
     let cb_script = dir.join("cb.sh");
     write_mode(
         &cb_script,
         format!(
-            "#!/bin/sh\nline=$(cat)\nif [ -f \"{}\" ]; then\n  exit 1\nfi\nprintf '%s\\n' \"$line\" >> \"{}\"\n",
-            cb_fail_flag.display(),
-            cb_log.display()
+            "#!/bin/sh\nif [ -f \"{flag}\" ]; then\n  exit 1\nfi\n{cap}",
+            flag = cb_fail_flag.display(),
+            cap = cb_cap.shell_capture_stdin()
         )
         .as_bytes(),
         0o700,
@@ -731,7 +732,13 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
         "single callback failed: {}",
         String::from_utf8_lossy(&out_single.stderr)
     );
-    let single_cb: Value = serde_json::from_str(read_str_ctx(&cb_log, "1_single_cb")?.trim())?;
+    let single_records = cb_cap.records();
+    assert_eq!(
+        single_records.len(),
+        1,
+        "expected 1_single_cb: {single_records:?}"
+    );
+    let single_cb = single_records.into_iter().next().expect("single_cb");
     assert_quarantined_callback_obj(
         &single_cb,
         "single_callback",
@@ -745,7 +752,7 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
     );
 
     // 2a. Coalesced callback with FIRST event quarantined and SECOND event allowed.
-    let _ = fs::remove_file(&cb_log);
+    cb_cap.clear();
     inbox_tx
         .send(vec![item_q_first.clone(), item_allow_1.clone()])
         .map_err(|e| e.to_string())?;
@@ -756,7 +763,13 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
         )
         .await?;
     assert_eq!(out_coal_first.status.code(), Some(0));
-    let coal_first: Value = serde_json::from_str(read_str_ctx(&cb_log, "2a_coal_first")?.trim())?;
+    let coal_first_records = cb_cap.records();
+    assert_eq!(
+        coal_first_records.len(),
+        1,
+        "expected 2a_coal_first: {coal_first_records:?}"
+    );
+    let coal_first = coal_first_records.into_iter().next().expect("coal_first");
     assert_eq!(coal_first["coalesced"], true);
     assert_eq!(coal_first["coalesced_count"], 2);
     // Top-level promoted from quarantined first event: must have zero extra_fields / commitment / secrets!
@@ -801,7 +814,7 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
     );
 
     // 2b. Coalesced callback with FIRST event allowed and LATER event quarantined.
-    let _ = fs::remove_file(&cb_log);
+    cb_cap.clear();
     inbox_tx
         .send(vec![item_allow_1.clone(), item_q_later.clone()])
         .map_err(|e| e.to_string())?;
@@ -812,7 +825,13 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
         )
         .await?;
     assert_eq!(out_coal_later.status.code(), Some(0));
-    let coal_later: Value = serde_json::from_str(read_str_ctx(&cb_log, "2b_coal_later")?.trim())?;
+    let coal_later_records = cb_cap.records();
+    assert_eq!(
+        coal_later_records.len(),
+        1,
+        "expected 2b_coal_later: {coal_later_records:?}"
+    );
+    let coal_later = coal_later_records.into_iter().next().expect("coal_later");
     assert_eq!(coal_later["coalesced"], true);
     let coal_later_events = coal_later["coalesced_events"]
         .as_array()
@@ -837,7 +856,7 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
 
     // 3a. Failing callback on allowed `dm_request`: DLQ keeps NO signature (`payment_commitment_omitted: true`),
     //     and `--replay-dlq` dispatches terms without clear signature.
-    let _ = fs::remove_file(&cb_log);
+    cb_cap.clear();
     let _ = fs::remove_file(&dlq_path);
     write_mode(&cb_fail_flag, b"fail", 0o600)?;
     inbox_tx
@@ -850,7 +869,7 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
         )
         .await?;
     assert_eq!(out_dlq_dm.status.code(), Some(0));
-    assert!(!cb_log.exists(), "failing callback must not write cb_log");
+    assert!(cb_cap.is_empty(), "failing callback must not write cb_cap");
     let dlq_raw_dm = read_str_ctx(&dlq_path, "3a_dlq_dm")?;
     assert!(
         !dlq_raw_dm.contains(SIG_DLQ_DM),
@@ -868,20 +887,25 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
         "replay-dlq failed for DM opening: {}",
         String::from_utf8_lossy(&out_replay_dm.stderr)
     );
-    let cb_3a_str = read_str_ctx(&cb_log, "3a_replay_cb")?;
-    let replayed_dm_cb: Value = serde_json::from_str(cb_3a_str.trim())?;
+    let cb_3a_records = cb_cap.records();
+    assert_eq!(
+        cb_3a_records.len(),
+        1,
+        "expected 3a_replay_cb: {cb_3a_records:?}"
+    );
+    let replayed_dm_cb = &cb_3a_records[0];
     assert_eq!(replayed_dm_cb["payment_commitment_omitted"], true);
     assert!(
         replayed_dm_cb["payment_commitment"]
             .get("signature")
             .is_none()
     );
-    assert!(!cb_3a_str.contains(SIG_DLQ_DM));
+    assert!(!cb_cap.raw_records_text().contains(SIG_DLQ_DM));
 
     // 3b. Live `[post_decrypt]` hang/timeout on `hgy watch --once` saves `LocalSealed` with ZERO
     //     signature in clear on disk; subsequent `--replay-dlq` with quarantining `[post_decrypt]`
     //     sends ONLY quarantine notice and zero secrets/signature.
-    let _ = fs::remove_file(&cb_log);
+    cb_cap.clear();
     let _ = fs::remove_file(&dlq_path);
     let _ = fs::remove_file(&cursor_path);
     write_mode(&pd_mode_file, b"hang", 0o600)?;
@@ -893,7 +917,7 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
         .await?;
     let _ = out_hang_watch.status.code();
     assert!(
-        !cb_log.exists(),
+        cb_cap.is_empty(),
         "callback MUST NOT fire when live [post_decrypt] hung"
     );
     let dlq_raw_hang = read_str_ctx(&dlq_path, "3b_dlq_hang")?;
@@ -909,10 +933,15 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
         "replay-dlq LocalSealed failed: {}",
         String::from_utf8_lossy(&out_replay_local.stderr)
     );
-    let replayed_local_cb: Value =
-        serde_json::from_str(read_str_ctx(&cb_log, "3b_replay_local_cb")?.trim())?;
+    let replayed_local_records = cb_cap.records();
+    assert_eq!(
+        replayed_local_records.len(),
+        1,
+        "expected 3b_replay_local_cb: {replayed_local_records:?}"
+    );
+    let replayed_local_cb = &replayed_local_records[0];
     assert_quarantined_callback_obj(
-        &replayed_local_cb,
+        replayed_local_cb,
         "replayed_local_sealed_quarantine",
         &[
             SIG_DLQ_MLS,
@@ -925,7 +954,7 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
 
     // 3c. Callback failure on allowed `mls_group` item (`watch --once`) saves signature-free
     //     `LocalSealed` (`payment_commitment_omitted: true`), and `--replay-dlq` omits signature.
-    let _ = fs::remove_file(&cb_log);
+    cb_cap.clear();
     let _ = fs::remove_file(&dlq_path);
     let _ = fs::remove_file(&cursor_path);
     write_mode(&cb_fail_flag, b"fail", 0o600)?;
@@ -937,7 +966,7 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
         .run(Some(&single_hooks), &["watch", "--once", "--lane", "dm"])
         .await?;
     let _ = out_dlq_allow.status.code();
-    assert!(!cb_log.exists(), "failing callback must not write cb_log");
+    assert!(cb_cap.is_empty(), "failing callback must not write cb_cap");
     let dlq_raw_allow = read_str_ctx(&dlq_path, "3c_dlq_allow")?;
     assert!(!dlq_raw_allow.contains(SIG_SEALED_REPLAY));
 
@@ -946,19 +975,24 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
         .run(Some(&single_hooks), &["watch", "--replay-dlq"])
         .await?;
     assert_eq!(out_replay_3c.status.code(), Some(0));
-    let cb_3c_str = read_str_ctx(&cb_log, "3c_replay_cb")?;
-    let replayed_3c_cb: Value = serde_json::from_str(cb_3c_str.trim())?;
+    let cb_3c_records = cb_cap.records();
+    assert_eq!(
+        cb_3c_records.len(),
+        1,
+        "expected 3c_replay_cb: {cb_3c_records:?}"
+    );
+    let replayed_3c_cb = &cb_3c_records[0];
     assert_eq!(replayed_3c_cb["payment_commitment_omitted"], true);
     assert!(
         replayed_3c_cb["payment_commitment"]
             .get("signature")
             .is_none()
     );
-    assert!(!cb_3c_str.contains(SIG_SEALED_REPLAY));
+    assert!(!cb_cap.raw_records_text().contains(SIG_SEALED_REPLAY));
 
     // 3d. Authenticated `SealedItem` DLQ row (`DlqSealedItemAuth::seal_for`): `--replay-dlq`
     //     decrypts in memory and quarantines cleanly without leaking metadata, excerpt/quote, or sig.
-    let _ = fs::remove_file(&cb_log);
+    cb_cap.clear();
     let _ = fs::remove_file(&dlq_path);
     let item_sealed_unread = seal_mls_msg(
         &mut alice_mls,
@@ -1010,20 +1044,18 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
         "replay-dlq SealedItem failed: {}",
         String::from_utf8_lossy(&out_replay_3d.stderr)
     );
-    let replayed_3d_cb: Value = serde_json::from_str(
-        read_str_ctx(&cb_log, "3d_replay_cb")
-            .map_err(|e| {
-                format!(
-                    "{e}; replay_stdout={}; replay_stderr={}; dlq={}",
-                    String::from_utf8_lossy(&out_replay_3d.stdout),
-                    String::from_utf8_lossy(&out_replay_3d.stderr),
-                    fs::read_to_string(&dlq_path).unwrap_or_default()
-                )
-            })?
-            .trim(),
-    )?;
+    let replayed_3d_records = cb_cap.records();
+    assert_eq!(
+        replayed_3d_records.len(),
+        1,
+        "expected 3d_replay_cb; replay_stdout={}; replay_stderr={}; dlq={}; records={replayed_3d_records:?}",
+        String::from_utf8_lossy(&out_replay_3d.stdout),
+        String::from_utf8_lossy(&out_replay_3d.stderr),
+        fs::read_to_string(&dlq_path).unwrap_or_default()
+    );
+    let replayed_3d_cb = &replayed_3d_records[0];
     assert_quarantined_callback_obj(
-        &replayed_3d_cb,
+        replayed_3d_cb,
         "replayed_sealed_item_quarantine",
         &[
             SIG_Q_LATER,
@@ -1246,7 +1278,7 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
             false,
         ),
     ] {
-        let _ = fs::remove_file(&cb_log);
+        cb_cap.clear();
         let _ = fs::remove_file(&dlq_path);
         let _ = fs::remove_file(&cb_fail_flag);
         write_mode(&pd_mode_file, b"allow", 0o600)?;
@@ -1268,10 +1300,11 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
             "{label} failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        let cb_str = read_str_ctx(&cb_log, label)?;
-        let cb_val: Value = serde_json::from_str(cb_str.trim())?;
+        let cb_records = cb_cap.records();
+        assert_eq!(cb_records.len(), 1, "{label}: {cb_records:?}");
+        let cb_val = &cb_records[0];
         let active_ev = if expected_single {
-            &cb_val
+            cb_val
         } else {
             assert_eq!(cb_val["coalesced"], true, "{label}: {cb_val}");
             assert_eq!(cb_val["coalesced_count"], 2, "{label}: {cb_val}");
@@ -1316,7 +1349,7 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
 
     // 6b. `[post_decrypt]` hook timeout on `hgy --json inbox --run-hooks` preserves `SealedItem`
     //     behavior on callback failure (never converts hook-failed delivery into `LocalSealed`).
-    let _ = fs::remove_file(&cb_log);
+    cb_cap.clear();
     let _ = fs::remove_file(&dlq_path);
     write_mode(&cb_fail_flag, b"fail", 0o600)?;
     write_mode(&pd_mode_file, b"hang", 0o600)?;
@@ -1342,7 +1375,7 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
         "6b hang inbox failed: {}",
         String::from_utf8_lossy(&out_hang_inbox.stderr)
     );
-    assert!(!cb_log.exists(), "6b callback must not run on hang");
+    assert!(cb_cap.is_empty(), "6b callback must not run on hang");
     let hang_dlq_raw = read_str_ctx(&dlq_path, "6b_hang_dlq")?;
     assert!(
         !hang_dlq_raw.contains(SIG_DLQ_MLS)
@@ -1357,7 +1390,7 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
 
     // 6c. Failing callback on allowed disappearing non-burned active MLS DM saves signature-free
     //     `LocalSealed` honoring short disappearing retention AND `MAX_WATCH_DLQ_LINES` cap.
-    let _ = fs::remove_file(&cb_log);
+    cb_cap.clear();
     let _ = fs::remove_file(&dlq_path);
     write_mode(&pd_mode_file, b"allow", 0o600)?;
     write_mode(&cb_fail_flag, b"fail", 0o600)?;
@@ -1448,15 +1481,20 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
         "6c replay failed: {}",
         String::from_utf8_lossy(&out_6c_replay.stderr)
     );
-    let cb_6c_str = read_str_ctx(&cb_log, "6c_replay_cb")?;
-    let cb_6c_val: Value = serde_json::from_str(cb_6c_str.trim())?;
+    let cb_6c_records = cb_cap.records();
+    assert_eq!(
+        cb_6c_records.len(),
+        1,
+        "expected 6c_replay_cb: {cb_6c_records:?}"
+    );
+    let cb_6c_val = &cb_6c_records[0];
     assert_eq!(cb_6c_val["dm_id"].as_str(), Some(dm_active_id.as_str()));
     assert_eq!(cb_6c_val["payment_commitment_omitted"], true);
     assert!(
         cb_6c_val["payment_commitment"].get("signature").is_none(),
         "6c replay must keep payment_commitment signature omitted: {cb_6c_val}"
     );
-    assert!(!cb_6c_str.contains(SIG_SEALED_REPLAY));
+    assert!(!cb_cap.raw_records_text().contains(SIG_SEALED_REPLAY));
     assert!(
         cb_6c_val["fenced_body"]
             .as_str()

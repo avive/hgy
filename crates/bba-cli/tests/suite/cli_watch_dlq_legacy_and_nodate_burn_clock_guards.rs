@@ -23,6 +23,7 @@
 //!    zero `HEAD /v1` clock probes on their own, leave ordinary untimed rows unaffected, and are
 //!    dropped on disk once `now_ms > min(retain_until_ms, failed_at_ms + INBOX_RECOVERY_TTL_MS)`.
 
+use crate::common::callback_capture::CallbackCapture;
 use bba_cli::hooks_state::{
     WatchDlqEntry, WatchDlqEntryKind, callback_failure_retain_deadlines_for_item_at_server_time,
     claim_watch_dlq_batch_at_server_time, dlq_entry_effective_retain_until_ms,
@@ -122,17 +123,12 @@ async fn watch_dlq_legacy_no_server_deadline_and_nodate_burn_on_read_never_repla
     let hooks_path = dir.join("hooks.toml");
     let dlq_path = dir.join("watch-dlq.jsonl");
     let cursor_path = dir.join("watch-cursor.json");
-    let cb_log = dir.join("cb-deliveries.log");
+    let cb_cap = CallbackCapture::new(&dir, "cb-deliveries-capture");
     let cb_script = dir.join("cb.sh");
 
     write_mode(
         &cb_script,
-        format!(
-            "#!/bin/sh\ncat >> \"{}\"\nprintf '\\n' >> \"{}\"\n",
-            cb_log.display(),
-            cb_log.display()
-        )
-        .as_bytes(),
+        format!("#!/bin/sh\n{}", cb_cap.shell_capture_stdin()).as_bytes(),
         0o700,
     )?;
     write_mode(
@@ -405,7 +401,7 @@ async fn watch_dlq_legacy_no_server_deadline_and_nodate_burn_on_read_never_repla
         Some(0),
         "{burn_json}"
     );
-    let burn_cb = fs::read_to_string(&cb_log)?;
+    let burn_cb = cb_cap.raw_records_text();
     assert!(
         burn_cb.contains("NODATE_BURN_LIVE_MUST_DELIVER")
             && !burn_cb.contains("NODATE_BURN_EXPIRED_MUST_NOT_DELIVER"),
@@ -431,7 +427,7 @@ async fn watch_dlq_legacy_no_server_deadline_and_nodate_burn_on_read_never_repla
     //       explicit `burned_on_read = Some(true)` item, and ordinary untimed 90d item ALL
     //       replay cleanly!
     // -------------------------------------------------------------------------
-    let _ = fs::remove_file(&cb_log);
+    cb_cap.clear();
     let now_1b = now_unix_ms();
     let srv_20m_ago = now_1b.saturating_sub(20 * 60_000);
     let fast_10m_ahead_failed_at = srv_20m_ago + 10 * 60_000; // = now_1b - 10m; local + 15m = now_1b + 5m!
@@ -582,7 +578,7 @@ async fn watch_dlq_legacy_no_server_deadline_and_nodate_burn_on_read_never_repla
         Some(1),
         "no-Date legacy absent-flag 8m row must stay withheld fail-closed on online replay: {json_1b}"
     );
-    let cb_1b = fs::read_to_string(&cb_log)?;
+    let cb_1b = cb_cap.raw_records_text();
     assert!(
         cb_1b.contains("NODATE_1H_LIVE_CONTROL_DELIVERS")
             && cb_1b.contains("NODATE_BURN_TRUE_LIVE_1B_DELIVERS")
@@ -603,7 +599,7 @@ async fn watch_dlq_legacy_no_server_deadline_and_nodate_burn_on_read_never_repla
     //    - MUST NOT issue a `HEAD /v1` probe on its own!
     //    - MUST still replay ordinary untimed rows (`retain_until_ms = None`) cleanly!
     // -------------------------------------------------------------------------
-    let _ = fs::remove_file(&cb_log);
+    cb_cap.clear();
     let probes_before_legacy = head_probe_count.load(Ordering::SeqCst);
     let now_2 = now_unix_ms();
     let legacy_failed_at = now_2.saturating_sub(2 * 60_000);
@@ -681,7 +677,7 @@ async fn watch_dlq_legacy_no_server_deadline_and_nodate_burn_on_read_never_repla
             && leg_stderr.contains("dropped at their local deadline"),
         "expected legacy no-server-deadline warning on stderr: {leg_stderr}"
     );
-    let leg_cb = fs::read_to_string(&cb_log)?;
+    let leg_cb = cb_cap.raw_records_text();
     assert!(
         leg_cb.contains("UNTIMED_CONTROL_ALONGSIDE_LEGACY_REPLAYS")
             && !leg_cb.contains("LEGACY_V012_CAUGHT_UP_MUST_NEVER_REPLAY"),

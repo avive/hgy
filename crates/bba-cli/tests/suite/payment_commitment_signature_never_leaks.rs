@@ -7,6 +7,7 @@
 //! 5. `[post_decrypt]` hook stdin JSON
 //! 6. Dead-letter rows (`watch-dlq.jsonl`) and `--replay-dlq` callback dispatch
 
+use crate::common::callback_capture::{CallbackCapture, json_lines_strict};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_payload_codec::prepare_sealed_opening_or_note_bytes;
 use bba_cli::mls_state::{acquire_mls_state_lock, load_or_init_mls_state};
@@ -288,7 +289,7 @@ async fn payment_commitment_signature_never_leaks_valid_or_invalid_across_any_su
     };
 
     let ts = now_ms();
-    let far_exp = ts + 86_400_000;
+    let far_exp = ts + 2 * 86_400_000;
     let valid_before = (ts / 1_000) + 3_600;
     let pc_valid = valid_pc(valid_before);
 
@@ -724,16 +725,16 @@ async fn payment_commitment_signature_never_leaks_valid_or_invalid_across_any_su
     assert_contains_no_canaries(&exported_dec, "export --decrypt decrypted/inbox.jsonl");
 
     // Surface 2 & 3 & 4: Errors (stderr & --json), `[pre_send]`, and `[pre_pay]`.
-    let pre_send_log = dir.join("pre-send.jsonl");
-    let pre_pay_log = dir.join("pre-pay.jsonl");
+    let pre_send_cap = CallbackCapture::new(&dir, "pre-send-capture");
+    let pre_pay_cap = CallbackCapture::new(&dir, "pre-pay-capture");
     let pre_send_deny_flag = dir.join("pre-send-deny.flag");
     let pre_send_script = dir.join("pre-send.sh");
     write_mode(
         &pre_send_script,
         format!(
-            "#!/bin/sh\np=$(cat)\nprintf '%s\\n' \"$p\" >> \"{}\"\nif [ -f \"{}\" ]; then\n  printf '{{\"allow\":false,\"reason\":\"deny pre_send\"}}\\n'\nelse\n  printf '{{\"allow\":true}}\\n'\nfi\n",
-            pre_send_log.display(),
-            pre_send_deny_flag.display()
+            "#!/bin/sh\n{cap}if [ -f \"{flag}\" ]; then\n  printf '{{\"allow\":false,\"reason\":\"deny pre_send\"}}\\n'\nelse\n  printf '{{\"allow\":true}}\\n'\nfi\n",
+            cap = pre_send_cap.shell_capture_stdin(),
+            flag = pre_send_deny_flag.display()
         )
         .as_bytes(),
         0o700,
@@ -742,19 +743,19 @@ async fn payment_commitment_signature_never_leaks_valid_or_invalid_across_any_su
     write_mode(
         &pre_pay_script,
         format!(
-            "#!/bin/sh\np=$(cat)\nprintf '%s\\n' \"$p\" >> \"{}\"\nprintf '{{\"allow\":false,\"reason\":\"deny pre_pay\"}}\\n'\n",
-            pre_pay_log.display()
+            "#!/bin/sh\n{}printf '{{\"allow\":false,\"reason\":\"deny pre_pay\"}}\\n'\n",
+            pre_pay_cap.shell_capture_stdin()
         )
         .as_bytes(),
         0o700,
     )?;
-    let post_decrypt_log = dir.join("post-decrypt.jsonl");
+    let post_decrypt_cap = CallbackCapture::new(&dir, "post-decrypt-capture");
     let post_decrypt_script = dir.join("post-decrypt.sh");
     write_mode(
         &post_decrypt_script,
         format!(
-            "#!/bin/sh\np=$(cat)\nprintf '%s\\n' \"$p\" >> \"{}\"\nprintf '{{\"quarantine\":false}}\\n'\n",
-            post_decrypt_log.display()
+            "#!/bin/sh\n{}printf '{{\"quarantine\":false}}\\n'\n",
+            post_decrypt_cap.shell_capture_stdin()
         )
         .as_bytes(),
         0o700,
@@ -763,11 +764,11 @@ async fn payment_commitment_signature_never_leaks_valid_or_invalid_across_any_su
     let cursor_path = hgy_dir.join("watch-cursor.json");
     let failing_cb = dir.join("cb-fail.sh");
     write_mode(&failing_cb, b"#!/bin/sh\nexit 1\n", 0o700)?;
-    let cb_log = dir.join("cb-replay.jsonl");
+    let cb_cap = CallbackCapture::new(&dir, "cb-replay-capture");
     let passing_cb = dir.join("cb-pass.sh");
     write_mode(
         &passing_cb,
-        format!("#!/bin/sh\ncat >> \"{}\"\n", cb_log.display()).as_bytes(),
+        format!("#!/bin/sh\n{}", cb_cap.shell_capture_stdin()).as_bytes(),
         0o700,
     )?;
 
@@ -872,8 +873,16 @@ async fn payment_commitment_signature_never_leaks_valid_or_invalid_across_any_su
         &String::from_utf8_lossy(&out_pp_err.stderr),
         "pre_pay error",
     );
-    assert_contains_no_canaries(&fs::read_to_string(&pre_send_log)?, "[pre_send] stdin");
-    assert_contains_no_canaries(&fs::read_to_string(&pre_pay_log)?, "[pre_pay] stdin");
+    assert!(
+        !pre_send_cap.records().is_empty(),
+        "[pre_send] must capture at least one record"
+    );
+    assert_contains_no_canaries(&pre_send_cap.raw_records_text(), "[pre_send] stdin");
+    assert!(
+        !pre_pay_cap.records().is_empty(),
+        "[pre_pay] must capture at least one record"
+    );
+    assert_contains_no_canaries(&pre_pay_cap.raw_records_text(), "[pre_pay] stdin");
 
     // Trigger `[pre_send]` deny directly.
     write_mode(&pre_send_deny_flag, b"deny", 0o600)?;
@@ -936,6 +945,14 @@ async fn payment_commitment_signature_never_leaks_valid_or_invalid_across_any_su
         &String::from_utf8_lossy(&out_mismatch.stderr),
         "payee mismatch error",
     );
+    assert!(
+        pre_send_cap.records().len() >= 2,
+        "[pre_send] must capture deny invocation before surface 5"
+    );
+    assert_contains_no_canaries(
+        &pre_send_cap.raw_records_text(),
+        "[pre_send] stdin after deny/mismatch",
+    );
 
     // Surface 5 & 6: `[post_decrypt]` hook stdin JSON & DLQ rows & `--replay-dlq` across ALL 17
     // inbox items (valid + 8 invalid DM requests + 8 invalid MLS group items).
@@ -950,10 +967,14 @@ async fn payment_commitment_signature_never_leaks_valid_or_invalid_across_any_su
     )
     .await?;
     assert_eq!(out_run_hooks.status.code(), Some(0));
-    assert_contains_no_canaries(
-        &fs::read_to_string(&post_decrypt_log)?,
-        "[post_decrypt] stdin",
+    let dlq_rows = json_lines_strict(&dlq_path);
+    assert!(!dlq_rows.is_empty());
+    assert_eq!(
+        post_decrypt_cap.records().len(),
+        dlq_rows.len(),
+        "[post_decrypt] must capture one valid JSON record per inbox item"
     );
+    assert_contains_no_canaries(&post_decrypt_cap.raw_records_text(), "[post_decrypt] stdin");
     assert_contains_no_canaries(&fs::read_to_string(&dlq_path)?, "watch-dlq.jsonl");
 
     let out_replay = run_hgy(
@@ -967,7 +988,12 @@ async fn payment_commitment_signature_never_leaks_valid_or_invalid_across_any_su
     )
     .await?;
     assert_eq!(out_replay.status.code(), Some(0));
-    assert_contains_no_canaries(&fs::read_to_string(&cb_log)?, "replayed DLQ callbacks");
+    assert_eq!(
+        cb_cap.records().len(),
+        dlq_rows.len(),
+        "every DLQ row must replay as a parseable JSON callback record"
+    );
+    assert_contains_no_canaries(&cb_cap.raw_records_text(), "replayed DLQ callbacks");
 
     let _ = stop_tx.send(());
     while srv_tasks.join_next().await.is_some() {}

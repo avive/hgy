@@ -11,6 +11,7 @@
 //! 3. Header-arrival HTTP `Date` anchoring on `hgy dm schedule` (`POST /v1/dms/{id}/scheduled`):
 //!    a 4.5-second delayed JSON body does not stretch the cached scheduled-DM local expiry cutoff.
 
+use crate::common::callback_capture::CallbackCapture;
 use bba_cli::hooks_state::{
     WatchDlqEntry, WatchDlqEntryKind, callback_failure_retain_deadlines_for_item_at_server_time,
     claim_watch_dlq_batch_at_server_time, commit_watch_dlq_replay_at_server_time,
@@ -208,16 +209,11 @@ async fn watch_sse_split_frame_clock_jump_delivers_once_before_deferred_reconnec
     let hooks_path = dir.join("hooks.toml");
     let dlq_path = dir.join("watch-dlq.jsonl");
     let cursor_path = dir.join("watch-cursor.json");
-    let cb_log = dir.join("cb-deliveries.log");
+    let cb_cap = CallbackCapture::new(&dir, "cb-deliveries-capture");
     let cb_script = dir.join("cb.sh");
     write_mode(
         &cb_script,
-        format!(
-            "#!/bin/sh\ncat >> \"{}\"\nprintf '\\n' >> \"{}\"\n",
-            cb_log.display(),
-            cb_log.display()
-        )
-        .as_bytes(),
+        format!("#!/bin/sh\n{}", cb_cap.shell_capture_stdin()).as_bytes(),
         0o700,
     )?;
     write_mode(
@@ -430,20 +426,18 @@ async fn watch_sse_split_frame_clock_jump_delivers_once_before_deferred_reconnec
         Some(evt_id.as_str()),
         "deferred reconnect must carry Last-Event-ID of the completed split event"
     );
-    let deliveries = fs::read_to_string(&cb_log).unwrap_or_default();
-    let lines: Vec<&str> = deliveries
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .collect();
+    let deliveries = cb_cap.records();
     assert_eq!(
-        lines.len(),
+        deliveries.len(),
         1,
-        "split-frame burned event must be delivered exactly once before reconnect: {deliveries}"
+        "split-frame burned event must be delivered exactly once before reconnect: {deliveries:?}"
     );
     assert!(
-        lines[0].contains("SPLIT_FRAME_BURNED_EVENT_BODY"),
+        deliveries[0]
+            .to_string()
+            .contains("SPLIT_FRAME_BURNED_EVENT_BODY"),
         "delivered callback payload must contain exact split-event body: {}",
-        lines[0]
+        deliveries[0]
     );
     assert!(
         !dlq_path.exists()
@@ -480,16 +474,11 @@ async fn watch_dlq_replay_and_connect_prune_enforce_server_cutoff_after_fast_clo
     let hooks_path = dir.join("hooks.toml");
     let dlq_path = dir.join("watch-dlq.jsonl");
     let cursor_path = dir.join("watch-cursor.json");
-    let cb_log = dir.join("cb-replay.log");
+    let cb_cap = CallbackCapture::new(&dir, "cb-replay-capture");
     let cb_script = dir.join("cb.sh");
     write_mode(
         &cb_script,
-        format!(
-            "#!/bin/sh\ncat >> \"{}\"\nprintf '\\n' >> \"{}\"\n",
-            cb_log.display(),
-            cb_log.display()
-        )
-        .as_bytes(),
+        format!("#!/bin/sh\n{}", cb_cap.shell_capture_stdin()).as_bytes(),
         0o700,
     )?;
     write_mode(
@@ -720,7 +709,7 @@ async fn watch_dlq_replay_and_connect_prune_enforce_server_cutoff_after_fast_clo
         Some(0),
         "{replay_json}"
     );
-    let cb_out = fs::read_to_string(&cb_log)?;
+    let cb_out = cb_cap.raw_records_text();
     assert!(
         !cb_out.contains("EXPIRED_AFTER_NTP_MUST_NOT_DELIVER"),
         "expired post-NTP disappearing callback MUST NOT be delivered: {cb_out}"
@@ -734,7 +723,7 @@ async fn watch_dlq_replay_and_connect_prune_enforce_server_cutoff_after_fast_clo
 
     // Case B: Offline `--replay-dlq` (unreachable server + `now < failed_at_ms`) withholds BOTH
     // server-annotated and legacy expiring rows fail-closed while replaying ordinary untimed row!
-    let _ = fs::remove_file(&cb_log);
+    cb_cap.clear();
     let dead_listener = TcpListener::bind("127.0.0.1:0").await?;
     let dead_url = format!("http://{}", dead_listener.local_addr()?);
     drop(dead_listener);
@@ -810,7 +799,7 @@ async fn watch_dlq_replay_and_connect_prune_enforce_server_cutoff_after_fast_clo
         Some(2),
         "{off_json}"
     );
-    let cb_off = fs::read_to_string(&cb_log)?;
+    let cb_off = cb_cap.raw_records_text();
     assert!(cb_off.contains("ORDINARY_UNTIMED_CONTROL_MUST_DELIVER"));
     assert!(!cb_off.contains("EXPIRED_AFTER_NTP_MUST_NOT_DELIVER"));
     assert!(!cb_off.contains("LEGACY_EXPIRING_MUST_BE_WITHHELD"));
@@ -1314,7 +1303,7 @@ async fn watch_dlq_replay_and_connect_prune_enforce_server_cutoff_after_fast_clo
             .as_bytes(),
             0o600,
         )?;
-        let _ = fs::remove_file(&cb_log);
+        cb_cap.clear();
         let replay_denied = Command::new(hgy_bin())
             .env("HGY_PASSPHRASE", pass)
             .env("HOME", &dir)
@@ -1358,7 +1347,7 @@ async fn watch_dlq_replay_and_connect_prune_enforce_server_cutoff_after_fast_clo
             Some(1),
             "{denied_json}"
         );
-        let delivered_f = fs::read_to_string(&cb_log).unwrap_or_default();
+        let delivered_f = cb_cap.raw_records_text();
         assert!(
             delivered_f.contains("PRE_SEND_DENIED_UNTIMED_STILL_REPLAYS")
                 && !delivered_f.contains("PRE_SEND_DENIED_TIMED_MUST_WITHHOLD"),
@@ -1400,7 +1389,7 @@ async fn watch_dlq_replay_and_connect_prune_enforce_server_cutoff_after_fast_clo
             format!("{}\n", serde_json::to_string(&row_g_legacy)?).as_bytes(),
             0o600,
         )?;
-        let _ = fs::remove_file(&cb_log);
+        cb_cap.clear();
         let replay_legacy = Command::new(hgy_bin())
             .env("HGY_PASSPHRASE", pass)
             .env("HOME", &dir)
@@ -1444,6 +1433,11 @@ async fn watch_dlq_replay_and_connect_prune_enforce_server_cutoff_after_fast_clo
                 && !legacy_stderr.contains("offline or pre_send refused")
                 && !legacy_stderr.contains("replayed online"),
             "legacy-only withheld stderr must report only the legacy no-server-deadline branch: {legacy_stderr}"
+        );
+        assert!(
+            cb_cap.is_empty(),
+            "legacy-only withheld --replay-dlq must dispatch zero callbacks: {:?}",
+            cb_cap.records()
         );
     }
 

@@ -32,6 +32,7 @@
 //!   allowing clean reactions whose targets or JSON orphan reactions were displayed), and omits
 //!   itself from `HGSTBN01` bundle packs while clearing stale proof on `bundle unpack`.
 
+use crate::common::callback_capture::CallbackCapture;
 use crate::common::unread_mock_server::{
     TestResult, make_mls_commit_view, make_sealed_mutes_slot_json, now_unix_ms,
     repin_and_save_keystore, run_hgy, seed_enrolled_agent, unread_temp_dir, write_private,
@@ -1591,16 +1592,11 @@ case "$payload" in
 esac
 "#,
     )?;
-    let watch_cb_log = dir.join("watch_cb_log.jsonl");
+    let watch_cb_cap = CallbackCapture::new(&dir, "watch_cb_capture");
     let watch_cb_script = dir.join("watch_cb.sh");
     write_private(
         &watch_cb_script,
-        format!(
-            "#!/bin/sh\ncat >> {:?}\necho >> {:?}\n",
-            watch_cb_log.to_str().ok_or("watch_cb_log path")?,
-            watch_cb_log.to_str().ok_or("watch_cb_log path")?,
-        )
-        .as_bytes(),
+        format!("#!/bin/sh\n{}", watch_cb_cap.shell_capture_stdin()).as_bytes(),
     )?;
     #[cfg(unix)]
     {
@@ -1648,9 +1644,9 @@ esac
         String::from_utf8_lossy(&watch_out.stdout)
     );
     assert!(
-        !watch_cb_log.exists(),
+        watch_cb_cap.is_empty(),
         "suppressed silent/quarantined items must NEVER invoke [watch] callback routes: {:?}",
-        fs::read_to_string(&watch_cb_log).ok()
+        watch_cb_cap.records()
     );
 
     // 2. Broken pipe on `hgy group read` MUST keep `m1_pipe` for next read (never Step 4 drop on
@@ -4826,13 +4822,13 @@ suppress_silent = true
         &allow_script,
         b"#!/bin/sh\ncat > /dev/null\necho '{\"quarantine\":false}'\n",
     )?;
-    let fail_log = dir.join("post_decrypt_fail.log");
+    let fail_cap = CallbackCapture::new(&dir, "post_decrypt_fail_capture");
     let fail_script = dir.join("post_decrypt_fail.sh");
     write_private(
         &fail_script,
         format!(
-            "#!/bin/sh\necho CALLED >> {:?}\ncat > /dev/null\necho 'not-valid-json'\n",
-            fail_log.to_str().ok_or("fail_log")?,
+            "#!/bin/sh\n{}echo 'not-valid-json'\n",
+            fail_cap.shell_capture_stdin(),
         )
         .as_bytes(),
     )?;
@@ -5074,7 +5070,7 @@ suppress_silent = true
         "closed stdout pipe must fail cleanly"
     );
     assert!(
-        fail_log.exists(),
+        !fail_cap.is_empty(),
         "failing [post_decrypt] hook must have been invoked during DrainKeptTimersOnly"
     );
     assert_eq!(
@@ -5199,7 +5195,7 @@ suppress_silent = true
     mock.send_cmd(BurningMockCmd::SetGroupMsgs(Vec::new()))
         .await?;
 
-    let _ = fs::remove_file(&fail_log);
+    fail_cap.clear();
     let gets_before_48h_fast = mock.group_messages_gets.load(Ordering::SeqCst);
     let broken_48h_fast = run_hgy_closed_stdout(
         &dir,
@@ -5220,7 +5216,7 @@ suppress_silent = true
     )
     .await?;
     assert!(!broken_48h_fast.success());
-    assert!(fail_log.exists());
+    assert!(!fail_cap.is_empty());
     assert_eq!(
         mock.group_messages_gets.load(Ordering::SeqCst),
         gets_before_48h_fast,
@@ -5335,7 +5331,7 @@ suppress_silent = true
     );
     mock.send_cmd(BurningMockCmd::SetGroupMsgs(Vec::new()))
         .await?;
-    let _ = fs::remove_file(&fail_log);
+    fail_cap.clear();
     let gets_before_48h_slow = mock.group_messages_gets.load(Ordering::SeqCst);
     let broken_48h_slow = run_hgy_closed_stdout(
         &dir,
@@ -5356,7 +5352,7 @@ suppress_silent = true
     )
     .await?;
     assert!(!broken_48h_slow.success());
-    assert!(fail_log.exists());
+    assert!(!fail_cap.is_empty());
     assert_eq!(
         mock.group_messages_gets.load(Ordering::SeqCst),
         gets_before_48h_slow
@@ -5457,7 +5453,7 @@ suppress_silent = true
     let t_dev_6_after = now_unix_ms();
     mock.send_cmd(BurningMockCmd::SetGroupMsgs(Vec::new()))
         .await?;
-    let _ = fs::remove_file(&fail_log);
+    fail_cap.clear();
     let gets_before_48h_fresh = mock.group_messages_gets.load(Ordering::SeqCst);
     let broken_48h_fresh = run_hgy_closed_stdout(
         &dir,
@@ -5478,7 +5474,7 @@ suppress_silent = true
     )
     .await?;
     assert!(!broken_48h_fresh.success());
-    assert!(fail_log.exists());
+    assert!(!fail_cap.is_empty());
     assert_eq!(
         mock.group_messages_gets.load(Ordering::SeqCst),
         gets_before_48h_fresh
@@ -5622,23 +5618,23 @@ hints = ["groups"]
 suppress_silent = true
 "#,
     )?;
-    let spy_log = dir.join("post_decrypt_spy.log");
+    let spy_cap = CallbackCapture::new(&dir, "post_decrypt_spy_capture");
     let spy_script = dir.join("post_decrypt_spy.sh");
     write_private(
         &spy_script,
         format!(
-            "#!/bin/sh\necho CALLED >> {:?}\ncat > /dev/null\necho '{{\"quarantine\":false}}'\n",
-            spy_log.to_str().ok_or("spy_log")?,
+            "#!/bin/sh\n{}echo '{{\"quarantine\":false}}'\n",
+            spy_cap.shell_capture_stdin(),
         )
         .as_bytes(),
     )?;
-    let slow_log = dir.join("post_decrypt_slow.log");
+    let slow_cap = CallbackCapture::new(&dir, "post_decrypt_slow_capture");
     let slow_script = dir.join("post_decrypt_slow.sh");
     write_private(
         &slow_script,
         format!(
-            "#!/bin/sh\necho CALLED >> {:?}\nsleep 3\ncat > /dev/null\necho '{{\"quarantine\":false}}'\n",
-            slow_log.to_str().ok_or("slow_log")?,
+            "#!/bin/sh\n{}sleep 3\necho '{{\"quarantine\":false}}'\n",
+            slow_cap.shell_capture_stdin(),
         )
         .as_bytes(),
     )?;
@@ -5829,7 +5825,7 @@ suppress_silent = true
         "expired v0.1.13 dar=0 row must never be emitted by feed read: {fr1_json}"
     );
     assert!(
-        !spy_log.exists(),
+        spy_cap.is_empty(),
         "expired v0.1.13 dar=0 row plaintext must never reach [post_decrypt] hook"
     );
 
@@ -5913,7 +5909,7 @@ suppress_silent = true
         "expired inverse-skewed v0.1.13 row must never be emitted by feed read: {fr2_json}"
     );
     assert!(
-        !spy_log.exists(),
+        spy_cap.is_empty(),
         "expired inverse-skewed v0.1.13 row plaintext must never reach [post_decrypt] hook"
     );
 
@@ -5984,7 +5980,7 @@ suppress_silent = true
     );
     let fr3_json: Value = serde_json::from_slice(&fr3.stdout)?;
     assert!(
-        slow_log.exists(),
+        !slow_cap.is_empty(),
         "slow [post_decrypt] allow hook must actually execute before post-hook cutoff drops m3"
     );
     assert_eq!(

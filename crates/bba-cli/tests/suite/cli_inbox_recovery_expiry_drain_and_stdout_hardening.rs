@@ -14,6 +14,7 @@
 //! - Unsynced plain-text `hgy inbox --include-filtered` retaining undecryptable `mls_channel`
 //!   recovery items until a synced retry decrypts usable plaintext and drains them cleanly.
 
+use crate::common::callback_capture::CallbackCapture;
 use bba_cli::hooks_state::{
     MAX_WATCH_DLQ_LINES, WatchDlqEntry, WatchDlqEntryKind, append_watch_dlq_entry,
     claim_watch_dlq_batch,
@@ -483,13 +484,12 @@ async fn delayed_post_decrypt_hook_omits_expired_items_and_broken_stdout_preserv
     let mls_path = dir.join("mls-state.enc");
     let hooks_path = dir.join("hooks.toml");
     let delay_script = dir.join("slow_allow.sh");
-    let hook_log_path = dir.join("hook_seen.log");
+    let hook_cap = CallbackCapture::new(&dir, "hook_seen_capture");
     // Record every received hook stdin JSON payload BEFORE sleeping so assertions prove the
     // short-TTL items were still live when entering `[post_decrypt]` and expired mid-hook.
     let script_body = format!(
-        "#!/bin/sh\ncat >> \"{}\"\nprintf '\\n' >> \"{}\"\nsleep 2.6\nprintf '{{\"allow\":true,\"quarantine\":false}}\\n'\n",
-        hook_log_path.display(),
-        hook_log_path.display(),
+        "#!/bin/sh\n{}sleep 2.6\nprintf '{{\"allow\":true,\"quarantine\":false}}\\n'\n",
+        hook_cap.shell_capture_stdin(),
     );
     write_mode(&delay_script, script_body.as_bytes(), 0o700)?;
     let hooks_toml = format!(
@@ -775,7 +775,7 @@ async fn delayed_post_decrypt_hook_omits_expired_items_and_broken_stdout_preserv
         "delayed inbox inspect failed: {}",
         String::from_utf8_lossy(&inbox_delayed.stderr)
     );
-    let inbox_hook_log = fs::read_to_string(&hook_log_path)?;
+    let inbox_hook_log = hook_cap.raw_records_text();
     assert!(
         inbox_hook_log.contains(&evt_rec_only_id) && inbox_hook_log.contains(&evt_srv_dup_id),
         "both short-TTL inbox items must enter [post_decrypt] alive before expiring mid-hook:\n{inbox_hook_log}"
@@ -876,7 +876,7 @@ async fn delayed_post_decrypt_hook_omits_expired_items_and_broken_stdout_preserv
         "delayed dm read failed: {}",
         String::from_utf8_lossy(&dm_delayed.stderr)
     );
-    let dm_hook_log = fs::read_to_string(&hook_log_path)?;
+    let dm_hook_log = hook_cap.raw_records_text();
     assert!(
         dm_hook_log.contains(&msg_short_id),
         "short-TTL direct MLS DM must enter [post_decrypt] alive before expiring mid-hook:\n{dm_hook_log}"
