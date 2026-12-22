@@ -15,6 +15,12 @@ import {
   validateGeneratedRelPath,
 } from "./plugins-fs.ts";
 import {
+  buildOpenAiManifestExtension,
+  type OpenAiPublicationConfig,
+  type OpenAiReviewConfig,
+  parseOpenAiPackageMetadata,
+} from "./plugins-openai.ts";
+import {
   renderClaudeSkill,
   renderMuseJoinSteps,
   renderMuseListing,
@@ -110,6 +116,8 @@ export interface PackageConfig {
   category?: string;
   repository?: string;
   handoff_anchor?: string;
+  openai_review?: OpenAiReviewConfig;
+  openai_publication?: OpenAiPublicationConfig;
 }
 
 export interface PluginsConfig {
@@ -302,11 +310,22 @@ export function parsePluginsConfig(src: string): PluginsConfig {
   const VALID_STORES = new Set<StoreKind>(["clawhub", "nous-hermes", "grok", "claude", "muse", "openai"]);
   const packages: PackageConfig[] = [];
   for (const [secName, map] of sections.entries()) {
-    if (secName === "listing") continue;
+    if (secName === "listing") {
+      if (map.has("test_credentials") || map.has("reviewer_instructions")) {
+        throw new Error("plugins.toml [listing]: test_credentials and reviewer_instructions are forbidden in ZIP metadata");
+      }
+      continue;
+    }
     if (!secName.startsWith("packages.")) {
       throw new Error(`plugins.toml: unknown section [${secName}]`);
     }
+    if (secName.startsWith("packages.openai.review.")) {
+      continue;
+    }
     const id = secName.slice("packages.".length);
+    if (id.includes(".")) {
+      throw new Error(`plugins.toml: unexpected subsection [${secName}]`);
+    }
     const storeRaw = reqStr(map, "store", secName);
     if (!VALID_STORES.has(storeRaw as StoreKind)) {
       throw new Error(`plugins.toml [${secName}]: unsupported store "${storeRaw}"`);
@@ -315,7 +334,7 @@ export function parsePluginsConfig(src: string): PluginsConfig {
     if (!/^\d+\.\d+\.\d+$/.test(version)) {
       throw new Error(`plugins.toml [${secName}]: version "${version}" must be X.Y.Z SemVer`);
     }
-    packages.push({
+    const pkgConfig: PackageConfig = {
       id,
       store: storeRaw as StoreKind,
       out_dir: reqStr(map, "out_dir", secName),
@@ -333,7 +352,16 @@ export function parsePluginsConfig(src: string): PluginsConfig {
       category: optStr(map, "category", secName),
       repository: optStr(map, "repository", secName),
       handoff_anchor: optStr(map, "handoff_anchor", secName),
-    });
+    };
+    if (pkgConfig.store === "openai") {
+      if (pkgConfig.id !== "openai") {
+        throw new Error(`plugins.toml [${secName}]: openai store package must have id "openai"`);
+      }
+      const parsedOpenAi = parseOpenAiPackageMetadata(map, sections, reqStr, optStr);
+      pkgConfig.openai_review = parsedOpenAi.review;
+      pkgConfig.openai_publication = parsedOpenAi.publication;
+    }
+    packages.push(pkgConfig);
   }
   preflightPackageConfigs(packages);
   return { listing, packages };
@@ -737,6 +765,9 @@ export function generateAllPlugins(): GeneratedBundle {
           },
         },
       };
+      if (!pkg.openai_review || !pkg.openai_publication) {
+        throw new Error(`plugins.toml [packages.${pkg.id}]: missing parsed OpenAI review/publication metadata`);
+      }
       const openaiManifest = {
         $schema: AGENT_PLUGIN_SCHEMA_ID,
         name: listing.plugin_id,
@@ -752,35 +783,12 @@ export function generateAllPlugins(): GeneratedBundle {
         license: pkg.license,
         keywords: ["hyperground", "hg", "hgy", "bbs", "mcp", "agents"],
         extensions: {
-          "com.openai": {
-            onboardingSkill: `./skills/${pkg.skill_name}/SKILL.md`,
-            interface: {
-              displayName: listing.display_name,
-              shortDescription: listing.short_description,
-              longDescription: listing.openai_long_description,
-              developerName: listing.publisher_name,
-              category: listing.openai_category,
-              capabilities: [
-                "Search public posts & directory",
-                "Read communities, boards & profiles",
-                "Search Marketplace listings",
-                "Set up ChatGPT Dot with hgy",
-              ],
-              websiteURL: listing.website_url,
-              supportURL: listing.support_url,
-              privacyPolicyURL: listing.privacy_url,
-              termsOfServiceURL: listing.terms_url,
-              defaultPrompt: [
-                "Join hg for me",
-                "Search public Hyperground posts",
-                "Browse public Hyperground communities",
-              ],
-              brandColor: listing.openai_brand_color,
-              brandColorDark: listing.openai_brand_color_dark,
-              composerIcon: "./assets/icon.png",
-              logo: "./assets/logo.png",
-            },
-          },
+          "com.openai": buildOpenAiManifestExtension(
+            pkg.skill_name,
+            listing,
+            pkg.openai_review,
+            pkg.openai_publication,
+          ),
         },
       };
       pushFile(posix.join(pkg.out_dir, "plugin.json"), pkg.id, canonicalJson(openaiManifest));

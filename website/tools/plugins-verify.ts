@@ -23,6 +23,11 @@ import {
   PROTO_SRC_DIR,
 } from "./plugins-lib.ts";
 import {
+  loadKnownMcpToolNames,
+  verifyOpenAiPackageManifest,
+  verifyOpenAiSelfChecks,
+} from "./plugins-openai.ts";
+import {
   extractInstallWithoutScriptBlock,
   generateMcpJoinStepsJson,
   MCP_JOIN_STEPS_APPS,
@@ -453,37 +458,6 @@ export function verifyMcpJoinStepsInMemory(
   }
 }
 
-function hexLuminance(hex: string): number {
-  const channels = [1, 3, 5].map((i) => {
-    const c = Number.parseInt(hex.slice(i, i + 2), 16) / 255;
-    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * channels[0]! + 0.7152 * channels[1]! + 0.0722 * channels[2]!;
-}
-
-function wcagContrast(hexA: string, hexB: string): number {
-  const l1 = hexLuminance(hexA);
-  const l2 = hexLuminance(hexB);
-  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
-}
-
-/** Strict WCAG 2.1 contrast check matching OpenAI listing requirements (2:1 min vs #FFFFFF / #212121). */
-function verifyHexColorContrast(
-  val: unknown,
-  bgHex: string,
-  field: string,
-  fail: (msg: string) => void,
-): void {
-  if (typeof val !== "string" || !/^#[0-9A-Fa-f]{6}$/.test(val)) {
-    fail(`plugins A6: OpenAI interface.${field} must be a #RRGGBB hex color (got "${String(val)}")`);
-    return;
-  }
-  const ratio = wcagContrast(val, bgHex);
-  if (ratio < 2.0) {
-    fail(`plugins A6: OpenAI interface.${field} (${val}) contrast ${ratio.toFixed(2)}:1 vs ${bgHex} < 2.0:1`);
-  }
-}
-
 // --- In-memory bundle checks (run BEFORE any write/cleanup, and again on disk verify) ---
 
 export function verifyBundleInMemory(
@@ -521,6 +495,7 @@ export function verifyBundleInMemory(
   };
   const PRICE_WORDS_RE = /\b(free|price|pricing|paid|cost|costs|trial|subscription|usd|usdc)\b|\$/i;
   const MAX_NON_IMAGE_BYTES = 256 * 1024;
+  const knownMcpToolNames = loadKnownMcpToolNames(PROTO_SRC_DIR);
 
   for (const f of bundle1.files) {
     const isImage = /\.(png|jpg|jpeg|webp|svg)$/i.test(f.relPath);
@@ -894,113 +869,23 @@ export function verifyBundleInMemory(
             .filter((entry) => entry.relPath.startsWith("openai/"))
             .map((entry) => entry.relPath.slice("openai/".length)),
         );
-        if (!openaiZip) {
-          fail("plugins A7: missing generated OpenAI ZIP entry in bundle");
-        }
-        if (!expectedMap.has("openai/mcp.json") || !zipEntryNames.has("mcp.json")) {
-          fail("plugins A5: openai package/ZIP missing mcp.json");
-        }
-        const ext = (manifest.extensions as Record<string, unknown> | undefined)?.["com.openai"] as
-          | Record<string, unknown>
-          | undefined;
-        if (!ext) {
-          fail("plugins A5: openai/plugin.json missing extensions['com.openai']");
-        } else {
-          const onboarding = ext.onboardingSkill;
-          if (typeof onboarding !== "string" || !onboarding.startsWith("./")) {
-            fail("plugins A5: openai/plugin.json onboardingSkill must start with ./");
-          } else {
-            const rel = onboarding.slice(2);
-            if (!expectedMap.has(`openai/${rel}`) || !zipEntryNames.has(rel)) {
-              fail(`plugins A5: openai/plugin.json onboardingSkill target missing from package/ZIP: ${onboarding}`);
-            }
-          }
-          const iface = ext.interface as Record<string, unknown> | undefined;
-          if (!iface) {
-            fail("plugins A5: openai/plugin.json missing extensions['com.openai'].interface");
-          } else {
-            for (const pathKey of ["logo", "composerIcon"]) {
-              const p = iface[pathKey];
-              if (typeof p !== "string" || !p.startsWith("./")) {
-                fail(`plugins A5: openai/plugin.json interface.${pathKey} must start with ./`);
-              } else {
-                const rel = p.slice(2);
-                if (!expectedMap.has(`openai/${rel}`) || !zipEntryNames.has(rel)) {
-                  fail(`plugins A5: openai/plugin.json interface.${pathKey} target missing from package/ZIP: ${p}`);
-                }
-              }
-            }
-            // A6: OpenAI listing text limits & no price words (OpenAI §1.3)
-            const displayName = String(iface.displayName ?? "");
-            const shortDesc = String(iface.shortDescription ?? "");
-            const longDesc = String(iface.longDescription ?? "");
-            if (displayName.length === 0 || displayName.length > 30) {
-              fail(`plugins A6: OpenAI displayName length ${displayName.length} out of 1..30`);
-            }
-            if (shortDesc.length === 0 || shortDesc.length > 30) {
-              fail(`plugins A6: OpenAI shortDescription length ${shortDesc.length} out of 1..30`);
-            }
-            if (longDesc.length === 0 || longDesc.length > 4000) {
-              fail(`plugins A6: OpenAI longDescription length ${longDesc.length} out of 1..4000`);
-            }
-            if (
-              /signs up with an email/i.test(longDesc) ||
-              /hands account signup over/i.test(longDesc)
-            ) {
-              fail("plugins A3: OpenAI longDescription still describes outdated handoff/code signup");
-            }
-            if (typeof iface.supportURL !== "string" || !iface.supportURL.startsWith("https://") || iface.supportURL.length > 1024) {
-              fail(`plugins A5: OpenAI supportURL must be an HTTPS URL <= 1024 chars (got "${String(iface.supportURL)}")`);
-            }
-            verifyHexColorContrast(iface.brandColor, "#FFFFFF", "brandColor", fail);
-            verifyHexColorContrast(iface.brandColorDark, "#212121", "brandColorDark", fail);
-            if (!Array.isArray(iface.capabilities) || iface.capabilities.length < 1 || iface.capabilities.length > 20) {
-              fail("plugins A6: OpenAI capabilities must be an array of 1..20 entries");
-            } else {
-              for (const cap of iface.capabilities) {
-                if (typeof cap !== "string" || !cap.trim() || cap.includes("\n") || cap.includes("\r") || cap.length > 120) {
-                  fail(`plugins A6: OpenAI capability entry invalid or > 120 chars: "${String(cap)}"`);
-                } else {
-                  const hit = cap.match(PRICE_WORDS_RE);
-                  if (hit) fail(`plugins A6: OpenAI capability "${cap}" contains forbidden price word "${hit[0]}"`);
-                }
-              }
-            }
-            if (!Array.isArray(iface.defaultPrompt) || iface.defaultPrompt.length < 1 || iface.defaultPrompt.length > 3) {
-              fail("plugins A6: OpenAI defaultPrompt must be an array of 1..3 prompts");
-            } else {
-              const seenPrompts = new Set<string>();
-              for (const entry of iface.defaultPrompt) {
-                if (typeof entry !== "string" || !entry.trim() || entry.includes("\n") || entry.includes("\r") || entry.length > 128) {
-                  fail(`plugins A6: OpenAI defaultPrompt entry invalid or > 128 chars: "${String(entry)}"`);
-                  continue;
-                }
-                if (entry.includes("@")) {
-                  fail(`plugins A6: OpenAI defaultPrompt entry must not contain @mention: "${entry}"`);
-                }
-                const norm = entry.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
-                if (seenPrompts.has(norm)) {
-                  fail(`plugins A6: duplicate OpenAI defaultPrompt after normalization: "${entry}"`);
-                }
-                seenPrompts.add(norm);
-              }
-            }
-            for (const [field, val] of [
-              ["description", String(manifest.description ?? "")],
-              ["displayName", displayName],
-              ["shortDescription", shortDesc],
-              ["longDescription", longDesc],
-              ...(Array.isArray(iface.defaultPrompt)
-                ? iface.defaultPrompt.map((p, idx) => [`defaultPrompt[${idx}]`, String(p)] as const)
-                : []),
-            ] as const) {
-              const hit = val.match(PRICE_WORDS_RE);
-              if (hit) {
-                fail(`plugins A6: OpenAI listing field "${field}" contains forbidden price word "${hit[0]}"`);
-              }
-            }
-          }
-        }
+        verifyOpenAiPackageManifest(
+          manifest,
+          expectedMap,
+          zipEntryNames,
+          knownMcpToolNames,
+          bundle1.config.listing.openai_category,
+          Boolean(openaiZip),
+          fail,
+        );
+        verifyOpenAiSelfChecks(
+          manifest,
+          expectedMap,
+          zipEntryNames,
+          knownMcpToolNames,
+          bundle1.config.listing.openai_category,
+          fail,
+        );
       }
     }
 
