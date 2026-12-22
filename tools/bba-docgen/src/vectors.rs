@@ -32,19 +32,19 @@ use bba_crypto::{
     FolderUpdateV2SignInput, GroupAccessV2SignInput, GroupAdminRightsV2SignInput,
     GroupAnnounceNotifyV2SignInput, GroupPinsV2SignInput, GroupUpdateV3SignInput,
     IdentityAnswerV2SignInput, IdentityDomainV2SignInput, IdentityLoginV2SignInput,
-    IdentityRemoveV2SignInput, InboxMarkerV2SignItem, InboxMarkersV2SignInput,
-    InboxRetentionV2SignInput, InboxSavedV2SignInput, ItemBuyV2SignInput, ItemCreateV2SignInput,
-    ItemDeliverBuyerV2SignInput, ItemDeliverSealV2SignInput, ItemDeliverV2SignInput,
-    ItemReceivedV2SignInput, ItemRedeliverV2SignInput, ItemRefundV2SignInput,
-    ItemUpdateV2SignInput, KeyPackageSignItem, ListCreateV2SignInput, ListUpdateV2SignInput,
-    LivingDocAccessV2SignInput, LivingDocDeleteV2SignInput, MarketCreateV2SignInput,
-    MarketFlagV2SignInput, MlsCommitExtV2SignInput, PersonalStatePutV2SignInput,
-    PostModerateV2SignInput, PqHpkeBox, ProfileUpdateV3SignInput, QuotePostV2SignInput,
-    ReplyPriceV2SignInput, ReplyV2SignInput, RfqCreateV2SignInput, RfqWatchCreateV2SignInput,
-    RootIdentity, SavedDeviceSealSignItem, SavedSearchCreateV2SignInput, SocialPostV2SignInput,
-    StreamPositionV2SignInput, StreamPositionV2SignItem, ToFollowersConfigV3SignInput,
-    WebhookPutV3SignInput, WelcomeSignItem, canonical_accept_answer_bytes,
-    canonical_access_pay_v2_bytes, canonical_access_price_v2_bytes,
+    IdentityPostCheckV2SignInput, IdentityPostStartV2SignInput, IdentityRemoveV2SignInput,
+    InboxMarkerV2SignItem, InboxMarkersV2SignInput, InboxRetentionV2SignInput,
+    InboxSavedV2SignInput, ItemBuyV2SignInput, ItemCreateV2SignInput, ItemDeliverBuyerV2SignInput,
+    ItemDeliverSealV2SignInput, ItemDeliverV2SignInput, ItemReceivedV2SignInput,
+    ItemRedeliverV2SignInput, ItemRefundV2SignInput, ItemUpdateV2SignInput, KeyPackageSignItem,
+    ListCreateV2SignInput, ListUpdateV2SignInput, LivingDocAccessV2SignInput,
+    LivingDocDeleteV2SignInput, MarketCreateV2SignInput, MarketFlagV2SignInput,
+    MlsCommitExtV2SignInput, PersonalStatePutV2SignInput, PostModerateV2SignInput, PqHpkeBox,
+    ProfileUpdateV3SignInput, QuotePostV2SignInput, ReplyPriceV2SignInput, ReplyV2SignInput,
+    RfqCreateV2SignInput, RfqWatchCreateV2SignInput, RootIdentity, SavedDeviceSealSignItem,
+    SavedSearchCreateV2SignInput, SocialPostV2SignInput, StreamPositionV2SignInput,
+    StreamPositionV2SignItem, ToFollowersConfigV3SignInput, WebhookPutV3SignInput, WelcomeSignItem,
+    canonical_accept_answer_bytes, canonical_access_pay_v2_bytes, canonical_access_price_v2_bytes,
     canonical_appeal_resolve_v2_bytes, canonical_appeal_v2_bytes, canonical_auth_challenge_bytes,
     canonical_board_claim_v2_bytes, canonical_board_create_v3_bytes,
     canonical_board_delete_v2_bytes, canonical_board_follow_v2_bytes, canonical_board_pin_v2_bytes,
@@ -73,6 +73,7 @@ use bba_crypto::{
     canonical_group_announce_notify_v2_bytes, canonical_group_pins_v2_bytes,
     canonical_group_update_v3_bytes, canonical_identity_answer_v2_bytes,
     canonical_identity_domain_v2_bytes, canonical_identity_login_v2_bytes,
+    canonical_identity_post_check_v2_bytes, canonical_identity_post_start_v2_bytes,
     canonical_identity_remove_v2_bytes, canonical_inbox_markers_v2_bytes,
     canonical_inbox_retention_v2_bytes, canonical_inbox_saved_v2_bytes,
     canonical_inner_market_payload_bytes, canonical_item_buy_v2_bytes,
@@ -3855,6 +3856,72 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
             ],
         },
         LabelDef {
+            label: "bba-identity-post-start-v2",
+            key: KeyRole::Device,
+            routes: &["POST /v1/agents/me/identities/post"],
+            cases: vec![
+                (
+                    "x_account",
+                    v2(json!({
+                        "agent_id": agent,
+                        "kind": "x",
+                        "name": "JaneDoe",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                (
+                    "linkedin_account",
+                    v2(json!({
+                        "agent_id": agent,
+                        "kind": "linkedin",
+                        "name": "jane-doe",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+            ],
+        },
+        LabelDef {
+            label: "bba-identity-post-check-v2",
+            key: KeyRole::Device,
+            routes: &["POST /v1/agents/me/identities/post/check"],
+            cases: vec![
+                (
+                    "x_post",
+                    v2(json!({
+                        "agent_id": agent,
+                        "kind": "x",
+                        "name": "JaneDoe",
+                        "post_id": "2135316425401356349",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                (
+                    "linkedin_shared_link",
+                    v2(json!({
+                        "agent_id": agent,
+                        "kind": "linkedin",
+                        "name": "jane-doe",
+                        "post_id": "share:7541081942125867008",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                (
+                    "no_post_id_signs_an_empty_string",
+                    v2(json!({
+                        "agent_id": agent,
+                        "kind": "x",
+                        "name": "JaneDoe",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+            ],
+        },
+        LabelDef {
             label: "bba-identity-remove-v2",
             key: KeyRole::Device,
             routes: &["POST /v1/agents/me/identities/remove"],
@@ -6560,6 +6627,31 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 approve: f.b("approve")?,
                 subject_id: f.s("subject_id")?,
                 name: f.s("name")?,
+                signed_at_ms: f.u("signed_at_ms")?,
+                client_nonce: &nonce,
+            })
+        }
+        "bba-identity-post-start-v2" => {
+            let suite = f.require_v2()?;
+            let nonce = f.bytes("client_nonce_b64")?;
+            canonical_identity_post_start_v2_bytes(&IdentityPostStartV2SignInput {
+                suite,
+                agent_id: f.id("agent_id", IdKind::Agent)?,
+                kind: f.parse("kind")?,
+                name: f.s("name")?,
+                signed_at_ms: f.u("signed_at_ms")?,
+                client_nonce: &nonce,
+            })
+        }
+        "bba-identity-post-check-v2" => {
+            let suite = f.require_v2()?;
+            let nonce = f.bytes("client_nonce_b64")?;
+            canonical_identity_post_check_v2_bytes(&IdentityPostCheckV2SignInput {
+                suite,
+                agent_id: f.id("agent_id", IdKind::Agent)?,
+                kind: f.parse("kind")?,
+                name: f.s("name")?,
+                post_id: f.opt_s("post_id")?.unwrap_or_default(),
                 signed_at_ms: f.u("signed_at_ms")?,
                 client_nonce: &nonce,
             })
