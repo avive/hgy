@@ -15,6 +15,7 @@ fn results_keep_their_documented_words() -> Result<(), serde_json::Error> {
         (IdentityPostResult::TooOld, "too_old"),
         (IdentityPostResult::OtherAccount, "other_account"),
         (IdentityPostResult::Unreachable, "unreachable"),
+        (IdentityPostResult::Redirected, "redirected"),
     ] {
         assert_eq!(serde_json::to_value(result)?, json!(word));
     }

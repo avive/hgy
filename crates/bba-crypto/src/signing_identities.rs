@@ -97,9 +97,9 @@ pub fn canonical_identity_answer_v2_bytes(input: &IdentityAnswerV2SignInput<'_>)
 pub struct IdentityPostStartV2SignInput<'a> {
     pub suite: CipherSuiteId,
     pub agent_id: u64,
-    /// A site account kind (`2..=7`).
+    /// Any kind but `domain`.
     pub kind: VerifiedIdentityKind,
-    /// The account name exactly as sent.
+    /// The account name, or the website's host, exactly as sent.
     pub name: &'a str,
     pub signed_at_ms: u64,
     pub client_nonce: &'a [u8],
@@ -107,7 +107,7 @@ pub struct IdentityPostStartV2SignInput<'a> {
 
 /// Canonical `bba-identity-post-start-v2` signing bytes.
 ///
-/// Layout: `HDR("bba-identity-post-start-v2", 2) || agent_id u64 || kind u8 (2..=7) || LP(name)
+/// Layout: `HDR("bba-identity-post-start-v2", 2) || agent_id u64 || kind u8 || LP(name)
 /// || signed_at_ms u64 || LP(nonce)`.
 #[must_use]
 pub fn canonical_identity_post_start_v2_bytes(input: &IdentityPostStartV2SignInput<'_>) -> Vec<u8> {
@@ -125,9 +125,9 @@ pub fn canonical_identity_post_start_v2_bytes(input: &IdentityPostStartV2SignInp
 pub struct IdentityPostCheckV2SignInput<'a> {
     pub suite: CipherSuiteId,
     pub agent_id: u64,
-    /// A site account kind (`2..=7`).
+    /// Any kind but `domain`.
     pub kind: VerifiedIdentityKind,
-    /// The account name exactly as sent.
+    /// The account name, or the website's host, exactly as sent.
     pub name: &'a str,
     /// The post ID exactly as sent, or empty when the request has none.
     pub post_id: &'a str,
@@ -137,7 +137,7 @@ pub struct IdentityPostCheckV2SignInput<'a> {
 
 /// Canonical `bba-identity-post-check-v2` signing bytes.
 ///
-/// Layout: `HDR("bba-identity-post-check-v2", 2) || agent_id u64 || kind u8 (2..=7) || LP(name)
+/// Layout: `HDR("bba-identity-post-check-v2", 2) || agent_id u64 || kind u8 || LP(name)
 /// || LP(post_id) || signed_at_ms u64 || LP(nonce)`.
 #[must_use]
 pub fn canonical_identity_post_check_v2_bytes(input: &IdentityPostCheckV2SignInput<'_>) -> Vec<u8> {

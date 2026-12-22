@@ -11,25 +11,26 @@ use bba_proto::{
 #[test]
 fn each_kind_has_one_byte_and_one_word() -> Result<(), Box<dyn std::error::Error>> {
     let words = [
-        "domain",
-        "x",
-        "facebook",
-        "instagram",
-        "linkedin",
-        "linktree",
-        "facebook_page",
+        (1, "domain"),
+        (2, "x"),
+        (3, "facebook"),
+        (4, "instagram"),
+        (5, "linkedin"),
+        (6, "linktree"),
+        (7, "facebook_page"),
+        (11, "website"),
     ];
-    for (i, word) in words.iter().enumerate() {
-        let code = u8::try_from(i + 1)?;
+    for (code, word) in words {
         let kind = VerifiedIdentityKind::from_code(code).ok_or("missing kind")?;
         assert_eq!(kind.code(), code);
-        assert_eq!(kind.as_str(), *word);
+        assert_eq!(kind.as_str(), word);
         assert_eq!(VerifiedIdentityKind::from_wire(word), Some(kind));
         assert_eq!(serde_json::to_value(kind)?, serde_json::json!(word));
         assert_eq!(kind.is_site_account(), code != 1);
     }
-    assert_eq!(VerifiedIdentityKind::from_code(0), None);
-    assert_eq!(VerifiedIdentityKind::from_code(8), None);
+    for code in [0, 8, 9, 10, 12] {
+        assert_eq!(VerifiedIdentityKind::from_code(code), None);
+    }
     assert_eq!(VerifiedIdentityKind::from_wire("github"), None);
     Ok(())
 }

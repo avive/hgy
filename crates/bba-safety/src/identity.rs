@@ -82,20 +82,27 @@ pub fn is_valid_identity_name(kind: &str, name: &str) -> bool {
         "domain" => normalize_identity_domain(name).is_some_and(|d| d == name),
         "x" => is_valid_x_username(name),
         "linkedin" => is_valid_linkedin_name(name),
+        "website" => is_valid_identity_name("domain", name),
         _ => false,
     }
 }
 
-/// The subject of a site account known only by its name: `name:<lowercase name>`. `None` for a
-/// domain, or a name without the strict form of its `kind`.
+/// The subject of an identity proved by a posted code: `name:<lowercase name>` for an account, and
+/// the host itself for a website. `None` for a domain, or a name without the strict form of its
+/// `kind`.
 #[must_use]
 pub fn identity_name_subject(kind: &str, name: &str) -> Option<String> {
-    (kind != "domain" && is_valid_identity_name(kind, name)).then(|| {
-        format!(
+    if !is_valid_identity_name(kind, name) {
+        return None;
+    }
+    match kind {
+        "domain" => None,
+        "website" => Some(name.to_string()),
+        _ => Some(format!(
             "{IDENTITY_NAME_SUBJECT_PREFIX}{}",
             name.to_ascii_lowercase()
-        )
-    })
+        )),
+    }
 }
 
 /// The account name inside a `name:<lowercase name>` subject of `kind`, or `None` for any other
@@ -105,8 +112,8 @@ fn name_in_subject<'a>(kind: &str, subject_id: &'a str) -> Option<&'a str> {
     (identity_name_subject(kind, name)? == subject_id).then_some(name)
 }
 
-/// `true` when `subject_id` identifies an account or domain of `kind`: the domain itself, a site's
-/// numeric account ID (`x`), or `name:<lowercase name>` (`x` and `linkedin`).
+/// `true` when `subject_id` identifies an identity of `kind`: the host itself (`domain` and
+/// `website`), a site's numeric account ID (`x`), or `name:<lowercase name>` (`x` and `linkedin`).
 #[must_use]
 pub fn is_valid_identity_subject(kind: &str, subject_id: &str) -> bool {
     identity_url(kind, subject_id).is_some()
@@ -117,7 +124,7 @@ pub fn is_valid_identity_subject(kind: &str, subject_id: &str) -> bool {
 #[must_use]
 pub fn identity_url(kind: &str, subject_id: &str) -> Option<String> {
     match kind {
-        "domain" if is_valid_identity_name("domain", subject_id) => {
+        "domain" | "website" if is_valid_identity_name(kind, subject_id) => {
             Some(format!("https://{subject_id}/"))
         }
         "x" if is_valid_numeric_account_id(subject_id) => {
@@ -131,23 +138,23 @@ pub fn identity_url(kind: &str, subject_id: &str) -> Option<String> {
 }
 
 /// The identity as people read it, without the mark: `acme.com`, `x.com/name` or
-/// `linkedin.com/in/name`. `None` when the
-/// name does not have the form of its `kind`; the caller then draws no mark.
+/// `linkedin.com/in/name`. `None` when the name does not have the form of its `kind`; the caller then
+/// draws no mark.
 #[must_use]
 pub fn identity_shown_name(kind: &str, name: &str) -> Option<String> {
     if !is_valid_identity_name(kind, name) {
         return None;
     }
     match kind {
-        "domain" => Some(name.to_string()),
+        "domain" | "website" => Some(name.to_string()),
         "x" => Some(format!("x.com/{name}")),
         "linkedin" => Some(format!("linkedin.com/in/{name}")),
         _ => None,
     }
 }
 
-/// The whole mark: `acme.com (verified by hg)`, or `x.com/name (verified by hg, 21 Dec 2026)` for a
-/// site account, whose name can change hands. The date is the UTC day of `checked_at_ms`.
+/// The whole mark: `acme.com (verified by hg)`, or `x.com/name (verified by hg, 21 Dec 2026)` for an
+/// account or a website, which hg checked once. The date is the UTC day of `checked_at_ms`.
 #[must_use]
 pub fn identity_mark(kind: &str, name: &str, checked_at_ms: u64) -> Option<String> {
     let shown = identity_shown_name(kind, name)?;

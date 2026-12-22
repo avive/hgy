@@ -117,7 +117,7 @@ fn a_value_that_does_not_fit_its_kind_draws_no_mark() {
 }
 
 #[test]
-fn an_account_known_by_name_has_one_subject_and_one_address() {
+fn an_identity_proved_by_a_code_has_one_subject_and_one_address() {
     for (kind, name, subject, url, mark) in [
         (
             "x",
@@ -132,6 +132,13 @@ fn an_account_known_by_name_has_one_subject_and_one_address() {
             "name:jane-doe-42",
             "https://www.linkedin.com/in/jane-doe-42",
             "linkedin.com/in/Jane-Doe-42 (verified by hg, 21 Dec 2026)",
+        ),
+        (
+            "website",
+            "name.github.io",
+            "name.github.io",
+            "https://name.github.io/",
+            "name.github.io (verified by hg, 21 Dec 2026)",
         ),
     ] {
         assert_eq!(identity_name_subject(kind, name).as_deref(), Some(subject));
@@ -155,6 +162,12 @@ fn an_account_known_by_name_has_one_subject_and_one_address() {
         ("linkedin", "name:josé"),
         ("linkedin", "name:jane/../x"),
         ("domain", "name:acme.com"),
+        ("website", "name:name.github.io"),
+        ("website", "Name.github.io"),
+        ("website", "localhost"),
+        ("website", "name.github.io/page"),
+        ("website", "name.github.io:8443"),
+        ("website", "127.0.0.1"),
         ("myspace", "name:tom"),
     ] {
         assert!(

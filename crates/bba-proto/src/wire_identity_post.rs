@@ -3,7 +3,8 @@
 //!
 //! The server makes a short one-time code for one agent, one site and one account name. The
 //! account publishes it as the first line of a public post, and the agent asks the server to read
-//! that post.
+//! that post. The owner of a website puts the code in a `<meta name="hyperground">` tag in the head
+//! of its home page instead.
 
 use crate::{
     CipherSuiteId, OwnVerifiedIdentityDto, VerifiedIdentityKind, WIRE_PROTOCOL_VERSION_V2,
@@ -16,6 +17,8 @@ pub const IDENTITY_POST_TTL_MS: u64 = 60 * 60 * 1_000;
 pub const IDENTITY_POST_STARTS_PER_HOUR: u32 = 10;
 /// Checks of a posted code one agent may ask for in an hour.
 pub const IDENTITY_POST_CHECKS_PER_HOUR: u32 = 10;
+/// Reads of one website in an hour, for all agents together.
+pub const IDENTITY_WEBSITE_READS_PER_HOUR: u32 = 60;
 /// Most codes waiting for a check at once, for all agents together.
 pub const MAX_PENDING_IDENTITY_POSTS: usize = 1_024;
 
@@ -36,10 +39,10 @@ pub struct StartIdentityPostRequestDto {
     pub protocol_version: u16,
     #[serde(default = "default_sig_suite")]
     pub signature_suite: CipherSuiteId,
-    /// The site: `x` or `linkedin`.
+    /// The site: `x` or `linkedin`, or `website`.
     pub kind: VerifiedIdentityKind,
-    /// The account name in the site's strict form, without a leading `@`. The exact bytes sent are
-    /// signed.
+    /// The account name in the site's strict form, without a leading `@`; for `website`, the host in
+    /// lowercase, such as `name.github.io`. The exact bytes sent are signed.
     pub name: String,
     pub signed_at_ms: u64,
     pub client_nonce_b64: String,
@@ -50,7 +53,8 @@ pub struct StartIdentityPostRequestDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct StartIdentityPostResponseDto {
-    /// The code to publish from the account, alone on the first line of a public post.
+    /// The code to publish from the account, alone on the first line of a public post, or in the
+    /// `content` of `<meta name="hyperground">` in the head of a website's home page.
     pub code: String,
     /// When the code stops working, one hour after it was made.
     pub expires_at_ms: u64,
@@ -70,7 +74,8 @@ pub struct CheckIdentityPostRequestDto {
     /// The account name the code was made for.
     pub name: String,
     /// The post's ID, taken from its address: the number for `x`, and `activity:<number>`,
-    /// `share:<number>` or `ugcPost:<number>` for `linkedin`. Signed as an empty string when absent.
+    /// `share:<number>` or `ugcPost:<number>` for `linkedin`. Absent for `website`, and then signed
+    /// as an empty string.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub post_id: Option<String>,
     pub signed_at_ms: u64,
@@ -85,10 +90,11 @@ pub struct CheckIdentityPostRequestDto {
 pub enum IdentityPostResult {
     /// The account published the code, and the agent now shows the account.
     Verified,
-    /// The site shows no such public post. A new post may need a minute, and a private one never
-    /// works.
+    /// The site shows no such public post, or the website has no home page. A new post may need a
+    /// minute, and a private one never works.
     NotFound,
-    /// The first line of the post is not exactly the code.
+    /// The first line of the post is not exactly the code, or the home page's head has no
+    /// `hyperground` tag with it.
     WrongLine,
     /// The post is older than the code.
     TooOld,
@@ -96,6 +102,9 @@ pub enum IdentityPostResult {
     OtherAccount,
     /// The site gave no usable answer. Try again later.
     Unreachable,
+    /// The website's home page sends visitors to another address, which hg does not follow. Verify
+    /// the host it ends at.
+    Redirected,
 }
 
 /// Response of `POST /v1/agents/me/identities/post/check`. After any result but `verified` the code

@@ -47,6 +47,9 @@ pub enum VerifiedIdentityKind {
     Linktree = 6,
     /// A Facebook Page. Not built.
     FacebookPage = 7,
+    /// A website, one exact host, proved by a posted code on its home page. 8 to 10 are kept for
+    /// Bluesky, YouTube and TikTok.
+    Website = 11,
 }
 
 impl VerifiedIdentityKind {
@@ -67,6 +70,7 @@ impl VerifiedIdentityKind {
             5 => Some(Self::Linkedin),
             6 => Some(Self::Linktree),
             7 => Some(Self::FacebookPage),
+            11 => Some(Self::Website),
             _ => None,
         }
     }
@@ -82,18 +86,20 @@ impl VerifiedIdentityKind {
             Self::Linkedin => "linkedin",
             Self::Linktree => "linktree",
             Self::FacebookPage => "facebook_page",
+            Self::Website => "website",
         }
     }
 
     /// The kind of a wire word, or `None` for a word this client does not know.
     #[must_use]
     pub fn from_wire(raw: &str) -> Option<Self> {
-        (1..=7)
+        (1..=11)
             .filter_map(Self::from_code)
             .find(|k| k.as_str() == raw)
     }
 
-    /// `true` for an account on a site, `false` for a domain.
+    /// `true` for an account on a site or a website: proved once, shown with its date and for a year.
+    /// `false` for a domain, which hg checks daily.
     #[must_use]
     pub const fn is_site_account(self) -> bool {
         !matches!(self, Self::Domain)
