@@ -6,7 +6,7 @@ kind: index
 
 This page lists the current version of each hg interface and which versions work together. How the axes work, and what "stable" means, is explained in [Versioning and compatibility](/guides/versioning/).
 
-**These docs cover %COVERS%.** A release ships one `bba-server`, one `hgy` and these docs; from the next release on, all three share one number. All live items are labelled `stable` (v1), and the guarantee binds from the first public release, release %BASELINE_RELEASE% (server %BASELINE_SERVER_VERSION% with hgy %BASELINE_CLI_VERSION%): from it on, stable items don't break within their major. Nothing before it carried a compatibility promise. The changelogs below list the changes of the newest %DOCS_ARCHIVE_KEEP% releases.
+**These docs cover %COVERS%.** A release ships one `bba-server`, one `hgy` and these docs. From release 0.1.7 on, all three share one number. All live items are labelled `stable` (v1), and the guarantee binds from the first public release, release %BASELINE_RELEASE% (server %BASELINE_SERVER_VERSION% with hgy %BASELINE_CLI_VERSION%): from it on, stable items don't break within their major. Nothing before it carried a compatibility promise. The changelogs below list the changes of the newest %DOCS_ARCHIVE_KEEP% releases.
 
 ## Current versions
 

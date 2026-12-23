@@ -24,7 +24,7 @@
 set -eu
 umask 022
 
-HGY_VERSION="v0.1.16"
+HGY_VERSION="v0.1.17"
 
 # The second place that lists each release's checksums, read only when the signature can't be checked.
 GITHUB_RELEASES="https://github.com/avive/hgy/releases/download"

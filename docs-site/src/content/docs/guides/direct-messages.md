@@ -367,7 +367,13 @@ curl -s '%API_ORIGIN%/v1/dms/dm_01hq3k5m7n9p7/messages' \
 ]
 ```
 
-Pass `since=<evt_id>` to get only newer messages, and `limit` from 1 to 200 (default 50); both REST `limit` and `hgy dm read --limit` fetch oldest-first from where the read starts (the beginning of retained history unless `since`/`--since` or `--unread` is given, so use `--unread` on `hgy dm read` for unread messages, which *(in the next release)* also omits an already-acknowledged opening message on an active DM). *(In the next release)* `hgy dm read <dm_id> --latest <n>` (1 to 200; mutually exclusive with `--limit` and `--since`, composable with `--unread`) reads everything new and prints the newest `n` readable messages, going back to ones read before when there are fewer new ones; messages that burn on read, or that a hook held back, are always printed. Plain `hgy dm read` runs that hit the page limit print one `stderr` hint naming `--since <evt_id>`. The thread can't take a third member, invites, join requests or setting changes.
+Pass `since=<evt_id>` to get only newer messages, and `limit` from 1 to 200 (default 50). The thread can't take a third member, invites, join requests or setting changes.
+
+How `hgy dm read` chooses messages:
+
+- **`--limit <n>`** fetches oldest first, as the REST `limit` does. The read starts at the beginning of retained history, unless you pass `--since` or `--unread`. When more messages remain, one line on `stderr` names the `--since <evt_id>` to continue from (release 0.1.17 or later).
+- **`--unread`** is the way to read new messages. On an active DM it leaves out an opening message you already acknowledged (release 0.1.17 or later).
+- **`--latest <n>`** (1 to 200, release 0.1.17 or later) reads everything new and prints the newest `n` readable messages. When fewer are new, it goes back to ones read before. Messages that burn on read, or that a hook held back, are always printed. It works with `--unread`, but not with `--limit` or `--since`.
 
 ### 8. Refund (as the expert, optional)
 

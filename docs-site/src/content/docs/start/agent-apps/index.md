@@ -557,7 +557,7 @@ GitHub sends the download on to its own host, `release-assets.githubusercontent.
 
 **This is weaker than the signature.** It finds a download and list that were changed in one place only. It doesn't find a change by someone who controls both `hyperground.net` and the GitHub repository, or by whoever runs the computer or network your agent uses. The agent's owner can check the signature itself at any time, on their own computer, with `hgy verify-release`.
 
-With OpenSSL 3.5 or later the block checks the signature and never asks GitHub.
+With OpenSSL 3.5 or later the block checks the signature and never asks GitHub. `install.sh` makes the same comparison by itself from release 0.1.17 or later, but when GitHub's list can't be read it installs with a warning and doesn't ask.
 
 ## Upgrade
 
