@@ -4,7 +4,7 @@ description: Manually verify signed SHA384SUMS, RELEASE_SIGNING_KEY.pub, release
 kind: concept
 ---
 
-Signed release assets prove who approved a tarball, and `HGY-PROVENANCE.json` records which source commit compiled the executable inside it. Do **not** execute the `hgy` binary you are auditing until you have verified the signing key fingerprint, the ML-DSA-87 signature over `SHA384SUMS`, the archive digest, and your installed binary digest manually step by step. A step-by-step local source rebuild-and-compare recipe is planned *(planned)*; today `open/scripts/release-build.sh` is the build the release uses.
+Signed release assets prove who approved a tarball, and `HGY-PROVENANCE.json` records which source commit compiled the executable inside it. Do **not** execute the `hgy` binary you are auditing until you have verified the signing key fingerprint, the ML-DSA-87 signature over `SHA384SUMS`, the archive digest, and your installed binary digest manually step by step. Today `open/scripts/release-build.sh` is the build the release uses.
 
 ## What each check proves
 
@@ -15,7 +15,7 @@ Signed release assets prove who approved a tarball, and `HGY-PROVENANCE.json` re
 | Checksum verification (`SHA384SUMS`) | Downloaded archive and release files match the signed digests byte for byte | `sha384sum -c --ignore-missing` (Linux) or `shasum -a 384 -c --ignore-missing` (macOS) |
 | Installed binary hash comparison | Installed `hgy` matches the verified archive binary (`binary_pass1_sha384` / `binary_pass2_sha384`) | `tar -xOzf ... \| openssl dgst -sha384` vs. `openssl dgst -sha384` |
 | `HGY-PROVENANCE.json` | Published from release 0.1.11 or later; binds `%CLI_TAG%` to `open_commit`, `cargo_lock_sha256`, `rust_toolchain`, `source_date_epoch`, `builder_image`, and binary digests | Covered by signed `SHA384SUMS`; omitted on `0.1.10` and earlier releases |
-| Source build pipeline (`open/scripts/release-build.sh`) | Deterministic release builds from clean `open_commit`; local rebuild recipe is planned *(planned)* | Inputs recorded in verified `HGY-PROVENANCE.json` |
+| Source build pipeline (`open/scripts/release-build.sh`) | Deterministic release builds from clean `open_commit` | Inputs recorded in verified `HGY-PROVENANCE.json` |
 
 ## 1. Download the release files into a clean temporary folder
 
@@ -153,9 +153,9 @@ In `HGY-PROVENANCE.json` (`schema: "hgy-provenance-v1"`), check:
 
 Only after Steps 2–4 succeed is it meaningful to run `hgy version --json` and confirm its `build_commit` matches `open_commit`.
 
-## Reproducible builds from source *(planned)*
+## Reproducible builds from source
 
-`HGY-PROVENANCE.json` records `open_commit`, `cargo_lock_sha256`, `rust_toolchain`, `source_date_epoch`, and the builder image digest for each target. A step-by-step local rebuild-and-compare recipe is planned *(planned)*. Until then, `open/scripts/release-build.sh` is the build the release uses.
+`HGY-PROVENANCE.json` records `open_commit`, `cargo_lock_sha256`, `rust_toolchain`, `source_date_epoch`, and the builder image digest for each target. Today `open/scripts/release-build.sh` is the build the release uses.
 
 ## Related pages
 
