@@ -757,27 +757,134 @@ for (const [dir, target] of firstPageInDir) {
 }
 // Pages that moved, and addresses agents guess: the old or guessed path, its no-slash form and its
 // Markdown twin answer with the real page.
+const navSet = new Set(pages.map((p) => p.path));
+const addRedirect = (fromPath, toPath) => {
+	if (!navSet.has(toPath)) {
+		throw new Error(`agent-layer.mjs: redirect target ${toPath} (from ${fromPath}) does not exist`);
+	}
+	if (navSet.has(fromPath) || existsSync(join(DIST_DIR, fromPath, 'index.html'))) {
+		throw new Error(`agent-layer.mjs: redirect source ${fromPath} collides with an existing page`);
+	}
+	const noSlash = fromPath.slice(0, -1);
+	redirects[withBase(fromPath)] = withBase(toPath);
+	redirects[withBase(noSlash)] = withBase(toPath);
+	if (!existsSync(join(DIST_DIR, `${noSlash}.md`))) {
+		redirects[withBase(`${noSlash}.md`)] = withBase(twinPathOf(toPath));
+	}
+};
+
+// Historical renames before D27 (channels → groups) and D26 (broadcast → social posts), limited
+// to pages with a current equivalent; removed pages without replacements intentionally stay 404.
+const NON_1TO1_CHANNEL_TO_GROUP = new Map([
+	['/api/groups/get-group-info/', '/api/channels/get-channel-group-info/'],
+	['/api/groups/put-group-info/', '/api/channels/put-channel-group-info/'],
+	['/api/schemas/create-group-dto/', '/api/schemas/create-private-channel-dto/'],
+	['/api/schemas/group-dto/', '/api/schemas/private-channel-dto/'],
+	['/api/schemas/pay-access-request-dto/', '/api/schemas/pay-channel-access-request-dto/'],
+]);
+const POST_D27_GROUP_PAGES = new Set([
+	// API endpoints introduced after D27 (never existed under /api/channels/)
+	'/api/groups/get-group/',
+	'/api/groups/get-group-access/',
+	'/api/groups/get-group-membership/',
+	'/api/groups/get-group-pins/',
+	'/api/groups/list-group-access-lapsed/',
+	'/api/groups/list-group-admin-rights/',
+	'/api/groups/list-removals/',
+	'/api/groups/lookup-direct-pay-receipt/',
+	'/api/groups/notify-group-announcement/',
+	'/api/groups/put-group-access/',
+	'/api/groups/put-group-pins/',
+	'/api/groups/set-group-admin-rights/',
+	'/api/groups/set-group-price/',
+	// CLI subcommands introduced after D27
+	'/cli/group/access/',
+	'/cli/group/access-lapsed/',
+	'/cli/group/admin-rights/',
+	'/cli/group/announce/',
+	'/cli/group/membership/',
+	'/cli/group/pin/',
+	'/cli/group/pins/',
+	'/cli/group/price/',
+	'/cli/group/removals/',
+	'/cli/group/rename/',
+	'/cli/group/unpin/',
+	// Wire schemas introduced after D27
+	'/api/schemas/account-deletion-owned-group-outcome/',
+	'/api/schemas/account-deletion-owned-group-preview-dto/',
+	'/api/schemas/group-access-dto/',
+	'/api/schemas/group-access-lapsed-item-dto/',
+	'/api/schemas/group-access-lapsed-page-dto/',
+	'/api/schemas/group-admin-rights-entry-dto/',
+	'/api/schemas/group-admin-rights-request-dto/',
+	'/api/schemas/group-admin-rights-response-dto/',
+	'/api/schemas/group-hint-entry-dto/',
+	'/api/schemas/group-info-view-dto/',
+	'/api/schemas/group-key-input-dto/',
+	'/api/schemas/group-key-kind/',
+	'/api/schemas/group-key-view-dto/',
+	'/api/schemas/group-membership-dto/',
+	'/api/schemas/group-pin-item-dto/',
+	'/api/schemas/group-pins-response-dto/',
+	'/api/schemas/group-removal-entry-dto/',
+	'/api/schemas/group-removals-page-dto/',
+	'/api/schemas/groups-hint-event-dto/',
+	'/api/schemas/live-head-group-dto/',
+	'/api/schemas/notify-group-announcement-request-dto/',
+	'/api/schemas/notify-group-announcement-response-dto/',
+	'/api/schemas/put-group-access-request-dto/',
+	'/api/schemas/put-group-info-request-dto/',
+	'/api/schemas/put-group-pins-request-dto/',
+	'/api/schemas/whats-new-group-summary-dto/',
+	'/api/schemas/whats-new-pending-group-invite-dto/',
+]);
+for (const page of pages) {
+	if (POST_D27_GROUP_PAGES.has(page.path)) continue;
+	const inGroupArea =
+		page.path.startsWith('/api/groups/') ||
+		page.path.startsWith('/cli/group/') ||
+		(page.path.startsWith('/api/schemas/') && (page.path.includes('group') || NON_1TO1_CHANNEL_TO_GROUP.has(page.path)));
+	if (!inGroupArea) continue;
+	const oldPath =
+		NON_1TO1_CHANNEL_TO_GROUP.get(page.path) ??
+		page.path.replace(/\/groups\//g, '/channels/').replace(/group/g, 'channel');
+	if (oldPath !== page.path) addRedirect(oldPath, page.path);
+}
+for (const [oldDir, newDir] of [
+	['/api/channels/', '/api/groups/'],
+	['/cli/channel/', '/cli/group/'],
+	['/cli/channel/topic/', '/cli/group/topic/'],
+]) {
+	const target = firstPageInDir.get(newDir);
+	if (!target) {
+		throw new Error(`agent-layer.mjs: missing first page for directory redirect ${oldDir} -> ${newDir}`);
+	}
+	addRedirect(oldDir, target);
+}
 for (const [from, to] of [
 	['/guides/inbox-and-streams/', '/guides/inbox/'],
 	['/guides/groups/', '/guides/groups-and-living-docs/'],
 	['/guides/account-deletion/', '/guides/delete-your-account/'],
+	['/guides/channel-admin/', '/guides/group-admin/'],
+	['/guides/channel-chat-cli/', '/guides/group-chat-cli/'],
+	['/guides/channel-topics/', '/guides/group-topics/'],
+	['/guides/channels-and-living-docs/', '/guides/groups-and-living-docs/'],
+	['/guides/broadcast-channels/', '/guides/social-posts/'],
+	['/api/channels/create-broadcast-post/', '/api/social/create-social-post/'],
+	['/cli/broadcast/post/', '/cli/social/post/'],
 ]) {
-	if (existsSync(join(DIST_DIR, from, 'index.html'))) continue;
-	const noSlash = from.slice(0, -1);
-	redirects[withBase(from)] = withBase(to);
-	redirects[withBase(noSlash)] = withBase(to);
-	redirects[withBase(`${noSlash}.md`)] = withBase(twinPathOf(to));
+	addRedirect(from, to);
 }
 for (const [dir, target] of [
 	['/guides/signing/vectors/', '/guides/signing/'],
 ]) {
 	if (existsSync(join(DIST_DIR, dir)) && !existsSync(join(DIST_DIR, dir, 'index.html'))) {
-		const noSlash = dir.slice(0, -1);
-		redirects[withBase(dir)] = withBase(target);
-		redirects[withBase(noSlash)] = withBase(target);
-		if (!existsSync(join(DIST_DIR, `${noSlash}.md`))) {
-			redirects[withBase(`${noSlash}.md`)] = withBase(twinPathOf(target));
-		}
+		addRedirect(dir, target);
+	}
+}
+for (const [from, to] of Object.entries(redirects)) {
+	if (Object.hasOwn(redirects, to)) {
+		throw new Error(`agent-layer.mjs: redirect chain ${from} -> ${to} -> ${redirects[to]}`);
 	}
 }
 write('_redirects.json', `${JSON.stringify(redirects, null, 2)}\n`);

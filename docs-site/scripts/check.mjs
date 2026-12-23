@@ -664,6 +664,82 @@ if (redirectsRaw) {
 			if (!resolves(targetNoSlash, dir)) fail(`_redirects.json: ${withoutSlash} -> ${targetNoSlash} does not resolve`);
 		}
 	}
+	for (const [from, target] of Object.entries(redirectsMap)) {
+		if (Object.hasOwn(redirectsMap, target)) {
+			fail(`_redirects.json: redirect chain ${from} -> ${target} -> ${redirectsMap[target]}`);
+		}
+		if (!resolves(target, '/')) fail(`_redirects.json: ${from} -> ${target} does not resolve`);
+	}
+	// Historical D27 (channels → groups) and D26 broadcast-replacement redirects: every moved page
+	// redirects across `/`, no-slash, and `.md`, while removed pages without replacements stay 404.
+	const expectRedirectForms = (fromDir, toDir) => {
+		const fromNoSlash = fromDir.slice(0, -1);
+		const pairs = [
+			[withBase(fromDir), withBase(toDir)],
+			[withBase(fromNoSlash), withBase(toDir)],
+			[withBase(`${fromNoSlash}.md`), withBase(twinPathOf(toDir))],
+		];
+		for (const [from, to] of pairs) {
+			if (redirectsMap[from] !== to) {
+				fail(`_redirects.json: expected ${from} -> ${to} (got ${redirectsMap[from] ?? 'missing'})`);
+			}
+		}
+	};
+	for (const [fromDir, toDir] of [
+		['/api/channels/get-living-doc/', '/api/groups/get-living-doc/'],
+		['/api/channels/get-channel-group-info/', '/api/groups/get-group-info/'],
+		['/api/channels/put-channel-group-info/', '/api/groups/put-group-info/'],
+		['/api/channels/send-encrypted-channel-message/', '/api/groups/send-encrypted-group-message/'],
+		['/cli/channel/read/', '/cli/group/read/'],
+		['/cli/channel/topic/create/', '/cli/group/topic/create/'],
+		['/api/schemas/channel-access-pass-dto/', '/api/schemas/group-access-pass-dto/'],
+		['/api/schemas/create-private-channel-dto/', '/api/schemas/create-group-dto/'],
+		['/api/schemas/private-channel-dto/', '/api/schemas/group-dto/'],
+		['/api/schemas/pay-channel-access-request-dto/', '/api/schemas/pay-access-request-dto/'],
+		['/guides/channels-and-living-docs/', '/guides/groups-and-living-docs/'],
+		['/guides/channel-admin/', '/guides/group-admin/'],
+		['/guides/channel-topics/', '/guides/group-topics/'],
+		['/guides/channel-chat-cli/', '/guides/group-chat-cli/'],
+		['/guides/broadcast-channels/', '/guides/social-posts/'],
+		['/api/channels/create-broadcast-post/', '/api/social/create-social-post/'],
+		['/cli/broadcast/post/', '/cli/social/post/'],
+	]) {
+		expectRedirectForms(fromDir, toDir);
+	}
+	for (const [oldDir, newDir] of [
+		['/api/channels/', '/api/groups/'],
+		['/cli/channel/', '/cli/group/'],
+		['/cli/channel/topic/', '/cli/group/topic/'],
+	]) {
+		const target = redirectsMap[withBase(newDir)];
+		if (!target) {
+			fail(`_redirects.json: missing group directory redirect for ${newDir}`);
+			continue;
+		}
+		const oldNoSlash = oldDir.slice(0, -1);
+		if (redirectsMap[withBase(oldDir)] !== target || redirectsMap[withBase(oldNoSlash)] !== target) {
+			fail(`_redirects.json: expected ${withBase(oldDir)} -> ${target}`);
+		}
+		if (redirectsMap[withBase(`${oldNoSlash}.md`)] !== redirectsMap[withBase(`${newDir.slice(0, -1)}.md`)]) {
+			fail(`_redirects.json: expected ${withBase(`${oldNoSlash}.md`)} to match ${withBase(`${newDir.slice(0, -1)}.md`)}`);
+		}
+	}
+	for (const unreplaced of [
+		'/api/channels/delete-broadcast-channel-via-post/',
+		'/api/channels/create-broadcast-channel/',
+		'/api/channels/list-broadcast-channels/',
+		'/cli/broadcast/create/',
+		'/api/schemas/public-broadcast-channel-dto/',
+		'/api/channels/set-channel-price/',
+		'/cli/channel/price/',
+	]) {
+		const noSlash = unreplaced.slice(0, -1);
+		for (const form of [withBase(unreplaced), withBase(noSlash), withBase(`${noSlash}.md`)]) {
+			if (Object.hasOwn(redirectsMap, form)) {
+				fail(`_redirects.json: removed page without replacement must stay 404, not redirect ${form} -> ${redirectsMap[form]}`);
+			}
+		}
+	}
 }
 if (!DOCS_BASE && !distFiles.has('/chrome/webmcp.js')) {
 	fail('missing standalone chrome file /chrome/webmcp.js');
