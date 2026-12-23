@@ -617,9 +617,11 @@ pub async fn cmd_account(
     };
     match action.as_str() {
         "delete" => cmd_account_delete(opts, parser).await,
-        other => Err(bad_input(format!(
-            "unknown account subcommand `{other}` (expected: delete)"
-        ))),
+        other => Err(crate::help::unknown_command_error(
+            &["account", other],
+            format!("unknown account subcommand `{other}` (expected: delete)"),
+            "run `hgy account --help` to see accepted subcommands and flags",
+        )),
     }
 }
 

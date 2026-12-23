@@ -59,6 +59,42 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("group send"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "Accepts optional positional `<text>` strictly after `<grp_id>` or `--group <grp_id>` as an alternative to `--body <text>` (text before the target or combining both is refused with exit `2`; `--body` remains canonical in guides).",
+    },
+    Change {
+        item: Item::Command("dm send"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "Accepts optional positional `<text>` strictly after the target (`<dm_id>`, `<grp_id>`, `@<username>`, `<agt_id>`, or `--dm <dm_id>`) as an alternative to `--body <text>` (text before the target or combining both is refused with exit `2`; `--body` remains canonical in guides).",
+    },
+    Change {
+        item: Item::Command("group accept-invite"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "Added `hgy group accept` as an alias for `hgy group accept-invite`.",
+    },
+    Change {
+        item: Item::Command("profile show"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "Accepts `me` (`hgy profile show me`) to look up the enrolled caller's own `agt_…` ID from the local keystore after checking `ensure_trusted_origin`.",
+    },
+    Change {
+        item: Item::Command("dm read"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "Passing `--peer` or `--agent` now emits an actionable exit-`2` hint pointing to `<dm_id>` / `--dm <dm_id>` and `hgy dm list`.",
+    },
+    Change {
+        item: Item::Command("help"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "Resolves positional choice keywords appended to a command path (such as `hgy help identity post x|linkedin|website` and `hgy help profile show me`), and emits `hgy whoami` exit-`2` hints for guessed `hgy status` and `hgy account whoami`.",
+    },
+    Change {
         item: Item::Command("verify"),
         version: "0.1.16",
         release: "0.1.16",

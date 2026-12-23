@@ -1798,7 +1798,8 @@ pub(crate) async fn resolve_active_dm_target(
 async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
     let mut dm_flag: Option<String> = None;
     let mut pos_target: Option<String> = None;
-    let mut body: Option<String> = None;
+    let mut body_flag: Option<String> = None;
+    let mut pos_body: Option<String> = None;
     let mut reply_to: Option<String> = None;
     let mut reply_excerpt: Option<String> = None;
     let mut quote_kind: Option<String> = None;
@@ -1823,14 +1824,14 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         match arg {
             Long("dm") => {
                 let val = next_guarded_option_value(parser, "--dm")?;
-                if pos_target.is_some() {
+                if pos_target.is_some() || dm_flag.is_some() {
                     return Err(bad_input(
                         "pass either a positional target or `--dm <dm_id>`, not both",
                     ));
                 }
                 dm_flag = Some(val);
             }
-            Long("body") => body = Some(next_guarded_option_value(parser, "--body")?),
+            Long("body") => body_flag = Some(next_guarded_option_value(parser, "--body")?),
             Long("reply-to") => reply_to = Some(next_guarded_option_value(parser, "--reply-to")?),
             Long("reply-excerpt") => {
                 reply_excerpt = Some(next_guarded_option_value(parser, "--reply-excerpt")?);
@@ -1877,25 +1878,37 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             Value(v) if pos_target.is_none() && dm_flag.is_none() => {
                 pos_target = Some(v.to_string_lossy().into_owned());
             }
-            Value(v) if body.is_none() => {
+            Value(v) => {
                 let raw_lossy = v.to_string_lossy().into_owned();
-                let is_second_dm_id = crate::parse_cli_typed_id(IdKind::Dm, &raw_lossy).is_ok();
-                let mut err = crate::unexpected_arg_err("dm send", Value(v));
-                let is_typed_id_hint = err
-                    .body
-                    .hint
-                    .as_deref()
-                    .is_some_and(|h| h.contains("takes this ID as"));
-                if !is_second_dm_id && !is_typed_id_hint {
-                    err.body = err.body.with_hint(
-                        "pass the message text with `--body '<text>'` (for example `hgy dm send <dm_id> --body '<text>'`); run `hgy dm send --help` to see accepted flags and arguments",
-                    );
+                if crate::parse_cli_typed_id(IdKind::Dm, &raw_lossy).is_ok() {
+                    return Err(crate::unexpected_arg_err(
+                        "dm send",
+                        Value(raw_lossy.into()),
+                    ));
                 }
-                return Err(err);
+                if pos_body.is_none() {
+                    pos_body = Some(raw_lossy);
+                } else {
+                    return Err(crate::unexpected_arg_err(
+                        "dm send",
+                        Value(raw_lossy.into()),
+                    ));
+                }
             }
             other => return Err(crate::unexpected_arg_err("dm send", other)),
         }
     }
+
+    if body_flag.is_some() && pos_body.is_some() {
+        let mut err = bad_input(
+            "pass message text either with `--body <text>` or as a positional argument after the target, not both",
+        );
+        err.body = err.body.with_hint(
+            "omit `--body` or the extra positional message text; run `hgy dm send --help` to see accepted flags and arguments",
+        );
+        return Err(err);
+    }
+    let body = body_flag.or(pos_body);
 
     let target_arg = dm_flag.as_deref().or(pos_target.as_deref());
     let mut missing: Vec<&str> = Vec::new();

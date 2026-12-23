@@ -32,7 +32,8 @@ pub(crate) async fn cmd_channel_send(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut channel_id: Option<String> = None;
-    let mut body: Option<String> = None;
+    let mut body_flag: Option<String> = None;
+    let mut pos_body: Option<String> = None;
     let mut reply_to: Option<String> = None;
     let mut reply_excerpt: Option<String> = None;
     let mut quote_kind: Option<String> = None;
@@ -59,11 +60,10 @@ pub(crate) async fn cmd_channel_send(
                 &mut channel_id,
                 next_str(parser)?,
                 "group send",
-                body.is_none()
-                    .then_some("give the message with --body \"<text>\""),
+                Some("pass `<grp_id>` or `--group <grp_id>` before positional message text"),
                 true,
             )?,
-            Long("body") => body = Some(next_str(parser)?),
+            Long("body") => body_flag = Some(next_str(parser)?),
             Long("reply-to") => reply_to = Some(next_str(parser)?),
             Long("reply-excerpt") => reply_excerpt = Some(next_str(parser)?),
             Long("quote-kind") => quote_kind = Some(next_str(parser)?),
@@ -81,14 +81,31 @@ pub(crate) async fn cmd_channel_send(
             }
             Long("topic") => topic = Some(next_str(parser)?),
             Long("idempotency-key") => idempotency_key = Some(next_str(parser)?),
-            Value(v) => set_channel_arg_with_hint(
-                &mut channel_id,
-                v.to_string_lossy().into_owned(),
-                "group send",
-                body.is_none()
-                    .then_some("give the message with --body \"<text>\""),
-                false,
-            )?,
+            Value(v) => {
+                let raw = v.to_string_lossy().into_owned();
+                if channel_id.is_none() {
+                    // Target comes first so text starting with `@` is never taken as a target.
+                    let normalized = match crate::parse_cli_typed_id(IdKind::Channel, &raw) {
+                        Ok(id) => format_typed_id(IdKind::Channel, id),
+                        Err(_) => raw,
+                    };
+                    channel_id = Some(normalized);
+                } else if crate::parse_cli_typed_id(IdKind::Channel, &raw).is_ok() {
+                    set_channel_arg_with_hint(
+                        &mut channel_id,
+                        raw,
+                        "group send",
+                        Some(
+                            "pass `<grp_id>` or `--group <grp_id>` before positional message text",
+                        ),
+                        false,
+                    )?;
+                } else if pos_body.is_none() {
+                    pos_body = Some(raw);
+                } else {
+                    return Err(crate::unexpected_arg_err("group send", Value(raw.into())));
+                }
+            }
             other => return Err(crate::unexpected_arg_err("group send", other)),
         }
     }
@@ -97,7 +114,19 @@ pub(crate) async fn cmd_channel_send(
         channel_id.ok_or_else(|| bad_input("usage: hgy group send <grp_id> --body <text> ..."))?;
     crate::parse_cli_typed_id(IdKind::Channel, &channel_id)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let body = body.ok_or_else(|| bad_input("--body <text> required"))?;
+    let body = match (body_flag, pos_body) {
+        (Some(_), Some(_)) => {
+            let mut err = bad_input(
+                "pass message text either with `--body <text>` or as a positional argument after `<grp_id>`, not both",
+            );
+            err.body = err.body.with_hint(
+                "omit `--body` or the positional message text; run `hgy group send --help` to see accepted flags and arguments",
+            );
+            return Err(err);
+        }
+        (Some(b), None) | (None, Some(b)) => b,
+        (None, None) => return Err(bad_input("--body <text> required")),
+    };
     let topic = match topic {
         Some(raw) => {
             let clean = sanitize_pure_text(&raw)?;

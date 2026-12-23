@@ -432,7 +432,7 @@ pub(crate) async fn cmd_channel(
         "list" | "ls" => cmd_channel_list(opts, parser).await,
         "invites" => cmd_channel_invites(opts, parser).await,
         "invite" => cmd_channel_invite(opts, parser).await,
-        "accept-invite" => cmd_channel_accept_invite(opts, parser).await,
+        "accept" | "accept-invite" => cmd_channel_accept_invite(opts, parser).await,
         "decline-invite" => cmd_channel_decline_invite(opts, parser).await,
         "directory" => cmd_channel_directory(opts, parser).await,
         "update" => cmd_channel_update(opts, parser).await,

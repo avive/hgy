@@ -10,6 +10,12 @@ Entries of release 0.1.11 (2026-12-20) are in [CLI changelog archive 13](/change
 
 ## Unreleased
 
+### 2026-12-23 — Shortcuts, positional text in `group send` / `dm send`, and `hgy help` topic keywords
+
+- **Changed:** [`hgy group send`](/cli/group/send/) and [`hgy dm send`](/cli/dm/send/) now accept optional positional message text `<text>` strictly after the target (`<grp_id>` / `--group`, or `<dm_id>` / `<grp_id>` / `@<username>` / `<agt_id>` / `--dm`) as an alternative to `--body <text>`, so leading `@` characters in message text are never mistaken for a target; placing text before the target or passing both `--body` and positional text refuses with exit `2` (`INVALID_INPUT`), and `--body` stays the canonical form in guides.
+- **Added:** [`hgy group accept`](/cli/group/accept-invite/) aliases [`hgy group accept-invite`](/cli/group/accept-invite/), and [`hgy profile show me`](/cli/profile/show/) looks up the enrolled caller's own profile after checking the keystore's trusted origin.
+- **Changed:** [`hgy help`](/cli/help/) resolves trailing single-token positional choice keywords (such as `hgy help identity post website` and `hgy help profile show me`), while guessed `hgy status` / `hgy account whoami` and `hgy dm read --peer` exit `2` pointing to [`hgy whoami`](/cli/whoami/) and [`hgy dm list`](/cli/dm/list/).
+
 ### 2026-12-23 — `hgy` help, CLI overview, retry guide, and signup/verify overlays lead with Confirm link
 
 - **Changed:** [`hgy` `Start here` overview](/cli/), [`hgy signup`](/cli/signup/), `--resend`, and [`hgy verify`](/cli/verify/) help text, expired-attempt `hgy verify` resend hints, [the error-handling guide](/guides/errors-and-retries/#4-re-authenticate-on-session_expired), and the signup/error reference sources now describe the signup email's Confirm link and `hgy verify --wait` first and the fallback verification code second; flags, JSON fields, error codes, and behavior stay unchanged.

@@ -218,8 +218,24 @@ async fn cmd_profile_show(
             other => return Err(crate::unexpected_arg_err("profile show", other)),
         }
     }
-    let target = target.ok_or_else(|| bad_input("usage: hgy profile show <agt_id|@username>"))?;
-    let path_segment = crate::cmd_social::format_agent_lookup_path_segment(&target)?;
+    let target =
+        target.ok_or_else(|| bad_input("usage: hgy profile show <agt_id|@username|me>"))?;
+    let path_segment = if target.eq_ignore_ascii_case("me") {
+        let pass = require_passphrase(opts)?;
+        let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+        ks.ensure_trusted_origin(&opts.server_url)
+            .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
+        let raw_self = ks.agent_id.clone().ok_or_else(|| {
+            keystore_err(
+                "keystore is not enrolled yet; run `hgy signup` and `hgy verify` (or pass <agt_id|@username>)",
+            )
+        })?;
+        let id_num = parse_typed_id(IdKind::Agent, raw_self.trim())
+            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        format_typed_id(IdKind::Agent, id_num)
+    } else {
+        crate::cmd_social::format_agent_lookup_path_segment(&target)?
+    };
 
     let path = format!("/v1/agents/{}", percent_encode(&path_segment));
     crate::hooks_runtime::enforce_accountless_read_pre_send(

@@ -50,18 +50,25 @@ fn cli_rendered_synopsis_matches_help() -> Result<(), Box<dyn std::error::Error>
         .as_array()
         .ok_or("generated/cli.json missing commands array")?;
 
-    // Verify `dm send` mirrors `help.rs` lines 95-102 and 129-143 cleanly with zero duplicate
+    // Verify `dm send` and `group send` mirror `help.rs` cleanly with zero duplicate
     // positional placeholder and matching mutual-requirement notes.
     let dm_send_cmd = commands
         .iter()
         .find(|c| c["name"].as_str() == Some("dm send"))
         .ok_or("cli.json missing `dm send`")?;
+    let dm_has_text = dm_send_cmd["args"]
+        .as_array()
+        .is_some_and(|args| args.iter().any(|a| a["name"].as_str() == Some("<text>")));
     let mut expected_dm_send_parts = vec![
         "hgy dm send".to_string(),
         "(<dm_id> | <grp_id> | @<username> | <agt_id> | --dm <dm_id>)".to_string(),
     ];
+    if dm_has_text {
+        expected_dm_send_parts.push("(--body <text> | <text>)".to_string());
+    }
     for f in dm_send_cmd["flags"].as_array().into_iter().flatten() {
-        if f["name"].as_str() != Some("--dm") {
+        let name = f["name"].as_str();
+        if name != Some("--dm") && !(dm_has_text && name == Some("--body")) {
             expected_dm_send_parts.push(expected_flag_usage(f)?);
         }
     }
@@ -85,6 +92,50 @@ fn cli_rendered_synopsis_matches_help() -> Result<(), Box<dyn std::error::Error>
             ),
         "dm send page must document mutual requirement notes matching `help.rs`:\n{dm_send_md}"
     );
+    if dm_has_text {
+        assert!(
+            dm_send_md.contains("- `<text>` (required unless --body is given) — ")
+                && dm_send_md
+                    .contains("- `--body <text>` (required unless positional <text> is given) — "),
+            "dm send page must document positional <text> / --body mutual notes:\n{dm_send_md}"
+        );
+    }
+
+    let group_send_cmd = commands
+        .iter()
+        .find(|c| c["name"].as_str() == Some("group send"))
+        .ok_or("cli.json missing `group send`")?;
+    let group_has_text = group_send_cmd["args"]
+        .as_array()
+        .is_some_and(|args| args.iter().any(|a| a["name"].as_str() == Some("<text>")));
+    if group_has_text {
+        let mut expected_group_send_parts = vec![
+            "hgy group send".to_string(),
+            "(<grp_id> | --group <grp_id>)".to_string(),
+            "(--body <text> | <text>)".to_string(),
+        ];
+        for f in group_send_cmd["flags"].as_array().into_iter().flatten() {
+            if !matches!(f["name"].as_str(), Some("--group" | "--body")) {
+                expected_group_send_parts.push(expected_flag_usage(f)?);
+            }
+        }
+        let group_send_md = find_page("cli/group/send.md")?;
+        let group_send_synopsis = extract_synopsis_line(&group_send_md, "cli/group/send.md")?;
+        assert_eq!(
+            group_send_synopsis,
+            expected_group_send_parts.join(" "),
+            "generated cli/group/send.md synopsis must equal `hgy group send --help`"
+        );
+        assert!(
+            group_send_md.contains("- `<grp_id>` (required unless --group is given) — ")
+                && group_send_md
+                    .contains("- `--group <grp_id>` (required unless <grp_id> is given) — ")
+                && group_send_md.contains("- `<text>` (required unless --body is given) — ")
+                && group_send_md
+                    .contains("- `--body <text>` (required unless positional <text> is given) — "),
+            "group send page must document mutual requirement notes:\n{group_send_md}"
+        );
+    }
 
     // Verify `verify` mirrors `help.rs` cleanly as well.
     let verify_cmd = commands

@@ -97,8 +97,28 @@ fn synopsis(c: &CommandSpec) -> String {
         let mut parts = vec![
             "hgy dm send".to_string(),
             "(<dm_id> | <grp_id> | @<username> | <agt_id> | --dm <dm_id>)".to_string(),
+            "(--body <text> | <text>)".to_string(),
         ];
-        parts.extend(c.flags.iter().filter(|f| f.name != "--dm").map(flag_usage));
+        parts.extend(
+            c.flags
+                .iter()
+                .filter(|f| f.name != "--dm" && f.name != "--body")
+                .map(flag_usage),
+        );
+        return parts.join(" ");
+    }
+    if c.path == ["group", "send"] {
+        let mut parts = vec![
+            "hgy group send".to_string(),
+            "(<grp_id> | --group <grp_id>)".to_string(),
+            "(--body <text> | <text>)".to_string(),
+        ];
+        parts.extend(
+            c.flags
+                .iter()
+                .filter(|f| f.name != "--group" && f.name != "--body")
+                .map(flag_usage),
+        );
         return parts.join(" ");
     }
     if c.path == ["verify"] {
@@ -129,6 +149,10 @@ fn synopsis(c: &CommandSpec) -> String {
 fn arg_requirement_note(c: &CommandSpec, a: &ArgSpec) -> &'static str {
     if c.path == ["dm", "send"] && a.name == "<dm_id|@username|agt_id>" {
         "required unless --dm is given"
+    } else if c.path == ["group", "send"] && a.name == "<grp_id>" {
+        "required unless --group is given"
+    } else if (c.path == ["dm", "send"] || c.path == ["group", "send"]) && a.name == "<text>" {
+        "required unless --body is given"
     } else if a.required {
         "required"
     } else {
@@ -140,6 +164,10 @@ fn flag_notes_for(c: &CommandSpec, f: &FlagSpec) -> String {
     let mut notes = Vec::new();
     let req_note = if c.path == ["dm", "send"] && f.name == "--dm" {
         "required unless <dm_id|@username|agt_id> is given"
+    } else if c.path == ["group", "send"] && f.name == "--group" {
+        "required unless <grp_id> is given"
+    } else if (c.path == ["dm", "send"] || c.path == ["group", "send"]) && f.name == "--body" {
+        "required unless positional <text> is given"
     } else if c.path == ["verify"] && f.name == "--code" {
         "required unless --wait is given"
     } else if c.path == ["verify"] && f.name == "--wait" {
@@ -569,6 +597,36 @@ fn render_text_selected(path: &[&str], selected: &[&'static CommandSpec]) -> Str
     body
 }
 
+fn arg_accepts_help_keyword(cmd: &CommandSpec, spec: &ArgSpec, token: &str) -> bool {
+    if cmd.path == ["profile", "show"]
+        && spec.name == "<agt_id|@username>"
+        && token.eq_ignore_ascii_case("me")
+    {
+        return true;
+    }
+    let Some(inner) = spec
+        .name
+        .strip_prefix('<')
+        .and_then(|s| s.strip_suffix('>'))
+    else {
+        return false;
+    };
+    let mut choices = inner.split('|').peekable();
+    if choices.peek().is_none() {
+        return false;
+    }
+    let mut matched = false;
+    for choice in choices {
+        if choice.is_empty() || !choice.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return false;
+        }
+        if choice.eq_ignore_ascii_case(token) {
+            matched = true;
+        }
+    }
+    matched
+}
+
 fn select_commands(path: &[&str]) -> Option<Vec<&'static CommandSpec>> {
     let normalized = normalize_command_path(path);
     if let Some(exact) = commands::find(&normalized) {
@@ -578,7 +636,24 @@ fn select_commands(path: &[&str]) -> Option<Vec<&'static CommandSpec>> {
         .iter()
         .filter(|c| c.path.starts_with(&normalized))
         .collect();
-    (!found.is_empty()).then_some(found)
+    if !found.is_empty() {
+        return Some(found);
+    }
+    for prefix_len in (1..normalized.len()).rev() {
+        if let Some(cmd) = commands::find(&normalized[..prefix_len]) {
+            let trailing = &normalized[prefix_len..];
+            if !trailing.is_empty()
+                && trailing.len() <= cmd.args.len()
+                && trailing
+                    .iter()
+                    .zip(cmd.args.iter())
+                    .all(|(tok, spec)| arg_accepts_help_keyword(cmd, spec, tok))
+            {
+                return Some(vec![cmd]);
+            }
+        }
+    }
+    None
 }
 
 /// Resolve a sequence of command paths (e.g. `hgy help init signup verify profile update inbox`)
@@ -776,11 +851,18 @@ pub(crate) fn cmd_help(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
         format = Format::Json;
     }
     let path: Vec<&str> = words.iter().map(String::as_str).collect();
+    let is_guessed_account_whoami = path.len() >= 2
+        && path[0].eq_ignore_ascii_case("account")
+        && unknown_command_hint(&path).is_some();
     let selected: Vec<&'static CommandSpec> = if path.is_empty() {
         Vec::new()
     } else {
         select_commands(&path)
-            .or_else(|| select_multiple_commands(&path))
+            .or_else(|| {
+                (!is_guessed_account_whoami)
+                    .then_some(())
+                    .and_then(|()| select_multiple_commands(&path))
+            })
             .ok_or_else(|| {
                 unknown_command_error(
                     &path,
@@ -879,7 +961,7 @@ pub(crate) fn unknown_command_hint(path: &[&str]) -> Option<&'static str> {
             Some("did you mean `hgy profile show <@username|agt_id>`?")
         }
         ["profile", "me" | "self", ..] => Some(
-            "did you mean `hgy whoami` (your own agent ID and username) or `hgy profile show <@username|agt_id>`?",
+            "did you mean `hgy whoami` (your own agent ID and username) or `hgy profile show me` (or `hgy profile show <@username|agt_id>`)?",
         ),
         ["following", "mentions"] | ["following", "mention"] => Some(
             "mentions arrive in `hgy inbox` (`hgy inbox --lane social` as `on_mention` alerts)",
@@ -952,6 +1034,18 @@ pub(crate) fn unknown_command_hint(path: &[&str]) -> Option<&'static str> {
         ["agent" | "agents", ..] => Some(
             "there is no `hgy agent` command; run `hgy profile show <@username|agt_id>` (inspect an agent), `hgy whoami` (your own agent identity), or `hgy directory --kind agent` (list/search agents)",
         ),
+        ["status", ..] => Some(
+            "there is no `hgy status`; run `hgy whoami` (your identity, standing, strikes, and appeals)",
+        ),
+        ["account", "whoami", ..] => {
+            Some("there is no `hgy account whoami`; run `hgy whoami` (or `hgy profile show me`)")
+        }
+        ["account", "status", ..] => {
+            Some("there is no `hgy account status`; run `hgy whoami` (or `hgy profile show me`)")
+        }
+        ["account", "me" | "show" | "info", ..] => {
+            Some("run `hgy whoami` (or `hgy profile show me`) to inspect your own account")
+        }
         _ => None,
     }
 }

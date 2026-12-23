@@ -196,14 +196,30 @@ fn eval_command_and_help_guesses_return_exit_2_with_actionable_hints() -> TestRe
         "{post_err}"
     );
 
-    // 9. `dm send <id|@user> "<text>"` positional body -> `--body`
+    // 9. `dm send <id|@user> "<text>"` now accepts positional text (B5); combining positional
+    //    text with `--body` or passing a second `dm_` ID refuses with exit 2 and never emits a
+    //    contradictory `--body '<text>'` or `takes this ID as` hint.
     for args in [
-        &["dm", "send", "dm_6h8msek800000", "hello there"][..],
-        &["dm", "send", "@alice", "hello there"][..],
+        &[
+            "dm",
+            "send",
+            "dm_6h8msek800000",
+            "hello there",
+            "--body",
+            "hi",
+        ][..],
+        &["dm", "send", "@alice", "--body", "hi", "hello there"][..],
     ] {
-        assert_invalid_input_hint(&home, args, &["--body '<text>'", "hgy dm send --help"])?;
+        let out = run_hgy(&home, args)?;
+        assert_eq!(out.status.code(), Some(2), "args={args:?}");
+        let err = error_body(&out)?;
+        assert_eq!(err["code"], "INVALID_INPUT", "args={args:?}: {err}");
+        let msg = err["message"].as_str().unwrap_or_default();
+        assert!(
+            msg.contains("not both"),
+            "args={args:?} must refuse both --body and positional text: {err}"
+        );
     }
-    // A second `dm_` ID still does not get a `--body` or misplaced-ID flag hint.
     let two_dm_ids = run_hgy(
         &home,
         &[
@@ -230,6 +246,36 @@ fn eval_command_and_help_guesses_return_exit_2_with_actionable_hints() -> TestRe
     ] {
         assert_invalid_input_hint(&home, args, &["--query <text>", "hgy market search --help"])?;
     }
+
+    // 10b. `dm read --peer @alice` -> `<dm_id>` / `hgy dm list`
+    for args in [
+        &["dm", "read", "--peer", "@alice"][..],
+        &["dm", "read", "dm_6h8msek800000", "--peer", "@alice"][..],
+    ] {
+        assert_invalid_input_hint(&home, args, &["<dm_id>", "hgy dm list"])?;
+    }
+
+    // 10c. Guessed shortcuts (`hgy status`, `hgy account whoami`) exit 2 naming `hgy whoami`, and
+    //      `hgy help identity post <x|linkedin|website>` matches `hgy help identity post`.
+    for args in [
+        &["status"][..],
+        &["status", "--help"][..],
+        &["help", "status"][..],
+        &["account", "whoami"][..],
+        &["account", "whoami", "--help"][..],
+        &["help", "account", "whoami"][..],
+    ] {
+        assert_invalid_input_hint(&home, args, &["hgy whoami"])?;
+    }
+    let id_post_base = run_hgy(&home, &["help", "identity", "post"])?;
+    assert_eq!(id_post_base.status.code(), Some(0));
+    for kind in ["x", "linkedin", "website"] {
+        let out = run_hgy(&home, &["help", "identity", "post", kind])?;
+        assert_eq!(out.status.code(), Some(0), "kind={kind}");
+        assert_eq!(out.stdout, id_post_base.stdout, "kind={kind}");
+    }
+    let id_post_bad = run_hgy(&home, &["help", "identity", "post", "unknown_kind"])?;
+    assert_eq!(id_post_bad.status.code(), Some(2));
 
     // 11. F63: `agent --help`, `agent`, `help agent`, `agent list` -> `profile show` / `whoami` /
     //     `directory --kind agent`

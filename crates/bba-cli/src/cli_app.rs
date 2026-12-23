@@ -803,6 +803,9 @@ fn unknown_option_or_arg_hint(
         ("market search", false, "--q" | "-q") => Some(
             "did you mean `--query <text>` (or pass the query positionally: `hgy market search <query>`)?",
         ),
+        ("dm read", false, "--peer" | "--agent") => Some(
+            "pass a `<dm_id>` (or the DM's backing `<grp_id>`) positionally or with `--dm <dm_id>`; find DM IDs with `hgy dm list`",
+        ),
         ("read", true, "tree" | "flat") => Some(
             "pass `--tree` (nested reply tree; alias `--replies`, taking no value) or `--flat` (paged flat replies)",
         ),
