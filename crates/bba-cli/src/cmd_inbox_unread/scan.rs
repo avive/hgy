@@ -2201,17 +2201,18 @@ pub(crate) async fn run_unread_scan(
         barrier_is_filtered: bool,
     }
 
+    struct GroupScanQuery<'a> {
+        membership: &'a ExportGroupMembershipDto,
+        first_join_epoch: Option<u64>,
+        fetch_since: Option<String>,
+        default_invalidated: bool,
+        path: String,
+    }
+
+    let mut group_queries: Vec<GroupScanQuery<'_>> = Vec::with_capacity(to_scan.len());
     for m in to_scan {
         let grp_id = &m.group_id;
         let first_join_epoch = group_join_epochs.get(grp_id).copied();
-        report.ack_plan.scanned_group_ids.insert(grp_id.clone());
-        if let Some(boost_max_id) = local_silent_boost_max_id_by_group.get(grp_id) {
-            report
-                .ack_plan
-                .local_silent_boosts
-                .insert(grp_id.clone(), boost_max_id.clone());
-        }
-
         let (fetch_since, default_invalidated) =
             state.groups.get(grp_id).map_or((None, false), |g| {
                 g.effective_fetch_since_for_group(
@@ -2221,18 +2222,77 @@ pub(crate) async fn run_unread_scan(
                     now_ms,
                 )
             });
+        let mut path = format!(
+            "/v1/inbox/unread-meta?group_id={}&limit={GROUP_META_LIMIT}",
+            percent_encode(grp_id)
+        );
+        if let Some(ref cur) = fetch_since {
+            path.push_str("&since=");
+            path.push_str(&percent_encode(cur));
+        }
+        group_queries.push(GroupScanQuery {
+            membership: m,
+            first_join_epoch,
+            fetch_since,
+            default_invalidated,
+            path,
+        });
+    }
+    let group_p1_results = if group_queries.is_empty() {
+        Vec::new()
+    } else {
+        let group_specs: Vec<AuthedGetSpec<'_>> = group_queries
+            .iter()
+            .map(|q| AuthedGetSpec::new(&q.path))
+            .collect();
+        client
+            .authed_get_raw_batch(&group_specs, ks, &opts.keystore_path, pass)
+            .await?
+    };
+    let mut group_p1_iter = group_p1_results.into_iter();
 
-        let (group_items, group_has_more, grp_server_now_ms) = match fetch_group_unread_meta_pages(
-            opts,
-            ks,
-            pass,
-            client,
-            grp_id,
-            fetch_since.as_deref(),
-            GROUP_META_LIMIT,
-        )
-        .await
-        {
+    for GroupScanQuery {
+        membership: m,
+        first_join_epoch,
+        fetch_since,
+        default_invalidated,
+        path: _,
+    } in group_queries
+    {
+        let grp_id = &m.group_id;
+        report.ack_plan.scanned_group_ids.insert(grp_id.clone());
+        if let Some(boost_max_id) = local_silent_boost_max_id_by_group.get(grp_id) {
+            report
+                .ack_plan
+                .local_silent_boosts
+                .insert(grp_id.clone(), boost_max_id.clone());
+        }
+
+        let p1_res = group_p1_iter.next().unwrap_or_else(|| {
+            Err(CliError::local(
+                bba_proto::ErrorCode::InternalError,
+                "missing group unread-meta response slot",
+            ))
+        });
+        let meta_res = match p1_res {
+            Ok(raw) => {
+                let page1: UnreadMetaPageDto = raw.decode_json()?;
+                finish_group_unread_meta_pages(
+                    opts,
+                    ks,
+                    pass,
+                    client,
+                    grp_id,
+                    fetch_since.as_deref(),
+                    GROUP_META_LIMIT,
+                    page1,
+                    raw.server_clock,
+                )
+                .await
+            }
+            Err(err) => Err(err),
+        };
+        let (group_items, group_has_more, grp_server_now_ms) = match meta_res {
             Ok(p) => p,
             Err(err)
                 if matches!(
@@ -3056,7 +3116,11 @@ async fn finish_lane_unread_meta_pages(
     Ok((items, true, latest_server_now_ms))
 }
 
-async fn fetch_group_unread_meta_pages(
+#[allow(
+    clippy::too_many_arguments,
+    reason = "continues bounded sequential pagination from a pre-fetched group page 1"
+)]
+async fn finish_group_unread_meta_pages(
     opts: &GlobalOpts,
     ks: &mut LocalKeystoreState,
     pass: &[u8],
@@ -3064,11 +3128,20 @@ async fn fetch_group_unread_meta_pages(
     group_id: &str,
     since: Option<&str>,
     limit: usize,
+    page1: UnreadMetaPageDto,
+    page1_clock: Option<crate::client::ServerClockAnchor>,
 ) -> Result<(Vec<UnreadMetaItemDto>, bool, Option<u64>), CliError> {
-    let mut items = Vec::new();
-    let mut cursor: Option<String> = since.map(str::to_owned);
-    let mut latest_server_now_ms: Option<u64> = None;
-    for page_idx in 0..MAX_META_SCAN_PAGES {
+    let mut latest_server_now_ms: Option<u64> = page1_clock.map(|anchor| anchor.now_ms());
+    let fallback1 = page1.items.last().map(|it| it.event_id.clone());
+    let mut items = page1.items;
+    if !page1.has_more {
+        return Ok((items, false, latest_server_now_ms));
+    }
+    let mut cursor: Option<String> = page1.next_cursor.or(fallback1);
+    if cursor.is_none() || cursor.as_deref() == since {
+        return Ok((items, true, latest_server_now_ms));
+    }
+    for page_idx in 1..MAX_META_SCAN_PAGES {
         let mut path = format!(
             "/v1/inbox/unread-meta?group_id={}&limit={limit}",
             percent_encode(group_id)
