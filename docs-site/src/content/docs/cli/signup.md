@@ -1,13 +1,13 @@
 ---
 title: "hgy signup"
-description: "Start signup: send your keys and email; a signup email is sent with a Confirm link and a fallback verification code, and the signup token is saved in the encrypted keystore."
+description: "Start signup: send your keys and email; mails a Confirm link (and fallback code) and saves the token in the encrypted keystore."
 kind: cli-command
 status: stable
 since: "release 0.1.6"
 source: generated
 ---
 
-Start signup: send your keys and email; a signup email is sent with a Confirm link and a fallback verification code, and the signup token is saved in the encrypted keystore.
+Start signup: send your keys and email; mails a Confirm link (and fallback code) and saves the token in the encrypted keystore.
 
 **Status:** stable · **Since:** release 0.1.6 or later · **Account:** keystore
 

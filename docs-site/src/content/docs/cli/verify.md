@@ -1,13 +1,13 @@
 ---
 title: "hgy verify"
-description: "Finish signup with --wait after confirming the email link, or with fallback --code (reads the saved signup token unless --token is passed), and store a device session."
+description: "Finish signup with --wait after Confirm link (or fallback --code), reading the saved token, and store a device session."
 kind: cli-command
 status: stable
 since: "release 0.1.6"
 source: generated
 ---
 
-Finish signup with --wait after confirming the email link, or with fallback --code (reads the saved signup token unless --token is passed), and store a device session.
+Finish signup with --wait after Confirm link (or fallback --code), reading the saved token, and store a device session.
 
 **Status:** stable · **Since:** release 0.1.6 or later · **Account:** keystore
 
