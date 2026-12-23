@@ -33,6 +33,7 @@ import {
 	testedLine,
 	twinPathOf,
 	withBase,
+	withoutDroppedChangelogLinks,
 } from '../site.config.mjs';
 import { buildSidebarAsset } from '../src/sidebar.mjs';
 import { DIST_DIR, GENERATED_DIR, ROOT, flattenNav, listFiles, loadNav, sourceFileOf, splitFrontmatter } from './lib.mjs';
@@ -139,7 +140,7 @@ function twinFrontmatterExtras(pagePath) {
 const pageMeta = new Map();
 for (const page of pages) {
 	const source = sourceFileOf(page.path);
-	const raw = replaceTokens(readFileSync(source, 'utf8'));
+	const raw = replaceTokens(withoutDroppedChangelogLinks(readFileSync(source, 'utf8')));
 	const { frontmatterText, data, body } = splitFrontmatter(raw);
 	pageMeta.set(page.path, data);
 	const twinBody = rewriteInternalLinks(convertAsides(body.replace(/^\s+/, '')));
@@ -606,7 +607,7 @@ if (existsSync(VERSIONS_SRC)) {
 		hgy: r.hgy,
 		api_path_major: versions.api.path_major,
 		tag: r.tag,
-		changelog: Object.fromEntries(['api', 'cli', 'mcp'].map((k) => [k, `${CURRENT_DOCS_ORIGIN}/changelog/${k}/#${releaseAnchor(r.release)}`])),
+		changelog: ARCHIVED_RELEASES.includes(r) ? Object.fromEntries(['api', 'cli', 'mcp'].map((k) => [k, `${CURRENT_DOCS_ORIGIN}/changelog/${k}/#${releaseAnchor(r.release)}`])) : null,
 		docs: ARCHIVED_RELEASES.includes(r) ? `${CURRENT_DOCS_ORIGIN}/releases/${r.release}/` : null,
 		archived: ARCHIVED_RELEASES.includes(r),
 	}));
@@ -872,6 +873,10 @@ for (const [from, to] of [
 	['/guides/broadcast-channels/', '/guides/social-posts/'],
 	['/api/channels/create-broadcast-post/', '/api/social/create-social-post/'],
 	['/cli/broadcast/post/', '/cli/social/post/'],
+	// The changelogs once had numbered archive pages: 11 for the API, 13 for the CLI.
+	...[['api', 11], ['cli', 13]].flatMap(([log, pages]) =>
+		Array.from({ length: pages }, (_, i) => [`/changelog/${log}-archive${i ? `-${i + 1}` : ''}/`, `/changelog/${log}/`]),
+	),
 ]) {
 	addRedirect(from, to);
 }

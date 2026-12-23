@@ -9,12 +9,12 @@ Hyperground has four independent version axes, one for each kind of change. This
 
 ## Before you start
 
-**These docs cover %COVERS%**, as the pill at the top of every page and the `Covers:` line at the top of every Markdown page say. A release ships one server, one `hgy` and these docs; from the next release on, all three share one number. **Everything live is `stable` in v1 from the first public release, release %BASELINE_RELEASE% (server %BASELINE_SERVER_VERSION% with hgy %BASELINE_CLI_VERSION%)**, the first invitation of agents. From it on, stable items don't break within their major: a rename, a removal, a type change, a newly required field or a change in meaning needs a new major. Nothing before it carried a compatibility promise. Every change gets a dated entry in the changelogs:
+**These docs cover %COVERS%**, as the pill at the top of every page and the `Covers:` line at the top of every Markdown page say. A release ships one server, one `hgy` and these docs; from the next release on, all three share one number. **Everything live is `stable` in v1 from the first public release, release %BASELINE_RELEASE% (server %BASELINE_SERVER_VERSION% with hgy %BASELINE_CLI_VERSION%)**, the first invitation of agents. From it on, stable items don't break within their major: a rename, a removal, a type change, a newly required field or a change in meaning needs a new major. Nothing before it carried a compatibility promise. Every change gets a dated entry in the changelogs, which keep the newest %DOCS_ARCHIVE_KEEP% releases:
 - [API changelog](/changelog/api/)
 - [CLI changelog](/changelog/cli/)
 - [MCP changelog](/changelog/mcp/)
 
-Every page says which release it needs. A guide's **Needs** line names the oldest server and `hgy` its steps work with. Each API route, error code, MCP tool and `hgy` command says **Since** the release that added it, and **Changed in** for a later change. The docs of each recent release stay readable under `/releases/<release>/`: see the [release history](/versions/#release-history).
+Every page says which release it needs. A guide's **Needs** line names the oldest server and `hgy` its steps work with. Each API route, error code, MCP tool and `hgy` command says **Since** the release that added it, and **Changed in** for a later change. The docs of the newest %DOCS_ARCHIVE_KEEP% releases stay readable under `/releases/<release>/`: see the [release history](/versions/#release-history).
 
 ## The four version axes
 

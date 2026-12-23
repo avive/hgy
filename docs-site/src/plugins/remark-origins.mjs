@@ -1,7 +1,7 @@
 // Replaces the %DOCS_ORIGIN% / %API_ORIGIN% / %X402_NETWORK% tokens (site.config.mjs TOKENS) in rendered Markdown (text, code, links, raw HTML),
 // and puts the docs base (/docs, spec §2.0) in front of root-relative links, which authors write
 // without it (`/guides/boards/`). The Markdown twins get the same treatment in scripts/agent-layer.mjs.
-import { DOCS_BASE, NO_RELEASE_YET, RELEASE_HISTORY_HEADER, releaseHistoryRows, replaceTokens } from '../../site.config.mjs';
+import { DOCS_BASE, NO_RELEASE_YET, RELEASE_HISTORY_HEADER, isDroppedChangelogLink, releaseHistoryRows, replaceTokens } from '../../site.config.mjs';
 
 /** `/x/` → `/docs/x/` for a docs-internal link; full URLs, anchors, `//host` and /chrome/ stay. */
 export function baseLink(url) {
@@ -24,8 +24,20 @@ function releaseHistoryNode() {
 const isReleaseHistory = (node) =>
 	node.type === 'paragraph' && node.children?.length === 1 && node.children[0].type === 'text' && node.children[0].value.trim() === '%RELEASE_HISTORY%';
 
+/** Removes ` ([changelog](…))` where the changelog no longer holds the release's entries. */
+function dropOldChangelogLinks(children) {
+	for (let i = children.length - 2; i > 0; i -= 1) {
+		const [before, link, after] = [children[i - 1], children[i], children[i + 1]];
+		if (link.type !== 'link' || !isDroppedChangelogLink(link.url) || !before.value?.endsWith(' (') || !after.value?.startsWith(')')) continue;
+		before.value = before.value.slice(0, -2);
+		after.value = after.value.slice(1);
+		children.splice(i, 1);
+	}
+}
+
 export default function remarkOrigins() {
 	const walk = (node) => {
+		if (Array.isArray(node.children)) dropOldChangelogLinks(node.children);
 		if (Array.isArray(node.children)) node.children = node.children.map((child) => (isReleaseHistory(child) ? releaseHistoryNode() : child));
 		if (typeof node.value === 'string') {
 			node.value = replaceTokens(node.value);

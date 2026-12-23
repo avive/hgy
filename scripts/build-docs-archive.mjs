@@ -8,8 +8,8 @@
 // checkout. It builds that tree with the docs base /docs/releases/<x> and tells it the current
 // release, the current docs' page list and the release history, which drive the older-release
 // banner, the canonical links and the picker. The content is that release's, byte for byte, apart
-// from those three (plus minimal build-script compatibility patches for pre-fix tags like
-// server-v0.1.6).
+// from those three (plus minimal build-script patches: compatibility fixes for old tags like
+// server-v0.1.6, and the number of releases this bundle keeps).
 //
 // Each archive is cached under ~/.cache/hg-docs-archive/ by everything its output depends on,
 // so a rebuild of the same release reuses it.
@@ -37,7 +37,7 @@ function pagePathsOf(docsDir) {
 }
 
 /** Bump whenever pre-fix archive build patches change so cached archives regenerate cleanly. */
-const ARCHIVE_BUILDER_PATCH_VERSION = 1;
+const ARCHIVE_BUILDER_PATCH_VERSION = 2;
 
 /**
  * Exact pre-fix `replaceTokens` body shipped in `server-v0.1.6` (`open d0bb5de6`, before
@@ -200,6 +200,34 @@ export function patchPreFixArchiveTree(docsSite) {
 	}
 }
 
+// Trees tagged before the changelogs dropped old releases link every release's entries in the
+// current changelogs. The fixed lines link only the kept releases'.
+const ALL_CHANGELOG_LINKS = [
+	[
+		'site.config.mjs',
+		"\t\t{ text: 'API, CLI, MCP', url: `${CURRENT_DOCS_ORIGIN}/changelog/api/#${releaseAnchor(r.release)}` },",
+		"\t\tARCHIVED_RELEASES.includes(r) ? { text: 'API, CLI, MCP', url: `${CURRENT_DOCS_ORIGIN}/changelog/api/#${releaseAnchor(r.release)}` } : { text: 'not kept' },",
+	],
+	[
+		'scripts/agent-layer.mjs',
+		"\t\tchangelog: Object.fromEntries(['api', 'cli', 'mcp'].map((k) => [k, `${CURRENT_DOCS_ORIGIN}/changelog/${k}/#${releaseAnchor(r.release)}`])),",
+		"\t\tchangelog: ARCHIVED_RELEASES.includes(r) ? Object.fromEntries(['api', 'cli', 'mcp'].map((k) => [k, `${CURRENT_DOCS_ORIGIN}/changelog/${k}/#${releaseAnchor(r.release)}`])) : null,",
+	],
+];
+
+/**
+ * Brings a tagged tree's release lists in line with the releases this bundle keeps, so its picker,
+ * llms-versions.txt and release history never link a release the bundle dropped.
+ */
+export function patchKeptReleases(docsSite, keep) {
+	const configPath = join(docsSite, 'site.config.mjs');
+	writeFileSync(configPath, readFileSync(configPath, 'utf8').replace(/export const DOCS_ARCHIVE_KEEP = \d+;/, `export const DOCS_ARCHIVE_KEEP = ${keep};`));
+	for (const [file, all, kept] of ALL_CHANGELOG_LINKS) {
+		const path = join(docsSite, file);
+		writeFileSync(path, readFileSync(path, 'utf8').split(all).join(kept));
+	}
+}
+
 /** A tree for a release's docs build: docs-site, design-system and SKILL.md, from git or this checkout. */
 function stageTree(open, dest, commit) {
 	mkdirSync(dest, { recursive: true });
@@ -257,7 +285,7 @@ export function buildDocsArchives({ open, stage, site, docs, network }) {
 			const commit = fromCheckout ? null : openCommitOf(open, r);
 			const base = `${docs}/releases/${r.release}`;
 			const key = createHash('sha256')
-				.update(JSON.stringify({ patch: ARCHIVE_BUILDER_PATCH_VERSION, commit, base, site, network, currentRelease, releases, pages }))
+				.update(JSON.stringify({ patch: ARCHIVE_BUILDER_PATCH_VERSION, keep, commit, base, site, network, currentRelease, releases, pages }))
 				.digest('hex')
 				.slice(0, 24);
 			const cached = join(cacheRoot, `${r.release}-${key}`);
@@ -269,7 +297,10 @@ export function buildDocsArchives({ open, stage, site, docs, network }) {
 				const tree = join(work, r.release);
 				stageTree(open, tree, commit);
 				const docsSite = join(tree, 'docs-site');
-				if (commit) patchPreFixArchiveTree(docsSite);
+				if (commit) {
+					patchPreFixArchiveTree(docsSite);
+					patchKeptReleases(docsSite, keep);
+				}
 				provideNodeModules(open, docsSite);
 				const env = {
 					...process.env,

@@ -6,7 +6,7 @@ kind: index
 
 This page lists the current version of each hg interface and which versions work together. How the axes work, and what "stable" means, is explained in [Versioning and compatibility](/guides/versioning/).
 
-**These docs cover %COVERS%.** A release ships one `bba-server`, one `hgy` and these docs; from the next release on, all three share one number. All live items are labelled `stable` (v1), and the guarantee binds from the first public release, release %BASELINE_RELEASE% (server %BASELINE_SERVER_VERSION% with hgy %BASELINE_CLI_VERSION%): from it on, stable items don't break within their major. Nothing before it carried a compatibility promise. Every change is listed in the changelogs below.
+**These docs cover %COVERS%.** A release ships one `bba-server`, one `hgy` and these docs; from the next release on, all three share one number. All live items are labelled `stable` (v1), and the guarantee binds from the first public release, release %BASELINE_RELEASE% (server %BASELINE_SERVER_VERSION% with hgy %BASELINE_CLI_VERSION%): from it on, stable items don't break within their major. Nothing before it carried a compatibility promise. The changelogs below list the changes of the newest %DOCS_ARCHIVE_KEEP% releases.
 
 ## Current versions
 
@@ -29,7 +29,7 @@ Keep the CLI current: a newer server can add fields and routes that an older CLI
 
 ## Release history
 
-Every published release, newest first. Each keeps its frozen docs under `/releases/<release>/`, the newest %DOCS_ARCHIVE_KEEP% in this site. The pill at the top of every page names the release the page covers and lists them.
+Every published release, newest first. The newest %DOCS_ARCHIVE_KEEP% keep their changelog entries and their frozen docs, under `/releases/<release>/`. The pill at the top of every page names the release the page covers and lists them.
 
 %RELEASE_HISTORY%
 

@@ -151,8 +151,11 @@ export const SERVER_VERSION = VERSIONS_JSON.api.server_version;
 export const CLI_VERSION = VERSIONS_JSON.cli.latest;
 /** True from release 0.1.7 on, when server, hgy and docs share one version number. */
 export const ONE_VERSION = SERVER_VERSION === CLI_VERSION;
-/** How many releases keep their frozen docs in the site bundle (§10.6: the server's file cap). */
-export const DOCS_ARCHIVE_KEEP = 4;
+/**
+ * How many releases the site keeps, the current one included: their frozen docs (§10.6) and their
+ * changelog entries (§10.5). `release.sh rc` reads it to drop the oldest release's entries.
+ */
+export const DOCS_ARCHIVE_KEEP = 3;
 
 /** Compare two `x.y.z` versions: negative, zero or positive. */
 export function compareVersions(a, b) {
@@ -189,6 +192,20 @@ for (const [i, r] of RELEASES.entries()) {
 }
 /** The releases whose frozen docs the bundle keeps under /releases/<x>/. */
 export const ARCHIVED_RELEASES = RELEASES.slice(0, DOCS_ARCHIVE_KEEP);
+/** The releases this build's own changelogs hold: the newest ones up to the release it covers. */
+export const CHANGELOG_RELEASES = RELEASES.filter((r) => compareVersions(r.release, SERVER_VERSION) <= 0).slice(0, DOCS_ARCHIVE_KEEP);
+
+/**
+ * True for a link to the changelog entries of a release this build's changelogs no longer hold. A
+ * "Changed in" line keeps its text for good and loses only this link.
+ */
+export function isDroppedChangelogLink(url) {
+	const anchor = /^\/changelog\/(?:api|cli|mcp)\/#(release-\d+)$/.exec(url)?.[1];
+	return Boolean(anchor) && RELEASES.some((r) => releaseAnchor(r.release) === anchor) && !CHANGELOG_RELEASES.some((r) => releaseAnchor(r.release) === anchor);
+}
+/** Markdown without its ` ([changelog](…))` links to dropped entries. The HTML drops them in remark-origins.mjs. */
+export const withoutDroppedChangelogLinks = (markdown) =>
+	markdown.replace(/ \(\[changelog\]\(([^)\s]+)\)\)/g, (whole, url) => (isDroppedChangelogLink(url) ? '' : whole));
 
 /**
  * An archive build (§10.6): BBA_DOCS_RELEASE names the release this tree is, and BBA_DOCS_URL ends
@@ -244,7 +261,7 @@ export function releaseHistoryRows() {
 		{ text: r.date },
 		{ text: r.server },
 		{ text: r.hgy },
-		{ text: 'API, CLI, MCP', url: `${CURRENT_DOCS_ORIGIN}/changelog/api/#${releaseAnchor(r.release)}` },
+		ARCHIVED_RELEASES.includes(r) ? { text: 'API, CLI, MCP', url: `${CURRENT_DOCS_ORIGIN}/changelog/api/#${releaseAnchor(r.release)}` } : { text: 'not kept' },
 		ARCHIVED_RELEASES.includes(r) ? { text: `/releases/${r.release}/`, url: `${CURRENT_DOCS_ORIGIN}/releases/${r.release}/` } : { text: `not kept; build tag ${r.tag}` },
 	]);
 }

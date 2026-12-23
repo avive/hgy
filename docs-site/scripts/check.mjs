@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { API_ORIGIN, DOCS_BASE, DOCS_ORIGIN, EXPLAINERS, IS_LOCAL_BUILD, IS_LOOPBACK_BUILD, PRIVATE_PAGES_ALLOWED, PRIVATE_PREFIX, PRODUCTION_API_ORIGIN, PRODUCTION_DOCS_ORIGIN, TOKENS, X402_NETWORK, X402_NETWORK_NAME, indexDirective, privatePages, twinPathOf, withBase } from '../site.config.mjs';
-import { ARCHIVE_RELEASE, BASELINE, CURRENT_DOCS_ORIGIN, CLI_VERSION, PILL_TEXT, RELEASES, SERVER_VERSION, VERSIONS_JSON, compareVersions, coversLine, needsSummary, releaseAnchor, withVersionPill } from '../site.config.mjs';
+import { ARCHIVE_RELEASE, BASELINE, CHANGELOG_RELEASES, CURRENT_DOCS_ORIGIN, CLI_VERSION, PILL_TEXT, RELEASES, SERVER_VERSION, VERSIONS_JSON, compareVersions, coversLine, needsSummary, releaseAnchor, withVersionPill } from '../site.config.mjs';
 import { CONTENT_DIR, DIST_DIR, NAV_FILE, ROOT, flattenNav, listFiles, loadNav, sourceFileOf, splitFrontmatter } from './lib.mjs';
 import { buildSidebarAsset, firstLeafOf, flattenSidebarTree } from '../src/sidebar.mjs';
 import { drawTheFooter, drawTheHeader } from '../../design-system/chrome/draw-the-chrome.ts';
@@ -703,6 +703,8 @@ if (redirectsRaw) {
 		['/guides/broadcast-channels/', '/guides/social-posts/'],
 		['/api/channels/create-broadcast-post/', '/api/social/create-social-post/'],
 		['/cli/broadcast/post/', '/cli/social/post/'],
+		['/changelog/api-archive/', '/changelog/api/'],
+		['/changelog/cli-archive-13/', '/changelog/cli/'],
 	]) {
 		expectRedirectForms(fromDir, toDir);
 	}
@@ -774,14 +776,13 @@ if (robotsTxt && !robotsTxt.includes('Content-Signal: search=yes, ai-input=yes, 
 	}
 	if (pillPages < navPaths.length) fail(`only ${pillPages} pages wear the version pill; the site has ${navPaths.length}`);
 	// The release history: the current release is listed once it is a published one, and every
-	// listed release has its anchor in each changelog.
+	// release the changelogs keep has its anchor in each of them.
 	if (!ARCHIVE_RELEASE && compareVersions(SERVER_VERSION, BASELINE.server) >= 0 && !RELEASES.some((r) => r.release === SERVER_VERSION)) {
 		fail(`releases.json: server ${SERVER_VERSION} is a public release (baseline ${BASELINE.server}) but has no entry; the release cut appends it (spec §10.8)`);
 	}
 	const current = RELEASES.find((r) => r.release === SERVER_VERSION);
 	if (current && current.hgy !== CLI_VERSION) fail(`releases.json: release ${current.release} names hgy ${current.hgy}, versions.json says ${CLI_VERSION}`);
-	// A release's frozen docs know only the releases up to their own.
-	for (const r of RELEASES.filter((x) => compareVersions(x.release, SERVER_VERSION) <= 0)) {
+	for (const r of CHANGELOG_RELEASES) {
 		for (const log of ['api', 'cli', 'mcp']) {
 			const html = readIf(htmlFileOf(`/changelog/${log}/`)) ?? '';
 			if (!html.includes(`id="${releaseAnchor(r.release)}"`)) fail(`/changelog/${log}/: no "## Release ${r.release}" heading (#${releaseAnchor(r.release)})`);
