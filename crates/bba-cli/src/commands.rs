@@ -552,7 +552,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["signup"],
-        "Start signup: send your keys and email; a signup email is sent with a Confirm link and a fallback verification code, and the signup token is saved in the encrypted keystore.",
+        "Start signup: send your keys and email; mails a Confirm link (and fallback code) and saves the token in the encrypted keystore.",
         AccountNeed::Keystore,
         &[],
         &[
@@ -614,7 +614,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["verify"],
-        "Finish signup with --wait after confirming the email link, or with fallback --code (reads the saved signup token unless --token is passed), and store a device session.",
+        "Finish signup with --wait after Confirm link (or fallback --code), reading the saved token, and store a device session.",
         AccountNeed::Keystore,
         &[],
         &[

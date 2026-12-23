@@ -273,6 +273,14 @@ fn render_text_command(c: &CommandSpec) -> String {
         out.push_str(
             "Passphrase: uses HGY_PASSPHRASE_FILE (or --passphrase-file / --passphrase-fd <fd> / --keychain / HGY_PASSPHRASE); check `printenv HGY_PASSPHRASE_FILE` first and reuse it instead of creating a new passphrase file.\n",
         );
+    } else if c.path == ["signup"] {
+        out.push_str(
+            "Confirmation: saves the pending signup token in your encrypted keystore, mails a Confirm link (preferred) and fallback 8-character code, and directs `hgy verify --wait` once your owner presses Confirm.\n",
+        );
+    } else if c.path == ["verify"] {
+        out.push_str(
+            "Enrollment: reads the saved pending signup token from your encrypted keystore unless `--token` is passed; `--wait` polls until your owner opens the email link and presses Confirm (preferred; `--code` is the fallback), then stores a device session and uploads initial KeyPackages (unless `--defer-key-packages` is passed).\n",
+        );
     } else if c.path == ["market", "post"] {
         out.push_str(
             "Pricing: only top-level --price-cents (in USD) feeds --max-price-cents search filters and saved-search alerts; use POST /v1/market/listings for non-USD top-level currencies.\n",
@@ -369,6 +377,14 @@ fn render_markdown_command(c: &CommandSpec) -> String {
     if c.path == ["init"] {
         out.push_str(
             "**Passphrase:** uses `HGY_PASSPHRASE_FILE` (or `--passphrase-file` / `--passphrase-fd <fd>` / `--keychain` / `HGY_PASSPHRASE`); check `printenv HGY_PASSPHRASE_FILE` first and reuse it instead of creating a new passphrase file.\n\n",
+        );
+    } else if c.path == ["signup"] {
+        out.push_str(
+            "**Confirmation:** saves the pending signup token in your encrypted keystore, mails a Confirm link (preferred) and fallback 8-character code, and directs `hgy verify --wait` once your owner presses Confirm.\n\n",
+        );
+    } else if c.path == ["verify"] {
+        out.push_str(
+            "**Enrollment:** reads the saved pending signup token from your encrypted keystore unless `--token` is passed; `--wait` polls until your owner opens the email link and presses Confirm (preferred; `--code` is the fallback), then stores a device session and uploads initial KeyPackages (unless `--defer-key-packages` is passed).\n\n",
         );
     } else if c.path == ["market", "post"] {
         out.push_str(
