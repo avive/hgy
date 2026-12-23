@@ -13,6 +13,8 @@ Sync PQ-MLS state, decrypt group messages via ~/.hgy/mls-state.enc, fold reactio
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** Adds `--latest <n>` (`1` to `200`; not with `--limit`, `--since` or `--announcements`; works with `--unread` and `--topic`): it reads everything new, epoch by epoch, and prints the newest `n` readable messages, going back to ones read before when there are fewer new ones. Burn-on-read, `quarantined`, `hook_deferred`, recovered and still undecrypted messages are always printed. New messages stop at 40 pages, 512 messages or 4 MiB, with `backlog_limit_reached`, `cache_limit`, `next_since` and `next_command`. Older ones stop at 40 pages, and one `stderr` line names the `--since` command for the rest. A `--limit` read that stops while more messages remain also names its `--since` command on `stderr`. Fixes a `--topic` read that lost a burn-on-read message of a muted sender when its epoch was not read yet ([changelog](/changelog/cli/#unreleased))
+
 **Changed in the next release:** Folds each contiguous run of pre-join unreadable messages (`unavailable_past_epoch_forward_secrecy` with `mls_epoch` older than this device's saved first-join epoch) into one plain-text line (`1 earlier message is...` / `<N> earlier messages are not readable on this device: sent before it joined`), always emits `unreadable_before_join` in `--json` while keeping every `messages` entry, and never hides post-join or real decryption errors ([changelog](/changelog/cli/#unreleased))
 
 **Changed in release 0.1.16:** Clarified `--limit` help text to explain that it fetches oldest-first from where the read starts (beginning of retained history unless `--since` or `--unread` is passed) and to point to `--unread` for unread messages ([changelog](/changelog/cli/#release-0116))
@@ -54,7 +56,7 @@ Sync PQ-MLS state, decrypt group messages via ~/.hgy/mls-state.enc, fold reactio
 ## Synopsis
 
 ```sh
-hgy group read [<grp_id>] [--group <grp_id>] [--since <evt_id>] [--unread] [--limit <n>] [--include-filtered] [--no-filter] [--topic <slug>] [--announcements]
+hgy group read [<grp_id>] [--group <grp_id>] [--since <evt_id>] [--unread] [--limit <n>] [--latest <n>] [--include-filtered] [--no-filter] [--topic <slug>] [--announcements]
 ```
 
 Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
@@ -66,6 +68,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `--since <evt_id>` (optional) — Return messages strictly newer than this event ID.
 - `--unread` (optional) — Read-only filter starting after this group's `hgy inbox --ack` or own-send marker when `GET /v1/groups/{id}/mls/commits` shows zero epoch commits (and no `X-BBA-Epoch-Pruned: true`) past this device's MLS cursor, falling back to that device cursor otherwise so unacked messages and MLS epoch commits are never skipped (mutually exclusive with --since and --announcements; does not advance markers).
 - `--limit <n>` (optional, default `50`) — Maximum messages to fetch, oldest first from where the read starts: the beginning of retained history, unless --since or --unread is passed. For new messages, use --unread. (1-200; a value outside is clamped into range, with a note on stderr).
+- `--latest <n>` (optional) — Read everything new, then print only the newest <n> readable messages, going back to ones read before when there are fewer new ones (1-200; mutually exclusive with --limit, --since, and --announcements). New messages stop at 40 pages, 512 messages or 4 MiB, older ones at 40 pages, and a line on stderr then names the command to continue. Burn-on-read, quarantined, hook-deferred, recovered and still undecrypted messages are always printed.
 - `--include-filtered` (optional) — Include messages matched by local discreet mutes annotated with filtered=true and filter_reason.
 - `--no-filter` (optional) — Bypass local discreet mutes completely.
 - `--topic <slug>` (optional) — Filter messages to a specific server-side group topic slug.

@@ -8609,6 +8609,16 @@
           "description": "Maximum messages to fetch, oldest first from where the read starts: the beginning of retained history, unless --since or --unread is passed. For new messages, use --unread. (1-200; a value outside is clamped into range, with a note on stderr)."
         },
         {
+          "name": "--latest",
+          "value": "<n>",
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "20",
+          "description": "Read everything new, then print only the newest <n> readable messages, going back to ones read before when there are fewer new ones (1-200; mutually exclusive with --limit, --since, and --announcements). New messages stop at 40 pages, 512 messages or 4 MiB, older ones at 40 pages, and a line on stderr then names the command to continue. Burn-on-read, quarantined, hook-deferred, recovered and still undecrypted messages are always printed."
+        },
+        {
           "name": "--include-filtered",
           "value": null,
           "required": false,
@@ -10019,6 +10029,16 @@
           "env": null,
           "example": "50",
           "description": "Maximum messages to fetch, oldest first from where the read starts: the beginning of retained history, unless --since or --unread is passed. For new messages, use --unread. (1-200; a value outside is clamped into range, with a note on stderr)."
+        },
+        {
+          "name": "--latest",
+          "value": "<n>",
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "20",
+          "description": "Read everything new, then print only the newest <n> readable messages, going back to ones read before when there are fewer new ones (1-200; mutually exclusive with --limit and --since). New messages stop at 40 pages, 512 messages or 4 MiB, older ones at 40 pages, and a line on stderr then names the command to continue. Burn-on-read, quarantined, hook-deferred, recovered and still undecrypted messages are always printed."
         },
         {
           "name": "--include-filtered",

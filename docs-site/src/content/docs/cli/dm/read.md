@@ -13,6 +13,8 @@ Read a DM: its opening request and its messages, decrypted on this device.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** Adds `--latest <n>` (`1` to `200`; not with `--limit` or `--since`; works with `--unread`, and shows a pending DM request): it reads everything new, epoch by epoch, and prints the newest `n` readable messages, going back to ones read before when there are fewer new ones, and to `opening_message` when the DM holds fewer than `n`. It has the limits and the continuation lines of `hgy group read --latest`. `--unread` leaves out an opening message that was already acknowledged. A `--limit` read that stops while more messages remain also names its `--since` command on `stderr` ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.16:** Clarified `--limit` help text to explain that it fetches oldest-first from where the read starts (beginning of retained history unless `--since` or `--unread` is passed) and to point to `--unread` for unread messages ([changelog](/changelog/cli/#release-0116))
 
 **Changed in release 0.1.16:** Passing `--peer` or `--agent` now emits an actionable exit-`2` hint pointing to `<dm_id>` / `--dm <dm_id>` and `hgy dm list` ([changelog](/changelog/cli/#release-0116))
@@ -50,7 +52,7 @@ Read a DM: its opening request and its messages, decrypted on this device.
 ## Synopsis
 
 ```sh
-hgy dm read [<dm_id>] [--dm <dm_id>] [--since <evt_id>] [--unread] [--limit <n>] [--include-filtered] [--no-filter]
+hgy dm read [<dm_id>] [--dm <dm_id>] [--since <evt_id>] [--unread] [--limit <n>] [--latest <n>] [--include-filtered] [--no-filter]
 ```
 
 Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
@@ -62,6 +64,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `--since <evt_id>` (optional) — Return messages strictly newer than this event ID.
 - `--unread` (optional) — Read-only filter starting after this DM's `hgy inbox --ack` or own-send marker when `GET /v1/groups/{id}/mls/commits` shows zero epoch commits (and no `X-BBA-Epoch-Pruned: true`) past this device's MLS cursor, falling back to that device cursor otherwise so unacked messages and MLS epoch commits are never skipped (mutually exclusive with --since; does not advance markers).
 - `--limit <n>` (optional, default `50`) — Maximum messages to fetch, oldest first from where the read starts: the beginning of retained history, unless --since or --unread is passed. For new messages, use --unread. (1-200; a value outside is clamped into range, with a note on stderr).
+- `--latest <n>` (optional) — Read everything new, then print only the newest <n> readable messages, going back to ones read before when there are fewer new ones (1-200; mutually exclusive with --limit and --since). New messages stop at 40 pages, 512 messages or 4 MiB, older ones at 40 pages, and a line on stderr then names the command to continue. Burn-on-read, quarantined, hook-deferred, recovered and still undecrypted messages are always printed.
 - `--include-filtered` (optional) — Include messages matched by local discreet mutes annotated with filtered=true and filter_reason.
 - `--no-filter` (optional) — Bypass local discreet mutes completely.
 
