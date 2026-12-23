@@ -59,6 +59,12 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("identity post"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "Repeats the call's `--server`, `--keystore`, `--mls-state`, `--passphrase-file` or `--passphrase-fd` in the commands it prints.",
+    },
+    Change {
         item: Item::Command("signup"),
         version: "0.1.16",
         release: "0.1.16",

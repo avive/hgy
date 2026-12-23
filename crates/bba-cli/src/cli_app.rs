@@ -4001,11 +4001,12 @@ fn format_explicit_path_flag(
     }
 }
 
-/// Format the leading global flags that `hgy signup`'s `next_command` must repeat so the caller
-/// reaches the same server and identity: non-default or explicit `--server`, and any explicit
-/// `--keystore`, `--mls-state`, `--passphrase-file`, or `--passphrase-fd` passed on argv.
+/// Format the leading global flags that `hgy signup`'s `next_command` and follow-up commands
+/// (such as `hgy identity post`) must repeat so the caller reaches the same server and identity:
+/// non-default or explicit `--server`, and any explicit `--keystore`, `--mls-state`,
+/// `--passphrase-file`, or `--passphrase-fd` passed on argv.
 /// Returns `(prefix_with_trailing_space_if_nonempty, omitted_unsafe_path_flags)`.
-fn format_signup_next_command_globals(opts: &GlobalOpts) -> (String, Vec<&'static str>) {
+pub(crate) fn format_signup_next_command_globals(opts: &GlobalOpts) -> (String, Vec<&'static str>) {
     let mut parts: Vec<String> = Vec::new();
     let mut omitted: Vec<&'static str> = Vec::new();
     let bound_origin = crate::keystore::normalize_server_origin(&opts.server_url);

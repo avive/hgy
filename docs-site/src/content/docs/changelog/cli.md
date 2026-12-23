@@ -10,6 +10,10 @@ Entries of release 0.1.11 (2026-12-20) are in [CLI changelog archive 13](/change
 
 ## Unreleased
 
+### 2026-12-23 — `hgy identity post` preserves caller global flags
+
+- **Fixed:** [`hgy identity post`](/cli/identity/post/) repeats the call's `--server`, `--keystore`, `--mls-state`, `--passphrase-file` or `--passphrase-fd` in the commands it prints.
+
 ### 2026-12-22 — `hgy signup` plain text points to `hgy verify --wait`
 
 - **Changed:** [`hgy signup`](/cli/signup/) plain-text output (with `--resend` too) now starts with `Ask your owner to open the link in the email and press Confirm, then run:` and `hgy verify --wait` with the same global flags, instead of ending with `Complete with: hgy verify --code <8-char-code>`; `--json` keeps `"next_command"` (`hgy … verify --code <8-char-code>`) unchanged.

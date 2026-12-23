@@ -3,7 +3,7 @@
 //! - `hgy identity post website --account <host> [--check]`
 
 use super::{frame_own_verified_identity, fresh_v2_nonce, now_unix_ms, push_own_identity_text};
-use crate::cli_app::next_guarded_option_value;
+use crate::cli_app::{format_signup_next_command_globals, next_guarded_option_value};
 use crate::client::{BbaHttpClient, CliError};
 use crate::cmd_social::screen_outbound_arg;
 use crate::http_date::format_iso8601_utc_ms;
@@ -259,10 +259,38 @@ pub(super) async fn cmd_identity_post(
     let is_website = kind == VerifiedIdentityKind::Website;
     let shown_target =
         identity_shown_name(site, &account_name).unwrap_or_else(|| account_name.clone());
-    let recheck_cmd = if is_website {
-        format!("hgy identity post website --account {account_name} --check")
+    let (global_flags, omitted_path_flags) = format_signup_next_command_globals(opts);
+    let omitted_suffix = if omitted_path_flags.is_empty() {
+        String::new()
     } else {
-        format!("hgy identity post {site} --account {account_name} --check --url '<post-url>'")
+        format!(
+            " (also re-pass your explicit {} flags)",
+            omitted_path_flags.join(", ")
+        )
+    };
+    let emit_omitted_path_note = || {
+        if !omitted_path_flags.is_empty() {
+            let joined = omitted_path_flags.join(", ");
+            let message = format!(
+                "explicit {joined} path was omitted from printed command because it is non-UTF-8 or contains control characters"
+            );
+            let hint = "pass the same explicit path flags (or environment variables) when running the next command so it does not open the default keystore or fall back to defaults";
+            crate::stderr_out::emit_structured(
+                crate::stderr_out::StderrLevel::Warn,
+                None,
+                &message,
+                Some(hint),
+                &format!("note: {message}; {hint}"),
+            );
+        }
+    };
+    let start_cmd = format!("hgy {global_flags}identity post {site} --account {account_name}");
+    let recheck_cmd = if is_website {
+        format!("hgy {global_flags}identity post website --account {account_name} --check")
+    } else {
+        format!(
+            "hgy {global_flags}identity post {site} --account {account_name} --check --url '<post-url>'"
+        )
     };
 
     if check {
@@ -328,22 +356,25 @@ pub(super) async fn cmd_identity_post(
             Err(err) => {
                 let mut err = clear_site_not_enabled_uncertainty(err);
                 if err.is_confirmed_api_not_found() {
-                    if !err.body.message.contains("hgy identity post") {
+                    if !err.body.message.contains("hgy ")
+                        || !err.body.message.contains("identity post")
+                    {
                         err.body.message = format!(
-                            "{}; start again with `hgy identity post {site} --account {account_name}` for a new code",
+                            "{}; start again with `{start_cmd}` for a new code{omitted_suffix}",
                             err.body.message.trim_end_matches(['.', ';', ' ']),
                         );
                     }
                     if err.body.hint.is_none() {
                         err.body = err.body.with_hint(format!(
-                            "start again for a new code: hgy identity post {site} --account {account_name}"
+                            "start again for a new code: {start_cmd}{omitted_suffix}"
                         ));
                     }
                 } else if err.delivery_uncertain && !err.parsed_from_api_error {
+                    let list_cmd = format!("hgy {global_flags}identity list");
                     err.body.retryable = true;
                     if err.body.hint.is_none() {
                         err.body = err.body.with_hint(format!(
-                            "the check timed out or lost connection; run `hgy identity list` or safely repeat `{recheck_cmd}`"
+                            "the check timed out or lost connection; run `{list_cmd}` or safely repeat `{recheck_cmd}`{omitted_suffix}"
                         ));
                     }
                 }
@@ -447,6 +478,7 @@ pub(super) async fn cmd_identity_post(
                          {recheck_cmd}"
                     );
                 }
+                emit_omitted_path_note();
             }
             IdentityPostResult::WrongLine => {
                 if is_website {
@@ -466,11 +498,12 @@ pub(super) async fn cmd_identity_post(
                          {recheck_cmd}"
                     );
                 }
+                emit_omitted_path_note();
             }
             IdentityPostResult::TooOld => {
                 if is_website {
                     println!(
-                        "Result: too_old — retry `hgy identity post website --account {account_name} --check` or start a new code.{unexpected_code_note}"
+                        "Result: too_old — retry `{recheck_cmd}` or start a new code.{unexpected_code_note}"
                     );
                 } else {
                     let code_block = if opts.unsafe_raw || code_ok {
@@ -483,9 +516,10 @@ pub(super) async fn cmd_identity_post(
                     println!(
                         "Result: too_old — that post is older than this verification code.\n\
                          Post the code again in a new public post from {shown_target}, then run `--check` with the new post's address:\n  \
-                         hgy identity post {site} --account {account_name} --check --url '<new-post-url>'{code_block}"
+                         hgy {global_flags}identity post {site} --account {account_name} --check --url '<new-post-url>'{code_block}"
                     );
                 }
+                emit_omitted_path_note();
             }
             IdentityPostResult::OtherAccount => {
                 let seen_block = match resp.seen_name.as_deref() {
@@ -519,6 +553,7 @@ pub(super) async fn cmd_identity_post(
                      Publish the code from {shown_target} and recheck:\n  \
                      {recheck_cmd}{unexpected_code_note}"
                 );
+                emit_omitted_path_note();
             }
             IdentityPostResult::Unreachable => {
                 if is_website {
@@ -534,6 +569,7 @@ pub(super) async fn cmd_identity_post(
                          {recheck_cmd}{unexpected_code_note}"
                     );
                 }
+                emit_omitted_path_note();
             }
             IdentityPostResult::Redirected => {
                 let example_host = account_name.strip_prefix("www.").map_or_else(
@@ -553,8 +589,9 @@ pub(super) async fn cmd_identity_post(
                 };
                 println!(
                     "Result: redirected — `https://{account_name}/` sends visitors to another address, which hg does not follow.\n\
-                     Check which host the browser ends on (such as `{example_host}`) and verify that final host with `hgy identity post website --account <final-host>`, or use `hgy identity domain <domain>` if its home page is not at `/`.{seen_note}{unexpected_code_note}"
+                     Check which host the browser ends on (such as `{example_host}`) and verify that final host with `hgy {global_flags}identity post website --account <final-host>`, or use `hgy {global_flags}identity domain <domain>` if its home page is not at `/`.{seen_note}{unexpected_code_note}"
                 );
+                emit_omitted_path_note();
             }
         }
         return Ok(());
@@ -613,7 +650,7 @@ pub(super) async fn cmd_identity_post(
                 err.body.retryable = true;
                 if err.body.hint.is_none() {
                     err.body = err.body.with_hint(format!(
-                        "re-run `hgy identity post {site} --account {account_name}` for a fresh verification code"
+                        "re-run `{start_cmd}` for a fresh verification code{omitted_suffix}"
                     ));
                 }
             }
@@ -649,8 +686,9 @@ pub(super) async fn cmd_identity_post(
              Put the tag below directly inside `<head>` on the home page `https://{account_name}/` (expires at {expires_iso}). Only public pages that anyone can open without signing in are supported (private or password-protected pages are not supported). Visible text, HTML comments, `<script>`, `<style>`, `<title>`, `<noscript>`, and `<template>` do not count; hg connects over TLS 1.3 with User-Agent `hyperground/1` and does not follow redirects:\n\n\
              {tag_or_unexpected}\n\n\
              Then run:\n  \
-             hgy identity post website --account {account_name} --check"
+             {recheck_cmd}"
         );
+        emit_omitted_path_note();
     } else {
         let expires_iso = format_iso8601_utc_ms(resp.expires_at_ms);
         println!(
@@ -658,8 +696,9 @@ pub(super) async fn cmd_identity_post(
              Publish the code below from {shown_target}, alone on the first line of a public post (anything may follow it, or nothing; expires at {expires_iso}). Only public pages are supported: it must go on a public post, profile, or page that anyone can open without signing in (private accounts and friends-only posts are not supported).\n\n\
              {display_code}\n\n\
              Then copy the post's address from its \"Copy link\" menu and run:\n  \
-             hgy identity post {site} --account {account_name} --check --url '<post-url>'"
+             {recheck_cmd}"
         );
+        emit_omitted_path_note();
     }
     Ok(())
 }

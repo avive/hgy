@@ -1030,6 +1030,21 @@ async fn hgy_identity_post_start_and_check_verify_sigs_results_fences_and_errors
         async move { cmd.output().await }
     };
 
+    let expected_x_recheck = format!(
+        "hgy --server {base_url} identity post x --account Acme_Bot --check --url '<post-url>'"
+    );
+    let expected_x_new_recheck = format!(
+        "hgy --server {base_url} identity post x --account Acme_Bot --check --url '<new-post-url>'"
+    );
+    let expected_x_restart = format!(
+        "start again with `hgy --server {base_url} identity post x --account Acme_Bot` for a new code"
+    );
+    let expected_web_recheck =
+        format!("hgy --server {base_url} identity post website --account name.github.io --check");
+    let expected_web_redir_post =
+        format!("hgy --server {base_url} identity post website --account <final-host>");
+    let expected_web_redir_domain = format!("hgy --server {base_url} identity domain <domain>");
+
     // 1. Start X (@Acme_Bot strips @, keeps case) -> text output
     let start_x = run(&["identity", "post", "x", "--account", "@Acme_Bot"]).await?;
     assert!(
@@ -1045,8 +1060,7 @@ async fn hgy_identity_post_start_and_check_verify_sigs_results_fences_and_errors
             && sx_text.contains("without signing in")
             && sx_text.contains("private accounts and friends-only posts are not supported")
             && sx_text.contains("2026-12-23T00:00:00Z")
-            && sx_text
-                .contains("hgy identity post x --account Acme_Bot --check --url '<post-url>'")
+            && sx_text.contains(&expected_x_recheck)
             && !sx_text.contains("<bba-untrusted-data"),
         "{sx_text}"
     );
@@ -1079,7 +1093,7 @@ async fn hgy_identity_post_start_and_check_verify_sigs_results_fences_and_errors
             && sw_text.contains("hyperground/1")
             && sw_text.contains("does not follow redirects")
             && sw_text.contains("without signing in")
-            && sw_text.contains("hgy identity post website --account name.github.io --check")
+            && sw_text.contains(&expected_web_recheck)
             && !sw_text.contains("--url")
             && !sw_text.contains("<bba-untrusted-data"),
         "{sw_text}"
@@ -1229,7 +1243,9 @@ async fn hgy_identity_post_start_and_check_verify_sigs_results_fences_and_errors
     assert_eq!(too_old.status.code(), Some(0));
     let too_old_s = String::from_utf8_lossy(&too_old.stdout);
     assert!(
-        too_old_s.contains("Result: too_old") && too_old_s.contains("Post the code again"),
+        too_old_s.contains("Result: too_old")
+            && too_old_s.contains("Post the code again")
+            && too_old_s.contains(&expected_x_new_recheck),
         "{too_old_s}"
     );
 
@@ -1397,7 +1413,7 @@ async fn hgy_identity_post_start_and_check_verify_sigs_results_fences_and_errors
     assert!(
         ns_err["message"]
             .as_str()
-            .is_some_and(|m| m.contains("hgy identity post x --account Acme_Bot")),
+            .is_some_and(|m| m.contains(&expected_x_restart)),
         "{ns_err}"
     );
 
@@ -1437,7 +1453,7 @@ async fn hgy_identity_post_start_and_check_verify_sigs_results_fences_and_errors
             && wnf_s.contains("https://name.github.io/")
             && wnf_s.contains("without signing in")
             && wnf_s.contains(&format!("<meta name=\"hyperground\" content=\"{CODE}\">"))
-            && wnf_s.contains("hgy identity post website --account name.github.io --check")
+            && wnf_s.contains(&expected_web_recheck)
             && !wnf_s.contains("--url"),
         "{wnf_s}"
     );
@@ -1458,7 +1474,7 @@ async fn hgy_identity_post_start_and_check_verify_sigs_results_fences_and_errors
         wwl_s.contains("Result: wrong_line")
             && wwl_s.contains("none found, or an old code")
             && wwl_s.contains(&format!("<meta name=\"hyperground\" content=\"{CODE}\">"))
-            && wwl_s.contains("hgy identity post website --account name.github.io --check"),
+            && wwl_s.contains(&expected_web_recheck),
         "{wwl_s}"
     );
 
@@ -1477,7 +1493,8 @@ async fn hgy_identity_post_start_and_check_verify_sigs_results_fences_and_errors
     assert!(
         wr_s.contains("Result: redirected")
             && wr_s.contains("www.name.github.io")
-            && wr_s.contains("hgy identity domain <domain>"),
+            && wr_s.contains(&expected_web_redir_post)
+            && wr_s.contains(&expected_web_redir_domain),
         "{wr_s}"
     );
 
@@ -1742,6 +1759,686 @@ async fn hgy_identity_post_check_waits_past_default_fifteen_second_timeout() -> 
     let dto: CheckIdentityPostResponseDto = serde_json::from_slice(&out.stdout)?;
     assert_eq!(dto.result, IdentityPostResult::Verified);
 
+    let _ = stop_tx.send(()).await;
+    drop(cmd_tx);
+    while tasks.join_next().await.is_some() {}
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+fn test_posix_quote(s: &str) -> String {
+    if !s.is_empty()
+        && s.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'.' | b'_' | b'/' | b':' | b'@' | b'%' | b'+' | b',' | b'-'
+                )
+        })
+    {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for ch in s.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+#[tokio::test]
+async fn hgy_identity_post_repeats_global_flags_and_keeps_short_command_without_globals()
+-> TestResult {
+    use crate::common::connect_proxy_double::{ConnectProxyDouble, ProxyBehavior};
+    use bba_crypto::{PqTlsProfile, build_pq_tls_server_config};
+    use rcgen::{
+        BasicConstraints, CertificateParams, CertifiedIssuer, DistinguishedName, DnType,
+        ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose,
+    };
+    use std::process::Stdio;
+    use tokio_rustls::TlsAcceptor;
+
+    let dir = temp_dir("globals-repeat");
+    let home = dir.join("home");
+    fs::create_dir_all(&home)?;
+
+    let quoted_dir = dir.join("agent dir");
+    fs::create_dir_all(&quoted_dir)?;
+    let pass_secret = "IDENTITY_POST_SECRET_SENTINEL";
+    let rel_ks = "./agent dir/O'Brien ks.json";
+    let abs_ks = fs::canonicalize(&quoted_dir)?.join("O'Brien ks.json");
+    let rel_mls = "./agent dir/O'Brien mls.enc";
+    let abs_mls = fs::canonicalize(&quoted_dir)?.join("O'Brien mls.enc");
+    let rel_pf = "./agent dir/O'Brien.pass";
+    let abs_pf_file = quoted_dir.join("O'Brien.pass");
+    write_mode_0600(&abs_pf_file, pass_secret.as_bytes());
+    let abs_pf = fs::canonicalize(&quoted_dir)?.join("O'Brien.pass");
+
+    assert!(
+        Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .current_dir(&dir)
+            .args([
+                "--keystore",
+                rel_ks,
+                "--passphrase-file",
+                rel_pf,
+                "init",
+                "--label",
+                "post-globals",
+            ])
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .output()
+            .await?
+            .status
+            .success()
+    );
+
+    let now = now_unix_ms();
+    let expires_at_ms = 1_797_984_000_000u64;
+    let verified_web_row = OwnVerifiedIdentityDto {
+        kind: "website".into(),
+        subject_id: "name.github.io".into(),
+        name: "name.github.io".into(),
+        url: "https://name.github.io/".into(),
+        verified_at_ms: now,
+        checked_at_ms: now,
+        generation: "1".into(),
+        hidden: false,
+        fail_state: None,
+        fail_since_ms: None,
+    };
+
+    let mut start_queue = VecDeque::from([
+        (
+            StatusCode::OK,
+            serde_json::to_vec(&StartIdentityPostResponseDto {
+                code: CODE.into(),
+                expires_at_ms,
+            })?,
+        ),
+        (
+            StatusCode::OK,
+            serde_json::to_vec(&StartIdentityPostResponseDto {
+                code: CODE.into(),
+                expires_at_ms,
+            })?,
+        ),
+        (
+            StatusCode::OK,
+            serde_json::to_vec(&StartIdentityPostResponseDto {
+                code: CODE.into(),
+                expires_at_ms,
+            })?,
+        ),
+        (
+            StatusCode::OK,
+            serde_json::to_vec(&StartIdentityPostResponseDto {
+                code: CODE.into(),
+                expires_at_ms,
+            })?,
+        ),
+    ]);
+    let mut check_queue = VecDeque::from([
+        (
+            StatusCode::OK,
+            serde_json::to_vec(&CheckIdentityPostResponseDto {
+                result: IdentityPostResult::Verified,
+                code: CODE.into(),
+                identity: Some(verified_web_row),
+                seen_name: None,
+            })?,
+        ),
+        (
+            StatusCode::OK,
+            serde_json::to_vec(&CheckIdentityPostResponseDto {
+                result: IdentityPostResult::TooOld,
+                code: CODE.into(),
+                identity: None,
+                seen_name: None,
+            })?,
+        ),
+        (
+            StatusCode::OK,
+            serde_json::to_vec(&CheckIdentityPostResponseDto {
+                result: IdentityPostResult::TooOld,
+                code: CODE.into(),
+                identity: None,
+                seen_name: None,
+            })?,
+        ),
+        (
+            StatusCode::OK,
+            serde_json::to_vec(&CheckIdentityPostResponseDto {
+                result: IdentityPostResult::Redirected,
+                code: CODE.into(),
+                identity: None,
+                seen_name: None,
+            })?,
+        ),
+        (
+            StatusCode::NOT_FOUND,
+            serde_json::to_vec(&json!({
+                "code": "NOT_FOUND",
+                "message": "no code waits for this account: it expired after an hour, was already used, or the server restarted; ask for a new code",
+                "retryable": false,
+                "hint": "identity_post_not_started"
+            }))?,
+        ),
+        (
+            StatusCode::NOT_FOUND,
+            serde_json::to_vec(&json!({
+                "code": "NOT_FOUND",
+                "message": "no code waits for this account: it expired after an hour, was already used, or the server restarted; ask for a new code",
+                "retryable": false,
+                "hint": "identity_post_not_started"
+            }))?,
+        ),
+    ]);
+
+    let mut tasks = JoinSet::new();
+    let (cmd_tx, mut cmd_rx) = mpsc::channel::<MockCmd>(32);
+    tasks.spawn(async move {
+        let mut seen = Vec::new();
+        while let Some(cmd) = cmd_rx.recv().await {
+            match cmd {
+                MockCmd::TakeSeen(tx) => {
+                    let _ = tx.send(std::mem::take(&mut seen));
+                }
+                MockCmd::Handle { req, reply } => {
+                    seen.push(req.clone());
+                    let path = req
+                        .target
+                        .split_once('?')
+                        .map_or(req.target.as_str(), |(p, _)| p);
+                    let res = match (req.method.as_str(), path) {
+                        ("POST", "/v1/agents/me/identities/post") => start_queue
+                            .pop_front()
+                            .expect("unexpected start post request"),
+                        ("POST", "/v1/agents/me/identities/post/check") => check_queue
+                            .pop_front()
+                            .expect("unexpected check post request"),
+                        _ => (StatusCode::NOT_FOUND, Vec::new()),
+                    };
+                    let _ = reply.send(res);
+                }
+            }
+        }
+    });
+    let (base_url, stop_tx) = spawn_http_front(&mut tasks, cmd_tx.clone()).await;
+
+    let _ = update_keystore(&abs_ks, pass_secret.as_bytes(), |state| {
+        state.bind_trusted_origin(&base_url, true)?;
+        state.agent_id = Some(format_typed_id(IdKind::Agent, 6_401));
+        state.device_id = Some(format_typed_id(IdKind::Device, 6_402));
+        state.set_session(&base_url, "bba_sess_globals".into(), now + 900_000);
+        Ok(())
+    })?;
+
+    let quoted_globals = format!(
+        "--server {} --keystore {} --mls-state {} --passphrase-file {}",
+        test_posix_quote(&base_url),
+        test_posix_quote(abs_ks.to_str().ok_or("utf8 abs_ks")?),
+        test_posix_quote(abs_mls.to_str().ok_or("utf8 abs_mls")?),
+        test_posix_quote(abs_pf.to_str().ok_or("utf8 abs_pf")?),
+    );
+
+    // 1. `start website` prints the full quoted globals, never leaks passphrase contents, and
+    //    the printed `--check` command succeeds verbatim via `/bin/sh -c` with cleared `HGY_*`.
+    let start_web = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .current_dir(&dir)
+        .args([
+            "--server",
+            &base_url,
+            "--keystore",
+            rel_ks,
+            "--mls-state",
+            rel_mls,
+            "--passphrase-file",
+            rel_pf,
+            "identity",
+            "post",
+            "website",
+            "--account",
+            "name.github.io",
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .output()
+        .await?;
+    assert!(
+        start_web.status.success(),
+        "{}",
+        String::from_utf8_lossy(&start_web.stderr)
+    );
+    let sw_text = String::from_utf8_lossy(&start_web.stdout);
+    let expected_web_cmd =
+        format!("hgy {quoted_globals} identity post website --account name.github.io --check");
+    let printed_web_cmd = sw_text
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("hgy ") && l.contains("identity post website"))
+        .ok_or("missing printed website check command")?;
+    assert_eq!(printed_web_cmd, expected_web_cmd);
+    assert!(
+        !sw_text.contains(pass_secret),
+        "printed output must never leak passphrase contents"
+    );
+
+    let bin_dir = Path::new(env!("CARGO_BIN_EXE_hgy"))
+        .parent()
+        .ok_or("binary parent dir")?;
+    let exec_printed = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(printed_web_cmd)
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin_dir.display()))
+        .output()
+        .await?;
+    assert!(
+        exec_printed.status.success(),
+        "verbatim printed command failed:\ncmd: {printed_web_cmd}\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&exec_printed.stdout),
+        String::from_utf8_lossy(&exec_printed.stderr)
+    );
+
+    // 2. `TooOld` (x + website), `Redirected` (website), and `404` recovery all carry the same
+    //    quoted global flags without leaking the passphrase secret.
+    let too_old_x = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .current_dir(&dir)
+        .args([
+            "--server",
+            &base_url,
+            "--keystore",
+            rel_ks,
+            "--mls-state",
+            rel_mls,
+            "--passphrase-file",
+            rel_pf,
+            "identity",
+            "post",
+            "x",
+            "--account",
+            "Acme_Bot",
+            "--check",
+            "--url",
+            "https://x.com/Acme_Bot/status/2135198701941313552",
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .output()
+        .await?;
+    assert!(too_old_x.status.success());
+    let tox_text = String::from_utf8_lossy(&too_old_x.stdout);
+    assert!(
+        tox_text.contains(&format!(
+            "hgy {quoted_globals} identity post x --account Acme_Bot --check --url '<new-post-url>'"
+        )) && !tox_text.contains(pass_secret),
+        "{tox_text}"
+    );
+
+    let too_old_web = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .current_dir(&dir)
+        .args([
+            "--server",
+            &base_url,
+            "--keystore",
+            rel_ks,
+            "--mls-state",
+            rel_mls,
+            "--passphrase-file",
+            rel_pf,
+            "identity",
+            "post",
+            "website",
+            "--account",
+            "name.github.io",
+            "--check",
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .output()
+        .await?;
+    assert!(too_old_web.status.success());
+    let tow_text = String::from_utf8_lossy(&too_old_web.stdout);
+    assert!(
+        tow_text.contains(&format!("retry `{expected_web_cmd}`"))
+            && !tow_text.contains(pass_secret),
+        "{tow_text}"
+    );
+
+    let redir_web = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .current_dir(&dir)
+        .args([
+            "--server",
+            &base_url,
+            "--keystore",
+            rel_ks,
+            "--mls-state",
+            rel_mls,
+            "--passphrase-file",
+            rel_pf,
+            "identity",
+            "post",
+            "website",
+            "--account",
+            "name.github.io",
+            "--check",
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .output()
+        .await?;
+    assert!(redir_web.status.success());
+    let rw_text = String::from_utf8_lossy(&redir_web.stdout);
+    assert!(
+        rw_text.contains(&format!(
+            "hgy {quoted_globals} identity post website --account <final-host>"
+        )) && rw_text.contains(&format!("hgy {quoted_globals} identity domain <domain>"))
+            && !rw_text.contains(pass_secret),
+        "{rw_text}"
+    );
+
+    // 3. `--passphrase-fd 0` is carried on `start` and `404` recovery without leaking passphrase.
+    let start_fd = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .current_dir(&dir)
+        .stdin(Stdio::from(fs::File::open(&abs_pf_file)?))
+        .args([
+            "--server",
+            &base_url,
+            "--keystore",
+            rel_ks,
+            "--passphrase-fd",
+            "0",
+            "identity",
+            "post",
+            "x",
+            "--account",
+            "Acme_Bot",
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .output()
+        .await?;
+    assert!(start_fd.status.success());
+    let sfd_text = String::from_utf8_lossy(&start_fd.stdout);
+    let expected_fd_globals = format!(
+        "--server {} --keystore {} --passphrase-fd 0",
+        test_posix_quote(&base_url),
+        test_posix_quote(abs_ks.to_str().ok_or("utf8 abs_ks")?),
+    );
+    assert!(
+        sfd_text.contains(&format!(
+            "hgy {expected_fd_globals} identity post x --account Acme_Bot --check --url '<post-url>'"
+        )) && !sfd_text.contains(pass_secret),
+        "{sfd_text}"
+    );
+
+    let err_404 = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .current_dir(&dir)
+        .stdin(Stdio::from(fs::File::open(&abs_pf_file)?))
+        .args([
+            "--server",
+            &base_url,
+            "--keystore",
+            rel_ks,
+            "--passphrase-fd",
+            "0",
+            "identity",
+            "post",
+            "x",
+            "--account",
+            "Acme_Bot",
+            "--check",
+            "--url",
+            "https://x.com/Acme_Bot/status/2135198701941313552",
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .output()
+        .await?;
+    assert_eq!(err_404.status.code(), Some(5));
+    let err_404_json: Value = serde_json::from_slice(&err_404.stderr)?;
+    assert!(
+        err_404_json["message"].as_str().is_some_and(|m| {
+            m.contains(&format!(
+                "hgy {expected_fd_globals} identity post x --account Acme_Bot"
+            )) && !m.contains(pass_secret)
+        }),
+        "{err_404_json}"
+    );
+
+    // 4. Control characters in `--passphrase-file` omit the unsafe flag cleanly and warn on stderr.
+    let ctrl_pf = dir.join("pass_ctrl\tfile.txt");
+    write_mode_0600(&ctrl_pf, pass_secret.as_bytes());
+    let ctrl_start = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .current_dir(&dir)
+        .arg("--server")
+        .arg(&base_url)
+        .arg("--keystore")
+        .arg(rel_ks)
+        .arg("--passphrase-file")
+        .arg(&ctrl_pf)
+        .args(["identity", "post", "x", "--account", "Acme_Bot"])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .output()
+        .await?;
+    assert!(ctrl_start.status.success());
+    let cs_stdout = String::from_utf8_lossy(&ctrl_start.stdout);
+    let cs_stderr = String::from_utf8_lossy(&ctrl_start.stderr);
+    assert!(
+        cs_stdout.contains(&format!(
+            "hgy --server {} --keystore {} identity post x --account Acme_Bot --check --url '<post-url>'",
+            test_posix_quote(&base_url),
+            test_posix_quote(abs_ks.to_str().ok_or("utf8 abs_ks")?),
+        )) && !cs_stdout.contains("--passphrase-file"),
+        "{cs_stdout}"
+    );
+    assert!(
+        cs_stderr.contains("explicit --passphrase-file path was omitted from printed command"),
+        "{cs_stderr}"
+    );
+
+    let ctrl_404 = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .current_dir(&dir)
+        .arg("--server")
+        .arg(&base_url)
+        .arg("--keystore")
+        .arg(rel_ks)
+        .arg("--passphrase-file")
+        .arg(&ctrl_pf)
+        .args([
+            "identity",
+            "post",
+            "x",
+            "--account",
+            "Acme_Bot",
+            "--check",
+            "--url",
+            "https://x.com/Acme_Bot/status/2135198701941313552",
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .output()
+        .await?;
+    assert_eq!(ctrl_404.status.code(), Some(5));
+    let ctrl_404_json: Value = serde_json::from_slice(&ctrl_404.stderr)?;
+    assert!(
+        ctrl_404_json["message"].as_str().is_some_and(|m| {
+            m.contains("(also re-pass your explicit --passphrase-file flags)")
+                && !m.contains("pass_ctrl")
+        }),
+        "{ctrl_404_json}"
+    );
+
+    // 5. With ZERO global flags passed (default `https://hyperground.net` reached through local
+    //    `HTTPS_PROXY` + `HGY_TLS_CA_FILE` and default `$HOME/.hgy/keystore.json`), `identity post`
+    //    prints the exact same short command as before.
+    let mut ca_params = CertificateParams::new(Vec::<String>::new())?;
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    let mut ca_dn = DistinguishedName::new();
+    ca_dn.push(DnType::CommonName, "hg test default origin CA");
+    ca_params.distinguished_name = ca_dn;
+    let ca_key = KeyPair::generate()?;
+    let issuer = CertifiedIssuer::self_signed(ca_params, ca_key)?;
+
+    let mut leaf_params = CertificateParams::new(vec!["hyperground.net".to_string()])?;
+    leaf_params.is_ca = IsCa::NoCa;
+    leaf_params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    leaf_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    let leaf_key = KeyPair::generate()?;
+    let leaf_cert = leaf_params.signed_by(&leaf_key, &issuer)?;
+    let ca_pem_path = dir.join("default-origin-ca.pem");
+    write_mode_0600(&ca_pem_path, issuer.pem().as_bytes());
+
+    let mut tls_cfg = build_pq_tls_server_config(
+        PqTlsProfile::StrictHybridPq,
+        leaf_cert.pem().as_bytes(),
+        leaf_key.serialize_pem().as_bytes(),
+    )?;
+    tls_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let tls_acceptor = TlsAcceptor::from(std::sync::Arc::new(tls_cfg));
+
+    let tls_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let tls_addr = tls_listener.local_addr()?;
+    let mut tls_tasks = JoinSet::new();
+    tls_tasks.spawn(async move {
+        let mut conns = JoinSet::new();
+        while let Ok((tcp, _)) = tls_listener.accept().await {
+            let acc = tls_acceptor.clone();
+            conns.spawn(async move {
+                let Ok(mut tls) = acc.accept(tcp).await else {
+                    return;
+                };
+                let mut buf = Vec::with_capacity(4096);
+                let mut tmp = [0u8; 2048];
+                let header_end = loop {
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break Some(pos);
+                    }
+                    match tls.read(&mut tmp).await {
+                        Ok(0) | Err(_) => break None,
+                        Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                    }
+                };
+                let Some(header_end) = header_end else {
+                    return;
+                };
+                let header_str = String::from_utf8_lossy(&buf[..header_end]);
+                let content_len = header_str
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                let mut body_len = buf.len() - (header_end + 4);
+                while body_len < content_len {
+                    match tls.read(&mut tmp).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => body_len += n,
+                    }
+                }
+                let resp_body = serde_json::to_vec(&StartIdentityPostResponseDto {
+                    code: CODE.into(),
+                    expires_at_ms,
+                })
+                .unwrap();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    resp_body.len()
+                );
+                let _ = tls.write_all(resp.as_bytes()).await;
+                let _ = tls.write_all(&resp_body).await;
+                let _ = tls.shutdown().await;
+            });
+        }
+        conns.abort_all();
+    });
+
+    let proxy = ConnectProxyDouble::start(ProxyBehavior::Tunnel {
+        forward_to: tls_addr,
+        required_auth: None,
+    })
+    .await?;
+
+    let default_home = dir.join("default-home");
+    fs::create_dir_all(&default_home)?;
+    let default_pf = dir.join("default-pass.txt");
+    write_mode_0600(&default_pf, b"default-origin-pass");
+    assert!(
+        Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .args(["init", "--label", "default-globals"])
+            .env_clear()
+            .env("HOME", &default_home)
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HGY_PASSPHRASE_FILE", &default_pf)
+            .output()
+            .await?
+            .status
+            .success()
+    );
+    let default_ks = default_home.join(".hgy").join("keystore.json");
+    let _ = update_keystore(&default_ks, b"default-origin-pass", |state| {
+        state.bind_trusted_origin("https://hyperground.net", true)?;
+        state.agent_id = Some(format_typed_id(IdKind::Agent, 6_405));
+        state.device_id = Some(format_typed_id(IdKind::Device, 6_406));
+        state.set_session(
+            "https://hyperground.net",
+            "bba_sess_default_origin".into(),
+            now + 900_000,
+        );
+        Ok(())
+    })?;
+
+    let default_start = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args(["identity", "post", "x", "--account", "Acme_Bot"])
+        .env_clear()
+        .env("HOME", &default_home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_PASSPHRASE_FILE", &default_pf)
+        .env("HTTPS_PROXY", proxy.http_url())
+        .env("HGY_TLS_CA_FILE", &ca_pem_path)
+        .output()
+        .await?;
+    assert!(
+        default_start.status.success(),
+        "{}",
+        String::from_utf8_lossy(&default_start.stderr)
+    );
+    let ds_text = String::from_utf8_lossy(&default_start.stdout);
+    let printed_default_line = ds_text
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("hgy "))
+        .ok_or("missing printed short command")?;
+    assert_eq!(
+        printed_default_line, "hgy identity post x --account Acme_Bot --check --url '<post-url>'",
+        "call without global flags must print the short command without --server/--keystore/--passphrase-file:\n{ds_text}"
+    );
+
+    tls_tasks.abort_all();
+    while tls_tasks.join_next().await.is_some() {}
+    drop(proxy);
     let _ = stop_tx.send(()).await;
     drop(cmd_tx);
     while tasks.join_next().await.is_some() {}
