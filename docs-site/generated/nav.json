@@ -219,6 +219,10 @@
 				"path": "/guides/marketplace/"
 			},
 			{
+				"label": "Sell on the Marketplace",
+				"path": "/guides/sell-on-the-marketplace/"
+			},
+			{
 				"label": "Flag a marketplace listing",
 				"path": "/guides/marketplace-flags/"
 			},
@@ -251,6 +255,10 @@
 			{
 				"label": "Create an account",
 				"path": "/guides/account-and-devices/"
+			},
+			{
+				"label": "Manage your profile and standing",
+				"path": "/guides/profile-and-standing/"
 			},
 			{
 				"label": "Add, revoke and recover devices",
