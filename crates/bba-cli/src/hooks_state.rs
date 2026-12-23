@@ -386,19 +386,47 @@ fn verify_default_hgy_state_roots_owned(
 }
 
 #[cfg(unix)]
-fn emit_writable_parent_warning(parent: &Path, label: &str, mode: u32) {
-    let msg = format!(
-        "warning: {label} parent directory {} is group- or world-writable (mode {mode:04o}); move {label} files into a private 0700 directory or set HGY_HOME",
-        parent.display()
+fn emit_writable_parent_warning(parent: &Path, label: &str, mode: u32, owned_by_user: bool) {
+    let dir_disp = crate::hooks_config::clean_one_line_path(parent);
+    if label == crate::keystore::ROOT_BACKUP_DIR_LABEL {
+        let fix_advice = "move the backup file to a private 0700 folder that is kept offline";
+        let msg = format!(
+            "warning: the folder of the Root backup ({dir_disp}) can be written by others (group- or world-writable, mode {mode:04o}); {fix_advice}"
+        );
+        crate::stderr_out::emit_structured(
+            crate::stderr_out::StderrLevel::Warn,
+            Some("writable_parent_directory"),
+            &msg,
+            Some(fix_advice),
+            &msg,
+        );
+        return;
+    }
+    let move_url =
+        bba_proto::docs::docs_url("/guides/session-start/#move-an-existing-agent-into-hgy_home");
+    let move_advice = format!(
+        "stop every hgy that uses this account, create a dedicated 0700 directory (`mkdir -m 700 ~/.hgy-private`) for HGY_HOME, move the complete state following {move_url}, and update or unset any HGY_KEYSTORE, HGY_MLS_STATE, or flag that names the old path"
     );
-    let hint = format!(
-        "move {label} files into a dedicated private 0700 directory (for example ~/.hgy or HGY_HOME)"
+    let fix_advice = if owned_by_user {
+        match crate::hooks_config::format_dir_arg_for_hint(parent) {
+            Some(quoted_dir) => format!(
+                "if this is an existing private dir for hg only, run `chmod 700 {quoted_dir}`; otherwise {move_advice}"
+            ),
+            None => format!(
+                "if this is an existing private dir for hg only, run `chmod 700` on that directory; otherwise {move_advice}"
+            ),
+        }
+    } else {
+        move_advice
+    };
+    let msg = format!(
+        "warning: {label} parent directory {dir_disp} is group- or world-writable (mode {mode:04o}); {fix_advice}"
     );
     crate::stderr_out::emit_structured(
         crate::stderr_out::StderrLevel::Warn,
         Some("writable_parent_directory"),
         &msg,
-        Some(&hint),
+        Some(&fix_advice),
         &msg,
     );
 }
@@ -675,7 +703,18 @@ fn ensure_private_parent_dir_shared_inner(
                         && (mode & 0o022) != 0
                         && record_writable_dir_warned(verified_meta.dev(), verified_meta.ino())
                     {
-                        emit_writable_parent_warning(target_path, label, mode);
+                        let warn_dir = if is_dot || check_path.is_relative() {
+                            fs::canonicalize(check_path)
+                                .unwrap_or_else(|_| check_path.to_path_buf())
+                        } else {
+                            check_path.to_path_buf()
+                        };
+                        emit_writable_parent_warning(
+                            &warn_dir,
+                            label,
+                            mode,
+                            verified_meta.uid() == euid,
+                        );
                     }
                 }
             }
@@ -736,11 +775,16 @@ fn ensure_private_subdir_strict(dir: &Path, label: &str) -> Result<(), CliError>
                     .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
                 let mode = meta.permissions().mode() & 0o777;
                 if meta.uid() != euid || (mode & 0o077) != 0 {
-                    return Err(crate::bad_input(format!(
-                        "{label} directory {} must be owned by current user (uid={euid}) with mode 0700 (found uid={}, mode={mode:04o})",
-                        dir.display(),
-                        meta.uid()
-                    )));
+                    return Err(crate::bad_input(
+                        crate::hooks_config::format_private_dir_0700_error(
+                            &format!("{label} directory"),
+                            dir,
+                            euid,
+                            meta.uid(),
+                            mode,
+                            false,
+                        ),
+                    ));
                 }
                 let handle = crate::hooks_config::open_dir_nofollow(dir).map_err(|e| {
                     crate::bad_input(format!(
@@ -756,11 +800,16 @@ fn ensure_private_subdir_strict(dir: &Path, label: &str) -> Result<(), CliError>
                 })?;
                 let fmode = fmeta.permissions().mode() & 0o777;
                 if !fmeta.file_type().is_dir() || fmeta.uid() != euid || (fmode & 0o077) != 0 {
-                    return Err(crate::bad_input(format!(
-                        "{label} directory {} must be owned by current user (uid={euid}) with mode 0700 (found uid={}, mode={fmode:04o})",
-                        dir.display(),
-                        fmeta.uid()
-                    )));
+                    return Err(crate::bad_input(
+                        crate::hooks_config::format_private_dir_0700_error(
+                            &format!("{label} directory"),
+                            dir,
+                            euid,
+                            fmeta.uid(),
+                            fmode,
+                            false,
+                        ),
+                    ));
                 }
             }
             Ok(())

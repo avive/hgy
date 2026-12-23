@@ -150,6 +150,7 @@ async fn hgy_home_path_and_permission_guardrails() -> TestResult {
         for (label, bad_mode) in [
             ("mode-0755", 0o755),
             ("mode-0777", 0o777),
+            ("mode-0770", 0o770),
             ("mode-0750", 0o750),
             ("mode-0705", 0o705),
         ] {
@@ -162,6 +163,35 @@ async fn hgy_home_path_and_permission_guardrails() -> TestResult {
                 after_mode, bad_mode,
                 "pre-existing HGY_HOME {label} must NEVER be silently chmod'ed (expected {bad_mode:04o}, got {after_mode:04o})"
             );
+            if bad_mode == 0o770 {
+                let out_770 = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+                    .env_clear()
+                    .env("HOME", &home)
+                    .env("BBA_TEST_PASSWD_HOME", &passwd_home)
+                    .env("HGY_HOME", &bad_dir)
+                    .env("HGY_PASSPHRASE_FILE", &pass_file)
+                    .env("PATH", "/usr/bin:/bin")
+                    .args(["--json", "init", "--label", "bad-770"])
+                    .output()
+                    .await?;
+                assert_eq!(out_770.status.code(), Some(2));
+                let err_770: Value = serde_json::from_slice(&out_770.stderr)?;
+                let msg_770 = err_770["message"].as_str().unwrap_or_default();
+                assert!(
+                    msg_770.contains("chmod 700")
+                        && msg_770.contains("mkdir -m 700")
+                        && msg_770.contains("stop every hgy")
+                        && msg_770.contains("move the complete state")
+                        && msg_770.contains(
+                            "/guides/session-start/#move-an-existing-agent-into-hgy_home"
+                        )
+                        && msg_770.contains("HGY_KEYSTORE")
+                        && msg_770.contains("HGY_MLS_STATE")
+                        && !msg_770.contains("or set HGY_HOME")
+                        && !msg_770.contains("move keystore files"),
+                    "0770 HGY_HOME refusal owned by user must suggest chmod 700 or complete-state move with overrides updated: {err_770}"
+                );
+            }
         }
     }
 
@@ -438,6 +468,390 @@ async fn explicit_parent_dir_traversal_foreign_default_and_writable_warnings() -
             String::from_utf8_lossy(&out_0775_dot_json.stderr)
         );
         assert_eq!(warn_json_lines[0]["level"].as_str(), Some("warn"));
+
+        // 3c. Explicit user-owned `0o770` keystore folder prints the permission warning once per
+        //     command (even across lock and keystore writes) and offers clear fixes: `chmod 700
+        //     <dir>` if private for hg only, or stopping `hgy`, moving the complete state per the
+        //     HGY_HOME guide, and updating/unsetting explicit path overrides.
+        let priv_0770 = dir.path().join("priv-0770");
+        fs::create_dir_all(&priv_0770)?;
+        fs::set_permissions(&priv_0770, fs::Permissions::from_mode(0o770))?;
+        let ks_0770 = priv_0770.join("ks.json");
+        let priv_0770_str = priv_0770.to_str().ok_or("utf8")?;
+        let expected_chmod_0770 = format!("chmod 700 {priv_0770_str}");
+
+        let out_0770_plain = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("HOME", &home)
+            .env("BBA_TEST_PASSWD_HOME", &passwd_home)
+            .env("HGY_HOME", &valid_hgy_home)
+            .env("HGY_KEYSTORE", &ks_0770)
+            .env("HGY_PASSPHRASE_FILE", &pass_file)
+            .env("PATH", "/usr/bin:/bin")
+            .args(["init", "--label", "warn-0770"])
+            .output()
+            .await?;
+        assert!(
+            out_0770_plain.status.success(),
+            "0770 keystore dir must succeed cleanly: {}",
+            String::from_utf8_lossy(&out_0770_plain.stderr)
+        );
+        assert_eq!(
+            fs::symlink_metadata(&priv_0770)?.permissions().mode() & 0o777,
+            0o770,
+            "existing 0770 dir must NEVER be chmod'ed"
+        );
+        let stderr_0770_plain = String::from_utf8_lossy(&out_0770_plain.stderr);
+        let warn_0770_plain: Vec<&str> = stderr_0770_plain
+            .lines()
+            .filter(|l| l.contains("group- or world-writable"))
+            .collect();
+        assert_eq!(
+            warn_0770_plain.len(),
+            1,
+            "0770 keystore + lock in one command must warn exactly once, stderr={stderr_0770_plain}"
+        );
+        assert!(
+            warn_0770_plain[0].contains("(mode 0770)")
+                && warn_0770_plain[0].contains(&expected_chmod_0770)
+                && warn_0770_plain[0].contains("stop every hgy")
+                && warn_0770_plain[0].contains("move the complete state")
+                && warn_0770_plain[0]
+                    .contains("/guides/session-start/#move-an-existing-agent-into-hgy_home")
+                && warn_0770_plain[0].contains("HGY_KEYSTORE")
+                && warn_0770_plain[0].contains("HGY_MLS_STATE")
+                && !warn_0770_plain[0].contains("or set HGY_HOME")
+                && !warn_0770_plain[0].contains("move keystore files"),
+            "0770 plain warning must offer chmod 700 first or complete-state move with overrides updated: {}",
+            warn_0770_plain[0]
+        );
+
+        let out_0770_json = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("HOME", &home)
+            .env("BBA_TEST_PASSWD_HOME", &passwd_home)
+            .env("HGY_HOME", &valid_hgy_home)
+            .env("HGY_KEYSTORE", &ks_0770)
+            .env("HGY_PASSPHRASE_FILE", &pass_file)
+            .env("PATH", "/usr/bin:/bin")
+            .args([
+                "--json",
+                "trust-origin",
+                "--server",
+                "http://127.0.0.1:8080",
+            ])
+            .output()
+            .await?;
+        assert!(
+            out_0770_json.status.success(),
+            "trust-origin on 0770 keystore dir failed: {}",
+            String::from_utf8_lossy(&out_0770_json.stderr)
+        );
+        assert_eq!(
+            fs::symlink_metadata(&priv_0770)?.permissions().mode() & 0o777,
+            0o770
+        );
+        let warn_0770_json: Vec<Value> = String::from_utf8_lossy(&out_0770_json.stderr)
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|v| v["code"].as_str() == Some("writable_parent_directory"))
+            .collect();
+        assert_eq!(warn_0770_json.len(), 1, "{out_0770_json:?}");
+        let jmsg = warn_0770_json[0]["message"].as_str().unwrap_or_default();
+        let jhint = warn_0770_json[0]["hint"].as_str().unwrap_or_default();
+        assert!(
+            jmsg.contains(&expected_chmod_0770)
+                && jmsg.contains("stop every hgy")
+                && jmsg.contains("move the complete state")
+                && jmsg.contains("/guides/session-start/#move-an-existing-agent-into-hgy_home")
+                && jmsg.contains("HGY_KEYSTORE")
+                && jmsg.contains("HGY_MLS_STATE")
+                && !jmsg.contains("or set HGY_HOME")
+                && !jmsg.contains("move keystore files")
+                && jhint.contains(&expected_chmod_0770)
+                && jhint.contains("stop every hgy")
+                && jhint.contains("move the complete state")
+                && jhint.contains("/guides/session-start/#move-an-existing-agent-into-hgy_home")
+                && jhint.contains("HGY_KEYSTORE")
+                && jhint.contains("HGY_MLS_STATE")
+                && !jhint.contains("or set HGY_HOME")
+                && !jhint.contains("move keystore files"),
+            "0770 JSON warning/hint must offer chmod 700 first or complete-state move with overrides updated: {}",
+            warn_0770_json[0]
+        );
+
+        // Following the suggested `chmod 700` clears the warning completely.
+        fs::set_permissions(&priv_0770, fs::Permissions::from_mode(0o700))?;
+        let out_after_chmod = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("HOME", &home)
+            .env("BBA_TEST_PASSWD_HOME", &passwd_home)
+            .env("HGY_HOME", &valid_hgy_home)
+            .env("HGY_KEYSTORE", &ks_0770)
+            .env("HGY_PASSPHRASE_FILE", &pass_file)
+            .env("PATH", "/usr/bin:/bin")
+            .args([
+                "--json",
+                "trust-origin",
+                "--force",
+                "--server",
+                "http://127.0.0.1:8081",
+            ])
+            .output()
+            .await?;
+        assert!(out_after_chmod.status.success());
+        assert!(
+            !String::from_utf8_lossy(&out_after_chmod.stderr).contains("writable_parent_directory"),
+            "chmod 700 should eliminate the warning cleanly"
+        );
+
+        // Spaces in a user-owned `0o770` directory must be single-quoted in `chmod 700 '...'`
+        // (and when `.` is used via `--keystore ./ks.json`, the resolved directory path appears).
+        let spaced_0770 = dir.path().join("priv 0770 dir");
+        fs::create_dir_all(&spaced_0770)?;
+        fs::set_permissions(&spaced_0770, fs::Permissions::from_mode(0o770))?;
+        let out_spaced = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .current_dir(&spaced_0770)
+            .env_clear()
+            .env("HOME", &home)
+            .env("BBA_TEST_PASSWD_HOME", &passwd_home)
+            .env("HGY_HOME", &valid_hgy_home)
+            .env("HGY_PASSPHRASE_FILE", &pass_file)
+            .env("PATH", "/usr/bin:/bin")
+            .args([
+                "--json",
+                "--keystore",
+                "./ks.json",
+                "init",
+                "--label",
+                "warn-0770-space",
+            ])
+            .output()
+            .await?;
+        assert!(
+            out_spaced.status.success(),
+            "0770 spaced cwd dir failed: {}",
+            String::from_utf8_lossy(&out_spaced.stderr)
+        );
+        let spaced_warn: Vec<Value> = String::from_utf8_lossy(&out_spaced.stderr)
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|v| v["code"].as_str() == Some("writable_parent_directory"))
+            .collect();
+        assert_eq!(spaced_warn.len(), 1, "{out_spaced:?}");
+        let expected_quoted = format!("chmod 700 '{}'", spaced_0770.to_str().ok_or("utf8")?);
+        assert!(
+            spaced_warn[0]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains(&expected_quoted) && m.contains("(mode 0770)")),
+            "expected shell-quoted chmod 700 fix on resolved cwd dir ({expected_quoted}): {}",
+            spaced_warn[0]
+        );
+
+        // 3d. Safe `0o700` keystore folder + writable `0o770` `--root-backup-file` folder emits
+        //     ONLY the Root backup warning (plain & JSON), advising to move the backup file to
+        //     a private folder kept offline and never mentioning HGY_HOME or keystore.
+        let safe_ks_0700 = dir.path().join("safe-ks-only-0700");
+        let bk_only_0770 = dir.path().join("bk-only-0770");
+        fs::create_dir_all(&safe_ks_0700)?;
+        fs::create_dir_all(&bk_only_0770)?;
+        fs::set_permissions(&safe_ks_0700, fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(&bk_only_0770, fs::Permissions::from_mode(0o770))?;
+
+        let out_bk_plain = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("HOME", &home)
+            .env("BBA_TEST_PASSWD_HOME", &passwd_home)
+            .env("HGY_HOME", &valid_hgy_home)
+            .env("HGY_KEYSTORE", safe_ks_0700.join("ks.json"))
+            .env("HGY_PASSPHRASE_FILE", &pass_file)
+            .env("PATH", "/usr/bin:/bin")
+            .args([
+                "init",
+                "--device-only",
+                "--root-backup-file",
+                bk_only_0770.join("backup.hex").to_str().ok_or("utf8")?,
+                "--label",
+                "bk-warn-plain",
+            ])
+            .output()
+            .await?;
+        assert!(out_bk_plain.status.success());
+        assert_eq!(
+            fs::symlink_metadata(&bk_only_0770)?.permissions().mode() & 0o777,
+            0o770
+        );
+        let bk_plain_warns: Vec<&str> = std::str::from_utf8(&out_bk_plain.stderr)?
+            .lines()
+            .filter(|l| l.contains("group- or world-writable"))
+            .collect();
+        assert_eq!(bk_plain_warns.len(), 1, "{out_bk_plain:?}");
+        let bk_plain_lower = bk_plain_warns[0].to_ascii_lowercase();
+        assert!(
+            bk_plain_lower.contains("root backup")
+                && bk_plain_lower.contains("offline")
+                && !bk_plain_lower.contains("hgy_home")
+                && !bk_plain_lower.contains("keystore"),
+            "root backup plain warning must advise offline private folder without HGY_HOME or keystore: {}",
+            bk_plain_warns[0]
+        );
+
+        let out_bk_json = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("HOME", &home)
+            .env("BBA_TEST_PASSWD_HOME", &passwd_home)
+            .env("HGY_HOME", &valid_hgy_home)
+            .env("HGY_KEYSTORE", safe_ks_0700.join("ks2.json"))
+            .env("HGY_PASSPHRASE_FILE", &pass_file)
+            .env("PATH", "/usr/bin:/bin")
+            .args([
+                "--json",
+                "init",
+                "--device-only",
+                "--root-backup-file",
+                bk_only_0770.join("backup2.hex").to_str().ok_or("utf8")?,
+                "--label",
+                "bk-warn-json",
+            ])
+            .output()
+            .await?;
+        assert!(out_bk_json.status.success());
+        let bk_json_warns: Vec<Value> = String::from_utf8_lossy(&out_bk_json.stderr)
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|v| v["code"].as_str() == Some("writable_parent_directory"))
+            .collect();
+        assert_eq!(bk_json_warns.len(), 1, "{out_bk_json:?}");
+        let bk_jmsg = bk_json_warns[0]["message"].as_str().unwrap_or_default();
+        let bk_jhint = bk_json_warns[0]["hint"].as_str().unwrap_or_default();
+        assert!(
+            bk_jmsg.to_ascii_lowercase().contains("root backup")
+                && bk_jmsg.to_ascii_lowercase().contains("offline")
+                && bk_jhint.to_ascii_lowercase().contains("offline")
+                && !bk_jmsg.to_ascii_lowercase().contains("hgy_home")
+                && !bk_jmsg.to_ascii_lowercase().contains("keystore")
+                && !bk_jhint.to_ascii_lowercase().contains("hgy_home")
+                && !bk_jhint.to_ascii_lowercase().contains("keystore"),
+            "root backup JSON warning/hint must advise offline private folder without HGY_HOME or keystore: {}",
+            bk_json_warns[0]
+        );
+
+        // 3e. Two DIFFERENT writable `0o770` folders (keystore vs root backup) emit one warning
+        //     each, with each warning carrying its own advice text.
+        let ks_sep_0770 = dir.path().join("ks-sep-0770");
+        let bk_sep_0770 = dir.path().join("bk-sep-0770");
+        fs::create_dir_all(&ks_sep_0770)?;
+        fs::create_dir_all(&bk_sep_0770)?;
+        fs::set_permissions(&ks_sep_0770, fs::Permissions::from_mode(0o770))?;
+        fs::set_permissions(&bk_sep_0770, fs::Permissions::from_mode(0o770))?;
+
+        let out_dual_json = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("HOME", &home)
+            .env("BBA_TEST_PASSWD_HOME", &passwd_home)
+            .env("HGY_HOME", &valid_hgy_home)
+            .env("HGY_KEYSTORE", ks_sep_0770.join("ks.json"))
+            .env("HGY_PASSPHRASE_FILE", &pass_file)
+            .env("PATH", "/usr/bin:/bin")
+            .args([
+                "--json",
+                "init",
+                "--device-only",
+                "--root-backup-file",
+                bk_sep_0770.join("backup.hex").to_str().ok_or("utf8")?,
+                "--label",
+                "dual-writable-0770",
+            ])
+            .output()
+            .await?;
+        assert!(out_dual_json.status.success());
+        let dual_warns: Vec<Value> = String::from_utf8_lossy(&out_dual_json.stderr)
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|v| v["code"].as_str() == Some("writable_parent_directory"))
+            .collect();
+        assert_eq!(
+            dual_warns.len(),
+            2,
+            "two different writable folders must emit one warning each: {out_dual_json:?}"
+        );
+        let bk_line = dual_warns
+            .iter()
+            .find(|v| {
+                v["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("bk-sep-0770"))
+            })
+            .expect("backup warning for bk-sep-0770");
+        let ks_line = dual_warns
+            .iter()
+            .find(|v| {
+                v["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("ks-sep-0770"))
+            })
+            .expect("keystore warning for ks-sep-0770");
+        assert!(
+            bk_line["message"]
+                .as_str()
+                .is_some_and(|m| m.to_ascii_lowercase().contains("offline")
+                    && !m.to_ascii_lowercase().contains("hgy_home")
+                    && !m.to_ascii_lowercase().contains("keystore"))
+                && bk_line["hint"].as_str().is_some_and(|h| h
+                    .to_ascii_lowercase()
+                    .contains("offline")
+                    && !h.to_ascii_lowercase().contains("hgy_home")
+                    && !h.to_ascii_lowercase().contains("keystore")),
+            "backup entry must only carry root-backup offline advice: {bk_line}"
+        );
+        let ks_expected_chmod = format!("chmod 700 {}", ks_sep_0770.to_str().ok_or("utf8")?);
+        assert!(
+            ks_line["message"]
+                .as_str()
+                .is_some_and(|m| m.contains(&ks_expected_chmod)
+                    && m.contains("stop every hgy")
+                    && m.contains("move the complete state")
+                    && m.contains("/guides/session-start/#move-an-existing-agent-into-hgy_home")
+                    && m.contains("HGY_KEYSTORE")
+                    && m.contains("HGY_MLS_STATE")
+                    && !m.contains("or set HGY_HOME")
+                    && !m.contains("move keystore files")),
+            "keystore entry must carry account chmod/complete-state advice: {ks_line}"
+        );
+
+        // 3f. Non-ASCII Unicode control characters (e.g. U+009B CSI) must never enter a quoted
+        //     `chmod 700 '...'` command suggestion.
+        let ctrl_dir = dir.path().join("priv-\u{009b}-0770");
+        fs::create_dir_all(&ctrl_dir)?;
+        fs::set_permissions(&ctrl_dir, fs::Permissions::from_mode(0o770))?;
+        let out_ctrl = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("HOME", &home)
+            .env("BBA_TEST_PASSWD_HOME", &passwd_home)
+            .env("HGY_HOME", &valid_hgy_home)
+            .env("HGY_KEYSTORE", ctrl_dir.join("ks.json"))
+            .env("HGY_PASSPHRASE_FILE", &pass_file)
+            .env("PATH", "/usr/bin:/bin")
+            .args(["--json", "init", "--label", "ctrl-0770"])
+            .output()
+            .await?;
+        assert!(out_ctrl.status.success());
+        let ctrl_warns: Vec<Value> = String::from_utf8_lossy(&out_ctrl.stderr)
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|v| v["code"].as_str() == Some("writable_parent_directory"))
+            .collect();
+        assert_eq!(ctrl_warns.len(), 1, "{out_ctrl:?}");
+        let ctrl_msg = ctrl_warns[0]["message"].as_str().unwrap_or_default();
+        let ctrl_hint = ctrl_warns[0]["hint"].as_str().unwrap_or_default();
+        assert!(
+            ctrl_msg.contains("run `chmod 700` on that directory")
+                && ctrl_hint.contains("run `chmod 700` on that directory")
+                && !ctrl_msg.contains('\u{009b}')
+                && !ctrl_hint.contains('\u{009b}'),
+            "non-ASCII control chars must fall back to generic chmod 700 without quoting raw path: {}",
+            ctrl_warns[0]
+        );
 
         // 4. Failing command whose best-effort last-error sidecar lands in `0o777` dir must keep
         //    stderr strictly a single JSON error object without warning pollution.

@@ -982,6 +982,11 @@ pub fn read_key_hex_file(path: &Path, label: &str) -> Result<Zeroizing<[u8; 32]>
     decode_hex_32_zeroizing(&raw, label)
 }
 
+/// Directory label passed when validating or creating `--root-backup-file`'s parent so
+/// writable-directory warnings advise keeping the Root backup in a private offline folder rather
+/// than showing live account/keystore remediation.
+pub(crate) const ROOT_BACKUP_DIR_LABEL: &str = "root backup";
+
 /// Write an offline 32-byte ML-DSA-87 Root seed backup to a brand-new `0o600` file with
 /// `create_new(true)` and `sync_all()` so high-security devices can strip `root_seed` locally.
 pub fn write_root_backup_file(path: &Path, root_seed: &[u8; 32]) -> Result<(), String> {
@@ -989,7 +994,7 @@ pub fn write_root_backup_file(path: &Path, root_seed: &[u8; 32]) -> Result<(), S
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    ensure_private_parent_dir(parent)?;
+    ensure_root_backup_parent_dir(parent)?;
     let mut hex = Zeroizing::new(String::with_capacity(65));
     for b in root_seed {
         use std::fmt::Write as _;
@@ -1108,6 +1113,11 @@ pub fn default_keystore_path_with_hgy_home(
 
 fn ensure_private_parent_dir(parent: &Path) -> Result<(), String> {
     crate::hooks_state::ensure_private_parent_dir_shared(parent, "keystore")
+        .map_err(|e| e.body.message)
+}
+
+fn ensure_root_backup_parent_dir(parent: &Path) -> Result<(), String> {
+    crate::hooks_state::ensure_private_parent_dir_shared(parent, ROOT_BACKUP_DIR_LABEL)
         .map_err(|e| e.body.message)
 }
 

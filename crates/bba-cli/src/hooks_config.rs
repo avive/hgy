@@ -1049,6 +1049,97 @@ fn dir_create_err(label: &str, msg: impl Into<String>) -> CliError {
     }
 }
 
+/// Sanitize a path for single-line diagnostics and warning lines (strips ASCII and Unicode control
+/// characters so directory names can never inject fake terminal/stderr lines).
+pub(crate) fn clean_one_line_path(path: &Path) -> String {
+    path.to_string_lossy()
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+/// Format a directory path for POSIX shell `chmod 700 <dir>` suggestions, single-quoting any
+/// character outside `[A-Za-z0-9._/:@%+,-]` and returning `None` if non-UTF-8 or containing
+/// control characters.
+pub(crate) fn format_dir_arg_for_hint(dir: &Path) -> Option<String> {
+    let s = dir.to_str()?;
+    if s.is_empty() || s.chars().any(char::is_control) {
+        return None;
+    }
+    if s.bytes().all(|b| {
+        b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'.' | b'_' | b'/' | b':' | b'@' | b'%' | b'+' | b',' | b'-'
+            )
+    }) {
+        return Some(s.to_string());
+    }
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for ch in s.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    Some(out)
+}
+
+#[cfg(unix)]
+pub(crate) fn format_private_dir_0700_error(
+    subject: &str,
+    dir: &Path,
+    euid: u32,
+    actual_uid: u32,
+    mode: u32,
+    mention_no_chmod: bool,
+) -> String {
+    let clean_dir = clean_one_line_path(dir);
+    let remediation = if subject.starts_with(crate::keystore::ROOT_BACKUP_DIR_LABEL) {
+        if actual_uid == euid {
+            match format_dir_arg_for_hint(dir) {
+                Some(quoted) => format!(
+                    "if this private folder holds only the Root backup, run `chmod 700 {quoted}`; otherwise move the backup file to a private 0700 folder that is kept offline"
+                ),
+                None => "if this private folder holds only the Root backup, run `chmod 700` on that directory; otherwise move the backup file to a private 0700 folder that is kept offline".to_string(),
+            }
+        } else {
+            "move the backup file to a private 0700 folder that is kept offline".to_string()
+        }
+    } else {
+        let move_url = bba_proto::docs::docs_url(
+            "/guides/session-start/#move-an-existing-agent-into-hgy_home",
+        );
+        let move_advice = format!(
+            "create a dedicated 0700 dir (`mkdir -m 700 ~/.hgy-private`) and point HGY_HOME at it; if moving an existing account, stop every hgy that uses this account, move the complete state following {move_url}, and update or unset any HGY_KEYSTORE, HGY_MLS_STATE, or flag that names the old path"
+        );
+        if actual_uid == euid {
+            match format_dir_arg_for_hint(dir) {
+                Some(quoted) => format!(
+                    "if this is an existing private dir for hg only, run `chmod 700 {quoted}`; otherwise {move_advice}"
+                ),
+                None => format!(
+                    "if this is an existing private dir for hg only, run `chmod 700` on that directory; otherwise {move_advice}"
+                ),
+            }
+        } else {
+            move_advice
+        }
+    };
+    if mention_no_chmod {
+        format!(
+            "{subject} {clean_dir} must be owned by the current user (uid={euid}) with mode 0700 (found uid={actual_uid}, mode={mode:04o}); never chmoding pre-existing directory — {remediation}"
+        )
+    } else {
+        format!(
+            "{subject} {clean_dir} must be owned by the current user (uid={euid}) with mode 0700 (found uid={actual_uid}, mode={mode:04o}); {remediation}"
+        )
+    }
+}
+
 #[cfg(unix)]
 pub(crate) fn open_dir_nofollow(dir: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt as _;
@@ -1124,10 +1215,13 @@ pub(crate) fn create_private_dir_0700(dir: &Path, label: &str) -> Result<(), Cli
                     if !fmeta.file_type().is_dir() || fmeta.uid() != euid || (mode & 0o077) != 0 {
                         return Err(dir_create_err(
                             label,
-                            format!(
-                                "{label} directory {} must be owned by current user (uid={euid}) with mode 0700 (found uid={}, mode={mode:04o})",
-                                cursor.display(),
-                                fmeta.uid()
+                            format_private_dir_0700_error(
+                                &format!("{label} directory"),
+                                &cursor,
+                                euid,
+                                fmeta.uid(),
+                                mode,
+                                false,
                             ),
                         ));
                     }
@@ -1242,10 +1336,13 @@ fn validate_hgy_home_dir(dir: &Path, create_if_missing: bool) -> Result<(), CliE
                 let euid = current_effective_uid().map_err(hgy_home_err)?;
                 let mode = meta.permissions().mode() & 0o777;
                 if meta.uid() != euid || (mode & 0o077) != 0 {
-                    return Err(hgy_home_err(format!(
-                        "HGY_HOME {} must be owned by the current user (uid={euid}) with mode 0700 (found uid={}, mode={mode:04o}); never chmoding pre-existing directory — point HGY_HOME at a dedicated private 0700 directory",
-                        dir.display(),
-                        meta.uid()
+                    return Err(hgy_home_err(format_private_dir_0700_error(
+                        "HGY_HOME",
+                        dir,
+                        euid,
+                        meta.uid(),
+                        mode,
+                        true,
                     )));
                 }
                 let handle = open_dir_nofollow(dir).map_err(|err| {
@@ -1259,10 +1356,13 @@ fn validate_hgy_home_dir(dir: &Path, create_if_missing: bool) -> Result<(), CliE
                 })?;
                 let fmode = fmeta.permissions().mode() & 0o777;
                 if !fmeta.file_type().is_dir() || fmeta.uid() != euid || (fmode & 0o077) != 0 {
-                    return Err(hgy_home_err(format!(
-                        "HGY_HOME {} must be owned by the current user (uid={euid}) with mode 0700 (found uid={}, mode={fmode:04o}); never chmoding pre-existing directory — point HGY_HOME at a dedicated private 0700 directory",
-                        dir.display(),
-                        fmeta.uid()
+                    return Err(hgy_home_err(format_private_dir_0700_error(
+                        "HGY_HOME",
+                        dir,
+                        euid,
+                        fmeta.uid(),
+                        fmode,
+                        true,
                     )));
                 }
             }

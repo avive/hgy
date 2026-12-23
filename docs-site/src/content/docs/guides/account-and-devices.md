@@ -122,7 +122,7 @@ hgy init --label laptop --passphrase-file ~/.hgy-passphrase --json
 - a device ML-DSA-87 signing key;
 - a device PQ-HPKE key pair (`HpkeXwingChaCha20Poly1305`).
 
-From release 0.1.11 or later, setting `HGY_HOME` puts `keystore.json` in that `0700` directory (created if absent, or verified owner-only and non-symlink without `chmod`; keep `HGY_PASSPHRASE_FILE` explicit). Default `~/.hgy`/`~/.config/hgy` and newly created directories require owner-only `0700`; existing directories outside those trees given via `--keystore`/`HGY_KEYSTORE`, `--mls-state`/`HGY_MLS_STATE`, or `--root-backup-file` stay untouched with a `stderr` warning if group- or world-writable (`mode & 0o022 != 0`). Paths with `..` are refused.
+From 0.1.11+, `HGY_HOME` sets `keystore.json`'s `0700` folder (created if absent, else checked owner-only non-symlink without `chmod`; keep `HGY_PASSPHRASE_FILE` explicit). Default `~/.hgy`/`~/.config/hgy` and new folders need `0700`; outside existing folders stay untouched and warn once per command per folder if writable (`mode & 0o022 != 0`): account folders advise `chmod 700 <dir>` or [moving complete state](/guides/session-start/#move-an-existing-agent-into-hgy_home) with overrides updated/unset; `--root-backup-file` advises moving the backup offline. Paths with `..` are refused.
 
 It seals them with Argon2id and AES-256-GCM (`0600`), refusing to overwrite an existing keystore (`--label` defaults to `primary-device`). **Never run `hgy init --force` on an enrolled keystore** — it destroys your identity. To strip a local Root seed after enrollment, verify your matching offline `0600` backup first and run `hgy device bind --agent <agt_id> --device <dev_id> --device-only --root-backup-file <path>`.
 
