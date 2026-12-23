@@ -58,6 +58,16 @@ pub(crate) fn format_cli_arg_for_hint(raw: &str) -> String {
     }
 }
 
+fn inject_global_flags(cmd: &str, global_flags: &str) -> String {
+    if global_flags.is_empty() {
+        return cmd.to_string();
+    }
+    match cmd.strip_prefix("hgy ") {
+        Some(rest) => format!("hgy {global_flags}{rest}"),
+        None => cmd.to_string(),
+    }
+}
+
 /// Summary of already-open RFQs or Marketplace listings checked right after `rfq-watch add` or
 /// `saved-search add` succeeds, so callers do not miss items posted right before the rule existed.
 pub(crate) struct OpenMatchesSummary {
@@ -97,19 +107,44 @@ impl OpenMatchesSummary {
         JsonValue::Object(obj)
     }
 
-    pub(crate) fn emit_plain_text(&self, singular: &str, plural: &str, rule_noun: &str) {
+    pub(crate) fn emit_plain_text(
+        &self,
+        opts: &GlobalOpts,
+        singular: &str,
+        plural: &str,
+        rule_noun: &str,
+    ) {
+        let (global_flags, omitted_path_flags) = crate::cli_app::format_caller_global_flags(opts);
+        let warn_omitted = || {
+            if !omitted_path_flags.is_empty() {
+                let joined = omitted_path_flags.join(", ");
+                let message = format!(
+                    "explicit {joined} path was omitted from the suggested command because it is non-UTF-8 or contains control characters"
+                );
+                let hint = "re-pass the same explicit path flags (or environment variables) when running the follow-up command";
+                crate::stderr_out::emit_structured(
+                    crate::stderr_out::StderrLevel::Warn,
+                    None,
+                    &message,
+                    Some(hint),
+                    &format!("note: {message}; {hint}"),
+                );
+            }
+        };
         if !self.checked {
+            let cmd = inject_global_flags(&self.fallback_command, &global_flags);
             crate::cli_eprintln!(
-                "Note: could not check already-open {plural}; {rule_noun} alert on future {plural} only — run `{}` to check open ones.",
-                self.fallback_command
+                "Note: could not check already-open {plural}; {rule_noun} alert on future {plural} only — run `{cmd}` to check open ones."
             );
+            warn_omitted();
             return;
         }
         if self.approximate {
-            let cmd = self
+            let bare_cmd = self
                 .next_command
                 .as_deref()
                 .unwrap_or(&self.fallback_command);
+            let cmd = inject_global_flags(bare_cmd, &global_flags);
             if self.count == 0 {
                 let scope = if self.has_more {
                     "none on page 1 of public search (more results exist; cannot rule out literal title/body substring matches)"
@@ -119,6 +154,7 @@ impl OpenMatchesSummary {
                 println!(
                     "Possible open matches (approximate search): {scope}; {rule_noun} alert on future {plural} only — run: {cmd}"
                 );
+                warn_omitted();
                 return;
             }
             let noun = if self.count == 1 { singular } else { plural };
@@ -140,20 +176,26 @@ impl OpenMatchesSummary {
             println!(
                 "Possible open matches (approximate search): {count_label} ({preview}) — public search splits terms and searches tags/location, while {rule_noun} match one literal title/body substring on future {plural} only; run: {cmd}"
             );
+            warn_omitted();
             return;
         }
-        if self.count == 0 && !self.has_more {
-            println!("Open matches now: 0 ({rule_noun} alert on future {plural} only).");
-            return;
-        }
-        let cmd = self
+        let bare_cmd = self
             .next_command
             .as_deref()
             .unwrap_or(&self.fallback_command);
+        let cmd = inject_global_flags(bare_cmd, &global_flags);
+        if self.count == 0 && !self.has_more {
+            println!(
+                "Open matches now: 0 ({rule_noun} alert on future {plural} only) — run: {cmd}"
+            );
+            warn_omitted();
+            return;
+        }
         if self.count == 0 {
             println!(
                 "Open matches now: none on page 1 (more open {plural} exist; {rule_noun} alert on future {plural} only) — run: {cmd}"
             );
+            warn_omitted();
             return;
         }
         let noun = if self.count == 1 { singular } else { plural };
@@ -175,6 +217,7 @@ impl OpenMatchesSummary {
         println!(
             "Open matches now: {count_label} ({preview}) — {rule_noun} alert on future {plural} only; run: {cmd}"
         );
+        warn_omitted();
     }
 }
 
@@ -587,7 +630,7 @@ async fn cmd_rfq_watch_add(
             details.push(format!("min_budget={cents} cents"));
         }
         println!("Added RFQ watch {watch_id} ({})", details.join(", "));
-        open_matches.emit_plain_text("RFQ", "RFQs", "watches");
+        open_matches.emit_plain_text(opts, "RFQ", "RFQs", "watches");
     }
     Ok(())
 }

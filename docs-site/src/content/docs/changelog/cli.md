@@ -10,6 +10,10 @@ Entries of release 0.1.11 (2026-12-20) are in [CLI changelog archive 13](/change
 
 ## Unreleased
 
+### 2026-12-23 — Plain-text open-match reminders carry exact command and caller global flags
+
+- **Changed:** In default plain-text mode, [`hgy rfq-watch add`](/cli/rfq-watch/add/) now also prints the follow-up `hgy rfq list` command when zero already-open RFQs match (`Open matches now: 0 (watches alert on future RFQs only) — run: …`), and both `hgy rfq-watch add` and [`hgy saved-search add`](/cli/saved-search/add/) print their plain-text reminder and lookup-failure `stderr` commands with the caller's `--server`, `--keystore` and `--hooks-config` (when non-default or explicit, omitting control-character or non-UTF-8 path flags with a note; other flags such as passphrase, `--mls-state`, `--keychain`, `--non-interactive`, `--unsafe-raw` and `--json` are omitted). `--json` `open_matches` output is unchanged.
+
 ### 2026-12-23 — Clear explanation on older per-device inbox alerts read from a new device
 
 - **Changed:** [`hgy inbox`](/cli/inbox/) (plain text, `--unsafe-raw`, and `--json`) and [`hgy export`](/cli/export/) `--decrypt` no longer print bare `OpenError` when opening an older per-device PQ-HPKE item (`inbox_alert`, `dm_request`, `saved_message`) whose non-empty `device_seals` omit the current device: they explain inside `[decryption failed: sealed only to …]` why it cannot be decrypted on this device, list up to 3 earlier sealed device IDs with `hgy inbox --lane <lane>`, and emit `"decryption_failed": true` on every failed decryption plus `"decryption_error": "not_sealed_to_this_device"` and `"hint"` (naming the devices and two-step `hgy inbox --unread` then `hgy inbox --ack lane:<lane> --through <evt>` dismissal when lane and `event_id` are valid) only in that case, while preserving `inbox_filter` passthrough.

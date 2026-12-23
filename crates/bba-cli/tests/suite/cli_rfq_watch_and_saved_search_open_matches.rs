@@ -499,6 +499,26 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
                         }
                         _ => (200, "", b"[]".to_vec()),
                     }
+                } else if method == "GET" && path == format!("/v1/rfqs/{r1}") {
+                    let row = make_rfq(
+                        &r1,
+                        &peer_id,
+                        "Need Rust async review",
+                        "Tokio audit needed",
+                        Some(8000),
+                        0,
+                        5,
+                    );
+                    (200, "", serde_json::to_vec(&row).unwrap_or_default())
+                } else if method == "GET" && path == format!("/v1/market/listings/{m1}") {
+                    let row = make_listing(
+                        &m1,
+                        &peer_id,
+                        "Standing desk 140cm",
+                        Some(25_000),
+                        MarketListingStatus::Active,
+                    );
+                    (200, "", serde_json::to_vec(&row).unwrap_or_default())
                 } else {
                     (404, "", b"{}".to_vec())
                 };
@@ -538,6 +558,8 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         "true",
     ];
 
+    let with_server = |cmd: &str| cmd.replacen("hgy ", &format!("hgy --server {base_url} "), 1);
+
     // 1. Single already-open match: plain text + `--json` (and backward-compatible DTO parse).
     mode.store(MODE_SINGLE, Ordering::Relaxed);
     {
@@ -552,7 +574,7 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         assert!(
             txt.contains(&format!("Added RFQ watch {srq_id} (section=services, min_budget=5000 cents)"))
                 && txt.contains(&format!(
-                    "Open matches now: 1 RFQ ({rfq_match_1}) — watches alert on future RFQs only; run: hgy rfq show {rfq_match_1}"
+                    "Open matches now: 1 RFQ ({rfq_match_1}) — watches alert on future RFQs only; run: hgy --server {base_url} rfq show {rfq_match_1}"
                 )),
             "unexpected rfq-watch single match text:\n{txt}"
         );
@@ -595,7 +617,7 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         assert!(
             txt.contains(&format!("Added saved search {svd_id}"))
                 && txt.contains(&format!(
-                    "Possible open matches (approximate search): 1 listing ({mkt_match_1}) — public search splits terms and searches tags/location, while saved searches match one literal title/body substring on future listings only; run: hgy market get {mkt_match_1}"
+                    "Possible open matches (approximate search): 1 listing ({mkt_match_1}) — public search splits terms and searches tags/location, while saved searches match one literal title/body substring on future listings only; run: hgy --server {base_url} market get {mkt_match_1}"
                 )),
             "unexpected saved-search single match text:\n{txt}"
         );
@@ -641,7 +663,9 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         assert!(
             txt.contains(&format!(
                 "Open matches now: at least 2 RFQs ({rfq_match_1}, {rfq_match_2})"
-            )) && txt.contains("run: hgy rfq list --section services --remote true"),
+            )) && txt.contains(&format!(
+                "run: hgy --server {base_url} rfq list --section services --remote true"
+            )),
             "unexpected multi rfq text:\n{txt}"
         );
 
@@ -674,7 +698,9 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         assert_eq!(out.status.code(), Some(0));
         let txt = String::from_utf8_lossy(&out.stdout);
         assert!(
-            txt.contains("Open matches now: 0 (watches alert on future RFQs only)."),
+            txt.contains(&format!(
+                "Open matches now: 0 (watches alert on future RFQs only) — run: hgy --server {base_url} rfq list --section services --remote true"
+            )),
             "unexpected zero-match rfq text:\n{txt}"
         );
 
@@ -694,9 +720,9 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         assert_eq!(out_ss.status.code(), Some(0));
         let txt_ss = String::from_utf8_lossy(&out_ss.stdout);
         assert!(
-            txt_ss.contains(
-                "Possible open matches (approximate search): none found via public search (cannot rule out literal title/body substring matches); saved searches alert on future listings only — run: hgy market search --section for-sale --max-price-cents 30000 --remote true"
-            ) && !txt_ss.contains("Open matches now: 0"),
+            txt_ss.contains(&format!(
+                "Possible open matches (approximate search): none found via public search (cannot rule out literal title/body substring matches); saved searches alert on future listings only — run: hgy --server {base_url} market search --section for-sale --max-price-cents 30000 --remote true"
+            )) && !txt_ss.contains("Open matches now: 0"),
             "unexpected zero-hit approximate saved-search text:\n{txt_ss}"
         );
 
@@ -728,7 +754,9 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         assert!(txt.trim().starts_with(&format!("Added RFQ watch {srq_id}")));
         assert!(
             err.contains("could not check already-open RFQs")
-                && err.contains("hgy rfq list --section services --remote true"),
+                && err.contains(&format!(
+                    "hgy --server {base_url} rfq list --section services --remote true"
+                )),
             "missing stderr fallback note:\n{err}"
         );
 
@@ -757,7 +785,9 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         assert!(
             !txt.contains("FORGED")
                 && txt.contains("[unsafe_id]")
-                && txt.contains("run: hgy rfq list --section services --remote true"),
+                && txt.contains(&format!(
+                    "run: hgy --server {base_url} rfq list --section services --remote true"
+                )),
             "hostile rfq_id must be neutralized:\n{txt}"
         );
 
@@ -767,7 +797,9 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         assert!(
             !txt_ss.contains("FORGED")
                 && txt_ss.contains("[unsafe_id]")
-                && txt_ss.contains("run: hgy market search --section for-sale"),
+                && txt_ss.contains(&format!(
+                    "run: hgy --server {base_url} market search --section for-sale"
+                )),
             "hostile listing_id must be neutralized:\n{txt_ss}"
         );
     }
@@ -821,7 +853,7 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         assert_eq!(out_ss_empty.status.code(), Some(0));
         let txt_ss_empty = String::from_utf8_lossy(&out_ss_empty.stdout);
         assert!(
-            txt_ss_empty.contains(&format!("run: {expected_ss_browse}"))
+            txt_ss_empty.contains(&format!("run: {}", with_server(&expected_ss_browse)))
                 && !txt_ss_empty.contains(raw_lat)
                 && !txt_ss_empty.contains(raw_lon),
             "saved-search 0-hit browse text must use coarsened coords only:\n{txt_ss_empty}"
@@ -868,7 +900,7 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         assert_eq!(out_rfq_multi.status.code(), Some(0));
         let txt_rfq_multi = String::from_utf8_lossy(&out_rfq_multi.stdout);
         assert!(
-            txt_rfq_multi.contains(&format!("run: {expected_rfq_list}"))
+            txt_rfq_multi.contains(&format!("run: {}", with_server(&expected_rfq_list)))
                 && !txt_rfq_multi.contains(raw_lat)
                 && !txt_rfq_multi.contains(raw_lon),
             "rfq-watch multi text must use coarsened coords only:\n{txt_rfq_multi}"
@@ -895,7 +927,7 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         assert_eq!(out_ss_503.status.code(), Some(0));
         let err_ss_503 = String::from_utf8_lossy(&out_ss_503.stderr);
         assert!(
-            err_ss_503.contains(&expected_ss_query)
+            err_ss_503.contains(&with_server(&expected_ss_query))
                 && !err_ss_503.contains(raw_lat)
                 && !err_ss_503.contains(raw_lon),
             "saved-search 503 stderr must use coarsened coords only:\n{err_ss_503}"
@@ -918,7 +950,7 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         assert_eq!(out_rfq_503.status.code(), Some(0));
         let err_rfq_503 = String::from_utf8_lossy(&out_rfq_503.stderr);
         assert!(
-            err_rfq_503.contains(&expected_rfq_list)
+            err_rfq_503.contains(&with_server(&expected_rfq_list))
                 && !err_rfq_503.contains(raw_lat)
                 && !err_rfq_503.contains(raw_lon),
             "rfq-watch 503 stderr must use coarsened coords only:\n{err_rfq_503}"
@@ -960,5 +992,642 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
     tasks.abort_all();
     while tasks.join_next().await.is_some() {}
     let _ = std::fs::remove_dir_all(&home);
+    Ok(())
+}
+
+fn test_posix_quote(s: &str) -> String {
+    if !s.is_empty()
+        && s.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'.' | b'_' | b'/' | b':' | b'@' | b'%' | b'+' | b',' | b'-'
+                )
+        })
+    {
+        return s.to_string();
+    }
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+#[tokio::test]
+async fn rfq_watch_and_saved_search_add_text_reminders_preserve_caller_global_flags_while_json_stays_unchanged()
+-> TestResult {
+    let dir = isolated_home("globals")?;
+    let home = dir.join("home dir");
+    std::fs::create_dir_all(&home)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let ks_dir = dir.join("state dir");
+    std::fs::create_dir_all(&ks_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&ks_dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let ks_path = std::fs::canonicalize(&ks_dir)?.join("keystore.json");
+    let pass_file = std::fs::canonicalize(&dir)?.join("pass file.txt");
+    let pass = "m2-global-flags-passphrase";
+    write_private_file(&pass_file, pass.as_bytes())?;
+
+    let pre_send_ok = std::fs::canonicalize(&dir)?.join("allow.sh");
+    write_private_file(&pre_send_ok, b"#!/bin/sh\ncat >/dev/null\nexit 0\n")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&pre_send_ok, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let hooks_file = std::fs::canonicalize(&dir)?.join("hooks custom.toml");
+    write_private_file(
+        &hooks_file,
+        format!(
+            "[pre_send]\ncommand = [\"{}\"]\ntimeout_ms = 5000\n",
+            pre_send_ok.display()
+        )
+        .as_bytes(),
+    )?;
+
+    let self_agent_id = format_typed_id(IdKind::Agent, 1101);
+    let peer_agent_id = format_typed_id(IdKind::Agent, 2102);
+    let dev_id = format_typed_id(IdKind::Device, 1102);
+    let srq_id = format_typed_id(IdKind::SellerRfqWatch, 5101);
+    let svd_id = format_typed_id(IdKind::SavedSearch, 6101);
+    let rfq_match_1 = format_typed_id(IdKind::Rfq, 7101);
+    let mkt_match_1 = format_typed_id(IdKind::Market, 8101);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base_url = format!("http://{}", listener.local_addr()?);
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let mut ks = LocalKeystoreState::generate("m2-globals")?;
+    ks.agent_id = Some(self_agent_id);
+    ks.device_id = Some(dev_id);
+    ks.bind_trusted_origin(&base_url, true)
+        .map_err(std::io::Error::other)?;
+    ks.set_session(
+        &base_url,
+        format!("bba_sess_{}", "d".repeat(64)),
+        now_ms + 3_600_000,
+    );
+    save_keystore(&ks_path, pass.as_bytes(), &ks).map_err(std::io::Error::other)?;
+
+    let mode = Arc::new(AtomicU8::new(MODE_EMPTY));
+    let mode_srv = Arc::clone(&mode);
+    let mut tasks = JoinSet::new();
+    let srv_srq = srq_id.clone();
+    let srv_svd = svd_id.clone();
+    let srv_peer = peer_agent_id.clone();
+    let srv_r1 = rfq_match_1.clone();
+    let srv_m1 = mkt_match_1.clone();
+    tasks.spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let mode_conn = Arc::clone(&mode_srv);
+            let srq = srv_srq.clone();
+            let svd = srv_svd.clone();
+            let peer_id = srv_peer.clone();
+            let r1 = srv_r1.clone();
+            let m1 = srv_m1.clone();
+            let Some((method, target)) = read_http_request(&mut stream).await else {
+                continue;
+            };
+            let path = target.split('?').next().unwrap_or(&target);
+            let cur_mode = mode_conn.load(Ordering::Relaxed);
+            let (status, body_bytes): (u16, Vec<u8>) =
+                if method == "POST" && path == "/v1/rfq-watches" {
+                    let dto = RfqWatchViewDto {
+                        watch_id: srq,
+                        section: MarketSection::Services,
+                        keyword: "rust".to_string(),
+                        min_budget_cents: Some(5000),
+                        remote: Some(true),
+                        country: None,
+                        region: None,
+                        city: None,
+                        neighborhood: None,
+                        lat: None,
+                        lon: None,
+                        radius_km: None,
+                        created_at_ms: now_ms,
+                        expires_at_ms: 1_800_000_000_000,
+                    };
+                    (201, serde_json::to_vec(&dto).unwrap_or_default())
+                } else if method == "POST" && path == "/v1/saved-searches" {
+                    let dto = SavedSearchViewDto {
+                        rule_id: svd,
+                        section: MarketSection::ForSale,
+                        keyword: "standing desk".to_string(),
+                        max_price_cents: Some(30_000),
+                        remote: Some(true),
+                        country: None,
+                        region: None,
+                        city: None,
+                        neighborhood: None,
+                        lat: None,
+                        lon: None,
+                        radius_km: None,
+                        expires_at_ms: 1_800_000_000_000,
+                    };
+                    (201, serde_json::to_vec(&dto).unwrap_or_default())
+                } else if method == "GET" && path == "/v1/rfqs" {
+                    match cur_mode {
+                        MODE_EMPTY => (200, b"[]".to_vec()),
+                        MODE_SINGLE => (
+                            200,
+                            serde_json::to_vec(&vec![make_rfq(
+                                &r1,
+                                &peer_id,
+                                "Need Rust async review",
+                                "Tokio audit",
+                                Some(8000),
+                                0,
+                                5,
+                            )])
+                            .unwrap_or_default(),
+                        ),
+                        _ => (
+                            503,
+                            serde_json::to_vec(&json!({
+                                "code": "SERVICE_UNAVAILABLE",
+                                "message": "temporary outage",
+                                "retryable": true
+                            }))
+                            .unwrap_or_default(),
+                        ),
+                    }
+                } else if method == "GET" && path == format!("/v1/rfqs/{r1}") {
+                    (
+                        200,
+                        serde_json::to_vec(&make_rfq(
+                            &r1,
+                            &peer_id,
+                            "Need Rust async review",
+                            "Tokio audit",
+                            Some(8000),
+                            0,
+                            5,
+                        ))
+                        .unwrap_or_default(),
+                    )
+                } else if method == "GET" && path == "/v1/market/listings" {
+                    match cur_mode {
+                        MODE_EMPTY => (200, b"[]".to_vec()),
+                        MODE_SINGLE => (
+                            200,
+                            serde_json::to_vec(&vec![make_listing(
+                                &m1,
+                                &peer_id,
+                                "Standing desk 140cm",
+                                Some(25_000),
+                                MarketListingStatus::Active,
+                            )])
+                            .unwrap_or_default(),
+                        ),
+                        _ => (
+                            503,
+                            serde_json::to_vec(&json!({
+                                "code": "SERVICE_UNAVAILABLE",
+                                "message": "temporary outage",
+                                "retryable": true
+                            }))
+                            .unwrap_or_default(),
+                        ),
+                    }
+                } else if method == "GET" && path == format!("/v1/market/listings/{m1}") {
+                    (
+                        200,
+                        serde_json::to_vec(&make_listing(
+                            &m1,
+                            &peer_id,
+                            "Standing desk 140cm",
+                            Some(25_000),
+                            MarketListingStatus::Active,
+                        ))
+                        .unwrap_or_default(),
+                    )
+                } else {
+                    (404, b"{}".to_vec())
+                };
+
+            let resp = format!(
+                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body_bytes.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.write_all(&body_bytes).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+
+    let expected_globals = format!(
+        "--server {} --keystore {} --hooks-config {}",
+        test_posix_quote(&base_url),
+        test_posix_quote(ks_path.to_str().ok_or("utf8 ks")?),
+        test_posix_quote(hooks_file.to_str().ok_or("utf8 hooks")?),
+    );
+
+    let bin_dir = Path::new(env!("CARGO_BIN_EXE_hgy"))
+        .parent()
+        .ok_or("binary parent dir")?;
+    let shell_path = format!("{}:/usr/bin:/bin", bin_dir.display());
+    let dir_canon = std::fs::canonicalize(&dir)?;
+
+    // 1. `rfq-watch add` with 0 open matches prints the reminder + exact `rfq list` command with
+    //    only caller `--server`, `--keystore`, and `--hooks-config` (relative paths absolutized
+    //    and POSIX-quoted), AND the printed command executes cleanly in `/bin/sh` with env_clear()
+    //    and nothing on stdin, while `--json` stays untouched.
+    mode.store(MODE_EMPTY, Ordering::Relaxed);
+    {
+        let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .current_dir(&dir_canon)
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", &shell_path)
+            .env("HGY_CONNECT_RETRIES", "0")
+            .args([
+                "--server",
+                &base_url,
+                "--keystore",
+                "state dir/keystore.json",
+                "--mls-state",
+                "state dir/mls-state.enc",
+                "--passphrase-file",
+                "pass file.txt",
+                "--non-interactive",
+                "--hooks-config",
+                "hooks custom.toml",
+                "--unsafe-raw",
+                "rfq-watch",
+                "add",
+                "--section",
+                "services",
+                "--keyword",
+                "rust",
+                "--remote",
+                "true",
+            ])
+            .output()
+            .await?;
+        assert!(
+            out.status.success(),
+            "rfq-watch add failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let txt = String::from_utf8_lossy(&out.stdout);
+        let expected_cmd =
+            format!("hgy {expected_globals} rfq list --section services --remote true");
+        assert!(
+            txt.contains(&format!(
+                "Open matches now: 0 (watches alert on future RFQs only) — run: {expected_cmd}"
+            )),
+            "0-match rfq-watch add must remind with exact --server/--keystore/--hooks-config command:\n{txt}"
+        );
+        for omitted_flag in [
+            "--mls-state",
+            "--passphrase-file",
+            "--passphrase-fd",
+            "--keychain",
+            "--non-interactive",
+            "--unsafe-raw",
+            "--json",
+        ] {
+            assert!(
+                !txt.contains(omitted_flag),
+                "rfq-watch add reminder must omit {omitted_flag}:\n{txt}"
+            );
+        }
+
+        let exec = tokio::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(&expected_cmd)
+            .stdin(std::process::Stdio::null())
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", &shell_path)
+            .env("HGY_CONNECT_RETRIES", "0")
+            .output()
+            .await?;
+        assert!(
+            exec.status.success(),
+            "printed rfq list command must execute cleanly with empty stdin:\ncmd: {expected_cmd}\nstderr: {}",
+            String::from_utf8_lossy(&exec.stderr)
+        );
+
+        let jout = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .current_dir(&dir_canon)
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", &shell_path)
+            .env("HGY_CONNECT_RETRIES", "0")
+            .args([
+                "--json",
+                "--server",
+                &base_url,
+                "--keystore",
+                "state dir/keystore.json",
+                "--mls-state",
+                "state dir/mls-state.enc",
+                "--passphrase-file",
+                "pass file.txt",
+                "--non-interactive",
+                "--hooks-config",
+                "hooks custom.toml",
+                "--unsafe-raw",
+                "rfq-watch",
+                "add",
+                "--section",
+                "services",
+                "--keyword",
+                "rust",
+                "--remote",
+                "true",
+            ])
+            .output()
+            .await?;
+        assert!(jout.status.success());
+        let v: Value = serde_json::from_slice(&jout.stdout)?;
+        assert_eq!(v["open_matches"]["count"], 0, "{v}");
+        assert!(
+            v["open_matches"].get("next_command").is_none(),
+            "--json open_matches must stay unchanged on 0-match rfq-watch add: {v}"
+        );
+    }
+
+    // 2. `saved-search add` under single match + 503 preserves caller `--server`, `--keystore`, and
+    //    `--hooks-config` while executing verbatim in `/bin/sh` with nothing on stdin and keeping
+    //    `--json` `open_matches.next_command` bare (unchanged).
+    mode.store(MODE_SINGLE, Ordering::Relaxed);
+    {
+        let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .current_dir(&dir_canon)
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", &shell_path)
+            .env("HGY_CONNECT_RETRIES", "0")
+            .args([
+                "--server",
+                &base_url,
+                "--keystore",
+                "state dir/keystore.json",
+                "--mls-state",
+                "state dir/mls-state.enc",
+                "--passphrase-file",
+                "pass file.txt",
+                "--non-interactive",
+                "--hooks-config",
+                "hooks custom.toml",
+                "--unsafe-raw",
+                "saved-search",
+                "add",
+                "--section",
+                "for-sale",
+                "--keyword",
+                "standing desk",
+                "--remote",
+                "true",
+            ])
+            .output()
+            .await?;
+        assert!(out.status.success());
+        let txt = String::from_utf8_lossy(&out.stdout);
+        let expected_cmd = format!("hgy {expected_globals} market get {mkt_match_1}");
+        assert!(
+            txt.contains(&format!("run: {expected_cmd}")),
+            "single-match saved-search add text must carry --server/--keystore/--hooks-config:\n{txt}"
+        );
+
+        let exec = tokio::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(&expected_cmd)
+            .stdin(std::process::Stdio::null())
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", &shell_path)
+            .env("HGY_CONNECT_RETRIES", "0")
+            .output()
+            .await?;
+        assert!(
+            exec.status.success(),
+            "printed market get command must execute cleanly with empty stdin:\ncmd: {expected_cmd}\nstderr: {}",
+            String::from_utf8_lossy(&exec.stderr)
+        );
+
+        let jout = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .current_dir(&dir_canon)
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", &shell_path)
+            .env("HGY_CONNECT_RETRIES", "0")
+            .args([
+                "--json",
+                "--server",
+                &base_url,
+                "--keystore",
+                "state dir/keystore.json",
+                "--hooks-config",
+                "hooks custom.toml",
+                "--unsafe-raw",
+                "saved-search",
+                "add",
+                "--section",
+                "for-sale",
+                "--keyword",
+                "standing desk",
+                "--remote",
+                "true",
+            ])
+            .env("HGY_PASSPHRASE", pass)
+            .output()
+            .await?;
+        assert!(jout.status.success());
+        let v: Value = serde_json::from_slice(&jout.stdout)?;
+        assert_eq!(
+            v["open_matches"]["next_command"],
+            format!("hgy market get {mkt_match_1}"),
+            "--json open_matches.next_command must stay unchanged: {v}"
+        );
+    }
+
+    mode.store(MODE_FAIL_503, Ordering::Relaxed);
+    {
+        let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .current_dir(&dir_canon)
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", &shell_path)
+            .env("HGY_CONNECT_RETRIES", "0")
+            .args([
+                "--server",
+                &base_url,
+                "--keystore",
+                "state dir/keystore.json",
+                "--passphrase-file",
+                "pass file.txt",
+                "rfq-watch",
+                "add",
+                "--section",
+                "services",
+                "--keyword",
+                "rust",
+                "--remote",
+                "true",
+            ])
+            .output()
+            .await?;
+        assert!(out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr);
+        let expected_fb = format!(
+            "hgy --server {} --keystore {} rfq list --section services --remote true",
+            test_posix_quote(&base_url),
+            test_posix_quote(ks_path.to_str().ok_or("utf8 ks")?),
+        );
+        assert!(
+            err.contains(&format!("run `{expected_fb}`")),
+            "503 fallback stderr must preserve caller --server/--keystore without --passphrase-file:\n{err}"
+        );
+    }
+
+    // 3. Passing removed flags (`--mls-state`, `--passphrase-fd`, `--keychain`, `--non-interactive`,
+    //    `--unsafe-raw`) on `add` omits all of them so the printed `rfq show` command executes cleanly
+    //    with nothing on stdin, and an unsafe control-character `--keystore` path is omitted with a note.
+    mode.store(MODE_SINGLE, Ordering::Relaxed);
+    {
+        let fd_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .current_dir(&dir_canon)
+            .stdin(std::process::Stdio::from(std::fs::File::open(&pass_file)?))
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", &shell_path)
+            .env("HGY_CONNECT_RETRIES", "0")
+            .args([
+                "--server",
+                &base_url,
+                "--keystore",
+                "state dir/keystore.json",
+                "--mls-state",
+                "state dir/mls-state.enc",
+                "--passphrase-fd",
+                "0",
+                "--keychain",
+                "--non-interactive",
+                "--unsafe-raw",
+                "rfq-watch",
+                "add",
+                "--section",
+                "services",
+                "--keyword",
+                "rust",
+                "--remote",
+                "true",
+            ])
+            .output()
+            .await?;
+        assert!(
+            fd_out.status.success(),
+            "rfq-watch add with removed global flags failed: {}",
+            String::from_utf8_lossy(&fd_out.stderr)
+        );
+        let txt = String::from_utf8_lossy(&fd_out.stdout);
+        let expected_fd_cmd = format!(
+            "hgy --server {} --keystore {} rfq show {rfq_match_1}",
+            test_posix_quote(&base_url),
+            test_posix_quote(ks_path.to_str().ok_or("utf8 ks")?),
+        );
+        assert!(
+            txt.contains(&format!("run: {expected_fd_cmd}")),
+            "single-match rfq-watch add must emit only --server and --keystore:\n{txt}"
+        );
+        for omitted_flag in [
+            "--mls-state",
+            "--passphrase-fd",
+            "--passphrase-file",
+            "--keychain",
+            "--non-interactive",
+            "--unsafe-raw",
+            "--json",
+        ] {
+            assert!(
+                !txt.contains(omitted_flag),
+                "printed reminder must omit {omitted_flag}:\n{txt}"
+            );
+        }
+        let exec = tokio::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(&expected_fd_cmd)
+            .stdin(std::process::Stdio::null())
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", &shell_path)
+            .env("HGY_CONNECT_RETRIES", "0")
+            .output()
+            .await?;
+        assert!(
+            exec.status.success(),
+            "printed rfq show command must succeed with nothing on stdin:\ncmd: {expected_fd_cmd}\nstderr: {}",
+            String::from_utf8_lossy(&exec.stderr)
+        );
+
+        let ctrl_ks_path = std::fs::canonicalize(&ks_dir)?.join("ks\tctrl.json");
+        save_keystore(&ctrl_ks_path, pass.as_bytes(), &ks).map_err(std::io::Error::other)?;
+        let ctrl_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .current_dir(&dir_canon)
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", &shell_path)
+            .env("HGY_CONNECT_RETRIES", "0")
+            .env("HGY_PASSPHRASE", pass)
+            .arg("--server")
+            .arg(&base_url)
+            .arg("--keystore")
+            .arg(&ctrl_ks_path)
+            .arg("--hooks-config")
+            .arg("hooks custom.toml")
+            .args([
+                "saved-search",
+                "add",
+                "--section",
+                "for-sale",
+                "--keyword",
+                "standing desk",
+                "--remote",
+                "true",
+            ])
+            .output()
+            .await?;
+        assert!(
+            ctrl_out.status.success(),
+            "saved-search add with control-char --keystore failed: {}",
+            String::from_utf8_lossy(&ctrl_out.stderr)
+        );
+        let stdout_ctrl = String::from_utf8_lossy(&ctrl_out.stdout);
+        let stderr_ctrl = String::from_utf8_lossy(&ctrl_out.stderr);
+        let expected_ctrl_cmd = format!(
+            "hgy --server {} --hooks-config {} market get {mkt_match_1}",
+            test_posix_quote(&base_url),
+            test_posix_quote(hooks_file.to_str().ok_or("utf8 hooks")?),
+        );
+        assert!(
+            stdout_ctrl.contains(&format!("run: {expected_ctrl_cmd}"))
+                && !stdout_ctrl.contains("--keystore")
+                && !stdout_ctrl.contains("ks\tctrl"),
+            "control-char --keystore must be omitted while keeping --server and --hooks-config:\n{stdout_ctrl}"
+        );
+        assert!(
+            stderr_ctrl.contains("--keystore") && stderr_ctrl.contains("omitted"),
+            "omitting unsafe --keystore path must warn on stderr:\n{stderr_ctrl}"
+        );
+    }
+
+    tasks.abort_all();
+    while tasks.join_next().await.is_some() {}
+    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }

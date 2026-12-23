@@ -59,6 +59,18 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("rfq-watch add"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "In plain text, already-open reminders (including when zero open matches are found, plus the lookup-failure stderr note) now print the exact `hgy rfq list` or `hgy rfq show` command with the caller's `--server`, `--keystore` and `--hooks-config`; `--json` is unchanged.",
+    },
+    Change {
+        item: Item::Command("saved-search add"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "In plain text, already-open reminders (and the lookup-failure stderr note) now print the follow-up `hgy market search` or `hgy market get` command with the caller's `--server`, `--keystore` and `--hooks-config`; `--json` is unchanged.",
+    },
+    Change {
         item: Item::Command("inbox"),
         version: "0.1.16",
         release: "0.1.16",

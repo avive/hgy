@@ -628,6 +628,22 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
     let exp_iso = "2027-01-15T08:00:00Z";
     let deadline_s = fixed_exp_ms.to_string();
     let proof_clean = make_proof_json("0xcc01", "10000000");
+    let hooks_arg = {
+        let s = hooks_path.to_str().unwrap_or_default();
+        if !s.is_empty()
+            && s.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(
+                        b,
+                        b'.' | b'_' | b'/' | b':' | b'@' | b'%' | b'+' | b',' | b'-'
+                    )
+            })
+        {
+            s.to_string()
+        } else {
+            format!("'{}'", s.replace('\'', "'\\''"))
+        }
+    };
 
     // 1. Clean plain-text confirmations across Batch 3C write commands
     for (args, expected) in [
@@ -698,7 +714,7 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
                 "true",
             ],
             format!(
-                "Added saved search {svd_id} (section=for-sale, expires={exp_iso})\nPossible open matches (approximate search): none found via public search (cannot rule out literal title/body substring matches); saved searches alert on future listings only — run: hgy market search --section for-sale --remote true"
+                "Added saved search {svd_id} (section=for-sale, expires={exp_iso})\nPossible open matches (approximate search): none found via public search (cannot rule out literal title/body substring matches); saved searches alert on future listings only — run: hgy --server {base_url} --hooks-config {hooks_arg} market search --section for-sale --remote true"
             ),
         ),
         (
@@ -719,7 +735,7 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
                 "true",
             ],
             format!(
-                "Added RFQ watch {srq_id} (section=services, min_budget=20000 cents)\nOpen matches now: 0 (watches alert on future RFQs only)."
+                "Added RFQ watch {srq_id} (section=services, min_budget=20000 cents)\nOpen matches now: 0 (watches alert on future RFQs only) — run: hgy --server {base_url} --hooks-config {hooks_arg} rfq list --section services --remote true"
             ),
         ),
         (

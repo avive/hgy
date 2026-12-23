@@ -2300,7 +2300,7 @@ pub async fn cmd_saved_search(
                 let section = crate::untrusted_fields::wire_name(&view.section);
                 let expires = crate::http_date::format_iso8601_utc_ms_or_never(view.expires_at_ms);
                 println!("Added saved search {rule_id} (section={section}, expires={expires})");
-                open_matches.emit_plain_text("listing", "listings", "saved searches");
+                open_matches.emit_plain_text(opts, "listing", "listings", "saved searches");
             }
             Ok(())
         }

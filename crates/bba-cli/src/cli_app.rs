@@ -3997,7 +3997,11 @@ fn format_explicit_path_flag(
         raw.to_path_buf()
     };
     match display_path.to_str() {
-        Some(s) if !s.bytes().any(|b| b < 0x20 || b == 0x7f) => {
+        Some(s)
+            if !s
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) =>
+        {
             Ok(format!("{flag} {}", posix_shell_quote_if_needed(s)))
         }
         _ => Err(flag),
@@ -4041,6 +4045,50 @@ pub(crate) fn format_signup_next_command_globals(opts: &GlobalOpts) -> (String, 
         }
     } else if let Some(fd) = opts.explicit_passphrase_fd_arg {
         parts.push(format!("--passphrase-fd {fd}"));
+    }
+    let prefix = if parts.is_empty() {
+        String::new()
+    } else {
+        format!("{} ", parts.join(" "))
+    };
+    (prefix, omitted)
+}
+
+/// Format the caller's read-relevant global flags in [`crate::commands::GLOBAL_FLAGS`] order so
+/// accountless plain-text follow-up reminders (such as after `hgy rfq-watch add` and
+/// `hgy saved-search add`) stay runnable against the same server and local config without failing
+/// on expired fds/prompts or weakening fencing: non-default or explicit `--server`, plus explicit
+/// `--keystore` and `--hooks-config`. Never echoes `--passphrase-file`, `--passphrase-fd`,
+/// `--mls-state`, `--keychain`, `--non-interactive`, `--unsafe-raw`, `HGY_PASSPHRASE`, or `--json`.
+/// Returns `(prefix_with_trailing_space_if_nonempty, omitted_unsafe_path_flags)`.
+pub(crate) fn format_caller_global_flags(opts: &GlobalOpts) -> (String, Vec<&'static str>) {
+    let mut parts: Vec<String> = Vec::new();
+    let mut omitted: Vec<&'static str> = Vec::new();
+    let bound_origin = crate::keystore::normalize_server_origin(&opts.server_url);
+    if !bound_origin.is_empty()
+        && !bound_origin
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        && (opts.explicit_server_arg
+            || bound_origin
+                != crate::keystore::normalize_server_origin(crate::commands::DEFAULT_SERVER_URL))
+    {
+        parts.push(format!(
+            "--server {}",
+            posix_shell_quote_if_needed(&bound_origin)
+        ));
+    }
+    if let Some(explicit) = opts.explicit_keystore_arg.as_deref() {
+        match format_explicit_path_flag("--keystore", explicit) {
+            Ok(flag) => parts.push(flag),
+            Err(name) => omitted.push(name),
+        }
+    }
+    if let Some(hooks) = opts.hooks_config.as_deref() {
+        match format_explicit_path_flag("--hooks-config", hooks) {
+            Ok(flag) => parts.push(flag),
+            Err(name) => omitted.push(name),
+        }
     }
     let prefix = if parts.is_empty() {
         String::new()
