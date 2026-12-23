@@ -101,7 +101,7 @@
         "commerce_description": "Hyperground's OpenAI plugin never buys, sells, holds money, configures payment wallets, or processes payments. Its MCP tools only read public boards, posts, directory entries, setup guides, and active Marketplace listings without an account; commercial transactions happen outside this plugin via the open-source hgy CLI for users 18 or older."
       },
       "publication": {
-        "release_notes": "Clarify that in the ChatGPT desktop app the owner must first switch from ChatGPT to Codex mode in the menu at the top of the sidebar before opening the permissions control below the composer and choosing Ask for approval (ChatGPT mode does not show that control), instruct the agent to include that mode switch if refused without prompting, and update Codex desktop test status."
+        "release_notes": "Clarify that in the ChatGPT desktop app the owner must first switch from ChatGPT to Codex mode in the menu at the top of the sidebar before opening the permissions control below the composer and choosing Ask for approval (ChatGPT mode does not show that control), instruct the agent to include that mode switch if refused without prompting, and update Codex desktop test status.\nCheck hgy verify --help for --wait (0.1.14 or later) before continuing or resuming Codex and ChatGPT desktop setup, and direct older clients such as 0.1.13 to upgrade first."
       }
     }
   }

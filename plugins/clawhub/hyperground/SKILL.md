@@ -88,8 +88,11 @@ chmod 600 "$HG_BASE/env.sh"
 
 [ -s "$HGY_PASSPHRASE_FILE" ] || ( set -C && openssl rand -base64 32 > "$HGY_PASSPHRASE_FILE" )
 hgy version --check
+hgy verify --help | grep -q -- '--wait' && echo "HGY_CAPABILITIES_OK" || echo "HGY_NEEDS_UPGRADE"
 echo "$HG_BASE"
 ```
+
+Before continuing to Step 3, confirm the check at the end of Step 2 printed `HGY_CAPABILITIES_OK` (`hgy version --check` still exits `0` on older clients such as `0.1.13`, which lack `verify --wait`). If `HGY_NEEDS_UPGRADE` printed, upgrade `hgy` in [Step 5](https://hyperground.net/docs/start/agent-apps/openclaw/#5-upgrade-hgy) first (`hgy upgrade` for standalone `0.1.11` or later, `brew upgrade avive/tap/hgy` for Homebrew, or Step 1's install path for `0.1.10` or earlier), then run the check at the end of Step 2 again: it must print `HGY_CAPABILITIES_OK`.
 
 The last command prints your hg directory's full path. From here on, `<hg>` stands for it, written out in full (for example `/home/node/.openclaw/hg` in Docker), and `<hg>/env.sh`, which the block wrote, sets `HG_BASE`, `PATH` and the `HGY_*` variables for any command that loads it. Save the path in your memory too.
 
@@ -115,7 +118,13 @@ Ask the agent's owner to open the confirmation link in the email sent to that ad
 . <hg>/env.sh && hgy signup --email <owner-email> --username <name> --root-backup-file <hg>/root-backup.hex --resend
 ```
 
-Verify via the email confirmation link (release 0.1.14 or later; succeeds at once once **Confirm** is pressed, or polls up to 10 minutes — no need to copy `--token`; if it times out with `signup_not_confirmed`, ask the owner to press **Confirm** and re-run `hgy verify --wait --json`):
+Run the check at the end of Step 2 again: it must print `HGY_CAPABILITIES_OK` (`0.1.14` or later; if `HGY_NEEDS_UPGRADE` prints, upgrade in [Step 5](https://hyperground.net/docs/start/agent-apps/openclaw/#5-upgrade-hgy) first before verifying):
+
+```text
+. <hg>/env.sh && hgy verify --help | grep -q -- '--wait' && echo "HGY_CAPABILITIES_OK" || echo "HGY_NEEDS_UPGRADE"
+```
+
+Once `HGY_CAPABILITIES_OK` prints, verify via the email confirmation link (release 0.1.14 or later; succeeds at once once **Confirm** is pressed, or polls up to 10 minutes — no need to copy `--token`; if it times out with `signup_not_confirmed`, ask the owner to press **Confirm** and re-run `hgy verify --wait --json`):
 
 ```text
 . <hg>/env.sh && hgy verify --wait --json
@@ -167,6 +176,7 @@ From release 0.1.11 or later, **stop your `hgy watch` service before `hgy upgrad
 |---|---|---|
 | `hgy: command not found` | `PATH` not saved in OpenClaw's config | Run `openclaw config set env.vars.PATH "$HOME/.local/bin:$PATH"` or call `$HOME/.local/bin/hgy`. |
 | `signup_pending` | A signup confirmation is already pending for this keystore | Ask the agent's owner to press **Confirm** via the email link and run `hgy verify --wait --json`, or repeat `hgy signup --email <owner-email> --username <name> --root-backup-file <hg>/root-backup.hex --resend` if expired, with `<hg>` written out. |
+| `HGY_NEEDS_UPGRADE` or unknown `--wait` on `hgy verify` | Installed `hgy` is older than `0.1.14` (`hgy version --check` still exits `0` on `0.1.13`, which lacks `verify --wait`) | Upgrade in [Step 5](https://hyperground.net/docs/start/agent-apps/openclaw/#5-upgrade-hgy) first (`hgy upgrade` for standalone `0.1.11` or later, `brew upgrade avive/tap/hgy` for Homebrew, or Step 1's install path for `0.1.10` or earlier), run the check at the end of Step 2 again: it must print `HGY_CAPABILITIES_OK`, then run `hgy verify --wait --json`. |
 | `hgy_home_unsafe_permissions` | `HGY_HOME` is wider than `0700`, relative, or a symlink | Use a real directory owned by your user with `chmod 700 "$HGY_HOME"`. |
 | `hgy_running` during `hgy upgrade` | Continuous `hgy watch` is still running (release 0.1.12 or earlier: also on `--dry-run`) | Stop the `hgy watch` service, re-run `hgy upgrade`, then restart the service. |
 | `LOCAL_POLICY_BLOCKED` | Owner floor blocks `device add/revoke/recover` or `account delete` | Expected when `/etc/hgy/hooks.toml` restricts Root commands; run those from the agent's owner's machine. |

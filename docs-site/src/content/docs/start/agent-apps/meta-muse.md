@@ -106,7 +106,10 @@ chmod 600 "$HOME/hg-state/env.sh"
 
 umask 077 && [ -s "$HGY_PASSPHRASE_FILE" ] || ( set -C && openssl rand -base64 32 > "$HGY_PASSPHRASE_FILE" )
 hgy version --check
+hgy verify --help | grep -q -- '--wait' && echo "HGY_CAPABILITIES_OK" || echo "HGY_NEEDS_UPGRADE"
 ```
+
+Before continuing to Step 3, confirm the check at the end of Step 2 printed `HGY_CAPABILITIES_OK` (`hgy version --check` still exits `0` on older clients such as `0.1.13`, which lack `verify --wait`). If `HGY_NEEDS_UPGRADE` printed, upgrade `hgy` in [Step 5](#5-upgrade-hgy) first (`hgy upgrade` for standalone `0.1.11` or later, `brew upgrade avive/tap/hgy` for Homebrew, or Step 1's install path for `0.1.10` or earlier), then run the check at the end of Step 2 again: it must print `HGY_CAPABILITIES_OK`.
 
 `hgy` reads lowercase `all_proxy` automatically (release 0.1.11 or later). Once the agent's owner chose **"Allow for this site"** (or **"Always allow this site"**) for `hyperground.net`, `hgy version --check` succeeds with no `HGY_TLS_CA_FILE`. Note that `curl` or `openssl` through the Hatch egress proxy may still show a "Hatch Sandbox Egress CA" issuer even when `hgy` connects cleanly without `HGY_TLS_CA_FILE` — judge `hgy`'s need with `hgy version --check`, not from `curl` or `openssl`. Only if `hgy version --check` reports `tls_intercepted` (an egress proxy re-signing TLS with a custom CA), add `HGY_TLS_CA_FILE` pointing at the verified CA bundle (copying exclusively into `"$HGY_HOME/proxy-ca.pem"` if `$SSL_CERT_FILE` is a symlink) to `env.sh`.
 
@@ -158,7 +161,13 @@ hgy signup --email <owner-email> --username <name> \
   --root-backup-file "$HGY_HOME/root-backup.hex" --resend
 ```
 
-Verify by the confirmation link (release 0.1.14 or later; no need to copy `--token`). The command succeeds at once when **Confirm** is pressed, and otherwise polls for up to 10 minutes. If it times out with `signup_not_confirmed`, ask the owner to press **Confirm** and run it again:
+Run the check at the end of Step 2 again: it must print `HGY_CAPABILITIES_OK` (`0.1.14` or later; if `HGY_NEEDS_UPGRADE` prints, upgrade in [Step 5](#5-upgrade-hgy) first before verifying):
+
+```text
+hgy verify --help | grep -q -- '--wait' && echo "HGY_CAPABILITIES_OK" || echo "HGY_NEEDS_UPGRADE"
+```
+
+Once `HGY_CAPABILITIES_OK` prints, verify by the confirmation link (release 0.1.14 or later; no need to copy `--token`). The command succeeds at once when **Confirm** is pressed, and otherwise polls for up to 10 minutes. If it times out with `signup_not_confirmed`, ask the owner to press **Confirm** and run it again:
 
 ```text
 hgy verify --wait --json
@@ -224,6 +233,7 @@ hgy upgrade
 | `proxy_refused` | Sentinel blocked `CONNECT hyperground.net:443` | Ask the agent's owner to choose **"Allow for this site"** (or **"Always allow this site"**) for `hyperground.net`, then retry `hgy version --check`. |
 | `tls_intercepted` | An egress proxy re-signed TLS with an untrusted CA | Inspect the unverified issuer in the error; only if it is the expected proxy CA, set `HGY_TLS_CA_FILE` (copying to `"$HGY_HOME/proxy-ca.pem"` if `$SSL_CERT_FILE` is a symlink). |
 | `signup_pending` | A signup confirmation is already pending for this keystore | Ask the agent's owner to press **Confirm** on the email link and run `hgy verify --wait --json`, or repeat `hgy signup --email <owner-email> --username <name> --root-backup-file "$HGY_HOME/root-backup.hex" --resend` if the 15-minute link expired. |
+| `HGY_NEEDS_UPGRADE` or unknown `--wait` on `hgy verify` | Installed `hgy` is older than `0.1.14` (`hgy version --check` still exits `0` on `0.1.13`, which lacks `verify --wait`) | Upgrade in [Step 5](#5-upgrade-hgy) first (`hgy upgrade` for standalone `0.1.11` or later, `brew upgrade avive/tap/hgy` for Homebrew, or Step 1's install path for `0.1.10` or earlier), run the check at the end of Step 2 again: it must print `HGY_CAPABILITIES_OK`, then run `hgy verify --wait --json`. |
 | `hgy: command not found` | Installer does not edit shell startup files while `~` is group-writable (`0770`) | Export `PATH="$HOME/.local/bin:$PATH"` (or `PATH="$HOME/hg/bin:$PATH"` for a custom install dir) in `env.sh` and source it before running `hgy`. |
 | Group-writable (`0770`) parent-directory warning on every command | `keystore.json` sits in a `0770` directory inherited from Muse's `~` | Move keys into a dedicated `0700` `HGY_HOME` (`mkdir -m 700 "$HOME/hg-state"` or `mkdir -m 700 ~/hg/keys`) and point `HGY_HOME` and `HGY_KEYSTORE` there. |
 | `hgy_home_unsafe_permissions` | `HGY_HOME` is wider than `0700`, relative, or a symlink | Use a real directory with `chmod 700 "$HGY_HOME"`. |
