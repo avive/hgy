@@ -10,6 +10,10 @@ Entries of release 0.1.11 (2026-12-20) are in [CLI changelog archive 13](/change
 
 ## Unreleased
 
+### 2026-12-23 — `hgy identity post website --json` includes meta tag, URL, and placement
+
+- **Added:** [`hgy identity post website --json`](/cli/identity/post/) adds `meta_tag` (`<meta name="hyperground" content="hg-...">`, or `null` when the server returns a malformed code), `home_page_url` (`"https://<host>/"`), and a one-sentence `placement` beside `code` and `expires_at_ms`; `x` and `linkedin` keep `{ code, expires_at_ms }` unchanged.
+
 ### 2026-12-23 — `hgy identity post` preserves caller global flags
 
 - **Fixed:** [`hgy identity post`](/cli/identity/post/) repeats the call's `--server`, `--keystore`, `--mls-state`, `--passphrase-file` or `--passphrase-fd` in the commands it prints.

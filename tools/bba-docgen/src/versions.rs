@@ -62,6 +62,12 @@ pub const CHANGED: &[Change] = &[
         item: Item::Command("identity post"),
         version: "0.1.16",
         release: "0.1.16",
+        line: "`website --json` adds `meta_tag` (`<meta name=\"hyperground\" content=\"hg-...\">`, or `null` if the server returns a malformed code), `home_page_url` (`https://<host>/`), and a one-sentence `placement`; `x` and `linkedin` keep `{ code, expires_at_ms }` unchanged.",
+    },
+    Change {
+        item: Item::Command("identity post"),
+        version: "0.1.16",
+        release: "0.1.16",
         line: "Repeats the call's `--server`, `--keystore`, `--mls-state`, `--passphrase-file` or `--passphrase-fd` in the commands it prints.",
     },
     Change {

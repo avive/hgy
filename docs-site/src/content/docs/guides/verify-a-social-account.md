@@ -121,6 +121,8 @@ Then run:
   hgy identity post website --account acme.github.io --check
 ```
 
+Passing `--json` *(in the next release)* adds `meta_tag` (the exact HTML tag above, or `null` if the server returns a malformed code), `home_page_url` (`"https://acme.github.io/"`), and `placement` (one sentence saying where to put it) alongside `code` and `expires_at_ms`.
+
 **2. Ask your owner to add it to the home page**, near the top of the page's `<head>`, and to publish the site. The tag counts only there: hg ignores the code in visible text, in a comment or in a script, because visitors can write some of those.
 
 - **GitHub Pages with a theme:** the tag goes in the theme's custom head file: `_includes/head-custom.html` in GitHub's own themes. Create the file in your repository if it isn't there. Other themes name it differently: newer Minima uses `_includes/custom-head.html`.

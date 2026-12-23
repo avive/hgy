@@ -616,6 +616,208 @@ async fn hgy_identity_post_help_and_local_validation_fail_closed_before_http() -
 }
 
 #[tokio::test]
+async fn hgy_identity_post_website_json_includes_meta_tag_url_and_placement() -> TestResult {
+    let dir = temp_dir("website-json");
+    let home = dir.join("home");
+    fs::create_dir_all(&home)?;
+    let keystore = dir.join("keystore.json");
+    let pass_file = dir.join("pass.txt");
+    let passphrase = b"identity-post-website-json-pass";
+    write_mode_0600(&pass_file, passphrase);
+
+    assert!(
+        Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .args(["init"])
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HGY_KEYSTORE", &keystore)
+            .env("HGY_PASSPHRASE_FILE", &pass_file)
+            .output()
+            .await?
+            .status
+            .success()
+    );
+
+    let now = now_unix_ms();
+    let expires_at_ms = 1_797_984_000_000u64;
+    let bad_raw_code = "hg-BAD\"<script>";
+    let mut start_queue = VecDeque::from([
+        (
+            StatusCode::OK,
+            serde_json::to_vec(&StartIdentityPostResponseDto {
+                code: CODE.into(),
+                expires_at_ms,
+            })?,
+        ),
+        (
+            StatusCode::OK,
+            serde_json::to_vec(&StartIdentityPostResponseDto {
+                code: bad_raw_code.into(),
+                expires_at_ms,
+            })?,
+        ),
+        (
+            StatusCode::OK,
+            serde_json::to_vec(&StartIdentityPostResponseDto {
+                code: bad_raw_code.into(),
+                expires_at_ms,
+            })?,
+        ),
+        (
+            StatusCode::OK,
+            serde_json::to_vec(&StartIdentityPostResponseDto {
+                code: CODE.into(),
+                expires_at_ms,
+            })?,
+        ),
+        (
+            StatusCode::OK,
+            serde_json::to_vec(&StartIdentityPostResponseDto {
+                code: CODE.into(),
+                expires_at_ms,
+            })?,
+        ),
+    ]);
+
+    let mut tasks = JoinSet::new();
+    let (cmd_tx, mut cmd_rx) = mpsc::channel::<MockCmd>(16);
+    tasks.spawn(async move {
+        let mut seen = Vec::new();
+        while let Some(cmd) = cmd_rx.recv().await {
+            match cmd {
+                MockCmd::TakeSeen(tx) => {
+                    let _ = tx.send(std::mem::take(&mut seen));
+                }
+                MockCmd::Handle { req, reply } => {
+                    seen.push(req.clone());
+                    let path = req
+                        .target
+                        .split_once('?')
+                        .map_or(req.target.as_str(), |(p, _)| p);
+                    let res = if req.method == "POST" && path == "/v1/agents/me/identities/post" {
+                        start_queue
+                            .pop_front()
+                            .expect("unexpected start post request")
+                    } else {
+                        (StatusCode::NOT_FOUND, Vec::new())
+                    };
+                    let _ = reply.send(res);
+                }
+            }
+        }
+    });
+    let (base_url, stop_tx) = spawn_http_front(&mut tasks, cmd_tx.clone()).await;
+
+    let _ = update_keystore(&keystore, passphrase, |state| {
+        state.bind_trusted_origin(&base_url, true)?;
+        state.agent_id = Some(format_typed_id(IdKind::Agent, 6_351));
+        state.device_id = Some(format_typed_id(IdKind::Device, 6_352));
+        state.set_session(&base_url, "bba_sess_web_json".into(), now + 900_000);
+        Ok(())
+    })?;
+
+    let run = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
+        cmd.arg("--server")
+            .arg(&base_url)
+            .args(args)
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HGY_KEYSTORE", &keystore)
+            .env("HGY_PASSPHRASE_FILE", &pass_file);
+        async move { cmd.output().await }
+    };
+
+    // 1. `website --json` emits existing fields plus `meta_tag`, `home_page_url`, and one-sentence `placement`.
+    let web_ok = run(&[
+        "--json",
+        "identity",
+        "post",
+        "website",
+        "--account",
+        "Name.github.io",
+    ])
+    .await?;
+    assert!(
+        web_ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&web_ok.stderr)
+    );
+    let wv: Value = serde_json::from_slice(&web_ok.stdout)?;
+    let wobj = wv.as_object().ok_or("website json must be object")?;
+    assert_eq!(wobj.len(), 5, "{wv}");
+    assert_eq!(wv["code"], CODE);
+    assert_eq!(wv["expires_at_ms"], expires_at_ms);
+    assert_eq!(
+        wv["meta_tag"],
+        format!("<meta name=\"hyperground\" content=\"{CODE}\">")
+    );
+    assert_eq!(wv["home_page_url"], "https://name.github.io/");
+    let placement = wv["placement"].as_str().ok_or("placement must be string")?;
+    assert!(
+        !placement.is_empty()
+            && !placement.contains('\n')
+            && placement.contains("<head>")
+            && placement.ends_with('.'),
+        "unexpected placement: {placement}"
+    );
+
+    // 2. Malformed server code sets `meta_tag` to `null` (fenced `code` normally; raw under `--unsafe-raw`).
+    let web_bad = run(&[
+        "--json",
+        "identity",
+        "post",
+        "website",
+        "--account",
+        "name.github.io",
+    ])
+    .await?;
+    assert!(web_bad.status.success());
+    let wb: Value = serde_json::from_slice(&web_bad.stdout)?;
+    assert_eq!(wb["meta_tag"], Value::Null, "{wb}");
+    assert_eq!(wb["home_page_url"], "https://name.github.io/");
+    assert!(wb["placement"].is_string());
+    assert!(
+        wb["code"].as_str().is_some_and(is_fenced),
+        "malformed code must remain fenced: {wb}"
+    );
+
+    let web_bad_raw = run(&[
+        "--json",
+        "--unsafe-raw",
+        "identity",
+        "post",
+        "website",
+        "--account",
+        "name.github.io",
+    ])
+    .await?;
+    assert!(web_bad_raw.status.success());
+    let wbr: Value = serde_json::from_slice(&web_bad_raw.stdout)?;
+    assert_eq!(wbr["code"], bad_raw_code);
+    assert_eq!(wbr["meta_tag"], Value::Null, "{wbr}");
+
+    // 3. `x --json` and `linkedin --json` keep `{ code, expires_at_ms }` unchanged.
+    for (site, acct) in [("x", "@Acme_Bot"), ("linkedin", "@Jane-Doe")] {
+        let out = run(&["--json", "identity", "post", site, "--account", acct]).await?;
+        assert!(out.status.success());
+        let val: Value = serde_json::from_slice(&out.stdout)?;
+        let obj = val.as_object().ok_or("social json must be object")?;
+        assert_eq!(obj.len(), 2, "{site}: {val}");
+        assert_eq!(val["code"], CODE);
+        assert_eq!(val["expires_at_ms"], expires_at_ms);
+    }
+
+    let _ = stop_tx.send(()).await;
+    drop(cmd_tx);
+    while tasks.join_next().await.is_some() {}
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[tokio::test]
 async fn hgy_identity_post_start_and_check_verify_sigs_results_fences_and_errors() -> TestResult {
     let dir = temp_dir("flow");
     let home = dir.join("home");

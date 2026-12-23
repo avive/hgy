@@ -659,13 +659,27 @@ pub(super) async fn cmd_identity_post(
     };
 
     let code_ok = is_valid_identity_post_code(&resp.code);
+    let meta_tag =
+        code_ok.then(|| format!("<meta name=\"hyperground\" content=\"{}\">", resp.code));
     let display_code = if opts.unsafe_raw || code_ok {
         resp.code
     } else {
         frame_untrusted_field("identity_post:code", &resp.code)?
     };
 
-    if opts.json_output {
+    if opts.json_output && is_website {
+        let out_json = json!({
+            "code": display_code,
+            "expires_at_ms": resp.expires_at_ms,
+            "meta_tag": meta_tag,
+            "home_page_url": format!("https://{account_name}/"),
+            "placement": "Put meta_tag directly inside <head> on the public home page (not in body text, HTML comments, or scripts).",
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&out_json).unwrap_or_default()
+        );
+    } else if opts.json_output {
         let out_dto = StartIdentityPostResponseDto {
             code: display_code,
             expires_at_ms: resp.expires_at_ms,
