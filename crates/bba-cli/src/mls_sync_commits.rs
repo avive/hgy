@@ -1174,6 +1174,10 @@ impl MlsSession {
                         .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
                     let gid = group.group_id().as_slice().to_vec();
                     self.ensure_group_id_not_bound_to_other_channel(channel_id, &gid)?;
+                    let canon_chan = Self::canonical_channel_key(channel_id);
+                    let was_already_indexed = self.channel_group_ids.contains_key(&canon_chan)
+                        || self.channel_group_ids.contains_key(channel_id);
+                    let join_epoch = group.epoch().as_u64();
                     self.channel_group_ids.insert(channel_id.to_string(), gid);
                     self.state.pending_rejoin_groups.remove(channel_id);
                     // Pre-fence `bundle-claim.enc` strictly BEFORE publishing the External Commit
@@ -1181,6 +1185,10 @@ impl MlsSession {
                     // leave an unmarked new epoch on disk.
                     let _ = self.mark_unconfirmed_epoch_if_bundle_managed(channel_id)?;
                     self.save(passphrase)?;
+                    if !was_already_indexed {
+                        self.record_first_join_epoch_best_effort(opts, ks, channel_id, join_epoch)
+                            .await;
+                    }
                     return Ok(ExternalJoinOutcome::ExternalCommit(Box::new(group)));
                 }
                 Err(err)

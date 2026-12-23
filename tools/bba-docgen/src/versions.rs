@@ -59,6 +59,24 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Route("inbox.unread_meta"),
+        version: "0.1.17",
+        release: "0.1.17",
+        line: "Adds optional `mls_epoch` (`u64`) to `UnreadMetaItemDto` items returned by `group_id` scans (omitted on `lane` scans and on older servers) so `hgy inbox --unread` can skip pre-join epochs locally without changing server unread markers.",
+    },
+    Change {
+        item: Item::Command("inbox"),
+        version: "0.1.17",
+        release: "0.1.17",
+        line: "`hgy inbox --unread` skips group messages whose `mls_epoch` is strictly older than this device's saved first-join epoch in local `group-join-epochs.json` without advancing server unread markers or explicit local `read_event_id` markers (leaving groups joined earlier without a saved epoch and older servers without `mls_epoch` behaving as before).",
+    },
+    Change {
+        item: Item::Command("group read"),
+        version: "0.1.17",
+        release: "0.1.17",
+        line: "Folds each contiguous run of pre-join unreadable messages (`unavailable_past_epoch_forward_secrecy` with `mls_epoch` older than this device's saved first-join epoch) into one plain-text line (`1 earlier message is...` / `<N> earlier messages are not readable on this device: sent before it joined`), always emits `unreadable_before_join` in `--json` while keeping every `messages` entry, and never hides post-join or real decryption errors.",
+    },
+    Change {
         item: Item::Command("rfq-watch add"),
         version: "0.1.16",
         release: "0.1.16",

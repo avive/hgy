@@ -415,6 +415,7 @@ fn handle_mock_request(
                     topic_slug: None,
                     disappearing: None,
                     burn_on_read: None,
+                    mls_epoch: None,
                 }]
             } else {
                 Vec::new()

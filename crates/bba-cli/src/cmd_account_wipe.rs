@@ -568,6 +568,22 @@ pub(crate) async fn cmd_account_delete_wipe_local(
         LocalFileWipeOutcome::NotPresent => {}
     }
 
+    let (join_epochs_path, join_epochs_outcome) =
+        crate::cmd_inbox_unread::join_epochs::wipe_group_join_epochs_if_owned(
+            &opts.keystore_path,
+            &canonical_origin,
+            &agent_id,
+            &device_id,
+        )
+        .await?;
+    match join_epochs_outcome {
+        LocalFileWipeOutcome::Removed => push_unique_path(&mut removed_paths, &join_epochs_path),
+        LocalFileWipeOutcome::SkippedForeign => {
+            push_unique_path(&mut skipped_foreign, &join_epochs_path)
+        }
+        LocalFileWipeOutcome::NotPresent => {}
+    }
+
     let dlq_outcome = wipe_watch_dlq_for_account(&watch_dlq_path, &canonical_origin, &agent_id)
         .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
     let dlq_lines_removed = dlq_outcome.lines_removed;

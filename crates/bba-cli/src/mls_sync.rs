@@ -608,6 +608,10 @@ pub(crate) struct MlsSession {
     /// succeeds when `ensure_channel_group` or pre-entry reconciliation promoted a lost-response
     /// staged commit first.
     pub(crate) last_promoted_pending_commits: HashMap<String, PendingCommitReplayPayload>,
+    /// Authoritative write-once first join epochs recorded or confirmed during this session,
+    /// keyed by canonical `grp_...` ID so in-read joins/Welcome adoptions reflect them before
+    /// reading messages.
+    recorded_first_join_epochs: BTreeMap<String, u64>,
 }
 
 /// Read-only in-memory snapshot of `mls-state.enc` and selected `<grp_id>.enc` group files loaded
@@ -891,6 +895,62 @@ impl ReadOnlyMlsSnapshot {
 }
 
 impl MlsSession {
+    pub(crate) fn recorded_first_join_epoch(&self, channel_id: &str) -> Option<u64> {
+        let canon = Self::canonical_channel_key(channel_id);
+        self.recorded_first_join_epochs
+            .get(&canon)
+            .or_else(|| self.recorded_first_join_epochs.get(channel_id))
+            .copied()
+    }
+
+    pub(crate) async fn record_first_join_epoch_best_effort(
+        &mut self,
+        opts: &GlobalOpts,
+        ks: &LocalKeystoreState,
+        channel_id: &str,
+        join_epoch: u64,
+    ) {
+        let Some(id) = crate::cmd_inbox_unread::join_epochs::identity_for_session(
+            opts,
+            ks,
+            &self.self_agent_id,
+            &self.self_device_id,
+            &self.state.trusted_origin,
+        ) else {
+            return;
+        };
+        match crate::cmd_inbox_unread::join_epochs::record_first_join_epoch_if_absent(
+            &self.keystore_path,
+            &id,
+            channel_id,
+            join_epoch,
+        )
+        .await
+        {
+            Ok(Some(effective_epoch)) => {
+                self.recorded_first_join_epochs
+                    .insert(Self::canonical_channel_key(channel_id), effective_epoch);
+            }
+            Ok(None) => {}
+            Err(err) => {
+                let msg = format!(
+                    "could not record first join epoch for {channel_id}: {}; pre-join messages will count and list as before",
+                    err.body.message.replace(['\n', '\r'], " ")
+                );
+                crate::stderr_out::emit_structured(
+                    crate::stderr_out::StderrLevel::Warn,
+                    err.body
+                        .hint
+                        .as_deref()
+                        .or(Some("group_join_epochs_write_failed")),
+                    &msg,
+                    None,
+                    &format!("warning: {msg}"),
+                );
+            }
+        }
+    }
+
     /// Acquire `.bba-mls-state.lock`, load or initialize `mls-state.enc` and `index.enc`, and
     /// strictly verify `(agent_id, device_id, trusted_origin)` + cryptographic MLS credential
     /// binding without eagerly loading any `<grp_id>.enc` files.
@@ -969,6 +1029,7 @@ impl MlsSession {
             dm_ids_by_channel: None,
             known_dm_ids: HashMap::new(),
             last_promoted_pending_commits: HashMap::new(),
+            recorded_first_join_epochs: BTreeMap::new(),
         })
     }
 
@@ -1321,7 +1382,7 @@ impl MlsSession {
         Ok(grp)
     }
 
-    fn canonical_channel_key(channel_id: &str) -> String {
+    pub(crate) fn canonical_channel_key(channel_id: &str) -> String {
         canonical_group_id(channel_id).unwrap_or_else(|_| channel_id.to_string())
     }
 
@@ -4714,6 +4775,10 @@ impl MlsSession {
                     WelcomeJoinOutcome::Joined(group) => {
                         let gid = group.group_id().as_slice().to_vec();
                         self.ensure_group_id_not_bound_to_other_channel(&w.group_id, &gid)?;
+                        let canon_chan = Self::canonical_channel_key(&w.group_id);
+                        let was_already_indexed = self.channel_group_ids.contains_key(&canon_chan)
+                            || self.channel_group_ids.contains_key(&w.group_id);
+                        let join_epoch = group.epoch().as_u64();
                         // Step 1 (bundle-managed devices): pre-fence `bundle-claim.enc` strictly
                         // BEFORE persisting the joined group to `<grp>.enc` so a crash or sidecar
                         // write failure between `self.save` and Step 3 can never leave
@@ -4740,6 +4805,15 @@ impl MlsSession {
                         )?;
                         // Step 2: persist the joined MLS group state on disk.
                         self.save(passphrase)?;
+                        if !was_already_indexed {
+                            self.record_first_join_epoch_best_effort(
+                                opts,
+                                ks,
+                                &w.group_id,
+                                join_epoch,
+                            )
+                            .await;
+                        }
                         if let Some(mut claim) = bundle_claim {
                             // Step 3 (two-phase Welcome ACK on bundle-managed devices): record
                             // `w.welcome_id` strictly AFTER `self.save` succeeded so `pack` only
@@ -6613,9 +6687,17 @@ impl MlsSession {
                     self.mls.remove_group_provider(&gid);
                     return Err(err);
                 }
+                let canon_chan = Self::canonical_channel_key(channel_id);
+                let was_already_indexed = self.channel_group_ids.contains_key(&canon_chan)
+                    || self.channel_group_ids.contains_key(channel_id);
+                let join_epoch = group.epoch().as_u64();
                 self.channel_group_ids.insert(channel_id.to_string(), gid);
                 self.state.pending_rejoin_groups.remove(channel_id);
                 self.save(passphrase)?;
+                if !was_already_indexed {
+                    self.record_first_join_epoch_best_effort(opts, ks, channel_id, join_epoch)
+                        .await;
+                }
                 Ok(group)
             }
             Err(e) => {

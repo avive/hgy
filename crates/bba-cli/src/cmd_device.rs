@@ -2008,6 +2008,48 @@ async fn cmd_device_recover(
         }
     }
 
+    // Rotate any sibling `group-join-epochs.json` owned by the replaced device on in-place
+    // recovery so the replacement device records its own post-recovery first join epochs.
+    let mut rotated_group_join_epochs_backup: Option<String> = None;
+    if in_place_keystore
+        && prev_device_id.as_deref() != Some(resp.device_id.as_str())
+        && let (Some(old_agt), Some(old_dev)) =
+            (prev_agent_id.as_deref(), prev_device_id.as_deref())
+    {
+        match crate::cmd_inbox_unread::join_epochs::rotate_group_join_epochs_for_device_recovery(
+            &target_keystore_path,
+            old_agt,
+            old_dev,
+            &prev_origin,
+            now_unix_ms(),
+        )
+        .await
+        {
+            Ok(Some(backup_path)) => {
+                let backup_str = backup_path.display().to_string();
+                crate::cli_eprintln!(
+                    "hgy device recover: moved previous device group join epochs to {backup_str} for replacement device {safe_device_id}"
+                );
+                rotated_group_join_epochs_backup = Some(backup_str);
+            }
+            Ok(None) => {}
+            Err(rot_err) => {
+                let mut e = CliError::local(
+                    rot_err.body.code,
+                    format!(
+                        "device recovered on server (agent_id={safe_agent_id}; device_id={safe_device_id}) and keystore {} was updated, but rotating previous device group-join-epochs.json failed: {}",
+                        target_keystore_path.display(),
+                        rot_err.body.message
+                    ),
+                );
+                e.body = e.body.with_hint(
+                    "close any process holding .group-join-epochs.json.lock and move group-join-epochs.json aside",
+                );
+                return Err(e);
+            }
+        }
+    }
+
     // Never print the raw Bearer `session_token` to stdout.
     let mut out = json!({
         "recovered": true,
@@ -2046,6 +2088,11 @@ async fn cmd_device_recover(
         && let Some(obj) = out.as_object_mut()
     {
         obj.insert("rotated_inbox_recovery_backup".into(), json!(backup));
+    }
+    if let Some(ref backup) = rotated_group_join_epochs_backup
+        && let Some(obj) = out.as_object_mut()
+    {
+        obj.insert("rotated_group_join_epochs_backup".into(), json!(backup));
     }
     if let Some(ref note) = inbox_recovery_note
         && let Some(obj) = out.as_object_mut()

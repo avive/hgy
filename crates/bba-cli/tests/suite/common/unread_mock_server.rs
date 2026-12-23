@@ -697,6 +697,7 @@ fn dispatch_json(
                         topic_slug: None,
                         disappearing: item.disappearing,
                         burn_on_read: item.burned_on_read.filter(|&b| b),
+                        mls_epoch: None,
                     })
                     .collect();
                 let has_more = filtered.len() > limit;
@@ -1572,6 +1573,7 @@ pub fn make_group_meta_item(
         topic_slug: None,
         disappearing: burn_on_read.then_some(true),
         burn_on_read: burn_on_read.then_some(true),
+        mls_epoch: None,
     }
 }
 

@@ -996,6 +996,7 @@ fn dispatch_burning_req(
                             .then_some(true)
                             .or(m.expires_in_ms.map(|_| true)),
                         burn_on_read: (m.delete_after_read_ms == Some(0)).then_some(true),
+                        mls_epoch: Some(m.mls_epoch),
                     });
                 }
                 let limit = query_param(query, "limit")

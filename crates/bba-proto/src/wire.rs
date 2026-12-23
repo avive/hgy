@@ -1301,6 +1301,10 @@ pub struct UnreadMetaItemDto {
     /// Omitted otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub burn_on_read: Option<bool>,
+    /// PQ-MLS epoch under which this group message was encrypted (`group_id` scans only; `None` on
+    /// stored inbox lane scans and on older servers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mls_epoch: Option<u64>,
 }
 
 /// Paginated response from `GET /v1/inbox/unread-meta`.

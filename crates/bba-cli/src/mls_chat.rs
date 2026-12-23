@@ -1967,6 +1967,7 @@ pub(crate) struct ForegroundReadProofContext {
 pub(crate) struct ForegroundProofEval {
     pub(crate) context: ForegroundReadProofContext,
     pub(crate) clean_displayed_ids: BTreeSet<String>,
+    pub(crate) pre_join_unreadable_ids: BTreeSet<String>,
     pub(crate) non_clean_barrier_ids: BTreeSet<String>,
     pub(crate) orphan_reaction_ids_json: BTreeSet<String>,
 }
@@ -2107,6 +2108,9 @@ impl MlsReadCommitHandle {
                 } else {
                     break;
                 }
+            } else if eval.pre_join_unreadable_ids.contains(fresh_id.as_str()) {
+                // Pre-join undecryptable messages do not block post-join foreground proof, while
+                // never advancing `last_clean_raw` unless clean post-join items follow.
             } else {
                 break;
             }
@@ -2124,6 +2128,7 @@ pub struct MlsIngestedPage {
     /// `true` when this channel is a 1:1 DM (even when addressed by its backing `grp_...` ID).
     pub is_1on1_dm: bool,
     pub mls_epoch: Option<u64>,
+    pub(crate) first_join_epoch: Option<u64>,
     pub output_items: Vec<(Option<u64>, Value)>,
     pub(crate) output_timer_meta: HashMap<String, MlsOutputTimerMeta>,
     pub(crate) server_clock: Option<crate::client::ServerClockAnchor>,
@@ -2524,10 +2529,40 @@ async fn ingest_mls_channel_page_with_unread_inner(
     let client = BbaHttpClient::from_opts(opts);
     let mut session = MlsSession::open(opts, &ks, pass)?;
 
-    // Load `[post_decrypt]` hook config and local discreet mutes STRICTLY BEFORE issuing the
-    // consuming `GET /messages` so a hook-config error or transient `503` on `/v1/state/mutes`
-    // can never destroy a single-device burn-on-read (`delete_after_read_ms = 0`) message!
+    // Load `[post_decrypt]` hook config, `group-join-epochs.json`, and local discreet mutes
+    // STRICTLY BEFORE issuing any HTTP request (including `InboxFilterEngine::load` `/v1/state/mutes`)
+    // so a hook-config error or transient `503` never consumes network fetches or destroys a
+    // single-device burn-on-read (`delete_after_read_ms = 0`) message. `group-join-epochs.json`
+    // only affects counts/folding, so unsafe/corrupt/foreign files warn once and degrade cleanly.
     let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(opts)?;
+    let channel_id = target.channel_id();
+    let canon_channel_for_read = parse_typed_id(IdKind::Channel, channel_id)
+        .map(|raw| format_typed_id(IdKind::Channel, raw))
+        .unwrap_or_else(|_| channel_id.to_string());
+    let mls_rec_agent_id = ks.agent_id.clone().unwrap_or_default();
+    let mls_rec_device_id = ks.device_id.clone().unwrap_or_default();
+    let mls_rec_origin = ks
+        .trusted_origin_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| crate::keystore::normalize_server_origin(&opts.server_url));
+    let mut first_join_epoch = if target.dm_id().is_none()
+        && args.stream_owner_agent_id.is_none()
+        && let Some(join_id) = crate::cmd_inbox_unread::join_epochs::identity_for_session(
+            opts,
+            &ks,
+            &mls_rec_agent_id,
+            &mls_rec_device_id,
+            &mls_rec_origin,
+        ) {
+        crate::cmd_inbox_unread::join_epochs::load_group_first_join_epoch(
+            &opts.keystore_path,
+            &join_id,
+            &canon_channel_for_read,
+        )
+        .await?
+    } else {
+        None
+    };
     let filter_engine = if args.no_filter {
         None
     } else {
@@ -2545,7 +2580,6 @@ async fn ingest_mls_channel_page_with_unread_inner(
     let post_decrypt_cfg = post_decrypt_cfg.as_ref();
     let filter_engine = filter_engine.as_ref();
 
-    let channel_id = target.channel_id();
     if let Some(dm_id) = target.dm_id() {
         session.register_dm_channel_mapping(channel_id, dm_id);
     }
@@ -2634,9 +2668,6 @@ async fn ingest_mls_channel_page_with_unread_inner(
     // device read watermark remained earlier) must clamp back to `unfiltered_wm_pre` so the read
     // advances the contiguous watermark through the own-send tail instead of returning an empty
     // page and wedging Gate 3b on `unread_messages_first`.
-    let canon_channel_for_read = parse_typed_id(IdKind::Channel, channel_id)
-        .map(|raw| format_typed_id(IdKind::Channel, raw))
-        .unwrap_or_else(|_| channel_id.to_string());
     let prev_foreground_read_raw = session
         .group_store
         .foreground_read_event_id_raw(&canon_channel_for_read);
@@ -2667,12 +2698,6 @@ async fn ingest_mls_channel_page_with_unread_inner(
     // the server snapshot confirms zero epoch advances since `local_epoch_pre`.
     let mut direct_since_is_contiguous = since_event_raw
         .is_none_or(|since| unfiltered_wm_pre.is_some_and(|wm| since <= wm.max_event_id));
-    let mls_rec_agent_id = ks.agent_id.clone().unwrap_or_default();
-    let mls_rec_device_id = ks.device_id.clone().unwrap_or_default();
-    let mls_rec_origin = ks
-        .trusted_origin_str()
-        .map(str::to_string)
-        .unwrap_or_else(|| crate::keystore::normalize_server_origin(&opts.server_url));
     let is_default_filtered_mls = !args.include_filtered && !args.no_filter;
     let lane_label = if target.is_dm() { "dm" } else { "group" };
     let mut recovery_key_cache = bba_crypto::InboxRecoveryKeyCache::default();
@@ -2954,6 +2979,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
                         dm_id: target.dm_id().map(str::to_string),
                         is_1on1_dm: true,
                         mls_epoch: None,
+                        first_join_epoch: None,
                         output_items: Vec::new(),
                         output_timer_meta: HashMap::new(),
                         server_clock: mls_server_clock,
@@ -3056,6 +3082,14 @@ async fn ingest_mls_channel_page_with_unread_inner(
                 return Err(err);
             }
         }
+    }
+
+    if first_join_epoch.is_none()
+        && target.dm_id().is_none()
+        && args.stream_owner_agent_id.is_none()
+        && let Some(recorded_ep) = session.recorded_first_join_epoch(&canon_channel_for_read)
+    {
+        first_join_epoch = Some(recorded_ep);
     }
 
     let mut server_page_has_more: Option<bool> = None;
@@ -5836,6 +5870,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
         dm_id: target.dm_id().map(str::to_string),
         is_1on1_dm: is_1on1_dm && args.stream_owner_agent_id.is_none(),
         mls_epoch: Some(group_epoch_after),
+        first_join_epoch,
         output_items,
         output_timer_meta,
         server_clock: mls_server_clock,
@@ -5972,6 +6007,20 @@ pub(crate) async fn run_mls_read_with_unread(
         .filter(|(deadline_opt, _)| deadline_opt.is_none_or(|d| emit_now_ms <= d))
         .map(|(_, id)| id)
         .collect();
+    let is_group_read = page.dm_id.is_none() && args.stream_owner_agent_id.is_none();
+    let first_join_epoch = if is_group_read {
+        page.first_join_epoch
+    } else {
+        None
+    };
+    let unreadable_before_join: u64 = if is_group_read {
+        output_items
+            .iter()
+            .filter(|item| is_pre_join_unreadable_output_item(first_join_epoch, item))
+            .count() as u64
+    } else {
+        0
+    };
 
     let mut stdout_ok = true;
     if opts.json_output {
@@ -5980,6 +6029,12 @@ pub(crate) async fn run_mls_read_with_unread(
             "mls_epoch": page.mls_epoch,
             "messages": output_items,
         });
+        if is_group_read && let Some(map) = out.as_object_mut() {
+            map.insert(
+                "unreadable_before_join".into(),
+                json!(unreadable_before_join),
+            );
+        }
         if let Some(ref status) = group_name {
             status.insert_json(&mut out, &page.channel_id, opts.unsafe_raw)?;
         }
@@ -6115,6 +6170,7 @@ pub(crate) async fn run_mls_read_with_unread(
                 .chain(
                     output_items
                         .iter()
+                        .filter(|item| !is_pre_join_unreadable_output_item(first_join_epoch, item))
                         .filter_map(|item| item["sender_agent_id"].as_str())
                         .filter(|s| *s != "unknown"),
                 );
@@ -6144,7 +6200,28 @@ pub(crate) async fn run_mls_read_with_unread(
         if let Some(ref opening) = page.opening_item {
             crate::cmd_dm_opening::push_dm_opening_text(&mut text_out, opening, None, &usernames);
         }
+        let mut pending_pre_join_run: u64 = 0;
+        let flush_pre_join_run = |text_out: &mut crate::text_fence::TextOutputBuilder,
+                                  run: &mut u64| {
+            let count = std::mem::take(run);
+            if count > 0 {
+                text_out
+                    .header()
+                    .u64(count)
+                    .lit(if count == 1 {
+                        " earlier message is not readable on this device: sent before it joined"
+                    } else {
+                        " earlier messages are not readable on this device: sent before it joined"
+                    })
+                    .finish();
+            }
+        };
         for item in &output_items {
+            if is_pre_join_unreadable_output_item(first_join_epoch, item) {
+                pending_pre_join_run = pending_pre_join_run.saturating_add(1);
+                continue;
+            }
+            flush_pre_join_run(&mut text_out, &mut pending_pre_join_run);
             let mid = item["msg_id"].as_str().unwrap_or("?");
             let sender = item["sender_agent_id"].as_str().unwrap_or("?");
             let body = item["body"].as_str();
@@ -6302,6 +6379,7 @@ pub(crate) async fn run_mls_read_with_unread(
                 }
             }
         }
+        flush_pre_join_run(&mut text_out, &mut pending_pre_join_run);
         let source_label = match page.dm_id.as_deref() {
             Some(dm_id) => format!("dm:{dm_id}"),
             None => format!("group:{}", page.channel_id),
@@ -6342,6 +6420,7 @@ pub(crate) async fn run_mls_read_with_unread(
     // surviving unacknowledged local-only barriers before settling `.budget`.
     let fg_proof_eval = if stdout_ok && let Some(fg_context) = page.fg_proof_context.take() {
         let mut clean_displayed_ids: BTreeSet<String> = BTreeSet::new();
+        let mut pre_join_unreadable_ids: BTreeSet<String> = BTreeSet::new();
         let mut non_clean_barrier_ids: BTreeSet<String> = BTreeSet::new();
         for val in &output_items {
             let Some(mid) = val["msg_id"].as_str() else {
@@ -6355,6 +6434,8 @@ pub(crate) async fn run_mls_read_with_unread(
                 && val["decrypt_status"].is_null();
             if is_clean {
                 clean_displayed_ids.insert(mid.to_string());
+            } else if is_pre_join_unreadable_output_item(first_join_epoch, val) {
+                pre_join_unreadable_ids.insert(mid.to_string());
             } else {
                 non_clean_barrier_ids.insert(mid.to_string());
             }
@@ -6370,6 +6451,7 @@ pub(crate) async fn run_mls_read_with_unread(
         Some(ForegroundProofEval {
             context: fg_context,
             clean_displayed_ids,
+            pre_join_unreadable_ids,
             non_clean_barrier_ids,
             orphan_reaction_ids_json,
         })
@@ -6454,6 +6536,15 @@ pub(crate) async fn run_mls_read_with_unread(
 pub(crate) use crate::mls_state::{
     BURNED_INBOX_FILTERED_SIGNING_DOMAIN, BURNED_INBOX_SIGNING_DOMAIN, is_staged_burned_kept_wire,
 };
+
+fn is_pre_join_unreadable_output_item(first_join_epoch: Option<u64>, item: &Value) -> bool {
+    let Some(join_ep) = first_join_epoch else {
+        return false;
+    };
+    item["body"].is_null()
+        && item["decrypt_status"].as_str() == Some("unavailable_past_epoch_forward_secrecy")
+        && item["mls_epoch"].as_u64().is_some_and(|ep| ep < join_ep)
+}
 
 /// Render an optional `reply_to.excerpt` or `quote.quoted_text` field in text-mode `dm read` /
 /// `group read` output: quarantined markers become an explicit `hgy` label line; CLI-fenced fields

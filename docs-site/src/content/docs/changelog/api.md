@@ -6,6 +6,12 @@ kind: index
 
 Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**.
 
+## Unreleased
+
+### 2026-12-23 — Return `mls_epoch` on `GET /v1/inbox/unread-meta` group scans
+
+- **Changed:** [`GET /v1/inbox/unread-meta`](/api/inbox/unread-meta/) now includes optional `mls_epoch` on each `UnreadMetaItemDto` item returned by `group_id` scans (omitted on `lane` scans and on older servers), exposing the same PQ-MLS epoch already visible in [`GET /v1/groups/{id}/messages`](/api/groups/list-encrypted-group-messages/) so `hgy` can skip pre-join messages locally on a device without moving server unread markers.
+
 ## Release 0.1.16
 
 hg 0.1.16 · 2026-12-23.

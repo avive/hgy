@@ -22,9 +22,9 @@ use crate::mls_sync::MlsSession;
 use crate::stderr_out::{StderrLevel, emit_structured};
 use bba_proto::{
     AgentExportPageDto, DmListResponseDto, DmStatus, DmViewDto, EncryptedGroupMessageViewDto,
-    ExportGroupMembershipDto, GroupJoinRequestsResponseDto, IdKind,
-    PendingGroupInvitesResponseDto, PostPageDto, PostPageItemDto, UnreadMetaItemDto,
-    UnreadMetaPageDto, format_typed_id, parse_typed_id,
+    ExportGroupMembershipDto, GroupJoinRequestsResponseDto, IdKind, PendingGroupInvitesResponseDto,
+    PostPageDto, PostPageItemDto, UnreadMetaItemDto, UnreadMetaPageDto, format_typed_id,
+    parse_typed_id,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -2069,6 +2069,12 @@ pub(crate) async fn run_unread_scan(
         })
     };
 
+    let group_join_epochs = crate::cmd_inbox_unread::join_epochs::load_group_join_epochs(
+        &opts.keystore_path,
+        &identity,
+    )
+    .await?;
+
     let mut local_silent_boost_max_id_by_group: BTreeMap<String, String> = BTreeMap::new();
     if include_silent {
         let mut eligible_max_raw_by_group: BTreeMap<String, (u64, String)> = BTreeMap::new();
@@ -2077,6 +2083,7 @@ pub(crate) async fn run_unread_scan(
                 if !active_group_ids.contains(chn) {
                     continue;
                 }
+                let first_join_epoch = group_join_epochs.get(chn).copied();
                 let marker = state.groups.get(chn);
                 for entry in entries {
                     if crate::mls_state::is_staged_burned_pending_entry(entry)
@@ -2090,7 +2097,8 @@ pub(crate) async fn run_unread_scan(
                     ) else {
                         continue;
                     };
-                    if !dto.silent
+                    if first_join_epoch.is_some_and(|fe| dto.mls_epoch < fe)
+                        || !dto.silent
                         || !crate::mls_chat::is_timer_mls_message(&dto)
                         || crate::mls_state::is_kept_pending_entry_expired(
                             entry,
@@ -2195,6 +2203,7 @@ pub(crate) async fn run_unread_scan(
 
     for m in to_scan {
         let grp_id = &m.group_id;
+        let first_join_epoch = group_join_epochs.get(grp_id).copied();
         report.ack_plan.scanned_group_ids.insert(grp_id.clone());
         if let Some(boost_max_id) = local_silent_boost_max_id_by_group.get(grp_id) {
             report
@@ -2205,7 +2214,12 @@ pub(crate) async fn run_unread_scan(
 
         let (fetch_since, default_invalidated) =
             state.groups.get(grp_id).map_or((None, false), |g| {
-                g.effective_fetch_since(is_default_mode, &mute_snap, now_ms)
+                g.effective_fetch_since_for_group(
+                    is_default_mode,
+                    &mute_snap,
+                    first_join_epoch,
+                    now_ms,
+                )
             });
 
         let (group_items, group_has_more, grp_server_now_ms) = match fetch_group_unread_meta_pages(
@@ -2311,6 +2325,7 @@ pub(crate) async fn run_unread_scan(
                                 topic_slug: dto.topic,
                                 disappearing: is_timer.then_some(true),
                                 burn_on_read: is_burn_on_read.then_some(true),
+                                mls_epoch: Some(dto.mls_epoch),
                             },
                             local_decrypted_plain: Some(plain),
                             local_retirable: !hook_deferred && surface_c1,
@@ -2364,6 +2379,7 @@ pub(crate) async fn run_unread_scan(
                             topic_slug: dto.topic,
                             disappearing: is_timer.then_some(true),
                             burn_on_read: is_burn_on_read.then_some(true),
+                            mls_epoch: Some(dto.mls_epoch),
                         },
                         local_decrypted_plain: None,
                         local_retirable: false,
@@ -2422,6 +2438,7 @@ pub(crate) async fn run_unread_scan(
                                     .then_some(true),
                                 burn_on_read: (rec.wire.delete_after_read_ms == Some(0))
                                     .then_some(true),
+                                mls_epoch: Some(rec.wire.mls_epoch),
                             },
                             local_decrypted_plain: Some(rec.raw_payload_bytes.clone()),
                             local_retirable: false,
@@ -2447,7 +2464,22 @@ pub(crate) async fn run_unread_scan(
             .and_then(event_id_raw)
             .unwrap_or(0);
         let grp_fetch_raw = fetch_since.as_deref().and_then(event_id_raw).unwrap_or(0);
-        let grp_fetched_past_read_gap = grp_fetch_raw > grp_read_raw;
+        let pre_join_covered_raw = if is_default_mode {
+            grp_marker
+                .default_skipped_pre_join_through
+                .as_deref()
+                .and_then(event_id_raw)
+                .filter(|_| {
+                    grp_marker
+                        .default_skipped_pre_join_epoch
+                        .is_some_and(|saved_ep| first_join_epoch.is_some_and(|cur| cur >= saved_ep))
+                })
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let grp_fetched_past_read_gap =
+            grp_fetch_raw > grp_read_raw && grp_fetch_raw > pre_join_covered_raw;
 
         let mut unread_count = 0usize;
         let mut first_unread_id: Option<String> = None;
@@ -2460,10 +2492,14 @@ pub(crate) async fn run_unread_scan(
             invalidate_default: default_invalidated,
             ..StreamCompaction::default()
         };
-        let mut compact_blocked =
-            grp_fetched_past_read_gap || recovery_load_failed || mls_state_load_failed;
+        let mut compact_blocked = grp_read_raw < pre_join_covered_raw
+            || grp_fetched_past_read_gap
+            || recovery_load_failed
+            || mls_state_load_failed;
         let mut default_compact_blocked = recovery_load_failed || mls_state_load_failed;
         let mut default_ack_blocked = recovery_load_failed || mls_state_load_failed;
+        let mut default_crossed_non_prejoin =
+            grp_fetched_past_read_gap || recovery_load_failed || mls_state_load_failed;
         let mut skipped_silent_unacked = false;
         let mut retire_group_silent_ids: Vec<String> = Vec::new();
 
@@ -2481,6 +2517,7 @@ pub(crate) async fn run_unread_scan(
                 compact_blocked = true;
                 default_compact_blocked = true;
                 default_ack_blocked = true;
+                default_crossed_non_prejoin = true;
             }
             if grp_marker.is_acked(&item.event_id) {
                 if !compact_blocked {
@@ -2494,6 +2531,20 @@ pub(crate) async fn run_unread_scan(
                         compaction.default_read_through.as_deref(),
                         Some(&item.event_id),
                     );
+                    if compact_blocked
+                        && !default_crossed_non_prejoin
+                        && let Some(join_ep) = first_join_epoch
+                    {
+                        compaction.default_pre_join_through = pick_higher_event_id(
+                            compaction.default_pre_join_through.as_deref(),
+                            Some(&item.event_id),
+                        );
+                        compaction.default_pre_join_epoch = Some(
+                            compaction
+                                .default_pre_join_epoch
+                                .map_or(join_ep, |e| e.min(join_ep)),
+                        );
+                    }
                 }
                 if !grp_gap && unread_count > 0 {
                     grp_delta.advance_contiguous_only(&item.event_id);
@@ -2517,9 +2568,54 @@ pub(crate) async fn run_unread_scan(
                         compaction.default_read_through.as_deref(),
                         Some(&item.event_id),
                     );
+                    if compact_blocked
+                        && !default_crossed_non_prejoin
+                        && let Some(join_ep) = first_join_epoch
+                    {
+                        compaction.default_pre_join_through = pick_higher_event_id(
+                            compaction.default_pre_join_through.as_deref(),
+                            Some(&item.event_id),
+                        );
+                        compaction.default_pre_join_epoch = Some(
+                            compaction
+                                .default_pre_join_epoch
+                                .map_or(join_ep, |e| e.min(join_ep)),
+                        );
+                    }
                 }
                 if !grp_gap && unread_count > 0 {
                     grp_delta.advance_contiguous_only(&item.event_id);
+                }
+                if is_default_mode && !default_ack_blocked && unread_count > 0 {
+                    grp_delta.advance_default_contiguous_only(&item.event_id);
+                }
+                continue;
+            }
+            if let Some(join_ep) = first_join_epoch
+                && item.mls_epoch.is_some_and(|ep| ep < join_ep)
+            {
+                // Messages sent under an MLS epoch before this device first joined the group
+                // cannot be decrypted on this device. Leave them out of its local unread count
+                // without moving explicit `read_event_id` or shared server markers on a prefix
+                // scan; only silent, muted, or local hidden barriers force sparse acks, so acking
+                // a subsequent shown post-join message still advances `read_event_id` contiguously.
+                compact_blocked = true;
+                if is_default_mode && !default_compact_blocked {
+                    compaction.default_read_through = pick_higher_event_id(
+                        compaction.default_read_through.as_deref(),
+                        Some(&item.event_id),
+                    );
+                    if !default_crossed_non_prejoin {
+                        compaction.default_pre_join_through = pick_higher_event_id(
+                            compaction.default_pre_join_through.as_deref(),
+                            Some(&item.event_id),
+                        );
+                        compaction.default_pre_join_epoch = Some(
+                            compaction
+                                .default_pre_join_epoch
+                                .map_or(join_ep, |e| e.min(join_ep)),
+                        );
+                    }
                 }
                 if is_default_mode && !default_ack_blocked && unread_count > 0 {
                     grp_delta.advance_default_contiguous_only(&item.event_id);
@@ -2531,6 +2627,7 @@ pub(crate) async fn run_unread_scan(
                 // mode: NEVER extend unread counts/proof, ALWAYS block strict `read_event_id`.
                 compact_blocked = true;
                 grp_gap = true;
+                default_crossed_non_prejoin = true;
                 if candidate.barrier_is_silent {
                     skipped_silent_unacked = true;
                 }
@@ -2541,6 +2638,9 @@ pub(crate) async fn run_unread_scan(
                             compaction.default_read_through.as_deref(),
                             Some(&item.event_id),
                         );
+                        compaction.default_crossed_non_prejoin = true;
+                        compaction.default_pre_join_through = None;
+                        compaction.default_pre_join_epoch = None;
                         if candidate.barrier_is_filtered {
                             compaction.default_crossed_muted = true;
                         }
@@ -2561,12 +2661,16 @@ pub(crate) async fn run_unread_scan(
                 skipped_silent_unacked = true;
                 compact_blocked = true;
                 grp_gap = true;
+                default_crossed_non_prejoin = true;
                 if is_default_mode {
                     if !default_compact_blocked {
                         compaction.default_read_through = pick_higher_event_id(
                             compaction.default_read_through.as_deref(),
                             Some(&item.event_id),
                         );
+                        compaction.default_crossed_non_prejoin = true;
+                        compaction.default_pre_join_through = None;
+                        compaction.default_pre_join_epoch = None;
                     }
                     if !default_ack_blocked && unread_count > 0 {
                         grp_delta.advance_default_contiguous_only(&item.event_id);
@@ -2584,12 +2688,16 @@ pub(crate) async fn run_unread_scan(
             if local_muted {
                 compact_blocked = true;
                 grp_gap = true;
+                default_crossed_non_prejoin = true;
                 if is_default_mode {
                     if !default_compact_blocked {
                         compaction.default_read_through = pick_higher_event_id(
                             compaction.default_read_through.as_deref(),
                             Some(&item.event_id),
                         );
+                        compaction.default_crossed_non_prejoin = true;
+                        compaction.default_pre_join_through = None;
+                        compaction.default_pre_join_epoch = None;
                         compaction.default_crossed_muted = true;
                     }
                     if !default_ack_blocked && unread_count > 0 {

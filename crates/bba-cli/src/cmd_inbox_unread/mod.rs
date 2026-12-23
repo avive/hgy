@@ -7,6 +7,7 @@
 //! `hgy dm read`, `hgy group read`, `hgy inbox`, and `hgy following` never advance markers
 //! automatically.
 
+pub(crate) mod join_epochs;
 pub(crate) mod scan;
 pub(crate) mod state;
 pub(crate) mod wait;
@@ -262,7 +263,9 @@ pub(crate) async fn run_inbox_unread(
     Ok(())
 }
 
-fn is_retirable_silent_pending_entry(entry: &crate::mls_state::PersistedPendingUndecryptedMessage) -> bool {
+fn is_retirable_silent_pending_entry(
+    entry: &crate::mls_state::PersistedPendingUndecryptedMessage,
+) -> bool {
     !crate::mls_state::is_staged_burned_pending_entry(entry)
         && !crate::mls_state::is_past_gen_unreadable_pending_entry(entry)
         && !entry.hook_deferred

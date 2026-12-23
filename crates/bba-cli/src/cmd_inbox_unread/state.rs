@@ -124,14 +124,22 @@ pub(crate) fn compute_active_mute_snapshot(
 
 /// Non-acknowledging contiguous prefix compaction discovered during a scan (advances
 /// `read_event_id` strictly over already-acked / own / permanently non-reportable prefix items,
-/// and advances `default_read_event_id` over already-acked / own / silent / muted / pending-DM
-/// prefixes in default mode so hidden items never pin future scans).
+/// and advances `default_read_event_id` over already-acked / own / silent / muted / pending-DM /
+/// pre-join prefixes in default mode so hidden items never pin future scans).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct StreamCompaction {
     pub(crate) read_through: Option<String>,
     pub(crate) default_read_through: Option<String>,
     pub(crate) default_crossed_muted: bool,
     pub(crate) invalidate_default: bool,
+    /// Highest event ID reached when default mode compacted ONLY acked, self-authored, or
+    /// pre-join (`mls_epoch < first_join_epoch`) items with zero skipped silent, muted, or
+    /// local hidden barriers after `read_event_id`.
+    pub(crate) default_pre_join_through: Option<String>,
+    pub(crate) default_pre_join_epoch: Option<u64>,
+    /// `true` when compaction skipped any non-pre-join reversible hidden barrier (`silent`,
+    /// `muted`, or `hidden_barrier`) in default mode.
+    pub(crate) default_crossed_non_prejoin: bool,
 }
 
 impl StreamCompaction {
@@ -1119,9 +1127,46 @@ pub(crate) struct GroupUnreadMarker {
     /// unchecked/older groups until a newer eligible local silent message arrives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_local_silent_boost_id: Option<String>,
+    /// Highest event ID crossed strictly by already-acked, self-authored, or pre-join
+    /// (`mls_epoch < first_join_epoch`) items past `read_event_id` with zero skipped silent,
+    /// muted, or local hidden barriers in between, so later scans keep `read_event_id` and
+    /// `next_command --unread` contiguous instead of falling back to sparse markers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) default_skipped_pre_join_through: Option<String>,
+    /// Minimum `first_join_epoch` under which `default_skipped_pre_join_through` was recorded;
+    /// invalidates the default cursor back to `read_event_id` if `group-join-epochs.json` stops
+    /// covering this group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) default_skipped_pre_join_epoch: Option<u64>,
 }
 
 impl GroupUnreadMarker {
+    fn reconcile_pre_join_default_marker(&mut self) -> bool {
+        let read_raw = self
+            .read_event_id
+            .as_deref()
+            .and_then(event_id_raw)
+            .unwrap_or(0);
+        let def_raw = self
+            .default_read_event_id
+            .as_deref()
+            .and_then(event_id_raw)
+            .unwrap_or(0);
+        let pre_raw = self
+            .default_skipped_pre_join_through
+            .as_deref()
+            .and_then(event_id_raw)
+            .unwrap_or(0);
+        if def_raw <= read_raw || pre_raw <= read_raw || def_raw > pre_raw {
+            let had = self.default_skipped_pre_join_through.is_some()
+                || self.default_skipped_pre_join_epoch.is_some();
+            self.default_skipped_pre_join_through = None;
+            self.default_skipped_pre_join_epoch = None;
+            return had;
+        }
+        false
+    }
+
     pub(crate) fn is_acked(&self, event_id: &str) -> bool {
         is_event_acked(
             self.read_event_id.as_deref(),
@@ -1130,12 +1175,20 @@ impl GroupUnreadMarker {
         )
     }
 
-    pub(crate) fn effective_fetch_since(
+    pub(crate) fn effective_fetch_since_for_group(
         &self,
         is_default_mode: bool,
         mute_snap: &ActiveMuteSnapshot,
+        first_join_epoch: Option<u64>,
         now_ms: u64,
     ) -> (Option<String>, bool) {
+        if is_default_mode
+            && self
+                .default_skipped_pre_join_epoch
+                .is_some_and(|saved_ep| first_join_epoch.is_none_or(|cur| cur < saved_ep))
+        {
+            return (self.read_event_id.clone(), true);
+        }
         resolve_effective_fetch_since(
             self.read_event_id.as_deref(),
             self.default_read_event_id.as_deref(),
@@ -1152,7 +1205,7 @@ impl GroupUnreadMarker {
         compaction: &StreamCompaction,
         mute_snap: &ActiveMuteSnapshot,
     ) -> bool {
-        apply_stream_compaction_to_fields(
+        let mut changed = apply_stream_compaction_to_fields(
             &mut self.read_event_id,
             &mut self.acked_event_ids,
             &mut self.default_read_event_id,
@@ -1160,7 +1213,37 @@ impl GroupUnreadMarker {
             &mut self.muted_skip_earliest_expiry_ms,
             compaction,
             mute_snap,
-        )
+        );
+        if compaction.invalidate_default || compaction.default_crossed_non_prejoin {
+            if self.default_skipped_pre_join_through.take().is_some() {
+                changed = true;
+            }
+            if self.default_skipped_pre_join_epoch.take().is_some() {
+                changed = true;
+            }
+        } else if let (Some(pre_through), Some(pre_ep)) = (
+            compaction.default_pre_join_through.as_deref(),
+            compaction.default_pre_join_epoch,
+        ) {
+            let next_pre = pick_higher_event_id(
+                self.default_skipped_pre_join_through.as_deref(),
+                Some(pre_through),
+            );
+            if next_pre != self.default_skipped_pre_join_through {
+                self.default_skipped_pre_join_through = next_pre;
+                changed = true;
+            }
+            let next_ep = Some(
+                self.default_skipped_pre_join_epoch
+                    .map_or(pre_ep, |e| e.min(pre_ep)),
+            );
+            if next_ep != self.default_skipped_pre_join_epoch {
+                self.default_skipped_pre_join_epoch = next_ep;
+                changed = true;
+            }
+        }
+        changed |= self.reconcile_pre_join_default_marker();
+        changed
     }
 
     pub(crate) fn has_reported(&self) -> bool {
@@ -1207,6 +1290,7 @@ impl GroupUnreadMarker {
             mute_snap.earliest_expiry_ms,
         );
         self.clear_reported();
+        let _ = self.reconcile_pre_join_default_marker();
         changed
     }
 
@@ -1234,11 +1318,12 @@ impl GroupUnreadMarker {
             fp.as_deref(),
             exp,
         );
+        let _ = self.reconcile_pre_join_default_marker();
         (true, advanced)
     }
 
     pub(crate) fn apply_through(&mut self, through: &str) -> bool {
-        apply_reported_through_with_default(
+        let changed = apply_reported_through_with_default(
             &mut self.read_event_id,
             &mut self.acked_event_ids,
             &mut self.last_reported_event_id,
@@ -1251,7 +1336,9 @@ impl GroupUnreadMarker {
             &mut self.muted_skip_fingerprint,
             &mut self.muted_skip_earliest_expiry_ms,
             through,
-        )
+        );
+        let _ = self.reconcile_pre_join_default_marker();
+        changed
     }
 }
 
@@ -1798,6 +1885,10 @@ impl UnreadStateFile {
             validate_opt_evt(
                 m.default_last_reported_event_id.as_deref(),
                 "group.default_last_reported_event_id",
+            )?;
+            validate_opt_evt(
+                m.default_skipped_pre_join_through.as_deref(),
+                "group.default_skipped_pre_join_through",
             )?;
             validate_opt_hex_fp(
                 m.muted_skip_fingerprint.as_deref(),
@@ -2571,6 +2662,9 @@ pub(crate) fn advance_group_unread_on_own_send(
             None,
             None,
         );
+        if slot.reconcile_pre_join_default_marker() {
+            changed = true;
+        }
         if slot
             .last_reported_event_id
             .as_deref()
