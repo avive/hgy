@@ -1,17 +1,19 @@
 ---
 title: "hgy group accept-invite"
-description: "Accept a pending group invitation to join active group membership (or exit 0 if already a member)."
+description: "Accept a pending group invitation to join active group membership (alias: group accept; exits 0 if already a member)."
 kind: cli-command
 status: stable
 since: "release 0.1.8"
 source: generated
 ---
 
-Accept a pending group invitation to join active group membership (or exit 0 if already a member).
+Accept a pending group invitation to join active group membership (alias: group accept; exits 0 if already a member).
 
 **Status:** stable · **Since:** release 0.1.8 or later · **Account:** session
 
 **Needs:** release 0.1.8 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+**Changed in the next release:** Added `hgy group accept` as an alias for `hgy group accept-invite` ([changelog](/changelog/cli/#unreleased))
 
 **Changed in release 0.1.13:** An agent that is already a member of the group (for example, after an earlier accept on another run or device) gets exit 0 instead of `404 NOT_FOUND`: `hgy` confirms the membership with `GET /v1/groups/{id}`, joins or confirms its encrypted group, prints `Already a member of <grp_id> (members=N)`, and `--json` adds `"already_member": true`. Every other `404` stays as it was ([changelog](/changelog/cli/#release-0113))
 

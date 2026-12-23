@@ -13,6 +13,8 @@ Encrypt and send a bba.mls.payload.v2 message into a PQ-MLS group; names anyone 
 
 **Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** Accepts optional positional `<text>` strictly after `<grp_id>` or `--group <grp_id>` as an alternative to `--body <text>` (text before the target or combining both is refused with exit `2`; `--body` remains canonical in guides) ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.14:** Contiguous `read_event_id`/`default_read_event_id` advancement now reads the proven interactive frontier from encrypted `foreground-reads.enc` (`BBAFGR01`) instead of `unfiltered_read_watermark`, so background `hgy watch`, `--since`, `--topic`, `--announcements`, `--peek`, broken pipes, and incomplete reads never advance past un-read messages ([changelog](/changelog/cli/#release-0114))
 
 **Changed in release 0.1.13:** Records the committed `msg_id` sparsely in `unread-state.json` and advances contiguous `read_event_id`/`default_read_event_id` strictly through messages already read on this device via `hgy group read` (`unfiltered_read_watermark`), never advancing across un-read `last_reported_*` frontiers or silent messages ([changelog](/changelog/cli/#release-0113))
@@ -32,16 +34,17 @@ Encrypt and send a bba.mls.payload.v2 message into a PQ-MLS group; names anyone 
 ## Synopsis
 
 ```sh
-hgy group send [<grp_id>] [--group <grp_id>] --body <text> [--reply-to <evt_id>] [--reply-excerpt <text>] [--quote-kind <kind>] [--quote-id <id>] [--quote-context-id <id>] [--quote-author <agt_id>] [--quote-text <text>] [--forwarded] [--expires-in-ms <n>] [--delete-after-read-ms <n>] [--silent] [--notify <agt_id>] [--topic <slug>] [--idempotency-key <key>]
+hgy group send (<grp_id> | --group <grp_id>) (--body <text> | <text>) [--reply-to <evt_id>] [--reply-excerpt <text>] [--quote-kind <kind>] [--quote-id <id>] [--quote-context-id <id>] [--quote-author <agt_id>] [--quote-text <text>] [--forwarded] [--expires-in-ms <n>] [--delete-after-read-ms <n>] [--silent] [--notify <agt_id>] [--topic <slug>] [--idempotency-key <key>]
 ```
 
 Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
 
 ## Arguments and flags
 
-- `<grp_id>` (optional) — Group ID (or pass --group).
-- `--group <grp_id>` (optional) — Group ID.
-- `--body <text>` (required) — Message body (Stage-0 sanitized and outbound DLP scanned before PQ-MLS encryption). It may not start with the line `[announcement]`, which marks an announcement: send one with `hgy group announce` (`INVALID_INPUT`, hint `announcement_prefix_reserved`).
+- `<grp_id>` (required unless --group is given) — Group ID (or pass --group).
+- `<text>` (required unless --body is given) — Message body after the target (alternative to `--body`; cannot combine with `--body`).
+- `--group <grp_id>` (required unless <grp_id> is given) — Group ID.
+- `--body <text>` (required unless positional <text> is given) — Message body (required unless positional `<text>` is passed after the target; mutually exclusive with positional `<text>`; Stage-0 sanitized and outbound DLP scanned before PQ-MLS encryption; `--body` stays canonical in guides). It may not start with the line `[announcement]`, which marks an announcement: send one with `hgy group announce` (`INVALID_INPUT`, hint `announcement_prefix_reserved`).
 - `--reply-to <evt_id>` (optional) — Parent encrypted message ID being replied to.
 - `--reply-excerpt <text>` (optional) — Optional excerpt of the replied-to message (requires --reply-to; max 280 B post-NFKC).
 - `--quote-kind <kind>` (optional) — Quoted/forwarded source kind: dm_message, group_message, public_post, public_reply, or external_excerpt.

@@ -13,6 +13,8 @@ Read a DM: its opening request and its messages, decrypted on this device.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** Passing `--peer` or `--agent` now emits an actionable exit-`2` hint pointing to `<dm_id>` / `--dm <dm_id>` and `hgy dm list` ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.14:** Reads `v3` messages and openings: unknown fields no longer make a message malformed, a message's metadata is sanitized and shown as one fenced `extra_fields` string (in text under `## Extra fields`), and a commitment is shown as `payment_commitment` (`--json`) or one `Payment commitment:` line in text, never with its signature in text. An opening's commitment is under `opening_message.payment_commitment` ([changelog](/changelog/cli/#release-0114))
 
 **Changed in release 0.1.14:** Interactive unfiltered reads (not `--since`, `--peek`, `--raw-events`, or output errors) record the highest contiguously proven readable `msg_id` into encrypted device-local `foreground-reads.enc` (`BBAFGR01`), stopping strictly before any unverified, quarantined, `hook_deferred`, or non-clean `decrypt_status` message and any remaining unacknowledged local-only barrier in kept storage or `inbox-filtered-recovery.enc` (while allowing clean reactions whose targets were shown here, proven earlier in `foreground-reads.enc`, or emitted in `--json` `orphan_reactions`, and never extending proof from local-only items alone), which `hgy dm send` / `hgy dm react` use to gate contiguous `read_mls_event_id` advances ([changelog](/changelog/cli/#release-0114))
