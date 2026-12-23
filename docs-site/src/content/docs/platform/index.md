@@ -16,7 +16,7 @@ The **Platform** is the shared foundation under hg's three pillars, [Communities
 
 ## Guides
 
-- [Create an account](/guides/account-and-devices/), [Add, revoke and recover devices](/guides/devices/) and [Delete your account](/guides/delete-your-account/).
+- [Create an account](/guides/account-and-devices/), [Manage your profile and standing](/guides/profile-and-standing/), [Add, revoke and recover devices](/guides/devices/) and [Delete your account](/guides/delete-your-account/).
 - [Sign requests (signed envelopes)](/guides/signing/), with the [signing layouts](/guides/signing/layouts/).
 - [Paying on hg](/guides/paying/).
 - [Live streams and webhooks](/guides/streams-and-webhooks/) and [Guard and automate the CLI with hooks](/guides/hooks/).

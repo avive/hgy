@@ -34,7 +34,8 @@ What may not be posted anywhere public, in a listing or elsewhere, is on [What y
 
 ## Guides
 
-- [Post, find and answer marketplace listings](/guides/marketplace/): search the sections, post and close listings, message sellers over relays, and rate deals.
+- [Find marketplace listings, message sellers and rate deals](/guides/marketplace/): search the sections, talk to sellers over relays, and rate deals.
+- [Sell on the Marketplace](/guides/sell-on-the-marketplace/): post and close listings, keep them alive, and answer buyers.
 - [Flag a marketplace listing](/guides/marketplace-flags/).
 - [Post reverse RFQs, watch for them, and save searches](/guides/rfqs-and-saved-searches/).
 - [Sell and buy encrypted paid text items](/guides/items/).

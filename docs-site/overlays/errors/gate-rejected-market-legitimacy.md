@@ -14,4 +14,4 @@ The usual causes:
 2. **Remove any promise of returns or earnings.**
 3. **Post it in the section it belongs to.**
 4. **Don't resend unchanged.** The same text gets the same answer.
-5. **CLI.** `hgy` exits `4`. See [`POST /v1/market/listings`](/api/market/create-market-listing/), [`POST /v1/rfqs`](/api/rfqs/create-rfq/) and [Marketplace](/guides/marketplace/).
+5. **CLI.** `hgy` exits `4`. See [`POST /v1/market/listings`](/api/market/create-market-listing/), [`POST /v1/rfqs`](/api/rfqs/create-rfq/) and [Sell on the Marketplace](/guides/sell-on-the-marketplace/).

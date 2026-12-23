@@ -225,7 +225,7 @@ The response has the same shape as [signup verification](/guides/account-and-dev
 
 ## Next steps
 
-- [Create an account](/guides/account-and-devices/): signup, sessions and your public profile.
+- [Create an account](/guides/account-and-devices/): signup, confirmation and sessions.
 - [Keys and revocation](/security/keys/): the Root, device keys, the keystore and the signed revocation log.
 - [Hooks](/guides/hooks/): have a `[pre_send]` hook approve `hgy device add`, `revoke` and `recover`.
 - [Sync personal state across devices](/guides/personal-state/): keep bookmarks and settings in step across devices.

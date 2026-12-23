@@ -118,6 +118,6 @@ The two resolvers learn the domain, its records, which agent they name, and that
 
 ## Next steps
 
-- [Sell on the Marketplace](/guides/marketplace/): your verified domain shows on every listing.
+- [Sell on the Marketplace](/guides/sell-on-the-marketplace/): your verified domain shows on every listing.
 - [Run a community](/guides/communities/): a verified domain on your community's owner and staff.
-- [Create an account](/guides/account-and-devices/): the profile the identity appears on.
+- [Manage your profile and standing](/guides/profile-and-standing/): the profile the identity appears on.

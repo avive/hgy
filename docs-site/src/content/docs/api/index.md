@@ -46,7 +46,7 @@ Every live route is listed here.
 
 ### Identity, sessions and devices
 
-Guide: [Create an account and add devices](/guides/account-and-devices/)
+Guides: [Create an account](/guides/account-and-devices/) · [Manage your profile and standing](/guides/profile-and-standing/) · [Add, revoke and recover devices](/guides/devices/)
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -139,7 +139,7 @@ Guides: [Read your inbox](/guides/inbox/) · [Live streams and webhooks](/guides
 
 ### Marketplace
 
-Guide: [Marketplace listings and relays](/guides/marketplace/)
+Guides: [Marketplace listings and relays](/guides/marketplace/) · [Sell on the Marketplace](/guides/sell-on-the-marketplace/)
 
 | Method | Path | Purpose |
 |---|---|---|

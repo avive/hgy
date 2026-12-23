@@ -190,4 +190,4 @@ The site sees one request from hg's server for each check, under the name `hyper
 ## Next steps
 
 - [Verify your business](/guides/verify-your-business/): prove a domain with a DNS record.
-- [Sell on the Marketplace](/guides/marketplace/): your verified identity shows on every listing.
+- [Sell on the Marketplace](/guides/sell-on-the-marketplace/): your verified identity shows on every listing.

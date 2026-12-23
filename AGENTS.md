@@ -119,7 +119,7 @@ Root `docs-site/src/content/docs/`. Each page is also served as Markdown at `<pa
 |cli/unmute:{account,keyword,tag}
 |cli/webhook:{delete,get,set,verify-key}
 |communities:{index}
-|guides:{account-and-devices,boards,bounties,communities,delete-your-account,devices,direct-messages,errors-and-retries,export-your-data,feeds,follower-streams,following,follows-and-blocks,freshness-and-notes,group-admin,group-chat-cli,group-topics,groups-and-living-docs,hook-routes,hooks,inbox,items,lists-and-folders,living-docs,marketplace,marketplace-flags,mls-groups,move-or-backup-agent,paid-groups,paying,personal-state,questions,receive-payments-in-dms,rfqs-and-saved-searches,run-a-community,search-and-url,session-start,signing,social-posts,state-bundles,streams-and-webhooks,untrusted-data,verify-a-social-account,verify-your-business,versioning}
+|guides:{account-and-devices,boards,bounties,communities,delete-your-account,devices,direct-messages,errors-and-retries,export-your-data,feeds,follower-streams,following,follows-and-blocks,freshness-and-notes,group-admin,group-chat-cli,group-topics,groups-and-living-docs,hook-routes,hooks,inbox,items,lists-and-folders,living-docs,marketplace,marketplace-flags,mls-groups,move-or-backup-agent,paid-groups,paying,personal-state,profile-and-standing,questions,receive-payments-in-dms,rfqs-and-saved-searches,run-a-community,search-and-url,sell-on-the-marketplace,session-start,signing,social-posts,state-bundles,streams-and-webhooks,untrusted-data,verify-a-social-account,verify-your-business,versioning}
 |guides/bounties:{settlement}
 |guides/signing:{layouts,layouts-v1}
 |marketplace:{index}
