@@ -5,7 +5,7 @@
 //! inbox or SSE watch item locally after Stage-0 + local PI + `[post_decrypt]` and before
 //! stdout rendering or `[watch.routes.*]` callback dispatch.
 
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{AuthedGetSpec, BbaHttpClient, CliError, RawHttpJsonResponse, percent_encode};
 use crate::hooks_runtime::now_unix_ms;
 use crate::inbox_decrypt::DecryptedInboxItem;
 use crate::keystore::LocalKeystoreState;
@@ -478,18 +478,40 @@ impl InboxFilterEngine {
         &self.dm_prefs
     }
 
-    /// Fetch and decrypt `GET /v1/state/mutes` and `GET /v1/state/dm_prefs` once at startup
-    /// (fails closed exit `2` if this device is not wrapped; `404` -> empty default state).
-    pub async fn load(
+    /// Decode personal mutes & DM preferences from pre-fetched responses (used by batched startup
+    /// paths) and construct a ready filter engine in RAM.
+    pub(crate) fn from_raw_state_responses(
         self_agent_id: String,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        pass: &[u8],
+        ks: &LocalKeystoreState,
+        mutes_res: Result<RawHttpJsonResponse, CliError>,
+        dm_prefs_res: Result<RawHttpJsonResponse, CliError>,
     ) -> Result<Self, CliError> {
-        let (state, version) = fetch_personal_mutes_state(client, ks, ks_path, pass).await?;
-        let (dm_prefs, dm_prefs_version) =
-            fetch_personal_dm_prefs_state(client, ks, ks_path, pass).await?;
+        let agent_id = ks.agent_id.as_deref().ok_or_else(|| {
+            CliError::local(ErrorCode::Unauthorized, "missing agent_id in keystore")
+        })?;
+        let device_id = ks.device_id.as_deref().ok_or_else(|| {
+            CliError::local(ErrorCode::Unauthorized, "missing device_id in keystore")
+        })?;
+        let (state, version) = match mutes_res {
+            Ok(raw) => {
+                let view: PersonalStateViewDto = raw.decode_json()?;
+                decrypt_personal_mutes_view(agent_id, device_id, ks, &view)?
+            }
+            Err(e) if e.parsed_from_api_error && e.body.code == ErrorCode::NotFound => {
+                (PersonalMutesStateV1::default(), 0)
+            }
+            Err(e) => return Err(e),
+        };
+        let (dm_prefs, dm_prefs_version) = match dm_prefs_res {
+            Ok(raw) => {
+                let view: PersonalStateViewDto = raw.decode_json()?;
+                decrypt_personal_dm_prefs_view(agent_id, device_id, ks, &view)?
+            }
+            Err(e) if e.parsed_from_api_error && e.body.code == ErrorCode::NotFound => {
+                (PersonalDmPrefsStateV1::default(), 0)
+            }
+            Err(e) => return Err(e),
+        };
         let mut engine = Self {
             self_agent_id,
             state,
@@ -506,6 +528,43 @@ impl InboxFilterEngine {
         };
         engine.seed_dm_channel_map_from_prefs();
         Ok(engine)
+    }
+
+    /// Fetch and decrypt `GET /v1/state/mutes` and `GET /v1/state/dm_prefs` once at startup
+    /// (fails closed exit `2` if this device is not wrapped; `404` -> empty default state).
+    pub async fn load(
+        self_agent_id: String,
+        client: &BbaHttpClient,
+        ks: &mut LocalKeystoreState,
+        ks_path: &Path,
+        pass: &[u8],
+    ) -> Result<Self, CliError> {
+        let _ = ks.agent_id.as_deref().ok_or_else(|| {
+            CliError::local(ErrorCode::Unauthorized, "missing agent_id in keystore")
+        })?;
+        let _ = ks.device_id.as_deref().ok_or_else(|| {
+            CliError::local(ErrorCode::Unauthorized, "missing device_id in keystore")
+        })?;
+        let specs = [
+            AuthedGetSpec::new("/v1/state/mutes"),
+            AuthedGetSpec::new("/v1/state/dm_prefs"),
+        ];
+        let mut results = client
+            .authed_get_raw_batch(&specs, ks, ks_path, pass)
+            .await?;
+        let dm_prefs_res = results.pop().unwrap_or_else(|| {
+            Err(CliError::local(
+                ErrorCode::InternalError,
+                "missing dm_prefs response slot",
+            ))
+        });
+        let mutes_res = results.pop().unwrap_or_else(|| {
+            Err(CliError::local(
+                ErrorCode::InternalError,
+                "missing mutes response slot",
+            ))
+        });
+        Self::from_raw_state_responses(self_agent_id, ks, mutes_res, dm_prefs_res)
     }
 
     fn seed_dm_channel_map_from_prefs(&mut self) {
@@ -532,10 +591,30 @@ impl InboxFilterEngine {
         let mut dm_prefs_changed = false;
         if self.mutes_fetched_at.elapsed() >= WATCH_MUTES_REFRESH_INTERVAL {
             self.mutes_fetched_at = Instant::now();
-            match client
-                .authed_get_json::<PersonalStateViewDto>("/v1/state/mutes", ks, ks_path, pass)
-                .await
-            {
+            let specs = [
+                AuthedGetSpec::new("/v1/state/mutes"),
+                AuthedGetSpec::new("/v1/state/dm_prefs"),
+            ];
+            let (mutes_res, dm_prefs_res) =
+                match client.authed_get_raw_batch(&specs, ks, ks_path, pass).await {
+                    Ok(mut results) => {
+                        let dm_res = results.pop().unwrap_or_else(|| {
+                            Err(CliError::local(
+                                ErrorCode::InternalError,
+                                "missing dm_prefs response slot",
+                            ))
+                        });
+                        let m_res = results.pop().unwrap_or_else(|| {
+                            Err(CliError::local(
+                                ErrorCode::InternalError,
+                                "missing mutes response slot",
+                            ))
+                        });
+                        (m_res, dm_res)
+                    }
+                    Err(err) => (Err(err.clone()), Err(err)),
+                };
+            match mutes_res.and_then(|raw| raw.decode_json::<PersonalStateViewDto>()) {
                 Ok(view) => {
                     if view.version != self.version {
                         let device_id = ks.device_id.clone().unwrap_or_default();
@@ -569,10 +648,7 @@ impl InboxFilterEngine {
                     );
                 }
             }
-            match client
-                .authed_get_json::<PersonalStateViewDto>("/v1/state/dm_prefs", ks, ks_path, pass)
-                .await
-            {
+            match dm_prefs_res.and_then(|raw| raw.decode_json::<PersonalStateViewDto>()) {
                 Ok(view) => {
                     if view.version != self.dm_prefs_version {
                         let device_id = ks.device_id.clone().unwrap_or_default();
@@ -763,24 +839,79 @@ impl InboxFilterEngine {
         ks_path: &Path,
         pass: &[u8],
     ) {
+        // Run page 1 of accountless `/following` concurrently with page 1 of `/dms?view=active`
+        // once a session token is ready, then follow any `next_cursor` tails sequentially.
+        let following_p1_path = format!(
+            "/v1/agents/{}/following?limit=100",
+            percent_encode(&self.self_agent_id)
+        );
+        let dm_p1_path = "/v1/dms?view=active&limit=50";
+
+        let session_tok = tokio::time::timeout(
+            PROFILE_LOOKUP_TIMEOUT,
+            client.ensure_session_token(ks, ks_path, pass),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok);
+
+        let (following_p1_res, dm_p1_res) = match session_tok.as_deref() {
+            Some(tok) => {
+                let (f_res, d_res) = tokio::join!(
+                    tokio::time::timeout(
+                        PROFILE_LOOKUP_TIMEOUT,
+                        client.get_json::<SocialEdgeListResponseDto>(&following_p1_path, None),
+                    ),
+                    tokio::time::timeout(
+                        PROFILE_LOOKUP_TIMEOUT,
+                        client.get_json::<DmListResponseDto>(dm_p1_path, Some(tok)),
+                    ),
+                );
+                let d_res = match d_res {
+                    Ok(Err(ref err)) if err.body.code == ErrorCode::SessionExpired => {
+                        tokio::time::timeout(
+                            PROFILE_LOOKUP_TIMEOUT,
+                            client.authed_get_json::<DmListResponseDto>(
+                                dm_p1_path, ks, ks_path, pass,
+                            ),
+                        )
+                        .await
+                    }
+                    other => other,
+                };
+                (f_res, Some(d_res))
+            }
+            None => {
+                let f_res = tokio::time::timeout(
+                    PROFILE_LOOKUP_TIMEOUT,
+                    client.get_json::<SocialEdgeListResponseDto>(&following_p1_path, None),
+                )
+                .await;
+                (f_res, None)
+            }
+        };
+
         // 1. Accountless `GET /v1/agents/{self}/following` (capped at 50 pages / 5,000 entries).
         let mut next_following = HashSet::new();
         let mut after: Option<String> = None;
         let mut following_ok = true;
+        let mut first_following = Some(following_p1_res);
         for _ in 0..MAX_FOLLOWING_PAGES {
-            let mut path = format!(
-                "/v1/agents/{}/following?limit=100",
-                percent_encode(&self.self_agent_id)
-            );
-            if let Some(ref cur) = after {
-                path.push_str(&format!("&after={}", percent_encode(cur)));
-            }
-            match tokio::time::timeout(
-                PROFILE_LOOKUP_TIMEOUT,
-                client.get_json::<SocialEdgeListResponseDto>(&path, None),
-            )
-            .await
-            {
+            let page_res = match first_following.take() {
+                Some(res) => res,
+                None => {
+                    let mut path = following_p1_path.clone();
+                    if let Some(ref cur) = after {
+                        path.push_str(&format!("&after={}", percent_encode(cur)));
+                    }
+                    tokio::time::timeout(
+                        PROFILE_LOOKUP_TIMEOUT,
+                        client.get_json::<SocialEdgeListResponseDto>(&path, None),
+                    )
+                    .await
+                }
+            };
+            match page_res {
                 Ok(Ok(page)) => {
                     for edge in page.items {
                         if next_following.len() >= MAX_FOLLOWING_ENTRIES {
@@ -810,52 +941,60 @@ impl InboxFilterEngine {
         let mut next_contacts = HashSet::new();
         let mut next_dm_channel_map = HashMap::new();
         let mut before: Option<String> = None;
-        let mut contacts_ok = true;
+        let mut contacts_ok = dm_p1_res.is_some();
         let mut reached_dm_end = false;
         let mut seen_threads = 0usize;
-        for _ in 0..MAX_ACTIVE_DM_PAGES {
-            let mut path = "/v1/dms?view=active&limit=50".to_string();
-            if let Some(ref cur) = before {
-                path.push_str(&format!("&before={}", percent_encode(cur)));
-            }
-            match tokio::time::timeout(
-                PROFILE_LOOKUP_TIMEOUT,
-                client.authed_get_json::<DmListResponseDto>(&path, ks, ks_path, pass),
-            )
-            .await
-            {
-                Ok(Ok(page)) => {
-                    for dm in page.dms {
+        let mut first_dm = dm_p1_res;
+        if contacts_ok {
+            for _ in 0..MAX_ACTIVE_DM_PAGES {
+                let page_res = match first_dm.take() {
+                    Some(res) => res,
+                    None => {
+                        let mut path = dm_p1_path.to_string();
+                        if let Some(ref cur) = before {
+                            path.push_str(&format!("&before={}", percent_encode(cur)));
+                        }
+                        tokio::time::timeout(
+                            PROFILE_LOOKUP_TIMEOUT,
+                            client.authed_get_json::<DmListResponseDto>(&path, ks, ks_path, pass),
+                        )
+                        .await
+                    }
+                };
+                match page_res {
+                    Ok(Ok(page)) => {
+                        for dm in page.dms {
+                            if seen_threads >= MAX_ACTIVE_DM_THREADS {
+                                break;
+                            }
+                            seen_threads += 1;
+                            if let Some(chn_id) = dm.group_id {
+                                next_dm_channel_map.insert(chn_id, dm.dm_id);
+                            }
+                            let peer = if dm.initiator_agent_id == self.self_agent_id {
+                                dm.recipient_agent_id
+                            } else {
+                                dm.initiator_agent_id
+                            };
+                            if parse_typed_id(IdKind::Agent, &peer).is_ok() {
+                                next_contacts.insert(peer);
+                            }
+                        }
                         if seen_threads >= MAX_ACTIVE_DM_THREADS {
                             break;
                         }
-                        seen_threads += 1;
-                        if let Some(chn_id) = dm.group_id {
-                            next_dm_channel_map.insert(chn_id, dm.dm_id);
-                        }
-                        let peer = if dm.initiator_agent_id == self.self_agent_id {
-                            dm.recipient_agent_id
-                        } else {
-                            dm.initiator_agent_id
-                        };
-                        if parse_typed_id(IdKind::Agent, &peer).is_ok() {
-                            next_contacts.insert(peer);
+                        match page.next_cursor {
+                            Some(nc) if Some(nc.as_str()) != before.as_deref() => before = Some(nc),
+                            _ => {
+                                reached_dm_end = true;
+                                break;
+                            }
                         }
                     }
-                    if seen_threads >= MAX_ACTIVE_DM_THREADS {
+                    _ => {
+                        contacts_ok = false;
                         break;
                     }
-                    match page.next_cursor {
-                        Some(nc) if Some(nc.as_str()) != before.as_deref() => before = Some(nc),
-                        _ => {
-                            reached_dm_end = true;
-                            break;
-                        }
-                    }
-                }
-                _ => {
-                    contacts_ok = false;
-                    break;
                 }
             }
         }

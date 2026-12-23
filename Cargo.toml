@@ -54,6 +54,8 @@ http = "=1.6.0"
 http-body-util = "=0.1.5"
 hyper = { version = "=1.13.0", features = ["client", "http1", "http2"] }
 hyper-util = { version = "=0.1.21", features = ["client", "client-legacy", "client-proxy", "http1", "http2", "tokio"] }
+# Already present in open/Cargo.lock via hyper; pinned strictly for bba-cli PQ TLS+H2 test harnesses.
+h2 = "=0.4.21"
 tower-service = "=0.3.3"
 rustls = { version = "=0.23.46", default-features = false, features = [
     "aws_lc_rs",

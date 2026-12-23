@@ -262,6 +262,53 @@ pub(crate) async fn run_inbox_unread(
     Ok(())
 }
 
+fn is_retirable_silent_pending_entry(entry: &crate::mls_state::PersistedPendingUndecryptedMessage) -> bool {
+    !crate::mls_state::is_staged_burned_pending_entry(entry)
+        && !crate::mls_state::is_past_gen_unreadable_pending_entry(entry)
+        && !entry.hook_deferred
+        && entry.decrypted_plaintext.is_some()
+        && serde_json::from_slice::<EncryptedGroupMessageViewDto>(&entry.wire_dto_json)
+            .ok()
+            .is_some_and(|wire| wire.silent && crate::mls_chat::is_timer_mls_message(&wire))
+}
+
+fn drain_silent_recovery_with_cache(
+    opts: &GlobalOpts,
+    ks: &LocalKeystoreState,
+    pass: &[u8],
+    retire_recovered_ids: &[String],
+    key_cache: Option<&mut bba_crypto::InboxRecoveryKeyCache>,
+) {
+    if retire_recovered_ids.is_empty() {
+        return;
+    }
+    if let (Some(agent_id), Some(device_id)) = (ks.agent_id.as_deref(), ks.device_id.as_deref()) {
+        let trusted_origin = ks
+            .trusted_origin_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| crate::keystore::normalize_server_origin(&opts.server_url));
+        let rec_ctx = crate::inbox_recovery::InboxRecoveryContext {
+            keystore_path: &opts.keystore_path,
+            passphrase: pass,
+            agent_id,
+            device_id,
+            trusted_origin: &trusted_origin,
+            now_ms: crate::hooks_runtime::now_unix_ms(),
+        };
+        if let Err(err) = crate::inbox_recovery::drain_recovered_mls_messages_cached(
+            &rec_ctx,
+            retire_recovered_ids,
+            None,
+            key_cache,
+        ) {
+            crate::cli_eprintln!(
+                "warning: failed to retire acknowledged silent message(s) from local recovery: {}",
+                err.body.message
+            );
+        }
+    }
+}
+
 /// Retire already-decrypted, non-`hook_deferred` kept silent timer messages once an explicit
 /// `--include-silent --ack` or `inbox --ack` has persisted the updated unread markers and flushed
 /// stdout cleanly. Never removes `hook_deferred` or undecrypted rows or non-silent items.
@@ -283,21 +330,7 @@ fn retire_silent_kept_after_ack(
                             .pending_undecrypted_messages
                             .get(grp_id)
                             .and_then(|list| list.iter().find(|e| e.msg_id == *msg_id))
-                            .is_some_and(|entry| {
-                                !crate::mls_state::is_staged_burned_pending_entry(entry)
-                                    && !crate::mls_state::is_past_gen_unreadable_pending_entry(
-                                        entry,
-                                    )
-                                    && !entry.hook_deferred
-                                    && entry.decrypted_plaintext.is_some()
-                                    && serde_json::from_slice::<EncryptedGroupMessageViewDto>(
-                                        &entry.wire_dto_json,
-                                    )
-                                    .ok()
-                                    .is_some_and(|wire| {
-                                        wire.silent && crate::mls_chat::is_timer_mls_message(&wire)
-                                    })
-                            });
+                            .is_some_and(is_retirable_silent_pending_entry);
                         if eligible
                             && session
                                 .state
@@ -313,6 +346,7 @@ fn retire_silent_kept_after_ack(
                         err.body.message
                     );
                 }
+                // Drop `.bba-mls-state.lock` strictly before opening recovery locks below.
             }
             Ok(None) => {}
             Err(err) => {
@@ -323,29 +357,15 @@ fn retire_silent_kept_after_ack(
             }
         }
     }
-    if !retire_recovered_ids.is_empty()
-        && let (Some(agent_id), Some(device_id)) = (ks.agent_id.as_deref(), ks.device_id.as_deref())
-    {
-        let trusted_origin = ks
-            .trusted_origin_str()
-            .map(str::to_string)
-            .unwrap_or_else(|| crate::keystore::normalize_server_origin(&opts.server_url));
-        let rec_ctx = crate::inbox_recovery::InboxRecoveryContext {
-            keystore_path: &opts.keystore_path,
-            passphrase: pass,
-            agent_id,
-            device_id,
-            trusted_origin: &trusted_origin,
-            now_ms: crate::hooks_runtime::now_unix_ms(),
-        };
-        if let Err(err) =
-            crate::inbox_recovery::drain_recovered_mls_messages(&rec_ctx, retire_recovered_ids)
-        {
-            crate::cli_eprintln!(
-                "warning: failed to retire acknowledged silent message(s) from local recovery: {}",
-                err.body.message
-            );
-        }
+    if !retire_recovered_ids.is_empty() {
+        let mut rec_key_cache = bba_crypto::InboxRecoveryKeyCache::default();
+        drain_silent_recovery_with_cache(
+            opts,
+            ks,
+            pass,
+            retire_recovered_ids,
+            Some(&mut rec_key_cache),
+        );
     }
 }
 
@@ -362,34 +382,37 @@ fn retire_acked_silent_kept_for_markers(
     if acked_markers.is_empty() {
         return;
     }
-    let mut retire_by_group: BTreeMap<String, Vec<String>> = BTreeMap::new();
     match crate::mls_sync::MlsSession::open_if_exists(opts, ks, pass) {
-        Ok(Some(session)) => {
+        Ok(Some(mut session)) => {
+            let mut retire_ids: Vec<(String, String)> = Vec::new();
             for (grp_id, (read_id, acked_ids)) in acked_markers {
                 let Some(entries) = session.state.pending_undecrypted_messages.get(grp_id) else {
                     continue;
                 };
                 for entry in entries {
-                    if !crate::mls_state::is_staged_burned_pending_entry(entry)
-                        && !crate::mls_state::is_past_gen_unreadable_pending_entry(entry)
-                        && !entry.hook_deferred
-                        && entry.decrypted_plaintext.is_some()
-                        && is_event_acked(read_id.as_deref(), acked_ids, &entry.msg_id)
-                        && serde_json::from_slice::<EncryptedGroupMessageViewDto>(
-                            &entry.wire_dto_json,
-                        )
-                        .ok()
-                        .is_some_and(|wire| {
-                            wire.silent && crate::mls_chat::is_timer_mls_message(&wire)
-                        })
+                    if is_event_acked(read_id.as_deref(), acked_ids, &entry.msg_id)
+                        && is_retirable_silent_pending_entry(entry)
                     {
-                        retire_by_group
-                            .entry(grp_id.clone())
-                            .or_default()
-                            .push(entry.msg_id.clone());
+                        retire_ids.push((grp_id.clone(), entry.msg_id.clone()));
                     }
                 }
             }
+            let mut mutated = false;
+            for (grp_id, msg_id) in retire_ids {
+                if session
+                    .state
+                    .remove_pending_undecrypted_message(&grp_id, &msg_id)
+                {
+                    mutated = true;
+                }
+            }
+            if mutated && let Err(err) = session.save_core_only(pass) {
+                crate::cli_eprintln!(
+                    "warning: failed to retire acknowledged silent message(s) from kept set: {}",
+                    err.body.message
+                );
+            }
+            // Drop `session` (releasing `.bba-mls-state.lock`) before acquiring `.bba-inbox-recovery.lock`.
         }
         Ok(None) => {}
         Err(err) => {
@@ -399,7 +422,6 @@ fn retire_acked_silent_kept_for_markers(
             );
         }
     }
-    let mut retire_recovered_ids: Vec<String> = Vec::new();
     if crate::inbox_recovery::resolve_inbox_recovery_paths(&opts.keystore_path)
         .0
         .exists()
@@ -417,9 +439,12 @@ fn retire_acked_silent_kept_for_markers(
             trusted_origin: &trusted_origin,
             now_ms: crate::hooks_runtime::now_unix_ms(),
         };
-        if let Ok(all_rec) =
-            crate::inbox_recovery::load_all_recovered_mls_entries_read_only(&rec_ctx, None)
-        {
+        let mut rec_key_cache = bba_crypto::InboxRecoveryKeyCache::default();
+        if let Ok(all_rec) = crate::inbox_recovery::load_all_recovered_mls_entries_read_only(
+            &rec_ctx,
+            Some(&mut rec_key_cache),
+        ) {
+            let mut retire_recovered_ids: Vec<String> = Vec::new();
             for rec in all_rec {
                 if let Some((read_id, acked_ids)) = acked_markers.get(&rec.channel_id)
                     && rec.wire.silent
@@ -429,10 +454,16 @@ fn retire_acked_silent_kept_for_markers(
                     retire_recovered_ids.push(rec.wire.msg_id.clone());
                 }
             }
+            if !retire_recovered_ids.is_empty() {
+                drain_silent_recovery_with_cache(
+                    opts,
+                    ks,
+                    pass,
+                    &retire_recovered_ids,
+                    Some(&mut rec_key_cache),
+                );
+            }
         }
-    }
-    if !retire_by_group.is_empty() || !retire_recovered_ids.is_empty() {
-        retire_silent_kept_after_ack(opts, ks, pass, &retire_by_group, &retire_recovered_ids);
     }
 }
 

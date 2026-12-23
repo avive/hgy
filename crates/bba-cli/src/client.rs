@@ -33,6 +33,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(crate) const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// Bounded client-side fan-out for concurrent read-only GET batches over the pooled transport.
+pub(crate) const MAX_CONCURRENT_HTTP_REQUESTS: usize = 4;
 /// `User-Agent` on every request `hgy` sends to hg: the release and nothing else, no operating
 /// system or machine name (docs/server-logging-spec.md §7.6). hyper's legacy `Client` has no
 /// default headers, so each request builder sets it. Requests to the owner's own hooks carry none.
@@ -3505,6 +3507,77 @@ impl BbaHttpClient {
         .map(|(parsed, _, headers, clock)| (parsed, headers, clock))
     }
 
+    /// Execute a batch of read-only authenticated `GET` requests concurrently (bounded to
+    /// [`MAX_CONCURRENT_HTTP_REQUESTS`]), acquiring a session token once up front and performing at
+    /// most one shared device session refresh if any request returns [`ErrorCode::SessionExpired`].
+    pub(crate) async fn authed_get_raw_batch(
+        &self,
+        specs: &[AuthedGetSpec<'_>],
+        ks: &mut LocalKeystoreState,
+        ks_path: &Path,
+        passphrase: &[u8],
+    ) -> Result<Vec<Result<RawHttpJsonResponse, CliError>>, CliError> {
+        if specs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let token = self.ensure_session(ks, ks_path, passphrase).await?;
+        let mut results = run_bounded_concurrent(
+            MAX_CONCURRENT_HTTP_REQUESTS,
+            specs.iter().map(|spec| {
+                self.request_raw_bytes_with_status_internal(
+                    Method::GET,
+                    spec.path_and_query,
+                    None,
+                    Some(token.as_str()),
+                    &[],
+                    spec.max_response_bytes,
+                    false,
+                )
+            }),
+        )
+        .await;
+
+        let expired_indices: Vec<usize> = results
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, res)| {
+                res.as_ref()
+                    .err()
+                    .filter(|err| err.body.code == ErrorCode::SessionExpired)
+                    .map(|_| idx)
+            })
+            .collect();
+        if !expired_indices.is_empty() {
+            ks.clear_session();
+            let fresh = self
+                .authenticate_device_session(ks, ks_path, passphrase)
+                .await?;
+            let retry_results = run_bounded_concurrent(
+                MAX_CONCURRENT_HTTP_REQUESTS,
+                expired_indices.iter().filter_map(|&idx| {
+                    specs.get(idx).map(|spec| {
+                        self.request_raw_bytes_with_status_internal(
+                            Method::GET,
+                            spec.path_and_query,
+                            None,
+                            Some(fresh.as_str()),
+                            &[],
+                            spec.max_response_bytes,
+                            false,
+                        )
+                    })
+                }),
+            )
+            .await;
+            for (idx, res) in expired_indices.into_iter().zip(retry_results) {
+                if let Some(slot) = results.get_mut(idx) {
+                    *slot = res;
+                }
+            }
+        }
+        Ok(results)
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "single choke-point enforcing transport policy, unauthenticated DLP, and accountless origin pre_send hooks before HTTP dispatch"
@@ -3519,6 +3592,35 @@ impl BbaHttpClient {
         max_response_bytes: usize,
         skip_accountless_hook: bool,
     ) -> Result<(T, StatusCode, HeaderMap, Option<ServerClockAnchor>), CliError> {
+        let raw = self
+            .request_raw_bytes_with_status_internal(
+                method,
+                path_and_query,
+                raw_body,
+                bearer,
+                extra_headers,
+                max_response_bytes,
+                skip_accountless_hook,
+            )
+            .await?;
+        let parsed: T = raw.decode_json()?;
+        Ok((parsed, raw.status, raw.headers, raw.server_clock))
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "single choke-point enforcing transport policy, unauthenticated DLP, and accountless origin pre_send hooks before HTTP dispatch"
+    )]
+    async fn request_raw_bytes_with_status_internal(
+        &self,
+        method: Method,
+        path_and_query: &str,
+        raw_body: Option<&[u8]>,
+        bearer: Option<&str>,
+        extra_headers: &[(&str, &str)],
+        max_response_bytes: usize,
+        skip_accountless_hook: bool,
+    ) -> Result<RawHttpJsonResponse, CliError> {
         let canonical_origin = self.validate_transport_policy()?;
         if bearer.is_none() {
             bba_safety::scan_outbound_dlp(path_and_query)?;
@@ -3659,32 +3761,130 @@ impl BbaHttpClient {
             return Err(fallback);
         }
 
-        if status == StatusCode::NO_CONTENT {
-            let parsed = serde_json::from_str("null").map_err(|e| {
+        Ok(RawHttpJsonResponse {
+            status,
+            headers: resp_headers,
+            server_clock,
+            bytes,
+            request_id,
+        })
+    }
+}
+
+/// Specification for one read-only authenticated `GET` inside [`BbaHttpClient::authed_get_raw_batch`].
+pub(crate) struct AuthedGetSpec<'a> {
+    pub(crate) path_and_query: &'a str,
+    pub(crate) max_response_bytes: usize,
+}
+
+impl<'a> AuthedGetSpec<'a> {
+    pub(crate) fn new(path_and_query: &'a str) -> Self {
+        Self {
+            path_and_query,
+            max_response_bytes: MAX_RESPONSE_BYTES,
+        }
+    }
+}
+
+/// Decodable HTTP JSON response payload with its header-arrival [`ServerClockAnchor`], preserving
+/// the exact JSON-decode and `X-Request-Id` error contract of single-request helpers.
+pub(crate) struct RawHttpJsonResponse {
+    pub(crate) status: StatusCode,
+    pub(crate) headers: HeaderMap,
+    pub(crate) server_clock: Option<ServerClockAnchor>,
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) request_id: Option<String>,
+}
+
+impl RawHttpJsonResponse {
+    pub(crate) fn decode_json<T: DeserializeOwned>(&self) -> Result<T, CliError> {
+        if self.status == StatusCode::NO_CONTENT {
+            return serde_json::from_str("null").map_err(|e| {
                 let mut err = CliError::local(ErrorCode::InternalError, e.to_string());
-                err.set_request_id(request_id.clone());
+                err.set_request_id(self.request_id.clone());
                 err.delivery_uncertain = true;
                 err
-            })?;
-            return Ok((parsed, status, resp_headers, server_clock));
+            });
         }
         // A 2xx body that is not the expected hg answer is reported by its kind only: serde's
         // error would quote the foreign text (`invalid type: string "..."`) into stderr.
         // Keep `server_http_status = None` (matching pre-F14 decode-error semantics) so callers
         // such as scheduled-DM idempotent retry and ambiguous-write readback retain recovery state
         // while still surfacing the validated `X-Request-Id`.
-        let parsed = serde_json::from_slice(&bytes).map_err(|_| {
-            let content_type = resp_headers
+        serde_json::from_slice(&self.bytes).map_err(|_| {
+            let content_type = self
+                .headers
                 .get(http::header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok());
-            let msg = format_non_api_http_error(status, content_type, &bytes);
+            let msg = format_non_api_http_error(self.status, content_type, &self.bytes);
             let mut err = CliError::local(ErrorCode::InternalError, msg);
-            err.set_request_id(request_id);
+            err.set_request_id(self.request_id.clone());
             err.delivery_uncertain = true;
             err
-        })?;
-        Ok((parsed, status, resp_headers, server_clock))
+        })
     }
+}
+
+/// Poll up to `max_concurrent` futures concurrently within the caller's task (zero locks, zero
+/// background task spawns), returning outputs in the exact input order.
+pub(crate) async fn run_bounded_concurrent<F, T>(
+    max_concurrent: usize,
+    futs: impl IntoIterator<Item = F>,
+) -> Vec<T>
+where
+    F: std::future::Future<Output = T>,
+{
+    let cap = max_concurrent.max(1);
+    let mut pending: std::collections::VecDeque<(usize, std::pin::Pin<Box<F>>)> = futs
+        .into_iter()
+        .enumerate()
+        .map(|(idx, f)| (idx, Box::pin(f)))
+        .collect();
+    let total = pending.len();
+    if total == 0 {
+        return Vec::new();
+    }
+    let mut slots: Vec<Option<T>> = (0..total).map(|_| None).collect();
+    let mut active: Vec<(usize, std::pin::Pin<Box<F>>)> = Vec::with_capacity(cap.min(total));
+
+    std::future::poll_fn(|cx| {
+        while active.len() < cap {
+            let Some(next) = pending.pop_front() else {
+                break;
+            };
+            active.push(next);
+        }
+        let mut i = 0;
+        while i < active.len() {
+            let poll_res = if let Some((_, fut)) = active.get_mut(i) {
+                fut.as_mut().poll(cx)
+            } else {
+                break;
+            };
+            match poll_res {
+                std::task::Poll::Ready(val) => {
+                    let (idx, _) = active.swap_remove(i);
+                    if let Some(slot) = slots.get_mut(idx) {
+                        *slot = Some(val);
+                    }
+                    if let Some(next) = pending.pop_front() {
+                        active.push(next);
+                    }
+                }
+                std::task::Poll::Pending => {
+                    i += 1;
+                }
+            }
+        }
+        if active.is_empty() && pending.is_empty() {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await;
+
+    slots.into_iter().flatten().collect()
 }
 
 /// Name what kind of body came back when it is not an hg answer: a web page, JSON, or other

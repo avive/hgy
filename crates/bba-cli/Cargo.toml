@@ -55,6 +55,7 @@ tar.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+h2.workspace = true
 pulldown-cmark.workspace = true
 rcgen.workspace = true
 tokio-rustls.workspace = true

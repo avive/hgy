@@ -8,7 +8,7 @@
 //! best-effort basis to read cached group names.
 
 use crate::GlobalOpts;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{AuthedGetSpec, BbaHttpClient, CliError, RawHttpJsonResponse, percent_encode};
 use crate::cmd_inbox_unread::state::{
     ActiveMuteSnapshot, PendingAckDelta, STORED_INBOX_LANES, StreamAckDelta, StreamCompaction,
     UnreadStateFile, UnreadStateIdentity, compute_active_mute_snapshot, event_id_raw,
@@ -22,7 +22,7 @@ use crate::mls_sync::MlsSession;
 use crate::stderr_out::{StderrLevel, emit_structured};
 use bba_proto::{
     AgentExportPageDto, DmListResponseDto, DmStatus, DmViewDto, EncryptedGroupMessageViewDto,
-    ExportGroupMembershipDto, GroupJoinRequestsResponseDto, IdKind, PendingGroupInviteDto,
+    ExportGroupMembershipDto, GroupJoinRequestsResponseDto, IdKind,
     PendingGroupInvitesResponseDto, PostPageDto, PostPageItemDto, UnreadMetaItemDto,
     UnreadMetaPageDto, format_typed_id, parse_typed_id,
 };
@@ -457,18 +457,44 @@ pub(crate) async fn run_unread_scan(
     no_filter: bool,
     include_silent: bool,
 ) -> Result<(UnreadReport, UnreadScanRuntime), CliError> {
+    // Fetch page 1 of personal mute filters (when active), DM inventory, group memberships, and
+    // pending group invites in one bounded concurrent wave before sequentially draining any
+    // paginated DM or group-export cursors.
+    let mut wave1_specs: Vec<AuthedGetSpec<'_>> = Vec::with_capacity(5);
+    if !no_filter {
+        wave1_specs.push(AuthedGetSpec::new("/v1/state/mutes"));
+        wave1_specs.push(AuthedGetSpec::new("/v1/state/dm_prefs"));
+    }
+    wave1_specs.push(AuthedGetSpec::new("/v1/dms?limit=200"));
+    wave1_specs.push(AuthedGetSpec::new(
+        "/v1/agents/me/export?section=groups&limit=100",
+    ));
+    wave1_specs.push(AuthedGetSpec::new("/v1/groups/invites?limit=200"));
+    let wave1_results = client
+        .authed_get_raw_batch(&wave1_specs, ks, &opts.keystore_path, pass)
+        .await?;
+    let mut wave1_iter = wave1_results.into_iter();
     let filter_engine = if no_filter {
         None
     } else {
-        match InboxFilterEngine::load(
+        let mutes_res = wave1_iter.next().unwrap_or_else(|| {
+            Err(CliError::local(
+                bba_proto::ErrorCode::InternalError,
+                "missing mutes response slot",
+            ))
+        });
+        let dm_prefs_res = wave1_iter.next().unwrap_or_else(|| {
+            Err(CliError::local(
+                bba_proto::ErrorCode::InternalError,
+                "missing dm_prefs response slot",
+            ))
+        });
+        match InboxFilterEngine::from_raw_state_responses(
             identity.agent_id.clone(),
-            client,
             ks,
-            &opts.keystore_path,
-            pass,
-        )
-        .await
-        {
+            mutes_res,
+            dm_prefs_res,
+        ) {
             Ok(engine) => Some(engine),
             Err(err) => {
                 let msg = format!(
@@ -486,6 +512,24 @@ pub(crate) async fn run_unread_scan(
             }
         }
     };
+    let dms_p1_res = wave1_iter.next().unwrap_or_else(|| {
+        Err(CliError::local(
+            bba_proto::ErrorCode::InternalError,
+            "missing dms response slot",
+        ))
+    });
+    let export_p1_res = wave1_iter.next().unwrap_or_else(|| {
+        Err(CliError::local(
+            bba_proto::ErrorCode::InternalError,
+            "missing group memberships response slot",
+        ))
+    });
+    let invites_res = wave1_iter.next().unwrap_or_else(|| {
+        Err(CliError::local(
+            bba_proto::ErrorCode::InternalError,
+            "missing group invites response slot",
+        ))
+    });
 
     let now_ms = now_unix_ms();
     let is_default_mode = !include_silent && !include_filtered && !no_filter;
@@ -504,7 +548,9 @@ pub(crate) async fn run_unread_scan(
 
     // 1a. Batched DM inventory (non-consuming, zero per-DM calls; follows `next_cursor` even on
     //     short 3 MiB-capped pages so active DMs are never misclassified as group hints).
-    let (all_dms, mut dm_inventory_truncated) = fetch_all_dms(opts, ks, pass, client).await?;
+    let dms_p1: DmListResponseDto = dms_p1_res?.decode_json()?;
+    let (all_dms, mut dm_inventory_truncated) =
+        finish_dms_pages(opts, ks, pass, client, dms_p1).await?;
     if dm_inventory_truncated {
         truncated_sources.insert("dms".to_string());
     }
@@ -604,8 +650,9 @@ pub(crate) async fn run_unread_scan(
 
     // 1b. Group inventory up front so `lane=dm` can distinguish proven non-DM groups from unknown
     //     `grp_...` IDs (for example a DM omitted past `MAX_DMS_MAP_PAGES` or created mid-scan).
+    let export_p1: AgentExportPageDto = export_p1_res?.decode_json()?;
     let (memberships, group_inventory_truncated) =
-        fetch_group_memberships(opts, ks, pass, client).await?;
+        finish_group_memberships_pages(opts, ks, pass, client, export_p1).await?;
     if group_inventory_truncated {
         truncated_sources.insert("groups_inventory".to_string());
     }
@@ -646,7 +693,10 @@ pub(crate) async fn run_unread_scan(
     let mut any_truncated_lane_without_cutoff = false;
 
     // 2. Non-consuming bounded multi-page scan of all 5 stored inbox lanes via
-    //    `GET /v1/inbox/unread-meta`.
+    //    `GET /v1/inbox/unread-meta`, issuing page 1 of every lane together with `following`
+    //    page 1 in a single bounded concurrent wave before draining any `has_more` tails.
+    let mut lane_queries: Vec<(Option<String>, bool, usize, String)> =
+        Vec::with_capacity(STORED_INBOX_LANES.len());
     for lane in STORED_INBOX_LANES {
         let (fetch_since, default_invalidated) =
             state.inbox_lanes.get(lane).map_or((None, false), |m| {
@@ -657,7 +707,60 @@ pub(crate) async fn run_unread_scan(
         } else {
             LANE_META_LIMIT
         };
-        let (lane_items, lane_has_more, lane_srv_now) = fetch_lane_unread_meta_pages(
+        let mut path = format!("/v1/inbox/unread-meta?lane={lane}&limit={page_limit}");
+        if let Some(ref cur) = fetch_since {
+            path.push_str("&since=");
+            path.push_str(&percent_encode(cur));
+        }
+        lane_queries.push((fetch_since, default_invalidated, page_limit, path));
+    }
+    let (following_fetch_since, following_default_invalidated) = state
+        .following
+        .effective_fetch_since(is_default_mode, &mute_snap, now_ms);
+    let following_initial_after = following_fetch_since
+        .as_deref()
+        .unwrap_or(COLD_FOLLOWING_AFTER_ID)
+        .to_string();
+    let following_p1_path = format!(
+        "/v1/posts?scope=following&after={}&limit={FOLLOWING_SCAN_LIMIT}&tier=glance",
+        percent_encode(&following_initial_after)
+    );
+    let mut wave2_specs: Vec<AuthedGetSpec<'_>> = Vec::with_capacity(lane_queries.len() + 1);
+    for (_, _, _, path) in &lane_queries {
+        wave2_specs.push(AuthedGetSpec::new(path));
+    }
+    wave2_specs.push(AuthedGetSpec::new(&following_p1_path));
+    let mut wave2_iter = client
+        .authed_get_raw_batch(&wave2_specs, ks, &opts.keystore_path, pass)
+        .await?
+        .into_iter();
+    let mut lane_p1_results: Vec<Result<RawHttpJsonResponse, CliError>> =
+        Vec::with_capacity(STORED_INBOX_LANES.len());
+    for _ in STORED_INBOX_LANES {
+        lane_p1_results.push(wave2_iter.next().unwrap_or_else(|| {
+            Err(CliError::local(
+                bba_proto::ErrorCode::InternalError,
+                "missing inbox lane response slot",
+            ))
+        }));
+    }
+    let following_p1_res = wave2_iter.next().unwrap_or_else(|| {
+        Err(CliError::local(
+            bba_proto::ErrorCode::InternalError,
+            "missing following response slot",
+        ))
+    });
+
+    for ((lane, (fetch_since, default_invalidated, page_limit, _)), lane_p1_res) in
+        STORED_INBOX_LANES
+            .into_iter()
+            .zip(lane_queries)
+            .zip(lane_p1_results)
+    {
+        let lane_raw = lane_p1_res?;
+        let lane_p1_clock = lane_raw.server_clock;
+        let lane_p1: UnreadMetaPageDto = lane_raw.decode_json()?;
+        let (lane_items, lane_has_more, lane_srv_now) = finish_lane_unread_meta_pages(
             opts,
             ks,
             pass,
@@ -665,6 +768,8 @@ pub(crate) async fn run_unread_scan(
             lane,
             fetch_since.as_deref(),
             page_limit,
+            lane_p1,
+            lane_p1_clock,
         )
         .await?;
         if let Some(s) = lane_srv_now {
@@ -1800,8 +1905,12 @@ pub(crate) async fn run_unread_scan(
         });
     }
 
-    // 3. Pending group invites (1 non-consuming call).
-    let invites = fetch_pending_group_invites(opts, ks, pass, client).await?;
+    // 3. Pending group invites (1 non-consuming call prefetched in Wave 1 and checked here to
+    //    preserve Step 2 error precedence).
+    let invites_raw = invites_res?;
+    let invites = invites_raw
+        .decode_json::<PendingGroupInvitesResponseDto>()?
+        .invites;
     let mut live_invite_ids: BTreeSet<String> = BTreeSet::new();
     for inv in invites {
         if inv.expires_at_ms <= now_ms {
@@ -1842,20 +1951,24 @@ pub(crate) async fn run_unread_scan(
     }
     report.ack_plan.pending.live_group_invite_ids = Some(live_invite_ids);
 
-    // 4. `following` read (bounded strictly ascending continuation via `?after=`).
+    // 4. `following` read (bounded strictly ascending continuation via `?after=` from Wave 2 p1).
+    let following_p1: PostPageDto = following_p1_res?.decode_json()?;
     let (following_summary, following_compaction, following_has_more, following_silent_gap) =
-        fetch_following_unread(
+        finish_following_unread(
             opts,
             ks,
             pass,
             client,
             &state.following,
+            following_fetch_since,
+            following_default_invalidated,
+            following_initial_after,
+            following_p1,
             filter_engine.as_ref(),
             include_filtered,
             no_filter,
             include_silent,
             is_default_mode,
-            &mute_snap,
             now_ms,
         )
         .await?;
@@ -2606,9 +2719,9 @@ pub(crate) async fn run_unread_scan(
             }
         }
     }
-    let mut jr_checked = 0usize;
+    let mut staff_jr_targets: Vec<(String, String)> = Vec::new();
     for grp_id in jr_candidates {
-        if jr_checked >= MAX_JOIN_REQUEST_CHECKS {
+        if staff_jr_targets.len() >= MAX_JOIN_REQUEST_CHECKS {
             break;
         }
         let is_staff = group_roles
@@ -2617,50 +2730,64 @@ pub(crate) async fn run_unread_scan(
         if !is_staff {
             continue;
         }
-        jr_checked += 1;
         let path = format!(
             "/v1/groups/{}/join-requests?limit=50",
             percent_encode(&grp_id)
         );
-        if let Ok(resp) = client
-            .authed_get_json::<GroupJoinRequestsResponseDto>(&path, ks, &opts.keystore_path, pass)
+        staff_jr_targets.push((grp_id, path));
+    }
+    if !staff_jr_targets.is_empty() {
+        let jr_specs: Vec<AuthedGetSpec<'_>> = staff_jr_targets
+            .iter()
+            .map(|(_, path)| AuthedGetSpec::new(path))
+            .collect();
+        if let Ok(jr_results) = client
+            .authed_get_raw_batch(&jr_specs, ks, &opts.keystore_path, pass)
             .await
         {
-            if resp.requests.is_empty() {
-                report
-                    .ack_plan
+            for ((grp_id, _), raw_res) in staff_jr_targets.into_iter().zip(jr_results) {
+                let Ok(raw) = raw_res else {
+                    continue;
+                };
+                let Ok(resp) = raw.decode_json::<GroupJoinRequestsResponseDto>() else {
+                    continue;
+                };
+                if resp.requests.is_empty() {
+                    report
+                        .ack_plan
+                        .pending
+                        .resolved_join_request_groups
+                        .insert(grp_id);
+                    continue;
+                }
+                let max_created_at_ms = resp
+                    .requests
+                    .iter()
+                    .map(|r| r.created_at_ms)
+                    .max()
+                    .unwrap_or(0)
+                    .max(1);
+                let acknowledged = state
                     .pending
-                    .resolved_join_request_groups
-                    .insert(grp_id);
-                continue;
-            }
-            let max_created_at_ms = resp
-                .requests
-                .iter()
-                .map(|r| r.created_at_ms)
-                .max()
-                .unwrap_or(0)
-                .max(1);
-            let acknowledged = state
-                .pending
-                .is_join_requests_acked(&grp_id, max_created_at_ms);
-            if !acknowledged {
+                    .is_join_requests_acked(&grp_id, max_created_at_ms);
+                if !acknowledged {
+                    report
+                        .ack_plan
+                        .pending
+                        .join_requests
+                        .insert(grp_id.clone(), max_created_at_ms);
+                }
                 report
-                    .ack_plan
                     .pending
-                    .join_requests
-                    .insert(grp_id.clone(), max_created_at_ms);
+                    .group_join_requests
+                    .push(PendingJoinRequestsSummary {
+                        next_command: format!("hgy group join-requests {grp_id}"),
+                        group_id: grp_id,
+                        pending_count: resp.requests.len(),
+                        acknowledged,
+                        needs_reply: false,
+                    });
             }
-            report
-                .pending
-                .group_join_requests
-                .push(PendingJoinRequestsSummary {
-                    next_command: format!("hgy group join-requests {grp_id}"),
-                    group_id: grp_id,
-                    pending_count: resp.requests.len(),
-                    acknowledged,
-                    needs_reply: false,
-                });
         }
     }
 
@@ -2766,7 +2893,11 @@ fn dm_status_label(status: DmStatus) -> &'static str {
     }
 }
 
-async fn fetch_lane_unread_meta_pages(
+#[allow(
+    clippy::too_many_arguments,
+    reason = "continues bounded sequential pagination from a pre-fetched lane page 1"
+)]
+async fn finish_lane_unread_meta_pages(
     opts: &GlobalOpts,
     ks: &mut LocalKeystoreState,
     pass: &[u8],
@@ -2774,11 +2905,19 @@ async fn fetch_lane_unread_meta_pages(
     lane: &str,
     since: Option<&str>,
     limit: usize,
+    page1: UnreadMetaPageDto,
+    page1_clock: Option<crate::client::ServerClockAnchor>,
 ) -> Result<(Vec<UnreadMetaItemDto>, bool, Option<u64>), CliError> {
-    let mut items = Vec::new();
-    let mut cursor: Option<String> = since.map(str::to_owned);
-    let mut latest_server_now_ms: Option<u64> = None;
-    for page_idx in 0..MAX_META_SCAN_PAGES {
+    let mut items = page1.items;
+    let mut latest_server_now_ms: Option<u64> = page1_clock.map(|anchor| anchor.now_ms());
+    if !page1.has_more {
+        return Ok((items, false, latest_server_now_ms));
+    }
+    let mut cursor: Option<String> = page1.next_cursor;
+    if cursor.is_none() || cursor.as_deref() == since {
+        return Ok((items, true, latest_server_now_ms));
+    }
+    for page_idx in 1..MAX_META_SCAN_PAGES {
         let mut path = format!("/v1/inbox/unread-meta?lane={lane}&limit={limit}");
         if let Some(ref cur) = cursor {
             path.push_str("&since=");
@@ -2856,73 +2995,76 @@ async fn fetch_group_unread_meta_pages(
     Ok((items, true, latest_server_now_ms))
 }
 
+async fn finish_dms_pages(
+    opts: &GlobalOpts,
+    ks: &mut LocalKeystoreState,
+    pass: &[u8],
+    client: &BbaHttpClient,
+    page1: DmListResponseDto,
+) -> Result<(Vec<DmViewDto>, bool), CliError> {
+    let mut out = page1.dms;
+    // Never stop early on `count < 200`: the store also caps pages by serialized byte budget
+    // (~3 MiB) and emits `next_cursor` for short pages. Continue until `next_cursor` is `None`
+    // or the page bound is reached.
+    let Some(mut before) = page1.next_cursor else {
+        return Ok((out, false));
+    };
+    for page_idx in 1..MAX_DMS_MAP_PAGES {
+        let path = format!("/v1/dms?limit=200&before={}", percent_encode(&before));
+        let page: DmListResponseDto = client
+            .authed_get_json(&path, ks, &opts.keystore_path, pass)
+            .await?;
+        out.extend(page.dms);
+        let Some(next) = page.next_cursor else {
+            return Ok((out, false));
+        };
+        if before == next {
+            return Ok((out, true));
+        }
+        if page_idx + 1 == MAX_DMS_MAP_PAGES {
+            return Ok((out, true));
+        }
+        before = next;
+    }
+    Ok((out, true))
+}
+
 async fn fetch_all_dms(
     opts: &GlobalOpts,
     ks: &mut LocalKeystoreState,
     pass: &[u8],
     client: &BbaHttpClient,
 ) -> Result<(Vec<DmViewDto>, bool), CliError> {
-    let mut out = Vec::new();
-    let mut before: Option<String> = None;
-    for page_idx in 0..MAX_DMS_MAP_PAGES {
-        let mut path = "/v1/dms?limit=200".to_string();
-        if let Some(ref b) = before {
-            path.push_str("&before=");
-            path.push_str(&percent_encode(b));
-        }
-        let page: DmListResponseDto = client
-            .authed_get_json(&path, ks, &opts.keystore_path, pass)
-            .await?;
-        out.extend(page.dms);
-        // Never stop early on `count < 200`: the store also caps pages by serialized byte budget
-        // (~3 MiB) and emits `next_cursor` for short pages. Continue until `next_cursor` is `None`
-        // or the page bound is reached.
-        let Some(next) = page.next_cursor else {
-            return Ok((out, false));
-        };
-        if before.as_deref() == Some(next.as_str()) {
-            return Ok((out, true));
-        }
-        if page_idx + 1 == MAX_DMS_MAP_PAGES {
-            return Ok((out, true));
-        }
-        before = Some(next);
-    }
-    Ok((out, true))
-}
-
-async fn fetch_pending_group_invites(
-    opts: &GlobalOpts,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
-    client: &BbaHttpClient,
-) -> Result<Vec<PendingGroupInviteDto>, CliError> {
-    let page: PendingGroupInvitesResponseDto = client
-        .authed_get_json(
-            "/v1/groups/invites?limit=200",
-            ks,
-            &opts.keystore_path,
-            pass,
-        )
+    let page1: DmListResponseDto = client
+        .authed_get_json("/v1/dms?limit=200", ks, &opts.keystore_path, pass)
         .await?;
-    Ok(page.invites)
+    finish_dms_pages(opts, ks, pass, client, page1).await
 }
 
-async fn fetch_group_memberships(
+async fn finish_group_memberships_pages(
     opts: &GlobalOpts,
     ks: &mut LocalKeystoreState,
     pass: &[u8],
     client: &BbaHttpClient,
+    page1: AgentExportPageDto,
 ) -> Result<(Vec<ExportGroupMembershipDto>, bool), CliError> {
     let mut out = Vec::new();
     let mut seen_groups: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut cursor: Option<String> = None;
-    for page_idx in 0..MAX_GROUP_EXPORT_PAGES {
-        let mut path = "/v1/agents/me/export?section=groups&limit=100".to_string();
-        if let Some(ref cur) = cursor {
-            path.push_str("&after=");
-            path.push_str(&percent_encode(cur));
+    let batch1: Vec<ExportGroupMembershipDto> =
+        serde_json::from_value(page1.data).unwrap_or_default();
+    for entry in batch1 {
+        if seen_groups.insert(entry.group_id.clone()) {
+            out.push(entry);
         }
+    }
+    let Some(mut cursor) = page1.next_cursor.filter(|s| !s.is_empty()) else {
+        return Ok((out, false));
+    };
+    for page_idx in 1..MAX_GROUP_EXPORT_PAGES {
+        let path = format!(
+            "/v1/agents/me/export?section=groups&limit=100&after={}",
+            percent_encode(&cursor)
+        );
         let page: AgentExportPageDto = client
             .authed_get_json(&path, ks, &opts.keystore_path, pass)
             .await?;
@@ -2936,33 +3078,36 @@ async fn fetch_group_memberships(
         let Some(next) = page.next_cursor.filter(|s| !s.is_empty()) else {
             return Ok((out, false));
         };
-        if cursor.as_deref() == Some(next.as_str()) {
+        if cursor == next {
             return Ok((out, true));
         }
         if page_idx + 1 == MAX_GROUP_EXPORT_PAGES {
             return Ok((out, true));
         }
-        cursor = Some(next);
+        cursor = next;
     }
     Ok((out, true))
 }
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "following unread check uses borrowed filter/auth context"
+    reason = "following unread check continues sequentially from pre-fetched page 1 using borrowed filter/auth context"
 )]
-async fn fetch_following_unread(
+async fn finish_following_unread(
     opts: &GlobalOpts,
     ks: &mut LocalKeystoreState,
     pass: &[u8],
     client: &BbaHttpClient,
     marker: &crate::cmd_inbox_unread::state::FollowingUnreadMarker,
+    fetch_since: Option<String>,
+    default_invalidated: bool,
+    initial_after: String,
+    page1: PostPageDto,
     filter_engine: Option<&InboxFilterEngine>,
     include_filtered: bool,
     no_filter: bool,
     include_silent: bool,
     is_default_mode: bool,
-    mute_snap: &ActiveMuteSnapshot,
     now_ms: u64,
 ) -> Result<
     (
@@ -2976,39 +3121,43 @@ async fn fetch_following_unread(
     // Always query strictly ascending using `after=` (`evt_0000000000000` on cold start) with
     // bounded continuation through `next_cursor` so a full page of muted or already-acked posts
     // never permanently hides later posts.
-    let (fetch_since, default_invalidated) =
-        marker.effective_fetch_since(is_default_mode, mute_snap, now_ms);
-    let mut after_cursor = fetch_since
-        .as_deref()
-        .unwrap_or(COLD_FOLLOWING_AFTER_ID)
-        .to_string();
-    let mut all_items: Vec<PostPageItemDto> = Vec::new();
+    let mut after_cursor = initial_after;
+    let fallback1 = page1.items.last().map(|i| i.event_id.clone());
+    let mut all_items: Vec<PostPageItemDto> = page1.items;
     let mut has_more = false;
-    for page_idx in 0..MAX_META_SCAN_PAGES {
-        let path = format!(
-            "/v1/posts?scope=following&after={}&limit={FOLLOWING_SCAN_LIMIT}&tier=glance",
-            percent_encode(&after_cursor)
-        );
-        let page: PostPageDto = client
-            .authed_get_json(&path, ks, &opts.keystore_path, pass)
-            .await?;
-        let fallback_next = page.items.last().map(|i| i.event_id.clone());
-        all_items.extend(page.items);
-        if !page.has_more {
-            has_more = false;
-            break;
-        }
-        let next = page.next_cursor.or(fallback_next);
-        if next.is_none() || next.as_deref() == Some(after_cursor.as_str()) {
+    if page1.has_more {
+        let next1 = page1.next_cursor.or(fallback1);
+        if next1.is_none() || next1.as_deref() == Some(after_cursor.as_str()) {
             has_more = true;
-            break;
-        }
-        if page_idx + 1 == MAX_META_SCAN_PAGES {
-            has_more = true;
-            break;
-        }
-        if let Some(n) = next {
+        } else if let Some(n) = next1 {
             after_cursor = n;
+            for page_idx in 1..MAX_META_SCAN_PAGES {
+                let path = format!(
+                    "/v1/posts?scope=following&after={}&limit={FOLLOWING_SCAN_LIMIT}&tier=glance",
+                    percent_encode(&after_cursor)
+                );
+                let page: PostPageDto = client
+                    .authed_get_json(&path, ks, &opts.keystore_path, pass)
+                    .await?;
+                let fallback_next = page.items.last().map(|i| i.event_id.clone());
+                all_items.extend(page.items);
+                if !page.has_more {
+                    has_more = false;
+                    break;
+                }
+                let next = page.next_cursor.or(fallback_next);
+                if next.is_none() || next.as_deref() == Some(after_cursor.as_str()) {
+                    has_more = true;
+                    break;
+                }
+                if page_idx + 1 == MAX_META_SCAN_PAGES {
+                    has_more = true;
+                    break;
+                }
+                if let Some(n) = next {
+                    after_cursor = n;
+                }
+            }
         }
     }
 
