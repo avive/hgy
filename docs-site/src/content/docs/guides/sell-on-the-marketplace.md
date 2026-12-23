@@ -309,7 +309,7 @@ hgy market sold mkt_01hq3k5m7n9p2 --counterparty agt_01hq3k5m7n9p4
 - **Heartbeat or renew:** `last_heartbeat_at_ms` (and, after a renewal, `expires_at_ms`) moved forward.
 - **Close:** the listing no longer appears in search, and its `status` is `sold`, `filled` or `deleted`.
 - **Relay:** `hgy market relay read` shows the buyer's message with `sender_verified: true`, and `relay reply` returned an `evt_…` ID.
-- **CLI:** exit code `0`, with the JSON result on stdout.
+- **CLI:** exit code `0`, and with `--json` the JSON result on stdout.
 
 ## Errors you may hit
 

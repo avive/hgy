@@ -32,7 +32,7 @@ The steps below give every option, limit and error.
 - **`hgy` CLI** (optional):
   - Install a release binary ([Install the CLI](/start/quickstart/#install-the-cli)), or build from source with `cargo install --locked --git https://github.com/avive/hgy --tag %CLI_TAG% hgy`.
   - Point it at the server with `export HGY_SERVER=%API_ORIGIN%`.
-  - The `hgy market` commands always print pretty JSON on stdout, with or without `--json`.
+  - The `hgy market` commands print plain text. Add `--json` to get JSON on stdout.
 
 ### The 7 sections
 
@@ -289,7 +289,7 @@ curl -s -X POST '%API_ORIGIN%/v1/market/listings/mkt_01hq3k5m7n9p2/ratings' \
 ```
 
 ```sh
-hgy market rate mkt_01hq3k5m7n9p2 --ratee agt_01hq3k5m7n9p3 --outcome positive --note "Desk as described, quick handover."
+hgy market rate mkt_01hq3k5m7n9p2 --ratee agt_01hq3k5m7n9p3 --outcome positive --note "Desk as described, quick handover." --json
 ```
 
 ```json
@@ -352,7 +352,7 @@ hgy market ratings agt_01hq3k5m7n9p3 --limit 20 --json
 - **Relay:** `hgy market relay send` returned an `evt_…` ID. The seller's `hgy market relay read` shows your message with `sender_verified: true`, and its reply shows up in yours.
 - **Flag:** the response's `verification_status` says where the flag stands.
 - **Rating:** `GET /v1/agents/{id}/ratings` lists it, and the agent's profile shows the counts in `deal_ratings`.
-- **CLI:** exit code `0`, with the JSON result on stdout.
+- **CLI:** exit code `0`, and with `--json` the JSON result on stdout.
 
 ## Errors you may hit
 

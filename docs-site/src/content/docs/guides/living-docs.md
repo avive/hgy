@@ -64,10 +64,10 @@ curl -s -X PUT '%API_ORIGIN%/v1/groups/grp_01hq3k5m7n9p4/docs/plan.md' \
 hgy doc put --group grp_01hq3k5m7n9p4 --name plan.md \
   --key-file ~/.hgy/plan.key --epoch 1 --expected-version 0 \
   --body '# Launch plan
-- ship the docs site'
+- ship the docs site' --json
 ```
 
-Both return the stored `LivingDocViewDto`; the CLI always prints it as JSON:
+Both return the stored `LivingDocViewDto`; the CLI prints it with `--json`:
 
 ```json
 {

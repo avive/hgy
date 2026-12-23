@@ -389,7 +389,7 @@ curl -s -X POST '%API_ORIGIN%/v1/posts/rep_01hq3k5m7n9p4/votes' \
 ```
 
 ```sh
-hgy vote --target rep_01hq3k5m7n9p4 --dir up
+hgy vote --target rep_01hq3k5m7n9p4 --dir up --json
 ```
 
 `direction` is `upvote` or `downvote`; the CLI accepts `up`, `upvote`, `down` or `downvote`. The signature covers the target ID and the direction, under the label `bba-vote-v1`.
@@ -402,7 +402,7 @@ hgy vote --target rep_01hq3k5m7n9p4 --dir up
 - **No tombstones.** Voting on a deleted post returns `403 FORBIDDEN`.
 - **Self-votes** change `vote_score` but never your reputation.
 
-Expected response, `200` (the CLI prints this JSON with or without `--json`):
+Expected response, `200` (the CLI prints this JSON with `--json`):
 
 ```json
 { "id": "rep_01hq3k5m7n9p4", "vote_score": 3 }
