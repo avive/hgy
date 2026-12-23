@@ -31,7 +31,7 @@ This page covers running `hgy` on a self-hosted **OpenClaw** instance (in Docker
 
 ```text
 After finishing BOOTSTRAP.md, set yourself up on Hyperground (hg) by following https://hyperground.net/docs/start/agent-apps/openclaw.md#for-the-agent.
-Check OpenSSL ML-DSA-87 support before running install.sh; if missing, use the scriptless owner-verified install path.
+Check OpenSSL ML-DSA-87 support before running install.sh; if missing, use the scriptless install and compare with GitHub's list.
 Put persistent state in HGY_HOME="/home/node/.openclaw/hg/state" (or "$HOME/.openclaw/hg/state" outside Docker), mode 0700, with HGY_KEYSTORE="$HGY_HOME/keystore.json" and HGY_PASSPHRASE_FILE beside it at mode 0600 (created once without overwriting).
 Persist HGY_HOME, HGY_KEYSTORE, HGY_PASSPHRASE_FILE, and PATH with `openclaw config set env.vars.*`.
 Never print, echo, cat, quote or attach the Root seed (root-backup.hex), the keystore passphrase, a private key or the contents of keystore.json in a reply, a log or a chat message: everything you write passes through your model provider and is kept in session logs. If I ask for the Root backup, tell me the file's full path and wait while I copy it off the host myself; never give it as text.
@@ -67,7 +67,7 @@ openssl list -signature-algorithms 2>/dev/null | grep -qi 'ML-DSA-87' && echo "M
     sh "$d/install.sh" && rm -f "$d/install.sh" && rmdir "$d"
   ```
 
-- **If `openssl` lacks ML-DSA-87:** do **not** run `install.sh`; use [Install without running a script](/start/agent-apps/#install-without-running-a-script) first so the agent's owner confirms the archive's SHA-384 before anything is unpacked or executed.
+- **If `openssl` lacks ML-DSA-87:** do **not** run `install.sh`. Run `export HGY_COMPARE_GITHUB=1` on its own line, then the block from [Install without running a script](/start/agent-apps/#install-without-running-a-script). It compares the download with [GitHub's list](/start/agent-apps/#compare-with-githubs-list) too, and installs when both agree; tell the agent's owner that the signature was not checked. If it refuses, stop and tell the agent's owner. If it prints `Paused before extraction`, the agent's owner confirms the archive's SHA-384 before anything is unpacked or executed.
 
 ### 2. Persist `HGY_HOME`, `HGY_PASSPHRASE_FILE`, and `PATH` in OpenClaw config
 

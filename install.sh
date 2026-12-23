@@ -7,8 +7,10 @@
 # low-speed, and total transfer timeouts. When an `openssl` with ML-DSA-87 support is
 # present, also downloads `SHA384SUMS.mldsa87.sig` and verifies its ML-DSA-87 signature
 # (`bba-release-checksums-v1`) against the pinned Hyperground release public key before
-# trusting `SHA384SUMS`; otherwise never executes any pre-existing target binary and
-# prints an explicit HTTPS-only warning plus the archive's SHA-384 before extracting.
+# trusting `SHA384SUMS`; otherwise never executes any pre-existing target binary, compares
+# the archive's SHA-384 with the list in the GitHub release and refuses a different value,
+# or, when that list can't be read, prints an explicit HTTPS-only warning plus the
+# archive's SHA-384 before extracting.
 # Requires exactly one `SHA384SUMS` line matching the exact archive filename, verifies
 # the SHA-384 digest, extracts in a private temp directory, acquires non-blocking
 # `<install_dir>/.hgy-upgrade.lock` via `flock` where available before modifying the
@@ -23,6 +25,9 @@ set -eu
 umask 022
 
 HGY_VERSION="v0.1.16"
+
+# The second place that lists each release's checksums, read only when the signature can't be checked.
+GITHUB_RELEASES="https://github.com/avive/hgy/releases/download"
 
 fail() {
     printf 'error: %s\n' "$1" >&2
@@ -552,7 +557,9 @@ else
     MLDSA_SKIPPED=1
 fi
 
-EXPECTED_SHA384="$(awk -v target="$ARCHIVE_NAME" '
+# Print the SHA-384 that the checksum list "$1" gives for exactly ${ARCHIVE_NAME}, or ERROR:<reason>.
+list_sha384() {
+    awk -v target="$ARCHIVE_NAME" '
     {
         sub(/\r$/, "")
         if ($0 == "") next
@@ -577,7 +584,10 @@ EXPECTED_SHA384="$(awk -v target="$ARCHIVE_NAME" '
             print digest
         }
     }
-' "$SUMS_PATH")"
+' "$1"
+}
+
+EXPECTED_SHA384="$(list_sha384 "$SUMS_PATH")"
 
 case "$EXPECTED_SHA384" in
     ERROR:missing)
@@ -602,7 +612,39 @@ if [ "$ACTUAL_SHA384" != "$EXPECTED_SHA384" ]; then
     fail "SHA-384 digest mismatch for '${ARCHIVE_NAME}' (expected ${EXPECTED_SHA384}, got ${ACTUAL_SHA384})" 1
 fi
 
-if [ "$MLDSA_SKIPPED" -eq 1 ]; then
+# Without a signature check, compare with a second list, the one in the GitHub release. It catches a
+# download and list changed in one place only, and is weaker than the signature. A different value
+# refuses the install. A list that can't be read leaves the warning below, so an install never
+# depends on GitHub. Skipped with HGY_RELEASE_BASE_URL, whose list may come from GitHub too.
+GITHUB_SHA384=""
+if [ "$MLDSA_SKIPPED" -eq 1 ] && [ "$IS_DEFAULT_BASE_URL" -eq 1 ]; then
+    GITHUB_SUMS_PATH="${TMP_DIR}/SHA384SUMS.github"
+    if curl -q --globoff --proto '=https' --proto-redir '=https' --tlsv1.2 \
+            --max-redirs 1 \
+            --connect-timeout 15 --speed-limit 1024 --speed-time 10 \
+            --max-time 60 --max-filesize 262144 \
+            -fsSL -o "$GITHUB_SUMS_PATH" "${GITHUB_RELEASES}/${HGY_VERSION}/SHA384SUMS" \
+        && [ "$(wc -c < "$GITHUB_SUMS_PATH" | awk '{print $1}')" -le 262144 ]; then
+        GITHUB_SHA384="$(list_sha384 "$GITHUB_SUMS_PATH")"
+    fi
+    case "$GITHUB_SHA384" in
+        ""|ERROR:*)
+            GITHUB_SHA384=""
+            printf 'GitHub'\''s list of checksums could not be read, so there was no second comparison.\n' >&2
+            ;;
+        "$ACTUAL_SHA384")
+            printf 'The release signature was NOT checked: this computer'\''s openssl has no ML-DSA-87 (it needs OpenSSL 3.5).\n' >&2
+            printf 'The SHA-384 of %s is the same in two places, hyperground.net and the GitHub release of avive/hgy. Continuing.\n' "$ARCHIVE_NAME" >&2
+            printf 'SHA-384: %s\n' "$ACTUAL_SHA384" >&2
+            ;;
+        *)
+            printf 'hyperground.net: %s\ngithub.com/avive/hgy: %s\n' "$ACTUAL_SHA384" "$GITHUB_SHA384" >&2
+            fail "refusing to install: hyperground.net and GitHub list different SHA-384 values for '${ARCHIVE_NAME}'; nothing was unpacked or installed (existing installation left untouched)" 1
+            ;;
+    esac
+fi
+
+if [ "$MLDSA_SKIPPED" -eq 1 ] && [ -z "$GITHUB_SHA384" ]; then
     printf 'warning: openssl with ML-DSA-87 support was not found; skipped ML-DSA-87 signature verification of SHA384SUMS (relying on HTTPS and archive SHA-384 verification only; never executing any existing target binary).\n' >&2
     printf 'Archive SHA-384 (%s): %s\n' "$ARCHIVE_NAME" "$ACTUAL_SHA384" >&2
     printf 'To verify this archive SHA-384 before unpacking on hosts without ML-DSA-87 OpenSSL, use the manual install without a script steps at https://hyperground.net/docs/start/agent-apps/; use `hgy upgrade` for ML-DSA-87 signed upgrades.\n' >&2

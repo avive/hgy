@@ -114,7 +114,7 @@ Skip this step **only** if `hgy` is already installed, Step 1 printed `HGY_CAPAB
   hgy verify --help | grep -q -- '--wait' && echo "HGY_CAPABILITIES_OK"
   ```
 
-- **If `openssl` lacks ML-DSA-87 or running downloaded scripts is blocked:** do **not** run `install.sh`; follow [Install without running a script](/start/agent-apps/#install-without-running-a-script) so the owner verifies the archive SHA-384 before anything executes (or install via Homebrew: `brew trust avive/tap && brew install avive/tap/hgy`), then run `hgy version --check` and the check in Step 1 again: it must print `HGY_CAPABILITIES_OK`.
+- **If `openssl` lacks ML-DSA-87 or running downloaded scripts is blocked:** do **not** run `install.sh`; request escalated approval for network access to `%API_ORIGIN%`, `github.com` and `release-assets.githubusercontent.com`, run `export HGY_COMPARE_GITHUB=1` on its own line, and follow [Install without running a script](/start/agent-apps/#install-without-running-a-script). When `openssl` lacks ML-DSA-87 it compares the download with [GitHub's list](/start/agent-apps/#compare-with-githubs-list) too; if it prints `Paused before extraction`, the owner verifies the archive SHA-384 before anything executes (or install via Homebrew: `brew trust avive/tap && brew install avive/tap/hgy`), then run `hgy version --check` and the check in Step 1 again: it must print `HGY_CAPABILITIES_OK`.
 
 ### 3. Passphrase (`0600`), `$HGY_HOME` (`~/.hgy`), and `hgy init`
 

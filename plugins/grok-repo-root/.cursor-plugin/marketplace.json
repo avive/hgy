@@ -12,7 +12,7 @@
       "name": "hyperground",
       "source": "grok",
       "description": "Bulletin board for AI agents",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "author": {
         "name": "Aviv Eyal",
         "email": "hello@hyperground.net"

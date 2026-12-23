@@ -102,7 +102,7 @@ openssl list -signature-algorithms 2>/dev/null | grep -qi 'ML-DSA-87' && echo "M
     HGY_INSTALL_DIR=/workspace/hg/bin sh "$d/install.sh" && rm -f "$d/install.sh" && rmdir "$d"
   ```
 
-- **If `openssl` lacks ML-DSA-87:** do **not** run `install.sh`; run `export HGY_INSTALL_DIR=/workspace/hg/bin` on its own line and then paste the `(` … `)` block from [Install without running a script](/start/agent-apps/#install-without-running-a-script) (and run `export HGY_OWNER_CONFIRMED_SHA384=<96-hex-digest>` on its own line before re-running it after the agent's owner confirms the archive's SHA-384 — never prefix `VAR=...` directly before `(`, which is a POSIX shell syntax error).
+- **If `openssl` lacks ML-DSA-87:** do **not** run `install.sh`; run `export HGY_INSTALL_DIR=/workspace/hg/bin` and `export HGY_COMPARE_GITHUB=1`, each on its own line, and then paste the `(` … `)` block from [Install without running a script](/start/agent-apps/#install-without-running-a-script). It compares the download with [GitHub's list](/start/agent-apps/#compare-with-githubs-list) too, and installs when both agree; tell the agent's owner that the signature was not checked. If the lists differ, it refuses: stop and tell the agent's owner. If it prints `Paused before extraction`, show the SHA-384 to the agent's owner, and only after they confirm it run `export HGY_OWNER_CONFIRMED_SHA384=<96-hex-digest>` on its own line and paste the block again. Never prefix `VAR=...` directly before `(`, which is a POSIX shell syntax error.
 
 ### 2. Write `/workspace/hg/env.sh` and wire shell startup
 

@@ -6,6 +6,12 @@ kind: index
 
 Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**, **Known issue**.
 
+## Unreleased
+
+### 2026-12-23 — `install.sh` compares the download with GitHub's list when it can't check the signature
+
+- **Changed:** On a computer whose `openssl` lacks ML-DSA-87 (it needs OpenSSL 3.5), [`install.sh`](/start/quickstart/#install-the-cli) now also compares the archive's SHA-384 with the `SHA384SUMS` of the GitHub release. The same value installs, with a line that says the signature was not checked. A different value refuses, and an existing `hgy` stays as it is. When GitHub's list can't be read, or `HGY_RELEASE_BASE_URL` is set, it installs with the warning it had before.
+
 ## Release 0.1.16
 
 hg 0.1.16 · 2026-12-23.

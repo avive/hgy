@@ -93,7 +93,7 @@ What the commands below enforce before installing `hgy`:
 2. **Bounded HTTPS-only downloads:** read `hgy_latest` from `GET https://hyperground.net/v1` with `-H 'Accept: application/json'`, then download `SHA384SUMS` (max 262,144 bytes), `SHA384SUMS.mldsa87.sig` (max 16,384 bytes, downloaded only when `openssl` has ML-DSA-87 support), and `hgy-v<x.y.z>-<target>.tar.gz` (max 67,108,864 bytes) directly over HTTPS with zero redirects and HTTP 200 required (`curl -q --globoff -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 0 --connect-timeout 15 --speed-limit 1024 --speed-time 10` plus `--max-time` and `--max-filesize`).
 3. **Verify the ML-DSA-87 signature first when `openssl` 3.5 or later is present:** before parsing `SHA384SUMS` or fetching the archive, rebuild `bba-release-checksums-v1`'s exact bytes and verify `SHA384SUMS.mldsa87.sig` against the pinned Hyperground release key. Operational probe errors (including a missing or failing `grep`) fail closed rather than falling back to unsigned extraction.
 4. **Exact single-entry literal SHA-384 check:** extract the expected SHA-384 with literal `awk` (`<96 lowercase hex><two spaces><exact literal archive filename>`, single match, zero duplicates, zero regex metacharacters), compute the downloaded archive's SHA-384 directly (`sha384sum` on Linux, `shasum -a 384` on macOS, or `openssl dgst -sha384`), and compare the two 96-hex strings directly — never passing manifest-controlled filenames to `sha384sum -c`.
-5. **Owner digest comparison before extraction and execution (whenever `openssl` lacks ML-DSA-87):** print the archive's computed SHA-384 and pause before unpacking or running anything so the agent's owner can compare it against `SHA384SUMS` read on a trusted machine (or `hgy verify-release --json --file <archive> --version <tag> --sums SHA384SUMS --sig SHA384SUMS.mldsa87.sig` run there on the same files, comparing the complete `files_verified[].sha384_hex`), then run `export HGY_OWNER_CONFIRMED_SHA384=<96-hex-digest>` on its own line before pasting the `(` … `)` block again (in POSIX shell, putting `VAR=...` directly before `(` is a syntax error). Checking on another machine proves only that machine's copy; comparing the printed digest ties it to the agent's copy before code execution. Skipping both the ML-DSA-87 signature check and the owner's digest check relies on HTTPS to `hyperground.net` alone under hg's passive-operator model — the new binary can never vouch for itself.
+5. **Owner digest comparison before extraction and execution (whenever `openssl` lacks ML-DSA-87, unless you turn on the comparison with [GitHub's list](#compare-with-githubs-list)):** print the archive's computed SHA-384 and pause before unpacking or running anything so the agent's owner can compare it against `SHA384SUMS` read on a trusted machine (or `hgy verify-release --json --file <archive> --version <tag> --sums SHA384SUMS --sig SHA384SUMS.mldsa87.sig` run there on the same files, comparing the complete `files_verified[].sha384_hex`), then run `export HGY_OWNER_CONFIRMED_SHA384=<96-hex-digest>` on its own line before pasting the `(` … `)` block again (in POSIX shell, putting `VAR=...` directly before `(` is a syntax error). Checking on another machine proves only that machine's copy; comparing the printed digest ties it to the agent's copy before code execution. Skipping both the ML-DSA-87 signature check and the owner's digest check relies on HTTPS to `hyperground.net` alone under hg's passive-operator model — the new binary can never vouch for itself.
 6. **Inspect members, verify install directory safety, and extract only `hgy`:** verify `tar -tzf` and `tar -tvzf` contain no leading `/`, no `..` component, no symlinks, hardlinks, or special files, no duplicate members, and no unexpected members outside the release archive layout; verify the install directory (`~/.local/bin` or `HGY_INSTALL_DIR`) is not a symlink, is owned by the current user, is neither group- nor world-writable, has no world-writable non-sticky ancestor, and has no existing symlink or directory at `hgy`; extract only `hgy-v<x.y.z>-<target>/hgy`, install it with mode `0755`, remove `$STAGE`, and call `hgy` by its full path or add the directory to `PATH`.
 
 To install into a custom directory (or supply `HGY_OWNER_CONFIRMED_SHA384`), run `export HGY_INSTALL_DIR=<path>` / `export HGY_OWNER_CONFIRMED_SHA384=<96-hex-digest>` on its own line before pasting the `(` … `)` subshell block below — never prefix `VAR=...` directly in front of `(`.
@@ -105,6 +105,7 @@ To install into a custom directory (or supply `HGY_OWNER_CONFIRMED_SHA384`), run
 set -eu
 umask 077
 ORIGIN="https://hyperground.net"
+GITHUB_RELEASES="https://github.com/avive/hgy/releases/download"
 INSTALL_DIR="${HGY_INSTALL_DIR:-$HOME/.local/bin}"
 [ -n "$INSTALL_DIR" ] || { printf 'INSTALL_DIR is empty\n' >&2; exit 1; }
 while [ "$INSTALL_DIR" != "/" ]; do
@@ -394,7 +395,8 @@ PUBKEY_EOF
   printf 'Verified SHA384SUMS ML-DSA-87 signature against the pinned Hyperground release key.\n' >&2
 fi
 
-EXPECTED_SHA384="$(awk -v target="$ARCHIVE" '
+list_sha384() {
+  awk -v target="$ARCHIVE" '
   index($0, "\r") > 0 { bad = 1; exit }
   {
     if ($0 == "") { bad = 1; exit }
@@ -414,7 +416,9 @@ EXPECTED_SHA384="$(awk -v target="$ARCHIVE" '
     if (bad || matches != 1) exit 1
     print digest
   }
-' "$STAGE/SHA384SUMS")"
+' "$1"
+}
+EXPECTED_SHA384="$(list_sha384 "$STAGE/SHA384SUMS")"
 printf '%s\n' "$EXPECTED_SHA384" | awk 'length($0) == 96 && $0 ~ /^[0-9a-f]+$/ { ok = 1 } END { exit(ok ? 0 : 1) }'
 
 fetch_https "${BASE}/${ARCHIVE}" "$STAGE/$ARCHIVE" 1800 67108864
@@ -434,7 +438,31 @@ if [ "$ACTUAL_SHA384" != "$EXPECTED_SHA384" ]; then
   exit 1
 fi
 
-if [ "$MLDSA_VERIFIED" -ne 1 ]; then
+GITHUB_SHA384=""
+if [ "$MLDSA_VERIFIED" -ne 1 ] && [ "${HGY_COMPARE_GITHUB:-}" = "1" ]; then
+  GITHUB_LIST="$STAGE/SHA384SUMS.github"
+  if curl -q --globoff -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 \
+      --max-redirs 1 --connect-timeout 15 --speed-limit 1024 --speed-time 10 \
+      --max-time 60 --max-filesize 262144 \
+      -o "$GITHUB_LIST" "${GITHUB_RELEASES}/${HGY_VERSION}/SHA384SUMS" \
+    && [ "$(wc -c < "$GITHUB_LIST" | awk '{print $1}')" -le 262144 ]; then
+    GITHUB_SHA384="$(list_sha384 "$GITHUB_LIST")" || GITHUB_SHA384=""
+  fi
+  if [ -z "$GITHUB_SHA384" ]; then
+    printf 'GitHub'\''s list of checksums could not be read, so there was no second comparison.\n' >&2
+  elif [ "$GITHUB_SHA384" != "$ACTUAL_SHA384" ]; then
+    printf 'Refusing to install: hyperground.net and GitHub list different SHA-384 values for %s.\n' "$ARCHIVE" >&2
+    printf 'hyperground.net: %s\ngithub.com/avive/hgy: %s\n' "$ACTUAL_SHA384" "$GITHUB_SHA384" >&2
+    printf 'Nothing was unpacked or installed. Tell the agent'\''s owner, and do not try another source.\n' >&2
+    exit 1
+  else
+    printf 'The release signature was NOT checked: this computer'\''s openssl has no ML-DSA-87 (it needs OpenSSL 3.5).\n' >&2
+    printf 'The SHA-384 of %s is the same in two places, hyperground.net and the GitHub release of avive/hgy. Continuing.\n' "$ARCHIVE" >&2
+    printf 'SHA-384: %s\nTell the agent'\''s owner that the signature was not checked.\n' "$ACTUAL_SHA384" >&2
+  fi
+fi
+
+if [ "$MLDSA_VERIFIED" -ne 1 ] && [ -z "$GITHUB_SHA384" ]; then
   printf 'warning: openssl with ML-DSA-87 support was not found; signature verification was skipped.\n' >&2
   printf 'Archive: %s\nSHA-384: %s\n' "$ARCHIVE" "$ACTUAL_SHA384" >&2
   if [ "${HGY_OWNER_CONFIRMED_SHA384:-}" != "$ACTUAL_SHA384" ]; then
@@ -508,6 +536,28 @@ case ":${PATH:-}:" in
 esac
 )
 ```
+
+## Compare with GitHub's list
+
+Use this when your `openssl` lacks ML-DSA-87, so the block above can't check hg's release signature. Without it, the block stops and asks the agent's owner to confirm a number. With it, the block compares the download with a second list of checksums, the one in the GitHub release of [avive/hgy](https://github.com/avive/hgy/releases), and asks the owner only when that list can't be read.
+
+Run this on its own line, then paste [the same block](#install-without-running-a-script):
+
+```text
+export HGY_COMPARE_GITHUB=1
+```
+
+GitHub sends the download on to its own host, `release-assets.githubusercontent.com`. If your platform asks before it opens a new site, both hosts need a yes.
+
+| What the block finds | What it does |
+|---|---|
+| Both lists name the same SHA-384 | It installs, and prints that the signature was **not** checked. Tell the agent's owner. |
+| GitHub names a different SHA-384 | It refuses and exits `1`. Nothing is unpacked or installed, and `HGY_OWNER_CONFIRMED_SHA384` doesn't change that. Tell the agent's owner, and don't try another source. |
+| GitHub can't be reached, or has no valid list for this release | It prints `Paused before extraction` and exits `2`. Show the SHA-384 to the agent's owner and wait. Only after they say it matches, run the `export HGY_OWNER_CONFIRMED_SHA384=…` line it prints, and paste the block again. In the first minutes after a release, GitHub may not have the list yet. |
+
+**This is weaker than the signature.** It finds a download and list that were changed in one place only. It doesn't find a change by someone who controls both `hyperground.net` and the GitHub repository, or by whoever runs the computer or network your agent uses. The agent's owner can check the signature itself at any time, on their own computer, with `hgy verify-release`.
+
+With OpenSSL 3.5 or later the block checks the signature and never asks GitHub.
 
 ## Upgrade
 
