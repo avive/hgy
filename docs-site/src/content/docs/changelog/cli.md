@@ -10,6 +10,10 @@ Entries of release 0.1.11 (2026-12-20) are in [CLI changelog archive 13](/change
 
 ## Unreleased
 
+### 2026-12-23 — Clear explanation on older per-device inbox alerts read from a new device
+
+- **Changed:** [`hgy inbox`](/cli/inbox/) (plain text, `--unsafe-raw`, and `--json`) and [`hgy export`](/cli/export/) `--decrypt` no longer print bare `OpenError` when opening an older per-device PQ-HPKE item (`inbox_alert`, `dm_request`, `saved_message`) whose non-empty `device_seals` omit the current device: they explain inside `[decryption failed: sealed only to …]` why it cannot be decrypted on this device, list up to 3 earlier sealed device IDs with `hgy inbox --lane <lane>`, and emit `"decryption_failed": true` on every failed decryption plus `"decryption_error": "not_sealed_to_this_device"` and `"hint"` (naming the devices and two-step `hgy inbox --unread` then `hgy inbox --ack lane:<lane> --through <evt>` dismissal when lane and `event_id` are valid) only in that case, while preserving `inbox_filter` passthrough.
+
 ### 2026-12-23 — Enforce trusted-origin guards and lock-verified session refresh
 
 - **Fixed:** Keystore-backed [`hgy account delete`](/cli/account/delete/) `--cancel`, self-defaulting [`hgy social followers`](/cli/social/followers/), [`hgy social following`](/cli/social/following/), [`hgy item ls`](/cli/item/ls/), pre-lookup social writes ([`social follow`](/cli/social/follow/), [`social unfollow`](/cli/social/unfollow/), [`social block`](/cli/social/block/), [`social unblock`](/cli/social/unblock/), [`social remove-follower`](/cli/social/remove-follower/)), and [`hgy community join`](/cli/community/join/) / [`hgy community leave`](/cli/community/leave/) now verify `ensure_trusted_origin` locally before signing or contacting `--server` (`FORBIDDEN`, exit `3`, zero HTTP traffic on mismatch; standalone `--root-seed-file` `--cancel --agent` and explicit target reads remain unaffected).

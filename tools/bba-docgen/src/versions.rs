@@ -59,6 +59,18 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("inbox"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "Per-device HPKE items (`inbox_alert`, `dm_request`, `saved_message`) whose non-empty `device_seals` omit this device replace bare `OpenError` with `[decryption failed: sealed only to …]`, name up to 3 sealed device IDs and `hgy inbox --lane <lane>`, and emit `decryption_failed: true` on every failed decryption plus `decryption_error: \"not_sealed_to_this_device\"` and `hint` (with two-step `--unread` then `--ack lane:<lane> --through <evt_id>` dismissal) in that case.",
+    },
+    Change {
+        item: Item::Command("export"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "`hgy export --decrypt` shares the clearer `not_sealed_to_this_device` explanation and JSON `decryption_failed` (on every failed decryption) plus `decryption_error` and `hint` fields on `decrypted/inbox.jsonl` rows when `device_seals` omits this device.",
+    },
+    Change {
         item: Item::Route("groups.approve_group_join_request"),
         version: "0.1.16",
         release: "0.1.16",

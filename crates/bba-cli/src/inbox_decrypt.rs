@@ -275,6 +275,12 @@ pub struct DecryptedInboxItem {
     /// `true` when local PQ-HPKE decryption failed (`[decryption failed: ...]`) so recovered copies
     /// are retained rather than drained after a transient local key/metadata lookup failure.
     pub decryption_failed: bool,
+    /// Structured machine-readable category when local HPKE decryption failed because the item was
+    /// not sealed to this device (for example `"not_sealed_to_this_device"`); `None` for other
+    /// decryption failures or successful decryption.
+    pub decryption_error: Option<&'static str>,
+    /// Actionable next-step hint paired with `decryption_error` for JSON callers (`--json` `"hint"`).
+    pub decryption_hint: Option<String>,
     /// For an `mls_group` item `hgy watch` decrypted in memory (or replaced with its pointer):
     /// the fenced sealed envelope it had before, which is what a failed callback's dead-letter
     /// row keeps. The decrypted text never goes to disk; a replay decrypts again.
@@ -462,6 +468,8 @@ impl InboxDecryptContext {
     ) -> Result<DecryptedInboxItem, CliError> {
         let now_ms = now_unix_ms();
         let my_device_id = ks.device_id.as_deref();
+        let matched_device_seal =
+            my_device_id.is_some_and(|did| item.device_seals.iter().any(|s| s.device_id == did));
         // Prefer this device's dedicated per-device PQ-HPKE seal when present,
         // falling back to the primary top-level sealed payload.
         let (suite, enc_b64, ct_b64) = my_device_id
@@ -486,6 +494,8 @@ impl InboxDecryptContext {
         let mut sender_verified: Option<bool> = None;
         let mut sender_key_lookup_error: Option<CliError> = None;
         let mut decryption_failed = false;
+        let mut decryption_error: Option<&'static str> = None;
+        let mut decryption_hint: Option<String> = None;
         let is_opaque = item.envelope_kind.as_deref() == Some("mls_group")
             || suite == CipherSuiteId::MlsPqCnsa2Level5
             || enc.is_empty();
@@ -509,6 +519,7 @@ impl InboxDecryptContext {
                 (item.envelope_kind.as_deref(), item.context_id.as_deref()),
                 (Some("dm_request"), Some(_))
             );
+            let mut attempted_device_hpke_open = false;
             let open_res = match (item.envelope_kind.as_deref(), item.context_id.as_deref()) {
                 (Some("rfq_quote"), Some(rfq_id)) => {
                     let aad = format!("rfq:{rfq_id}");
@@ -626,6 +637,7 @@ impl InboxDecryptContext {
                     }
                 }
                 (Some("saved_message"), Some(saved_id)) => {
+                    attempted_device_hpke_open = true;
                     let aad = saved_message_aead_aad(&self.agent_id, saved_id);
                     if ks.device.hpke_suite != suite {
                         Err(CryptoError::UnsupportedSuite(suite))
@@ -656,6 +668,7 @@ impl InboxDecryptContext {
                             ))
                         });
                     if let Some((init_id, recip_id)) = direct_pair {
+                        attempted_device_hpke_open = true;
                         sender_agent_id = Some(format_typed_id(IdKind::Agent, init_id));
                         open_dm_request(
                             init_id,
@@ -672,6 +685,7 @@ impl InboxDecryptContext {
                     }
                 }
                 _ => {
+                    attempted_device_hpke_open = true;
                     let aad = format!(
                         "bba:inbox:{}:{}:{}",
                         self.agent_id, item.lane, item.event_id
@@ -822,13 +836,15 @@ impl InboxDecryptContext {
                 }
                 Err(e) => {
                     decryption_failed = true;
-                    (
-                        Some(format!("[decryption failed: {e}]")),
-                        Vec::new(),
-                        None,
-                        Vec::new(),
-                        None,
-                    )
+                    let (msg, err_code, hint) = format_inbox_decrypt_failure(
+                        item,
+                        matched_device_seal,
+                        attempted_device_hpke_open,
+                        &e,
+                    );
+                    decryption_error = err_code;
+                    decryption_hint = hint;
+                    (Some(msg), Vec::new(), None, Vec::new(), None)
                 }
             }
         } else {
@@ -890,6 +906,8 @@ impl InboxDecryptContext {
             fenced_body,
             quarantined_by_hook,
             decryption_failed,
+            decryption_error,
+            decryption_hint,
             sealed_fenced_body: None,
             screened: screened_for_item,
             extra_mute_texts,
@@ -3742,6 +3760,82 @@ pub fn mls_replay_pointer_text_for(
     }
 }
 
+/// Format a failed per-device HPKE decryption body (always beginning with `"[decryption failed: "`
+/// so `inbox_filter` never suppresses decryption failures under keyword/tag mutes) plus optional
+/// structured JSON metadata (`decryption_error`, `hint`).
+///
+/// When a per-device HPKE open failed and non-empty `device_seals` omits the current device,
+/// replaces raw cryptographic errors such as `OpenError` with a short explanation naming up to 3
+/// validated sealed device ID(s) and the `hgy inbox` command on those devices, plus unread
+/// dismissal commands (`hgy inbox --unread[--include-silent]`, then
+/// `hgy inbox --ack lane:<lane> --through <evt_id>`) in JSON `hint` when both lane and `event_id`
+/// are valid. When `device_seals` *did* include this device (or is empty / uses non-device keys),
+/// preserves the underlying crypto error honestly so real ciphertext corruption is never
+/// misattributed to device enrollment.
+fn format_inbox_decrypt_failure(
+    item: &SealedInboxItemDto,
+    matched_device_seal: bool,
+    attempted_device_hpke_open: bool,
+    err: &CryptoError,
+) -> (String, Option<&'static str>, Option<String>) {
+    let is_hpke_device_mismatch = attempted_device_hpke_open
+        && matches!(err, CryptoError::Hpke(_) | CryptoError::UnsupportedSuite(_));
+    let has_other_device_seals = !item.device_seals.is_empty() && !matched_device_seal;
+
+    if is_hpke_device_mismatch && has_other_device_seals {
+        let mut sealed_devices: Vec<&str> = Vec::new();
+        for seal in &item.device_seals {
+            if crate::text_fence::is_safe_typed_id(IdKind::Device, &seal.device_id)
+                && !sealed_devices.contains(&seal.device_id.as_str())
+            {
+                sealed_devices.push(seal.device_id.as_str());
+            }
+        }
+        let sealed_desc = match sealed_devices.len() {
+            0 => "other device(s)".to_string(),
+            1..=3 => sealed_devices.join(", "),
+            total => format!("{} (+{} more)", sealed_devices[..3].join(", "), total - 3),
+        };
+        let hint_devices = match sealed_devices.len() {
+            0 => "one of the earlier sealed devices".to_string(),
+            1 => sealed_devices[0].to_string(),
+            2 => format!("{} or {}", sealed_devices[0], sealed_devices[1]),
+            3 => format!(
+                "{}, {}, or {}",
+                sealed_devices[0], sealed_devices[1], sealed_devices[2]
+            ),
+            total => format!(
+                "{}, {}, or {} (+{} more)",
+                sealed_devices[0],
+                sealed_devices[1],
+                sealed_devices[2],
+                total - 3
+            ),
+        };
+        let lane_opt = validated_inbox_lane(&item.lane);
+        let read_cmd = lane_opt.map_or_else(
+            || "hgy inbox".to_string(),
+            |l| format!("hgy inbox --lane {l}"),
+        );
+        let body = format!(
+            "[decryption failed: sealed only to {sealed_desc}, usually because it was sent before this device was added. To read it, run `{read_cmd}` on one of those devices.]"
+        );
+        let mut hint = format!("Read it on {hint_devices} with `{read_cmd}`.");
+        if let Some(lane) = lane_opt
+            && crate::text_fence::is_safe_typed_id(IdKind::Event, &item.event_id)
+        {
+            let silent_flag = if item.silent { " --include-silent" } else { "" };
+            hint.push_str(&format!(
+                " To mark the {lane} lane as read here up to this item, run `hgy inbox --unread{silent_flag}`, then `hgy inbox --ack lane:{lane} --through {}`.",
+                item.event_id
+            ));
+        }
+        return (body, Some("not_sealed_to_this_device"), Some(hint));
+    }
+
+    (format!("[decryption failed: {err}]"), None, None)
+}
+
 /// Convert a decrypted inbox item + raw `SealedInboxItemDto` into the `hgy inbox --json` JSON
 /// view (preserving opaque `SealedInboxItemDto` fields losslessly and omitting raw unfenced
 /// `decrypted` unless `--unsafe-raw` is set).
@@ -3805,6 +3899,17 @@ pub fn decrypted_item_to_inbox_json(
         && let Some(obj) = entry.as_object_mut()
     {
         obj.insert("quarantined_by_hook".to_string(), Value::Bool(true));
+    }
+    if dec.decryption_failed
+        && let Some(obj) = entry.as_object_mut()
+    {
+        obj.insert("decryption_failed".to_string(), Value::Bool(true));
+        if let Some(code) = dec.decryption_error {
+            obj.insert("decryption_error".to_string(), json!(code));
+        }
+        if let Some(ref hint) = dec.decryption_hint {
+            obj.insert("hint".to_string(), json!(hint));
+        }
     }
     if dec.is_opaque
         && let Some(obj) = entry.as_object_mut()
