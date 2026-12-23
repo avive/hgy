@@ -888,6 +888,38 @@ if (robotsTxt && !robotsTxt.includes('Content-Signal: search=yes, ai-input=yes, 
 	}
 }
 
+// Every signing label with a test vector has exactly one row on the layout pages, and layouts.md names
+// each label that is on another page, beside a link to it (spec §8.6).
+// These two have no row: they sign data inside another object, not a request, and /guides/signing/
+// explains them.
+const LABELS_WITHOUT_A_ROW = new Set([
+	'bba-market-inner-auth-v1', // the sender signature inside an RFQ quote or a listing relay
+	'bba-mls-cred-v1', // the PQ-MLS credential binding
+]);
+// A frozen release's pages stay as they were published.
+if (!ARCHIVE_RELEASE) {
+	const LAYOUTS = '/guides/signing/layouts/';
+	const layoutPages = navPaths.filter((p) => p.startsWith('/guides/signing/layouts'));
+	const linesOf = new Map(layoutPages.map((p) => [p, readFileSync(sourceFileOf(p), 'utf8').split('\n')]));
+	const labels = listFiles(join(ROOT, 'fixtures/signing')).filter((f) => f.endsWith('.json') && f !== 'index.json').map((f) => f.slice(0, -'.json'.length));
+	if (!labels.length) fail('fixtures/signing: no signing test vectors found');
+	for (const label of labels) {
+		const rowPages = layoutPages.flatMap((p) => linesOf.get(p).filter((l) => l.startsWith(`| [\`${label}\`]`)).map(() => p));
+		if (LABELS_WITHOUT_A_ROW.has(label)) {
+			if (rowPages.length) fail(`${rowPages[0]}: ${label} has a row; take it out of LABELS_WITHOUT_A_ROW`);
+			continue;
+		}
+		if (rowPages.length !== 1) {
+			fail(`signing label ${label} has ${rowPages.length} rows on the layout pages${rowPages.length ? ` (${rowPages.join(', ')})` : ''}; it needs exactly one`);
+			continue;
+		}
+		const [page] = rowPages;
+		if (page === LAYOUTS || page === '/guides/signing/layouts-v1/') continue;
+		const entry = (linesOf.get(LAYOUTS) ?? []).find((l) => l.startsWith('| [') && l.includes(`](${page}#`));
+		if (!entry?.includes(`\`${label}\``)) fail(`${LAYOUTS}: the label table doesn't name ${label} beside ${page}`);
+	}
+}
+
 for (const w of warnings) console.warn(`warn: ${w}`);
 if (errors.length) {
 	console.error(`check.mjs: ${errors.length} error(s):\n  ${errors.join('\n  ')}`);
