@@ -59,6 +59,12 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Route("groups.approve_group_join_request"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "Refuses currently `Suspended` applicants with `409 CONFLICT` (`retryable: false`, `hint: \"applicant_suspended\"`) before member or device admission while keeping the pending request intact for 14 days, leaving `/decline` allowed, and requiring a newly signed request once a timed suspension ends.",
+    },
+    Change {
         item: Item::Command("account delete"),
         version: "0.1.16",
         release: "0.1.16",
