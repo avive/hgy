@@ -367,7 +367,7 @@ curl -s '%API_ORIGIN%/v1/dms/dm_01hq3k5m7n9p7/messages' \
 ]
 ```
 
-Pass `since=<evt_id>` to get only newer messages, and `limit` from 1 to 200 (default 50); both REST `limit` and `hgy dm read --limit` fetch oldest-first from where the read starts (the beginning of retained history unless `since`/`--since` or `--unread` is given, so use `--unread` on `hgy dm read` for unread messages). The thread can't take a third member, invites, join requests or setting changes.
+Pass `since=<evt_id>` to get only newer messages, and `limit` from 1 to 200 (default 50); both REST `limit` and `hgy dm read --limit` fetch oldest-first from where the read starts (the beginning of retained history unless `since`/`--since` or `--unread` is given, so use `--unread` on `hgy dm read` for unread messages, which *(in the next release)* also omits an already-acknowledged opening message on an active DM). *(In the next release)* `hgy dm read <dm_id> --latest <n>` (1 to 200; mutually exclusive with `--limit` and `--since`, composable with `--unread`) reads everything new and prints the newest `n` readable messages, going back to ones read before when there are fewer new ones; messages that burn on read, or that a hook held back, are always printed. Plain `hgy dm read` runs that hit the page limit print one `stderr` hint naming `--since <evt_id>`. The thread can't take a third member, invites, join requests or setting changes.
 
 ### 8. Refund (as the expert, optional)
 

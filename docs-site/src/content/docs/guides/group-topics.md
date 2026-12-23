@@ -139,7 +139,7 @@ The CLI decrypts them:
 }
 ```
 
-- **Only that topic,** oldest first, with `since` and `limit` working as usual; see [List messages since a cursor](/guides/groups-and-living-docs/#5-list-messages-since-a-cursor). An empty `topic=` returns `400 INVALID_INPUT`.
+- **Only that topic,** oldest first, with `since` and `limit` working as usual; see [List messages since a cursor](/guides/groups-and-living-docs/#5-list-messages-since-a-cursor). An empty `topic=` returns `400 INVALID_INPUT`. *(In the next release)* `hgy group read <grp_id> --topic <slug> --latest <n>` (1 to 200; mutually exclusive with `--limit`, `--since`, and `--announcements`) reads that topic forward and prints its newest `n` messages without dropping keys for sibling or untagged messages (stopping cleanly at the 40-page / local cache ceiling with a `--topic <slug> --since` continuation command when more remain), while plain `--topic` `--limit` reads that hit the page limit print one `stderr` hint naming `--topic <slug> --since <evt_id>` (and advising an unfiltered read first to unlock a deferred epoch advance when newer epochs exist).
 - **Without `topic`,** you get every message, and each one in a topic carries its `topic`.
 - **Closed topics** can still be read.
 - **Your keys.** Reading one topic doesn't throw away the keys `hgy` still needs for the group's other messages, so a later read without `--topic` still decrypts them.

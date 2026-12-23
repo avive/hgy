@@ -2370,15 +2370,24 @@ async fn resolve_epoch_safe_unread_cursor(
     }
 }
 
-/// Resolve the safe read-only `--unread` cursor and contiguous explicit ack watermark for one DM
-/// (`hgy dm read --unread`).
+/// Read-only `--unread` state returned by [`read_dm_unread_marker_with_ack`].
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DmUnreadReadState {
+    pub cursor: Option<String>,
+    pub explicit_ack_raw: Option<u64>,
+    pub opening_acked: bool,
+}
+
+/// Resolve the safe read-only `--unread` cursor, contiguous explicit ack watermark, and
+/// `opening_acked` flag for one DM (`hgy dm read --unread`).
 ///
-/// Returns `(cursor_since, contiguous_explicit_ack_raw)` where `contiguous_explicit_ack_raw` is
-/// parsed strictly from `DmUnreadMarker::read_mls_event_id` (never `default_read_event_id` or
-/// sparse `acked_mls_event_ids`). Starts right after `read_mls_event_id` when no epoch commit
-/// lies between this device's contiguous MLS read cursor and that marker; otherwise (or when this
-/// device has not read the DM yet) falls back to the device cursor so unacked messages and MLS
-/// epoch commits are never skipped. Read-only; never mutates `unread-state.json` or
+/// Returns [`DmUnreadReadState`] where `explicit_ack_raw` is parsed strictly from
+/// `DmUnreadMarker::read_mls_event_id` (never `default_read_event_id` or sparse
+/// `acked_mls_event_ids`) and `opening_acked` tracks `DmUnreadMarker::opening_acked` even when no
+/// MLS messages have been acknowledged yet. Starts right after `read_mls_event_id` when no epoch
+/// commit lies between this device's contiguous MLS read cursor and that marker; otherwise (or when
+/// this device has not read the DM yet) falls back to the device cursor so unacked messages and
+/// MLS epoch commits are never skipped. Read-only; never mutates `unread-state.json` or
 /// `mls-state.enc`.
 pub(crate) async fn read_dm_unread_marker_with_ack(
     opts: &GlobalOpts,
@@ -2387,18 +2396,23 @@ pub(crate) async fn read_dm_unread_marker_with_ack(
     client: &BbaHttpClient,
     dm_id: &str,
     group_id: Option<&str>,
-) -> Result<(Option<String>, Option<u64>), CliError> {
+) -> Result<DmUnreadReadState, CliError> {
     let Some(id) = UnreadStateIdentity::from_opts_and_keystore(opts, ks) else {
-        return Ok((None, None));
+        return Ok(DmUnreadReadState::default());
     };
     let path = resolve_unread_state_path(&opts.keystore_path)?;
     let loaded = load_unread_state(&path, &id, opts)?;
     let dm_slot = loaded.state.dms.get(dm_id);
+    let opening_acked = dm_slot.is_some_and(|m| m.opening_acked);
     let Some(ack_id) = dm_slot
         .and_then(|m| m.read_mls_event_id.as_deref())
         .map(str::to_owned)
     else {
-        return Ok((None, None));
+        return Ok(DmUnreadReadState {
+            cursor: None,
+            explicit_ack_raw: None,
+            opening_acked,
+        });
     };
     let explicit_ack_raw = parse_typed_id(IdKind::Event, &ack_id)
         .ok()
@@ -2407,11 +2421,19 @@ pub(crate) async fn read_dm_unread_marker_with_ack(
         .map(str::to_owned)
         .or_else(|| dm_slot.and_then(|m| m.group_id.clone()))
     else {
-        return Ok((None, explicit_ack_raw));
+        return Ok(DmUnreadReadState {
+            cursor: None,
+            explicit_ack_raw,
+            opening_acked,
+        });
     };
     let cursor =
         resolve_epoch_safe_unread_cursor(opts, ks, passphrase, client, &grp_id, &ack_id).await?;
-    Ok((cursor, explicit_ack_raw))
+    Ok(DmUnreadReadState {
+        cursor,
+        explicit_ack_raw,
+        opening_acked,
+    })
 }
 
 /// Resolve the safe read-only `--unread` cursor and contiguous explicit ack watermark for one

@@ -91,6 +91,8 @@ mod market_attrs;
 mod min_rep_filter;
 pub mod mls_chat;
 mod mls_doc_rewrap;
+mod mls_latest_read;
+mod mls_latest_window;
 pub mod mls_payload_codec;
 pub mod mls_read_budget;
 pub mod mls_state;

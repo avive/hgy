@@ -59,6 +59,18 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("group read"),
+        version: "0.1.17",
+        release: "0.1.17",
+        line: "Adds `--latest <n>` (`1` to `200`; not with `--limit`, `--since` or `--announcements`; works with `--unread` and `--topic`): it reads everything new, epoch by epoch, and prints the newest `n` readable messages, going back to ones read before when there are fewer new ones. Burn-on-read, `quarantined`, `hook_deferred`, recovered and still undecrypted messages are always printed. New messages stop at 40 pages, 512 messages or 4 MiB, with `backlog_limit_reached`, `cache_limit`, `next_since` and `next_command`. Older ones stop at 40 pages, and one `stderr` line names the `--since` command for the rest. A `--limit` read that stops while more messages remain also names its `--since` command on `stderr`. Fixes a `--topic` read that lost a burn-on-read message of a muted sender when its epoch was not read yet.",
+    },
+    Change {
+        item: Item::Command("dm read"),
+        version: "0.1.17",
+        release: "0.1.17",
+        line: "Adds `--latest <n>` (`1` to `200`; not with `--limit` or `--since`; works with `--unread`, and shows a pending DM request): it reads everything new, epoch by epoch, and prints the newest `n` readable messages, going back to ones read before when there are fewer new ones, and to `opening_message` when the DM holds fewer than `n`. It has the limits and the continuation lines of `hgy group read --latest`. `--unread` leaves out an opening message that was already acknowledged. A `--limit` read that stops while more messages remain also names its `--since` command on `stderr`.",
+    },
+    Change {
         item: Item::Route("inbox.unread_meta"),
         version: "0.1.17",
         release: "0.1.17",

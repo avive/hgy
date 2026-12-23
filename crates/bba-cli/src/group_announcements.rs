@@ -51,8 +51,8 @@ pub struct AnnouncementCandidate {
 pub(crate) struct AnnouncementJudgement {
     /// Candidates shown as announcements (verdicts taken now or earlier).
     pub marked: BTreeSet<String>,
-    /// How many of `marked` were judged for the first time in this read.
-    pub newly_marked: usize,
+    /// Those of `marked` that were judged for the first time in this read.
+    pub newly_marked: Vec<String>,
 }
 
 /// Who may announce in a group: its owner and the admins holding post announcements.
@@ -251,8 +251,12 @@ pub(crate) async fn judge_announcements(
         };
         if let Some(rights) = rights {
             let fresh: Vec<AnnouncementCandidate> = fresh.into_iter().cloned().collect();
-            judgement.newly_marked =
-                decide_announcement_verdicts(rights.as_ref(), &mut file.verdicts, &fresh);
+            decide_announcement_verdicts(rights.as_ref(), &mut file.verdicts, &fresh);
+            judgement.newly_marked = fresh
+                .into_iter()
+                .filter(|c| file.verdicts.get(&c.msg_id).is_some_and(|v| v.marked))
+                .map(|c| c.msg_id)
+                .collect();
         }
         prune_verdicts(&mut file.verdicts, now_ms);
         store

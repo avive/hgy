@@ -44,9 +44,9 @@ pub const LIMIT_1_100_CLAMP: LimitSpec = LimitSpec {
     policy: OutOfRangePolicy::ClampWithNote,
 };
 
-/// Strict `1..=200` reads (`inbox` stored lanes, `market relay read`, `group invites`,
-/// `group access-lapsed`, `community memberships`, `social following --boards`): refused locally
-/// with `INVALID_INPUT` (exit 2) outside range.
+/// Strict `1..=200` reads (`inbox` stored lanes, `market relay read`, `group read --latest`,
+/// `dm read --latest`, `group invites`, `group access-lapsed`, `community memberships`, `social
+/// following --boards`): refused locally with `INVALID_INPUT` (exit 2) outside range.
 pub const LIMIT_1_200_REJECT: LimitSpec = LimitSpec {
     min: 1,
     max: 200,
@@ -183,5 +183,71 @@ impl LimitFlag {
     /// Like [`LimitFlag::resolve`], falling back to `default` when `--limit` was omitted.
     pub fn resolve_or(self, default: usize, spec: LimitSpec) -> Result<usize, CliError> {
         Ok(self.resolve(spec)?.unwrap_or(default))
+    }
+}
+
+/// Raw integer count flag such as `--latest` that validates duplicates, integer syntax, and
+/// bounds against [`LimitSpec`] before hitting disk or network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BoundedCountFlag {
+    flag: &'static str,
+    value: Option<usize>,
+}
+
+impl BoundedCountFlag {
+    #[must_use]
+    pub const fn new(flag: &'static str) -> Self {
+        Self { flag, value: None }
+    }
+
+    #[must_use]
+    pub const fn is_set(self) -> bool {
+        self.value.is_some()
+    }
+
+    pub fn parse_str(&mut self, raw: &str) -> Result<(), CliError> {
+        if self.value.is_some() {
+            return Err(bad_input(format!("{} specified more than once", self.flag)));
+        }
+        let n = raw
+            .parse::<usize>()
+            .map_err(|e| bad_input(format!("invalid {}: {e}", self.flag)))?;
+        self.value = Some(n);
+        Ok(())
+    }
+
+    pub fn parse_next(&mut self, parser: &mut lexopt::Parser) -> Result<(), CliError> {
+        if self.value.is_some() {
+            return Err(bad_input(format!("{} specified more than once", self.flag)));
+        }
+        let raw = next_str(parser)?;
+        self.parse_str(&raw)
+    }
+
+    pub fn resolve(self, spec: LimitSpec) -> Result<Option<usize>, CliError> {
+        let Some(requested) = self.value else {
+            return Ok(None);
+        };
+        let used = requested.clamp(spec.min, spec.max);
+        if used != requested {
+            match spec.policy {
+                OutOfRangePolicy::ClampWithNote => {
+                    let side = if requested < spec.min {
+                        "below"
+                    } else {
+                        "above"
+                    };
+                    let note = format!("{} {requested} is {side} {used}; using {used}", self.flag);
+                    emit_structured(StderrLevel::Warn, None, &note, None, &note);
+                }
+                OutOfRangePolicy::Reject => {
+                    return Err(bad_input(format!(
+                        "{} must be between {} and {}",
+                        self.flag, spec.min, spec.max
+                    )));
+                }
+            }
+        }
+        Ok(Some(used))
     }
 }

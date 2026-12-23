@@ -1552,6 +1552,12 @@ pub enum MlsIngestMode {
     /// Interactive `hgy group read` / `hgy dm read`: drains locally kept messages if space is
     /// exhausted on this group instead of returning `NoSpace` immediately.
     InteractiveRead,
+    /// Interactive `hgy group read --latest <n>` / `hgy dm read --latest <n>` catch-up page:
+    /// shares interactive kept-message drain/budget semantics with [`Self::InteractiveRead`] while
+    /// suppressing per-page pagination/filter stderr hints, deferring non-404 cold DM opening
+    /// decryption until final tail selection, and deferring foreground proof evaluation to the
+    /// multi-page caller.
+    InteractiveCatchupPage,
     /// Programmatic `hgy watch` / `hgy feed read`: returns [`MlsIngestOutcome::NoSpace`] without
     /// fetching when either local store cannot take a page of one message.
     NonInteractiveFeedOrWatch,
@@ -1577,6 +1583,10 @@ pub struct MlsReadCommitHandle {
     /// The kept messages in `printed_timer_msg_ids` that are retries of an earlier
     /// `[post_decrypt]` failure: Step 4 drops one only once its reader emitted it.
     retried_hook_deferred_ids: Vec<String>,
+    /// Message IDs dropped immediately before stdout emission because their timer expired while
+    /// awaiting post-ingest lookups/hooks: scrubbed from kept set and cache without printing.
+    expired_dropped_ids: Vec<String>,
+    skip_living_doc_rewrap: bool,
     mls_rec_agent_id: String,
     mls_rec_device_id: String,
     mls_rec_origin: String,
@@ -1589,6 +1599,22 @@ pub struct MlsReadCommitHandle {
 }
 
 impl MlsReadCommitHandle {
+    /// Filter `printed_timer_msg_ids` after emission/cutoff so unselected live timers stay in
+    /// the kept set for a subsequent read while emitted live timers are cleaned up in Step 4.
+    pub(crate) fn retain_printed_timer_ids(&mut self, keep: impl Fn(&str) -> bool) {
+        self.printed_timer_msg_ids.retain(|id| keep(id));
+    }
+
+    /// Record message IDs that expired before emission so Step 4 scrubs them from kept/cache.
+    pub(crate) fn set_expired_dropped_ids(&mut self, ids: Vec<String>) {
+        self.expired_dropped_ids = ids;
+    }
+
+    /// Skip best-effort Living Doc re-sealing during Step 4 when finishing a partial outage read.
+    pub(crate) fn set_skip_living_doc_rewrap(&mut self, skip: bool) {
+        self.skip_living_doc_rewrap = skip;
+    }
+
     /// Store interactive foreground read context + display classifications so Step 4 computes the
     /// barrier-safe `foreground-reads.enc` proof strictly AFTER removing flushed kept items and
     /// draining surfaced recovered items while still holding `.bba-mls-state.lock`.
@@ -1619,6 +1645,66 @@ impl MlsReadCommitHandle {
         &self.printed_timer_msg_ids
     }
 
+    /// Construct a commit handle holding `.bba-mls-state.lock` to complete post-ingest output,
+    /// Step 4 timer/recovery cleanup, foreground proof recording, and Living Doc re-sealing at
+    /// the end of a multi-page `hgy group/dm read --latest` run.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "initializes commit handle for shared post-ingest emission and Step 4 cleanup after multi-page catch-up"
+    )]
+    pub(crate) fn open_for_latest_finish(
+        opts: &GlobalOpts,
+        client: BbaHttpClient,
+        ks: crate::keystore::LocalKeystoreState,
+        pass: &[u8],
+        target: &MlsChatTarget,
+        printed_timer_msg_ids: Vec<String>,
+        mls_server_clock: Option<crate::client::ServerClockAnchor>,
+        dm_opening_rendered_dm_id: Option<String>,
+        now_ms: u64,
+        step1_failed: bool,
+    ) -> Result<Self, CliError> {
+        let session = MlsSession::open(opts, &ks, pass)?;
+        let channel_id = target.channel_id().to_string();
+        let dm_id = target.dm_id().map(str::to_string);
+        let dm_peer_raw = match target.dm_peer() {
+            Some(p) => Some(
+                parse_typed_id(IdKind::Agent, p)
+                    .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?,
+            ),
+            None => None,
+        };
+        let mls_rec_agent_id = ks.agent_id.clone().unwrap_or_default();
+        let mls_rec_device_id = ks.device_id.clone().unwrap_or_default();
+        let mls_rec_origin = ks
+            .trusted_origin_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| crate::keystore::normalize_server_origin(&opts.server_url));
+        Ok(Self {
+            session,
+            client,
+            ks,
+            keystore_path: opts.keystore_path.clone(),
+            channel_id,
+            dm_id,
+            dm_peer_raw,
+            budget_reservation: None,
+            printed_timer_msg_ids,
+            retried_hook_deferred_ids: Vec::new(),
+            expired_dropped_ids: Vec::new(),
+            skip_living_doc_rewrap: false,
+            mls_rec_agent_id,
+            mls_rec_device_id,
+            mls_rec_origin,
+            recovery_key_cache: bba_crypto::InboxRecoveryKeyCache::default(),
+            mls_server_clock,
+            dm_opening_rendered_dm_id,
+            foreground_proof_eval: None,
+            now_ms,
+            step1_failed,
+        })
+    }
+
     /// Release the exclusive local MLS state lock while retaining the `.budget` lease and Step 4
     /// timer-message metadata so multi-group readers (`hgy feed read`) can ingest subsequent pages
     /// or groups before flushing combined output and finishing all commits.
@@ -1646,6 +1732,41 @@ impl MlsReadCommitHandle {
         }
     }
 
+    /// Release the exclusive local MLS state lock after settling only the device-wide `.budget`
+    /// reservation (Step 5), without dropping kept timer messages, draining recovered items,
+    /// recording foreground proof, or re-wrapping Living Docs. Used between multi-page `--latest`
+    /// catch-up iterations before final stdout emission.
+    pub(crate) fn settle_budget_reservation_only(mut self, pass: &[u8]) {
+        self.settle_budget_only_inner(pass);
+    }
+
+    fn settle_budget_only_inner(&mut self, pass: &[u8]) {
+        if let Some(ref handle) = self.budget_reservation {
+            let settle_now = now_unix_ms();
+            let kept = recount_kept_usage_from_state(&self.session.state, settle_now);
+            let (muted, other_m_items, other_m_bytes) =
+                if !self.mls_rec_agent_id.is_empty() && !self.mls_rec_device_id.is_empty() {
+                    let rec_ctx = crate::inbox_recovery::InboxRecoveryContext {
+                        keystore_path: &self.keystore_path,
+                        passphrase: pass,
+                        agent_id: &self.mls_rec_agent_id,
+                        device_id: &self.mls_rec_device_id,
+                        trusted_origin: &self.mls_rec_origin,
+                        now_ms: settle_now,
+                    };
+                    crate::inbox_recovery::snapshot_muted_usage_cached(
+                        &rec_ctx,
+                        Some(&mut self.recovery_key_cache),
+                    )
+                    .unwrap_or_default()
+                } else {
+                    Default::default()
+                };
+            let snap = build_device_usage_snapshot(&kept, &muted, other_m_items, other_m_bytes);
+            let _ = settle_group_read_budget(self.session.state_path(), handle, &snap, settle_now);
+        }
+    }
+
     /// Complete Steps 4 and 5 of doc 05 §4.3:
     /// - If `output_flushed` is `true` (and Step 1 succeeded), removes `printed_timer_msg_ids`
     ///   from the kept set (Step 4), drains inspected recovered messages, and persists any
@@ -1661,6 +1782,28 @@ impl MlsReadCommitHandle {
         drain_recovered_ids: &[String],
         should_drain_recovered: bool,
     ) {
+        if !self.step1_failed && !self.expired_dropped_ids.is_empty() {
+            let mut removed_expired = false;
+            for eid in &self.expired_dropped_ids {
+                if self
+                    .session
+                    .state
+                    .remove_pending_undecrypted_message(&self.channel_id, eid)
+                {
+                    removed_expired = true;
+                }
+                if self.session.state.remove_cached_message(eid) {
+                    removed_expired = true;
+                }
+            }
+            if removed_expired && let Err(err) = self.session.save_core_only(pass) {
+                crate::cli_eprintln!(
+                    "warning: failed to drop expired message(s) from kept set/cache on {}: {}",
+                    self.channel_id,
+                    err.body.message
+                );
+            }
+        }
         if output_flushed && !self.step1_failed && !self.printed_timer_msg_ids.is_empty() {
             let mut removed_any = false;
             for mid in &self.printed_timer_msg_ids {
@@ -1716,36 +1859,21 @@ impl MlsReadCommitHandle {
         if output_flushed
             && !self.step1_failed
             && let Some(eval) = self.foreground_proof_eval.take()
-            && let Some(fg_raw) = self.evaluate_foreground_proof_raw(opts, pass, &eval)
-            && fg_raw > 0
         {
-            let ensure_core = if !self.session.state_path().exists() {
-                self.session.save_core_only(pass)
-            } else {
-                Ok(())
-            };
-            match ensure_core {
-                Ok(()) => {
-                    if let Err(err) = self.session.group_store.record_foreground_read_proof(
-                        &self.channel_id,
-                        fg_raw,
-                        self.now_ms.max(now_unix_ms()),
-                    ) {
-                        crate::cli_eprintln!(
-                            "warning: failed to record foreground read proof for {}: {}",
-                            self.channel_id,
-                            err.message
-                        );
-                    }
-                }
-                Err(err) => {
-                    crate::cli_eprintln!(
-                        "warning: failed to persist local MLS state before recording foreground read proof for {}: {}",
-                        self.channel_id,
-                        err.body.message
-                    );
-                }
-            }
+            self.session.evaluate_and_record_foreground_proof(
+                opts,
+                &self.ks,
+                pass,
+                &self.channel_id,
+                self.dm_id.as_deref(),
+                &self.mls_rec_agent_id,
+                &self.mls_rec_device_id,
+                &self.mls_rec_origin,
+                self.mls_server_clock,
+                Some(&mut self.recovery_key_cache),
+                self.now_ms,
+                &eval,
+            );
         }
         if output_flushed
             && !self.step1_failed
@@ -1779,35 +1907,13 @@ impl MlsReadCommitHandle {
         }
 
         // Step 5: Settle the device-wide budget ledger.
-        if let Some(ref handle) = self.budget_reservation {
-            let settle_now = now_unix_ms();
-            let kept = recount_kept_usage_from_state(&self.session.state, settle_now);
-            let (muted, other_m_items, other_m_bytes) =
-                if !self.mls_rec_agent_id.is_empty() && !self.mls_rec_device_id.is_empty() {
-                    let rec_ctx = crate::inbox_recovery::InboxRecoveryContext {
-                        keystore_path: &self.keystore_path,
-                        passphrase: pass,
-                        agent_id: &self.mls_rec_agent_id,
-                        device_id: &self.mls_rec_device_id,
-                        trusted_origin: &self.mls_rec_origin,
-                        now_ms: settle_now,
-                    };
-                    crate::inbox_recovery::snapshot_muted_usage_cached(
-                        &rec_ctx,
-                        Some(&mut self.recovery_key_cache),
-                    )
-                    .unwrap_or_default()
-                } else {
-                    Default::default()
-                };
-            let snap = build_device_usage_snapshot(&kept, &muted, other_m_items, other_m_bytes);
-            let _ = settle_group_read_budget(self.session.state_path(), handle, &snap, settle_now);
-        }
+        self.settle_budget_only_inner(pass);
 
         // Bundle-managed devices defer automatic cached Living Doc re-sealing during reads so
         // `group read` / `dm read` never publish Living Doc writes on unconfirmed/unclaimed state.
         if output_flushed
             && !self.step1_failed
+            && !self.skip_living_doc_rewrap
             && self.dm_peer_raw.is_none()
             && !self.session.is_bundle_managed().unwrap_or(true)
         {
@@ -1897,6 +2003,8 @@ impl DeferredMlsReadCommit {
                 budget_reservation: self.budget_reservation,
                 printed_timer_msg_ids: self.printed_timer_msg_ids,
                 retried_hook_deferred_ids: self.retried_hook_deferred_ids,
+                expired_dropped_ids: Vec::new(),
+                skip_living_doc_rewrap: false,
                 mls_rec_agent_id: self.mls_rec_agent_id,
                 mls_rec_device_id: self.mls_rec_device_id,
                 mls_rec_origin: self.mls_rec_origin,
@@ -1953,9 +2061,10 @@ pub(crate) struct MlsOutputTimerMeta {
 }
 
 /// Context captured from an eligible interactive contiguous read page so [`run_mls_read_with_unread`]
-/// can advance `<mls-state>.groups/<dev_id>/foreground-reads.enc` strictly along clean fresh
-/// deliveries after `emit_now_ms` filtering and `stdout` flush.
+/// (or multi-page `--latest` catch-up) can advance `<mls-state>.groups/<dev_id>/foreground-reads.enc`
+/// strictly along clean fresh deliveries after `emit_now_ms` filtering and `stdout` flush.
 pub(crate) struct ForegroundReadProofContext {
+    pub(crate) start_is_contiguous: bool,
     pub(crate) prev_foreground_read_raw: Option<u64>,
     pub(crate) fresh_wire_items: Vec<(u64, String)>,
     pub(crate) fresh_reaction_targets: HashMap<String, String>,
@@ -1963,7 +2072,7 @@ pub(crate) struct ForegroundReadProofContext {
 }
 
 /// Evaluated barrier-aware interactive foreground read inputs passed into
-/// [`MlsReadCommitHandle::finish`].
+/// [`MlsSession::evaluate_and_record_foreground_proof`].
 pub(crate) struct ForegroundProofEval {
     pub(crate) context: ForegroundReadProofContext,
     pub(crate) clean_displayed_ids: BTreeSet<String>,
@@ -1972,19 +2081,138 @@ pub(crate) struct ForegroundProofEval {
     pub(crate) orphan_reaction_ids_json: BTreeSet<String>,
 }
 
-impl MlsReadCommitHandle {
-    fn evaluate_foreground_proof_raw(
+/// Build the barrier-aware [`ForegroundProofEval`] input from final emitted JSON items and
+/// orphan reactions immediately after `stdout` flushes cleanly.
+pub(crate) fn build_foreground_proof_eval(
+    context: ForegroundReadProofContext,
+    output_items: &[Value],
+    orphan_reactions: &[bba_proto::MlsOrphanReaction],
+    first_join_epoch: Option<u64>,
+    json_output: bool,
+) -> ForegroundProofEval {
+    let mut clean_displayed_ids: BTreeSet<String> = BTreeSet::new();
+    let mut pre_join_unreadable_ids: BTreeSet<String> = BTreeSet::new();
+    let mut non_clean_barrier_ids: BTreeSet<String> = BTreeSet::new();
+    for val in output_items {
+        let Some(mid) = val["msg_id"].as_str() else {
+            continue;
+        };
+        let is_clean = matches!(
+            val["schema"].as_str(),
+            Some("bba.mls.payload.v2" | "bba.mls.payload.v3")
+        ) && val["quarantined"].as_bool() != Some(true)
+            && val["hook_deferred"].as_bool() != Some(true)
+            && val["decrypt_status"].is_null();
+        if is_clean {
+            clean_displayed_ids.insert(mid.to_string());
+        } else if is_pre_join_unreadable_output_item(first_join_epoch, val) {
+            pre_join_unreadable_ids.insert(mid.to_string());
+        } else {
+            non_clean_barrier_ids.insert(mid.to_string());
+        }
+    }
+    let orphan_reaction_ids_json: BTreeSet<String> = if json_output {
+        orphan_reactions.iter().map(|o| o.msg_id.clone()).collect()
+    } else {
+        BTreeSet::new()
+    };
+    ForegroundProofEval {
+        context,
+        clean_displayed_ids,
+        pre_join_unreadable_ids,
+        non_clean_barrier_ids,
+        orphan_reaction_ids_json,
+    }
+}
+
+impl MlsSession {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "evaluates local barrier stores while holding MlsSession lock and writes foreground proof"
+    )]
+    pub(crate) fn evaluate_and_record_foreground_proof(
         &mut self,
         opts: &GlobalOpts,
+        ks: &crate::keystore::LocalKeystoreState,
         pass: &[u8],
+        channel_id: &str,
+        dm_id: Option<&str>,
+        mls_rec_agent_id: &str,
+        mls_rec_device_id: &str,
+        mls_rec_origin: &str,
+        mls_server_clock: Option<crate::client::ServerClockAnchor>,
+        recovery_key_cache: Option<&mut bba_crypto::InboxRecoveryKeyCache>,
+        now_ms: u64,
+        eval: &ForegroundProofEval,
+    ) {
+        let Some(fg_raw) = self.evaluate_foreground_proof_raw(
+            opts,
+            ks,
+            pass,
+            channel_id,
+            dm_id,
+            mls_rec_agent_id,
+            mls_rec_device_id,
+            mls_rec_origin,
+            mls_server_clock,
+            recovery_key_cache,
+            now_ms,
+            eval,
+        ) else {
+            return;
+        };
+        if fg_raw == 0 {
+            return;
+        }
+        let ensure_core = if !self.state_path().exists() {
+            self.save_core_only(pass)
+        } else {
+            Ok(())
+        };
+        match ensure_core {
+            Ok(()) => {
+                if let Err(err) = self.group_store.record_foreground_read_proof(
+                    channel_id,
+                    fg_raw,
+                    now_ms.max(now_unix_ms()),
+                ) {
+                    crate::cli_eprintln!(
+                        "warning: failed to record foreground read proof for {channel_id}: {}",
+                        err.message
+                    );
+                }
+            }
+            Err(err) => {
+                crate::cli_eprintln!(
+                    "warning: failed to persist local MLS state before recording foreground read proof for {channel_id}: {}",
+                    err.body.message
+                );
+            }
+        }
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "evaluates local barrier stores while holding MlsSession lock"
+    )]
+    fn evaluate_foreground_proof_raw(
+        &self,
+        opts: &GlobalOpts,
+        ks: &crate::keystore::LocalKeystoreState,
+        pass: &[u8],
+        channel_id: &str,
+        dm_id: Option<&str>,
+        mls_rec_agent_id: &str,
+        mls_rec_device_id: &str,
+        mls_rec_origin: &str,
+        mls_server_clock: Option<crate::client::ServerClockAnchor>,
+        recovery_key_cache: Option<&mut bba_crypto::InboxRecoveryKeyCache>,
+        now_ms: u64,
         eval: &ForegroundProofEval,
     ) -> Option<u64> {
         let Ok((acked_read_raw, acked_set)) =
             crate::cmd_inbox_unread::state::load_target_ack_markers_read_only(
-                opts,
-                &self.ks,
-                self.dm_id.as_deref(),
-                &self.channel_id,
+                opts, ks, dm_id, channel_id,
             )
         else {
             return None;
@@ -2004,15 +2232,10 @@ impl MlsReadCommitHandle {
             }
         }
 
-        let eval_now = self.now_ms.max(now_unix_ms());
-        let eval_srv = self.mls_server_clock.map(|a| a.now_ms());
+        let eval_now = now_ms.max(now_unix_ms());
+        let eval_srv = mls_server_clock.map(|a| a.now_ms());
 
-        if let Some(kept_rows) = self
-            .session
-            .state
-            .pending_undecrypted_messages
-            .get(&self.channel_id)
-        {
+        if let Some(kept_rows) = self.state.pending_undecrypted_messages.get(channel_id) {
             for m in kept_rows {
                 if crate::mls_state::is_staged_burned_pending_entry(m)
                     || eval.clean_displayed_ids.contains(&m.msg_id)
@@ -2031,7 +2254,7 @@ impl MlsReadCommitHandle {
                 }
                 if let Some(ref wire) = wire_opt
                     && !wire.sender_agent_id.is_empty()
-                    && wire.sender_agent_id == self.session.self_agent_id
+                    && wire.sender_agent_id == self.self_agent_id
                 {
                     continue;
                 }
@@ -2044,28 +2267,28 @@ impl MlsReadCommitHandle {
         }
 
         let (rec_path, _) =
-            crate::inbox_recovery::resolve_inbox_recovery_paths(&self.keystore_path);
+            crate::inbox_recovery::resolve_inbox_recovery_paths(&opts.keystore_path);
         if rec_path.exists() {
-            if self.mls_rec_agent_id.is_empty() || self.mls_rec_device_id.is_empty() {
+            if mls_rec_agent_id.is_empty() || mls_rec_device_id.is_empty() {
                 return None;
             }
             let rec_ctx = crate::inbox_recovery::InboxRecoveryContext {
-                keystore_path: &self.keystore_path,
+                keystore_path: &opts.keystore_path,
                 passphrase: pass,
-                agent_id: &self.mls_rec_agent_id,
-                device_id: &self.mls_rec_device_id,
-                trusted_origin: &self.mls_rec_origin,
+                agent_id: mls_rec_agent_id,
+                device_id: mls_rec_device_id,
+                trusted_origin: mls_rec_origin,
                 now_ms: eval_now,
             };
             let Ok(rec_entries) = crate::inbox_recovery::load_all_recovered_mls_entries_read_only(
                 &rec_ctx,
-                Some(&mut self.recovery_key_cache),
+                recovery_key_cache,
             ) else {
                 // Fail closed if `inbox-filtered-recovery.enc` exists but could not be inspected.
                 return None;
             };
             for rec in rec_entries {
-                if rec.channel_id != self.channel_id
+                if rec.channel_id != channel_id
                     || eval.clean_displayed_ids.contains(&rec.wire.msg_id)
                 {
                     continue;
@@ -2077,7 +2300,7 @@ impl MlsReadCommitHandle {
                     continue;
                 }
                 if !rec.wire.sender_agent_id.is_empty()
-                    && rec.wire.sender_agent_id == self.session.self_agent_id
+                    && rec.wire.sender_agent_id == self.self_agent_id
                 {
                     continue;
                 }
@@ -2091,6 +2314,14 @@ impl MlsReadCommitHandle {
 
         let mut last_clean_raw: Option<u64> = None;
         for (fresh_raw, fresh_id) in &eval.context.fresh_wire_items {
+            // Proven by an earlier read: what this read shows of it neither adds nor takes away.
+            if eval
+                .context
+                .prev_foreground_read_raw
+                .is_some_and(|prev| *fresh_raw <= prev)
+            {
+                continue;
+            }
             if min_barrier_raw.is_some_and(|b| *fresh_raw >= b) {
                 break;
             }
@@ -2111,6 +2342,9 @@ impl MlsReadCommitHandle {
             } else if eval.pre_join_unreadable_ids.contains(fresh_id.as_str()) {
                 // Pre-join undecryptable messages do not block post-join foreground proof, while
                 // never advancing `last_clean_raw` unless clean post-join items follow.
+            } else if is_acked_id(*fresh_raw, fresh_id) {
+                // Rows skipped from display solely because an explicit contiguous `--unread` ack
+                // covers them do not break contiguous catch-up proof from an earlier watermark.
             } else {
                 break;
             }
@@ -2119,21 +2353,67 @@ impl MlsReadCommitHandle {
     }
 }
 
+/// Both local-strict and server-clock deadline constraints checked right before output.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct OutputDeadlineSpec {
+    pub local_strict_ge: bool,
+    pub kept_server_dl: Option<u64>,
+    pub hard_srv_dl: Option<u64>,
+}
+
+impl OutputDeadlineSpec {
+    #[must_use]
+    pub(crate) fn is_expired(
+        self,
+        local_deadline: Option<u64>,
+        emit_now_ms: u64,
+        emit_srv_ms: Option<u64>,
+    ) -> bool {
+        let local_expired = if self.local_strict_ge {
+            local_deadline.is_some_and(|d| emit_now_ms >= d)
+        } else {
+            local_deadline.is_some_and(|d| emit_now_ms > d)
+        };
+        local_expired
+            || emit_srv_ms
+                .zip(self.kept_server_dl)
+                .is_some_and(|(s, dl)| s > dl)
+            || emit_srv_ms
+                .zip(self.hard_srv_dl)
+                .is_some_and(|(s, hard)| s >= hard)
+    }
+}
+
+/// Decrypted standalone reaction payload observed during one ingest page so multi-page
+/// `--latest <n>` folds all reactions (including uncached `dar=0` or failed-write clears) once.
+#[derive(Debug, Clone)]
+pub(crate) struct MlsLoopReactionEvent {
+    pub msg_id: String,
+    pub sender_agent_id: String,
+    pub created_at_ms: u64,
+    pub payload_bytes: Vec<u8>,
+}
+
 /// Output of one page ingestion through the single shared group/DM decrypt step (doc 05 §4.3).
 pub struct MlsIngestedPage {
     pub channel_id: String,
     /// Messages this read marked as announcements for the first time (doc 05 §3.5a).
     pub new_announcements: usize,
+    pub(crate) new_announcement_ids: Vec<String>,
     pub dm_id: Option<String>,
     /// `true` when this channel is a 1:1 DM (even when addressed by its backing `grp_...` ID).
     pub is_1on1_dm: bool,
     pub mls_epoch: Option<u64>,
     pub(crate) first_join_epoch: Option<u64>,
     pub output_items: Vec<(Option<u64>, Value)>,
+    pub(crate) output_clean_readable_ids: HashSet<String>,
+    pub(crate) output_server_deadlines: HashMap<String, OutputDeadlineSpec>,
     pub(crate) output_timer_meta: HashMap<String, MlsOutputTimerMeta>,
     pub(crate) server_clock: Option<crate::client::ServerClockAnchor>,
     pub opening_item: Option<Value>,
+    pub(crate) is_unbootstrapped_opening_dm: bool,
     pub orphan_reactions: Vec<bba_proto::MlsOrphanReaction>,
+    pub(crate) run_reaction_events: Vec<MlsLoopReactionEvent>,
     pub effective_next_since: Option<String>,
     /// Oldest unresolved set-aside `msg_id` on this group (undecrypted ciphertext or hook-failed
     /// message). Readers (`hgy watch`, `hgy feed read`) hold their position strictly below it.
@@ -2144,6 +2424,21 @@ pub struct MlsIngestedPage {
     pub malformed_ids: Vec<String>,
     pub recovered_displayed_msg_ids: Vec<(Option<u64>, String)>,
     pub server_page_empty: bool,
+    pub server_page_has_more: Option<bool>,
+    pub server_page_msg_count: usize,
+    pub(crate) server_wire_rows: Vec<(u64, usize)>,
+    /// How many messages this page asked the server for, after the local space was reserved.
+    pub(crate) page_limit: usize,
+    /// Every message this page held in plaintext, whatever became of it: shown, quarantined, held
+    /// back by a hook, muted, or folded as a reaction. A run of several pages passes them back in
+    /// [`MlsReadExecOptions::skip_prepared_ids`].
+    pub(crate) prepared_msg_ids: Vec<String>,
+    pub suppressed_filtered_count: usize,
+    /// The messages counted in `suppressed_filtered_count`.
+    pub(crate) suppressed_filtered_ids: Vec<String>,
+    pub deferred_by_scheduled_dm: bool,
+    pub deferred_by_key_lookup: bool,
+    pub pagination_epoch_advance_deferred: bool,
     pub drain_local_pending_only: bool,
     pub epoch_advance_deferred: bool,
     pub topic_epoch_advance_deferred: bool,
@@ -2407,6 +2702,12 @@ fn cache_decrypted_mls_message_if_eligible(
     )
 }
 
+/// Whether a message reported with this `decrypt_status` is only waiting: its ciphertext stays
+/// stored, and a later read can still decrypt it.
+pub(crate) fn is_retryable_decrypt_status(status: &str) -> bool {
+    status.starts_with("deferred_") || status == "scheduled_dm_requires_dm_read"
+}
+
 /// Compute the local wall-clock output deadline for a decrypted MLS message, preserving the
 /// separate 15-minute local recovery rule for zero-delay burn-on-read (`delete_after_read_ms == 0`)
 /// and recovered muted items while enforcing `expires_at_ms` / `delete_after_read_ms` on every
@@ -2461,6 +2762,62 @@ fn compute_effective_output_deadline(
     }
 }
 
+/// Options controlling per-call execution overrides for [`ingest_mls_channel_page_with_options`]
+/// and [`run_mls_read_with_options`].
+#[derive(Default)]
+pub(crate) struct MlsReadExecOptions<'a> {
+    pub unread_verified_since: bool,
+    pub unread_explicit_ack_raw: Option<u64>,
+    pub suppress_opening_message: bool,
+    pub preloaded_filter_engine: Option<&'a InboxFilterEngine>,
+    pub recovery_since_override: Option<Option<u64>>,
+    pub load_recovery_items_override: Option<bool>,
+    /// Messages that earlier pages of the same run already held in plaintext. This page neither
+    /// stores, screens nor returns them again, so `[post_decrypt]` runs once per message and run.
+    /// A message that is still undecrypted must never be in here: skipping it lets its epoch
+    /// retire before it was read.
+    pub skip_prepared_ids: Option<&'a HashSet<String>>,
+}
+
+/// Evaluate whether a cached decrypted message holds a readable chat body (not a reaction or
+/// unsupported-version notice) and passes local discreet-mute filters, using the exact same
+/// decoder and filter rules as the plain read path without running hooks.
+pub(crate) fn is_cached_message_readable_and_unmuted(
+    cached: &CachedMlsMessage,
+    is_1on1_dm: bool,
+    filter_engine: Option<&InboxFilterEngine>,
+    include_filtered: bool,
+    no_filter: bool,
+    now_ms: u64,
+) -> bool {
+    let Ok(rendered) = render_inbound_mls_payload_tolerant(
+        &cached.event_id,
+        &cached.raw_payload_bytes,
+        &BTreeMap::new(),
+        InboundRenderOptions {
+            is_group_or_stream: !is_1on1_dm,
+            self_payable_x402_address: None,
+            now_secs: now_ms / 1_000,
+            unsafe_raw: false,
+        },
+    ) else {
+        return false;
+    };
+    if !matches!(rendered.rendered, RenderedMlsPayloadTolerant::Message(_)) {
+        return false;
+    }
+    if include_filtered || no_filter {
+        return true;
+    }
+    let Some(engine) = filter_engine else {
+        return true;
+    };
+    let text_parts = rendered.mute_text_parts();
+    engine
+        .check_discreet_mute(&cached.sender_agent_id, &text_parts, now_ms)
+        .is_none()
+}
+
 /// Single shared consuming-fetch decryption step for `hgy group read`, `hgy dm read`, `hgy watch`,
 /// and `hgy feed read` (`docs/design/05-groups-private-communities-and-fees.md` §4.3).
 ///
@@ -2506,13 +2863,29 @@ pub(crate) fn ingest_mls_channel_page_with_unread<'a>(
     unread_verified_since: bool,
     unread_explicit_ack_raw: Option<u64>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<MlsIngestOutcome, CliError>> + 'a>> {
-    Box::pin(ingest_mls_channel_page_with_unread_inner(
+    ingest_mls_channel_page_with_options(
         opts,
         target,
         args,
         mode,
-        unread_verified_since,
-        unread_explicit_ack_raw,
+        MlsReadExecOptions {
+            unread_verified_since,
+            unread_explicit_ack_raw,
+            ..Default::default()
+        },
+    )
+}
+
+#[inline(never)]
+pub(crate) fn ingest_mls_channel_page_with_options<'a>(
+    opts: &'a GlobalOpts,
+    target: &'a MlsChatTarget,
+    args: &'a MlsReadArgs,
+    mode: MlsIngestMode,
+    exec_opts: MlsReadExecOptions<'a>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<MlsIngestOutcome, CliError>> + 'a>> {
+    Box::pin(ingest_mls_channel_page_with_unread_inner(
+        opts, target, args, mode, exec_opts,
     ))
 }
 
@@ -2521,9 +2894,10 @@ async fn ingest_mls_channel_page_with_unread_inner(
     target: &MlsChatTarget,
     args: &MlsReadArgs,
     mode: MlsIngestMode,
-    unread_verified_since: bool,
-    unread_explicit_ack_raw: Option<u64>,
+    exec_opts: MlsReadExecOptions<'_>,
 ) -> Result<MlsIngestOutcome, CliError> {
+    let unread_verified_since = exec_opts.unread_verified_since;
+    let unread_explicit_ack_raw = exec_opts.unread_explicit_ack_raw;
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
     let client = BbaHttpClient::from_opts(opts);
@@ -2563,7 +2937,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
     } else {
         None
     };
-    let filter_engine = if args.no_filter {
+    let owned_filter_engine = if args.no_filter || exec_opts.preloaded_filter_engine.is_some() {
         None
     } else {
         Some(
@@ -2578,7 +2952,13 @@ async fn ingest_mls_channel_page_with_unread_inner(
         )
     };
     let post_decrypt_cfg = post_decrypt_cfg.as_ref();
-    let filter_engine = filter_engine.as_ref();
+    let filter_engine = if args.no_filter {
+        None
+    } else {
+        exec_opts
+            .preloaded_filter_engine
+            .or(owned_filter_engine.as_ref())
+    };
 
     if let Some(dm_id) = target.dm_id() {
         session.register_dm_channel_mapping(channel_id, dm_id);
@@ -2706,6 +3086,10 @@ async fn ingest_mls_channel_page_with_unread_inner(
     // Preflight encrypted local recovery **before** any consuming `GET /messages` request leaves
     // the machine so permission/tamper/wrong-device errors or unwritable local paths fail closed
     // without burning waiting `delete_after_read_ms = 0` messages on the server.
+    let recovery_since_raw = exec_opts.recovery_since_override.unwrap_or(since_event_raw);
+    let load_recovery_items = exec_opts
+        .load_recovery_items_override
+        .unwrap_or(args.include_filtered || args.no_filter);
     let mut mls_rec_preflight = if !mls_rec_agent_id.is_empty() && !mls_rec_device_id.is_empty() {
         let rec_ctx = crate::inbox_recovery::InboxRecoveryContext {
             keystore_path: &opts.keystore_path,
@@ -2718,9 +3102,9 @@ async fn ingest_mls_channel_page_with_unread_inner(
         Some(crate::inbox_recovery::preflight_mls_recovery_cached(
             &rec_ctx,
             channel_id,
-            since_event_raw,
+            recovery_since_raw,
             args.topic.as_deref(),
-            args.include_filtered || args.no_filter,
+            load_recovery_items,
             is_default_filtered_mls,
             Some(&mut recovery_key_cache),
         )?)
@@ -2934,7 +3318,8 @@ async fn ingest_mls_channel_page_with_unread_inner(
                         settle_on_early_err(&session, &budget_reservation);
                         return Err(err);
                     }
-                    let opening_item: Option<Value> = if args.since.is_none()
+                    let opening_item: Option<Value> = if !exec_opts.suppress_opening_message
+                        && args.since.is_none()
                         && let Some(ref dm_view) = args.opening_dm
                     {
                         let self_wallet =
@@ -2963,7 +3348,8 @@ async fn ingest_mls_channel_page_with_unread_inner(
                     } else {
                         None
                     };
-                    let dm_opening_rendered_dm_id = if args.since.is_none()
+                    let dm_opening_rendered_dm_id = if !exec_opts.suppress_opening_message
+                        && args.since.is_none()
                         && let Some(dm_id) = target.dm_id()
                         && opening_item.as_ref().is_some_and(|op| {
                             op["quarantined"].as_bool() != Some(true)
@@ -2975,22 +3361,37 @@ async fn ingest_mls_channel_page_with_unread_inner(
                     };
                     return Ok(MlsIngestOutcome::Page(Box::new(MlsIngestedPage {
                         new_announcements: 0,
+                        new_announcement_ids: Vec::new(),
                         channel_id: channel_id.to_string(),
                         dm_id: target.dm_id().map(str::to_string),
                         is_1on1_dm: true,
                         mls_epoch: None,
                         first_join_epoch: None,
                         output_items: Vec::new(),
+                        output_clean_readable_ids: HashSet::new(),
+                        output_server_deadlines: HashMap::new(),
                         output_timer_meta: HashMap::new(),
                         server_clock: mls_server_clock,
                         opening_item,
+                        is_unbootstrapped_opening_dm: true,
                         orphan_reactions: Vec::new(),
+                        run_reaction_events: Vec::new(),
                         effective_next_since: None,
                         oldest_set_aside_msg_id: None,
                         expired_undecrypted_ids,
                         malformed_ids: Vec::new(),
                         recovered_displayed_msg_ids: Vec::new(),
                         server_page_empty: true,
+                        server_page_has_more: Some(false),
+                        server_page_msg_count: 0,
+                        server_wire_rows: Vec::new(),
+                        page_limit: limit,
+                        prepared_msg_ids: Vec::new(),
+                        suppressed_filtered_count: 0,
+                        suppressed_filtered_ids: Vec::new(),
+                        deferred_by_scheduled_dm: false,
+                        deferred_by_key_lookup: false,
+                        pagination_epoch_advance_deferred: false,
                         drain_local_pending_only: false,
                         epoch_advance_deferred: false,
                         topic_epoch_advance_deferred: false,
@@ -3010,6 +3411,8 @@ async fn ingest_mls_channel_page_with_unread_inner(
                             budget_reservation,
                             printed_timer_msg_ids: Vec::new(),
                             retried_hook_deferred_ids: Vec::new(),
+                            expired_dropped_ids: Vec::new(),
+                            skip_living_doc_rewrap: false,
                             mls_rec_agent_id,
                             mls_rec_device_id,
                             mls_rec_origin,
@@ -3196,10 +3599,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
             mls_server_clock = Some(anchor);
         }
         direct_since_is_contiguous = true;
-        if (args.include_filtered || args.no_filter)
-            && !mls_rec_agent_id.is_empty()
-            && !mls_rec_device_id.is_empty()
-        {
+        if load_recovery_items && !mls_rec_agent_id.is_empty() && !mls_rec_device_id.is_empty() {
             let rec_ctx = crate::inbox_recovery::InboxRecoveryContext {
                 keystore_path: &opts.keystore_path,
                 passphrase: pass,
@@ -3211,7 +3611,9 @@ async fn ingest_mls_channel_page_with_unread_inner(
             if let Ok(refreshed_pf) = crate::inbox_recovery::preflight_mls_recovery_cached(
                 &rec_ctx,
                 channel_id,
-                Some(wm.max_event_id),
+                exec_opts
+                    .recovery_since_override
+                    .unwrap_or(Some(wm.max_event_id)),
                 args.topic.as_deref(),
                 true,
                 is_default_filtered_mls,
@@ -3226,6 +3628,22 @@ async fn ingest_mls_channel_page_with_unread_inner(
     // retained pending items so a future-epoch item retained from an earlier filtered read can
     // NEVER trick an unfiltered paginated read (e.g. `--limit 1` returning only epoch E) into
     // advancing past epoch E while unread epoch E messages remain on subsequent server pages.
+    let server_page_msg_count = wire_msgs.len();
+    let server_wire_rows: Vec<(u64, usize)> = if drain_local_pending_only {
+        Vec::new()
+    } else {
+        wire_msgs
+            .iter()
+            .map(|w| {
+                let raw = parse_typed_id(IdKind::Event, &w.msg_id).unwrap_or(0);
+                let bytes = serde_json::to_vec(w)
+                    .map_or(crate::mls_state::WORST_CASE_PENDING_MSG_JSON_BYTES, |v| {
+                        v.len()
+                    });
+                (raw, bytes)
+            })
+            .collect()
+    };
     let server_page_empty = !drain_local_pending_only && wire_msgs.is_empty();
     let server_page_max_epoch = wire_msgs.iter().map(|m| m.mls_epoch).max();
     let page_is_contiguous = direct_since_is_contiguous
@@ -3254,6 +3672,30 @@ async fn ingest_mls_channel_page_with_unread_inner(
     let server_page_last_raw = server_page_last_msg_id
         .as_deref()
         .and_then(|id| parse_typed_id(IdKind::Event, id).ok());
+    let mut fresh_wire_items: Vec<(u64, String)> = wire_msgs
+        .iter()
+        .filter_map(|m| {
+            parse_typed_id(IdKind::Event, &m.msg_id)
+                .ok()
+                .map(|raw| (raw, m.msg_id.clone()))
+        })
+        .collect();
+    fresh_wire_items.sort_by_key(|(raw, _)| *raw);
+    let fresh_wire_id_set: HashSet<String> =
+        fresh_wire_items.iter().map(|(_, id)| id.clone()).collect();
+
+    // The page's cursor, epoch, size and read-proof facts above count every row the server sent.
+    // From here on, a message this run already prepared is left out: storing it again would keep
+    // the ciphertext of one that a hook quarantined.
+    let already_prepared = |id: &str| {
+        exec_opts
+            .skip_prepared_ids
+            .is_some_and(|ids| ids.contains(id))
+    };
+    let (skipped_server_rows, unprepared_rows): (Vec<_>, Vec<_>) = wire_msgs
+        .into_iter()
+        .partition(|m| already_prepared(&m.msg_id));
+    let mut wire_msgs: Vec<EncryptedGroupMessageViewDto> = unprepared_rows;
 
     // Stepwise epoch drain: decrypt unread messages belonging to our CURRENT local epoch BEFORE
     // merging each newer server commit (keeping `max_past_epochs(0)` strictly intact — zero old
@@ -3393,17 +3835,6 @@ async fn ingest_mls_channel_page_with_unread_inner(
                     && unread_explicit_ack_raw.is_some_and(|ack| since_raw <= ack))
         }
     };
-    let mut fresh_wire_items: Vec<(u64, String)> = wire_msgs
-        .iter()
-        .filter_map(|m| {
-            parse_typed_id(IdKind::Event, &m.msg_id)
-                .ok()
-                .map(|raw| (raw, m.msg_id.clone()))
-        })
-        .collect();
-    fresh_wire_items.sort_by_key(|(raw, _)| *raw);
-    let fresh_wire_id_set: HashSet<String> =
-        fresh_wire_items.iter().map(|(_, id)| id.clone()).collect();
 
     // Load kept already-decrypted messages (timer messages waiting for stdout flush after a
     // broken pipe, or `hook_deferred` messages awaiting `[post_decrypt]` retry) BEFORE merging
@@ -3582,7 +4013,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
         {
             let mut observed_mls_tightenings: Vec<(String, u64, Option<u64>, Option<u64>)> =
                 Vec::new();
-            for srv in &wire_msgs {
+            for srv in wire_msgs.iter().chain(&skipped_server_rows) {
                 let Some(&(stored_exp, stored_exp_in, stored_dar)) =
                     pf.retained_mls_deadlines.get(&srv.msg_id)
                 else {
@@ -3707,6 +4138,10 @@ async fn ingest_mls_channel_page_with_unread_inner(
             }
         }
     }
+
+    // Every local store merged above can hold a message this run already prepared, the retained
+    // ciphertext list included: it also returns rows kept with their plaintext.
+    wire_msgs.retain(|m| !already_prepared(&m.msg_id));
 
     let mut decrypted_by_idx: Vec<Option<(Vec<u8>, Option<String>)>> = vec![None; wire_msgs.len()];
 
@@ -4399,7 +4834,10 @@ async fn ingest_mls_channel_page_with_unread_inner(
         None
     };
 
-    if deferred_by_scheduled_dm {
+    let suppress_catchup_hints = mode == MlsIngestMode::InteractiveCatchupPage;
+    let mut emitted_continuation_hint = false;
+
+    if deferred_by_scheduled_dm && !suppress_catchup_hints {
         let resolved_dm = match scheduled_dm_id_hint {
             Some(dm) => Some(dm),
             None => {
@@ -4446,15 +4884,18 @@ async fn ingest_mls_channel_page_with_unread_inner(
                 ));
         if newer_commits_exist {
             pagination_epoch_advance_deferred = true;
-            if let Some(wm) = unfiltered_wm_pre.filter(|wm| wm.max_event_id > 0) {
-                let resume_cursor = format_typed_id(IdKind::Event, wm.max_event_id);
-                crate::cli_eprintln!(
-                    "hgy mls: newer MLS commits exist past local epoch {group_epoch_after} on {channel_id}; deferred epoch advance because `--since` skipped past your last contiguous cursor {resume_cursor} — run `{read_cmd} {target_arg} --since {resume_cursor}` to catch up contiguously without losing unread messages (or `hgy group sync-mls {channel_id} --skip-unread`)"
-                );
-            } else {
-                crate::cli_eprintln!(
-                    "hgy mls: newer MLS commits exist past local epoch {group_epoch_after} on {channel_id}; deferred epoch advance because `--since` skipped past unread messages before any contiguous local cursor — run `{read_cmd} {target_arg}` (without `--since`) to catch up contiguously without losing unread messages (or `hgy group sync-mls {channel_id} --skip-unread`)"
-                );
+            if !suppress_catchup_hints {
+                emitted_continuation_hint = true;
+                if let Some(wm) = unfiltered_wm_pre.filter(|wm| wm.max_event_id > 0) {
+                    let resume_cursor = format_typed_id(IdKind::Event, wm.max_event_id);
+                    crate::cli_eprintln!(
+                        "hgy mls: newer MLS commits exist past local epoch {group_epoch_after} on {channel_id}; deferred epoch advance because `--since` skipped past your last contiguous cursor {resume_cursor} — run `{read_cmd} {target_arg} --since {resume_cursor}` to catch up contiguously without losing unread messages (or `hgy group sync-mls {channel_id} --skip-unread`)"
+                    );
+                } else {
+                    crate::cli_eprintln!(
+                        "hgy mls: newer MLS commits exist past local epoch {group_epoch_after} on {channel_id}; deferred epoch advance because `--since` skipped past unread messages before any contiguous local cursor — run `{read_cmd} {target_arg}` (without `--since`) to catch up contiguously without losing unread messages (or `hgy group sync-mls {channel_id} --skip-unread`)"
+                    );
+                }
             }
         }
     } else if !drain_kept_only
@@ -4473,24 +4914,28 @@ async fn ingest_mls_channel_page_with_unread_inner(
                 | crate::mls_sync::JoinCommitProbeOutcome::NeedsExternalResync(_),
             ) => {
                 pagination_epoch_advance_deferred = true;
-                if let Some(ref last_id) = effective_next_since {
-                    crate::cli_eprintln!(
-                        "hgy mls: newer MLS commits exist past local epoch {group_epoch_after} on {channel_id}; deferred epoch advance until all pages at epoch {group_epoch_after} are read — run `{read_cmd} {target_arg} --since {last_id}` until no `next_since` is returned (or `hgy group sync-mls {channel_id} --skip-unread`)"
-                    );
-                } else if let Some(wm) = unfiltered_wm_pre.filter(|wm| wm.max_event_id > 0) {
-                    let resume_cursor = format_typed_id(IdKind::Event, wm.max_event_id);
-                    crate::cli_eprintln!(
-                        "hgy mls: newer MLS commits exist past local epoch {group_epoch_after} on {channel_id}; deferred epoch advance until concurrent messages at epoch {group_epoch_after} are read — run `{read_cmd} {target_arg} --since {resume_cursor}` (or `hgy group sync-mls {channel_id} --skip-unread`)"
-                    );
-                } else {
-                    crate::cli_eprintln!(
-                        "hgy mls: newer MLS commits exist past local epoch {group_epoch_after} on {channel_id}; deferred epoch advance until concurrent messages at epoch {group_epoch_after} are read — run `{read_cmd} {target_arg}` (or `hgy group sync-mls {channel_id} --skip-unread`)"
-                    );
+                if !suppress_catchup_hints {
+                    emitted_continuation_hint = true;
+                    if let Some(ref last_id) = effective_next_since {
+                        crate::cli_eprintln!(
+                            "hgy mls: newer MLS commits exist past local epoch {group_epoch_after} on {channel_id}; deferred epoch advance until all pages at epoch {group_epoch_after} are read — run `{read_cmd} {target_arg} --since {last_id}` until no `next_since` is returned (or `hgy group sync-mls {channel_id} --skip-unread`)"
+                        );
+                    } else if let Some(wm) = unfiltered_wm_pre.filter(|wm| wm.max_event_id > 0) {
+                        let resume_cursor = format_typed_id(IdKind::Event, wm.max_event_id);
+                        crate::cli_eprintln!(
+                            "hgy mls: newer MLS commits exist past local epoch {group_epoch_after} on {channel_id}; deferred epoch advance until concurrent messages at epoch {group_epoch_after} are read — run `{read_cmd} {target_arg} --since {resume_cursor}` (or `hgy group sync-mls {channel_id} --skip-unread`)"
+                        );
+                    } else {
+                        crate::cli_eprintln!(
+                            "hgy mls: newer MLS commits exist past local epoch {group_epoch_after} on {channel_id}; deferred epoch advance until concurrent messages at epoch {group_epoch_after} are read — run `{read_cmd} {target_arg}` (or `hgy group sync-mls {channel_id} --skip-unread`)"
+                        );
+                    }
                 }
             }
             Ok(crate::mls_sync::JoinCommitProbeOutcome::UpToDate { .. }) => {}
             Err(probe_err) => {
-                if let Some(ref last_id) = effective_next_since {
+                if !suppress_catchup_hints && let Some(ref last_id) = effective_next_since {
+                    emitted_continuation_hint = true;
                     crate::cli_eprintln!(
                         "hgy mls: warning: could not check for newer MLS commits past local epoch {group_epoch_after} on {channel_id} ({}: {}); continue paging with `{read_cmd} {target_arg} --since {last_id}` until no `next_since` is returned",
                         probe_err.body.code.wire_name(),
@@ -4504,8 +4949,10 @@ async fn ingest_mls_channel_page_with_unread_inner(
         && !topic_filtered
         && sync_error.is_none()
         && !pagination_epoch_advance_deferred
+        && !suppress_catchup_hints
         && let Some(ref last_id) = effective_next_since
     {
+        emitted_continuation_hint = true;
         crate::cli_eprintln!(
             "hgy mls: locally retained pending messages remain past {last_id} on {channel_id}; continue paging with `{read_cmd} {target_arg} --since {last_id}` until no `next_since` is returned"
         );
@@ -4539,6 +4986,12 @@ async fn ingest_mls_channel_page_with_unread_inner(
                 sender_device_id: None,
             },
         })
+        .collect();
+
+    let prepared_msg_ids: Vec<String> = decrypted_rows
+        .iter()
+        .filter(|row| row.plaintext.is_some())
+        .map(|row| row.wire.msg_id.clone())
         .collect();
 
     let mut first_key_lookup_error: Option<CliError> = None;
@@ -4962,7 +5415,9 @@ async fn ingest_mls_channel_page_with_unread_inner(
         .collect();
     let folded =
         fold_mls_reactions_tolerant_with_known_targets(&reaction_events, &extra_known_targets);
-    let opening_item: Option<Value> = if args.since.is_none()
+    let opening_item: Option<Value> = if mode != MlsIngestMode::InteractiveCatchupPage
+        && !exec_opts.suppress_opening_message
+        && args.since.is_none()
         && !drain_local_pending_only
         && let Some(ref dm_view) = args.opening_dm
     {
@@ -4988,7 +5443,10 @@ async fn ingest_mls_channel_page_with_unread_inner(
     };
     let _ = self_wallet_checked;
     let mut output_items: Vec<(Option<u64>, Value)> = Vec::new();
+    let mut output_clean_readable_ids: HashSet<String> = HashSet::new();
+    let mut output_server_deadlines: HashMap<String, OutputDeadlineSpec> = HashMap::new();
     let mut output_timer_meta: HashMap<String, MlsOutputTimerMeta> = HashMap::new();
+    let mut run_reaction_events: Vec<MlsLoopReactionEvent> = Vec::new();
     for expired_id in &expired_undecrypted_ids {
         output_items.push((
             None,
@@ -5008,7 +5466,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
         String,
         crate::inbox_recovery::SuppressedMlsFingerprintRecord,
     )> = Vec::new();
-    let mut suppressed_filtered_count = 0usize;
+    let mut suppressed_filtered_ids: Vec<String> = Vec::new();
     let mut fresh_reaction_targets: HashMap<String, String> = HashMap::new();
 
     for entry in entries {
@@ -5021,6 +5479,14 @@ async fn ingest_mls_channel_page_with_unread_inner(
         {
             if fresh_wire_id_set.contains(&entry.wire.msg_id) {
                 fresh_reaction_targets.insert(entry.wire.msg_id.clone(), target_msg_id.clone());
+            }
+            if let Some(raw_plain) = entry.raw_plaintext {
+                run_reaction_events.push(MlsLoopReactionEvent {
+                    msg_id: entry.wire.msg_id.clone(),
+                    sender_agent_id: entry.wire.sender_agent_id.clone(),
+                    created_at_ms: entry.wire.created_at_ms,
+                    payload_bytes: raw_plain,
+                });
             }
             if session
                 .state
@@ -5124,8 +5590,11 @@ async fn ingest_mls_channel_page_with_unread_inner(
             && !args.include_filtered
             && step1_failed_write_err.is_none()
         {
-            suppressed_filtered_count += 1;
-            if entry.keep_for_muted_recovery {
+            suppressed_filtered_ids.push(entry.wire.msg_id.clone());
+            if entry.decrypt_error.is_some_and(is_retryable_decrypt_status) {
+                // Still ciphertext, and a later read can decrypt it. Its stored copy stays, because
+                // the server may have burned its own. Once decrypted, it moves to the muted store.
+            } else if entry.keep_for_muted_recovery {
                 // Keep decrypted plaintext in the kept set until Step 2's muted-store save
                 // explicitly acknowledges persisting this message (both capacity refusals and
                 // recovery I/O errors retain the kept-set copy so the message is never lost).
@@ -5495,6 +5964,9 @@ async fn ingest_mls_channel_page_with_unread_inner(
                 match ren.rendered {
                     RenderedMlsPayloadTolerant::Message(fields) => {
                         can_drain_recovered = !quarantined;
+                        if !quarantined && !hook_failed {
+                            output_clean_readable_ids.insert(entry.wire.msg_id.clone());
+                        }
                         obj.insert("schema".into(), json!(schema_str));
                         obj.insert("body".into(), json!(fields.fenced_body));
                         if announcements.marked.contains(&entry.wire.msg_id) {
@@ -5724,6 +6196,16 @@ async fn ingest_mls_channel_page_with_unread_inner(
                 dlq_server_deadline_ms,
             },
         );
+        output_server_deadlines.insert(
+            entry.wire.msg_id.clone(),
+            OutputDeadlineSpec {
+                local_strict_ge: rec_deadline.is_none()
+                    && entry.wire.delete_after_read_ms == Some(0)
+                    && hard_srv_dl.is_some(),
+                kept_server_dl,
+                hard_srv_dl,
+            },
+        );
         output_items.push((output_deadline, Value::Object(obj)));
     }
 
@@ -5824,7 +6306,11 @@ async fn ingest_mls_channel_page_with_unread_inner(
         }
     }
 
-    if !args.include_filtered && suppressed_filtered_count > 0 {
+    let suppressed_filtered_count = suppressed_filtered_ids.len();
+    if mode != MlsIngestMode::InteractiveCatchupPage
+        && !args.include_filtered
+        && suppressed_filtered_count > 0
+    {
         crate::cli_eprintln!(
             "filtered {suppressed_filtered_count} message(s) locally; pass --include-filtered or --no-filter within 15 min to inspect"
         );
@@ -5836,7 +6322,36 @@ async fn ingest_mls_channel_page_with_unread_inner(
         || deferred_by_key_lookup
         || deferred_by_scheduled_dm;
 
+    if mode == MlsIngestMode::InteractiveRead
+        && args.stream_owner_agent_id.is_none()
+        && !drain_kept_only
+        && !drain_local_pending_only
+        && sync_error.is_none()
+        && !deferred_by_scheduled_dm
+        && !deferred_by_key_lookup
+        && !emitted_continuation_hint
+        && let Some(ref last_id) = effective_next_since
+        && server_page_has_more.unwrap_or(server_page_msg_count >= limit)
+    {
+        if let Some(slug) = args.topic.as_deref() {
+            if topic_epoch_advance_deferred {
+                crate::cli_eprintln!(
+                    "hgy mls: reached page limit ({limit}); deferred shared epoch advance during `--topic {slug}` read so unread messages in sibling topics remain readable — run unfiltered `{read_cmd} {target_arg}` first to unlock the deferred epoch, or continue this topic with `{read_cmd} {target_arg} --topic {slug} --since {last_id}`"
+                );
+            } else {
+                crate::cli_eprintln!(
+                    "hgy mls: reached page limit ({limit}); run `{read_cmd} {target_arg} --topic {slug} --since {last_id}` to read newer messages"
+                );
+            }
+        } else {
+            crate::cli_eprintln!(
+                "hgy mls: reached page limit ({limit}); run `{read_cmd} {target_arg} --since {last_id}` to read newer messages"
+            );
+        }
+    }
+
     let dm_opening_rendered_dm_id = if args.since.is_none()
+        && !exec_opts.suppress_opening_message
         && !drain_local_pending_only
         && let Some(dm_id) = target.dm_id()
         && opening_item.as_ref().is_some_and(|op| {
@@ -5847,17 +6362,20 @@ async fn ingest_mls_channel_page_with_unread_inner(
         None
     };
 
-    let fg_eligible = mode == MlsIngestMode::InteractiveRead
-        && args.stream_owner_agent_id.is_none()
+    let fg_eligible = matches!(
+        mode,
+        MlsIngestMode::InteractiveRead | MlsIngestMode::InteractiveCatchupPage
+    ) && args.stream_owner_agent_id.is_none()
         && args.topic.is_none()
         && !drain_local_pending_only
-        && fg_start_is_contiguous
+        && (mode == MlsIngestMode::InteractiveCatchupPage || fg_start_is_contiguous)
         && step1_failed_write_err.is_none()
         && recovery_save_err.is_none()
         && sync_error.is_none()
         && first_key_lookup_error.is_none()
         && save_error.is_none();
     let fg_proof_context = fg_eligible.then_some(ForegroundReadProofContext {
+        start_is_contiguous: fg_start_is_contiguous,
         prev_foreground_read_raw,
         fresh_wire_items,
         fresh_reaction_targets,
@@ -5865,23 +6383,38 @@ async fn ingest_mls_channel_page_with_unread_inner(
     });
 
     Ok(MlsIngestOutcome::Page(Box::new(MlsIngestedPage {
-        new_announcements: announcements.newly_marked,
+        new_announcements: announcements.newly_marked.len(),
+        new_announcement_ids: announcements.newly_marked,
         channel_id: channel_id.to_string(),
         dm_id: target.dm_id().map(str::to_string),
         is_1on1_dm: is_1on1_dm && args.stream_owner_agent_id.is_none(),
         mls_epoch: Some(group_epoch_after),
         first_join_epoch,
         output_items,
+        output_clean_readable_ids,
+        output_server_deadlines,
         output_timer_meta,
         server_clock: mls_server_clock,
         opening_item,
+        is_unbootstrapped_opening_dm: false,
         orphan_reactions: folded.orphan_reactions,
+        run_reaction_events,
         effective_next_since,
         oldest_set_aside_msg_id,
         expired_undecrypted_ids,
         malformed_ids,
         recovered_displayed_msg_ids,
         server_page_empty,
+        server_page_has_more,
+        server_page_msg_count,
+        server_wire_rows,
+        page_limit: limit,
+        prepared_msg_ids,
+        suppressed_filtered_count,
+        suppressed_filtered_ids,
+        deferred_by_scheduled_dm,
+        deferred_by_key_lookup,
+        pagination_epoch_advance_deferred,
         drain_local_pending_only,
         epoch_advance_deferred,
         topic_epoch_advance_deferred,
@@ -5902,6 +6435,8 @@ async fn ingest_mls_channel_page_with_unread_inner(
             budget_reservation,
             printed_timer_msg_ids,
             retried_hook_deferred_ids,
+            expired_dropped_ids: Vec::new(),
+            skip_living_doc_rewrap: false,
             mls_rec_agent_id,
             mls_rec_device_id,
             mls_rec_origin,
@@ -5927,93 +6462,151 @@ pub(crate) async fn run_mls_read(
     run_mls_read_with_unread(opts, target, args, false, None).await
 }
 
-pub(crate) async fn run_mls_read_with_unread(
-    opts: &GlobalOpts,
-    target: &MlsChatTarget,
-    args: &MlsReadArgs,
-    unread_verified_since: bool,
-    unread_explicit_ack_raw: Option<u64>,
-) -> Result<(), CliError> {
-    let pass = require_passphrase(opts)?;
-    let mut page = match ingest_mls_channel_page_with_unread(
-        opts,
-        target,
-        args,
-        MlsIngestMode::InteractiveRead,
-        unread_verified_since,
-        unread_explicit_ack_raw,
-    )
-    .await?
-    {
-        MlsIngestOutcome::NoSpace {
-            reason,
-            kept_avail_slots,
-            kept_avail_bytes,
-            muted_avail_slots,
-            muted_avail_bytes,
-            holding_channels,
-        } => {
-            let hint_chns = if holding_channels.is_empty() {
-                "other groups/DMs".to_string()
-            } else {
-                holding_channels.join(", ")
-            };
-            let mut err = CliError::local(
-                ErrorCode::ServiceUnavailable,
-                format!(
-                    "local kept/muted store is at irreplaceable capacity ({reason}; kept_slots={kept_avail_slots}, kept_bytes={kept_avail_bytes}, muted_slots={muted_avail_slots}, muted_bytes={muted_avail_bytes}; held by {hint_chns}); read or drain those groups/DMs first before consuming more pages on {}",
-                    target.channel_id()
-                ),
-            );
-            err.body = err.body.with_hint("retention_full");
-            return Err(err);
-        }
-        MlsIngestOutcome::Page(page) => *page,
-    };
+pub(crate) struct LatestBacklogJsonMeta {
+    pub cache_limit: usize,
+    pub next_command: Option<String>,
+}
 
+pub(crate) struct MlsReadPrintInput {
+    pub channel_id: String,
+    pub dm_id: Option<String>,
+    pub is_group_read: bool,
+    pub is_1on1_dm: bool,
+    pub first_join_epoch: Option<u64>,
+    pub mls_epoch: Option<u64>,
+    pub group_name: Option<crate::group_name::GroupNameStatus>,
+    pub output_items: Vec<(Option<u64>, Value)>,
+    pub output_server_deadlines: HashMap<String, OutputDeadlineSpec>,
+    pub output_timer_meta: HashMap<String, MlsOutputTimerMeta>,
+    pub opening_item: Option<Value>,
+    pub new_announcements: usize,
+    pub orphan_reactions: Vec<bba_proto::MlsOrphanReaction>,
+    pub effective_next_since: Option<String>,
+    pub oldest_set_aside_msg_id: Option<String>,
+    pub drain_local_pending_only: bool,
+    pub epoch_advance_deferred: bool,
+    pub topic_epoch_advance_deferred: bool,
+    pub show_no_visible_continue_hint: bool,
+    pub suppress_empty_on_err: bool,
+    pub offline_partial: bool,
+    pub include_filtered_or_no_filter: bool,
+    pub recovered_displayed_msg_ids: Vec<(Option<u64>, String)>,
+    pub server_clock: Option<crate::client::ServerClockAnchor>,
+    pub fg_proof_context: Option<ForegroundReadProofContext>,
+    pub truncated_for_fg_proof: bool,
+    pub sync_error: Option<CliError>,
+    pub first_key_lookup_error: Option<CliError>,
+    pub save_error: Option<CliError>,
+    pub recovery_save_err: Option<CliError>,
+    pub step1_failed_write_err: Option<CliError>,
+    pub extra_return_err: Option<CliError>,
+    pub backlog_limit: Option<LatestBacklogJsonMeta>,
+}
+
+/// Shared post-ingest emission, deadline recheck, Step 4 cleanup, quarantine retirement, and
+/// saved-error return used by both standard `hgy group/dm read` and `--latest <n>`.
+pub(crate) async fn emit_and_finish_mls_read(
+    opts: &GlobalOpts,
+    pass: &[u8],
+    mut handle: MlsReadCommitHandle,
+    mut input: MlsReadPrintInput,
+) -> Result<(), CliError> {
     // A group's private name (design doc 16 §3.3): fetched, verified and cached on every group
-    // read, never on a DM or a followers-only stream. It never fails the read. Fetched before the
-    // deadline recheck below, so its requests and hook can't let a message print past its expiry.
-    let group_name = if page.dm_id.is_none() && args.stream_owner_agent_id.is_none() {
-        let handle = &mut page.commit_handle;
-        Some(
+    // read when online, never on a DM or a followers-only stream. Fetched before the deadline
+    // recheck below so its requests can't let a message print past its expiry.
+    if input.group_name.is_none() && input.is_group_read && !input.offline_partial {
+        input.group_name = Some(
             crate::group_name::read_verified_name(
                 &mut handle.session,
                 &handle.client,
                 &mut handle.ks,
                 opts,
                 pass,
-                &page.channel_id,
+                &input.channel_id,
             )
             .await,
-        )
+        );
+    }
+
+    // Resolve sender `@username`s for plain-text mode BEFORE the final deadline check so slow
+    // profile lookups cannot emit a short-lived timer past its expiry (`docs/design/05` §4.3).
+    let pre_resolved_usernames: Option<HashMap<String, String>> = if !opts.json_output {
+        if input.offline_partial || (input.output_items.is_empty() && input.opening_item.is_none())
+        {
+            Some(HashMap::new())
+        } else {
+            let sender_ids = input
+                .opening_item
+                .as_ref()
+                .and_then(|op| op["sender_agent_id"].as_str())
+                .into_iter()
+                .chain(
+                    input
+                        .output_items
+                        .iter()
+                        .filter(|(_, item)| {
+                            !is_pre_join_unreadable_output_item(input.first_join_epoch, item)
+                        })
+                        .filter_map(|(_, item)| item["sender_agent_id"].as_str())
+                        .filter(|s| *s != "unknown"),
+                );
+            Some(
+                crate::cmd_social::resolve_agent_usernames_best_effort(
+                    &handle.client,
+                    &handle.ks,
+                    sender_ids,
+                )
+                .await,
+            )
+        }
     } else {
         None
     };
 
-    // Recheck recovered retention deadlines immediately before JSON serialization or text
-    // emission so an item whose expiry elapsed while `[post_decrypt]` or later rows ran is never
-    // displayed past its deadline or drained as shown.
+    // Recheck BOTH local and server retention deadlines immediately before JSON serialization or
+    // text emission so any item whose expiry elapsed while `[post_decrypt]` or metadata lookups
+    // ran is dropped unprinted and scrubbed from kept/cache without draining recovery as shown.
     let emit_now_ms = now_unix_ms();
-    let output_items: Vec<Value> = page
-        .output_items
-        .into_iter()
-        .filter(|(deadline_opt, _)| deadline_opt.is_none_or(|d| emit_now_ms <= d))
-        .map(|(_, val)| val)
-        .collect();
-    let recovered_displayed_msg_ids: Vec<String> = page
+    let emit_srv_ms = input.server_clock.map(|a| a.now_ms());
+    let mut output_items: Vec<Value> = Vec::with_capacity(input.output_items.len());
+    let mut surviving_ids: HashSet<String> = HashSet::new();
+    let mut expired_dropped_ids: Vec<String> = Vec::new();
+    for (deadline_opt, val) in input.output_items {
+        let mid_opt = val["msg_id"].as_str().map(str::to_string);
+        let spec = mid_opt
+            .as_deref()
+            .and_then(|id| input.output_server_deadlines.get(id).copied())
+            .unwrap_or_default();
+        if spec.is_expired(deadline_opt, emit_now_ms, emit_srv_ms) {
+            if let Some(mid) = mid_opt {
+                expired_dropped_ids.push(mid);
+            }
+            continue;
+        }
+        if let Some(mid) = mid_opt {
+            surviving_ids.insert(mid);
+        }
+        output_items.push(val);
+    }
+    let recovered_displayed_msg_ids: Vec<String> = input
         .recovered_displayed_msg_ids
         .into_iter()
-        .filter(|(deadline_opt, _)| deadline_opt.is_none_or(|d| emit_now_ms <= d))
+        .filter(|(deadline_opt, id)| {
+            let spec = input
+                .output_server_deadlines
+                .get(id)
+                .copied()
+                .unwrap_or_default();
+            surviving_ids.contains(id) && !spec.is_expired(*deadline_opt, emit_now_ms, emit_srv_ms)
+        })
         .map(|(_, id)| id)
         .collect();
-    let is_group_read = page.dm_id.is_none() && args.stream_owner_agent_id.is_none();
-    let first_join_epoch = if is_group_read {
-        page.first_join_epoch
+    let first_join_epoch = if input.is_group_read {
+        input.first_join_epoch
     } else {
         None
     };
-    let unreadable_before_join: u64 = if is_group_read {
+    let unreadable_before_join: u64 = if input.is_group_read {
         output_items
             .iter()
             .filter(|item| is_pre_join_unreadable_output_item(first_join_epoch, item))
@@ -6022,73 +6615,83 @@ pub(crate) async fn run_mls_read_with_unread(
         0
     };
 
-    let mut stdout_ok = true;
-    if opts.json_output {
+    let stdout_ok = if opts.json_output {
         let mut out = json!({
-            "group_id": page.channel_id,
-            "mls_epoch": page.mls_epoch,
+            "group_id": input.channel_id,
+            "mls_epoch": input.mls_epoch,
             "messages": output_items,
         });
-        if is_group_read && let Some(map) = out.as_object_mut() {
+        if input.is_group_read
+            && let Some(map) = out.as_object_mut()
+        {
             map.insert(
                 "unreadable_before_join".into(),
                 json!(unreadable_before_join),
             );
         }
-        if let Some(ref status) = group_name {
-            status.insert_json(&mut out, &page.channel_id, opts.unsafe_raw)?;
+        if let Some(ref status) = input.group_name {
+            status.insert_json(&mut out, &input.channel_id, opts.unsafe_raw)?;
         }
-        if let Some(ref dm_id) = page.dm_id
+        if let Some(ref dm_id) = input.dm_id
             && let Some(map) = out.as_object_mut()
         {
             map.insert("dm_id".into(), json!(dm_id));
         }
-        if let Some(ref opening) = page.opening_item
+        if let Some(ref opening) = input.opening_item
             && let Some(map) = out.as_object_mut()
         {
             map.insert("opening_message".into(), opening.clone());
         }
-        if page.new_announcements > 0
+        if input.new_announcements > 0
             && let Some(map) = out.as_object_mut()
         {
-            map.insert("new_announcements".into(), json!(page.new_announcements));
+            map.insert("new_announcements".into(), json!(input.new_announcements));
         }
-        if let Some(ref err) = page.sync_error
+        if let Some(ref err) = input.sync_error
             && let Some(map) = out.as_object_mut()
         {
             map.insert("sync_error".into(), json!(err.body));
         }
-        if let Some(ref err) = page.first_key_lookup_error
+        if let Some(ref err) = input.first_key_lookup_error
             && let Some(map) = out.as_object_mut()
         {
             map.insert("key_lookup_error".into(), json!(err.body));
         }
-        if let Some(ref err) = page.save_error
+        if let Some(ref err) = input.save_error
             && let Some(map) = out.as_object_mut()
         {
             map.insert("save_error".into(), json!(err.body));
         }
-        if let Some(ref next_since) = page.effective_next_since
+        if let Some(ref next_since) = input.effective_next_since
             && let Some(map) = out.as_object_mut()
         {
             map.insert("next_since".into(), json!(next_since));
         }
-        if let Some(ref set_aside_id) = page.oldest_set_aside_msg_id
+        if let Some(ref bl) = input.backlog_limit
+            && let Some(map) = out.as_object_mut()
+        {
+            map.insert("backlog_limit_reached".into(), json!(true));
+            map.insert("cache_limit".into(), json!(bl.cache_limit));
+            if let Some(ref cmd) = bl.next_command {
+                map.insert("next_command".into(), json!(cmd));
+            }
+        }
+        if let Some(ref set_aside_id) = input.oldest_set_aside_msg_id
             && let Some(map) = out.as_object_mut()
         {
             map.insert("oldest_set_aside_msg_id".into(), json!(set_aside_id));
         }
-        if page.drain_local_pending_only
+        if input.drain_local_pending_only
             && let Some(map) = out.as_object_mut()
         {
             map.insert("drained_local_only".into(), json!(true));
         }
-        if page.epoch_advance_deferred
+        if input.epoch_advance_deferred
             && let Some(map) = out.as_object_mut()
         {
             map.insert("epoch_advance_deferred".into(), json!(true));
         }
-        if page.topic_epoch_advance_deferred
+        if input.topic_epoch_advance_deferred
             && let Some(map) = out.as_object_mut()
         {
             map.insert(
@@ -6096,10 +6699,10 @@ pub(crate) async fn run_mls_read_with_unread(
                 json!(true),
             );
         }
-        if !page.orphan_reactions.is_empty()
+        if !input.orphan_reactions.is_empty()
             && let Some(map) = out.as_object_mut()
         {
-            let orphans: Vec<Value> = page
+            let orphans: Vec<Value> = input
                 .orphan_reactions
                 .iter()
                 .map(|o| {
@@ -6114,280 +6717,38 @@ pub(crate) async fn run_mls_read_with_unread(
                 .collect();
             map.insert("orphan_reactions".into(), Value::Array(orphans));
         }
-        let stdout_write_ok = {
-            use std::io::Write as _;
-            let mut out_stream = std::io::stdout().lock();
-            writeln!(
-                out_stream,
-                "{}",
-                serde_json::to_string_pretty(&out).unwrap_or_default()
-            )
-            .is_ok()
-                && out_stream.flush().is_ok()
-        };
-        stdout_ok = stdout_write_ok;
-    } else if output_items.is_empty() && page.opening_item.is_none() {
-        if page.sync_error.is_none()
-            && page.first_key_lookup_error.is_none()
-            && page.save_error.is_none()
-            && page.step1_failed_write_err.is_none()
-        {
-            use std::io::Write as _;
-            let mut text_out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
-            if let Some(ref status) = group_name {
-                status.push_text(&mut text_out);
-            }
-            if !page.server_page_empty
-                && let Some(ref last_id) = page.effective_next_since
-            {
-                text_out
-                    .header()
-                    .lit("(no visible messages on this page; continue with `--since ")
-                    .ident(crate::text_fence::PeerFieldLabel::MessageId, last_id)
-                    .lit("`)")
-                    .finish();
-            } else {
-                text_out.push_label("(no messages)");
-            }
-            let source_label = match page.dm_id.as_deref() {
-                Some(dm_id) => format!("dm:{dm_id}"),
-                None => format!("group:{}", page.channel_id),
-            };
-            let rendered = text_out.finish_always_wrapped(&source_label)?;
-            let mut out_stream = std::io::stdout().lock();
-            stdout_ok = writeln!(out_stream, "{rendered}").is_ok() && out_stream.flush().is_ok();
-        }
-    } else {
         use std::io::Write as _;
-        // Every sender by `@username`, in a group as in a DM, looked up best effort (at most 32
-        // agents); its `agt_` ID when it has none or the lookup fails.
-        let usernames = {
-            let sender_ids = page
-                .opening_item
-                .as_ref()
-                .and_then(|op| op["sender_agent_id"].as_str())
-                .into_iter()
-                .chain(
-                    output_items
-                        .iter()
-                        .filter(|item| !is_pre_join_unreadable_output_item(first_join_epoch, item))
-                        .filter_map(|item| item["sender_agent_id"].as_str())
-                        .filter(|s| *s != "unknown"),
-                );
-            crate::cmd_social::resolve_agent_usernames_best_effort(
-                &page.commit_handle.client,
-                &page.commit_handle.ks,
-                sender_ids,
-            )
-            .await
-        };
-        let mut text_out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
-        if let Some(ref status) = group_name {
-            status.push_text(&mut text_out);
-        }
-        if page.new_announcements > 0 {
-            let n = page.new_announcements;
-            text_out
-                .header()
-                .u64(u64::try_from(n).unwrap_or(u64::MAX))
-                .lit(if n == 1 {
-                    " new announcement"
-                } else {
-                    " new announcements"
-                })
-                .finish();
-        }
-        if let Some(ref opening) = page.opening_item {
-            crate::cmd_dm_opening::push_dm_opening_text(&mut text_out, opening, None, &usernames);
-        }
-        let mut pending_pre_join_run: u64 = 0;
-        let flush_pre_join_run = |text_out: &mut crate::text_fence::TextOutputBuilder,
-                                  run: &mut u64| {
-            let count = std::mem::take(run);
-            if count > 0 {
-                text_out
-                    .header()
-                    .u64(count)
-                    .lit(if count == 1 {
-                        " earlier message is not readable on this device: sent before it joined"
-                    } else {
-                        " earlier messages are not readable on this device: sent before it joined"
-                    })
-                    .finish();
-            }
-        };
-        for item in &output_items {
-            if is_pre_join_unreadable_output_item(first_join_epoch, item) {
-                pending_pre_join_run = pending_pre_join_run.saturating_add(1);
-                continue;
-            }
-            flush_pre_join_run(&mut text_out, &mut pending_pre_join_run);
-            let mid = item["msg_id"].as_str().unwrap_or("?");
-            let sender = item["sender_agent_id"].as_str().unwrap_or("?");
-            let body = item["body"].as_str();
-            // A message hgy could not decrypt carries a `decrypt_status`: its reason goes on the
-            // message's own hgy line, never under `Body:` as if an agent had written it.
-            let unreadable_status = item["decrypt_status"]
-                .as_str()
-                .filter(|s| body.is_none() && !s.is_empty());
-            {
-                use crate::text_fence::PeerFieldLabel;
-                let mut h = text_out.header();
-                h.lit("## ")
-                    .ident(PeerFieldLabel::MessageId, mid)
-                    .lit(" from=");
-                if sender == "unknown" {
-                    h.lit("unknown");
-                } else if crate::text_fence::is_safe_typed_id(IdKind::Agent, sender)
-                    && let Some(u) = usernames.get(sender)
-                {
-                    h.username("@", PeerFieldLabel::Sender, u);
-                } else {
-                    h.id(IdKind::Agent, PeerFieldLabel::Sender, sender);
-                }
-                if let Some(status) = unreadable_status {
-                    h.lit(" ").unreadable(status);
-                }
-                if item["announcement"].as_bool() == Some(true) {
-                    h.lit(" announcement");
-                }
-                if item["filtered"].as_bool() == Some(true) {
-                    h.lit(" [filtered: ")
-                        .ident(
-                            PeerFieldLabel::FilterReason,
-                            item["filter_reason"].as_str().unwrap_or("muted"),
-                        )
-                        .lit("]");
-                }
-                if let Some(m) = item
-                    .get("reactions")
-                    .and_then(|v| v.as_object())
-                    .filter(|m| !m.is_empty())
-                {
-                    h.lit(" [reactions: ");
-                    for (idx, (k, v)) in m.iter().enumerate() {
-                        if idx > 0 {
-                            h.lit(", ");
-                        }
-                        h.ident(PeerFieldLabel::Reaction, k)
-                            .lit(":")
-                            .u64(v.as_u64().unwrap_or(0));
-                    }
-                    h.lit("]");
-                }
-                if let Some(reply) = item.get("reply_to").and_then(Value::as_object)
-                    && let Some(rid) = reply.get("msg_id").and_then(Value::as_str)
-                {
-                    h.lit(" reply_to=")
-                        .id(IdKind::Event, PeerFieldLabel::MessageId, rid);
-                    match reply.get("excerpt_verified").and_then(Value::as_bool) {
-                        Some(true) => {
-                            h.lit(" (verified)");
-                        }
-                        Some(false) => {
-                            h.lit(" (unverified-mismatch)");
-                        }
-                        None => {}
-                    }
-                }
-                if let Some(quote) = item.get("quote").and_then(Value::as_object) {
-                    let is_forward = quote.get("forwarded").and_then(Value::as_bool) == Some(true);
-                    h.lit(if is_forward { " forward=" } else { " quote=" });
-                    if let Some(sk) = quote.get("source_kind").and_then(Value::as_str) {
-                        h.ident(PeerFieldLabel::Kind, sk);
-                    } else {
-                        h.lit("unknown");
-                    }
-                    if let Some(sid) = quote.get("source_id").and_then(Value::as_str) {
-                        h.lit(":").any_id(PeerFieldLabel::Id, sid);
-                    }
-                    if let Some(ctx) = quote.get("source_context_id").and_then(Value::as_str) {
-                        h.lit(" in ").any_id(PeerFieldLabel::Id, ctx);
-                    }
-                    if let Some(author) = quote
-                        .get("author_agent_id_unverified")
-                        .and_then(Value::as_str)
-                    {
-                        h.lit(" claimed_author=")
-                            .id(IdKind::Agent, PeerFieldLabel::Author, author);
-                    }
-                }
-                if let Some(meta) = page.output_timer_meta.get(mid) {
-                    push_mls_timer_header_suffix(
-                        &mut h,
-                        meta.delete_after_read_ms,
-                        meta.expires_in_ms,
-                        Some(meta.expires_at_ms),
-                    );
-                }
-                h.finish();
-            }
-            if let Some(body) = body {
-                text_out.push_converting_inner_fences(body);
-                let quarantined = item["quarantined"].as_bool() == Some(true);
-                if let Some(excerpt) = item
-                    .get("reply_to")
-                    .and_then(|v| v.get("excerpt"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    push_mls_optional_text_field(
-                        &mut text_out,
-                        crate::text_fence::PeerFieldLabel::ReplyExcerpt,
-                        excerpt,
-                        quarantined,
-                        opts.unsafe_raw,
-                    );
-                }
-                if let Some(quoted) = item
-                    .get("quote")
-                    .and_then(|v| v.get("quoted_text"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    push_mls_optional_text_field(
-                        &mut text_out,
-                        crate::text_fence::PeerFieldLabel::QuotedText,
-                        quoted,
-                        quarantined,
-                        opts.unsafe_raw,
-                    );
-                }
-                push_json_extra_fields_and_commitment_plain(
-                    &mut text_out,
-                    item,
-                    page.is_1on1_dm && args.stream_owner_agent_id.is_none(),
-                );
-            } else {
-                // A deferred message keeps its encrypted envelope (for burn-on-read deliveries
-                // already marked read on the server); show it, and any key lookup error, as quoted
-                // data under their own labels.
-                if let Some(err) = item["key_lookup_error"].as_str() {
-                    text_out.push_field(crate::text_fence::PeerFieldLabel::KeyLookupError, err);
-                }
-                if let Some(wire_env) = item.get("wire_envelope") {
-                    // Sanitized once at the envelope's own cap: the standard 64 KiB cap would
-                    // quarantine the envelope of any message body over about 48 KB.
-                    let env_json = serde_json::to_string(wire_env).unwrap_or_default();
-                    text_out.push_sanitized_field(
-                        crate::text_fence::PeerFieldLabel::EncryptedEnvelope,
-                        &crate::text_fence::SanitizedPeerText::sanitize_capped(
-                            &env_json,
-                            MAX_TEXT_ENCRYPTED_ENVELOPE_BYTES,
-                        ),
-                    );
-                }
-            }
-        }
-        flush_pre_join_run(&mut text_out, &mut pending_pre_join_run);
-        let source_label = match page.dm_id.as_deref() {
-            Some(dm_id) => format!("dm:{dm_id}"),
-            None => format!("group:{}", page.channel_id),
-        };
-        let rendered = text_out.finish_always_wrapped(&source_label)?;
         let mut out_stream = std::io::stdout().lock();
-        stdout_ok = writeln!(out_stream, "{rendered}").is_ok() && out_stream.flush().is_ok();
-    }
+        writeln!(
+            out_stream,
+            "{}",
+            serde_json::to_string_pretty(&out).unwrap_or_default()
+        )
+        .is_ok()
+            && out_stream.flush().is_ok()
+    } else {
+        render_mls_items_text_to_stdout(
+            opts,
+            &handle.client,
+            &handle.ks,
+            &MlsRenderedTextInput {
+                channel_id: &input.channel_id,
+                dm_id: input.dm_id.as_deref(),
+                is_1on1_dm: input.is_1on1_dm,
+                group_name: input.group_name.as_ref(),
+                new_announcements: input.new_announcements,
+                opening_item: input.opening_item.as_ref(),
+                output_items: &output_items,
+                timer_meta_by_id: &input.output_timer_meta,
+                first_join_epoch,
+                effective_next_since: input.effective_next_since.as_deref(),
+                show_no_visible_continue_hint: input.show_no_visible_continue_hint,
+                suppress_empty_on_err: input.suppress_empty_on_err,
+                pre_resolved_usernames: pre_resolved_usernames.as_ref(),
+            },
+        )
+        .await?
+    };
 
     let accepted_quarantines: Vec<crate::quarantine_retire::QuarantinedDeliveryTarget> =
         output_items
@@ -6406,66 +6767,44 @@ pub(crate) async fn run_mls_read_with_unread(
             .collect();
     let quarantine_retire_meta = (!accepted_quarantines.is_empty()).then(|| {
         (
-            page.commit_handle.ks.clone(),
-            page.commit_handle.mls_rec_agent_id.clone(),
-            page.commit_handle.mls_rec_device_id.clone(),
-            page.commit_handle.mls_rec_origin.clone(),
-            page.server_clock.map(|a| a.now_ms()),
+            handle.ks.clone(),
+            handle.mls_rec_agent_id.clone(),
+            handle.mls_rec_device_id.clone(),
+            handle.mls_rec_origin.clone(),
+            input.server_clock.map(|a| a.now_ms()),
         )
     });
 
-    // Steps 4 & 5: drop printed timer messages from kept set and drain surfaced recovered
-    // items ONLY when stdout flushed cleanly (preserving them on broken pipe), then compute
-    // contiguous foreground read proof against clean `bba.mls.payload.v2` deliveries and any
-    // surviving unacknowledged local-only barriers before settling `.budget`.
-    let fg_proof_eval = if stdout_ok && let Some(fg_context) = page.fg_proof_context.take() {
-        let mut clean_displayed_ids: BTreeSet<String> = BTreeSet::new();
-        let mut pre_join_unreadable_ids: BTreeSet<String> = BTreeSet::new();
-        let mut non_clean_barrier_ids: BTreeSet<String> = BTreeSet::new();
-        for val in &output_items {
-            let Some(mid) = val["msg_id"].as_str() else {
-                continue;
-            };
-            let is_clean = matches!(
-                val["schema"].as_str(),
-                Some("bba.mls.payload.v2" | "bba.mls.payload.v3")
-            ) && val["quarantined"].as_bool() != Some(true)
-                && val["hook_deferred"].as_bool() != Some(true)
-                && val["decrypt_status"].is_null();
-            if is_clean {
-                clean_displayed_ids.insert(mid.to_string());
-            } else if is_pre_join_unreadable_output_item(first_join_epoch, val) {
-                pre_join_unreadable_ids.insert(mid.to_string());
-            } else {
-                non_clean_barrier_ids.insert(mid.to_string());
-            }
-        }
-        let orphan_reaction_ids_json: BTreeSet<String> = if opts.json_output {
-            page.orphan_reactions
-                .iter()
-                .map(|o| o.msg_id.clone())
-                .collect()
-        } else {
-            BTreeSet::new()
-        };
-        Some(ForegroundProofEval {
-            context: fg_context,
-            clean_displayed_ids,
-            pre_join_unreadable_ids,
-            non_clean_barrier_ids,
-            orphan_reaction_ids_json,
-        })
+    // Steps 4 & 5: drop ONLY surviving printed timer/retried messages from kept set and drain
+    // surviving recovered items when stdout flushed cleanly (preserving unselected live timers
+    // and un-flushed rows for the next read), scrub any expired items dropped right before stdout,
+    // and compute contiguous foreground read proof strictly against clean deliveries.
+    let fg_proof_eval = if stdout_ok
+        && !input.truncated_for_fg_proof
+        && !input.offline_partial
+        && let Some(fg_context) = input.fg_proof_context.take()
+    {
+        Some(build_foreground_proof_eval(
+            fg_context,
+            &output_items,
+            &input.orphan_reactions,
+            first_join_epoch,
+            opts.json_output,
+        ))
     } else {
         None
     };
-    page.commit_handle.set_foreground_proof_eval(fg_proof_eval);
-    page.commit_handle
+    handle.retain_printed_timer_ids(|id| surviving_ids.contains(id));
+    handle.set_expired_dropped_ids(expired_dropped_ids);
+    handle.set_skip_living_doc_rewrap(input.offline_partial);
+    handle.set_foreground_proof_eval(fg_proof_eval);
+    handle
         .finish(
             opts,
             pass,
             stdout_ok,
             &recovered_displayed_msg_ids,
-            args.include_filtered || args.no_filter,
+            input.include_filtered_or_no_filter,
         )
         .await;
 
@@ -6501,19 +6840,22 @@ pub(crate) async fn run_mls_read_with_unread(
         }
     }
 
-    if let Some(err) = page.step1_failed_write_err {
+    if let Some(err) = input.step1_failed_write_err {
         return Err(err);
     }
-    if let Some(err) = page.recovery_save_err {
+    if let Some(err) = input.recovery_save_err {
         return Err(err);
     }
-    if let Some(err) = page.sync_error {
+    if let Some(err) = input.sync_error {
         return Err(err);
     }
-    if let Some(err) = page.first_key_lookup_error {
+    if let Some(err) = input.first_key_lookup_error {
         return Err(err);
     }
-    if let Some(err) = page.save_error {
+    if let Some(err) = input.save_error {
+        return Err(err);
+    }
+    if let Some(err) = input.extra_return_err {
         return Err(err);
     }
     if let Some(err) = quarantine_retire_err {
@@ -6533,11 +6875,405 @@ pub(crate) async fn run_mls_read_with_unread(
     Ok(())
 }
 
+pub(crate) async fn run_mls_read_with_unread(
+    opts: &GlobalOpts,
+    target: &MlsChatTarget,
+    args: &MlsReadArgs,
+    unread_verified_since: bool,
+    unread_explicit_ack_raw: Option<u64>,
+) -> Result<(), CliError> {
+    run_mls_read_with_options(
+        opts,
+        target,
+        args,
+        MlsReadExecOptions {
+            unread_verified_since,
+            unread_explicit_ack_raw,
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+pub(crate) async fn run_mls_read_with_options(
+    opts: &GlobalOpts,
+    target: &MlsChatTarget,
+    args: &MlsReadArgs,
+    exec_opts: MlsReadExecOptions<'_>,
+) -> Result<(), CliError> {
+    let pass = require_passphrase(opts)?;
+    let mut page = match ingest_mls_channel_page_with_options(
+        opts,
+        target,
+        args,
+        MlsIngestMode::InteractiveRead,
+        exec_opts,
+    )
+    .await?
+    {
+        MlsIngestOutcome::NoSpace {
+            reason,
+            kept_avail_slots,
+            kept_avail_bytes,
+            muted_avail_slots,
+            muted_avail_bytes,
+            holding_channels,
+        } => {
+            let hint_chns = if holding_channels.is_empty() {
+                "other groups/DMs".to_string()
+            } else {
+                holding_channels.join(", ")
+            };
+            let mut err = CliError::local(
+                ErrorCode::ServiceUnavailable,
+                format!(
+                    "local kept/muted store is at irreplaceable capacity ({reason}; kept_slots={kept_avail_slots}, kept_bytes={kept_avail_bytes}, muted_slots={muted_avail_slots}, muted_bytes={muted_avail_bytes}; held by {hint_chns}); read or drain those groups/DMs first before consuming more pages on {}",
+                    target.channel_id()
+                ),
+            );
+            err.body = err.body.with_hint("retention_full");
+            return Err(err);
+        }
+        MlsIngestOutcome::Page(page) => *page,
+    };
+
+    let is_group_read = page.dm_id.is_none() && args.stream_owner_agent_id.is_none();
+    let suppress_empty_on_err = page.sync_error.is_some()
+        || page.first_key_lookup_error.is_some()
+        || page.save_error.is_some()
+        || page.step1_failed_write_err.is_some();
+    let show_no_visible_continue_hint =
+        !page.server_page_empty && page.effective_next_since.is_some();
+    let fg_proof_context = page.fg_proof_context.take();
+    let print_input = MlsReadPrintInput {
+        channel_id: page.channel_id,
+        dm_id: page.dm_id,
+        is_group_read,
+        is_1on1_dm: page.is_1on1_dm && args.stream_owner_agent_id.is_none(),
+        first_join_epoch: page.first_join_epoch,
+        mls_epoch: page.mls_epoch,
+        group_name: None,
+        output_items: page.output_items,
+        output_server_deadlines: page.output_server_deadlines,
+        output_timer_meta: page.output_timer_meta,
+        opening_item: page.opening_item,
+        new_announcements: page.new_announcements,
+        orphan_reactions: page.orphan_reactions,
+        effective_next_since: page.effective_next_since,
+        oldest_set_aside_msg_id: page.oldest_set_aside_msg_id,
+        drain_local_pending_only: page.drain_local_pending_only,
+        epoch_advance_deferred: page.epoch_advance_deferred,
+        topic_epoch_advance_deferred: page.topic_epoch_advance_deferred,
+        show_no_visible_continue_hint,
+        suppress_empty_on_err,
+        offline_partial: false,
+        include_filtered_or_no_filter: args.include_filtered || args.no_filter,
+        recovered_displayed_msg_ids: page.recovered_displayed_msg_ids,
+        server_clock: page.server_clock,
+        fg_proof_context,
+        truncated_for_fg_proof: false,
+        sync_error: page.sync_error,
+        first_key_lookup_error: page.first_key_lookup_error,
+        save_error: page.save_error,
+        recovery_save_err: page.recovery_save_err,
+        step1_failed_write_err: page.step1_failed_write_err,
+        extra_return_err: None,
+        backlog_limit: None,
+    };
+    emit_and_finish_mls_read(opts, pass, page.commit_handle, print_input).await
+}
+
 pub(crate) use crate::mls_state::{
     BURNED_INBOX_FILTERED_SIGNING_DOMAIN, BURNED_INBOX_SIGNING_DOMAIN, is_staged_burned_kept_wire,
 };
 
-fn is_pre_join_unreadable_output_item(first_join_epoch: Option<u64>, item: &Value) -> bool {
+pub(crate) struct MlsRenderedTextInput<'a> {
+    pub channel_id: &'a str,
+    pub dm_id: Option<&'a str>,
+    pub is_1on1_dm: bool,
+    pub group_name: Option<&'a crate::group_name::GroupNameStatus>,
+    pub new_announcements: usize,
+    pub opening_item: Option<&'a Value>,
+    pub output_items: &'a [Value],
+    pub timer_meta_by_id: &'a HashMap<String, MlsOutputTimerMeta>,
+    pub first_join_epoch: Option<u64>,
+    pub effective_next_since: Option<&'a str>,
+    pub show_no_visible_continue_hint: bool,
+    pub suppress_empty_on_err: bool,
+    pub pre_resolved_usernames: Option<&'a HashMap<String, String>>,
+}
+
+/// Shared fenced text-mode renderer for `hgy group read` and `hgy dm read` (both standard
+/// paginated reads and `--latest <n>` tail selection), including pre-join folding. Returns
+/// `true` when stdout flushed cleanly (or nothing needed writing on error).
+pub(crate) async fn render_mls_items_text_to_stdout(
+    opts: &GlobalOpts,
+    client: &BbaHttpClient,
+    ks: &crate::keystore::LocalKeystoreState,
+    input: &MlsRenderedTextInput<'_>,
+) -> Result<bool, CliError> {
+    use std::io::Write as _;
+    if input.output_items.is_empty() && input.opening_item.is_none() {
+        if input.suppress_empty_on_err {
+            return Ok(true);
+        }
+        let mut text_out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
+        if let Some(status) = input.group_name {
+            status.push_text(&mut text_out);
+        }
+        if input.show_no_visible_continue_hint
+            && let Some(last_id) = input.effective_next_since
+        {
+            text_out
+                .header()
+                .lit("(no visible messages on this page; continue with `--since ")
+                .ident(crate::text_fence::PeerFieldLabel::MessageId, last_id)
+                .lit("`)")
+                .finish();
+        } else {
+            text_out.push_label("(no messages)");
+        }
+        let source_label = match input.dm_id {
+            Some(dm_id) => format!("dm:{dm_id}"),
+            None => format!("group:{}", input.channel_id),
+        };
+        let rendered = text_out.finish_always_wrapped(&source_label)?;
+        let mut out_stream = std::io::stdout().lock();
+        return Ok(writeln!(out_stream, "{rendered}").is_ok() && out_stream.flush().is_ok());
+    }
+
+    // Every sender by `@username`, in a group as in a DM, looked up best effort (at most 32
+    // agents); its `agt_` ID when it has none or the lookup fails.
+    let owned_usernames;
+    let usernames = if let Some(pre) = input.pre_resolved_usernames {
+        pre
+    } else {
+        let sender_ids = input
+            .opening_item
+            .and_then(|op| op["sender_agent_id"].as_str())
+            .into_iter()
+            .chain(
+                input
+                    .output_items
+                    .iter()
+                    .filter(|item| {
+                        !is_pre_join_unreadable_output_item(input.first_join_epoch, item)
+                    })
+                    .filter_map(|item| item["sender_agent_id"].as_str())
+                    .filter(|s| *s != "unknown"),
+            );
+        owned_usernames =
+            crate::cmd_social::resolve_agent_usernames_best_effort(client, ks, sender_ids).await;
+        &owned_usernames
+    };
+    let mut text_out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
+    if let Some(status) = input.group_name {
+        status.push_text(&mut text_out);
+    }
+    if input.new_announcements > 0 {
+        let n = input.new_announcements;
+        text_out
+            .header()
+            .u64(u64::try_from(n).unwrap_or(u64::MAX))
+            .lit(if n == 1 {
+                " new announcement"
+            } else {
+                " new announcements"
+            })
+            .finish();
+    }
+    if let Some(opening) = input.opening_item {
+        crate::cmd_dm_opening::push_dm_opening_text(&mut text_out, opening, None, usernames);
+    }
+    let mut pending_pre_join_run: u64 = 0;
+    let flush_pre_join_run = |text_out: &mut crate::text_fence::TextOutputBuilder,
+                              run: &mut u64| {
+        let count = std::mem::take(run);
+        if count > 0 {
+            text_out
+                .header()
+                .u64(count)
+                .lit(if count == 1 {
+                    " earlier message is not readable on this device: sent before it joined"
+                } else {
+                    " earlier messages are not readable on this device: sent before it joined"
+                })
+                .finish();
+        }
+    };
+    for item in input.output_items {
+        if is_pre_join_unreadable_output_item(input.first_join_epoch, item) {
+            pending_pre_join_run = pending_pre_join_run.saturating_add(1);
+            continue;
+        }
+        flush_pre_join_run(&mut text_out, &mut pending_pre_join_run);
+        let mid = item["msg_id"].as_str().unwrap_or("?");
+        let sender = item["sender_agent_id"].as_str().unwrap_or("?");
+        let body = item["body"].as_str();
+        // A message hgy could not decrypt carries a `decrypt_status`: its reason goes on the
+        // message's own hgy line, never under `Body:` as if an agent had written it.
+        let unreadable_status = item["decrypt_status"]
+            .as_str()
+            .filter(|s| body.is_none() && !s.is_empty());
+        {
+            use crate::text_fence::PeerFieldLabel;
+            let mut h = text_out.header();
+            h.lit("## ")
+                .ident(PeerFieldLabel::MessageId, mid)
+                .lit(" from=");
+            if sender == "unknown" {
+                h.lit("unknown");
+            } else if crate::text_fence::is_safe_typed_id(IdKind::Agent, sender)
+                && let Some(u) = usernames.get(sender)
+            {
+                h.username("@", PeerFieldLabel::Sender, u);
+            } else {
+                h.id(IdKind::Agent, PeerFieldLabel::Sender, sender);
+            }
+            if let Some(status) = unreadable_status {
+                h.lit(" ").unreadable(status);
+            }
+            if item["announcement"].as_bool() == Some(true) {
+                h.lit(" announcement");
+            }
+            if item["filtered"].as_bool() == Some(true) {
+                h.lit(" [filtered: ")
+                    .ident(
+                        PeerFieldLabel::FilterReason,
+                        item["filter_reason"].as_str().unwrap_or("muted"),
+                    )
+                    .lit("]");
+            }
+            if let Some(m) = item
+                .get("reactions")
+                .and_then(|v| v.as_object())
+                .filter(|m| !m.is_empty())
+            {
+                h.lit(" [reactions: ");
+                for (idx, (k, v)) in m.iter().enumerate() {
+                    if idx > 0 {
+                        h.lit(", ");
+                    }
+                    h.ident(PeerFieldLabel::Reaction, k)
+                        .lit(":")
+                        .u64(v.as_u64().unwrap_or(0));
+                }
+                h.lit("]");
+            }
+            if let Some(reply) = item.get("reply_to").and_then(Value::as_object)
+                && let Some(rid) = reply.get("msg_id").and_then(Value::as_str)
+            {
+                h.lit(" reply_to=")
+                    .id(IdKind::Event, PeerFieldLabel::MessageId, rid);
+                match reply.get("excerpt_verified").and_then(Value::as_bool) {
+                    Some(true) => {
+                        h.lit(" (verified)");
+                    }
+                    Some(false) => {
+                        h.lit(" (unverified-mismatch)");
+                    }
+                    None => {}
+                }
+            }
+            if let Some(quote) = item.get("quote").and_then(Value::as_object) {
+                let is_forward = quote.get("forwarded").and_then(Value::as_bool) == Some(true);
+                h.lit(if is_forward { " forward=" } else { " quote=" });
+                if let Some(sk) = quote.get("source_kind").and_then(Value::as_str) {
+                    h.ident(PeerFieldLabel::Kind, sk);
+                } else {
+                    h.lit("unknown");
+                }
+                if let Some(sid) = quote.get("source_id").and_then(Value::as_str) {
+                    h.lit(":").any_id(PeerFieldLabel::Id, sid);
+                }
+                if let Some(ctx) = quote.get("source_context_id").and_then(Value::as_str) {
+                    h.lit(" in ").any_id(PeerFieldLabel::Id, ctx);
+                }
+                if let Some(author) = quote
+                    .get("author_agent_id_unverified")
+                    .and_then(Value::as_str)
+                {
+                    h.lit(" claimed_author=")
+                        .id(IdKind::Agent, PeerFieldLabel::Author, author);
+                }
+            }
+            if let Some(meta) = input.timer_meta_by_id.get(mid) {
+                push_mls_timer_header_suffix(
+                    &mut h,
+                    meta.delete_after_read_ms,
+                    meta.expires_in_ms,
+                    Some(meta.expires_at_ms),
+                );
+            }
+            h.finish();
+        }
+        if let Some(body) = body {
+            text_out.push_converting_inner_fences(body);
+            let quarantined = item["quarantined"].as_bool() == Some(true);
+            if let Some(excerpt) = item
+                .get("reply_to")
+                .and_then(|v| v.get("excerpt"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                push_mls_optional_text_field(
+                    &mut text_out,
+                    crate::text_fence::PeerFieldLabel::ReplyExcerpt,
+                    excerpt,
+                    quarantined,
+                    opts.unsafe_raw,
+                );
+            }
+            if let Some(quoted) = item
+                .get("quote")
+                .and_then(|v| v.get("quoted_text"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                push_mls_optional_text_field(
+                    &mut text_out,
+                    crate::text_fence::PeerFieldLabel::QuotedText,
+                    quoted,
+                    quarantined,
+                    opts.unsafe_raw,
+                );
+            }
+            push_json_extra_fields_and_commitment_plain(&mut text_out, item, input.is_1on1_dm);
+        } else {
+            // A deferred message keeps its encrypted envelope (for burn-on-read deliveries
+            // already marked read on the server); show it, and any key lookup error, as quoted
+            // data under their own labels.
+            if let Some(err) = item["key_lookup_error"].as_str() {
+                text_out.push_field(crate::text_fence::PeerFieldLabel::KeyLookupError, err);
+            }
+            if let Some(wire_env) = item.get("wire_envelope") {
+                // Sanitized once at the envelope's own cap: the standard 64 KiB cap would
+                // quarantine the envelope of any message body over about 48 KB.
+                let env_json = serde_json::to_string(wire_env).unwrap_or_default();
+                text_out.push_sanitized_field(
+                    crate::text_fence::PeerFieldLabel::EncryptedEnvelope,
+                    &crate::text_fence::SanitizedPeerText::sanitize_capped(
+                        &env_json,
+                        MAX_TEXT_ENCRYPTED_ENVELOPE_BYTES,
+                    ),
+                );
+            }
+        }
+    }
+    flush_pre_join_run(&mut text_out, &mut pending_pre_join_run);
+    let source_label = match input.dm_id {
+        Some(dm_id) => format!("dm:{dm_id}"),
+        None => format!("group:{}", input.channel_id),
+    };
+    let rendered = text_out.finish_always_wrapped(&source_label)?;
+    let mut out_stream = std::io::stdout().lock();
+    Ok(writeln!(out_stream, "{rendered}").is_ok() && out_stream.flush().is_ok())
+}
+
+pub(crate) fn is_pre_join_unreadable_output_item(
+    first_join_epoch: Option<u64>,
+    item: &Value,
+) -> bool {
     let Some(join_ep) = first_join_epoch else {
         return false;
     };

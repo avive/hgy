@@ -724,7 +724,7 @@ fn doc_cache_key_channel(key: &str) -> String {
 /// How many decrypted messages the cache keeps. Tests lower it
 /// (`HGY_TEST_MAX_CACHED_MLS_MESSAGES`) to fill the cache with a few messages.
 #[cfg(feature = "test-doubles")]
-fn max_cached_mls_messages() -> usize {
+pub(crate) fn max_cached_mls_messages() -> usize {
     std::env::var("HGY_TEST_MAX_CACHED_MLS_MESSAGES")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
@@ -733,7 +733,7 @@ fn max_cached_mls_messages() -> usize {
 }
 
 #[cfg(not(feature = "test-doubles"))]
-const fn max_cached_mls_messages() -> usize {
+pub(crate) const fn max_cached_mls_messages() -> usize {
     MAX_CACHED_MLS_MESSAGES
 }
 

@@ -11,10 +11,9 @@ use crate::cmd_dm_opening::{
     resolve_dm_for_read,
 };
 use crate::keystore::{LocalKeystoreState, load_keystore};
-use crate::limit::{LIMIT_1_200_CLAMP, LimitFlag};
+use crate::limit::{BoundedCountFlag, LIMIT_1_200_CLAMP, LIMIT_1_200_REJECT, LimitFlag};
 use crate::mls_chat::{
     MlsChatTarget, MlsReadArgs, MlsSendArgs, parse_mls_reaction_arg, run_mls_react,
-    run_mls_read_with_unread,
 };
 use crate::mls_payload_codec::{
     InboundRenderOptions, prepare_sealed_opening_or_note_bytes, render_inbound_mls_payload_tolerant,
@@ -2225,6 +2224,7 @@ async fn cmd_dm_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     let mut since: Option<String> = None;
     let mut unread = false;
     let mut limit = LimitFlag::default();
+    let mut latest = BoundedCountFlag::new("--latest");
     let mut include_filtered = false;
     let mut no_filter = false;
 
@@ -2239,6 +2239,7 @@ async fn cmd_dm_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             Long("since") => since = Some(next_str(parser)?),
             Long("unread") => unread = true,
             Long("limit") => limit.parse_next(parser)?,
+            Long("latest") => latest.parse_next(parser)?,
             Long("include-filtered") => include_filtered = true,
             Long("no-filter") => no_filter = true,
             Value(v) if dm_id.is_none() => dm_id = Some(v.to_string_lossy().into_owned()),
@@ -2246,11 +2247,19 @@ async fn cmd_dm_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         }
     }
     let dm_id = dm_id.ok_or_else(|| {
-        bad_input("usage: hgy dm read <dm_id> [--since <evt_id> | --unread] [--limit <n>]")
+        bad_input(
+            "usage: hgy dm read <dm_id> [--since <evt_id> | --unread] [--limit <n> | --latest <n>]",
+        )
     })?;
     let _ = parse_dm_or_channel_lookup(&dm_id)?;
     if unread && since.is_some() {
         return Err(bad_input("--unread and --since are mutually exclusive"));
+    }
+    if latest.is_set() && limit.is_set() {
+        return Err(bad_input("--latest and --limit are mutually exclusive"));
+    }
+    if latest.is_set() && since.is_some() {
+        return Err(bad_input("--latest and --since are mutually exclusive"));
     }
     if let Some(ref cur) = since {
         crate::parse_cli_typed_id(IdKind::Event, cur).map_err(|e| {
@@ -2260,11 +2269,13 @@ async fn cmd_dm_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             )
         })?;
     }
+    let latest_n = latest.resolve(LIMIT_1_200_REJECT)?;
     let limit = limit.resolve(LIMIT_1_200_CLAMP)?;
     match resolve_dm_for_read(opts, &dm_id).await? {
         ResolvedDmForRead::Active { target, dm } => {
             let mut unread_verified_since = false;
             let mut unread_explicit_ack_raw = None;
+            let mut suppress_opening_message = false;
             if unread {
                 let pass = require_passphrase(opts)?;
                 let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
@@ -2273,16 +2284,35 @@ async fn cmd_dm_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     MlsChatTarget::Dm { channel_id, .. }
                     | MlsChatTarget::Channel { channel_id } => Some(channel_id.as_str()),
                 };
-                let (cursor, explicit_ack) =
-                    crate::cmd_inbox_unread::state::read_dm_unread_marker_with_ack(
-                        opts, &mut ks, pass, &client, &dm.dm_id, group_id,
-                    )
-                    .await?;
-                since = cursor;
-                unread_explicit_ack_raw = explicit_ack;
+                let unread_state = crate::cmd_inbox_unread::state::read_dm_unread_marker_with_ack(
+                    opts, &mut ks, pass, &client, &dm.dm_id, group_id,
+                )
+                .await?;
+                since = unread_state.cursor;
+                unread_explicit_ack_raw = unread_state.explicit_ack_raw;
                 unread_verified_since = since.is_some();
+                suppress_opening_message = unread_state.opening_acked;
             }
-            run_mls_read_with_unread(
+            if let Some(n) = latest_n {
+                return crate::mls_latest_read::run_mls_read_latest(
+                    opts,
+                    &target,
+                    &crate::mls_latest_read::MlsLatestReadArgs {
+                        latest: n,
+                        unread,
+                        unread_cursor: since,
+                        unread_verified_since,
+                        unread_explicit_ack_raw,
+                        suppress_opening_message,
+                        include_filtered,
+                        no_filter,
+                        topic: None,
+                        opening_dm: Some(dm),
+                    },
+                )
+                .await;
+            }
+            crate::mls_chat::run_mls_read_with_options(
                 opts,
                 &target,
                 &MlsReadArgs {
@@ -2294,8 +2324,12 @@ async fn cmd_dm_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     stream_owner_agent_id: None,
                     opening_dm: Some(dm),
                 },
-                unread_verified_since,
-                unread_explicit_ack_raw,
+                crate::mls_chat::MlsReadExecOptions {
+                    unread_verified_since,
+                    unread_explicit_ack_raw,
+                    suppress_opening_message,
+                    ..Default::default()
+                },
             )
             .await
         }

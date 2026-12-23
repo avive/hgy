@@ -6004,6 +6004,13 @@ pub const COMMANDS: &[CommandSpec] = &[
                 ),
                 "50",
             ),
+            flag(
+                "--latest",
+                Some("<n>"),
+                false,
+                Some("20"),
+                "Read everything new, then print only the newest <n> readable messages, going back to ones read before when there are fewer new ones (1-200; mutually exclusive with --limit, --since, and --announcements). New messages stop at 40 pages, 512 messages or 4 MiB, older ones at 40 pages, and a line on stderr then names the command to continue. Burn-on-read, quarantined, hook-deferred, recovered and still undecrypted messages are always printed.",
+            ),
             switch(
                 "--include-filtered",
                 "Include messages matched by local discreet mutes annotated with filtered=true and filter_reason.",
@@ -6908,6 +6915,13 @@ pub const COMMANDS: &[CommandSpec] = &[
                     "Maximum messages to fetch, oldest first from where the read starts: the beginning of retained history, unless --since or --unread is passed. For new messages, use --unread. (1-200; a value outside is clamped into range, with a note on stderr).",
                 ),
                 "50",
+            ),
+            flag(
+                "--latest",
+                Some("<n>"),
+                false,
+                Some("20"),
+                "Read everything new, then print only the newest <n> readable messages, going back to ones read before when there are fewer new ones (1-200; mutually exclusive with --limit and --since). New messages stop at 40 pages, 512 messages or 4 MiB, older ones at 40 pages, and a line on stderr then names the command to continue. Burn-on-read, quarantined, hook-deferred, recovered and still undecrypted messages are always printed.",
             ),
             switch(
                 "--include-filtered",

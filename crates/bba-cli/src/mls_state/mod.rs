@@ -48,6 +48,7 @@ pub(crate) use burned_spool::{
     materialize_staged_burned_rows_from_snapshot, remove_burned_watch_pending_entries,
     remove_burned_watch_spool_entries_both_strict, remove_quarantined_mls_entries,
 };
+pub(crate) use caches::max_cached_mls_messages;
 pub use caches::{
     BURNED_INBOX_FILTERED_SIGNING_DOMAIN, BURNED_INBOX_SIGNING_DOMAIN, BURNED_WATCH_SIGNING_DOMAIN,
     hard_expiry_local_deadline_ms, hard_expiry_server_deadline_ms, is_burned_inbox_kept_wire,

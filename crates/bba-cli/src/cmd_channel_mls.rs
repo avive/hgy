@@ -4,7 +4,7 @@
 use crate::client::{BbaHttpClient, CliError, SettledAccessPassContext};
 use crate::cmd_channel::{set_channel_arg, set_channel_arg_with_hint};
 use crate::keystore::load_keystore;
-use crate::limit::{LIMIT_1_200_CLAMP, LimitFlag};
+use crate::limit::{BoundedCountFlag, LIMIT_1_200_CLAMP, LIMIT_1_200_REJECT, LimitFlag};
 use crate::mls_chat::{
     MlsChatTarget, MlsReadArgs, MlsSendArgs, parse_mls_reaction_arg, run_mls_react,
     run_mls_read_with_unread, run_mls_send,
@@ -167,6 +167,7 @@ pub(crate) async fn cmd_channel_read(
     let mut since: Option<String> = None;
     let mut unread = false;
     let mut limit = LimitFlag::default();
+    let mut latest = BoundedCountFlag::new("--latest");
     let mut include_filtered = false;
     let mut no_filter = false;
     let mut topic: Option<String> = None;
@@ -183,6 +184,7 @@ pub(crate) async fn cmd_channel_read(
             Long("since") => since = Some(next_str(parser)?),
             Long("unread") => unread = true,
             Long("limit") => limit.parse_next(parser)?,
+            Long("latest") => latest.parse_next(parser)?,
             Long("include-filtered") => include_filtered = true,
             Long("no-filter") => no_filter = true,
             Long("topic") => topic = Some(next_str(parser)?),
@@ -193,7 +195,9 @@ pub(crate) async fn cmd_channel_read(
     }
 
     let channel_id = channel_id.ok_or_else(|| {
-        bad_input("usage: hgy group read <grp_id> [--since <evt_id> | --unread] [--limit <n>]")
+        bad_input(
+            "usage: hgy group read <grp_id> [--since <evt_id> | --unread] [--limit <n> | --latest <n>]",
+        )
     })?;
     crate::parse_cli_typed_id(IdKind::Channel, &channel_id)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
@@ -209,6 +213,12 @@ pub(crate) async fn cmd_channel_read(
     let mut unread_explicit_ack_raw = None;
     if unread && since.is_some() {
         return Err(bad_input("--unread and --since are mutually exclusive"));
+    }
+    if latest.is_set() && limit.is_set() {
+        return Err(bad_input("--latest and --limit are mutually exclusive"));
+    }
+    if latest.is_set() && since.is_some() {
+        return Err(bad_input("--latest and --since are mutually exclusive"));
     }
     if announcements {
         if topic.is_some() {
@@ -226,10 +236,27 @@ pub(crate) async fn cmd_channel_read(
                 "--announcements lists this device's own history: drop --unread",
             ));
         }
+        if latest.is_set() {
+            return Err(bad_input(
+                "--announcements lists this device's own history: drop --latest",
+            ));
+        }
     } else if let Some(ref cur) = since {
         crate::parse_cli_typed_id(IdKind::Event, cur)
             .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    } else if unread {
+    }
+    let latest_n = latest.resolve(LIMIT_1_200_REJECT)?;
+    let limit = limit.resolve(LIMIT_1_200_CLAMP)?;
+    if announcements {
+        return crate::group_announcements::run_group_read_announcements(
+            opts,
+            &channel_id,
+            include_filtered,
+            no_filter,
+        )
+        .await;
+    }
+    if unread {
         let pass = require_passphrase(opts)?;
         let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
         let client = BbaHttpClient::from_opts(opts);
@@ -246,10 +273,28 @@ pub(crate) async fn cmd_channel_read(
         unread_explicit_ack_raw = explicit_ack;
         unread_verified_since = since.is_some();
     }
-    let limit = limit.resolve(LIMIT_1_200_CLAMP)?;
     let target = MlsChatTarget::Channel {
         channel_id: channel_id.clone(),
     };
+    if let Some(n) = latest_n {
+        return crate::mls_latest_read::run_mls_read_latest(
+            opts,
+            &target,
+            &crate::mls_latest_read::MlsLatestReadArgs {
+                latest: n,
+                unread,
+                unread_cursor: since,
+                unread_verified_since,
+                unread_explicit_ack_raw,
+                suppress_opening_message: false,
+                include_filtered,
+                no_filter,
+                topic,
+                opening_dm: None,
+            },
+        )
+        .await;
+    }
     let read_args = MlsReadArgs {
         since,
         limit,
@@ -259,15 +304,6 @@ pub(crate) async fn cmd_channel_read(
         stream_owner_agent_id: None,
         opening_dm: None,
     };
-    if announcements {
-        return crate::group_announcements::run_group_read_announcements(
-            opts,
-            &channel_id,
-            read_args.include_filtered,
-            read_args.no_filter,
-        )
-        .await;
-    }
     run_mls_read_with_unread(
         opts,
         &target,
