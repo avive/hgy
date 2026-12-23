@@ -18636,6 +18636,15 @@
               "null"
             ]
           },
+          "mls_epoch": {
+            "description": "PQ-MLS epoch under which this group message was encrypted (`group_id` scans only; `None` on\nstored inbox lane scans and on older servers).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "msg_id": {
             "description": "Underlying group/DM message ID (`evt_…`) on `mls_group` inbox copies and `group_id` scans.",
             "type": [

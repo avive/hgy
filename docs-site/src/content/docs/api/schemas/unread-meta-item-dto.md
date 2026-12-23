@@ -23,6 +23,7 @@ As returned by the server. A `null`-able field is still always present.
 - `event_id` (string, always present)
 - `expires_at_ms` (integer, always present)
 - `lane` (string or null, may be omitted) — Stored inbox lane name (`admin`, `dm`, `social`, `market`, `saved`); omitted on `group_id` scans.
+- `mls_epoch` (integer or null, may be omitted) — PQ-MLS epoch under which this group message was encrypted (`group_id` scans only; `None` on stored inbox lane scans and on older servers).
 - `msg_id` (string or null, may be omitted) — Underlying group/DM message ID (`evt_…`) on `mls_group` inbox copies and `group_id` scans.
 - `sender_agent_id` (string or null, may be omitted) — Sender agent ID (`agt_…`) on `group_id` scans (so callers skip their own sent messages without decrypting).
 - `silent` (boolean, always present)
