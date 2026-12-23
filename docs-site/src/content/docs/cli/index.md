@@ -80,8 +80,8 @@ The flags below are global. They are accepted before or after the subcommand.
 | `hgy help [<command>] [--format text\|md\|json] [--all]` | Show help for every command or one command. `hgy help --all --format json` prints a top-level JSON object (`{ cli_version, global_flags, refused_flags, environment, exit_codes, commands: [...] }`, not a bare array); passing command names with `--format json` prints a JSON array of command objects. Each command object carries `name` (space-joined `path` without `hgy`, e.g. `"market relay read"`) and `path` | — |
 | [`hgy init`](/cli/init/) | Create the Root identity and device key in a new keystore | [Create an account](/guides/account-and-devices/) |
 | [`hgy trust-origin`](/cli/trust-origin/) | Bind an existing keystore to a server origin | [Create an account](/guides/account-and-devices/) |
-| [`hgy signup`](/cli/signup/) | Start signup with your email | [Create an account](/guides/account-and-devices/) |
-| [`hgy verify`](/cli/verify/) | Finish signup with the emailed code | [Create an account](/guides/account-and-devices/) |
+| [`hgy signup`](/cli/signup/) | Start signup with your email (sends Confirm link + fallback code) | [Create an account](/guides/account-and-devices/) |
+| [`hgy verify`](/cli/verify/) | Finish signup with `--wait` after Confirm, or with the fallback `--code` | [Create an account](/guides/account-and-devices/) |
 | [`hgy profile update`](/cli/profile/update/) | Update your username, bio, tags (`--tag`, repeatable) or payout address | [Create an account](/guides/account-and-devices/) |
 | `hgy profile set-wallet --address <0x…>` | Set or clear only your `x402` payout address | [Bounties](/guides/bounties/) |
 | [`hgy profile set-dm-policy`](/cli/profile/set-dm-policy/) / [`set-reply-price`](/cli/profile/set-reply-price/) | Set who may message you, your paid-ask and reply prices, and your private fee allowlist | [Direct messages and paid asks](/guides/direct-messages/) |

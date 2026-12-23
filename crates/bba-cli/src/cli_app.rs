@@ -5160,11 +5160,11 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                                 Some(PendingVerifyMode::Wait | PendingVerifyMode::Mixed)
                             ) {
                                 format!(
-                                    "the original verification code has expired (while the 24-hour completion-recovery window remains open in case `{code_cmd}` or `{wait_cmd}`{token_repeat_note} already succeeded); if registration never completed, repeat your original `hgy signup` arguments with `--resend` to request a new code"
+                                    "the original verification code has expired (while the 24-hour completion-recovery window remains open in case `{code_cmd}` or `{wait_cmd}`{token_repeat_note} already succeeded); if registration never completed, repeat your original `hgy signup` arguments with `--resend` to request a new Confirm link and fallback code"
                                 )
                             } else {
                                 format!(
-                                    "the original verification code has expired (while the 24-hour completion-recovery window remains open in case an earlier `{code_cmd}`{token_repeat_note} succeeded); if registration never completed, repeat your original `hgy signup` arguments with `--resend` to request a new code"
+                                    "the original verification code has expired (while the 24-hour completion-recovery window remains open in case an earlier `{code_cmd}`{token_repeat_note} succeeded); if registration never completed, repeat your original `hgy signup` arguments with `--resend` to request a new Confirm link and fallback code"
                                 )
                             }
                         }
@@ -5179,7 +5179,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                         "the signup verification session has expired; repeat your original `hgy signup` arguments (adding `--resend` if a newer pending signup exists) to request a fresh confirmation link and code"
                     }
                     PendingVerifyMode::Code | PendingVerifyMode::Mixed => {
-                        "the signup verification session has expired; repeat your original `hgy signup` arguments (adding `--resend` if a newer pending signup exists) to request a fresh verification code"
+                        "the signup verification session has expired; repeat your original `hgy signup` arguments (adding `--resend` if a newer pending signup exists) to request a fresh confirmation link and fallback code"
                     }
                 };
                 append_hint(&mut err, session_expired_hint.to_string());

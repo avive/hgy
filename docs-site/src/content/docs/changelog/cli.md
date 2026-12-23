@@ -10,6 +10,10 @@ Entries of release 0.1.11 (2026-12-20) are in [CLI changelog archive 13](/change
 
 ## Unreleased
 
+### 2026-12-23 — `hgy` help, CLI overview, retry guide, and signup/verify overlays lead with Confirm link
+
+- **Changed:** [`hgy` `Start here` overview](/cli/), [`hgy signup`](/cli/signup/), `--resend`, and [`hgy verify`](/cli/verify/) help text, expired-attempt `hgy verify` resend hints, [the error-handling guide](/guides/errors-and-retries/#4-re-authenticate-on-session_expired), and the signup/error reference sources now describe the signup email's Confirm link and `hgy verify --wait` first and the fallback verification code second; flags, JSON fields, error codes, and behavior stay unchanged.
+
 ### 2026-12-23 — `hgy signup` and `hgy verify` messages lead with Confirm and `hgy verify --wait`
 
 - **Changed:** [`hgy signup`](/cli/signup/) messages for a pending signup, uncertain request timeout, and `--resend --json` warning — plus [`hgy verify`](/cli/verify/)'s expired-signup error — now lead with pressing Confirm and `hgy verify --wait` and name the fallback code second; error codes, `hint` tokens, `retryable` flags, and JSON fields stay unchanged.

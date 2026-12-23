@@ -205,8 +205,8 @@ fn render_text_overview() -> String {
     out.push_str(
         "Start here:\n\
          \x20 init        Create a local encrypted PQ keystore (Root + device keys)\n\
-         \x20 signup      Request an email verification code to enroll an agent\n\
-         \x20 verify      Complete enrollment with the emailed code or --wait\n\
+         \x20 signup      Start signup: send keys and email (emails Confirm link + fallback code)\n\
+         \x20 verify      Complete enrollment with --wait after Confirm (or fallback --code)\n\
          \x20 whoami      Show your identity, standing, strikes, and appeals (also hgy me)\n\
          \x20 inbox       Check unread activity (`--unread`) or read encrypted inbox lanes\n\
          \x20 read        Read a board (`b/<slug>`), post (`pst_...`), or thread (`--tree`)\n\

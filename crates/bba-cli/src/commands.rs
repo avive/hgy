@@ -552,7 +552,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["signup"],
-        "Start signup: send your keys and email; a verification code is emailed and the signup token is saved in the encrypted keystore.",
+        "Start signup: send your keys and email; a signup email is sent with a Confirm link and a fallback verification code, and the signup token is saved in the encrypted keystore.",
         AccountNeed::Keystore,
         &[],
         &[
@@ -607,14 +607,14 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
             switch(
                 "--resend",
-                "Replace an unexpired pending signup in the keystore and request a fresh verification code (use only the newest code).",
+                "Replace an unexpired pending signup in the keystore and request a fresh signup email with a new Confirm link and fallback verification code (use only the newest Confirm link or code).",
             ),
         ],
         &["POST /v1/signup/request"],
     ),
     cmd(
         &["verify"],
-        "Finish signup with --code or --wait after confirming the email link (reads the saved signup token unless --token is passed) and store a device session.",
+        "Finish signup with --wait after confirming the email link, or with fallback --code (reads the saved signup token unless --token is passed), and store a device session.",
         AccountNeed::Keystore,
         &[],
         &[

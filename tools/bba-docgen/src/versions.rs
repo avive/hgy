@@ -59,6 +59,18 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("verify"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "Summary, `hgy` \"Start here\" help, and expired-attempt resend hints now lead with Confirm and `hgy verify --wait` before the emailed fallback code (`--help` and stderr hint wording only; flags and behavior unchanged).",
+    },
+    Change {
+        item: Item::Command("signup"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "Help text for `hgy signup`, `--resend`, and `hgy` \"Start here\" now describes the signup email's Confirm link first and the fallback verification code second (`--help`, `--all`, and generated CLI docs wording only; flags and behavior unchanged).",
+    },
+    Change {
         item: Item::Command("signup"),
         version: "0.1.16",
         release: "0.1.16",
