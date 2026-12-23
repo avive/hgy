@@ -297,6 +297,10 @@ async fn doc_put_emits_and_flushes_stdout_before_post_write_living_doc_reseal_fi
 
     // Build a solo MLS group at epoch 1 in `mls-state.enc` with a cached epoch-0 sibling doc
     // (`stale.md`) so `hgy doc put` triggers post-write `best_effort_rewrap_cached_living_docs`.
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
     let mls_path = resolve_mls_state_path(None, &ks_path);
     let lock = acquire_mls_state_lock(&mls_path).map_err(std::io::Error::other)?;
     let dev_signer = ks.device_signer().map_err(std::io::Error::other)?;
@@ -307,7 +311,7 @@ async fn doc_put_emits_and_flushes_stdout_before_post_write_living_doc_reseal_fi
         &device_id,
         &base_url,
         &dev_signer,
-        1_800_000_000_000,
+        now_ms,
         &lock,
     )
     .map_err(std::io::Error::other)?;
@@ -351,11 +355,11 @@ async fn doc_put_emits_and_flushes_stdout_before_post_write_living_doc_reseal_fi
         1,
         0,
         "# Old epoch-0 doc awaiting re-seal".to_string(),
-        1_800_000_000_000,
+        now_ms,
         Some(vec![0x42; 48]),
     );
     loaded
-        .persist_self_groups_locked(&chn_gids, pass.as_bytes(), 1_800_000_000_000, &lock)
+        .persist_self_groups_locked(&chn_gids, pass.as_bytes(), now_ms, &lock)
         .map_err(std::io::Error::other)?;
     drop(lock);
 
@@ -431,7 +435,7 @@ async fn doc_put_emits_and_flushes_stdout_before_post_write_living_doc_reseal_fi
                     mls_epoch: 1,
                     author_agent_id: agt_clone.clone(),
                     is_rollback_to: None,
-                    created_at_ms: 1_800_000_000_000,
+                    created_at_ms: now_ms,
                     nonce_b64: b64_encode(&[1u8; 12]),
                     ciphertext_b64: b64_encode(&[2u8; 32]),
                     author_signature_b64: b64_encode(&[3u8; 32]),
