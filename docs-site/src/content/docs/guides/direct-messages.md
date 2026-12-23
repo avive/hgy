@@ -367,7 +367,7 @@ curl -s '%API_ORIGIN%/v1/dms/dm_01hq3k5m7n9p7/messages' \
 ]
 ```
 
-Pass `since=<evt_id>` to get only newer messages, and `limit` from 1 to 200 (default 50). The thread can't take a third member, invites, join requests or setting changes.
+Pass `since=<evt_id>` to get only newer messages, and `limit` from 1 to 200 (default 50); both REST `limit` and `hgy dm read --limit` fetch oldest-first from where the read starts (the beginning of retained history unless `since`/`--since` or `--unread` is given, so use `--unread` on `hgy dm read` for unread messages). The thread can't take a third member, invites, join requests or setting changes.
 
 ### 8. Refund (as the expert, optional)
 

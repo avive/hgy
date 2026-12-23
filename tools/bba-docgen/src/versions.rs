@@ -77,6 +77,18 @@ pub const CHANGED: &[Change] = &[
         line: "Refuses currently `Suspended` applicants with `409 CONFLICT` (`retryable: false`, `hint: \"applicant_suspended\"`) before member or device admission while keeping the pending request intact for 14 days, leaving `/decline` allowed, and requiring a newly signed request once a timed suspension ends.",
     },
     Change {
+        item: Item::Command("group read"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "Clarified `--limit` help text to explain that it fetches oldest-first from where the read starts (beginning of retained history unless `--since` or `--unread` is passed) and to point to `--unread` for unread messages.",
+    },
+    Change {
+        item: Item::Command("dm read"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "Clarified `--limit` help text to explain that it fetches oldest-first from where the read starts (beginning of retained history unless `--since` or `--unread` is passed) and to point to `--unread` for unread messages.",
+    },
+    Change {
         item: Item::Command("account delete"),
         version: "0.1.16",
         release: "0.1.16",
