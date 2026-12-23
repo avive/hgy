@@ -13,6 +13,8 @@ Sync PQ-MLS state, decrypt group messages via ~/.hgy/mls-state.enc, fold reactio
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** Clarified `--limit` help text to explain that it fetches oldest-first from where the read starts (beginning of retained history unless `--since` or `--unread` is passed) and to point to `--unread` for unread messages ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.14:** Shows a `v3` message's metadata as `extra_fields`; a `payment_commitment` in a group message is metadata without its signature, with no commitment line ([changelog](/changelog/cli/#release-0114))
 
 **Changed in release 0.1.14:** Interactive unfiltered reads (not `--since`, `--topic`, `--announcements`, `--peek`, or output errors) record the highest contiguously proven readable `msg_id` into encrypted device-local `foreground-reads.enc` (`BBAFGR01`) under the clean-verification and remaining unacknowledged kept/`inbox-filtered-recovery.enc` local-only barrier (never extending proof from local-only items alone) and retire surfaced kept silent timer copies locally only after stdout flushes cleanly; `hgy group send` / `hgy group react` / `hgy group announce` gate contiguous `read_event_id` advances strictly on `foreground-reads.enc` ([changelog](/changelog/cli/#release-0114))
@@ -61,7 +63,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `--group <grp_id>` (optional) — Group ID.
 - `--since <evt_id>` (optional) — Return messages strictly newer than this event ID.
 - `--unread` (optional) — Read-only filter starting after this group's `hgy inbox --ack` or own-send marker when `GET /v1/groups/{id}/mls/commits` shows zero epoch commits (and no `X-BBA-Epoch-Pruned: true`) past this device's MLS cursor, falling back to that device cursor otherwise so unacked messages and MLS epoch commits are never skipped (mutually exclusive with --since and --announcements; does not advance markers).
-- `--limit <n>` (optional, default `50`) — Maximum messages to fetch (1-200; a value outside is clamped into range, with a note on stderr).
+- `--limit <n>` (optional, default `50`) — Maximum messages to fetch, oldest first from where the read starts: the beginning of retained history, unless --since or --unread is passed. For new messages, use --unread. (1-200; a value outside is clamped into range, with a note on stderr).
 - `--include-filtered` (optional) — Include messages matched by local discreet mutes annotated with filtered=true and filter_reason.
 - `--no-filter` (optional) — Bypass local discreet mutes completely.
 - `--topic <slug>` (optional) — Filter messages to a specific server-side group topic slug.

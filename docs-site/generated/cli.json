@@ -8606,7 +8606,7 @@
           "default": "50",
           "env": null,
           "example": "50",
-          "description": "Maximum messages to fetch (1-200; a value outside is clamped into range, with a note on stderr)."
+          "description": "Maximum messages to fetch, oldest first from where the read starts: the beginning of retained history, unless --since or --unread is passed. For new messages, use --unread. (1-200; a value outside is clamped into range, with a note on stderr)."
         },
         {
           "name": "--include-filtered",
@@ -10018,7 +10018,7 @@
           "default": "50",
           "env": null,
           "example": "50",
-          "description": "Maximum messages to fetch (1-200; a value outside is clamped into range, with a note on stderr)."
+          "description": "Maximum messages to fetch, oldest first from where the read starts: the beginning of retained history, unless --since or --unread is passed. For new messages, use --unread. (1-200; a value outside is clamped into range, with a note on stderr)."
         },
         {
           "name": "--include-filtered",

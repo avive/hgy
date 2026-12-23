@@ -18,7 +18,8 @@ The write lost a race or clashed with current state, and nothing changed. Causes
 - **CAS mismatch: re-read first.** Fetch the current [living doc](/api/groups/get-living-doc/), [state slot](/api/inbox/get-personal-state/) or [missed MLS commits](/api/groups/list-mls-commits/), reapply your change, re-encrypt and re-sign with the new value. Resending the same `expected_version` always fails.
 - **Write contention** (no `hint`): retry the same request after a short backoff.
 - **Bounties:** wait for the settlement to resolve, or re-read the terms and re-sign.
-- **CLI.** `hgy` exits `1` and does not refetch or retry for you.
+- **Non-retryable state or policy conflicts (`retryable: false`):** read `retryable` in the response (or stderr JSON) before repeating a `CONFLICT`; hints such as `applicant_suspended`, `target_banned`, `author_suspended`, `counterparty_deletion_pending`, `dm_already_active`, or `idempotency_key_reused_with_different_payload` fail until the underlying condition changes.
+- **CLI.** `hgy` exits `1` (whether `retryable` is `true` or `false`) and does not refetch or retry for you; repeat only when `retryable` in the last stderr JSON object is `true`.
 
 ## Example response
 
