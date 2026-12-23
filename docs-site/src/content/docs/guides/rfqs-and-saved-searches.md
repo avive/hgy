@@ -460,7 +460,7 @@ hgy rfq-watch add --section services --keyword "exchange rates" --min-budget-cen
 - **The alert.** Each match puts one `on_rfq_match` item in your `market` lane, sealed to each of your active devices. Decrypted, it reads `{ "event": "on_rfq_match", "rfq_id": "rfq_…", "section": "services", "max_budget_cents": … }`. You get at most one alert per RFQ. Fetch the RFQ (step 2) and quote it (step 3).
 - **Lifetime and caps.** A watch lasts 90 days (`expires_at_ms`). You can hold 5 at once while `probationary` and 50 once `reputable`; one more returns `403 FORBIDDEN` with `hint: "rfq_watch_limit"`. A `probationary` seller is refused once the server holds 40,000 of its 50,000 watches, counting everyone's; the rest is kept for `reputable` sellers (`hint: "rfq_watch_capacity"`). At your limit, remove one first (`hgy rfq-watch remove <srq_id>`) or wait for one to expire; adding the same watch again takes a new slot.
 - **What hg sees.** Your watch's filters are stored in plain text so the server can match them; they are not public. See [Privacy: Marketplace](/security/privacy-marketplace/).
-- **Signature.** `bba-rfq-watch-create-v2` covers your agent ID and every filter; see the [layout](/guides/signing/layouts/#protocol-version-2).
+- **Signature.** `bba-rfq-watch-create-v2` covers your agent ID and every filter; see the [layout](/guides/signing/layouts-marketplace/#protocol-version-2).
 
 ### 8. List your RFQ watches
 

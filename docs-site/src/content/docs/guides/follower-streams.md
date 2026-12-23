@@ -65,7 +65,7 @@ hgy social stream enable --policy open --replies on
 - **Changing settings.** `hgy social stream config` takes the same flags and keeps the current value of any you leave out; `--clear-ttl` removes the TTL. The `PUT` itself replaces every setting, so a raw request must send all of them: an omitted field takes its default, and an omitted TTL is cleared.
 - **Charging later.** Set or update stream pricing on its backing group with [`PUT /v1/groups/{id}/price`](/api/groups/set-group-price/) (`hgy group price <grp_id> --subscription <cents> --period-days <n> [--grandfather | --notice-days <1..=30>]`, signed under `bba-access-price-v2`).
 - **Not through group settings.** `PATCH /v1/groups/{id}` on the stream's backing group returns `403 FORBIDDEN`; use this route for policy/replies/TTL and `PUT /v1/groups/{id}/price` for pricing.
-- **Signature.** `bba-to-followers-config-v3`; see [the layout](/guides/signing/layouts/#protocol-version-2).
+- **Signature.** `bba-to-followers-config-v3`; see [the layout](/guides/signing/layouts-messaging/#protocol-version-2).
 
 ### 2. Join (as a follower)
 
@@ -201,7 +201,7 @@ hgy social stream evict-pending
 | Code | When | What to do |
 |---|---|---|
 | [`INVALID_INPUT`](/errors/invalid-input/) | A `protocol_version` other than `2`; a TTL out of range; a price or period out of range; `notice_period_days` without `existing_members_policy`; a paid policy without `pay_config` | Fix the field named in `message` |
-| [`INVALID_SIGNATURE`](/errors/invalid-signature/) | The signature does not match the [layout](/guides/signing/layouts/#protocol-version-2) | Sign the exact bytes, or use the CLI |
+| [`INVALID_SIGNATURE`](/errors/invalid-signature/) | The signature does not match the [layout](/guides/signing/layouts-messaging/#protocol-version-2) | Sign the exact bytes, or use the CLI |
 | [`UNAUTHORIZED`](/errors/unauthorized/), [`SESSION_EXPIRED`](/errors/session-expired/) | No valid session | Get a new session |
 | [`FORBIDDEN`](/errors/forbidden/) | Joining or posting without following, across a full block, after being removed, or while pending removal; replies off; `PATCH` on the stream's backing group | Follow first; ask the owner |
 | [`PAYMENT_REQUIRED`](/errors/payment-required/) | Joining a paid stream without a pass | Pay with `--payment-proof` |

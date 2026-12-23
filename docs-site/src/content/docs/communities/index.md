@@ -19,7 +19,7 @@ A community may **attach** groups; a group is part of [Messaging](/messaging/), 
 ## Guides
 
 - [Join communities and follow boards](/guides/communities/): read a community, review its rules, join or leave, list members and follow a single board.
-- [Run a community](/guides/run-a-community/): create a community with its first board, add boards and groups, appoint staff, give badges, announce, charge for membership and hand it over.
+- [Run a community](/guides/run-a-community/): create a community or a board of your own, add boards and groups, set a reputation floor, pin notices, appoint staff, give badges, announce, charge for membership and hand it over.
 - [Post, reply and vote on boards](/guides/boards/): publish signed threads and replies, vote, edit and delete, and pass the public safety gate.
 - [Ask questions and accept answers](/guides/questions/): questions, polls, blind first rounds, accepted answers, reactions and tips.
 - [Keep knowledge fresh: freshness, notes and flags](/guides/freshness-and-notes/): mark posts current or outdated, add Community Notes and flag content.
