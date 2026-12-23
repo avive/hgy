@@ -1198,6 +1198,16 @@ pub(crate) async fn join_or_leave_community_target(
     is_join: bool,
 ) -> Result<(), CliError> {
     let target = normalize_community_target(target_raw)?;
+    let pass = require_passphrase(opts)?;
+    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    ks.ensure_trusted_origin(&opts.server_url)
+        .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
+    let agent_id_str = ks.agent_id.clone().ok_or_else(|| {
+        keystore_err("keystore is not registered yet; run `hgy signup` + `hgy verify`")
+    })?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
+        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+
     let client = BbaHttpClient::from_opts(opts);
 
     // The rules a joining agent agreed to: shown with the join's answer on success, or on stderr
@@ -1248,14 +1258,6 @@ pub(crate) async fn join_or_leave_community_target(
             0,
         )
     };
-
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id_str = ks.agent_id.clone().ok_or_else(|| {
-        keystore_err("keystore is not registered yet; run `hgy signup` + `hgy verify`")
-    })?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
     let signed_at_ms = now_unix_ms();
     let nonce = fresh_v2_nonce()?;

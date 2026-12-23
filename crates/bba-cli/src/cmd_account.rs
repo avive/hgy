@@ -1309,6 +1309,8 @@ async fn cmd_account_delete_cancel(
         } else {
             let pass = require_passphrase(opts)?;
             let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+            ks.ensure_trusted_origin(&opts.server_url)
+                .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
             load_root_identity_for_account(Some(&ks), None)?
         };
         let signed_at_ms = now_unix_ms();
@@ -1344,6 +1346,8 @@ async fn cmd_account_delete_cancel(
         // Bearer + Root-signed cancel (`POST /v1/agents/me/delete/cancel`).
         let pass = require_passphrase(opts)?;
         let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+        ks.ensure_trusted_origin(&opts.server_url)
+            .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
         let root = load_root_identity_for_account(Some(&ks), root_seed_file)?;
         let agent_id_str = ks
             .agent_id

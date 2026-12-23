@@ -4180,6 +4180,7 @@ async fn cmd_watch_inner(
                         if once
                             || auth_err.body.code == ErrorCode::CliOutdated
                             || auth_err.is_non_retryable_network_error()
+                            || auth_err.is_keystore_changed_conflict()
                         {
                             let _ = stop_tx.send(true);
                             drain_and_flush(

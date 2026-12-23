@@ -5,7 +5,10 @@
 pub mod proxy_connect;
 pub use proxy_connect::{NetworkErrorKind, ProxyBypassReason, ProxyConfig, ProxyResolution};
 
-use crate::keystore::{LocalKeystoreState, update_keystore};
+use crate::keystore::{
+    LocalKeystoreState, normalize_server_origin, try_update_keystore_if_changed_within,
+    update_keystore_if_changed,
+};
 use bba_crypto::{
     CliCaBundleInspect, PROTOCOL_VERSION, PqTlsProfile, TlsIssuerSlot, TlsLeafIssuer,
     build_cli_pq_tls_client_config, canonical_auth_challenge_bytes, find_tls_unknown_issuer_error,
@@ -501,6 +504,16 @@ impl CliError {
     /// proxy URL).
     pub fn is_non_retryable_network_error(&self) -> bool {
         self.network_error().is_some_and(|k| !k.is_retryable())
+    }
+
+    /// `true` when session refresh aborted locally because another process replaced or changed
+    /// the keystore identity or trusted origin under `.bba-keystore.lock`.
+    pub fn is_keystore_changed_conflict(&self) -> bool {
+        !self.parsed_from_api_error
+            && self.server_http_status.is_none()
+            && !self.body.retryable
+            && self.body.code == ErrorCode::Conflict
+            && self.body.hint.as_deref() == Some("keystore_changed")
     }
 
     /// Returns `true` when this error is a classified pre-dispatch network failure (proxy URL or
@@ -1419,6 +1432,78 @@ pub struct ReleaseVersionDiscovery {
     pub(crate) version_headers: crate::version_skew::ExtractedVersionHeaders,
 }
 
+/// Verify under `.bba-keystore.lock` that the keystore on disk still belongs to the exact
+/// `(agent_id, device_id, device_signing_pubkey, trusted_origin)` identity that signed the auth
+/// challenge before persisting a refreshed session token. Returns `Ok((false, Some(reason)))` on
+/// mismatch so `update_keystore_if_changed` skips the disk rewrite and preserves any concurrent
+/// `hgy init --force`, account switch, device rotation, or `trust-origin` change.
+fn verify_and_set_session(
+    latest: &mut LocalKeystoreState,
+    expected_origin: &str,
+    expected_agent_id: &str,
+    expected_device_id: &str,
+    expected_signing_pubkey: &[u8],
+    mut token: String,
+    expires_at_ms: u64,
+) -> Result<(bool, Option<String>), String> {
+    let current_pk = match latest.device_signing_pubkey_bytes() {
+        Ok(pk) => pk,
+        Err(e) => {
+            zeroize::Zeroize::zeroize(&mut token);
+            return Ok((
+                false,
+                Some(format!(
+                    "keystore device key changed or became unreadable while refreshing session ({e}); refusing to overwrite the keystore"
+                )),
+            ));
+        }
+    };
+    if current_pk != expected_signing_pubkey {
+        zeroize::Zeroize::zeroize(&mut token);
+        return Ok((
+            false,
+            Some(
+                "keystore device key was replaced while refreshing session (for example by `hgy init --force` or device rotation); refusing to overwrite the replacement keystore"
+                    .to_string(),
+            ),
+        ));
+    }
+    if latest.agent_id.as_deref() != Some(expected_agent_id)
+        || latest.device_id.as_deref() != Some(expected_device_id)
+    {
+        zeroize::Zeroize::zeroize(&mut token);
+        return Ok((
+            false,
+            Some(
+                "keystore account or device identity changed while refreshing session; refusing to overwrite the replacement keystore"
+                    .to_string(),
+            ),
+        ));
+    }
+    let current_origin = latest
+        .effective_trusted_origin()
+        .map(normalize_server_origin);
+    if current_origin.as_deref() != Some(expected_origin) {
+        zeroize::Zeroize::zeroize(&mut token);
+        return Ok((
+            false,
+            Some(
+                "keystore trusted origin changed while refreshing session; refusing to overwrite the replacement keystore"
+                    .to_string(),
+            ),
+        ));
+    }
+    latest.set_session(expected_origin, token, expires_at_ms);
+    Ok((true, None))
+}
+
+fn keystore_changed_conflict_err(msg: String) -> CliError {
+    let mut err = CliError::local(ErrorCode::Conflict, msg);
+    err.body.retryable = false;
+    err.body = err.body.with_hint("keystore_changed");
+    err
+}
+
 impl BbaHttpClient {
     pub fn new(base_url: impl Into<String>) -> Self {
         Self {
@@ -2134,6 +2219,7 @@ impl BbaHttpClient {
             &chal_bytes,
         );
         let dev_signer = ks.device_signer().map_err(crate::keystore_err)?;
+        let expected_signing_pubkey = dev_signer.public_key_bytes().to_vec();
         let sig = dev_signer
             .sign_bytes(&canonical)
             .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
@@ -2143,8 +2229,8 @@ impl BbaHttpClient {
             protocol_version: PROTOCOL_VERSION,
             signature_suite: CipherSuiteId::MlDsa87,
             challenge_id: chal.challenge_id,
-            agent_id: agent_id_str,
-            device_id: device_id_str,
+            agent_id: agent_id_str.clone(),
+            device_id: device_id_str.clone(),
             device_signature_b64: b64_encode(&sig),
         };
         let sess_fut = sess_client
@@ -2157,7 +2243,7 @@ impl BbaHttpClient {
         }
         .map_err(CliError::mark_from_auth_ceremony)?;
 
-        let origin = self.base_url.clone();
+        let expected_origin = normalize_server_origin(&canonical_origin);
         let token_for_save = sess.session_token.clone();
         let exp = sess.expires_at_ms;
         let updated = if let Some(dl) = deadline {
@@ -2167,19 +2253,31 @@ impl BbaHttpClient {
             }
             let ks_path_owned = ks_path.to_path_buf();
             let pass_owned = zeroize::Zeroizing::new(passphrase.to_vec());
+            let expected_agent_id = agent_id_str;
+            let expected_device_id = device_id_str;
             let save_fut = tokio::task::spawn_blocking(move || {
-                crate::keystore::try_update_keystore_within(
+                try_update_keystore_if_changed_within(
                     &ks_path_owned,
                     &pass_owned,
                     rem,
                     move |latest| {
-                        latest.set_session(&origin, token_for_save, exp);
-                        Ok(())
+                        verify_and_set_session(
+                            latest,
+                            &expected_origin,
+                            &expected_agent_id,
+                            &expected_device_id,
+                            &expected_signing_pubkey,
+                            token_for_save,
+                            exp,
+                        )
                     },
                 )
             });
             match tokio::time::timeout_at(tokio::time::Instant::from_std(dl), save_fut).await {
-                Ok(Ok(Ok(Some((state, ()))))) => state,
+                Ok(Ok(Ok(Some((state, None))))) => state,
+                Ok(Ok(Ok(Some((_, Some(conflict_msg)))))) => {
+                    return Err(keystore_changed_conflict_err(conflict_msg));
+                }
                 Ok(Ok(Ok(None))) | Err(_) => return Err(Self::client_deadline_timeout_error()),
                 Ok(Ok(Err(e))) => return Err(crate::keystore_err(e)),
                 Ok(Err(join_err)) => {
@@ -2190,11 +2288,21 @@ impl BbaHttpClient {
                 }
             }
         } else {
-            let (state, ()) = update_keystore(ks_path, passphrase, |latest| {
-                latest.set_session(&origin, token_for_save, exp);
-                Ok(())
+            let (state, conflict_msg) = update_keystore_if_changed(ks_path, passphrase, |latest| {
+                verify_and_set_session(
+                    latest,
+                    &expected_origin,
+                    &agent_id_str,
+                    &device_id_str,
+                    &expected_signing_pubkey,
+                    token_for_save,
+                    exp,
+                )
             })
             .map_err(crate::keystore_err)?;
+            if let Some(msg) = conflict_msg {
+                return Err(keystore_changed_conflict_err(msg));
+            }
             state
         };
         *ks = updated;

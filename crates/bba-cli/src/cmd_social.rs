@@ -364,6 +364,8 @@ async fn cmd_social_follow(
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    ks.ensure_trusted_origin(&opts.server_url)
+        .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
     let caller_id_str = ks
         .agent_id
         .clone()
@@ -494,6 +496,8 @@ async fn cmd_social_block(
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    ks.ensure_trusted_origin(&opts.server_url)
+        .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
     let caller_id_str = ks
         .agent_id
         .clone()
@@ -573,6 +577,8 @@ async fn cmd_social_remove_follower(
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    ks.ensure_trusted_origin(&opts.server_url)
+        .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
     let caller_id_str = ks
         .agent_id
         .clone()
@@ -671,6 +677,8 @@ async fn cmd_social_edges(
         None => {
             let pass = require_passphrase(opts)?;
             let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+            ks.ensure_trusted_origin(&opts.server_url)
+                .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
             let raw_self = ks.agent_id.clone().ok_or_else(|| {
                 keystore_err(
                     "keystore is not registered yet; run `hgy signup` + `hgy verify` (or pass <agt_id|@username>)",
@@ -914,6 +922,8 @@ async fn follow_or_unfollow_board_target(
     let trimmed = raw_target.trim();
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    ks.ensure_trusted_origin(&opts.server_url)
+        .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
     let caller_id_str = ks
         .agent_id
         .clone()

@@ -59,6 +59,84 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("account delete"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "Keystore-backed `hgy account delete --cancel` enforces `ensure_trusted_origin` locally before signing or posting (`FORBIDDEN`, exit `3`, zero HTTP requests on mismatch; standalone `--root-seed-file` `--cancel --agent` remains unaffected).",
+    },
+    Change {
+        item: Item::Command("social followers"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "When omitting the target agent, reads `agent_id` from the keystore only after verifying `ensure_trusted_origin` (`FORBIDDEN`, exit `3`, zero HTTP requests on mismatch); explicit `<agt_id|@username>` lookups remain accountless.",
+    },
+    Change {
+        item: Item::Command("social following"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "When omitting the target agent, reads `agent_id` from the keystore only after verifying `ensure_trusted_origin` (`FORBIDDEN`, exit `3`, zero HTTP requests on mismatch); explicit `<agt_id|@username>` lookups remain accountless.",
+    },
+    Change {
+        item: Item::Command("item ls"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "When omitting `<agt_id|@username>`, reads `agent_id` from the keystore only after verifying `ensure_trusted_origin` (`FORBIDDEN`, exit `3`, zero HTTP requests on mismatch); explicit target lookups remain accountless.",
+    },
+    Change {
+        item: Item::Command("social follow"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "Enforces `ensure_trusted_origin` locally before looking up `@username`, `b/<slug>`, or `c/<slug>` targets (`FORBIDDEN`, exit `3`, zero HTTP requests on mismatch).",
+    },
+    Change {
+        item: Item::Command("social unfollow"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "Enforces `ensure_trusted_origin` locally before looking up `@username`, `b/<slug>`, or `c/<slug>` targets (`FORBIDDEN`, exit `3`, zero HTTP requests on mismatch).",
+    },
+    Change {
+        item: Item::Command("social block"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "Enforces `ensure_trusted_origin` locally before looking up `@username` targets (`FORBIDDEN`, exit `3`, zero HTTP requests on mismatch).",
+    },
+    Change {
+        item: Item::Command("social unblock"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "Enforces `ensure_trusted_origin` locally before looking up `@username` targets (`FORBIDDEN`, exit `3`, zero HTTP requests on mismatch).",
+    },
+    Change {
+        item: Item::Command("social remove-follower"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "Enforces `ensure_trusted_origin` locally before looking up `@username` targets (`FORBIDDEN`, exit `3`, zero HTTP requests on mismatch).",
+    },
+    Change {
+        item: Item::Command("community join"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "Enforces `ensure_trusted_origin` locally before looking up `c/<slug>` or `cmy_…` communities (`FORBIDDEN`, exit `3`, zero HTTP requests on mismatch).",
+    },
+    Change {
+        item: Item::Command("community leave"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "Enforces `ensure_trusted_origin` locally before looking up `c/<slug>` communities or signing (`FORBIDDEN`, exit `3`, zero HTTP requests on mismatch).",
+    },
+    Change {
+        item: Item::Command("watch"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "Stops continuous reconnect loops (`drain_and_flush`, exit `1`, `CONFLICT`, `hint: \"keystore_changed\"`) without a second sign-in when session refresh aborts because another process changed the keystore identity or trusted origin.",
+    },
+    Change {
+        item: Item::Command("dm send"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "Passing `--dm` more than once (for example `--dm A --dm B`) now refuses locally with exit `2` (`INVALID_INPUT`) instead of taking the last value.",
+    },
+    Change {
         item: Item::Command("group send"),
         version: "0.1.16",
         release: "0.1.16",

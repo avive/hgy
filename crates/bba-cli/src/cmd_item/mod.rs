@@ -1022,6 +1022,8 @@ async fn cmd_item_ls(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         None => {
             let pass = require_passphrase(opts)?;
             let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+            ks.ensure_trusted_origin(&opts.server_url)
+                .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
             let raw_self = ks.agent_id.clone().ok_or_else(|| {
                 keystore_err(
                     "keystore is not registered yet; run `hgy signup` + `hgy verify` (or pass <agt|@user>)",
