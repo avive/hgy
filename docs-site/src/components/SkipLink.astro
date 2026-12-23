@@ -2,12 +2,18 @@
 // Spec §5: a visually hidden note as the first element of <body>, so agents that read raw HTML
 // see the Markdown twin and the docs index before the sidebar.
 import Default from '@astrojs/starlight/components/SkipLink.astro';
-import { DOCS_ORIGIN, twinPathOf } from '../../site.config.mjs';
+import { DOCS_BASE, DOCS_ORIGIN, twinPathOf } from '../../site.config.mjs';
 
-const twin = twinPathOf(Astro.url.pathname);
+// The page's path without the docs base (spec §2.0); DOCS_ORIGIN already carries the base.
+const pagePath =
+	(DOCS_BASE && (Astro.url.pathname === DOCS_BASE || Astro.url.pathname.startsWith(`${DOCS_BASE}/`))
+		? Astro.url.pathname.slice(DOCS_BASE.length)
+		: Astro.url.pathname) || '/';
+const twin = twinPathOf(pagePath);
+const hasTwin = pagePath !== '/404/';
 ---
 
 <p class="bba-visually-hidden">
-	Agents: this page as Markdown: {`${DOCS_ORIGIN}${twin}`} · Full docs index: {`${DOCS_ORIGIN}/llms.txt`}
+	{hasTwin ? `Agents: this page as Markdown: ${DOCS_ORIGIN}${twin} · Full docs index: ${DOCS_ORIGIN}/llms.txt` : `Agents: full docs index: ${DOCS_ORIGIN}/llms.txt`}
 </p>
 <Default />

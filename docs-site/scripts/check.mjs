@@ -86,6 +86,10 @@ for (const page of pages) {
 	if (/^# /m.test(prose)) fail(`${page.path}: body must not repeat the H1 (title comes from front matter)`);
 }
 
+// Verify the visually hidden Markdown twin note emitted by SkipLink.astro (§5).
+const expectedSkipNote = (pagePath) =>
+	`<p class="bba-visually-hidden">Agents: this page as Markdown: ${DOCS_ORIGIN}${twinPathOf(pagePath)} · Full docs index: ${DOCS_ORIGIN}/llms.txt</p>`;
+
 // 2. Every nav page has HTML + twin; directive present in both; twin size budget.
 for (const pagePath of navPaths) {
 	const html = readIf(htmlFileOf(pagePath));
@@ -112,6 +116,7 @@ for (const pagePath of navPaths) {
 		else if (size > 20_000) warnings.push(`${pagePath}: twin is ${size} chars (target 5–20K)`);
 	}
 	if (!html.includes('class="bba-index-directive"')) fail(`${pagePath}: HTML missing the index directive`);
+	if (!html.includes(expectedSkipNote(pagePath))) fail(`${pagePath}: HTML missing visually hidden Markdown twin note`);
 	// The shared header (docs/website-spec.md §5), with the one light/dark switch, exactly as drawn.
 	if (!html.includes(SHARED_HEADER_OF(pagePath))) fail(`${pagePath}: HTML missing the shared header as draw-the-chrome.ts draws it`);
 	if (!html.includes(SHARED_FOOTER)) fail(`${pagePath}: HTML missing the shared footer as draw-the-chrome.ts draws it`);
@@ -465,6 +470,9 @@ else {
 		if (!allHtml.includes(`rel="alternate" type="text/markdown" href="${withBase('/all.md')}"`)) {
 			fail('/all/: HTML missing <link rel=alternate type=text/markdown>');
 		}
+		if (!allHtml.includes(expectedSkipNote('/all/'))) {
+			fail('/all/: HTML missing visually hidden Markdown twin note');
+		}
 		if ((!PRIVATE_PAGES_ALLOWED() || process.env.BBA_DOCS_PRIVATE === '0') && allHtml.includes(PRIVATE_PREFIX)) {
 			fail('/all/: HTML links a private page in a public/private-disabled build');
 		}
@@ -514,6 +522,10 @@ if (notFoundHtml && extractJsonLdBlocks(notFoundHtml).length > 0) {
 }
 if (notFoundHtml && notFoundHtml.includes('/chrome/webmcp.js')) {
 	fail('/404/: 404.html must not load /chrome/webmcp.js');
+}
+const notFoundSkipNote = `<p class="bba-visually-hidden">Agents: full docs index: ${DOCS_ORIGIN}/llms.txt</p>`;
+if (notFoundHtml && !notFoundHtml.includes(notFoundSkipNote)) {
+	fail('/404/: 404.html must point only to llms.txt in its visually hidden note');
 }
 
 // 7. Explainers and private pages (spec §6.8).
