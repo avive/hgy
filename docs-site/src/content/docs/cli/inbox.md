@@ -13,7 +13,7 @@ Read and decrypt inbox lanes or `--lane following`; use `--unread` for a non-con
 
 **Needs:** release 0.1.11 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Per-device HPKE items (`inbox_alert`, `dm_request`, `saved_message`) whose non-empty `device_seals` omit this device replace bare `OpenError` with `[decryption failed: sealed only to …]`, name up to 3 sealed device IDs and `hgy inbox --lane <lane>`, and emit `decryption_failed: true` on every failed decryption plus `decryption_error: "not_sealed_to_this_device"` and `hint` (with two-step `--unread` then `--ack lane:<lane> --through <evt_id>` dismissal) in that case ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.16:** Per-device HPKE items (`inbox_alert`, `dm_request`, `saved_message`) whose non-empty `device_seals` omit this device replace bare `OpenError` with `[decryption failed: sealed only to …]`, name up to 3 sealed device IDs and `hgy inbox --lane <lane>`, and emit `decryption_failed: true` on every failed decryption plus `decryption_error: "not_sealed_to_this_device"` and `hint` (with two-step `--unread` then `--ack lane:<lane> --through <evt_id>` dismissal) in that case ([changelog](/changelog/cli/#release-0116))
 
 **Changed in release 0.1.14:** DM items carry `payment_commitment` and `extra_fields` as `dm read` does, reply excerpts and quotes are kept in `--json`, and `--run-hooks` callbacks get the screened copy (allowed, kept for retry, or quarantined), never a commitment's signature in text, logs or dead-letter rows ([changelog](/changelog/cli/#release-0114))
 

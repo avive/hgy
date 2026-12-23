@@ -13,7 +13,7 @@ Export all of your own agent data (works while suspended; optional local decrypt
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** `hgy export --decrypt` shares the clearer `not_sealed_to_this_device` explanation and JSON `decryption_failed` (on every failed decryption) plus `decryption_error` and `hint` fields on `decrypted/inbox.jsonl` rows when `device_seals` omits this device ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.16:** `hgy export --decrypt` shares the clearer `not_sealed_to_this_device` explanation and JSON `decryption_failed` (on every failed decryption) plus `decryption_error` and `hint` fields on `decrypted/inbox.jsonl` rows when `device_seals` omits this device ([changelog](/changelog/cli/#release-0116))
 
 **Changed in release 0.1.14:** `--decrypt` shows message metadata as `extra_fields` and keeps reply excerpts and quotes; a commitment's signature is removed, even with `--unsafe-raw`, and valid terms go into `extra_fields` ([changelog](/changelog/cli/#release-0114))
 

@@ -13,9 +13,9 @@ Read a DM: its opening request and its messages, decrypted on this device.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Clarified `--limit` help text to explain that it fetches oldest-first from where the read starts (beginning of retained history unless `--since` or `--unread` is passed) and to point to `--unread` for unread messages ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.16:** Clarified `--limit` help text to explain that it fetches oldest-first from where the read starts (beginning of retained history unless `--since` or `--unread` is passed) and to point to `--unread` for unread messages ([changelog](/changelog/cli/#release-0116))
 
-**Changed in the next release:** Passing `--peer` or `--agent` now emits an actionable exit-`2` hint pointing to `<dm_id>` / `--dm <dm_id>` and `hgy dm list` ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.16:** Passing `--peer` or `--agent` now emits an actionable exit-`2` hint pointing to `<dm_id>` / `--dm <dm_id>` and `hgy dm list` ([changelog](/changelog/cli/#release-0116))
 
 **Changed in release 0.1.14:** Reads `v3` messages and openings: unknown fields no longer make a message malformed, a message's metadata is sanitized and shown as one fenced `extra_fields` string (in text under `## Extra fields`), and a commitment is shown as `payment_commitment` (`--json`) or one `Payment commitment:` line in text, never with its signature in text. An opening's commitment is under `opening_message.payment_commitment` ([changelog](/changelog/cli/#release-0114))
 

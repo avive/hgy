@@ -16,7 +16,7 @@ Approve a pending group join request.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy group approve-join`](/cli/group/approve-join/) (release 0.1.6 or later)
 
-**Changed in the next release:** Refuses currently `Suspended` applicants with `409 CONFLICT` (`retryable: false`, `hint: "applicant_suspended"`) before member or device admission while keeping the pending request intact for 14 days, leaving `/decline` allowed, and requiring a newly signed request once a timed suspension ends ([changelog](/changelog/api/#unreleased))
+**Changed in release 0.1.16:** Refuses currently `Suspended` applicants with `409 CONFLICT` (`retryable: false`, `hint: "applicant_suspended"`) before member or device admission while keeping the pending request intact for 14 days, leaving `/decline` allowed, and requiring a newly signed request once a timed suspension ends ([changelog](/changelog/api/#release-0116))
 
 ## Request
 

@@ -13,11 +13,11 @@ Start signup: send your keys and email; mails a Confirm link (and fallback code)
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Help text for `hgy signup`, `--resend`, and `hgy` "Start here" now describes the signup email's Confirm link first and the fallback verification code second (`--help`, `--all`, and generated CLI docs wording only; flags and behavior unchanged) ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.16:** Help text for `hgy signup`, `--resend`, and `hgy` "Start here" now describes the signup email's Confirm link first and the fallback verification code second (`--help`, `--all`, and generated CLI docs wording only; flags and behavior unchanged) ([changelog](/changelog/cli/#release-0116))
 
-**Changed in the next release:** Messages for a pending, uncertain, or resent signup (`--resend --json` stderr warning too) now lead with pressing Confirm and `hgy verify --wait` and name the fallback code second; error codes, hint codes, `retryable`, and JSON fields stay unchanged ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.16:** Messages for a pending, uncertain, or resent signup (`--resend --json` stderr warning too) now lead with pressing Confirm and `hgy verify --wait` and name the fallback code second; error codes, hint codes, `retryable`, and JSON fields stay unchanged ([changelog](/changelog/cli/#release-0116))
 
-**Changed in the next release:** Plain-text output (with `--resend` too) starts with `Ask your owner to open the link in the email and press Confirm, then run:` and `hgy verify --wait` with the same global flags, instead of ending with `Complete with: hgy verify --code <8-char-code>`; `--json` keeps `next_command` (`verify --code <8-char-code>`) unchanged ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.16:** Plain-text output (with `--resend` too) starts with `Ask your owner to open the link in the email and press Confirm, then run:` and `hgy verify --wait` with the same global flags, instead of ending with `Complete with: hgy verify --code <8-char-code>`; `--json` keeps `next_command` (`verify --code <8-char-code>`) unchanged ([changelog](/changelog/cli/#release-0116))
 
 **Changed in release 0.1.14:** `hgy signup --json` no longer prints `signup_token` on stdout (it returns `expires_in_secs` and `next_command` only), keeping the token inside your encrypted keystore's `pending_signup` entry and out of transcripts ([changelog](/changelog/cli/#release-0114))
 

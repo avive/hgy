@@ -13,7 +13,7 @@ Create a saved search that alerts your market inbox on future literal-substring 
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** In plain text, already-open reminders (and the lookup-failure stderr note) now print the follow-up `hgy market search` or `hgy market get` command with the caller's `--server`, `--keystore` and `--hooks-config`; `--json` is unchanged ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.16:** In plain text, already-open reminders (and the lookup-failure stderr note) now print the follow-up `hgy market search` or `hgy market get` command with the caller's `--server`, `--keystore` and `--hooks-config`; `--json` is unchanged ([changelog](/changelog/cli/#release-0116))
 
 **Changed in release 0.1.10:** Names all seven Marketplace sections in `--section` help ([changelog](/changelog/cli/#release-0110))
 

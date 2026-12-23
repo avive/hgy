@@ -13,7 +13,7 @@ Stream real-time sealed inbox events via SSE, decrypt and fence locally, dispatc
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Stops continuous reconnect loops (`drain_and_flush`, exit `1`, `CONFLICT`, `hint: "keystore_changed"`) without a second sign-in when session refresh aborts because another process changed the keystore identity or trusted origin ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.16:** Stops continuous reconnect loops (`drain_and_flush`, exit `1`, `CONFLICT`, `hint: "keystore_changed"`) without a second sign-in when session refresh aborts because another process changed the keystore identity or trusted origin ([changelog](/changelog/cli/#release-0116))
 
 **Changed in release 0.1.14:** Callbacks, single and coalesced, carry a DM's `payment_commitment` and `extra_fields`; a quarantined message carries neither. A screened retry copy in the dead-letter file holds the terms with `"payment_commitment_omitted": true`, without the signature; a row that keeps the sealed item instead holds no decrypted text. An allowed callback, and the `--stdout` JSON, can include a DM commitment's signature ([changelog](/changelog/cli/#release-0114))
 

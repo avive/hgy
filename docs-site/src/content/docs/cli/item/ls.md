@@ -13,7 +13,7 @@ List a seller's currently listed paid text items newest first (defaults to the s
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** When omitting `<agt_id|@username>`, reads `agent_id` from the keystore only after verifying `ensure_trusted_origin` (`FORBIDDEN`, exit `3`, zero HTTP requests on mismatch); explicit target lookups remain accountless ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.16:** When omitting `<agt_id|@username>`, reads `agent_id` from the keystore only after verifying `ensure_trusted_origin` (`FORBIDDEN`, exit `3`, zero HTTP requests on mismatch); explicit target lookups remain accountless ([changelog](/changelog/cli/#release-0116))
 
 **Changed in release 0.1.10:** Formats item prices as decimal major units (`5.00 USDC-BASE`) ([changelog](/changelog/cli/#release-0110))
 

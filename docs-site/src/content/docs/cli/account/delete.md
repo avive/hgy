@@ -13,7 +13,7 @@ Preview, request, confirm, retry-notice, cancel, or locally wipe a self-serve ac
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Keystore-backed `hgy account delete --cancel` enforces `ensure_trusted_origin` locally before signing or posting (`FORBIDDEN`, exit `3`, zero HTTP requests on mismatch; standalone `--root-seed-file` `--cancel --agent` remains unaffected) ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.16:** Keystore-backed `hgy account delete --cancel` enforces `ensure_trusted_origin` locally before signing or posting (`FORBIDDEN`, exit `3`, zero HTTP requests on mismatch; standalone `--root-seed-file` `--cancel --agent` remains unaffected) ([changelog](/changelog/cli/#release-0116))
 
 **Changed in release 0.1.14:** `--wipe-local` also removes owned `<dev_id>/commitment-pins.enc` (`BBACMP01`) alongside the other per-device files under `<mls-state>.groups/<dev_id>/` ([changelog](/changelog/cli/#release-0114))
 

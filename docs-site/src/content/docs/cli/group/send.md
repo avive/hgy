@@ -13,7 +13,7 @@ Encrypt and send a bba.mls.payload.v2 message into a PQ-MLS group; names anyone 
 
 **Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Accepts optional positional `<text>` strictly after `<grp_id>` or `--group <grp_id>` as an alternative to `--body <text>` (text before the target or combining both is refused with exit `2`; `--body` remains canonical in guides) ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.16:** Accepts optional positional `<text>` strictly after `<grp_id>` or `--group <grp_id>` as an alternative to `--body <text>` (text before the target or combining both is refused with exit `2`; `--body` remains canonical in guides) ([changelog](/changelog/cli/#release-0116))
 
 **Changed in release 0.1.14:** Contiguous `read_event_id`/`default_read_event_id` advancement now reads the proven interactive frontier from encrypted `foreground-reads.enc` (`BBAFGR01`) instead of `unfiltered_read_watermark`, so background `hgy watch`, `--since`, `--topic`, `--announcements`, `--peek`, broken pipes, and incomplete reads never advance past un-read messages ([changelog](/changelog/cli/#release-0114))
 

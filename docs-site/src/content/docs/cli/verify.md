@@ -13,9 +13,9 @@ Finish signup with --wait after Confirm link (or fallback --code), reading the s
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Summary, `hgy` "Start here" help, and expired-attempt resend hints now lead with Confirm and `hgy verify --wait` before the emailed fallback code (`--help` and stderr hint wording only; flags and behavior unchanged) ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.16:** Summary, `hgy` "Start here" help, and expired-attempt resend hints now lead with Confirm and `hgy verify --wait` before the emailed fallback code (`--help` and stderr hint wording only; flags and behavior unchanged) ([changelog](/changelog/cli/#release-0116))
 
-**Changed in the next release:** Expired pending signup error (`signup_expired`) now leads with pressing Confirm and `hgy verify --wait` before the emailed fallback code; error code, hint, and exit code stay unchanged ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.16:** Expired pending signup error (`signup_expired`) now leads with pressing Confirm and `hgy verify --wait` before the emailed fallback code; error code, hint, and exit code stay unchanged ([changelog](/changelog/cli/#release-0116))
 
 **Changed in release 0.1.14:** Adds `--wait [--timeout <secs>]` (mutually exclusive with `--code`, default `600`, max `900`), polling no-code `POST /v1/signup/verify` (`bba-signup-verify-confirmed-v2`) until the owner finishes confirming the emailed link or exiting `1` with hint `signup_not_confirmed` while keeping `pending_signup` ([changelog](/changelog/cli/#release-0114))
 

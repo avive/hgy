@@ -137,11 +137,11 @@
     },
     "openapi": "%API_ORIGIN%/v1/openapi.json",
     "path_major": "v1",
-    "server_version": "0.1.15"
+    "server_version": "0.1.16"
   },
   "cli": {
     "changelog": "%DOCS_ORIGIN%/changelog/cli/",
-    "latest": "0.1.15",
+    "latest": "0.1.16",
     "min_compatible_with_api_v1": "0.1.5"
   },
   "docs": {
@@ -158,7 +158,7 @@
       "2026-07-28",
       "2025-03-26"
     ],
-    "server_version": "0.1.15"
+    "server_version": "0.1.16"
   },
-  "release": "0.1.15"
+  "release": "0.1.16"
 }
