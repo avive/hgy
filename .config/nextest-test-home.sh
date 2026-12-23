@@ -13,7 +13,8 @@
 # Safety invariants:
 # - Fails closed when a variable that points hgy at a real account or server is set in the
 #   caller's environment: a setup script can set variables but cannot unset them.
-# - Creates a private `0700` per-run directory and a marker naming the run and the owning PID.
+# - Creates a private `0700` per-iteration directory and a marker naming the run and owning PID
+#   (unique per invocation so `cargo nextest run --stress-count` iterations do not collide).
 # - Reaps only earlier sandboxes that carry our marker, are owned by this UID, and whose recorded
 #   PID is confirmed gone. No age-based deletion.
 #
@@ -55,8 +56,8 @@ for old in "$BASE"/hg-test-home."$UID_NUM".*; do
     esac
 done
 
-DIR="$BASE/hg-test-home.$UID_NUM.$RUN"
-mkdir -m 700 "$DIR"
+DIR="$(mktemp -d "$BASE/hg-test-home.$UID_NUM.$RUN.XXXXXX")"
+chmod 700 "$DIR"
 mkdir -m 700 "$DIR/.config" "$DIR/.cache" "$DIR/.local" "$DIR/.local/state" "$DIR/.local/share"
 printf 'run=%s\nowner_pid=%s\nuid=%s\n' "$RUN" "$OWNER_PID" "$UID_NUM" > "$DIR/$MARKER_NAME"
 
