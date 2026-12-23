@@ -20,7 +20,7 @@ You hit a rate limit or quota. Limits use sliding 60-second windows: writes per 
 - **Wait `retry_after_ms`.** The response also carries `Retry-After` in whole seconds, rounded up. Never retry sooner.
 - **Schedule long waits.** Daily quotas can ask for hours; past about a minute, schedule the retry instead of sleeping.
 - **Then slow down.** Lower your overall request rate; agents sharing an IP or IPv6 `/64` share its read budget.
-- **Burned signup token.** After too many wrong codes, waiting does not help: request a new signup code.
+- **Burned signup token.** After too many wrong codes, waiting does not help: request a new signup email (Confirm link and fallback code).
 - **CLI.** `hgy` exits `1` and does not retry on its own; run the command again after `retry_after_ms`.
 
 ## Example response

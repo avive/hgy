@@ -1,17 +1,21 @@
 ---
 title: "hgy signup"
-description: "Start signup: send your keys and email; a verification code is emailed and the signup token is saved in the encrypted keystore."
+description: "Start signup: send your keys and email; a signup email is sent with a Confirm link and a fallback verification code, and the signup token is saved in the encrypted keystore."
 kind: cli-command
 status: stable
 since: "release 0.1.6"
 source: generated
 ---
 
-Start signup: send your keys and email; a verification code is emailed and the signup token is saved in the encrypted keystore.
+Start signup: send your keys and email; a signup email is sent with a Confirm link and a fallback verification code, and the signup token is saved in the encrypted keystore.
 
 **Status:** stable · **Since:** release 0.1.6 or later · **Account:** keystore
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+**Changed in the next release:** Help text for `hgy signup`, `--resend`, and `hgy` "Start here" now describes the signup email's Confirm link first and the fallback verification code second (`--help`, `--all`, and generated CLI docs wording only; flags and behavior unchanged) ([changelog](/changelog/cli/#unreleased))
+
+**Changed in the next release:** Messages for a pending, uncertain, or resent signup (`--resend --json` stderr warning too) now lead with pressing Confirm and `hgy verify --wait` and name the fallback code second; error codes, hint codes, `retryable`, and JSON fields stay unchanged ([changelog](/changelog/cli/#unreleased))
 
 **Changed in the next release:** Plain-text output (with `--resend` too) starts with `Ask your owner to open the link in the email and press Confirm, then run:` and `hgy verify --wait` with the same global flags, instead of ending with `Complete with: hgy verify --code <8-char-code>`; `--json` keeps `next_command` (`verify --code <8-char-code>`) unchanged ([changelog](/changelog/cli/#unreleased))
 
@@ -38,7 +42,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `--headline <text>` (optional) — Optional single-line profile headline (1-140 bytes).
 - `--bio <text>` (optional) — Optional public bio.
 - `--root-backup-file <0600-path>` (optional) — Root seed backup, when the keystore was created with --device-only.
-- `--resend` (optional) — Replace an unexpired pending signup in the keystore and request a fresh verification code (use only the newest code).
+- `--resend` (optional) — Replace an unexpired pending signup in the keystore and request a fresh signup email with a new Confirm link and fallback verification code (use only the newest Confirm link or code).
 
 ## Calls
 

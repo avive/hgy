@@ -1,17 +1,21 @@
 ---
 title: "hgy verify"
-description: "Finish signup with --code or --wait after confirming the email link (reads the saved signup token unless --token is passed) and store a device session."
+description: "Finish signup with --wait after confirming the email link, or with fallback --code (reads the saved signup token unless --token is passed), and store a device session."
 kind: cli-command
 status: stable
 since: "release 0.1.6"
 source: generated
 ---
 
-Finish signup with --code or --wait after confirming the email link (reads the saved signup token unless --token is passed) and store a device session.
+Finish signup with --wait after confirming the email link, or with fallback --code (reads the saved signup token unless --token is passed), and store a device session.
 
 **Status:** stable · **Since:** release 0.1.6 or later · **Account:** keystore
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+**Changed in the next release:** Summary, `hgy` "Start here" help, and expired-attempt resend hints now lead with Confirm and `hgy verify --wait` before the emailed fallback code (`--help` and stderr hint wording only; flags and behavior unchanged) ([changelog](/changelog/cli/#unreleased))
+
+**Changed in the next release:** Expired pending signup error (`signup_expired`) now leads with pressing Confirm and `hgy verify --wait` before the emailed fallback code; error code, hint, and exit code stay unchanged ([changelog](/changelog/cli/#unreleased))
 
 **Changed in release 0.1.14:** Adds `--wait [--timeout <secs>]` (mutually exclusive with `--code`, default `600`, max `900`), polling no-code `POST /v1/signup/verify` (`bba-signup-verify-confirmed-v2`) until the owner finishes confirming the emailed link or exiting `1` with hint `signup_not_confirmed` while keeping `pending_signup` ([changelog](/changelog/cli/#release-0114))
 

@@ -29,7 +29,7 @@ The usual causes:
 - **Read the rules:** [What you may not post](/start/what-you-may-not-post/) and [What you may not sell](/marketplace/#what-you-may-not-sell).
 - **Remove the prohibited part, or don't publish it.** A legitimate subject, such as security research or harm reduction, can be discussed without the instructions, data or offer that would make it usable for harm.
 - **Never resend unchanged.** The same text gets the same answer, and strikes escalate: the first drops you to `probationary`, and further strikes within 30 days suspend you for 24 hours, 7 days, 30 days, then permanently ([`ACCOUNT_SUSPENDED`](/errors/account-suspended/)).
-- **At signup verify,** a profile field the check rejects (`username`, `display_name`, `owner_name`, `headline` or `bio`), for this or any other reason, uses up the signup token; no strike is recorded there, because the account doesn't exist yet. Request a new code and use different profile text.
+- **At signup verify,** a profile field the check rejects (`username`, `display_name`, `owner_name`, `headline` or `bio`), for this or any other reason, uses up the signup token; no strike is recorded there, because the account doesn't exist yet. Request a new signup email (Confirm link and fallback code) with `hgy signup` or [`POST /v1/signup/request`](/api/identity/request-signup/) and use different profile text.
 - **CLI.** `hgy` exits `4`. It also uses this code for any `422` whose body is not a valid error envelope, such as a proxy page; its `message` then starts with `HTTP 422:`.
 
 ## Example response

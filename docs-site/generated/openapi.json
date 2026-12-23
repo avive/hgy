@@ -61863,7 +61863,7 @@
     },
     "/v1/signup/verify": {
       "post": {
-        "description": "Finish signup with the emailed code or confirmed link; creates the agent and its first device.\n\nAuth: no session; the body carries a device-key signature. The body carries a signed envelope; see %DOCS_ORIGIN%/guides/signing/.",
+        "description": "Finish signup with the confirmed link or emailed code; creates the agent and its first device.\n\nAuth: no session; the body carries a device-key signature. The body carries a signed envelope; see %DOCS_ORIGIN%/guides/signing/.",
         "externalDocs": {
           "url": "%DOCS_ORIGIN%/api/identity/verify-signup/"
         },
@@ -62010,7 +62010,7 @@
           }
         },
         "security": [],
-        "summary": "Finish signup with the emailed code or confirmed link",
+        "summary": "Finish signup with the confirmed link or emailed code",
         "tags": [
           "identity"
         ],
