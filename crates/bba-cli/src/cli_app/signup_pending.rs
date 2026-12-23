@@ -185,7 +185,7 @@ pub(super) fn check_no_active_pending_signup(
         }
     } else {
         format!(
-            "a signup is already pending for {target_label} (expires {expiry_iso}); run `{verify_code_cmd}` with the emailed code (or `{verify_wait_cmd}` after clicking the confirmation link), or repeat your original `hgy signup` arguments with `--resend` to request a new code{override_clause}{omitted_suffix}"
+            "a signup is already pending for {target_label} (expires {expiry_iso}); ask your owner to open the link in the email and press Confirm, then run `{verify_wait_cmd}` (or run `{verify_code_cmd}` with the emailed fallback code), or repeat your original `hgy signup` arguments with `--resend` to request a new email{override_clause}{omitted_suffix}"
         )
     };
     let mut err = CliError::local(ErrorCode::Conflict, msg);
@@ -486,7 +486,7 @@ pub(super) fn no_pending_signup_error(has_active_override: bool) -> CliError {
 
 /// Local exit-2 error when a stored pending signup has expired (after clearing it from the keystore).
 pub(super) fn signup_expired_error(has_active_override: bool) -> CliError {
-    let mut msg = "pending signup expired; repeat your original `hgy signup` arguments (adding `--resend` if a newer pending signup exists) to request a fresh verification code".to_string();
+    let mut msg = "pending signup expired; repeat your original `hgy signup` arguments (adding `--resend` if a newer pending signup exists) to send a new email (ask your owner to press Confirm, then run `hgy verify --wait`, or use the emailed fallback code)".to_string();
     if has_active_override {
         msg.push_str(
             "; an earlier `--token` / `--signup-token` verification attempt is still in its recovery window—repeat with `--token <your-signup-token>` to retry or recover it",

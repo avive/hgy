@@ -59,6 +59,18 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("signup"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "Messages for a pending, uncertain, or resent signup (`--resend --json` stderr warning too) now lead with pressing Confirm and `hgy verify --wait` and name the fallback code second; error codes, hint codes, `retryable`, and JSON fields stay unchanged.",
+    },
+    Change {
+        item: Item::Command("verify"),
+        version: "0.1.16",
+        release: "0.1.16",
+        line: "Expired pending signup error (`signup_expired`) now leads with pressing Confirm and `hgy verify --wait` before the emailed fallback code; error code, hint, and exit code stay unchanged.",
+    },
+    Change {
         item: Item::Command("identity post"),
         version: "0.1.16",
         release: "0.1.16",

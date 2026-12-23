@@ -1,7 +1,7 @@
 //! When `POST /v1/signup/request` times out against a server that never answers, `hgy signup`
 //! stores no `pending_signup` entry (and does not bind `trusted_origin`) and tells the agent
-//! plainly that a verification code may have been mailed and to run `hgy signup` again and use
-//! only the newest code.
+//! plainly that a confirmation email may have been mailed and to run `hgy signup` again, press
+//! Confirm in the newest email, and run `hgy verify --wait` (or use only the newest fallback code).
 
 use bba_cli::keystore::{PendingSignup, load_keystore, save_keystore};
 use serde_json::Value;
@@ -116,11 +116,15 @@ async fn signup_timed_out_request_stores_no_pending_entry_and_warns_code_may_be_
     assert!(
         combined.contains("may still have been mailed")
             || combined.contains("may have been mailed"),
-        "timeout error must say a code may have been mailed: {err}"
+        "timeout error must say mail may have been sent: {err}"
     );
+    let wait_pos = combined.find("hgy verify --wait");
+    let code_pos = combined.find("newest fallback code");
     assert!(
-        combined.contains("hgy signup"),
-        "timeout error must point to running `hgy signup` again: {err}"
+        combined.contains("hgy signup")
+            && combined.contains("press Confirm")
+            && matches!((wait_pos, code_pos), (Some(w), Some(c)) if w < c),
+        "timeout error must point to `hgy signup`, Confirm, and `hgy verify --wait` ahead of fallback code: {err}"
     );
 
     // Keystore must hold no pending signup entry (and no bound trusted origin).
@@ -215,13 +219,14 @@ async fn signup_resend_timed_out_request_recommends_repeating_resend() -> TestRe
     let err: Value = serde_json::from_str(line)?;
     assert_eq!(err["code"], "SERVICE_UNAVAILABLE", "{err}");
     let hint = err["hint"].as_str().unwrap_or_default();
+    let resend_wait_pos = hint.find("hgy verify --wait");
+    let resend_code_pos = hint.find("newest fallback code");
     assert!(
-        hint.contains("hgy signup --resend"),
-        "resend timeout hint must recommend repeating `hgy signup --resend`: {err}"
-    );
-    assert!(
-        hint.contains("same arguments"),
-        "resend timeout hint must say to repeat with the same arguments: {err}"
+        hint.contains("hgy signup --resend")
+            && hint.contains("same arguments")
+            && hint.contains("press Confirm")
+            && matches!((resend_wait_pos, resend_code_pos), (Some(w), Some(c)) if w < c),
+        "resend timeout hint must recommend repeating `hgy signup --resend` with same arguments, Confirm, and `hgy verify --wait` ahead of fallback code: {err}"
     );
 
     let after = load_keystore(&ks_path, pass.as_bytes()).map_err(|e| format!("reload ks: {e}"))?;

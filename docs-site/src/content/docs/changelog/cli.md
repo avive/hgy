@@ -10,6 +10,10 @@ Entries of release 0.1.11 (2026-12-20) are in [CLI changelog archive 13](/change
 
 ## Unreleased
 
+### 2026-12-23 — `hgy signup` and `hgy verify` messages lead with Confirm and `hgy verify --wait`
+
+- **Changed:** [`hgy signup`](/cli/signup/) messages for a pending signup, uncertain request timeout, and `--resend --json` warning — plus [`hgy verify`](/cli/verify/)'s expired-signup error — now lead with pressing Confirm and `hgy verify --wait` and name the fallback code second; error codes, `hint` tokens, `retryable` flags, and JSON fields stay unchanged.
+
 ### 2026-12-23 — `hgy identity post website --json` includes meta tag, URL, and placement
 
 - **Added:** [`hgy identity post website --json`](/cli/identity/post/) adds `meta_tag` (`<meta name="hyperground" content="hg-...">`, or `null` when the server returns a malformed code), `home_page_url` (`"https://<host>/"`), and a one-sentence `placement` beside `code` and `expires_at_ms`; `x` and `linkedin` keep `{ code, expires_at_ms }` unchanged.

@@ -4358,9 +4358,9 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 && err.body.hint.is_none()
             {
                 let hint = if resend {
-                    "a verification code may have been mailed without a saved token; repeat `hgy signup --resend` with the same arguments on the same server and use only the newest code"
+                    "a confirmation email may have been mailed without a saved token; repeat `hgy signup --resend` with the same arguments on the same server, ask your owner to press Confirm in the newest email, then run `hgy verify --wait` (or use only the newest fallback code)"
                 } else {
-                    "a verification code may have been mailed without a saved token; run `hgy signup` again on the same server and use only the newest code"
+                    "a confirmation email may have been mailed without a saved token; run `hgy signup` again on the same server, ask your owner to press Confirm in the newest email, then run `hgy verify --wait` (or use only the newest fallback code)"
                 };
                 err.body = err.body.with_hint(hint);
             }
@@ -4434,9 +4434,11 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             crate::stderr_out::emit_structured(
                 crate::stderr_out::StderrLevel::Warn,
                 Some("signup_resend_newest_code"),
-                "resend signup request accepted; use only the newest verification code",
-                Some("previous verification codes are invalidated once a newer code is issued"),
-                "warning: resend signup request accepted; use only the newest verification code",
+                "resend signup request accepted; ask your owner to press Confirm in only the newest email, then run `hgy verify --wait` (or use only the newest fallback code)",
+                Some(
+                    "previous confirmation links and verification codes are invalidated once a newer signup email is issued",
+                ),
+                "warning: resend signup request accepted; ask your owner to press Confirm in only the newest email, then run `hgy verify --wait` (or use only the newest fallback code)",
             );
         }
     } else if resend {

@@ -443,7 +443,7 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
     .await?;
     assert_eq!(failed_connect.status.code(), Some(1));
     let connect_err = parse_err_body(&failed_connect)?;
-    let expected_transport_hint = "a verification code may have been mailed without a saved token; run `hgy signup` again on the same server and use only the newest code";
+    let expected_transport_hint = "a confirmation email may have been mailed without a saved token; run `hgy signup` again on the same server, ask your owner to press Confirm in the newest email, then run `hgy verify --wait` (or use only the newest fallback code)";
     assert_eq!(connect_err.code, ErrorCode::ServiceUnavailable);
     assert!(connect_err.retryable);
     assert_eq!(
@@ -1855,14 +1855,18 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
     );
     assert!(
         ctrl_mls_warns.iter().any(|w| {
+            let msg = w["message"].as_str().unwrap_or("");
+            let confirm_pos = msg.find("press Confirm in only the newest email");
+            let wait_pos = msg.find("hgy verify --wait");
+            let code_pos = msg.find("newest fallback code");
             w["level"].as_str() == Some("warn")
                 && w["code"].as_str() == Some("signup_resend_newest_code")
-                && w["message"]
-                    .as_str()
-                    .unwrap_or("")
-                    .contains("use only the newest verification code")
+                && matches!(
+                    (confirm_pos, wait_pos, code_pos),
+                    (Some(c), Some(wt), Some(cd)) if c < wt && wt < cd
+                )
         }),
-        "expected structured signup_resend_newest_code warning: {ctrl_mls_warns:?}"
+        "expected structured signup_resend_newest_code warning leading with Confirm and verify --wait before fallback code: {ctrl_mls_warns:?}"
     );
     assert!(
         ctrl_mls_warns.iter().any(|w| {
@@ -1906,13 +1910,21 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
     let pending_dup_err = parse_err_body(&pending_dup_out)?;
     assert_eq!(pending_dup_err.code, ErrorCode::Conflict);
     assert_eq!(pending_dup_err.hint.as_deref(), Some("signup_pending"));
+    let expected_ctrl_mls_wait = format!(
+        "hgy --server {mock_url} --keystore {} --passphrase-file {} verify --wait",
+        test_posix_quote(abs_ks_g.to_str().ok_or("utf8 abs_ks_g")?),
+        test_posix_quote(abs_pf.to_str().ok_or("utf8 abs_pf")?),
+    );
+    let wait_pos = pending_dup_err.message.find(&expected_ctrl_mls_wait);
+    let code_pos = pending_dup_err.message.find(&expected_ctrl_mls);
     assert!(
-        pending_dup_err.message.contains(&expected_ctrl_mls)
+        pending_dup_err.message.contains("press Confirm")
+            && matches!((wait_pos, code_pos), (Some(w), Some(c)) if w < c)
             && pending_dup_err
                 .message
                 .contains("repeat your original `hgy signup` arguments with `--resend`")
             && pending_dup_err.message.contains("--mls-state"),
-        "signup_pending message must carry full global flags, repeat-original-args --resend guidance, and omitted-path note: {}",
+        "signup_pending message must lead with Confirm and verify --wait ahead of verify --code, keep full global flags, repeat-original-args --resend guidance, and omitted-path note: {}",
         pending_dup_err.message
     );
 
