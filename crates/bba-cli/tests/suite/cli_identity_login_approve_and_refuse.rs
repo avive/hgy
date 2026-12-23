@@ -3953,6 +3953,7 @@ async fn hgy_identity_login_enforces_aggregate_deadline_and_flushes_link_before_
         .env("HGY_PASSPHRASE_FILE", &pass_file)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .kill_on_drop(true)
         .spawn()?;
     let stderr_pipe = child.stderr.take().expect("stderr pipe");
     let mut lines = BufReader::new(stderr_pipe).lines();

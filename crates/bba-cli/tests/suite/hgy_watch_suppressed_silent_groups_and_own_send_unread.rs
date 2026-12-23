@@ -1283,6 +1283,7 @@ async fn run_hgy_closed_stdout(
     for (k, v) in extra_env {
         cmd.env(k, v);
     }
+    cmd.kill_on_drop(true);
     let mut child = cmd.spawn()?;
     drop(child.stdout.take());
     Ok(child.wait().await?)

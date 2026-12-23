@@ -669,6 +669,7 @@ impl WatchTestEnv {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .kill_on_drop(true)
             .spawn()?)
     }
 
@@ -2900,6 +2901,7 @@ http_url = "{sink_url}"
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .kill_on_drop(true)
         .spawn()?;
 
     let slot1_first = tokio::time::timeout(Duration::from_secs(5), slot1_rx.recv())
@@ -3811,6 +3813,7 @@ http_url = "{sink_a_url}"
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .kill_on_drop(true)
         .spawn()?;
 
     let cb_a1 = tokio::time::timeout(Duration::from_secs(5), sink_a_rx.recv())
@@ -3994,6 +3997,7 @@ http_url = "{good_b_url}"
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .kill_on_drop(true)
         .spawn()?;
     let child_b_stdout = child_b.stdout.take().ok_or("expected piped stdout")?;
 
@@ -4127,6 +4131,7 @@ http_url = "{wake_c_url}"
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .kill_on_drop(true)
         .spawn()?;
 
     let cb_c1 = tokio::time::timeout(Duration::from_secs(5), wake_c_rx.recv())
@@ -4332,6 +4337,7 @@ http_url = "{wake_d_url}"
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .kill_on_drop(true)
         .spawn()?;
 
     let cb_d1 = tokio::time::timeout(Duration::from_secs(5), wake_d_rx.recv())
@@ -6270,6 +6276,7 @@ http_url = "{sink_url}"
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .kill_on_drop(true)
         .spawn()?;
 
     tokio::time::timeout(Duration::from_secs(6), gate_at_sink_notify.notified())

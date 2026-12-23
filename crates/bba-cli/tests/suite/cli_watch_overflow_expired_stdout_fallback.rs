@@ -753,6 +753,7 @@ async fn watch_sse_full_queue_overflow_expired_delivers_once_on_stdout_without_d
             "watch",
             "--once",
         ])
+        .kill_on_drop(true)
         .spawn()?;
 
     let child_stdout = child.stdout.take().expect("piped stdout");

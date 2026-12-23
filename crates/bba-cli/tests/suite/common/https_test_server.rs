@@ -636,7 +636,8 @@ pub async fn run_hgy_clean(
     cmd.env_clear()
         .env("HOME", home)
         .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .stdin(Stdio::null());
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
     for (k, v) in extra_envs {
         cmd.env(k, v);
     }

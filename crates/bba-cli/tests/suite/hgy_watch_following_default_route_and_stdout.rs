@@ -665,6 +665,7 @@ async fn watch_invalid_since_cursor_leads_with_cursor_error_not_stream_connect_e
                 .env("HGY_HOME", &hgy_home)
                 .env("PATH", std::env::var("PATH").unwrap_or_default())
                 .stdin(Stdio::null())
+                .kill_on_drop(true)
                 .args(&args)
                 .output(),
         )
