@@ -11,7 +11,7 @@
 //! - reading the name for `group read` (a live, verified fetch) and for every other command (the
 //!   local snapshot cache, which only ever holds trusted heads).
 
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{AuthedGetSpec, BbaHttpClient, CliError, percent_encode};
 use crate::cmd_doc_mls::ResolvedDocKey;
 use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::mls_state::{
@@ -572,27 +572,35 @@ async fn fetch_group_roles(
     pass: &[u8],
     group_id: &str,
 ) -> Result<GroupRoles, CliError> {
-    let rights: GroupAdminRightsResponseDto = match client
-        .authed_get_json(
-            &format!("/v1/groups/{}/admin-rights", percent_encode(group_id)),
-            ks,
-            ks_path,
-            pass,
-        )
-        .await
-    {
+    let encoded = percent_encode(group_id);
+    let rights_path = format!("/v1/groups/{encoded}/admin-rights");
+    let group_path = format!("/v1/groups/{encoded}");
+    let specs = [
+        AuthedGetSpec::new(&rights_path),
+        AuthedGetSpec::new(&group_path),
+    ];
+    let mut results = client
+        .authed_get_raw_batch(&specs, ks, ks_path, pass)
+        .await?
+        .into_iter();
+    let rights_res = results.next().unwrap_or_else(|| {
+        Err(CliError::local(
+            ErrorCode::InternalError,
+            "missing admin-rights response slot",
+        ))
+    });
+    let group_res = results.next().unwrap_or_else(|| {
+        Err(CliError::local(
+            ErrorCode::InternalError,
+            "missing group response slot",
+        ))
+    });
+    let rights: GroupAdminRightsResponseDto = match rights_res.and_then(|raw| raw.decode_json()) {
         Ok(r) => r,
         Err(err) if is_group_kind_not_allowed(&err) => return Err(group_kind_not_allowed()),
         Err(err) => return Err(err),
     };
-    let group: GroupDto = client
-        .authed_get_json(
-            &format!("/v1/groups/{}", percent_encode(group_id)),
-            ks,
-            ks_path,
-            pass,
-        )
-        .await?;
+    let group: GroupDto = group_res?.decode_json()?;
     Ok(GroupRoles {
         owner_agent_id: group.owner_agent_id,
         admins: rights

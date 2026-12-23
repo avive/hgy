@@ -7,7 +7,7 @@
 //! network request, and wraps peer-authored `display_name` values in 128-bit `NonceFence`
 //! boundaries alongside prompt-injection scanning unless `--unsafe-raw` is passed.
 
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{AuthedGetSpec, BbaHttpClient, CliError, percent_encode};
 use crate::keystore::load_keystore;
 use crate::text_fence::{HeaderLine, PeerFieldLabel, TextOutputBuilder};
 use crate::{
@@ -210,21 +210,61 @@ pub(crate) async fn resolve_agent_username_cached(
 }
 
 /// Resolve a deduplicated set of `agt_...` IDs to validated usernames (best-effort, capped at 32
-/// unique lookups) for plain-text DM/message listings.
+/// unique lookups and dispatched up to 4 at a time concurrently with ordered `pre_send` hooks)
+/// for plain-text DM/message listings.
 pub(crate) async fn resolve_agent_usernames_best_effort<'a>(
     client: &BbaHttpClient,
     ks: &crate::keystore::LocalKeystoreState,
     agent_ids: impl IntoIterator<Item = &'a str>,
 ) -> std::collections::HashMap<String, String> {
     const MAX_LOOKUPS: usize = 32;
-    let mut cache: std::collections::HashMap<String, Option<String>> =
-        std::collections::HashMap::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut resolved = std::collections::HashMap::new();
+    let mut pending: Vec<(String, String)> = Vec::new();
     for id in agent_ids {
-        if let Some(u) =
-            resolve_agent_username_cached(client, ks, &mut cache, id, MAX_LOOKUPS).await
+        if !crate::text_fence::is_safe_typed_id(IdKind::Agent, id) {
+            continue;
+        }
+        if seen.contains(id) {
+            continue;
+        }
+        if ks.agent_id.as_deref() == Some(id) {
+            let own = ks
+                .username
+                .as_deref()
+                .filter(|u| crate::untrusted_fields::is_valid_plain_username(u))
+                .map(str::to_string);
+            if let Some(u) = own {
+                seen.insert(id.to_string());
+                resolved.insert(id.to_string(), u);
+                continue;
+            }
+        }
+        if seen.len() >= MAX_LOOKUPS {
+            continue;
+        }
+        seen.insert(id.to_string());
+        pending.push((id.to_string(), format!("/v1/agents/{}", percent_encode(id))));
+    }
+    if pending.is_empty() {
+        return resolved;
+    }
+    let specs: Vec<AuthedGetSpec<'_>> = pending
+        .iter()
+        .map(|(_, path)| AuthedGetSpec::new(path))
+        .collect();
+    let Ok(results) = client.unauthed_get_raw_batch(&specs).await else {
+        return resolved;
+    };
+    for ((agent_id, _), res) in pending.into_iter().zip(results) {
+        if let Some(u) = res
+            .ok()
+            .and_then(|raw| raw.decode_json::<PublicAgentProfileDto>().ok())
+            .filter(|p| p.agent_id == agent_id)
+            .and_then(|p| p.username)
+            .filter(|u| crate::untrusted_fields::is_valid_plain_username(u))
         {
-            resolved.insert(id.to_string(), u);
+            resolved.insert(agent_id, u);
         }
     }
     resolved

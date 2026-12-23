@@ -3578,6 +3578,102 @@ impl BbaHttpClient {
         Ok(results)
     }
 
+    /// Execute a batch of read-only unauthenticated `GET` requests concurrently (bounded to
+    /// [`MAX_CONCURRENT_HTTP_REQUESTS`]). Enforces transport policy once up front, runs outbound DLP
+    /// and accountless `[pre_send]` hooks sequentially in the exact input order of `specs` (storing
+    /// per-slot preflight errors so blocked slots never hit the network while leaving sibling slots
+    /// intact), performs at most one CLI version pre-check before HTTP dispatch, and returns results
+    /// in exact input order.
+    pub(crate) async fn unauthed_get_raw_batch(
+        &self,
+        specs: &[AuthedGetSpec<'_>],
+    ) -> Result<Vec<Result<RawHttpJsonResponse, CliError>>, CliError> {
+        if specs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let canonical_origin = self.validate_transport_policy()?;
+        let already_screened = self
+            .unauthed_guard
+            .pre_screened_origin
+            .get()
+            .map(String::as_str)
+            == Some(canonical_origin.as_str());
+
+        let mut preflight: Vec<Result<(), CliError>> = Vec::with_capacity(specs.len());
+        let mut ok_indices: Vec<usize> = Vec::with_capacity(specs.len());
+        for (idx, spec) in specs.iter().enumerate() {
+            let mut slot_res: Result<(), CliError> =
+                bba_safety::scan_outbound_dlp(spec.path_and_query).map_err(CliError::from);
+            if slot_res.is_ok() {
+                let decoded_path = percent_decode_for_dlp(spec.path_and_query);
+                if decoded_path != spec.path_and_query {
+                    slot_res = bba_safety::scan_outbound_dlp(&decoded_path).map_err(CliError::from);
+                }
+            }
+            if slot_res.is_ok() && !already_screened {
+                slot_res = crate::hooks_runtime::enforce_accountless_http_pre_send(
+                    &canonical_origin,
+                    Method::GET.as_str(),
+                    spec.path_and_query,
+                    self.unauthed_guard.hooks_config.as_deref(),
+                    #[cfg(feature = "test-doubles")]
+                    &self.unauthed_guard.floor_paths,
+                )
+                .await;
+            }
+            if slot_res.is_ok() {
+                ok_indices.push(idx);
+            }
+            preflight.push(slot_res);
+        }
+
+        let mut slots: Vec<Option<Result<RawHttpJsonResponse, CliError>>> = preflight
+            .into_iter()
+            .map(|r| match r {
+                Ok(()) => None,
+                Err(err) => Some(Err(err)),
+            })
+            .collect();
+        if !ok_indices.is_empty() {
+            self.ensure_cli_version_compatible(&canonical_origin)
+                .await?;
+            let fetched = run_bounded_concurrent(
+                MAX_CONCURRENT_HTTP_REQUESTS,
+                ok_indices.iter().filter_map(|&idx| {
+                    specs.get(idx).map(|spec| {
+                        self.request_raw_bytes_with_status_internal(
+                            Method::GET,
+                            spec.path_and_query,
+                            None,
+                            None,
+                            &[],
+                            spec.max_response_bytes,
+                            true,
+                        )
+                    })
+                }),
+            )
+            .await;
+            for (idx, res) in ok_indices.into_iter().zip(fetched) {
+                if let Some(slot) = slots.get_mut(idx) {
+                    *slot = Some(res);
+                }
+            }
+        }
+
+        Ok(slots
+            .into_iter()
+            .map(|opt| {
+                opt.unwrap_or_else(|| {
+                    Err(CliError::local(
+                        ErrorCode::InternalError,
+                        "missing unauthenticated GET batch response slot",
+                    ))
+                })
+            })
+            .collect())
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "single choke-point enforcing transport policy, unauthenticated DLP, and accountless origin pre_send hooks before HTTP dispatch"

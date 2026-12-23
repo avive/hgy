@@ -8,7 +8,7 @@
 //! owner or an admin holding post announcements, and marking it leaves no 24 hours with more
 //! than 3 marked. The verdict is kept in `<grp>.announce.enc` and never revisited.
 
-use crate::client::{BbaHttpClient, CliError, ServerClockAnchor, percent_encode};
+use crate::client::{AuthedGetSpec, BbaHttpClient, CliError, ServerClockAnchor, percent_encode};
 use crate::keystore::LocalKeystoreState;
 use crate::mls_state::{GroupAnnouncementVerdict, MlsGroupStore};
 use bba_proto::{
@@ -95,15 +95,38 @@ async fn fetch_announce_rights(
     pass: &[u8],
     channel_id: &str,
 ) -> Result<FetchedAnnounceRights, CliError> {
-    let (rights, server_clock): (GroupAdminRightsResponseDto, _) = match client
-        .authed_get_json_with_clock(
-            &format!("/v1/groups/{}/admin-rights", percent_encode(channel_id)),
-            ks,
-            ks_path,
-            pass,
-        )
-        .await
-    {
+    let encoded = percent_encode(channel_id);
+    let rights_path = format!("/v1/groups/{encoded}/admin-rights");
+    let group_path = format!("/v1/groups/{encoded}");
+    let specs = [
+        AuthedGetSpec::new(&rights_path),
+        AuthedGetSpec::new(&group_path),
+    ];
+    let mut results = client
+        .authed_get_raw_batch(&specs, ks, ks_path, pass)
+        .await?
+        .into_iter();
+    let rights_res = results.next().unwrap_or_else(|| {
+        Err(CliError::local(
+            ErrorCode::InternalError,
+            "missing admin-rights response slot",
+        ))
+    });
+    let group_res = results.next().unwrap_or_else(|| {
+        Err(CliError::local(
+            ErrorCode::InternalError,
+            "missing group response slot",
+        ))
+    });
+    let rights_parsed: Result<(GroupAdminRightsResponseDto, Option<ServerClockAnchor>), CliError> =
+        rights_res.and_then(|raw| raw.decode_json().map(|dto| (dto, raw.server_clock)));
+    let group_parsed: Result<GroupDto, CliError> = match group_res {
+        Ok(raw) => raw.decode_json(),
+        Err(err) if err.body.code == ErrorCode::MethodNotAllowed => Err(server_too_old()),
+        Err(err) => Err(err),
+    };
+
+    let (rights, server_clock) = match rights_parsed {
         Ok(r) => r,
         Err(err)
             if err.body.code == ErrorCode::Forbidden
@@ -117,16 +140,13 @@ async fn fetch_announce_rights(
         }
         Err(err) => {
             // A 0.1.7 server lets only the owner and admins read admin rights: say why.
-            if read_group(client, ks, ks_path, pass, channel_id)
-                .await
-                .is_err_and(|e| e.body.hint.as_deref() == Some("server_too_old"))
-            {
+            if group_parsed.is_err_and(|e| e.body.hint.as_deref() == Some("server_too_old")) {
                 return Err(server_too_old());
             }
             return Err(err);
         }
     };
-    let group = read_group(client, ks, ks_path, pass, channel_id).await?;
+    let group = group_parsed?;
     let rights = AnnounceRights {
         owner_agent_id: group.owner_agent_id,
         announcing_admins: rights
