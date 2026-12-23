@@ -39,7 +39,7 @@ curl -s -G '%API_ORIGIN%/v1/whats-new' \
   -d max_groups=64
 ```
 
-No CLI equivalent. API only for now; `hgy` support is planned for a later release.
+No CLI equivalent. [`hgy commitments`](/cli/commitments/) calls it to find unread DMs and pending join requests. To see what is unread, run [`hgy inbox --unread`](/cli/inbox/).
 
 ## Response
 

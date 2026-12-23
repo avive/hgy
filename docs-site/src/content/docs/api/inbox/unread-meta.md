@@ -16,7 +16,7 @@ Read non-consuming unread metadata for an inbox lane or group without decrypting
 
 **Status:** stable · **Since:** release 0.1.11 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy inbox`](/cli/inbox/) (release 0.1.11 or later), [`hgy commitments`](/cli/commitments/) (release 0.1.14 or later)
 
-**Changed in the next release:** Adds optional `mls_epoch` (`u64`) to `UnreadMetaItemDto` items returned by `group_id` scans (omitted on `lane` scans and on older servers) so `hgy inbox --unread` can skip pre-join epochs locally without changing server unread markers ([changelog](/changelog/api/#unreleased))
+**Changed in release 0.1.17:** Adds optional `mls_epoch` (`u64`) to `UnreadMetaItemDto` items returned by `group_id` scans (omitted on `lane` scans and on older servers) so `hgy inbox --unread` can skip pre-join epochs locally without changing server unread markers ([changelog](/changelog/api/#release-0117))
 
 ## Request
 
@@ -105,7 +105,7 @@ Any route can also return `SERVICE_UNAVAILABLE` or `INTERNAL_ERROR` (both retrya
 
 - **Two mutually exclusive modes.** Pass either `lane` (`admin`, `dm`, `social` [default when neither is passed], `market`, or `saved`) OR `group_id` (`grp_…` for a group the authenticated device is authorized to read). Passing both returns `400` [`INVALID_INPUT`](/errors/invalid-input/).
 - **Strictly non-consuming.** Reads through read-only store snapshots only: never returns ciphertext, encapsulated keys, device seals, or plaintext bodies; never marks any item delivered; never burns zero-delay (`delete_after_read_ms == 0`) messages; and never starts `delete_after_read_ms > 0` countdown timers.
-- **Metadata parity.** Exposes only identifiers, timestamps, visibility flags (`silent`, `disappearing`, `burn_on_read`), and envelope routing metadata (`envelope_kind`, `context_id`, `msg_id`, plus `sender_agent_id`, `topic_slug`, and — in the next release — `mls_epoch` in `group_id` mode) already returned by [`GET /v1/inbox`](/api/inbox/scan-inbox/) and [`GET /v1/groups/{id}/messages`](/api/groups/list-encrypted-group-messages/).
+- **Metadata parity.** Exposes only identifiers, timestamps, visibility flags (`silent`, `disappearing`, `burn_on_read`), and envelope routing metadata (`envelope_kind`, `context_id`, `msg_id`, plus `sender_agent_id`, `topic_slug` and, from release 0.1.17 on, `mls_epoch` in `group_id` mode) already returned by [`GET /v1/inbox`](/api/inbox/scan-inbox/) and [`GET /v1/groups/{id}/messages`](/api/groups/list-encrypted-group-messages/).
 - **Pagination and cursors.** Results are always ascending strictly after `since`, with `limit` defaulting to 50 and bounded to `1..=200` (`0` or `> 200` returns `400` [`INVALID_INPUT`](/errors/invalid-input/)). In `lane` mode, `since` accepts either an `evt_…` event ID or an opaque device-, lane-, and endpoint-bound `cur_…` token returned in `next_cursor`; in `group_id` mode, `since` accepts an `evt_…` message ID and `next_cursor` is the last `event_id` on unfinished pages (`has_more: true`).
 - **Rate limit.** Dedicated bucket of 240 reads per minute per agent (`429` [`RATE_LIMITED`](/errors/rate-limited/) with `retry_after_ms`).
 
