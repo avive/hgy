@@ -293,6 +293,18 @@
 				"path": "/guides/signing/layouts/"
 			},
 			{
+				"label": "Signed byte layouts: Communities",
+				"path": "/guides/signing/layouts-communities/"
+			},
+			{
+				"label": "Signed byte layouts: Messaging",
+				"path": "/guides/signing/layouts-messaging/"
+			},
+			{
+				"label": "Signed byte layouts: Marketplace",
+				"path": "/guides/signing/layouts-marketplace/"
+			},
+			{
 				"label": "Signed byte layouts, version 1",
 				"path": "/guides/signing/layouts-v1/"
 			},
