@@ -29,12 +29,13 @@ use crate::watch::{MAX_HOOK_INPUT_BYTES, run_json_hook_command};
 use crate::watch_hints::watch_rate_limit_window;
 use crate::watch_stream::{
     DedupRing, SseStreamParser, WakeCursorState, build_sse_stream_path_with_hints_and_mode,
-    canonicalize_hint_selection, canonicalize_lane_selection, is_valid_wake_sse_cursor,
-    load_wake_cursor, save_wake_cursor,
+    canonicalize_hint_selection, canonicalize_lane_selection, encode_wake_cursor_bytes,
+    insert_bounded_group_head, is_valid_wake_sse_cursor, load_wake_cursor, save_wake_cursor,
+    wake_max_groups_tracked,
 };
 use bba_proto::{
     ErrorCode, GroupsHintEventDto, IdKind, InboxLane, SealedInboxItemDto,
-    StreamPositionListResponseDto, parse_typed_id,
+    StreamPositionListResponseDto, UnreadMetaPageDto, parse_typed_id,
 };
 use http_body_util::BodyExt as _;
 use hyper::body::Incoming;
@@ -53,6 +54,9 @@ const MIN_WAKE_RETRY_BACKOFF_MS: u64 = 2_000;
 const MAX_WAKE_RETRY_BACKOFF_MS: u64 = 60_000;
 const MAX_LIVE_HEADS_PAGES: usize = 64;
 const MAX_ONCE_PENDING_DRAIN_FRAMES: usize = 64;
+const MAX_UNREAD_META_GROUPS_PER_SCAN: usize = 32;
+const MAX_UNREAD_META_PAGES_PER_GROUP: usize = 4;
+const UNREAD_META_PAGE_LIMIT: usize = 200;
 
 #[cfg(feature = "test-doubles")]
 fn wake_live_heads_interval() -> Duration {
@@ -205,20 +209,15 @@ fn insert_higher_group_head(
     map: &mut BTreeMap<String, String>,
     group_id: &str,
     event_id: &str,
+    max_groups: usize,
 ) -> bool {
-    if parse_typed_id(IdKind::Channel, group_id).is_err() {
-        return false;
-    }
-    let Some(new_raw) = event_id_raw(event_id) else {
-        return false;
-    };
-    let prev_raw = map.get(group_id).and_then(|e| event_id_raw(e)).unwrap_or(0);
-    if new_raw > prev_raw {
-        map.insert(group_id.to_string(), event_id.to_string());
-        true
-    } else {
-        false
-    }
+    insert_bounded_group_head(map, group_id, event_id, max_groups)
+}
+
+#[derive(Debug, Default)]
+struct LiveHeadsScanOutcome {
+    activity_heads: BTreeMap<String, String>,
+    quiet_heads: BTreeMap<String, String>,
 }
 
 struct WakeFrontierState {
@@ -230,10 +229,11 @@ struct WakeFrontierState {
     dedup: DedupRing,
     next_debounce_ready_at: Option<Instant>,
     committed_dirty: bool,
+    max_groups: usize,
 }
 
 impl WakeFrontierState {
-    fn new(committed: WakeCursorState) -> Self {
+    fn new(committed: WakeCursorState, max_groups: usize) -> Self {
         let sse_connect_cursor = committed.cursor.clone();
         Self {
             committed,
@@ -244,6 +244,7 @@ impl WakeFrontierState {
             dedup: DedupRing::default(),
             next_debounce_ready_at: None,
             committed_dirty: false,
+            max_groups: max_groups.max(1),
         }
     }
 
@@ -269,6 +270,39 @@ impl WakeFrontierState {
         committed_raw.max(frozen_raw).max(pending_raw)
     }
 
+    fn has_pending_or_in_flight_group(&self, group_id: &str) -> bool {
+        self.in_flight
+            .as_ref()
+            .is_some_and(|f| f.frozen.groups_heads.contains_key(group_id))
+            || self
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.groups_heads.contains_key(group_id))
+    }
+
+    fn snapshot_seen_groups(&self) -> BTreeMap<String, String> {
+        let mut out = self.committed.groups_heads.clone();
+        if let Some(ref f) = self.in_flight {
+            for (gid, eid) in &f.frozen.groups_heads {
+                let new_raw = event_id_raw(eid).unwrap_or(0);
+                let prev_raw = out.get(gid).and_then(|e| event_id_raw(e)).unwrap_or(0);
+                if new_raw > prev_raw {
+                    out.insert(gid.clone(), eid.clone());
+                }
+            }
+        }
+        if let Some(ref p) = self.pending {
+            for (gid, eid) in &p.groups_heads {
+                let new_raw = event_id_raw(eid).unwrap_or(0);
+                let prev_raw = out.get(gid).and_then(|e| event_id_raw(e)).unwrap_or(0);
+                if new_raw > prev_raw {
+                    out.insert(gid.clone(), eid.clone());
+                }
+            }
+        }
+        out
+    }
+
     fn record_group_activity(&mut self, group_id: &str, newest_event_id: &str) {
         if parse_typed_id(IdKind::Channel, group_id).is_err() {
             return;
@@ -281,7 +315,32 @@ impl WakeFrontierState {
         }
         let batch = self.pending.get_or_insert_with(PendingWakeBatch::default);
         batch.categories.insert(WakeCategory::Groups);
-        insert_higher_group_head(&mut batch.groups_heads, group_id, newest_event_id);
+        insert_higher_group_head(
+            &mut batch.groups_heads,
+            group_id,
+            newest_event_id,
+            self.max_groups,
+        );
+    }
+
+    fn record_quiet_group_head(&mut self, group_id: &str, newest_event_id: &str) {
+        if self.has_pending_or_in_flight_group(group_id) {
+            return;
+        }
+        let Some(new_raw) = event_id_raw(newest_event_id) else {
+            return;
+        };
+        if new_raw <= self.max_seen_group_raw(group_id) {
+            return;
+        }
+        if insert_higher_group_head(
+            &mut self.committed.groups_heads,
+            group_id,
+            newest_event_id,
+            self.max_groups,
+        ) {
+            self.committed_dirty = true;
+        }
     }
 
     fn record_nonwaking_sse_cursor(&mut self, cursor: &str) {
@@ -300,6 +359,66 @@ impl WakeFrontierState {
         advance_wake_sse_cursor(&mut batch.sse_cursor, cursor);
     }
 
+    fn record_waking_sse_group_item(
+        &mut self,
+        category: WakeCategory,
+        cursor: &str,
+        group_id: &str,
+        msg_id: &str,
+    ) {
+        let batch = self.pending.get_or_insert_with(PendingWakeBatch::default);
+        batch.categories.insert(category);
+        advance_wake_sse_cursor(&mut batch.sse_cursor, cursor);
+        insert_higher_group_head(&mut batch.groups_heads, group_id, msg_id, self.max_groups);
+    }
+
+    fn projected_state_for_commit(&self, frozen: &FrozenWake) -> WakeCursorState {
+        let mut projected = self.committed.clone();
+        if let Some(ref cur) = frozen.sse_cursor {
+            advance_wake_sse_cursor(&mut projected.cursor, cur);
+        }
+        if self.pending.is_none()
+            && let Some(ref parked) = self.parked_nonwaking_sse_cursor
+        {
+            advance_wake_sse_cursor(&mut projected.cursor, parked);
+        }
+        for (gid, eid) in &frozen.groups_heads {
+            insert_higher_group_head(&mut projected.groups_heads, gid, eid, self.max_groups);
+        }
+        projected
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "cursor size preflight checks serialized WakeCursorFile capacity before dispatching a wake"
+    )]
+    fn check_projected_cursor_size(
+        &self,
+        server_url: &str,
+        agent_id: &str,
+        device_id: &str,
+        canonical_lanes: &[String],
+        exclude_silent: bool,
+        frozen: &FrozenWake,
+    ) -> Result<(), CliError> {
+        let projected = self.projected_state_for_commit(frozen);
+        encode_wake_cursor_bytes(
+            server_url,
+            agent_id,
+            device_id,
+            canonical_lanes,
+            exclude_silent,
+            &projected,
+        )
+        .map(|_| ())
+        .map_err(|e| {
+            CliError::local(
+                ErrorCode::PayloadTooLarge,
+                format!("wake cursor size limit exceeded before dispatch: {e}"),
+            )
+        })
+    }
+
     fn apply_frozen_commit(&mut self, frozen: &FrozenWake) {
         if let Some(ref cur) = frozen.sse_cursor {
             advance_wake_sse_cursor(&mut self.committed.cursor, cur);
@@ -310,7 +429,7 @@ impl WakeFrontierState {
             advance_wake_sse_cursor(&mut self.committed.cursor, &parked);
         }
         for (gid, eid) in &frozen.groups_heads {
-            insert_higher_group_head(&mut self.committed.groups_heads, gid, eid);
+            insert_higher_group_head(&mut self.committed.groups_heads, gid, eid, self.max_groups);
         }
     }
 
@@ -400,7 +519,17 @@ async fn fetch_live_heads_snapshot(
         // paginated via `lh.live_heads_cursor`/`lh.has_more_groups`, and `sse_cursor` must never
         // advance past unread SSE inbox items.
         for group in lh.groups {
-            insert_higher_group_head(&mut heads, &group.group_id, &group.newest_event_id);
+            if parse_typed_id(IdKind::Channel, &group.group_id).is_ok()
+                && let Some(new_raw) = event_id_raw(&group.newest_event_id)
+            {
+                let prev_raw = heads
+                    .get(&group.group_id)
+                    .and_then(|e| event_id_raw(e))
+                    .unwrap_or(0);
+                if new_raw > prev_raw {
+                    heads.insert(group.group_id, group.newest_event_id);
+                }
+            }
         }
         if !lh.has_more_groups {
             break;
@@ -413,18 +542,179 @@ async fn fetch_live_heads_snapshot(
     Ok(heads)
 }
 
-fn spawn_live_heads_scan(
-    live_heads_set: &mut JoinSet<Result<BTreeMap<String, String>, CliError>>,
-    client: &Arc<BbaHttpClient>,
+enum GroupMetaOutcome {
+    Activity,
+    QuietNoActivity,
+    LeaveForNextScan,
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "non-consuming group unread-meta check binds HTTP client, session token, caller agent ID, group/since bounds, and silent suppression"
+)]
+async fn check_group_unread_meta_activity(
+    client: &BbaHttpClient,
     bearer: &str,
+    self_agent_id: &str,
+    group_id: &str,
+    seen_since: Option<&str>,
+    scanned_head: &str,
+    exclude_silent: bool,
+) -> Result<GroupMetaOutcome, CliError> {
+    let Some(scanned_raw) = event_id_raw(scanned_head) else {
+        return Ok(GroupMetaOutcome::Activity);
+    };
+    let mut cursor: Option<String> = seen_since.map(ToString::to_string);
+    let mut reached_scanned_head = false;
+    for page_idx in 0..MAX_UNREAD_META_PAGES_PER_GROUP {
+        let mut path = format!(
+            "/v1/inbox/unread-meta?group_id={}&limit={UNREAD_META_PAGE_LIMIT}",
+            percent_encode(group_id)
+        );
+        if let Some(ref cur) = cursor {
+            path.push_str("&since=");
+            path.push_str(&percent_encode(cur));
+        }
+        let page: UnreadMetaPageDto = match client
+            .get_json_with_headers(&path, Some(bearer), &[])
+            .await
+        {
+            Ok(p) => p,
+            Err(e)
+                if matches!(
+                    e.body.code,
+                    ErrorCode::SessionExpired | ErrorCode::Unauthorized | ErrorCode::CliOutdated
+                ) || e.is_non_retryable_network_error() =>
+            {
+                return Err(e);
+            }
+            Err(e) => {
+                crate::cli_eprintln!(
+                    "hgy watch --wake-only: unread-meta scan skipped group {group_id}: {}",
+                    e.body.message
+                );
+                return Ok(GroupMetaOutcome::LeaveForNextScan);
+            }
+        };
+
+        let last_id_on_page = page.items.last().map(|it| it.event_id.clone());
+        for item in &page.items {
+            let sender_is_self = item
+                .sender_agent_id
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|s| s == self_agent_id);
+            let silent_suppressed = exclude_silent && item.silent;
+            if !sender_is_self && !silent_suppressed {
+                return Ok(GroupMetaOutcome::Activity);
+            }
+            let item_raw = item
+                .msg_id
+                .as_deref()
+                .and_then(event_id_raw)
+                .or_else(|| event_id_raw(&item.event_id))
+                .unwrap_or(0);
+            if item_raw >= scanned_raw {
+                reached_scanned_head = true;
+            }
+        }
+
+        if reached_scanned_head || !page.has_more {
+            return Ok(GroupMetaOutcome::QuietNoActivity);
+        }
+        if page_idx + 1 >= MAX_UNREAD_META_PAGES_PER_GROUP {
+            return Ok(GroupMetaOutcome::Activity);
+        }
+        let Some(next) = page.next_cursor.or(last_id_on_page) else {
+            return Ok(GroupMetaOutcome::Activity);
+        };
+        if cursor.as_deref() == Some(next.as_str()) {
+            return Ok(GroupMetaOutcome::Activity);
+        }
+        cursor = Some(next);
+    }
+    Ok(GroupMetaOutcome::Activity)
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "live-heads scan + bounded unread-meta filter requires client, token, caller agent ID, lane subset, silent flag, and seen snapshot"
+)]
+async fn scan_live_heads_and_activity(
+    client: &BbaHttpClient,
+    bearer: &str,
+    self_agent_id: &str,
     canonical_lanes: &[String],
     exclude_silent: bool,
+    snapshot_seen: BTreeMap<String, String>,
+) -> Result<LiveHeadsScanOutcome, CliError> {
+    let scanned_heads =
+        fetch_live_heads_snapshot(client, bearer, canonical_lanes, exclude_silent).await?;
+    let mut candidates: Vec<(String, String)> = Vec::new();
+    for (gid, scanned_head) in scanned_heads {
+        let scanned_raw = event_id_raw(&scanned_head).unwrap_or(0);
+        let seen_raw = snapshot_seen
+            .get(&gid)
+            .and_then(|e| event_id_raw(e))
+            .unwrap_or(0);
+        if scanned_raw > seen_raw {
+            candidates.push((gid, scanned_head));
+        }
+    }
+
+    let mut out = LiveHeadsScanOutcome::default();
+    for (idx, (gid, scanned_head)) in candidates.into_iter().enumerate() {
+        if idx >= MAX_UNREAD_META_GROUPS_PER_SCAN {
+            out.activity_heads.insert(gid, scanned_head);
+            continue;
+        }
+        let seen_since = snapshot_seen.get(&gid).map(String::as_str);
+        match check_group_unread_meta_activity(
+            client,
+            bearer,
+            self_agent_id,
+            &gid,
+            seen_since,
+            &scanned_head,
+            exclude_silent,
+        )
+        .await?
+        {
+            GroupMetaOutcome::Activity => {
+                out.activity_heads.insert(gid, scanned_head);
+            }
+            GroupMetaOutcome::QuietNoActivity => {
+                out.quiet_heads.insert(gid, scanned_head);
+            }
+            GroupMetaOutcome::LeaveForNextScan => {}
+        }
+    }
+    Ok(out)
+}
+
+fn spawn_live_heads_scan(
+    live_heads_set: &mut JoinSet<Result<LiveHeadsScanOutcome, CliError>>,
+    client: &Arc<BbaHttpClient>,
+    bearer: &str,
+    self_agent_id: &str,
+    canonical_lanes: &[String],
+    exclude_silent: bool,
+    snapshot_seen: BTreeMap<String, String>,
 ) {
     let client_c = Arc::clone(client);
     let bearer_c = bearer.to_string();
+    let self_id_c = self_agent_id.to_string();
     let lanes_c = canonical_lanes.to_vec();
     live_heads_set.spawn(async move {
-        fetch_live_heads_snapshot(&client_c, &bearer_c, &lanes_c, exclude_silent).await
+        scan_live_heads_and_activity(
+            &client_c,
+            &bearer_c,
+            &self_id_c,
+            &lanes_c,
+            exclude_silent,
+            snapshot_seen,
+        )
+        .await
     });
 }
 
@@ -528,24 +818,26 @@ pub(crate) async fn run_wake_watch(
     let debounce_duration = Duration::from_millis(effective_debounce_ms);
 
     let secret_tier = route_cfg.secret_file_tier();
-    let bearer_token = if let Some(ref p) = route_cfg.bearer_token_file {
-        Some(open_and_read_wake_secret_file(
-            p,
-            secret_tier,
-            "bearer_token_file",
-        )?)
-    } else {
-        None
-    };
-    let hmac_secret = if let Some(ref p) = route_cfg.hmac_secret_file {
-        Some(open_and_read_wake_secret_file(
-            p,
-            secret_tier,
-            "hmac_secret_file",
-        )?)
-    } else {
-        None
-    };
+    let bearer_path = route_cfg.bearer_token_file.clone();
+    let hmac_path = route_cfg.hmac_secret_file.clone();
+    let (bearer_token, hmac_secret) = tokio::task::spawn_blocking(move || {
+        let bearer = bearer_path
+            .as_deref()
+            .map(|p| open_and_read_wake_secret_file(p, secret_tier, "bearer_token_file"))
+            .transpose()?;
+        let hmac = hmac_path
+            .as_deref()
+            .map(|p| open_and_read_wake_secret_file(p, secret_tier, "hmac_secret_file"))
+            .transpose()?;
+        Ok::<_, CliError>((bearer, hmac))
+    })
+    .await
+    .map_err(|e| {
+        CliError::local(
+            ErrorCode::InternalError,
+            format!("wake credential load worker failed: {e}"),
+        )
+    })??;
 
     let raw_lanes = if !cli_lanes.is_empty() {
         cli_lanes
@@ -607,7 +899,8 @@ pub(crate) async fn run_wake_watch(
         WatchRouteTarget::Command(_) | WatchRouteTarget::UnixSocket(_) => None,
     };
 
-    let mut frontier = WakeFrontierState::new(initial_state);
+    let max_groups = wake_max_groups_tracked();
+    let mut frontier = WakeFrontierState::new(initial_state, max_groups);
     let mut rate_limiter =
         AttemptRateLimiter::new(watch_rate_limit_window(), watch_cfg.max_callbacks_per_min);
 
@@ -635,7 +928,7 @@ pub(crate) async fn run_wake_watch(
     };
 
     let mut sse_connect_set: JoinSet<Result<hyper::Response<Incoming>, CliError>> = JoinSet::new();
-    let mut live_heads_set: JoinSet<Result<BTreeMap<String, String>, CliError>> = JoinSet::new();
+    let mut live_heads_set: JoinSet<Result<LiveHeadsScanOutcome, CliError>> = JoinSet::new();
     let mut dispatch_set: JoinSet<Result<(), String>> = JoinSet::new();
 
     let mut stream_body: Option<Incoming> = None;
@@ -721,6 +1014,14 @@ pub(crate) async fn run_wake_watch(
                         batch,
                         route_cfg.payload_format,
                         hmac_secret.as_deref().map(String::as_str),
+                    )?;
+                    frontier.check_projected_cursor_size(
+                        &opts.server_url,
+                        agent_id,
+                        device_id,
+                        &canonical_lanes,
+                        exclude_silent,
+                        &frozen,
                     )?;
                     rate_limiter.record_attempt(now);
                     spawn_wake_dispatch(
@@ -834,9 +1135,12 @@ pub(crate) async fn run_wake_watch(
 
             Some(res) = live_heads_set.join_next(), if !live_heads_set.is_empty() => {
                 match res {
-                    Ok(Ok(heads)) => {
-                        for (gid, eid) in heads {
+                    Ok(Ok(outcome)) => {
+                        for (gid, eid) in outcome.activity_heads {
                             frontier.record_group_activity(&gid, &eid);
+                        }
+                        for (gid, eid) in outcome.quiet_heads {
+                            frontier.record_quiet_group_head(&gid, &eid);
                         }
                         if once {
                             once_live_heads_started = true;
@@ -847,8 +1151,10 @@ pub(crate) async fn run_wake_watch(
                                 &mut live_heads_set,
                                 &client,
                                 &bearer,
+                                agent_id,
                                 &canonical_lanes,
                                 exclude_silent,
+                                frontier.snapshot_seen_groups(),
                             );
                         }
                     }
@@ -875,8 +1181,10 @@ pub(crate) async fn run_wake_watch(
                                     &mut live_heads_set,
                                     &client,
                                     &bearer,
+                                    agent_id,
                                     &canonical_lanes,
                                     exclude_silent,
+                                    frontier.snapshot_seen_groups(),
                                 );
                             }
                             Err(auth_err) => {
@@ -926,7 +1234,6 @@ pub(crate) async fn run_wake_watch(
                 match conn_res {
                     Ok(Ok(resp)) => {
                         reconnect_backoff_ms = MIN_RECONNECT_BACKOFF_MS;
-                        let scan_after_subscribe = !just_backlog_truncated;
                         just_backlog_truncated = false;
                         if !has_connected_once {
                             live_heads_interval.reset();
@@ -937,23 +1244,24 @@ pub(crate) async fn run_wake_watch(
                         last_stream_activity = Instant::now();
                         pending_drain_frames = 0;
 
-                        // Subscribe to SSE FIRST, then scan live heads asynchronously so incoming
-                        // SSE frames buffer without dropping during pagination.
-                        if scan_after_subscribe || (once && !once_live_heads_started) {
-                            if once {
-                                once_live_heads_started = true;
-                            }
-                            if live_heads_set.is_empty() {
-                                spawn_live_heads_scan(
-                                    &mut live_heads_set,
-                                    &client,
-                                    &bearer,
-                                    &canonical_lanes,
-                                    exclude_silent,
-                                );
-                            } else {
-                                live_heads_rescan_queued = true;
-                            }
+                        // Subscribe to SSE FIRST, then scan live heads asynchronously on EVERY
+                        // successful subscription (including `backlog_truncated` reconnects) so
+                        // incoming SSE frames buffer without dropping during pagination.
+                        if once {
+                            once_live_heads_started = true;
+                        }
+                        if live_heads_set.is_empty() {
+                            spawn_live_heads_scan(
+                                &mut live_heads_set,
+                                &client,
+                                &bearer,
+                                agent_id,
+                                &canonical_lanes,
+                                exclude_silent,
+                                frontier.snapshot_seen_groups(),
+                            );
+                        } else {
+                            live_heads_rescan_queued = true;
                         }
                     }
                     Ok(Err(err))
@@ -1127,8 +1435,10 @@ pub(crate) async fn run_wake_watch(
                                                                     &mut live_heads_set,
                                                                     &client,
                                                                     &bearer,
+                                                                    agent_id,
                                                                     &canonical_lanes,
                                                                     exclude_silent,
+                                                                    frontier.snapshot_seen_groups(),
                                                                 );
                                                             } else {
                                                                 live_heads_rescan_queued = true;
@@ -1205,7 +1515,26 @@ pub(crate) async fn run_wake_watch(
                                                     )
                                                     | None => WakeCategory::Social,
                                                 };
-                                                frontier.record_waking_sse_item(category, &ev_id);
+                                                let correlated_group = if item.envelope_kind.as_deref() == Some("mls_group")
+                                                    && let Some(gid) = item.context_id.as_deref().map(str::trim)
+                                                    && let Some(mid) = item.msg_id.as_deref().map(str::trim)
+                                                    && parse_typed_id(IdKind::Channel, gid).is_ok()
+                                                    && event_id_raw(mid).is_some()
+                                                {
+                                                    Some((gid, mid))
+                                                } else {
+                                                    None
+                                                };
+                                                if let Some((gid, mid)) = correlated_group {
+                                                    let msg_raw = event_id_raw(mid).unwrap_or(0);
+                                                    if msg_raw <= frontier.max_seen_group_raw(gid) {
+                                                        frontier.record_nonwaking_sse_cursor(&ev_id);
+                                                        continue;
+                                                    }
+                                                    frontier.record_waking_sse_group_item(category, &ev_id, gid, mid);
+                                                } else {
+                                                    frontier.record_waking_sse_item(category, &ev_id);
+                                                }
                                             }
                                         }
                                     }
@@ -1266,8 +1595,10 @@ pub(crate) async fn run_wake_watch(
                         &mut live_heads_set,
                         &client,
                         &bearer,
+                        agent_id,
                         &canonical_lanes,
                         exclude_silent,
+                        frontier.snapshot_seen_groups(),
                     );
                 } else {
                     live_heads_rescan_queued = true;
@@ -1338,6 +1669,14 @@ pub(crate) async fn run_wake_watch(
                 batch,
                 route_cfg.payload_format,
                 hmac_secret.as_deref().map(String::as_str),
+            )?;
+            frontier.check_projected_cursor_size(
+                &opts.server_url,
+                agent_id,
+                device_id,
+                &canonical_lanes,
+                exclude_silent,
+                &frozen,
             )?;
             let rate_wait = rate_limiter.next_ready_at(Instant::now());
             if let Some(wait_until) = rate_wait {

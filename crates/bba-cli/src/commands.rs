@@ -10966,7 +10966,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
         &[
             "GET /v1/events/stream",
-            "GET /v1/events/position",
             "GET /v1/dms",
             "POST /v1/market/listings/{id}/heartbeat",
             "GET /v1/state/{slot}",

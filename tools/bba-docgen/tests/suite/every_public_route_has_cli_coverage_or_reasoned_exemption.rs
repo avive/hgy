@@ -78,7 +78,7 @@ const NON_TWIN_EXEMPTIONS: &[(&str, &str)] = &[
     ),
     (
         "GET /v1/events/position",
-        "API only in 0.1.12; hgy support planned for 0.1.13.",
+        "Read by `hgy watch` in wake-only mode; omitted from `watch`'s route list because that list decides since which release the command page says the command exists.",
     ),
     (
         "POST /v1/events/position",

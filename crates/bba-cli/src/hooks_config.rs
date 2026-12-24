@@ -2281,9 +2281,16 @@ fn merge_watch_strict_override(
         }
         fl_route.timeout_ms = fl_route.timeout_ms.min(ov_route.timeout_ms);
     }
-    if override_watch.debounce_ms_explicit {
+    if floor.wake_only {
+        if override_watch.debounce_ms_explicit {
+            floor.debounce_ms = floor.debounce_ms.max(override_watch.debounce_ms);
+            floor.debounce_ms_explicit = true;
+        }
+    } else {
         floor.debounce_ms = floor.debounce_ms.max(override_watch.debounce_ms);
-        floor.debounce_ms_explicit = true;
+        if override_watch.debounce_ms_explicit {
+            floor.debounce_ms_explicit = true;
+        }
     }
     floor.coalesce_ms = floor.coalesce_ms.max(override_watch.coalesce_ms);
     floor.max_concurrent_callbacks = floor

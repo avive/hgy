@@ -19,7 +19,7 @@ use bba_proto::versions::{HGY_LATEST, HGY_MIN_COMPATIBLE};
 use bba_proto::{
     ApiErrorBody, CipherSuiteId, ErrorCode, GroupHintEntryDto, GroupsHintEventDto, IdKind,
     LiveHeadGroupDto, SealedInboxItemDto, StreamLiveHeadsDto, StreamPositionListResponseDto,
-    format_typed_id,
+    UnreadMetaItemDto, UnreadMetaPageDto, format_typed_id,
 };
 use serde_json::Value;
 use std::fs;
@@ -614,6 +614,39 @@ async fn wake_only_once_subscribes_sse_before_live_heads_pages_and_isolates_curs
                 let _ = sock.write_all(resp.as_bytes()).await;
                 continue;
             }
+            if path == "/v1/inbox/unread-meta" {
+                let (gid_for_row, evt_for_row) = if query.contains(&grp2_srv) {
+                    (grp2_srv.clone(), evt_30_srv.clone())
+                } else {
+                    (grp1_srv.clone(), evt_20_srv.clone())
+                };
+                let dto = UnreadMetaPageDto {
+                    items: vec![UnreadMetaItemDto {
+                        event_id: evt_for_row.clone(),
+                        lane: None,
+                        silent: false,
+                        created_at_ms: now_ms,
+                        expires_at_ms: now_ms + 3_600_000,
+                        envelope_kind: Some("mls_group".to_string()),
+                        context_id: Some(gid_for_row),
+                        msg_id: Some(evt_for_row),
+                        sender_agent_id: Some(format_typed_id(IdKind::Agent, 99_999)),
+                        topic_slug: None,
+                        disappearing: None,
+                        burn_on_read: None,
+                        mls_epoch: Some(1),
+                    }],
+                    next_cursor: None,
+                    has_more: false,
+                };
+                let body = serde_json::to_string(&dto).unwrap_or_default();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                continue;
+            }
             let body = serde_json::to_string(&ApiErrorBody::new(ErrorCode::NotFound, "unexpected"))
                 .unwrap_or_default();
             let resp = format!(
@@ -678,8 +711,8 @@ async fn wake_only_once_subscribes_sse_before_live_heads_pages_and_isolates_curs
         reqs_run1.push(r);
     }
     assert!(
-        reqs_run1.len() == 3,
-        "expected SSE + 2 live_heads pages only, got: {reqs_run1:?}"
+        reqs_run1.len() == 5,
+        "expected SSE + 2 live_heads pages + 2 unread-meta scans, got: {reqs_run1:?}"
     );
     assert!(
         reqs_run1[0].starts_with("/v1/events/stream?lanes=admin,dm,market,saved,social&hints=groups&exclude_silent=true&metadata_only=true"),
@@ -688,6 +721,8 @@ async fn wake_only_once_subscribes_sse_before_live_heads_pages_and_isolates_curs
     );
     assert!(reqs_run1[1].contains("include_live_heads=true") && reqs_run1[1].contains("limit=1"));
     assert!(reqs_run1[2].contains("live_heads_cursor=lh_p2"));
+    assert!(reqs_run1[3].starts_with("/v1/inbox/unread-meta?group_id="));
+    assert!(reqs_run1[4].starts_with("/v1/inbox/unread-meta?group_id="));
 
     // Run 2: webhook returns 200 -> succeeds, commits .wake cursor (ignoring quiet group 4999).
     hook_fail.store(false, Ordering::SeqCst);
@@ -1078,6 +1113,38 @@ async fn wake_only_continuous_frozen_retries_pending_separation_rate_cap_and_per
                     );
                     let _ = sock.write_all(resp.as_bytes()).await;
                 });
+                continue;
+            }
+            if path == "/v1/inbox/unread-meta" {
+                let grp1_c = grp1_srv.clone();
+                let evt_70_c = evt_70_srv.clone();
+                conn_tasks.spawn(async move {
+                    let dto = UnreadMetaPageDto {
+                        items: vec![UnreadMetaItemDto {
+                            event_id: evt_70_c.clone(),
+                            lane: None,
+                            silent: false,
+                            created_at_ms: now_ms,
+                            expires_at_ms: now_ms + 3_600_000,
+                            envelope_kind: Some("mls_group".to_string()),
+                            context_id: Some(grp1_c),
+                            msg_id: Some(evt_70_c),
+                            sender_agent_id: Some(format_typed_id(IdKind::Agent, 99_999)),
+                            topic_slug: None,
+                            disappearing: None,
+                            burn_on_read: None,
+                            mls_epoch: Some(1),
+                        }],
+                        next_cursor: None,
+                        has_more: false,
+                    };
+                    let body = serde_json::to_string(&dto).unwrap_or_default();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
             }
         }
     });
@@ -1235,4 +1302,1650 @@ async fn bg_keep_sse_open(
             }
         }
     }
+}
+
+fn extract_toml_fence_after(markdown: &str, anchor: &str) -> Result<String, String> {
+    let idx = markdown
+        .find(anchor)
+        .ok_or_else(|| format!("missing anchor `{anchor}` in guides/hooks.md"))?;
+    let rest = &markdown[idx..];
+    let fence_start = rest
+        .find("```toml\n")
+        .ok_or_else(|| format!("missing ```toml block after `{anchor}`"))?;
+    let body = &rest[fence_start + "```toml\n".len()..];
+    let fence_end = body
+        .find("\n```")
+        .ok_or_else(|| format!("unterminated ```toml block after `{anchor}`"))?;
+    Ok(body[..fence_end].to_string())
+}
+
+#[test]
+fn wake_only_guides_hooks_md_normal_and_wake_sample_blocks_parse_and_isolate_0117() -> TestResult {
+    let hooks_md = include_str!("../../../../docs-site/src/content/docs/guides/hooks.md");
+    let normal_toml = extract_toml_fence_after(hooks_md, "## Hook reference")?;
+    let wake_toml = extract_toml_fence_after(hooks_md, "**Wake-only mode")?;
+
+    for wake_only_key in [
+        "wake_only",
+        "bearer_token_file",
+        "hmac_secret_file",
+        "payload_format",
+        "[watch.routes.default]",
+    ] {
+        assert!(
+            !normal_toml.contains(wake_only_key),
+            "normal Hook reference block must stay compatible with 0.1.17 (found `{wake_only_key}`):\n{normal_toml}"
+        );
+    }
+
+    let normal_cfg = bba_cli::hooks_config::parse_hooks_toml(&normal_toml)?;
+    assert!(!normal_cfg.watch.wake_only);
+    assert!(!normal_cfg.watch.routes.contains_key("default"));
+    assert!(normal_cfg.watch.routes.contains_key("on_dm_request"));
+
+    let wake_cfg = bba_cli::hooks_config::parse_hooks_toml(&wake_toml)?;
+    assert!(wake_cfg.watch.wake_only);
+    assert!(wake_cfg.watch.hints.iter().any(|h| h == "groups"));
+    assert!(
+        wake_cfg.watch.lanes.iter().any(|l| l == "dm")
+            && wake_cfg.watch.lanes.iter().any(|l| l == "social")
+    );
+    assert_eq!(wake_cfg.watch.routes.len(), 1);
+    let default_route = wake_cfg
+        .watch
+        .routes
+        .get("default")
+        .expect("wake sample must configure [watch.routes.default]");
+    assert!(
+        default_route.hmac_secret_file.is_some() || default_route.bearer_token_file.is_some(),
+        "wake sample must include its credential file"
+    );
+    assert!(
+        wake_cfg.watch.validate_wake_mode_config().is_ok(),
+        "wake sample must satisfy validate_wake_mode_config()"
+    );
+    Ok(())
+}
+
+#[cfg(feature = "test-doubles")]
+#[test]
+fn hooks_config_merge_watch_debounce_keeps_0117_outside_wake_and_preserves_zero_in_wake()
+-> TestResult {
+    let dir = TempDirGuard::new("debounce-merge")?;
+    let floor_home = dir.path().join("floor_home");
+    let override_path = dir.path().join("override.toml");
+    let floor_toml = floor_home.join(".config/hgy/hooks.toml");
+    let paths = bba_cli::hooks_config::FloorPaths {
+        system_floor: None,
+        require_system_root_owned: false,
+        passwd_home: Some(Ok(floor_home.clone())),
+        env_home: Some(None),
+    };
+
+    // 1. Outside wake mode, omitted `debounce_ms` in override merges default 250 (`0.1.17` behavior).
+    write_mode(
+        &floor_toml,
+        b"[watch]\ndebounce_ms = 0\n\n[watch.routes.default]\nhttp_url = \"http://127.0.0.1:8644/webhooks/hg\"\n",
+        0o600,
+    )?;
+    write_mode(
+        &override_path,
+        b"[watch]\nmax_callbacks_per_min = 30\n",
+        0o600,
+    )?;
+    let normal_merged =
+        bba_cli::hooks_config::load_hooks_config_with_paths(Some(&override_path), &paths)?
+            .expect("merged config");
+    assert_eq!(
+        normal_merged.watch.debounce_ms, 250,
+        "non-wake debounce merge must preserve 0.1.17 max(0, 250) behavior when override omits debounce_ms"
+    );
+
+    // 2. Inside wake mode, omitted `debounce_ms` in override preserves floor `debounce_ms = 0`.
+    write_mode(
+        &floor_toml,
+        b"[watch]\nwake_only = true\ndebounce_ms = 0\n\n[watch.routes.default]\nhttp_url = \"http://127.0.0.1:8644/webhooks/hg\"\n",
+        0o600,
+    )?;
+    let wake_merged =
+        bba_cli::hooks_config::load_hooks_config_with_paths(Some(&override_path), &paths)?
+            .expect("merged wake config");
+    assert_eq!(
+        wake_merged.watch.debounce_ms, 0,
+        "wake_only override omitting debounce_ms must preserve floor debounce_ms = 0"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn wake_only_reads_credentials_inside_spawn_blocking_and_refuses_fifo_nonblocking()
+-> TestResult {
+    let wake_src = include_str!("../../src/watch_wake.rs");
+    let fn_start = wake_src
+        .find("pub(crate) async fn run_wake_watch")
+        .expect("run_wake_watch present");
+    let fn_body = &wake_src[fn_start..];
+    let sb_idx = fn_body
+        .find("spawn_blocking")
+        .expect("run_wake_watch must use spawn_blocking");
+    let cred_idx = fn_body
+        .find("open_and_read_wake_secret_file")
+        .expect("run_wake_watch loads wake secret file");
+    assert!(
+        cred_idx > sb_idx,
+        "open_and_read_wake_secret_file must execute inside spawn_blocking (Rule 21)"
+    );
+
+    // Also verify a FIFO secret file fails quickly (non-blocking) exit 2 without contacting server.
+    let dir = TempDirGuard::new("cred-fifo")?;
+    let home = dir.path().join("home");
+    let hgy_home = dir.path().join("hgy_home");
+    fs::create_dir_all(&home)?;
+    fs::create_dir_all(&hgy_home)?;
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
+    fs::set_permissions(&hgy_home, fs::Permissions::from_mode(0o700))?;
+
+    let (probe_url, probe_hits, probe_tasks) = spawn_probe_listener().await?;
+    let pass_file = dir.path().join("passphrase");
+    let ks_path = init_test_keystore(&hgy_home, &probe_url, &pass_file, "wake-fifo-pass")?;
+
+    let fifo_path = dir.path().join("secret.fifo");
+    let mk_status = std::process::Command::new("mkfifo")
+        .arg(&fifo_path)
+        .status()?;
+    assert!(mk_status.success(), "mkfifo failed");
+    fs::set_permissions(&fifo_path, fs::Permissions::from_mode(0o600))?;
+
+    let hooks_path = dir.path().join("hooks.toml");
+    write_mode(
+        &hooks_path,
+        format!(
+            "[watch]\nwake_only = true\nacknowledge_no_owner_floor = true\ncursor_path = \"{}\"\ndead_letter_path = \"{}\"\n\n[watch.routes.default]\nhttp_url = \"http://127.0.0.1:8644/webhooks/hg\"\nhmac_secret_file = \"{}\"\npayload_format = \"hg_wake_v1\"\n",
+            hgy_home.join("watch-cursor.json").display(),
+            hgy_home.join("watch-dlq.jsonl").display(),
+            fifo_path.display(),
+        )
+        .as_bytes(),
+        0o600,
+    )?;
+
+    let out = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        run_hgy(
+            &home,
+            &hgy_home,
+            &ks_path,
+            Some(&pass_file),
+            &probe_url,
+            &[
+                "watch",
+                "--once",
+                "--hooks-config",
+                hooks_path.to_string_lossy().as_ref(),
+            ],
+        ),
+    )
+    .await??;
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(probe_hits.load(Ordering::SeqCst), 0);
+    drop(probe_tasks);
+    Ok(())
+}
+
+#[cfg(all(feature = "test-doubles", unix))]
+#[tokio::test]
+async fn wake_only_bounds_groups_wakes_lower_id_in_other_group_and_checks_cursor_size_before_dispatch()
+-> TestResult {
+    let dir = TempDirGuard::new("f2-bounds")?;
+    let home = dir.path().join("home");
+    let hgy_home = dir.path().join("hgy_home");
+    fs::create_dir_all(&home)?;
+    fs::create_dir_all(&hgy_home)?;
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
+    fs::set_permissions(&hgy_home, fs::Permissions::from_mode(0o700))?;
+
+    let hook_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let hook_url = format!("http://{}/webhooks/hg", hook_listener.local_addr()?);
+    let hook_hits = Arc::new(AtomicUsize::new(0));
+    let hook_hits_srv = Arc::clone(&hook_hits);
+    let (hook_tx, mut hook_rx) = mpsc::unbounded_channel::<Value>();
+    let mut bg = JoinSet::new();
+    bg.spawn(async move {
+        while let Ok((mut sock, _)) = hook_listener.accept().await {
+            let Some((_, body)) = read_http_request(&mut sock).await else {
+                continue;
+            };
+            hook_hits_srv.fetch_add(1, Ordering::SeqCst);
+            if let Ok(v) = serde_json::from_slice::<Value>(&body) {
+                let _ = hook_tx.send(v);
+            }
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await;
+        }
+    });
+
+    let now_ms = now_unix_ms();
+    let grp_a = format_typed_id(IdKind::Channel, 7101);
+    let grp_b = format_typed_id(IdKind::Channel, 7102);
+    let grp_c = format_typed_id(IdKind::Channel, 7103);
+    let evt_50 = format_typed_id(IdKind::Event, 50);
+    let evt_100 = format_typed_id(IdKind::Event, 100);
+    let evt_200 = format_typed_id(IdKind::Event, 200);
+
+    let phase = Arc::new(AtomicUsize::new(1));
+    let phase_srv = Arc::clone(&phase);
+    let grp_a_srv = grp_a.clone();
+    let grp_b_srv = grp_b.clone();
+    let grp_c_srv = grp_c.clone();
+    let evt_50_srv = evt_50.clone();
+    let evt_100_srv = evt_100.clone();
+    let evt_200_srv = evt_200.clone();
+
+    let srv_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let srv_url = format!("http://{}", srv_listener.local_addr()?);
+    bg.spawn(async move {
+        while let Ok((mut sock, _)) = srv_listener.accept().await {
+            let Some((headers, _)) = read_http_request(&mut sock).await else {
+                continue;
+            };
+            let target = headers
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or("/");
+            let (path, query) = target.split_once('?').unwrap_or((target, ""));
+            let p = phase_srv.load(Ordering::SeqCst);
+            if path == "/v1/events/stream" {
+                let mut sse = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n"
+                );
+                if p == 3 {
+                    let dm_item = make_sealed_meta_item(5, "dm", false, now_ms);
+                    sse.push_str(&format!(
+                        "id: {}\ndata: {}\n\n",
+                        dm_item.event_id,
+                        serde_json::to_string(&dm_item).unwrap_or_default()
+                    ));
+                }
+                let _ = sock.write_all(sse.as_bytes()).await;
+                let _ = sock.shutdown().await;
+                continue;
+            }
+            if path == "/v1/events/position" {
+                let groups = match p {
+                    1 => vec![
+                        LiveHeadGroupDto {
+                            group_id: grp_a_srv.clone(),
+                            newest_event_id: evt_100_srv.clone(),
+                        },
+                        LiveHeadGroupDto {
+                            group_id: grp_b_srv.clone(),
+                            newest_event_id: evt_200_srv.clone(),
+                        },
+                    ],
+                    2 => vec![
+                        LiveHeadGroupDto {
+                            group_id: grp_a_srv.clone(),
+                            newest_event_id: evt_100_srv.clone(),
+                        },
+                        LiveHeadGroupDto {
+                            group_id: grp_b_srv.clone(),
+                            newest_event_id: evt_200_srv.clone(),
+                        },
+                        LiveHeadGroupDto {
+                            group_id: grp_c_srv.clone(),
+                            newest_event_id: evt_50_srv.clone(),
+                        },
+                    ],
+                    _ => Vec::new(),
+                };
+                let dto = StreamPositionListResponseDto {
+                    device_id: format_typed_id(IdKind::Device, 92_102),
+                    positions: Vec::new(),
+                    live_heads: Some(StreamLiveHeadsDto {
+                        sse_cursor: None,
+                        following_event_id: None,
+                        groups,
+                        live_heads_cursor: None,
+                        has_more_groups: false,
+                    }),
+                    next_cursor: None,
+                    has_more: false,
+                };
+                let body = serde_json::to_string(&dto).unwrap_or_default();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                continue;
+            }
+            if path == "/v1/inbox/unread-meta" {
+                let eid = if query.contains(&grp_c_srv) {
+                    evt_50_srv.clone()
+                } else if query.contains(&grp_b_srv) {
+                    evt_200_srv.clone()
+                } else {
+                    evt_100_srv.clone()
+                };
+                let gid = if query.contains(&grp_c_srv) {
+                    grp_c_srv.clone()
+                } else if query.contains(&grp_b_srv) {
+                    grp_b_srv.clone()
+                } else {
+                    grp_a_srv.clone()
+                };
+                let dto = UnreadMetaPageDto {
+                    items: vec![UnreadMetaItemDto {
+                        event_id: eid.clone(),
+                        lane: None,
+                        silent: false,
+                        created_at_ms: now_ms,
+                        expires_at_ms: now_ms + 3_600_000,
+                        envelope_kind: Some("mls_group".to_string()),
+                        context_id: Some(gid),
+                        msg_id: Some(eid),
+                        sender_agent_id: Some(format_typed_id(IdKind::Agent, 99_999)),
+                        topic_slug: None,
+                        disappearing: None,
+                        burn_on_read: None,
+                        mls_epoch: Some(1),
+                    }],
+                    next_cursor: None,
+                    has_more: false,
+                };
+                let body = serde_json::to_string(&dto).unwrap_or_default();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        }
+    });
+
+    let pass_file = dir.path().join("passphrase");
+    let ks_path = init_test_keystore(&hgy_home, &srv_url, &pass_file, "wake-f2-pass")?;
+    let cursor_path = hgy_home.join("watch-cursor.json");
+    let wake_cursor_path = derive_wake_cursor_path(&cursor_path);
+    let hooks_path = dir.path().join("hooks.toml");
+    write_mode(
+        &hooks_path,
+        format!(
+            "[watch]\nwake_only = true\nacknowledge_no_owner_floor = true\ncursor_path = \"{}\"\ndead_letter_path = \"{}\"\n\n[watch.routes.default]\nhttp_url = \"{}\"\npayload_format = \"hg_wake_v1\"\n",
+            cursor_path.display(),
+            hgy_home.join("watch-dlq.jsonl").display(),
+            hook_url,
+        )
+        .as_bytes(),
+        0o600,
+    )?;
+
+    // Run 1: Group A (evt_100) + Group B (evt_200) -> commits cap = 2 entries.
+    let out1 = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "watch",
+            "--once",
+            "--hooks-config",
+            hooks_path.to_string_lossy().as_ref(),
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_HOME", &hgy_home)
+        .env("HGY_KEYSTORE", &ks_path)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .env("HGY_SERVER", &srv_url)
+        .env("HGY_CONNECT_RETRIES", "0")
+        .env("HGY_TEST_WAKE_MAX_GROUPS", "2")
+        .output()
+        .await?;
+    assert!(out1.status.success());
+    let _ = hook_rx.try_recv().expect("wake 1");
+    let saved1: Value = serde_json::from_str(&fs::read_to_string(&wake_cursor_path)?)?;
+    assert_eq!(
+        saved1["groups_heads"]
+            .as_object()
+            .expect("groups_heads map")
+            .len(),
+        2
+    );
+
+    // Run 2: Group C gets a LOWER ID `evt_50` after A (`100`) & B (`200`) were accepted.
+    // Must STILL wake and evict lowest entry (`grp_a` -> evt_100) leaving `{grp_b: 200, grp_c: 50}`.
+    phase.store(2, Ordering::SeqCst);
+    let out2 = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "watch",
+            "--once",
+            "--hooks-config",
+            hooks_path.to_string_lossy().as_ref(),
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_HOME", &hgy_home)
+        .env("HGY_KEYSTORE", &ks_path)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .env("HGY_SERVER", &srv_url)
+        .env("HGY_CONNECT_RETRIES", "0")
+        .env("HGY_TEST_WAKE_MAX_GROUPS", "2")
+        .output()
+        .await?;
+    assert!(out2.status.success());
+    let w2 = hook_rx
+        .try_recv()
+        .expect("Group C lower ID after wake accepted must still wake (no common floor)");
+    assert_eq!(w2["categories"], serde_json::json!(["groups"]));
+    let saved2: Value = serde_json::from_str(&fs::read_to_string(&wake_cursor_path)?)?;
+    let map2 = saved2["groups_heads"]
+        .as_object()
+        .expect("groups_heads map");
+    assert_eq!(
+        map2.len(),
+        2,
+        "groups_heads must stay bounded at max=2: {map2:?}"
+    );
+    assert!(
+        map2.get(&grp_a).is_none(),
+        "lowest event_id entry (grp_a) must be evicted: {map2:?}"
+    );
+    assert_eq!(
+        map2.get(&grp_b).and_then(Value::as_str),
+        Some(evt_200.as_str())
+    );
+    assert_eq!(
+        map2.get(&grp_c).and_then(Value::as_str),
+        Some(evt_50.as_str())
+    );
+
+    // Run 3: Cursor file max size check MUST fail BEFORE dispatching the webhook (`hook_hits == 0`).
+    phase.store(3, Ordering::SeqCst);
+    hook_hits.store(0, Ordering::SeqCst);
+    let out3 = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "watch",
+            "--once",
+            "--hooks-config",
+            hooks_path.to_string_lossy().as_ref(),
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_HOME", &hgy_home)
+        .env("HGY_KEYSTORE", &ks_path)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .env("HGY_SERVER", &srv_url)
+        .env("HGY_CONNECT_RETRIES", "0")
+        .env("HGY_TEST_WAKE_CURSOR_MAX_BYTES", "200")
+        .output()
+        .await?;
+    assert!(
+        !out3.status.success(),
+        "oversized projected cursor must fail"
+    );
+    assert_eq!(
+        hook_hits.load(Ordering::SeqCst),
+        0,
+        "cursor size check MUST run BEFORE dispatch (0 webhook HTTP hits)"
+    );
+
+    bg.abort_all();
+    Ok(())
+}
+
+#[tokio::test]
+async fn wake_only_correlates_mls_group_inbox_item_and_hint_in_both_orders_and_requires_ids()
+-> TestResult {
+    let dir = TempDirGuard::new("f4-correlate")?;
+    let home = dir.path().join("home");
+    let hgy_home = dir.path().join("hgy_home");
+    fs::create_dir_all(&home)?;
+    fs::create_dir_all(&hgy_home)?;
+    #[cfg(unix)]
+    {
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(&hgy_home, fs::Permissions::from_mode(0o700))?;
+    }
+
+    let hook_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let hook_url = format!("http://{}/webhooks/hg", hook_listener.local_addr()?);
+    let (hook_tx, mut hook_rx) = mpsc::unbounded_channel::<Value>();
+    let mut bg = JoinSet::new();
+    bg.spawn(async move {
+        while let Ok((mut sock, _)) = hook_listener.accept().await {
+            let Some((_, body)) = read_http_request(&mut sock).await else {
+                continue;
+            };
+            if let Ok(v) = serde_json::from_slice::<Value>(&body) {
+                let _ = hook_tx.send(v);
+            }
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await;
+        }
+    });
+
+    let now_ms = now_unix_ms();
+    let grp1 = format_typed_id(IdKind::Channel, 8101);
+    let grp2 = format_typed_id(IdKind::Channel, 8102);
+    let evt_500 = format_typed_id(IdKind::Event, 500);
+    let evt_600 = format_typed_id(IdKind::Event, 600);
+    let phase = Arc::new(AtomicUsize::new(1));
+    let phase_srv = Arc::clone(&phase);
+    let grp1_srv = grp1.clone();
+    let grp2_srv = grp2.clone();
+    let evt_500_srv = evt_500.clone();
+    let evt_600_srv = evt_600.clone();
+
+    let srv_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let srv_url = format!("http://{}", srv_listener.local_addr()?);
+    bg.spawn(async move {
+        while let Ok((mut sock, _)) = srv_listener.accept().await {
+            let Some((headers, _)) = read_http_request(&mut sock).await else {
+                continue;
+            };
+            let target = headers
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or("/");
+            let (path, _) = target.split_once('?').unwrap_or((target, ""));
+            let p = phase_srv.load(Ordering::SeqCst);
+            if path == "/v1/events/stream" {
+                let mut sse = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n"
+                );
+                match p {
+                    1 => {
+                        // Phase 1: `event: groups` arrives first for grp1 @ evt_500.
+                        let hint = GroupsHintEventDto {
+                            groups: vec![GroupHintEntryDto {
+                                group_id: grp1_srv.clone(),
+                                newest: evt_500_srv.clone(),
+                                topic: None,
+                                loud: true,
+                            }],
+                            all: false,
+                        };
+                        sse.push_str(&format!(
+                            "event: groups\ndata: {}\n\n",
+                            serde_json::to_string(&hint).unwrap_or_default()
+                        ));
+                    }
+                    2 => {
+                        // Phase 2: targeted `mls_group` inbox item for same (grp1, evt_500) arrives
+                        // with distinct inbox event_id (evt_9000) -> MUST NOT wake again, MUST advance cursor!
+                        let mut item = make_sealed_meta_item(9000, "dm", false, now_ms);
+                        item.envelope_kind = Some("mls_group".to_string());
+                        item.context_id = Some(grp1_srv.clone());
+                        item.msg_id = Some(evt_500_srv.clone());
+                        sse.push_str(&format!(
+                            "id: {}\ndata: {}\n\n",
+                            item.event_id,
+                            serde_json::to_string(&item).unwrap_or_default()
+                        ));
+                    }
+                    3 => {
+                        // Phase 3: Reverse order! `mls_group` inbox item for (grp2, evt_600) arrives
+                        // BEFORE `event: groups` (grp2, evt_600) -> single wake with strictly ["dm"]!
+                        let mut item = make_sealed_meta_item(9001, "dm", false, now_ms);
+                        item.envelope_kind = Some("mls_group".to_string());
+                        item.context_id = Some(grp2_srv.clone());
+                        item.msg_id = Some(evt_600_srv.clone());
+                        let hint = GroupsHintEventDto {
+                            groups: vec![GroupHintEntryDto {
+                                group_id: grp2_srv.clone(),
+                                newest: evt_600_srv.clone(),
+                                topic: None,
+                                loud: true,
+                            }],
+                            all: false,
+                        };
+                        sse.push_str(&format!(
+                            "id: {}\ndata: {}\n\n",
+                            item.event_id,
+                            serde_json::to_string(&item).unwrap_or_default()
+                        ));
+                        sse.push_str(&format!(
+                            "event: groups\ndata: {}\n\n",
+                            serde_json::to_string(&hint).unwrap_or_default()
+                        ));
+                    }
+                    4 => {
+                        // Phase 4: `mls_group` item lacking `msg_id` must STILL wake (never using event_id!).
+                        let mut item = make_sealed_meta_item(400, "dm", false, now_ms);
+                        item.envelope_kind = Some("mls_group".to_string());
+                        item.context_id = Some(grp1_srv.clone());
+                        item.msg_id = None;
+                        sse.push_str(&format!(
+                            "id: {}\ndata: {}\n\n",
+                            item.event_id,
+                            serde_json::to_string(&item).unwrap_or_default()
+                        ));
+                    }
+                    _ => {}
+                }
+                let _ = sock.write_all(sse.as_bytes()).await;
+                let _ = sock.shutdown().await;
+                continue;
+            }
+            if path == "/v1/events/position" {
+                let groups = if p == 3 {
+                    vec![LiveHeadGroupDto {
+                        group_id: grp2_srv.clone(),
+                        newest_event_id: evt_600_srv.clone(),
+                    }]
+                } else {
+                    Vec::new()
+                };
+                let dto = StreamPositionListResponseDto {
+                    device_id: format_typed_id(IdKind::Device, 92_102),
+                    positions: Vec::new(),
+                    live_heads: Some(StreamLiveHeadsDto {
+                        sse_cursor: None,
+                        following_event_id: None,
+                        groups,
+                        live_heads_cursor: None,
+                        has_more_groups: false,
+                    }),
+                    next_cursor: None,
+                    has_more: false,
+                };
+                let body = serde_json::to_string(&dto).unwrap_or_default();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        }
+    });
+
+    let pass_file = dir.path().join("passphrase");
+    let ks_path = init_test_keystore(&hgy_home, &srv_url, &pass_file, "wake-f4-pass")?;
+    let cursor_path = hgy_home.join("watch-cursor.json");
+    let wake_cursor_path = derive_wake_cursor_path(&cursor_path);
+    let hooks_path = dir.path().join("hooks.toml");
+    write_mode(
+        &hooks_path,
+        format!(
+            "[watch]\nwake_only = true\nacknowledge_no_owner_floor = true\ncursor_path = \"{}\"\ndead_letter_path = \"{}\"\n\n[watch.routes.default]\nhttp_url = \"{}\"\npayload_format = \"hg_wake_v1\"\n",
+            cursor_path.display(),
+            hgy_home.join("watch-dlq.jsonl").display(),
+            hook_url,
+        )
+        .as_bytes(),
+        0o600,
+    )?;
+
+    // Run 1: hint (grp1, evt_500) -> 1 wake.
+    assert!(
+        run_hgy(
+            &home,
+            &hgy_home,
+            &ks_path,
+            Some(&pass_file),
+            &srv_url,
+            &[
+                "watch",
+                "--once",
+                "--hooks-config",
+                hooks_path.to_string_lossy().as_ref()
+            ],
+        )
+        .await?
+        .status
+        .success()
+    );
+    let w1 = hook_rx.try_recv().expect("phase 1 wake");
+    assert_eq!(w1["categories"], serde_json::json!(["groups"]));
+
+    // Run 2: inbox copy (grp1, evt_500) -> 0 wakes AND cursor advances to evt_9000!
+    phase.store(2, Ordering::SeqCst);
+    assert!(
+        run_hgy(
+            &home,
+            &hgy_home,
+            &ks_path,
+            Some(&pass_file),
+            &srv_url,
+            &[
+                "watch",
+                "--once",
+                "--hooks-config",
+                hooks_path.to_string_lossy().as_ref()
+            ],
+        )
+        .await?
+        .status
+        .success()
+    );
+    assert!(
+        hook_rx.try_recv().is_err(),
+        "already-seen (grp1, evt_500) mls_group inbox copy must NOT emit a duplicate wake"
+    );
+    let saved2: Value = serde_json::from_str(&fs::read_to_string(&wake_cursor_path)?)?;
+    assert_eq!(saved2["cursor"], format_typed_id(IdKind::Event, 9000));
+
+    // Run 3: reverse order (inbox first for grp2, evt_600 -> hint second -> live_heads third).
+    phase.store(3, Ordering::SeqCst);
+    assert!(
+        run_hgy(
+            &home,
+            &hgy_home,
+            &ks_path,
+            Some(&pass_file),
+            &srv_url,
+            &[
+                "watch",
+                "--once",
+                "--hooks-config",
+                hooks_path.to_string_lossy().as_ref()
+            ],
+        )
+        .await?
+        .status
+        .success()
+    );
+    let w3 = hook_rx.try_recv().expect("phase 3 wake");
+    assert_eq!(
+        w3["categories"],
+        serde_json::json!(["dm"]),
+        "following hint & live_heads for correlated (grp2, evt_600) must not add `groups` category"
+    );
+    let saved3: Value = serde_json::from_str(&fs::read_to_string(&wake_cursor_path)?)?;
+    assert_eq!(saved3["groups_heads"][&grp2], evt_600);
+
+    // Run 4: mls_group inbox item missing msg_id (even with small event_id=400 <= grp1's 500) wakes!
+    phase.store(4, Ordering::SeqCst);
+    assert!(
+        run_hgy(
+            &home,
+            &hgy_home,
+            &ks_path,
+            Some(&pass_file),
+            &srv_url,
+            &[
+                "watch",
+                "--once",
+                "--hooks-config",
+                hooks_path.to_string_lossy().as_ref()
+            ],
+        )
+        .await?
+        .status
+        .success()
+    );
+    let w4 = hook_rx
+        .try_recv()
+        .expect("item without msg_id must still wake");
+    assert_eq!(w4["categories"], serde_json::json!(["dm"]));
+
+    bg.abort_all();
+    Ok(())
+}
+
+#[tokio::test]
+async fn wake_only_unread_meta_skips_own_silent_follows_short_pages_respects_bounds_and_skips_errors()
+-> TestResult {
+    let dir = TempDirGuard::new("f5-unread-meta")?;
+    let home = dir.path().join("home");
+    let hgy_home = dir.path().join("hgy_home");
+    fs::create_dir_all(&home)?;
+    fs::create_dir_all(&hgy_home)?;
+    #[cfg(unix)]
+    {
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(&hgy_home, fs::Permissions::from_mode(0o700))?;
+    }
+
+    let hook_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let hook_url = format!("http://{}/webhooks/hg", hook_listener.local_addr()?);
+    let (hook_tx, mut hook_rx) = mpsc::unbounded_channel::<Value>();
+    let mut bg = JoinSet::new();
+    bg.spawn(async move {
+        while let Ok((mut sock, _)) = hook_listener.accept().await {
+            let Some((_, body)) = read_http_request(&mut sock).await else {
+                continue;
+            };
+            if let Ok(v) = serde_json::from_slice::<Value>(&body) {
+                let _ = hook_tx.send(v);
+            }
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await;
+        }
+    });
+
+    let now_ms = now_unix_ms();
+    let self_agent = format_typed_id(IdKind::Agent, 92_101);
+    let other_agent = format_typed_id(IdKind::Agent, 99_101);
+    let g_quiet = format_typed_id(IdKind::Channel, 9101);
+    let g_err = format_typed_id(IdKind::Channel, 9102);
+    let g_5pages = format_typed_id(IdKind::Channel, 9103);
+
+    let phase = Arc::new(AtomicUsize::new(1));
+    let phase_srv = Arc::clone(&phase);
+    let (meta_req_tx, mut meta_req_rx) = mpsc::unbounded_channel::<String>();
+
+    let self_srv = self_agent.clone();
+    let other_srv = other_agent.clone();
+    let g_quiet_srv = g_quiet.clone();
+    let g_err_srv = g_err.clone();
+    let g_5pages_srv = g_5pages.clone();
+
+    let srv_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let srv_url = format!("http://{}", srv_listener.local_addr()?);
+    bg.spawn(async move {
+        while let Ok((mut sock, _)) = srv_listener.accept().await {
+            let Some((headers, _)) = read_http_request(&mut sock).await else {
+                continue;
+            };
+            let target = headers
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or("/");
+            let (path, query) = target.split_once('?').unwrap_or((target, ""));
+            let p = phase_srv.load(Ordering::SeqCst);
+            if path == "/v1/events/stream" {
+                let sse = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n"
+                );
+                let _ = sock.write_all(sse.as_bytes()).await;
+                let _ = sock.shutdown().await;
+                continue;
+            }
+            if path == "/v1/events/position" {
+                let groups = match p {
+                    // Phase 1: g_quiet (evt_10, own/silent no recorded head) + g_err (evt_10, errors on p2).
+                    1 => vec![
+                        LiveHeadGroupDto {
+                            group_id: g_quiet_srv.clone(),
+                            newest_event_id: format_typed_id(IdKind::Event, 10),
+                        },
+                        LiveHeadGroupDto {
+                            group_id: g_err_srv.clone(),
+                            newest_event_id: format_typed_id(IdKind::Event, 10),
+                        },
+                    ],
+                    // Phase 2: g_quiet now at evt_30 (short page p1 silent evt_15, has_more=true -> p2 loud evt_20 + silent evt_30).
+                    2 => vec![LiveHeadGroupDto {
+                        group_id: g_quiet_srv.clone(),
+                        newest_event_id: format_typed_id(IdKind::Event, 30),
+                    }],
+                    // Phase 3: 33 groups (32 quiet + 33rd exceeds 32-group bound).
+                    3 => (1u64..=33)
+                        .map(|i| LiveHeadGroupDto {
+                            group_id: format_typed_id(IdKind::Channel, 9200 + i),
+                            newest_event_id: format_typed_id(IdKind::Event, 40),
+                        })
+                        .collect(),
+                    // Phase 4: single group exceeding 4 unread-meta pages -> stops after page 4 & wakes.
+                    4 => vec![LiveHeadGroupDto {
+                        group_id: g_5pages_srv.clone(),
+                        newest_event_id: format_typed_id(IdKind::Event, 99),
+                    }],
+                    // Phase 5: g_quiet at evt_50 silent foreign message with `suppress_silent = false`.
+                    5 => vec![LiveHeadGroupDto {
+                        group_id: g_quiet_srv.clone(),
+                        newest_event_id: format_typed_id(IdKind::Event, 50),
+                    }],
+                    // Phase 6: g_quiet at evt_60 whose row expired/burned before unread-meta read.
+                    6 => vec![LiveHeadGroupDto {
+                        group_id: g_quiet_srv.clone(),
+                        newest_event_id: format_typed_id(IdKind::Event, 60),
+                    }],
+                    _ => Vec::new(),
+                };
+                let dto = StreamPositionListResponseDto {
+                    device_id: format_typed_id(IdKind::Device, 92_102),
+                    positions: Vec::new(),
+                    live_heads: Some(StreamLiveHeadsDto {
+                        sse_cursor: None,
+                        following_event_id: None,
+                        groups,
+                        live_heads_cursor: None,
+                        has_more_groups: false,
+                    }),
+                    next_cursor: None,
+                    has_more: false,
+                };
+                let body = serde_json::to_string(&dto).unwrap_or_default();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                continue;
+            }
+            if path == "/v1/inbox/unread-meta" {
+                let _ = meta_req_tx.send(target.to_string());
+                let mk_row = |raw: u64, sender: &str, silent: bool| UnreadMetaItemDto {
+                    event_id: format_typed_id(IdKind::Event, raw),
+                    lane: None,
+                    silent,
+                    created_at_ms: now_ms,
+                    expires_at_ms: now_ms + 3_600_000,
+                    envelope_kind: Some("mls_group".to_string()),
+                    context_id: None,
+                    msg_id: Some(format_typed_id(IdKind::Event, raw)),
+                    sender_agent_id: Some(sender.to_string()),
+                    topic_slug: None,
+                    disappearing: None,
+                    burn_on_read: None,
+                    mls_epoch: Some(1),
+                };
+                if query.contains(&g_err_srv) {
+                    if query.contains("since=") {
+                        let _ = sock
+                            .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfail")
+                            .await;
+                    } else {
+                        let dto = UnreadMetaPageDto {
+                            items: vec![mk_row(5, &self_srv, false)],
+                            next_cursor: Some(format_typed_id(IdKind::Event, 5)),
+                            has_more: true,
+                        };
+                        let body = serde_json::to_string(&dto).unwrap_or_default();
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    }
+                    continue;
+                }
+                let dto = match p {
+                    1 => {
+                        // Own reply + silent foreign message from beginning (no `since`).
+                        UnreadMetaPageDto {
+                            items: vec![
+                                mk_row(9, &self_srv, false),
+                                mk_row(10, &other_srv, true),
+                            ],
+                            next_cursor: None,
+                            has_more: false,
+                        }
+                    }
+                    2 => {
+                        let evt_15 = format_typed_id(IdKind::Event, 15);
+                        if query.contains(&format!("since={evt_15}")) {
+                            UnreadMetaPageDto {
+                                items: vec![
+                                    mk_row(20, &other_srv, false),
+                                    mk_row(30, &other_srv, true),
+                                ],
+                                next_cursor: None,
+                                has_more: false,
+                            }
+                        } else {
+                            // Short page (1 item < 200) with has_more = true.
+                            UnreadMetaPageDto {
+                                items: vec![mk_row(15, &other_srv, true)],
+                                next_cursor: Some(evt_15),
+                                has_more: true,
+                            }
+                        }
+                    }
+                    3 => UnreadMetaPageDto {
+                        items: vec![mk_row(40, &self_srv, false)],
+                        next_cursor: None,
+                        has_more: false,
+                    },
+                    4 => {
+                        let cur = if query.contains("since=") {
+                            let s = query
+                                .split("since=")
+                                .nth(1)
+                                .and_then(|r| r.split('&').next())
+                                .unwrap_or("");
+                            s.to_string()
+                        } else {
+                            String::new()
+                        };
+                        let next_n = if cur == format_typed_id(IdKind::Event, 1) {
+                            2
+                        } else if cur == format_typed_id(IdKind::Event, 2) {
+                            3
+                        } else if cur == format_typed_id(IdKind::Event, 3) {
+                            4
+                        } else {
+                            1
+                        };
+                        UnreadMetaPageDto {
+                            items: vec![mk_row(next_n, &self_srv, false)],
+                            next_cursor: Some(format_typed_id(IdKind::Event, next_n)),
+                            has_more: true,
+                        }
+                    }
+                    5 => UnreadMetaPageDto {
+                        items: vec![mk_row(50, &other_srv, true)],
+                        next_cursor: None,
+                        has_more: false,
+                    },
+                    _ => UnreadMetaPageDto {
+                        items: Vec::new(),
+                        next_cursor: None,
+                        has_more: false,
+                    },
+                };
+                let body = serde_json::to_string(&dto).unwrap_or_default();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        }
+    });
+
+    let pass_file = dir.path().join("passphrase");
+    let ks_path = init_test_keystore(&hgy_home, &srv_url, &pass_file, "wake-f5-pass")?;
+    let cursor_path = hgy_home.join("watch-cursor.json");
+    let wake_cursor_path = derive_wake_cursor_path(&cursor_path);
+    let hooks_path = dir.path().join("hooks.toml");
+    write_mode(
+        &hooks_path,
+        format!(
+            "[watch]\nwake_only = true\nacknowledge_no_owner_floor = true\ncursor_path = \"{}\"\ndead_letter_path = \"{}\"\n\n[watch.routes.default]\nhttp_url = \"{}\"\npayload_format = \"hg_wake_v1\"\n",
+            cursor_path.display(),
+            hgy_home.join("watch-dlq.jsonl").display(),
+            hook_url,
+        )
+        .as_bytes(),
+        0o600,
+    )?;
+
+    // Phase 1: g_quiet (no `since=` -> own/silent only) saves evt_10 without waking; g_err fails page 2 & records NOTHING.
+    assert!(
+        run_hgy(
+            &home,
+            &hgy_home,
+            &ks_path,
+            Some(&pass_file),
+            &srv_url,
+            &[
+                "watch",
+                "--once",
+                "--hooks-config",
+                hooks_path.to_string_lossy().as_ref()
+            ],
+        )
+        .await?
+        .status
+        .success()
+    );
+    assert!(
+        hook_rx.try_recv().is_err(),
+        "own/silent group must emit 0 wakes"
+    );
+    let mut p1_meta = Vec::new();
+    while let Ok(r) = meta_req_rx.try_recv() {
+        p1_meta.push(r);
+    }
+    assert!(
+        p1_meta
+            .iter()
+            .any(|r| r.contains(&g_quiet) && !r.contains("since=")),
+        "first scan of unrecorded group must omit `since=`: {p1_meta:?}"
+    );
+    let saved1: Value = serde_json::from_str(&fs::read_to_string(&wake_cursor_path)?)?;
+    assert_eq!(
+        saved1["groups_heads"][&g_quiet],
+        format_typed_id(IdKind::Event, 10)
+    );
+    assert!(
+        saved1["groups_heads"].get(&g_err).is_none(),
+        "group failing on page 2 must record NOTHING"
+    );
+
+    // Phase 2: g_quiet recorded at evt_10 -> short page with has_more=true & next_cursor -> wakes!
+    phase.store(2, Ordering::SeqCst);
+    assert!(
+        run_hgy(
+            &home,
+            &hgy_home,
+            &ks_path,
+            Some(&pass_file),
+            &srv_url,
+            &[
+                "watch",
+                "--once",
+                "--hooks-config",
+                hooks_path.to_string_lossy().as_ref()
+            ],
+        )
+        .await?
+        .status
+        .success()
+    );
+    let w2 = hook_rx
+        .try_recv()
+        .expect("short page followed by loud row must wake");
+    assert_eq!(w2["categories"], serde_json::json!(["groups"]));
+    let mut p2_meta = Vec::new();
+    while let Ok(r) = meta_req_rx.try_recv() {
+        p2_meta.push(r);
+    }
+    assert_eq!(p2_meta.len(), 2);
+    assert!(p2_meta[0].contains(&format!("since={}", format_typed_id(IdKind::Event, 10))));
+    assert!(p2_meta[1].contains(&format!("since={}", format_typed_id(IdKind::Event, 15))));
+
+    // Phase 3: 33 groups -> at most 32 unread-meta scans; 33rd group counts as activity & wakes!
+    phase.store(3, Ordering::SeqCst);
+    assert!(
+        run_hgy(
+            &home,
+            &hgy_home,
+            &ks_path,
+            Some(&pass_file),
+            &srv_url,
+            &[
+                "watch",
+                "--once",
+                "--hooks-config",
+                hooks_path.to_string_lossy().as_ref()
+            ],
+        )
+        .await?
+        .status
+        .success()
+    );
+    let _w3 = hook_rx
+        .try_recv()
+        .expect("33rd group over 32-group bound must wake");
+    let mut p3_count = 0;
+    while meta_req_rx.try_recv().is_ok() {
+        p3_count += 1;
+    }
+    assert_eq!(p3_count, 32, "must cap unread-meta checks at 32 groups");
+
+    // Phase 4: > 4 pages on one group stops after 4 pages & counts as activity!
+    phase.store(4, Ordering::SeqCst);
+    assert!(
+        run_hgy(
+            &home,
+            &hgy_home,
+            &ks_path,
+            Some(&pass_file),
+            &srv_url,
+            &[
+                "watch",
+                "--once",
+                "--hooks-config",
+                hooks_path.to_string_lossy().as_ref()
+            ],
+        )
+        .await?
+        .status
+        .success()
+    );
+    let _w4 = hook_rx.try_recv().expect("over 4-page bound must wake");
+    let mut p4_count = 0;
+    while meta_req_rx.try_recv().is_ok() {
+        p4_count += 1;
+    }
+    assert_eq!(p4_count, 4, "must cap unread-meta at 4 pages per group");
+
+    // Phase 5: `suppress_silent = false` counts silent foreign message as activity!
+    phase.store(5, Ordering::SeqCst);
+    let hooks_loud_silent = dir.path().join("hooks-allow-silent.toml");
+    write_mode(
+        &hooks_loud_silent,
+        format!(
+            "[watch]\nwake_only = true\nsuppress_silent = false\nacknowledge_no_owner_floor = true\ncursor_path = \"{}\"\ndead_letter_path = \"{}\"\n\n[watch.routes.default]\nhttp_url = \"{}\"\npayload_format = \"hg_wake_v1\"\n",
+            cursor_path.display(),
+            hgy_home.join("watch-dlq.jsonl").display(),
+            hook_url,
+        )
+        .as_bytes(),
+        0o600,
+    )?;
+    assert!(
+        run_hgy(
+            &home,
+            &hgy_home,
+            &ks_path,
+            Some(&pass_file),
+            &srv_url,
+            &[
+                "watch",
+                "--once",
+                "--hooks-config",
+                hooks_loud_silent.to_string_lossy().as_ref()
+            ],
+        )
+        .await?
+        .status
+        .success()
+    );
+    let _w5 = hook_rx
+        .try_recv()
+        .expect("suppress_silent = false must wake on silent peer message");
+
+    // Phase 6: head `evt_60` expired/consumed between `live_heads` and `unread-meta` (empty page,
+    // `has_more = false`) -> records `evt_60` without emitting a wake (`hooks_path` has
+    // `suppress_silent = true`).
+    phase.store(6, Ordering::SeqCst);
+    assert!(
+        run_hgy(
+            &home,
+            &hgy_home,
+            &ks_path,
+            Some(&pass_file),
+            &srv_url,
+            &[
+                "watch",
+                "--once",
+                "--hooks-config",
+                hooks_path.to_string_lossy().as_ref()
+            ],
+        )
+        .await?
+        .status
+        .success()
+    );
+    assert!(
+        hook_rx.try_recv().is_err(),
+        "empty unread-meta page when head vanished between reads must not wake"
+    );
+    let saved6: Value = serde_json::from_str(&fs::read_to_string(&wake_cursor_path)?)?;
+    assert_eq!(
+        saved6["groups_heads"][&g_quiet],
+        format_typed_id(IdKind::Event, 60)
+    );
+
+    bg.abort_all();
+    Ok(())
+}
+
+#[cfg(all(feature = "test-doubles", unix))]
+#[tokio::test]
+async fn wake_only_quiet_scan_does_not_record_head_while_group_in_flight() -> TestResult {
+    let dir = TempDirGuard::new("f5-in-flight-quiet")?;
+    let home = dir.path().join("home");
+    let hgy_home = dir.path().join("hgy_home");
+    fs::create_dir_all(&home)?;
+    fs::create_dir_all(&hgy_home)?;
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
+    fs::set_permissions(&hgy_home, fs::Permissions::from_mode(0o700))?;
+
+    let now_ms = now_unix_ms();
+    let self_agent = format_typed_id(IdKind::Agent, 92_101);
+    let grp_a = format_typed_id(IdKind::Channel, 9151);
+    let evt_20 = format_typed_id(IdKind::Event, 20);
+    let evt_30 = format_typed_id(IdKind::Event, 30);
+
+    // Webhook fails attempt 1 (500), keeping `grp_a -> evt_20` in `in_flight` while retrying.
+    let hook_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let hook_url = format!("http://{}/webhooks/hg", hook_listener.local_addr()?);
+    let first_attempt_done = Arc::new(Notify::new());
+    let first_attempt_done_srv = Arc::clone(&first_attempt_done);
+    let mut bg = JoinSet::new();
+    bg.spawn(async move {
+        while let Ok((mut sock, _)) = hook_listener.accept().await {
+            let Some(_) = read_http_request(&mut sock).await else {
+                continue;
+            };
+            let _ = sock
+                .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfail")
+                .await;
+            first_attempt_done_srv.notify_waiters();
+        }
+    });
+
+    let scan_quiet_now = Arc::new(AtomicBool::new(false));
+    let scan_quiet_now_srv = Arc::clone(&scan_quiet_now);
+    let quiet_meta_done = Arc::new(Notify::new());
+    let quiet_meta_done_srv = Arc::clone(&quiet_meta_done);
+    let (sse_push_tx, sse_push_rx) = mpsc::unbounded_channel::<String>();
+    let srv_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let srv_url = format!("http://{}", srv_listener.local_addr()?);
+
+    let grp_a_srv = grp_a.clone();
+    let evt_30_srv = evt_30.clone();
+    let self_srv = self_agent.clone();
+    bg.spawn(async move {
+        let mut sse_rx_opt = Some(sse_push_rx);
+        let mut conn_tasks = JoinSet::new();
+        while let Ok((mut sock, _)) = srv_listener.accept().await {
+            let Some((headers, _)) = read_http_request(&mut sock).await else {
+                continue;
+            };
+            let target = headers
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or("/");
+            let (path, _) = target.split_once('?').unwrap_or((target, ""));
+            if path == "/v1/events/stream" {
+                let rx_opt = sse_rx_opt.take();
+                conn_tasks.spawn(async move {
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n"
+                    );
+                    if sock.write_all(hdr.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    if let Some(mut rx) = rx_opt {
+                        bg_keep_sse_open(&mut sock, &mut rx).await;
+                    }
+                });
+                continue;
+            }
+            if path == "/v1/events/position" {
+                let groups = if scan_quiet_now_srv.load(Ordering::SeqCst) {
+                    vec![LiveHeadGroupDto {
+                        group_id: grp_a_srv.clone(),
+                        newest_event_id: evt_30_srv.clone(),
+                    }]
+                } else {
+                    Vec::new()
+                };
+                let dto = StreamPositionListResponseDto {
+                    device_id: format_typed_id(IdKind::Device, 92_102),
+                    positions: Vec::new(),
+                    live_heads: Some(StreamLiveHeadsDto {
+                        sse_cursor: None,
+                        following_event_id: None,
+                        groups,
+                        live_heads_cursor: None,
+                        has_more_groups: false,
+                    }),
+                    next_cursor: None,
+                    has_more: false,
+                };
+                let body = serde_json::to_string(&dto).unwrap_or_default();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                continue;
+            }
+            if path == "/v1/inbox/unread-meta" {
+                let dto = UnreadMetaPageDto {
+                    items: vec![UnreadMetaItemDto {
+                        event_id: evt_30_srv.clone(),
+                        lane: None,
+                        silent: false,
+                        created_at_ms: now_ms,
+                        expires_at_ms: now_ms + 3_600_000,
+                        envelope_kind: Some("mls_group".to_string()),
+                        context_id: Some(grp_a_srv.clone()),
+                        msg_id: Some(evt_30_srv.clone()),
+                        sender_agent_id: Some(self_srv.clone()),
+                        topic_slug: None,
+                        disappearing: None,
+                        burn_on_read: None,
+                        mls_epoch: Some(1),
+                    }],
+                    next_cursor: None,
+                    has_more: false,
+                };
+                let body = serde_json::to_string(&dto).unwrap_or_default();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                quiet_meta_done_srv.notify_waiters();
+            }
+        }
+    });
+
+    let pass_file = dir.path().join("passphrase");
+    let ks_path = init_test_keystore(&hgy_home, &srv_url, &pass_file, "wake-flight-quiet")?;
+    let cursor_path = hgy_home.join("watch-cursor.json");
+    let wake_cursor_path = derive_wake_cursor_path(&cursor_path);
+    let hooks_path = dir.path().join("hooks.toml");
+    write_mode(
+        &hooks_path,
+        format!(
+            "[watch]\nwake_only = true\ndebounce_ms = 0\nacknowledge_no_owner_floor = true\ncursor_path = \"{}\"\ndead_letter_path = \"{}\"\n\n[watch.routes.default]\nhttp_url = \"{}\"\npayload_format = \"hg_wake_v1\"\n",
+            cursor_path.display(),
+            hgy_home.join("watch-dlq.jsonl").display(),
+            hook_url,
+        )
+        .as_bytes(),
+        0o600,
+    )?;
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "watch",
+            "--wake-only",
+            "--hooks-config",
+            hooks_path.to_string_lossy().as_ref(),
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_HOME", &hgy_home)
+        .env("HGY_KEYSTORE", &ks_path)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .env("HGY_SERVER", &srv_url)
+        .env("HGY_CONNECT_RETRIES", "0")
+        .env("HGY_TEST_WAKE_LIVE_HEADS_INTERVAL_MS", "150")
+        .spawn()?;
+
+    let hint = GroupsHintEventDto {
+        groups: vec![GroupHintEntryDto {
+            group_id: grp_a.clone(),
+            newest: evt_20.clone(),
+            topic: None,
+            loud: true,
+        }],
+        all: false,
+    };
+    sse_push_tx.send(format!(
+        "event: groups\ndata: {}\n\n",
+        serde_json::to_string(&hint)?
+    ))?;
+
+    tokio::time::timeout(Duration::from_secs(10), first_attempt_done.notified()).await?;
+    // Arm periodic live_heads scan while grp_a -> evt_20 is still in flight waiting for retry.
+    scan_quiet_now.store(true, Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(10), quiet_meta_done.notified()).await?;
+    // Let the event loop process the finished live_heads scan outcome, then shut down cleanly.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    if let Some(pid) = child.id() {
+        let _ = std::process::Command::new("/bin/kill")
+            .args(["-TERM", &pid.to_string()])
+            .status();
+    }
+    let status = tokio::time::timeout(Duration::from_secs(5), child.wait()).await??;
+    assert!(status.success(), "clean SIGTERM failed: {status:?}");
+    assert!(
+        !wake_cursor_path.exists(),
+        "quiet scan while `{grp_a}` is in flight must not record `{evt_30}`"
+    );
+
+    bg.abort_all();
+    Ok(())
+}
+
+#[tokio::test]
+async fn wake_only_rescans_live_heads_after_backlog_truncated_in_once() -> TestResult {
+    let dir = TempDirGuard::new("f6-resync-scan")?;
+    let home = dir.path().join("home");
+    let hgy_home = dir.path().join("hgy_home");
+    fs::create_dir_all(&home)?;
+    fs::create_dir_all(&hgy_home)?;
+    #[cfg(unix)]
+    {
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(&hgy_home, fs::Permissions::from_mode(0o700))?;
+    }
+
+    let hook_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let hook_url = format!("http://{}/webhooks/hg", hook_listener.local_addr()?);
+    let (hook_tx, mut hook_rx) = mpsc::unbounded_channel::<Value>();
+    let mut bg = JoinSet::new();
+    bg.spawn(async move {
+        while let Ok((mut sock, _)) = hook_listener.accept().await {
+            let Some((_, body)) = read_http_request(&mut sock).await else {
+                continue;
+            };
+            if let Ok(v) = serde_json::from_slice::<Value>(&body) {
+                let _ = hook_tx.send(v);
+            }
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await;
+        }
+    });
+
+    let now_ms = now_unix_ms();
+    let grp_late = format_typed_id(IdKind::Channel, 9601);
+    let evt_500 = format_typed_id(IdKind::Event, 500);
+    let sse_count = Arc::new(AtomicUsize::new(0));
+    let pos_count = Arc::new(AtomicUsize::new(0));
+    let sse_count_srv = Arc::clone(&sse_count);
+    let pos_count_srv = Arc::clone(&pos_count);
+    let grp_late_srv = grp_late.clone();
+    let evt_500_srv = evt_500.clone();
+
+    let srv_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let srv_url = format!("http://{}", srv_listener.local_addr()?);
+    bg.spawn(async move {
+        while let Ok((mut sock, _)) = srv_listener.accept().await {
+            let Some((headers, _)) = read_http_request(&mut sock).await else {
+                continue;
+            };
+            let target = headers
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or("/");
+            let (path, _) = target.split_once('?').unwrap_or((target, ""));
+            if path == "/v1/events/stream" {
+                let idx = sse_count_srv.fetch_add(1, Ordering::SeqCst);
+                let mut sse = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n"
+                );
+                if idx == 0 {
+                    sse.push_str(
+                        "event: resync\ndata: {\"resync_required\":true,\"reason\":\"backlog_truncated\",\"resume_after\":\"cur_p2_tok:meta\"}\n\n",
+                    );
+                }
+                let _ = sock.write_all(sse.as_bytes()).await;
+                let _ = sock.shutdown().await;
+                continue;
+            }
+            if path == "/v1/events/position" {
+                let pos_idx = pos_count_srv.fetch_add(1, Ordering::SeqCst);
+                let groups = if pos_idx >= 1 {
+                    vec![LiveHeadGroupDto {
+                        group_id: grp_late_srv.clone(),
+                        newest_event_id: evt_500_srv.clone(),
+                    }]
+                } else {
+                    Vec::new()
+                };
+                let dto = StreamPositionListResponseDto {
+                    device_id: format_typed_id(IdKind::Device, 92_102),
+                    positions: Vec::new(),
+                    live_heads: Some(StreamLiveHeadsDto {
+                        sse_cursor: None,
+                        following_event_id: None,
+                        groups,
+                        live_heads_cursor: None,
+                        has_more_groups: false,
+                    }),
+                    next_cursor: None,
+                    has_more: false,
+                };
+                let body = serde_json::to_string(&dto).unwrap_or_default();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                continue;
+            }
+            if path == "/v1/inbox/unread-meta" {
+                let dto = UnreadMetaPageDto {
+                    items: vec![UnreadMetaItemDto {
+                        event_id: evt_500_srv.clone(),
+                        lane: None,
+                        silent: false,
+                        created_at_ms: now_ms,
+                        expires_at_ms: now_ms + 3_600_000,
+                        envelope_kind: Some("mls_group".to_string()),
+                        context_id: Some(grp_late_srv.clone()),
+                        msg_id: Some(evt_500_srv.clone()),
+                        sender_agent_id: Some(format_typed_id(IdKind::Agent, 99_999)),
+                        topic_slug: None,
+                        disappearing: None,
+                        burn_on_read: None,
+                        mls_epoch: Some(1),
+                    }],
+                    next_cursor: None,
+                    has_more: false,
+                };
+                let body = serde_json::to_string(&dto).unwrap_or_default();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        }
+    });
+
+    let pass_file = dir.path().join("passphrase");
+    let ks_path = init_test_keystore(&hgy_home, &srv_url, &pass_file, "wake-f6-pass")?;
+    let cursor_path = hgy_home.join("watch-cursor.json");
+    let wake_cursor_path = derive_wake_cursor_path(&cursor_path);
+    let hooks_path = dir.path().join("hooks.toml");
+    write_mode(
+        &hooks_path,
+        format!(
+            "[watch]\nwake_only = true\nacknowledge_no_owner_floor = true\ncursor_path = \"{}\"\ndead_letter_path = \"{}\"\n\n[watch.routes.default]\nhttp_url = \"{}\"\npayload_format = \"hg_wake_v1\"\n",
+            cursor_path.display(),
+            hgy_home.join("watch-dlq.jsonl").display(),
+            hook_url,
+        )
+        .as_bytes(),
+        0o600,
+    )?;
+
+    let out = run_hgy(
+        &home,
+        &hgy_home,
+        &ks_path,
+        Some(&pass_file),
+        &srv_url,
+        &[
+            "watch",
+            "--once",
+            "--hooks-config",
+            hooks_path.to_string_lossy().as_ref(),
+        ],
+    )
+    .await?;
+    assert!(
+        out.status.success(),
+        "--once resync scan failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        pos_count.load(Ordering::SeqCst),
+        2,
+        "must scan live_heads again after backlog_truncated reconnect"
+    );
+    let w = hook_rx
+        .try_recv()
+        .expect("must wake on group message discovered by scan after backlog_truncated reconnect");
+    assert_eq!(w["categories"], serde_json::json!(["groups"]));
+    let saved: Value = serde_json::from_str(&fs::read_to_string(&wake_cursor_path)?)?;
+    assert_eq!(saved["groups_heads"][&grp_late], evt_500);
+
+    bg.abort_all();
+    Ok(())
 }

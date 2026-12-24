@@ -20,6 +20,79 @@ const TOTAL_INBOX_LANES: usize = 5;
 const ALL_CANONICAL_INBOX_LANES: &str = "admin,dm,market,saved,social";
 pub const MAX_GROUP_WATCH_ABOVE_HANDLED: usize = 256;
 
+#[cfg(feature = "test-doubles")]
+pub(crate) fn wake_max_groups_tracked() -> usize {
+    std::env::var("HGY_TEST_WAKE_MAX_GROUPS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(crate::cmd_inbox_unread::state::MAX_GROUPS_TRACKED)
+}
+
+#[cfg(not(feature = "test-doubles"))]
+pub(crate) const fn wake_max_groups_tracked() -> usize {
+    crate::cmd_inbox_unread::state::MAX_GROUPS_TRACKED
+}
+
+#[cfg(feature = "test-doubles")]
+pub(crate) fn wake_cursor_max_bytes() -> usize {
+    std::env::var("HGY_TEST_WAKE_CURSOR_MAX_BYTES")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(MAX_WAKE_CURSOR_FILE_BYTES)
+}
+
+#[cfg(not(feature = "test-doubles"))]
+pub(crate) const fn wake_cursor_max_bytes() -> usize {
+    MAX_WAKE_CURSOR_FILE_BYTES
+}
+
+/// Insert `(group_id, event_id)` into a bounded wake group-head map (`<= max_groups`), keeping
+/// the higher event ID for existing groups and evicting the entry with the lowest event ID when at
+/// capacity. An absent group is treated as unknown rather than implied by another group's ID.
+pub(crate) fn insert_bounded_group_head(
+    map: &mut BTreeMap<String, String>,
+    group_id: &str,
+    event_id: &str,
+    max_groups: usize,
+) -> bool {
+    if parse_typed_id(IdKind::Channel, group_id).is_err() {
+        return false;
+    }
+    let Ok(new_raw) = parse_typed_id(IdKind::Event, event_id) else {
+        return false;
+    };
+    if new_raw == 0 {
+        return false;
+    }
+    let cap = max_groups.max(1);
+    if let Some(existing) = map.get_mut(group_id) {
+        let prev_raw = parse_typed_id(IdKind::Event, existing).unwrap_or(0);
+        if new_raw > prev_raw {
+            *existing = event_id.to_string();
+            return true;
+        }
+        return false;
+    }
+    while map.len() >= cap {
+        let Some(lowest_gid) = map
+            .iter()
+            .min_by(|(ka, va), (kb, vb)| {
+                let ra = parse_typed_id(IdKind::Event, va).unwrap_or(0);
+                let rb = parse_typed_id(IdKind::Event, vb).unwrap_or(0);
+                (ra, *ka).cmp(&(rb, *kb))
+            })
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        map.remove(&lowest_gid);
+    }
+    map.insert(group_id.to_string(), event_id.to_string());
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct WatchCursorFile {
     server_url: String,
@@ -602,8 +675,7 @@ pub fn load_wake_cursor(
     canonical_lanes: &[String],
     exclude_silent: bool,
 ) -> WakeCursorState {
-    let raw = match read_private_regular_file(path, "wake cursor file", MAX_WAKE_CURSOR_FILE_BYTES)
-    {
+    let raw = match read_private_regular_file(path, "wake cursor file", wake_cursor_max_bytes()) {
         Ok(Some(r)) => r,
         Ok(None) => return WakeCursorState::default(),
         Err(err) => {
@@ -637,18 +709,55 @@ pub fn load_wake_cursor(
         .map(str::trim)
         .filter(|s| is_valid_wake_sse_cursor(s))
         .map(ToString::to_string);
+    let max_groups = wake_max_groups_tracked();
     let mut groups_heads = BTreeMap::new();
     for (gid, eid) in rec.groups_heads {
-        if parse_typed_id(IdKind::Channel, &gid).is_ok()
-            && parse_typed_id(IdKind::Event, &eid).is_ok()
-        {
-            groups_heads.insert(gid, eid);
-        }
+        insert_bounded_group_head(&mut groups_heads, &gid, &eid, max_groups);
     }
     WakeCursorState {
         cursor,
         groups_heads,
     }
+}
+
+/// Encode `<cursor_path>.wake` into JSON bytes and enforce the cursor size cap before dispatch or
+/// atomic persistence.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "wake cursor serialization binds origin, agent/device ids, canonical lane subset, silent filter, and state"
+)]
+pub(crate) fn encode_wake_cursor_bytes(
+    server_url: &str,
+    agent_id: &str,
+    device_id: &str,
+    canonical_lanes: &[String],
+    exclude_silent: bool,
+    state: &WakeCursorState,
+) -> Result<Vec<u8>, String> {
+    let max_bytes = wake_cursor_max_bytes();
+    let max_groups = wake_max_groups_tracked();
+    let mut groups_heads = BTreeMap::new();
+    for (gid, eid) in &state.groups_heads {
+        insert_bounded_group_head(&mut groups_heads, gid, eid, max_groups);
+    }
+    let rec = WakeCursorFile {
+        server_url: normalize_origin_key(server_url),
+        agent_id: agent_id.to_string(),
+        device_id: device_id.to_string(),
+        lanes: canonical_lanes.to_vec(),
+        exclude_silent,
+        cursor: state.cursor.clone(),
+        groups_heads,
+        updated_at_ms: now_unix_ms(),
+    };
+    let encoded =
+        serde_json::to_vec_pretty(&rec).map_err(|e| format!("encode wake cursor: {e}"))?;
+    if encoded.len() > max_bytes {
+        return Err(format!(
+            "wake cursor exceeds maximum size ({max_bytes} bytes)"
+        ));
+    }
+    Ok(encoded)
 }
 
 /// Atomically persist `<cursor_path>.wake` under the shared companion file lock used by
@@ -666,23 +775,14 @@ pub fn save_wake_cursor(
     exclude_silent: bool,
     state: &WakeCursorState,
 ) -> Result<(), String> {
-    let rec = WakeCursorFile {
-        server_url: normalize_origin_key(server_url),
-        agent_id: agent_id.to_string(),
-        device_id: device_id.to_string(),
-        lanes: canonical_lanes.to_vec(),
+    let encoded = encode_wake_cursor_bytes(
+        server_url,
+        agent_id,
+        device_id,
+        canonical_lanes,
         exclude_silent,
-        cursor: state.cursor.clone(),
-        groups_heads: state.groups_heads.clone(),
-        updated_at_ms: now_unix_ms(),
-    };
-    let encoded =
-        serde_json::to_vec_pretty(&rec).map_err(|e| format!("encode wake cursor: {e}"))?;
-    if encoded.len() > MAX_WAKE_CURSOR_FILE_BYTES {
-        return Err(format!(
-            "wake cursor exceeds maximum size ({MAX_WAKE_CURSOR_FILE_BYTES} bytes)"
-        ));
-    }
+        state,
+    )?;
     crate::hooks_state::with_private_file_lock(path, || write_atomic_private_file(path, &encoded))
 }
 
