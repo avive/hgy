@@ -1264,7 +1264,12 @@ fn handle_mock_http_inner(
                         .ok_or_else(|| "missing chn".to_string())?;
                     match ch.policies.get(name) {
                         Some(pol) => json_r(StatusCode::OK, pol),
-                        None => err_r(StatusCode::NOT_FOUND, "NOT_FOUND", "policy missing", None),
+                        None => err_r(
+                            StatusCode::NOT_FOUND,
+                            "NOT_FOUND",
+                            "living doc policy not found",
+                            Some("living_doc_policy_not_found"),
+                        ),
                     }
                 }
                 ("GET", "docs") => {
@@ -1510,7 +1515,12 @@ fn handle_mock_http_inner(
                     }
                     match ch.docs.get(name) {
                         Some(doc) => json_r(StatusCode::OK, doc),
-                        None => err_r(StatusCode::NOT_FOUND, "NOT_FOUND", "doc missing", None),
+                        None => err_r(
+                            StatusCode::NOT_FOUND,
+                            "NOT_FOUND",
+                            "living doc not found",
+                            Some("living_doc_not_found"),
+                        ),
                     }
                 }
                 _ => err_r(

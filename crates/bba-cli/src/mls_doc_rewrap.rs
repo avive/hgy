@@ -250,21 +250,20 @@ fn is_reversible_access_denial(err: &CliError) -> bool {
 }
 
 /// Return `true` strictly when an error is a structured `404 NotFound` for a missing document or
-/// policy (matching positive living-doc/policy not-found messages rather than an anti-oracle
-/// `"group not found"` response), so kicking a member never evicts their local cached snapshots.
+/// policy, so kicking a member never evicts their local cached snapshots. The server marks these
+/// with a hint code. The `404` a non-member gets (`"group not found"`) carries none.
 pub(crate) fn is_doc_or_policy_not_found(err: &CliError) -> bool {
-    if !(err.parsed_from_api_error && err.server_http_status == Some(404)) {
-        return false;
-    }
-    let msg = err.body.message.to_ascii_lowercase();
-    msg.contains("living doc")
-        || msg.contains("doc missing")
-        || msg.contains("doc deleted")
-        || msg.contains("doc not found")
-        || msg.contains("policy missing")
-        || msg.contains("policy deleted")
-        || msg.contains("policy not found")
-        || msg.contains("no policy")
+    err.parsed_from_api_error
+        && err.server_http_status == Some(404)
+        && matches!(
+            err.body.hint.as_deref(),
+            Some(
+                "living_doc_not_found"
+                    | "living_doc_policy_not_found"
+                    | "living_doc_policy_only"
+                    | "living_doc_access_only"
+            )
+        )
 }
 
 /// Per-commit-page cache of `GET /v1/groups/{id}/docs` scoped strictly to one channel's current

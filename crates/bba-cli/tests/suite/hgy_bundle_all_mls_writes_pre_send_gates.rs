@@ -801,7 +801,12 @@ fn handle_mock_request(
                     (
                         StatusCode::NOT_FOUND,
                         "",
-                        json_err("NOT_FOUND", "policy not found", None, false),
+                        json_err(
+                            "NOT_FOUND",
+                            "living doc policy not found",
+                            Some("living_doc_policy_not_found"),
+                            false,
+                        ),
                     )
                 }
             } else if m == "PUT" && decoded_part.ends_with("/policy") {
@@ -893,7 +898,12 @@ fn handle_mock_request(
                     (
                         StatusCode::NOT_FOUND,
                         "",
-                        json_err("NOT_FOUND", "doc not found", None, false),
+                        json_err(
+                            "NOT_FOUND",
+                            "living doc not found",
+                            Some("living_doc_not_found"),
+                            false,
+                        ),
                     )
                 }
             } else if m == "PUT" {

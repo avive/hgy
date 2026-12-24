@@ -59,6 +59,42 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Route("groups.get_living_doc"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "The `404 NOT_FOUND` for a name with nothing stored carries hint `living_doc_not_found`, where it carried no hint.",
+    },
+    Change {
+        item: Item::Route("groups.get_living_doc_policy"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "The `404 NOT_FOUND` for a name with no policy carries hint `living_doc_policy_not_found`, where it carried no hint.",
+    },
+    Change {
+        item: Item::Route("groups.delete_living_doc"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "The `404 NOT_FOUND` for a name with nothing stored carries hint `living_doc_not_found`, where it carried no hint.",
+    },
+    Change {
+        item: Item::Route("groups.delete_living_doc_via_post"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "The `404 NOT_FOUND` for a name with nothing stored carries hint `living_doc_not_found`, where it carried no hint.",
+    },
+    Change {
+        item: Item::Route("groups.rollback_living_doc"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "The `404 NOT_FOUND` for a name with no content carries hint `living_doc_not_found`, where it carried no hint.",
+    },
+    Change {
+        item: Item::Route("groups.put_living_doc_access"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "The `404 NOT_FOUND` for `mode: \"inherit\"` on a name with nothing stored carries hint `living_doc_not_found`, where it carried no hint.",
+    },
+    Change {
         item: Item::Route("groups.accept_group_invite"),
         version: "0.1.19",
         release: "0.1.19",

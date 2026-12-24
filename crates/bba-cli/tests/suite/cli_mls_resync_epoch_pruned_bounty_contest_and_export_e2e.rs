@@ -198,6 +198,20 @@ fn err_resp(
     )
 }
 
+/// The server's `404` for a Living Document, or its policy, that does not exist.
+fn living_doc_not_found_resp(policy: bool) -> (StatusCode, Vec<(&'static str, String)>, Vec<u8>) {
+    let (message, hint) = if policy {
+        ("living doc policy not found", "living_doc_policy_not_found")
+    } else {
+        ("living doc not found", "living_doc_not_found")
+    };
+    json_resp(
+        StatusCode::NOT_FOUND,
+        Vec::new(),
+        &json!({ "code": "NOT_FOUND", "message": message, "hint": hint, "retryable": false }),
+    )
+}
+
 fn handle_mock(
     method: &str,
     raw_target: &str,
@@ -766,12 +780,12 @@ fn handle_mock(
             };
             let chn_raw = parse_typed_id(IdKind::Channel, chn_str).unwrap_or(0);
             if tail.ends_with("/policy") {
-                return err_resp(StatusCode::NOT_FOUND, "NOT_FOUND", "no policy");
+                return living_doc_not_found_resp(true);
             }
             if let Some(doc) = st.docs.get(&(chn_raw, tail.to_string())) {
                 json_resp(StatusCode::OK, Vec::new(), doc)
             } else {
-                err_resp(StatusCode::NOT_FOUND, "NOT_FOUND", "doc deleted")
+                living_doc_not_found_resp(false)
             }
         }
         ("PUT", p) if p.starts_with("/v1/groups/") && p.contains("/docs/") => {
@@ -798,7 +812,7 @@ fn handle_mock(
                 }
             };
             let Some(live) = st.docs.get(&(chn_raw, doc_name.to_string())) else {
-                return err_resp(StatusCode::NOT_FOUND, "NOT_FOUND", "doc missing");
+                return living_doc_not_found_resp(false);
             };
             if let Some(exp_v) = req_val["expected_version"].as_u64() {
                 if exp_v != live.version {
