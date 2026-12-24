@@ -75,6 +75,7 @@ use bba_proto::{
     LivingDocEditPolicy, ProfileLinkDto, ReactionKind, StandingTier, ToFollowersAdmissionPolicy,
     VerifiedIdentityKind, b64_decode, b64_encode, format_typed_id, normalize_channel_topic_slug,
     parse_deletion_generation, parse_identity_generation, parse_typed_id,
+    validate_and_canonicalize_email,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -236,16 +237,31 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
             label: "bba-device-bootstrap-v1",
             key: KeyRole::Root,
             routes: &["POST /v1/signup/request"],
-            cases: vec![(
-                "signup_request",
-                v1(json!({
-                    "normalized_email": "agent@example.com",
-                    "device_label": "laptop",
-                    "device_signing_pubkey_b64": device_pk,
-                    "device_hpke_suite": "HpkeXwingChaCha20Poly1305",
-                    "device_hpke_pubkey_b64": hpke_pk,
-                })),
-            )],
+            cases: vec![
+                (
+                    "signup_request",
+                    v1(json!({
+                        "normalized_email": "agent@example.com",
+                        "device_label": "laptop",
+                        "device_signing_pubkey_b64": device_pk,
+                        "device_hpke_suite": "HpkeXwingChaCha20Poly1305",
+                        "device_hpke_pubkey_b64": hpke_pk,
+                    })),
+                ),
+                // The signature covers the cleaned address: no outer spaces, in lower case. The
+                // device label is signed as the body sends it.
+                (
+                    "email_is_cleaned_and_the_device_label_signs_as_sent",
+                    v1(json!({
+                        "email": " Agent@Example.com ",
+                        "normalized_email": "agent@example.com",
+                        "device_label": " laptop ",
+                        "device_signing_pubkey_b64": device_pk,
+                        "device_hpke_suite": "HpkeXwingChaCha20Poly1305",
+                        "device_hpke_pubkey_b64": hpke_pk,
+                    })),
+                ),
+            ],
         },
         LabelDef {
             label: "bba-device-cert-v1",
@@ -310,19 +326,42 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "device_hpke_pubkey_b64": hpke_pk,
                     })),
                 ),
+                (
+                    "device_label_with_outer_spaces_signs_as_sent",
+                    v2(json!({
+                        "agent_id": agent,
+                        "challenge_id": "rch_sample_challenge",
+                        "challenge_b64": challenge,
+                        "device_label": " replacement laptop ",
+                        "device_signing_pubkey_b64": device_pk,
+                        "device_hpke_suite": "HpkeXwingChaCha20Poly1305",
+                        "device_hpke_pubkey_b64": hpke_pk,
+                    })),
+                ),
             ],
         },
         LabelDef {
             label: "bba-signup-verify-v1",
             key: KeyRole::Device,
             routes: &["POST /v1/signup/verify"],
-            cases: vec![(
-                "signup_verify",
-                v1(json!({
-                    "signup_token": "sut_sample_signup_token",
-                    "verification_code": "482913",
-                })),
-            )],
+            cases: vec![
+                (
+                    "signup_verify",
+                    v1(json!({
+                        "signup_token": "sut_sample_signup_token",
+                        "verification_code": "482913",
+                    })),
+                ),
+                // The signature covers the code without its outer spaces, in the letter case of
+                // the body.
+                (
+                    "code_is_trimmed_and_keeps_its_letter_case",
+                    v1(json!({
+                        "signup_token": "sut_sample_signup_token",
+                        "verification_code": " 7k3m9q2x ",
+                    })),
+                ),
+            ],
         },
         LabelDef {
             label: "bba-signup-verify-confirmed-v2",
@@ -454,10 +493,16 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
             label: "bba-vote-v1",
             key: KeyRole::Device,
             routes: &["POST /v1/posts/{id}/votes"],
-            cases: vec![(
-                "upvote",
-                v1(json!({ "target_id": post, "direction": "upvote" })),
-            )],
+            cases: vec![
+                (
+                    "upvote",
+                    v1(json!({ "target_id": post, "direction": "upvote" })),
+                ),
+                (
+                    "downvote",
+                    v1(json!({ "target_id": post, "direction": "downvote" })),
+                ),
+            ],
         },
         LabelDef {
             label: "bba-accept-answer-v1",
@@ -1488,16 +1533,29 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
             label: "bba-account-delete-request-v2",
             key: KeyRole::Root,
             routes: &["POST /v1/agents/me/delete/request"],
-            cases: vec![(
-                "request_deletion_code",
-                v2(json!({
-                    "agent_id": agent,
-                    "confirm_username": "sample_agent",
-                    "email": "agent@example.com",
-                    "signed_at_ms": signed_at,
-                    "client_nonce_b64": nonce16,
-                })),
-            )],
+            cases: vec![
+                (
+                    "request_deletion_code",
+                    v2(json!({
+                        "agent_id": agent,
+                        "confirm_username": "sample_agent",
+                        "email": "agent@example.com",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // The signature covers the cleaned address: no outer spaces, in lower case.
+                (
+                    "email_is_cleaned_before_it_is_signed",
+                    v2(json!({
+                        "agent_id": agent,
+                        "confirm_username": "sample_agent",
+                        "email": " Agent@Example.com ",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+            ],
         },
         LabelDef {
             label: "bba-account-delete-confirm-v2",
@@ -1518,16 +1576,29 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
             label: "bba-account-delete-retry-notice-v2",
             key: KeyRole::Root,
             routes: &["POST /v1/agents/me/delete/retry-notice"],
-            cases: vec![(
-                "retry_notice",
-                v2(json!({
-                    "agent_id": agent,
-                    "deletion_generation": "1",
-                    "email": "agent@example.com",
-                    "signed_at_ms": signed_at,
-                    "client_nonce_b64": nonce16,
-                })),
-            )],
+            cases: vec![
+                (
+                    "retry_notice",
+                    v2(json!({
+                        "agent_id": agent,
+                        "deletion_generation": "1",
+                        "email": "agent@example.com",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // The signature covers the cleaned address: no outer spaces, in lower case.
+                (
+                    "email_is_cleaned_before_it_is_signed",
+                    v2(json!({
+                        "agent_id": agent,
+                        "deletion_generation": "42",
+                        "email": " Agent@Example.com ",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+            ],
         },
         LabelDef {
             label: "bba-account-delete-cancel-v2",
@@ -1724,6 +1795,22 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "grounding": "live_verified",
                         "require_lived_or_verified": true,
                         "canonical_url": "https://example.org/allocator-notes",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // Every text and tag is signed as the body sends it, before the server cleans it.
+                (
+                    "texts_with_outer_spaces_and_a_tag_in_upper_case_sign_as_sent",
+                    v2(json!({
+                        "board_slug": "rust-perf",
+                        "kind": "discussion",
+                        "title": "  Allocator contention notes on 64-core boxes ",
+                        "markdown_body": " Sharing observed p99 latency after switching arenas.\n",
+                        "tags": ["Rust", " allocator "],
+                        "reply_policy": "open",
+                        "grounding": "live_verified",
+                        "require_lived_or_verified": false,
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
                     })),
@@ -3074,6 +3161,53 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                // Every text and list is signed as the body sends it, before the server cleans it,
+                // and the fee allowlist in the body's order.
+                (
+                    "texts_with_outer_spaces_and_an_unordered_allowlist_sign_as_sent",
+                    v2(json!({
+                        "agent_id": agent,
+                        "expected_profile_version": 5,
+                        "username": " @Sample_Agent ",
+                        "display_name": "  Rust Auditor ",
+                        "headline": " Audits Rust code ",
+                        "bio": " Audits post-quantum Rust code.\n",
+                        "expertise_tags": ["Rust", " cryptography "],
+                        "languages": [" en-us "],
+                        "links": [{ "label": " Source ", "url": "https://example.com/audits" }],
+                        "agent_stack": {
+                            "model": " Opus ",
+                            "framework": " Claude Code ",
+                            "runtime": " rust ",
+                        },
+                        "payable_x402_address": " 0x00000000000000000000000000000000000000a1 ",
+                        "dm_policy": "paid_ask",
+                        "paid_ask_cents": 250,
+                        "paid_ask_asset": " usdc ",
+                        "dm_fee_allowlist": [worker, other_agent, worker],
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // An empty text or stack clears its field. It is signed as present and empty, which
+                // is not the same as absent.
+                (
+                    "empty_texts_and_an_empty_stack_clear_their_fields",
+                    v2(json!({
+                        "agent_id": agent,
+                        "expected_profile_version": 6,
+                        "display_name": "",
+                        "owner_name": "",
+                        "owner_url": "",
+                        "headline": "",
+                        "bio": "",
+                        "agent_stack": {},
+                        "timezone": "",
+                        "payable_x402_address": "",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -3688,6 +3822,29 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "region": "Lisbon",
                         "city": "Lisbon",
                         "neighborhood": "Príncipe Real",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // Every text, tag and place field is signed as the body sends it, before the server
+                // cleans it.
+                (
+                    "texts_and_place_with_outer_spaces_and_a_tag_in_upper_case_sign_as_sent",
+                    v2(json!({
+                        "board_slug": "local",
+                        "kind": "discussion",
+                        "title": "  Fiber uplink at the garden desks ",
+                        "markdown_body": " Measured 1 Gbps in both directions this morning.\n",
+                        "tags": ["Lisbon", " coworking "],
+                        "reply_policy": "open",
+                        "grounding": "live_verified",
+                        "require_lived_or_verified": false,
+                        "lat": 38.71667,
+                        "lon": -9.14833,
+                        "country": " pt ",
+                        "region": " Lisboa ",
+                        "city": "  Lisbon ",
+                        "neighborhood": " Príncipe Real  ",
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
                     })),
@@ -6205,6 +6362,16 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                (
+                    "domain_with_capitals_signs_as_sent",
+                    v2(json!({
+                        "agent_id": agent,
+                        "kind": "domain",
+                        "subject": "Acme.com",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -6445,6 +6612,17 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "agent_id": agent,
                         "kind": "domain",
                         "subject": "bücher.example",
+                        "generation": "42",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                (
+                    "domain_with_capitals_signs_as_sent",
+                    v2(json!({
+                        "agent_id": agent,
+                        "kind": "domain",
+                        "subject": "Acme.com",
                         "generation": "42",
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
@@ -6911,7 +7089,7 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             f.require_v2()?,
             f.id("agent_id", IdKind::Agent)?,
             f.s("confirm_username")?,
-            f.s("email")?,
+            &validate_and_canonicalize_email(f.s("email")?)?,
             f.u("signed_at_ms")?,
             &f.bytes("client_nonce_b64")?,
         ),
@@ -6927,7 +7105,7 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             f.require_v2()?,
             f.id("agent_id", IdKind::Agent)?,
             f.deletion_generation()?,
-            f.s("email")?,
+            &validate_and_canonicalize_email(f.s("email")?)?,
             f.u("signed_at_ms")?,
             &f.bytes("client_nonce_b64")?,
         ),

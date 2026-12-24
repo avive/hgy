@@ -141,10 +141,12 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
             label,
         )?,
         "bba-device-bootstrap-v1" => {
-            // The published field is the cleaned address. The body's field is `email`, and the
-            // mapping cleans it again, which leaves a cleaned address as it is.
+            // Every case publishes the cleaned address. A case can also hold the body's `email`,
+            // which the mapping cleans. Without it, the cleaned address stands in for the body's.
             let mut fields = f.0.clone();
-            if let Some(object) = fields.as_object_mut() {
+            if let Some(object) = fields.as_object_mut()
+                && !object.contains_key("email")
+            {
                 object.insert("email".into(), json!(f.s("normalized_email")?));
             }
             single::<SignupRequestDto>(
