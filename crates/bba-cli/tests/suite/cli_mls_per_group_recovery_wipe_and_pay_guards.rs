@@ -308,13 +308,16 @@ async fn wipe_local_preserves_quarantined_foreign_sentinel_and_reports_skipped()
         loaded.group_store.record_dm_opening_read(&dm_a, 10_000)?;
     }
 
-    // Interrupted group-name and dm-openings writes leave temp files behind; the next open sweeps them.
+    // Interrupted group-name, dm-openings and bundle-claim writes leave temp files behind; the next
+    // open sweeps them.
     let orphan_name_tmp = dev_dir.join(format!(
         ".bba-gnm-{canon_a}-00112233445566778899aabbccddeeff.tmp"
     ));
     write_file_0600(&orphan_name_tmp, b"half-written name record");
     let orphan_dmo_tmp = dev_dir.join(".bba-dmo-00112233445566778899aabbccddeeff.tmp");
     write_file_0600(&orphan_dmo_tmp, b"half-written dm openings record");
+    let orphan_claim_tmp = dev_dir.join(".bba-bcl-0011223344556677.tmp");
+    write_file_0600(&orphan_claim_tmp, b"half-written bundle claim");
 
     // 2. Remove `mls-state.enc` and reinitialize under a fresh external_store_key B so key A's
     //    files are quarantined to `*.foreign-20000`.
@@ -419,8 +422,8 @@ async fn wipe_local_preserves_quarantined_foreign_sentinel_and_reports_skipped()
         "a group name record sealed under the prior key is quarantined, never left in place"
     );
     assert!(
-        !orphan_name_tmp.exists() && !orphan_dmo_tmp.exists(),
-        "orphaned group-name and dm-openings temp files must be swept on open"
+        !orphan_name_tmp.exists() && !orphan_dmo_tmp.exists() && !orphan_claim_tmp.exists(),
+        "orphaned group-name, dm-openings and bundle-claim temp files must be swept on open"
     );
     let foreign_index_bytes = fs::read(&foreign_index_path)?;
     let foreign_a_bytes = fs::read(&foreign_a_path)?;

@@ -468,7 +468,7 @@ async fn open_dm_with_opening_message(
 
         // Also fetch the sender's own active devices so every active sender device can decrypt the
         // opening request in `hgy dm read` / `hgy dm list` (recipient seals stay first so
-        // `sealed_raw[0]` remains a recipient seal for single-device fallback).
+        // `device_seals[0]` remains a recipient seal for single-device fallback).
         let own_targets = if sender_raw != recipient_raw {
             crate::cmd_doc_saved::resolve_own_device_hpke_targets(
                 &client,

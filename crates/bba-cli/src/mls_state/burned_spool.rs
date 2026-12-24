@@ -20,10 +20,11 @@ use super::types::{
     PersistedPendingUndecryptedMessage,
 };
 use crate::hooks_state::normalize_origin_key;
+use crate::private_file::rename_into_place;
 use bba_crypto::{
     InboxRecoveryKeyCache, MlsAgentClient, PersistedMlsGroupSnapshot, SealedKeystore,
     inspect_private_application_message_header, is_scheduled_dm_exporter_wire,
-    open_watch_dlq_copy_cached, random_bytes, seal_watch_dlq_copy_cached,
+    open_watch_dlq_copy_cached, seal_watch_dlq_copy_cached,
 };
 use bba_proto::{
     EncryptedGroupMessageViewDto, ErrorCode, IdKind, SealedInboxItemDto, WIRE_PROTOCOL_VERSION_V2,
@@ -33,7 +34,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{File, OpenOptions};
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
@@ -445,33 +446,8 @@ fn write_spool_locked(
             max_file_bytes
         ));
     }
-    let rand = random_bytes::<8>().unwrap_or([0u8; 8]);
-    let mut hex = String::with_capacity(16);
-    for b in rand {
-        use std::fmt::Write as _;
-        let _ = write!(&mut hex, "{b:02x}");
-    }
-    let tmp_path = parent.join(format!(".bba-bwspool-{hex}.tmp"));
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.mode(0o600);
-        apply_safe_secret_open_flags(&mut opts);
-    }
-    let mut tmp = opts
-        .open(&tmp_path)
-        .map_err(|e| format!("create temp {}: {e}", tmp_path.display()))?;
-    if let Err(e) = tmp.write_all(&encoded).and_then(|()| tmp.sync_all()) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!("write temp {}: {e}", tmp_path.display()));
-    }
-    drop(tmp);
-    if let Err(e) = std::fs::rename(&tmp_path, spool_path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!("rename {}: {e}", spool_path.display()));
-    }
+    rename_into_place(spool_path, ".bba-bwspool-", &encoded)
+        .map_err(|e| format!("save burned-watch spool: {e}"))?;
     let _ = sync_parent_dir(&parent);
     Ok(())
 }

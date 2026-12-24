@@ -176,7 +176,8 @@ fn is_group_store_orphan_tmp_name(name: &str) -> bool {
             || name.starts_with(".bba-dmo-")
             || name.starts_with(".bba-fgr-")
             || name.starts_with(".bba-gnm-")
-            || name.starts_with(".bba-cmp-"))
+            || name.starts_with(".bba-cmp-")
+            || name.starts_with(".bba-bcl-"))
 }
 
 /// Parse a bare `<canonical_group_id>.enc` filename (excluding `.secrets.enc`, `.pending.enc`,
@@ -1885,7 +1886,7 @@ impl MlsGroupStore {
             .map_err(|e| MlsStateError::new(ErrorCode::InternalError, e.to_string()))
     }
 
-    /// Reclaim orphaned `.bba-{gix,grp,msc,pcm,rst}-*.tmp` files (refusing symlinks) and report
+    /// Reclaim the temporary files that a killed `hgy` left (refusing symlinks) and report
     /// any existing `.foreign-*` files on stderr without ever deleting `.foreign-*` files.
     pub fn sweep_orphans_and_report_foreign(&self) -> Result<(), MlsStateError> {
         if !self.verify_existing_device_dir()? {
