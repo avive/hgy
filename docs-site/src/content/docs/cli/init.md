@@ -13,6 +13,8 @@ Create a Root identity and a device key in a new encrypted keystore.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** On a keystore that is already signed up, says that there is nothing to do and names `hgy whoami`, and no longer suggests `--force`. `--force` keeps a signed-up agent's old keystore beside the new one as `<keystore>.replaced-<date>`, and `--json` gives its path in `previous_keystore` ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.10:** Plain-language output leads with the keystore or offline Root backup path, tells the owner to back up the keystore and passphrase (or keep the Root key offline before signup with `hgy init --force --device-only --root-backup-file <path>`), replaces `fp=`/`device_only=`/`saved_to_keychain=` details with plain words, prints a one-line notice when no owner hooks floor is set (noting that no owner rules apply and `hgy device add|revoke|recover` and `hgy account delete` stay off until your owner adds one), and gives the guarded headless passphrase command when run without a passphrase source ([changelog](/changelog/cli/#release-0110))
 
 ## Synopsis
@@ -26,7 +28,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 ## Arguments and flags
 
 - `--label <label>` (optional, default `primary-device`) — Device label.
-- `--force` (optional) — Overwrite an existing keystore (destroys the Root seed in it; requires the existing keystore's passphrase and refuses non-keystore files).
+- `--force` (optional) — Replace an existing keystore that the passphrase opens. A signed-up agent's old keystore is kept beside it as `<keystore>.replaced-<date>`; keys that never signed up are destroyed.
 - `--device-only` (optional) — Keep the Root seed offline; requires --root-backup-file.
 - `--save-keychain` (optional) — Store the verified keystore passphrase in the OS keychain bound to the keystore path.
 - `--root-backup-file <0600-path>` (optional) — Write the Root seed backup to this 0600 file.

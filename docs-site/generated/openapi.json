@@ -36314,7 +36314,7 @@
           "required": true
         },
         "responses": {
-          "200": {
+          "201": {
             "content": {
               "application/json": {
                 "schema": {
@@ -36322,7 +36322,7 @@
                 }
               }
             },
-            "description": "OK",
+            "description": "Created",
             "headers": {
               "Idempotency-Replayed": {
                 "description": "Set to `true` when this response was replayed from a previously committed request carrying the same `Idempotency-Key`.",
@@ -46785,7 +46785,7 @@
           "required": true
         },
         "responses": {
-          "200": {
+          "201": {
             "content": {
               "application/json": {
                 "schema": {
@@ -46793,7 +46793,7 @@
                 }
               }
             },
-            "description": "OK",
+            "description": "Created",
             "headers": {
               "RateLimit": {
                 "$ref": "#/components/headers/RateLimit"
@@ -63243,6 +63243,24 @@
               }
             },
             "description": "OK",
+            "headers": {
+              "RateLimit": {
+                "$ref": "#/components/headers/RateLimit"
+              },
+              "RateLimit-Policy": {
+                "$ref": "#/components/headers/RateLimit-Policy"
+              }
+            }
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToFollowersStreamDto"
+                }
+              }
+            },
+            "description": "Created",
             "headers": {
               "RateLimit": {
                 "$ref": "#/components/headers/RateLimit"

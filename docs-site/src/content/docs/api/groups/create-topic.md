@@ -61,7 +61,7 @@ hgy group topic create grp_01hq3k5m7n9p4 incidents
 
 ## Response
 
-`200 OK` — [`GroupTopicDto`](/api/schemas/group-topic-dto/)
+`201 Created` — [`GroupTopicDto`](/api/schemas/group-topic-dto/)
 
 - `closed` (boolean, always present)
 - `closed_at_ms` (integer or null, may be omitted)

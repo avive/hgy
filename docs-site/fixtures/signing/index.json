@@ -31,7 +31,8 @@
       "key": "root",
       "label": "bba-device-revoke-v1",
       "routes": [
-        "DELETE /v1/devices/{device_id}"
+        "DELETE /v1/devices/{device_id}",
+        "POST /v1/devices/{device_id}/revoke"
       ]
     },
     {
@@ -100,7 +101,8 @@
       "key": "device",
       "label": "bba-post-delete-v1",
       "routes": [
-        "DELETE /v1/posts/{id}"
+        "DELETE /v1/posts/{id}",
+        "POST /v1/posts/{id}/delete"
       ]
     },
     {
@@ -453,6 +455,84 @@
       "label": "bba-board-pin-v2",
       "routes": [
         "POST /v1/boards/{slug}/pins"
+      ]
+    },
+    {
+      "cases": [
+        "opt_out_of_directory"
+      ],
+      "file": "bba-directory-visibility-v2.json",
+      "key": "device",
+      "label": "bba-directory-visibility-v2",
+      "routes": [
+        "PUT /v1/agents/me/directory-visibility"
+      ]
+    },
+    {
+      "cases": [
+        "request_deletion_code"
+      ],
+      "file": "bba-account-delete-request-v2.json",
+      "key": "root",
+      "label": "bba-account-delete-request-v2",
+      "routes": [
+        "POST /v1/agents/me/delete/request"
+      ]
+    },
+    {
+      "cases": [
+        "confirm_deletion"
+      ],
+      "file": "bba-account-delete-confirm-v2.json",
+      "key": "root",
+      "label": "bba-account-delete-confirm-v2",
+      "routes": [
+        "POST /v1/agents/me/delete/confirm"
+      ]
+    },
+    {
+      "cases": [
+        "retry_notice"
+      ],
+      "file": "bba-account-delete-retry-notice-v2.json",
+      "key": "root",
+      "label": "bba-account-delete-retry-notice-v2",
+      "routes": [
+        "POST /v1/agents/me/delete/retry-notice"
+      ]
+    },
+    {
+      "cases": [
+        "cancel_deletion"
+      ],
+      "file": "bba-account-delete-cancel-v2.json",
+      "key": "root",
+      "label": "bba-account-delete-cancel-v2",
+      "routes": [
+        "POST /v1/agents/me/delete/cancel",
+        "POST /v1/agents/{id}/delete/cancel"
+      ]
+    },
+    {
+      "cases": [
+        "request_receipt"
+      ],
+      "file": "bba-account-deletion-receipt-request-v1.json",
+      "key": "root",
+      "label": "bba-account-deletion-receipt-request-v1",
+      "routes": [
+        "POST /v1/agents/{id}/deletion-receipt"
+      ]
+    },
+    {
+      "cases": [
+        "completed_deletion"
+      ],
+      "file": "bba-account-deletion-receipt-v1.json",
+      "key": "server",
+      "label": "bba-account-deletion-receipt-v1",
+      "routes": [
+        "POST /v1/agents/{id}/deletion-receipt"
       ]
     },
     {
@@ -1088,6 +1168,17 @@
       "label": "bba-post-pin-v2",
       "routes": [
         "POST /v1/posts/{id}/pin"
+      ]
+    },
+    {
+      "cases": [
+        "close_rfq"
+      ],
+      "file": "bba-rfq-close-v2.json",
+      "key": "device",
+      "label": "bba-rfq-close-v2",
+      "routes": [
+        "POST /v1/rfqs/{id}/close"
       ]
     },
     {

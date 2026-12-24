@@ -62,7 +62,7 @@ hgy social stream config --policy approval_required --replies off
 
 ## Response
 
-`200 OK` — [`ToFollowersStreamDto`](/api/schemas/to-followers-stream-dto/)
+`201 Created` when the call creates it, `200 OK` when it updates it — [`ToFollowersStreamDto`](/api/schemas/to-followers-stream-dto/)
 
 - `active_device_leaves` (integer, always present)
 - `admission_policy` ([`ToFollowersAdmissionPolicy`](/api/schemas/to-followers-admission-policy/), always present)

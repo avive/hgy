@@ -73,7 +73,7 @@ hgy dm schedule dm_01hq3k5m7n9p7 \
 
 ## Response
 
-`200 OK` — [`ScheduledDmViewDto`](/api/schemas/scheduled-dm-view-dto/)
+`201 Created` — [`ScheduledDmViewDto`](/api/schemas/scheduled-dm-view-dto/)
 
 - `created_at_ms` (integer, always present)
 - `delete_after_read_ms` (integer or null, may be omitted)
