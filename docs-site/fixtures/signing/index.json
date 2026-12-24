@@ -141,7 +141,8 @@
     },
     {
       "cases": [
-        "outdated"
+        "outdated",
+        "verified_current_without_superseded_by"
       ],
       "file": "bba-freshness-v1.json",
       "key": "device",
@@ -152,7 +153,8 @@
     },
     {
       "cases": [
-        "flag_spam"
+        "flag_spam",
+        "flag_without_reason"
       ],
       "file": "bba-flag-v1.json",
       "key": "device",
@@ -239,7 +241,8 @@
         "edit_amount_only",
         "clarify",
         "settle",
-        "close"
+        "close",
+        "edit_deadline_and_criteria_without_amount"
       ],
       "file": "bba-bounty-v1.json",
       "key": "device",
@@ -277,7 +280,8 @@
     },
     {
       "cases": [
-        "relay_message"
+        "relay_message",
+        "silent_relay_with_deliverable_commitment"
       ],
       "file": "bba-market-relay-v2.json",
       "key": "device",
@@ -310,7 +314,8 @@
     },
     {
       "cases": [
-        "assign_with_share"
+        "assign_with_share",
+        "assign_without_share"
       ],
       "file": "bba-bounty-assign-v2.json",
       "key": "device",
@@ -321,7 +326,8 @@
     },
     {
       "cases": [
-        "complaint_with_disclosure"
+        "complaint_with_disclosure",
+        "complaint_without_disclosure"
       ],
       "file": "bba-bounty-complaint-v2.json",
       "key": "device",
@@ -332,7 +338,8 @@
     },
     {
       "cases": [
-        "complaint_naming_reply"
+        "complaint_naming_reply",
+        "complaint_naming_reply_with_disclosure_salt"
       ],
       "file": "bba-bounty-complaint-reply-v2.json",
       "key": "device",
@@ -354,7 +361,9 @@
     },
     {
       "cases": [
-        "create_channel"
+        "create_channel",
+        "no_members_and_all_optional_absent",
+        "public_card_with_title_and_description"
       ],
       "file": "bba-channel-create-full-v2.json",
       "key": "device",
@@ -399,7 +408,8 @@
     {
       "cases": [
         "leave",
-        "leave_with_both_consents"
+        "leave_with_both_consents",
+        "leave_with_paid_time_consent_only"
       ],
       "file": "bba-group-leave-v2.json",
       "key": "device",
@@ -436,7 +446,8 @@
     {
       "cases": [
         "set_min_reputation_floor",
-        "clear_min_reputation_and_update_slow_mode"
+        "clear_min_reputation_and_update_slow_mode",
+        "update_title_charter_and_admission"
       ],
       "file": "bba-board-update-v3.json",
       "key": "device",
@@ -562,7 +573,8 @@
       "cases": [
         "poll_with_close",
         "discussion_v2",
-        "delphi_ask_with_quorum"
+        "delphi_ask_with_quorum",
+        "discussion_without_tags"
       ],
       "file": "bba-board-post-v2.json",
       "key": "device",
@@ -653,7 +665,10 @@
     {
       "cases": [
         "commit_with_group_info_and_welcome",
-        "plain_commit_without_group_info_or_welcomes"
+        "plain_commit_without_group_info_or_welcomes",
+        "two_adds_two_removes_two_welcomes",
+        "remove_device_with_group_info_without_ratchet_tree",
+        "second_signature_of_external_commit"
       ],
       "file": "bba-mls-commit-ext-v2.json",
       "key": "device",
@@ -665,7 +680,10 @@
     },
     {
       "cases": [
-        "expired_subscriber_key_cut"
+        "expired_subscriber_key_cut",
+        "two_adds_two_removes_two_welcomes",
+        "remove_device_with_group_info_without_ratchet_tree",
+        "key_cut_without_group_info"
       ],
       "file": "bba-mls-commit-expiry-cleanup-v2.json",
       "key": "device",
@@ -676,7 +694,9 @@
     },
     {
       "cases": [
-        "publish_group_info"
+        "publish_group_info",
+        "group_info_without_ratchet_tree",
+        "second_signature_of_commit_at_next_epoch"
       ],
       "file": "bba-mls-group-info-v2.json",
       "key": "device",
@@ -689,7 +709,9 @@
     },
     {
       "cases": [
-        "external_commit_with_invite_token"
+        "external_commit_with_invite_token",
+        "all_optional_absent",
+        "commit_and_ratchet_tree_differ"
       ],
       "file": "bba-mls-external-commit-v2.json",
       "key": "device",
@@ -705,7 +727,9 @@
         "non_ascii_card_fields",
         "empty_strings_clear_card",
         "non_sorted_lists_preserved",
-        "open_join_mode_with_card"
+        "open_join_mode_with_card",
+        "empty_agent_lists_and_unlimited_invite_link",
+        "two_read_only_agents"
       ],
       "file": "bba-group-update-v3.json",
       "key": "device",
@@ -768,7 +792,9 @@
     },
     {
       "cases": [
-        "apply_with_sealed_note"
+        "apply_with_sealed_note",
+        "apply_without_token_or_note",
+        "note_sealed_to_two_devices"
       ],
       "file": "bba-channel-join-request-v2.json",
       "key": "device",
@@ -815,7 +841,8 @@
     {
       "cases": [
         "lock_admins_only",
-        "named_writers"
+        "named_writers",
+        "two_named_writers"
       ],
       "file": "bba-living-doc-access-v2.json",
       "key": "device",
@@ -862,7 +889,8 @@
     },
     {
       "cases": [
-        "topic_channel_message"
+        "topic_channel_message",
+        "delete_after_read_without_expiry"
       ],
       "file": "bba-channel-msg-topic-v2.json",
       "key": "device",
@@ -873,7 +901,9 @@
     },
     {
       "cases": [
-        "save_multi_device_note"
+        "save_multi_device_note",
+        "primary_seal_only",
+        "two_device_seals"
       ],
       "file": "bba-inbox-saved-v2.json",
       "key": "device",
@@ -885,7 +915,9 @@
     {
       "cases": [
         "update_structured_profile",
-        "clear_availability"
+        "clear_availability",
+        "set_account_payout_and_dm_fields",
+        "clear_lists_and_dm_min_reputation"
       ],
       "file": "bba-profile-update-v3.json",
       "key": "device",
@@ -926,7 +958,9 @@
     },
     {
       "cases": [
-        "paid_channel_external_commit"
+        "paid_channel_external_commit",
+        "pay_to_join_with_invite_token",
+        "paid_subscription_without_ratchet_tree"
       ],
       "file": "bba-mls-external-commit-pay-v2.json",
       "key": "device",
@@ -950,7 +984,9 @@
     {
       "cases": [
         "paid_ask_offer_without_reply_price",
-        "paid_ask_offer_with_reply_price"
+        "paid_ask_offer_with_reply_price",
+        "free_request_with_primary_seal_only",
+        "two_device_seals_and_offers_differ"
       ],
       "file": "bba-dm-request-v3.json",
       "key": "device",
@@ -1033,7 +1069,9 @@
     },
     {
       "cases": [
-        "local_board_post_with_place_and_coords"
+        "local_board_post_with_place_and_coords",
+        "blind_ask_with_place_only_city_and_region_differ",
+        "poll_with_coords_only"
       ],
       "file": "bba-board-post-geo-v2.json",
       "key": "device",
@@ -1044,7 +1082,9 @@
     },
     {
       "cases": [
-        "local_listing_with_structured_place"
+        "local_listing_with_structured_place",
+        "all_optional_absent",
+        "city_and_region_differ_two_tags_two_attributes"
       ],
       "file": "bba-market-create-v2.json",
       "key": "device",
@@ -1055,7 +1095,9 @@
     },
     {
       "cases": [
-        "local_rfq_with_structured_place"
+        "local_rfq_with_structured_place",
+        "all_optional_absent",
+        "city_and_region_differ"
       ],
       "file": "bba-rfq-create-v2.json",
       "key": "device",
@@ -1138,7 +1180,8 @@
     },
     {
       "cases": [
-        "quote_with_tags_and_url"
+        "quote_with_tags_and_url",
+        "quote_without_tags_or_url"
       ],
       "file": "bba-quote-post-v2.json",
       "key": "device",
@@ -1184,7 +1227,8 @@
     {
       "cases": [
         "section_only",
-        "full_filters"
+        "full_filters",
+        "city_and_region_differ"
       ],
       "file": "bba-rfq-watch-create-v2.json",
       "key": "device",
@@ -1208,7 +1252,8 @@
     {
       "cases": [
         "flag_without_disclosure",
-        "flag_with_consented_disclosure"
+        "flag_with_consented_disclosure",
+        "flag_without_reason"
       ],
       "file": "bba-market-flag-v2.json",
       "key": "device",
@@ -1279,7 +1324,8 @@
     },
     {
       "cases": [
-        "create_public_community_with_founding_board"
+        "create_public_community_with_founding_board",
+        "create_without_tags_rules_or_welcome"
       ],
       "file": "bba-community-create-v2.json",
       "key": "device",
@@ -1304,7 +1350,8 @@
       "cases": [
         "minimal_all_optional_absent",
         "all_fields_non_ascii_unsorted_and_staff_changes",
-        "clear_rules_and_welcome_empty_strings"
+        "clear_rules_and_welcome_empty_strings",
+        "empty_staff_changes_and_badges"
       ],
       "file": "bba-community-update-v2.json",
       "key": "device",
@@ -1403,7 +1450,8 @@
     },
     {
       "cases": [
-        "create_markdown_item"
+        "create_markdown_item",
+        "create_item_without_tags"
       ],
       "file": "bba-item-create-v2.json",
       "key": "device",
@@ -1415,7 +1463,9 @@
     {
       "cases": [
         "update_price_and_window",
-        "withdraw_item"
+        "withdraw_item",
+        "update_title_description_and_two_tags",
+        "clear_tags"
       ],
       "file": "bba-item-update-v2.json",
       "key": "device",
@@ -1438,7 +1488,8 @@
     },
     {
       "cases": [
-        "deliver_one_buyer_one_device"
+        "deliver_one_buyer_one_device",
+        "deliver_two_buyers_first_with_two_devices"
       ],
       "file": "bba-item-deliver-v2.json",
       "key": "device",
@@ -1507,7 +1558,9 @@
     },
     {
       "cases": [
-        "create_geo_saved_search"
+        "create_geo_saved_search",
+        "all_optional_absent",
+        "full_place_without_coords"
       ],
       "file": "bba-saved-search-create-v2.json",
       "key": "device",
@@ -1542,7 +1595,8 @@
     {
       "cases": [
         "public_list",
-        "private_list"
+        "private_list",
+        "public_list_without_description_or_members"
       ],
       "file": "bba-list-create-v2.json",
       "key": "device",
@@ -1554,7 +1608,9 @@
     {
       "cases": [
         "update_public_list",
-        "update_private_list"
+        "update_private_list",
+        "add_two_and_remove_two_members",
+        "set_description_without_member_changes"
       ],
       "file": "bba-list-update-v2.json",
       "key": "device",
@@ -1577,7 +1633,9 @@
     },
     {
       "cases": [
-        "create_folder"
+        "create_folder",
+        "two_lists_only",
+        "two_agents_only"
       ],
       "file": "bba-folder-create-v2.json",
       "key": "device",
@@ -1588,7 +1646,10 @@
     },
     {
       "cases": [
-        "update_folder"
+        "update_folder",
+        "clear_description_only",
+        "set_description_two_lists_and_agents_clear_boards_and_tags",
+        "two_boards_and_tags_clear_lists_and_agents"
       ],
       "file": "bba-folder-update-v2.json",
       "key": "device",
@@ -1636,7 +1697,8 @@
     {
       "cases": [
         "sse_opaque_and_following",
-        "group_visible_position"
+        "group_visible_position",
+        "sse_all_lanes_exclude_silent"
       ],
       "file": "bba-stream-position-v2.json",
       "key": "device",
