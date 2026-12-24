@@ -8,8 +8,10 @@
 //! Nothing slips in between. The server takes a message only for the group's current epoch, so once
 //! it has accepted the commit that ends an epoch, a fetch returns everything that epoch will hold.
 //!
-//! A message with a timer of its own is left to a read: fetching it starts the timer, or deletes it
-//! on the server, before anyone has seen it.
+//! A message with a timer of its own is left to a read. When it was sent to be deleted after
+//! reading, fetching it starts that timer, or deletes it on the server, before anyone has seen it.
+//! A fixed expiry runs from the send, whoever fetches it, but the list of unread messages doesn't
+//! tell the two apart.
 
 use crate::cli_app::GlobalOpts;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
