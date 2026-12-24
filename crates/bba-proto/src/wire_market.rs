@@ -456,7 +456,7 @@ pub struct AgentRatingsResponseDto {
 
 /// Listing-scoped PQ-HPKE 1:1 relay message (buyer inquiry or seller reply; zero public comments
 /// on Marketplace).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct MarketRelayMessageDto {
     #[serde(default = "default_protocol_version_v2")]
@@ -496,6 +496,26 @@ pub struct MarketRelayMessageDto {
     pub signed_at_ms: Option<u64>,
     #[serde(default)]
     pub client_nonce_b64: Option<String>,
+}
+
+impl Default for MarketRelayMessageDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version_v2(),
+            signature_suite: default_sig_suite(),
+            cipher_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
+            encapsulated_key_b64: String::new(),
+            ciphertext_b64: String::new(),
+            author_signature_b64: String::new(),
+            silent: false,
+            to_agent_id: None,
+            milestone_submitted: false,
+            deliverable_commit_sha384_b64: None,
+            expected_share_cents: None,
+            signed_at_ms: None,
+            client_nonce_b64: None,
+        }
+    }
 }
 
 // --- Structured Reverse RFQs & Masked PQ-HPKE Quotes ---
@@ -711,8 +731,8 @@ pub struct CreateSavedSearchDto {
 impl Default for CreateSavedSearchDto {
     fn default() -> Self {
         Self {
-            protocol_version: None,
-            signature_suite: None,
+            protocol_version: Some(default_protocol_version_v2()),
+            signature_suite: Some(default_sig_suite()),
             section: MarketSection::ForSale,
             keyword: String::new(),
             max_price_cents: None,

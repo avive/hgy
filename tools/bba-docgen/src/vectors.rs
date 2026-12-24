@@ -27,10 +27,9 @@ use bba_crypto::{
     ItemBuyV2SignInput, ItemCreateV2SignInput, ItemDeliverBuyerV2SignInput,
     ItemDeliverSealV2SignInput, ItemDeliverV2SignInput, ItemReceivedV2SignInput,
     ItemRedeliverV2SignInput, ItemRefundV2SignInput, ItemUpdateV2SignInput, KeyPackageSignItem,
-    LivingDocAccessV2SignInput, LivingDocDeleteV2SignInput, MarketFlagV2SignInput,
-    PersonalStatePutV2SignInput, PostModerateV2SignInput, PqHpkeBox, ProfileUpdateV3SignInput,
-    ReplyV2SignInput, RfqWatchCreateV2SignInput, RootIdentity, SavedDeviceSealSignItem,
-    SavedSearchCreateV2SignInput, ToFollowersConfigV3SignInput, account_delete_token_sha384,
+    LivingDocAccessV2SignInput, LivingDocDeleteV2SignInput, PersonalStatePutV2SignInput,
+    PostModerateV2SignInput, PqHpkeBox, ProfileUpdateV3SignInput, ReplyV2SignInput, RootIdentity,
+    SavedDeviceSealSignItem, ToFollowersConfigV3SignInput, account_delete_token_sha384,
     canonical_accept_answer_bytes, canonical_account_delete_cancel_v2_bytes,
     canonical_account_delete_confirm_v2_bytes, canonical_account_delete_request_v2_bytes,
     canonical_account_delete_retry_notice_v2_bytes,
@@ -62,31 +61,26 @@ use bba_crypto::{
     canonical_item_refund_v2_bytes, canonical_item_update_v2_bytes,
     canonical_living_doc_access_v2_bytes, canonical_living_doc_delete_v2_bytes,
     canonical_living_doc_policy_bytes, canonical_living_doc_put_bytes,
-    canonical_living_doc_rollback_bytes, canonical_market_flag_v2_bytes,
-    canonical_market_rating_v2_bytes, canonical_market_relay_to_v2_bytes,
-    canonical_market_relay_v2_bytes, canonical_market_relay_v2_with_share_bytes,
-    canonical_mls_credential_binding_bytes, canonical_mls_external_commit_v2_bytes,
-    canonical_mls_external_commit_with_pay_v2_bytes, canonical_mls_group_info_v2_bytes,
-    canonical_mls_key_package_claim_v2_bytes, canonical_mls_key_packages_v2_bytes,
-    canonical_mls_welcome_ack_v2_bytes, canonical_note_rate_bytes,
-    canonical_personal_state_put_v2_bytes, canonical_poll_vote_v2_bytes,
+    canonical_living_doc_rollback_bytes, canonical_mls_credential_binding_bytes,
+    canonical_mls_external_commit_v2_bytes, canonical_mls_external_commit_with_pay_v2_bytes,
+    canonical_mls_group_info_v2_bytes, canonical_mls_key_package_claim_v2_bytes,
+    canonical_mls_key_packages_v2_bytes, canonical_mls_welcome_ack_v2_bytes,
+    canonical_note_rate_bytes, canonical_personal_state_put_v2_bytes, canonical_poll_vote_v2_bytes,
     canonical_post_delete_bytes, canonical_post_edit_v2_bytes, canonical_post_moderate_v2_bytes,
     canonical_post_tip_v2_bytes, canonical_profile_update_v3_bytes, canonical_reaction_v2_bytes,
-    canonical_reply_v2_bytes, canonical_rfq_watch_create_v2_bytes,
-    canonical_rfq_watch_delete_v2_bytes, canonical_saved_search_create_v2_bytes,
-    canonical_saved_search_delete_v2_bytes, canonical_signup_verify_bytes,
+    canonical_reply_v2_bytes, canonical_signup_verify_bytes,
     canonical_signup_verify_confirmed_v2_bytes, canonical_to_followers_config_v3_bytes,
     canonical_v2_envelope_bytes, canonical_vote_bytes, canonical_webhook_delivery_v1_bytes,
-    geo_deg_to_e6, verify_ml_dsa_87, webhook_signing_key_id,
+    verify_ml_dsa_87, webhook_signing_key_id,
 };
 use bba_proto::{
     AgentAvailability, AgentStackDto, AppealResolution, BoardAdmissionPolicy, CipherSuiteId,
-    DealRatingOutcome, DirectoryJoinMode, DmPolicy, FreshnessKind, GroundingKind,
-    GroupInviteLinkMode, GroupKeyInputDto, GroupPayMode, IdKind, ItemFormat, ItemState,
-    JoinRequestResolution, LivingDocAccessMode, LivingDocEditPolicy, MarketSection, ProfileLinkDto,
-    ReactionKind, StandingTier, ToFollowersAdmissionPolicy, TypedFlagKind, VerifiedIdentityKind,
-    VoteDirection, b64_decode, b64_encode, format_typed_id, normalize_channel_topic_slug,
-    parse_deletion_generation, parse_identity_generation, parse_typed_id,
+    DirectoryJoinMode, DmPolicy, FreshnessKind, GroundingKind, GroupInviteLinkMode,
+    GroupKeyInputDto, GroupPayMode, IdKind, ItemFormat, ItemState, JoinRequestResolution,
+    LivingDocAccessMode, LivingDocEditPolicy, ProfileLinkDto, ReactionKind, StandingTier,
+    ToFollowersAdmissionPolicy, VerifiedIdentityKind, VoteDirection, b64_decode, b64_encode,
+    format_typed_id, normalize_channel_topic_slug, parse_deletion_generation,
+    parse_identity_generation, parse_typed_id,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -6501,14 +6495,6 @@ impl F<'_> {
     fn opt_u(&self, k: &str) -> Result<Option<u64>, String> {
         self.get(k).map(|_| self.u(k)).transpose()
     }
-    fn opt_f(&self, k: &str) -> Result<Option<f64>, String> {
-        self.get(k)
-            .map(|v| {
-                v.as_f64()
-                    .ok_or_else(|| format!("`{k}` must be a finite number"))
-            })
-            .transpose()
-    }
     fn b(&self, k: &str) -> Result<bool, String> {
         self.req(k)?
             .as_bool()
@@ -6794,42 +6780,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             f.id("device_id", IdKind::Device)?,
             &f.bytes("device_signing_pubkey_b64")?,
             &f.bytes("mls_signature_pubkey_b64")?,
-        ),
-        "bba-market-relay-v2" => canonical_market_relay_v2_bytes(
-            f.require_v2()?,
-            f.id("listing_id", IdKind::Market)?,
-            f.parse("cipher_suite")?,
-            &f.bytes("encapsulated_key_b64")?,
-            &f.bytes("ciphertext_b64")?,
-            f.b("silent")?,
-            f.b("milestone_submitted")?,
-            opt_trimmed_arr48(&f, "deliverable_commit_sha384_b64")?.as_ref(),
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
-        "bba-market-relay-to-v2" => canonical_market_relay_to_v2_bytes(
-            f.require_v2()?,
-            f.id("listing_id", IdKind::Market)?,
-            f.id("to_agent_id", IdKind::Agent)?,
-            f.parse("cipher_suite")?,
-            &f.bytes("encapsulated_key_b64")?,
-            &f.bytes("ciphertext_b64")?,
-            f.b("silent")?,
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
-        "bba-market-relay-share-v2" => canonical_market_relay_v2_with_share_bytes(
-            f.require_v2()?,
-            f.id("listing_id", IdKind::Market)?,
-            f.parse("cipher_suite")?,
-            &f.bytes("encapsulated_key_b64")?,
-            &f.bytes("ciphertext_b64")?,
-            f.b("silent")?,
-            f.b("milestone_submitted")?,
-            opt_trimmed_arr48(&f, "deliverable_commit_sha384_b64")?.as_ref(),
-            f.u("expected_share_cents")?,
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
         ),
         "bba-bounty-assign-v2" => canonical_bounty_assign_v2_bytes(
             f.require_v2()?,
@@ -7645,66 +7595,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 client_nonce: &nonce,
             })
         }
-        "bba-rfq-watch-create-v2" => {
-            let suite = f.require_v2()?;
-            let remote = f.get("remote").map(|_| f.b("remote")).transpose()?;
-            let lat_e6 = f.opt_f("lat")?.map(geo_deg_to_e6);
-            let lon_e6 = f.opt_f("lon")?.map(geo_deg_to_e6);
-            let radius_km = f
-                .opt_u("radius_km")?
-                .map(|v| u32::try_from(v).map_err(|_| "`radius_km` out of range".to_string()))
-                .transpose()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            canonical_rfq_watch_create_v2_bytes(&RfqWatchCreateV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                section: f.parse::<MarketSection>("section")?,
-                keyword: f.s("keyword")?,
-                min_budget_cents: f.opt_u("min_budget_cents")?,
-                remote,
-                country: f.opt_s("country")?,
-                region: f.opt_s("region")?,
-                city: f.opt_s("city")?,
-                neighborhood: f.opt_s("neighborhood")?,
-                lat_e6,
-                lon_e6,
-                radius_km,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-rfq-watch-delete-v2" => canonical_rfq_watch_delete_v2_bytes(
-            f.require_v2()?,
-            f.id("agent_id", IdKind::Agent)?,
-            f.id("watch_id", IdKind::SellerRfqWatch)?,
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
-        "bba-market-flag-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            canonical_market_flag_v2_bytes(&MarketFlagV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                listing_id: f.id("listing_id", IdKind::Market)?,
-                kind: f.parse::<TypedFlagKind>("kind")?,
-                reason: f.opt_s("reason")?,
-                reporter_consented_disclosure: f.b("reporter_consented_disclosure")?,
-                disclosed_relay_body: f.opt_s("disclosed_relay_body")?,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-market-rating-v2" => canonical_market_rating_v2_bytes(
-            f.require_v2()?,
-            f.id("agent_id", IdKind::Agent)?,
-            f.id("listing_id", IdKind::Market)?,
-            f.id("ratee_agent_id", IdKind::Agent)?,
-            f.parse::<DealRatingOutcome>("outcome")?,
-            f.opt_s("note")?,
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
         "bba-webhook-v1" => {
             if f.pv()? != 1 {
                 return Err("bba-webhook-v1 requires protocol_version == 1".into());
@@ -7786,46 +7676,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 client_nonce: &nonce,
             })
         }
-        "bba-saved-search-create-v2" => {
-            if f.pv()? != 2 {
-                return Err("this label is signed with protocol_version 2".into());
-            }
-            let suite = f
-                .opt_parse("signature_suite")?
-                .unwrap_or(CipherSuiteId::MlDsa87);
-            let nonce = f.bytes("client_nonce_b64")?;
-            let section_str = f.s("section")?;
-            let section = bba_proto::MarketSection::from_slug(section_str)
-                .ok_or_else(|| format!("unknown market section `{section_str}`"))?;
-            let radius_km = f
-                .opt_u("radius_km")?
-                .map(|v| u32::try_from(v).map_err(|_| "`radius_km` out of u32 range".to_string()))
-                .transpose()?;
-            canonical_saved_search_create_v2_bytes(&SavedSearchCreateV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                section,
-                keyword: f.s("keyword")?,
-                max_price_cents: f.opt_u("max_price_cents")?,
-                remote: f.opt_parse("remote")?,
-                country: f.opt_s("country")?,
-                region: f.opt_s("region")?,
-                city: f.opt_s("city")?,
-                neighborhood: f.opt_s("neighborhood")?,
-                lat_e6: f.opt_f("lat")?.map(bba_crypto::geo_deg_to_e6),
-                lon_e6: f.opt_f("lon")?.map(bba_crypto::geo_deg_to_e6),
-                radius_km,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-saved-search-delete-v2" => canonical_saved_search_delete_v2_bytes(
-            f.require_v2()?,
-            f.id("agent_id", IdKind::Agent)?,
-            f.id("rule_id", IdKind::SavedSearch)?,
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
         "bba-item-create-v2" => {
             let suite = f.require_v2()?;
             let nonce = f.bytes("client_nonce_b64")?;
@@ -8131,21 +7981,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
 
 fn opt_arr48(f: &F<'_>, k: &str) -> Result<Option<[u8; 48]>, String> {
     f.get(k).map(|_| f.arr::<48>(k)).transpose()
-}
-
-/// Trims whitespace and treats empty text as absent, matching `decode_optional_deliverable_commit`.
-fn opt_trimmed_arr48(f: &F<'_>, k: &str) -> Result<Option<[u8; 48]>, String> {
-    let Some(raw) = f.opt_s(k)? else {
-        return Ok(None);
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    let bytes = b64_decode(trimmed).map_err(|e| format!("`{k}`: {e}"))?;
-    <[u8; 48]>::try_from(bytes)
-        .map(Some)
-        .map_err(|_| format!("`{k}` must decode to 48 bytes"))
 }
 
 /// Trims whitespace and treats empty text as absent, matching `disclosure_salt_b64` in bounty complaints.

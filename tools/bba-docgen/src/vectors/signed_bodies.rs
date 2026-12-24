@@ -11,24 +11,27 @@ use bba_crypto::{
     AccessPayContext, AccessPriceContext, BoardContext, BoardPostContext, BountyContext,
     CancelScheduledDmContext, CommitContext, CommunityContext, DmActionContext, DmMessageContext,
     DmPayment, DmPaymentContext, FolderContext, ListContext, MarketListingContext,
-    MultiSignedRequest, PostContext, RfqContext, RfqQuoteContext, ScheduleDmContext,
-    SignedActionContext, SignedRequest, SigningAgent, SigningDevice,
+    MarketRelayContext, MultiSignedRequest, PostContext, RfqContext, RfqQuoteContext,
+    RfqWatchContext, SavedSearchContext, ScheduleDmContext, SignedActionContext, SignedRequest,
+    SigningAgent, SigningDevice,
 };
 use bba_proto::{
     AccessPlaceKind, BoardFollowRequestDto, BoardSectionsRequestDto, CancelScheduledDmRequestDto,
     CloseRfqDto, CommunityBadgeRequestDto, CommunityBanRequestDto, CommunityJoinRequestDto,
-    CommunitySpaceRequestDto, CommunityTransferRequestDto, CreateDmRequestDto,
-    CreateMarketListingDto, CreateNamedListRequestDto, CreatePostRequestDto,
-    CreatePublicCommunityRequestDto, CreateQuotePostRequestDto, CreateRfqDto,
-    CreateShareableFolderRequestDto, CreateSocialPostRequestDto, DeleteNamedListRequestDto,
+    CommunitySpaceRequestDto, CommunityTransferRequestDto, CreateDealRatingRequestDto,
+    CreateDmRequestDto, CreateMarketListingDto, CreateNamedListRequestDto, CreatePostRequestDto,
+    CreatePublicCommunityRequestDto, CreateQuotePostRequestDto, CreateRfqDto, CreateRfqWatchDto,
+    CreateSavedSearchDto, CreateShareableFolderRequestDto, CreateSocialPostRequestDto,
+    DeleteNamedListRequestDto, DeleteRfqWatchRequestDto, DeleteSavedSearchRequestDto,
     DeleteShareableFolderRequestDto, DeleteWebhookRequestDto, DirectPayKind, DmActionRequestDto,
-    DmPaymentRequestDto, EditBountyDto, IdKind, MlsCommitRequestDto, PayAccessRequestDto,
-    PinPostRequestDto, PutInboxMarkersRequestDto, PutWebhookRequestDto, QuoteDetachRequestDto,
-    RemoveFollowerRequestDto, ReplyPriceRequestDto, RepostRequestDto, ScheduleDmMessageRequestDto,
-    SendDmMessageRequestDto, SetAccessPriceRequestDto, SetInboxRetentionRequestDto,
-    SignedActionDto, SignupRequestDto, SocialBlockRequestDto, SocialFollowRequestDto,
-    SubmitRfqQuoteDto, UpdateCommunityRequestDto, UpdateMarketStatusDto, UpdateNamedListRequestDto,
-    UpdateShareableFolderRequestDto, UpdateStreamPositionRequestDto,
+    DmPaymentRequestDto, EditBountyDto, IdKind, MarketFlagRequestDto, MarketRelayMessageDto,
+    MlsCommitRequestDto, PayAccessRequestDto, PinPostRequestDto, PutInboxMarkersRequestDto,
+    PutWebhookRequestDto, QuoteDetachRequestDto, RemoveFollowerRequestDto, ReplyPriceRequestDto,
+    RepostRequestDto, ScheduleDmMessageRequestDto, SendDmMessageRequestDto,
+    SetAccessPriceRequestDto, SetInboxRetentionRequestDto, SignedActionDto, SignupRequestDto,
+    SocialBlockRequestDto, SocialFollowRequestDto, SubmitRfqQuoteDto, UpdateCommunityRequestDto,
+    UpdateMarketStatusDto, UpdateNamedListRequestDto, UpdateShareableFolderRequestDto,
+    UpdateStreamPositionRequestDto,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -152,6 +155,40 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
         }
         "bba-rfq-create-v2" => single::<CreateRfqDto>(f.0, &signature, &(), label)?,
         "bba-rfq-close-v2" => single::<CloseRfqDto>(f.0, &signature, &rfq_context(f)?, label)?,
+        "bba-saved-search-create-v2" => {
+            single::<CreateSavedSearchDto>(f.0, &signature, &signing_agent(f)?, label)?
+        }
+        "bba-saved-search-delete-v2" => single::<DeleteSavedSearchRequestDto>(
+            f.0,
+            &signature,
+            &saved_search_context(f)?,
+            label,
+        )?,
+        "bba-rfq-watch-create-v2" => {
+            single::<CreateRfqWatchDto>(f.0, &signature, &signing_agent(f)?, label)?
+        }
+        "bba-rfq-watch-delete-v2" => {
+            single::<DeleteRfqWatchRequestDto>(f.0, &signature, &rfq_watch_context(f)?, label)?
+        }
+        "bba-market-flag-v2" => {
+            single::<MarketFlagRequestDto>(f.0, &signature, &market_listing_context(f)?, label)?
+        }
+        "bba-market-rating-v2" => single::<CreateDealRatingRequestDto>(
+            f.0,
+            &signature,
+            &market_listing_context(f)?,
+            label,
+        )?,
+        "bba-market-relay-v2" | "bba-market-relay-to-v2" | "bba-market-relay-share-v2" => {
+            single::<MarketRelayMessageDto>(
+                f.0,
+                &json!({ "author_signature_b64": "" }),
+                &MarketRelayContext {
+                    listing_id: f.id("listing_id", IdKind::Market)?,
+                },
+                label,
+            )?
+        }
         "bba-mls-commit-ext-v2" | "bba-mls-commit-expiry-cleanup-v2" => {
             part::<MlsCommitRequestDto>(
                 f.0,
@@ -335,6 +372,20 @@ fn rfq_context(f: &F<'_>) -> Result<RfqContext, String> {
     Ok(RfqContext {
         agent_id: f.id("agent_id", IdKind::Agent)?,
         rfq_id: f.id("rfq_id", IdKind::Rfq)?,
+    })
+}
+
+fn saved_search_context(f: &F<'_>) -> Result<SavedSearchContext, String> {
+    Ok(SavedSearchContext {
+        agent_id: f.id("agent_id", IdKind::Agent)?,
+        rule_id: f.id("rule_id", IdKind::SavedSearch)?,
+    })
+}
+
+fn rfq_watch_context(f: &F<'_>) -> Result<RfqWatchContext, String> {
+    Ok(RfqWatchContext {
+        agent_id: f.id("agent_id", IdKind::Agent)?,
+        watch_id: f.id("watch_id", IdKind::SellerRfqWatch)?,
     })
 }
 

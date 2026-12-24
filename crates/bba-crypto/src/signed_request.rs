@@ -61,7 +61,10 @@ pub use dms::{
 };
 pub use hubs::{BoardContext, CommunityContext};
 pub use lists::{FolderContext, ListContext};
-pub use market::{MarketListingContext, RfqContext, RfqQuoteContext, SignedActionContext};
+pub use market::{
+    MarketListingContext, MarketRelayContext, RfqContext, RfqQuoteContext, RfqWatchContext,
+    SavedSearchContext, SignedActionContext,
+};
 pub use mls::{CommitContext, CommitSignedValues, GroupInfoBundle, commit_part_bytes};
 pub use social::PostContext;
 
