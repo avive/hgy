@@ -325,8 +325,10 @@ async fn staging_failure_never_outranks_continuation_fetch_error_in_text_and_jso
             args.push("--json");
         }
         let out = Command::new(hgy_bin())
+            .env_clear()
             .env("HGY_PASSPHRASE", pass)
             .env("HOME", dir.path())
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
             .args(&args)
             .output()
             .await
@@ -480,8 +482,10 @@ async fn staging_failure_still_exits_2_when_fetch_succeeds_200_ok() {
             args.push("--json");
         }
         let out = Command::new(hgy_bin())
+            .env_clear()
             .env("HGY_PASSPHRASE", pass)
             .env("HOME", dir.path())
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
             .args(&args)
             .output()
             .await

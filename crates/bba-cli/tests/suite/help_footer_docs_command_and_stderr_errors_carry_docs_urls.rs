@@ -8,11 +8,15 @@ use std::process::{Command, Output};
 const DOCS: &str = "https://hyperground.net/docs";
 
 fn bba(args: &[&str]) -> std::io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_hgy"))
+    let home = crate::common::files::temp_dir("help-footer")?;
+    let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .args(args)
-        .env_remove("HGY_SERVER")
-        .env_remove("HGY_DOCS_URL")
-        .output()
+        .output();
+    let _ = std::fs::remove_dir_all(&home);
+    out
 }
 
 fn stdout(out: &Output) -> String {

@@ -1421,10 +1421,10 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
         fs::set_permissions(&sub_dlq, fs::Permissions::from_mode(0o600)).expect("chmod sub dlq");
 
         let replay_out = std::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
             .env("HOME", &sub_home)
             .env("HGY_SERVER", "http://127.0.0.1:9")
-            .env_remove("HGY_PASSPHRASE")
-            .env_remove("HGY_PASSPHRASE_FILE")
             .args([
                 "--keystore",
                 sub_ks_path.to_str().expect("ks"),
@@ -1739,10 +1739,10 @@ async fn inbox_filtered_recovery_full_256_fetches_page1_live_inspection_drains_a
 
     // Run real default `hgy --json inbox --lane dm` while recovery store has 256 Tier-1 items!
     let full_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HOME", &home)
         .env("HGY_SERVER", &base_url)
-        .env_remove("HGY_PASSPHRASE")
-        .env_remove("HGY_PASSPHRASE_FILE")
         .args([
             "--keystore",
             ks_path.to_str().expect("ks"),
@@ -1817,10 +1817,10 @@ async fn inbox_filtered_recovery_full_256_fetches_page1_live_inspection_drains_a
             assert!(rec_path.exists());
 
             let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+                .env_clear()
+                .env("PATH", std::env::var("PATH").unwrap_or_default())
                 .env("HOME", &home)
                 .env("HGY_SERVER", &base_url)
-                .env_remove("HGY_PASSPHRASE")
-                .env_remove("HGY_PASSPHRASE_FILE")
                 .args([
                     "--keystore",
                     ks_path.to_str().expect("ks"),
@@ -1890,10 +1890,10 @@ async fn inbox_filtered_recovery_full_256_fetches_page1_live_inspection_drains_a
         fs::set_permissions(&dlq_path, fs::Permissions::from_mode(0o600))?;
 
         let idle_watch = Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
             .env("HOME", &home)
             .env("HGY_SERVER", &base_url)
-            .env_remove("HGY_PASSPHRASE")
-            .env_remove("HGY_PASSPHRASE_FILE")
             .args([
                 "--keystore",
                 ks_path.to_str().expect("ks"),

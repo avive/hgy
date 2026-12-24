@@ -683,7 +683,9 @@ async fn unified_mls_read_covers_no_space_set_aside_malformed_quarantine_broken_
 
     let run_hgy = |extra_args: &[&str], hooks_path: Option<&Path>| {
         let mut cmd = Command::new(hgy_bin());
-        cmd.env("HOME", &bob_home)
+        cmd.env_clear()
+            .env("HOME", &bob_home)
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
             .env("HGY_PASSPHRASE_FILE", &pass_file)
             .env("HGY_ALLOW_INSECURE_HTTP", "1")
             .arg("--server")

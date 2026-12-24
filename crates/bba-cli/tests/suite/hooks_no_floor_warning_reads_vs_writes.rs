@@ -98,6 +98,9 @@ async fn hooks_no_floor_warning_reads_vs_writes() -> Result<(), Box<dyn std::err
             .is_some_and(|p| std::fs::symlink_metadata(p).is_ok());
 
     let table_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("HOME", &buyer.home_dir)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .args(["help", "--all", "--format", "json"])
         .output()
         .await?;

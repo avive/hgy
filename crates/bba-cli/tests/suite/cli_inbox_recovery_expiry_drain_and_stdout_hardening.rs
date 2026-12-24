@@ -750,6 +750,8 @@ async fn delayed_post_decrypt_hook_omits_expired_items_and_broken_stdout_preserv
     )?;
 
     let inbox_delayed = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -851,6 +853,8 @@ async fn delayed_post_decrypt_hook_omits_expired_items_and_broken_stdout_preserv
     )?;
 
     let dm_delayed = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -917,6 +921,8 @@ async fn delayed_post_decrypt_hook_omits_expired_items_and_broken_stdout_preserv
 
     // Broken stdout on `hgy inbox --include-filtered`:
     let mut inbox_child = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -960,6 +966,8 @@ async fn delayed_post_decrypt_hook_omits_expired_items_and_broken_stdout_preserv
 
     // Broken stdout on `hgy dm read --include-filtered`:
     let mut dm_child = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -1121,6 +1129,8 @@ async fn unsynced_plain_text_mls_inspection_retains_recovery_until_synced_retry_
     // Step 1: Unsynced device (NO `mls-state.enc` yet!) runs plain-text `--include-filtered`:
     // MUST emit encrypted fallback, note retention on stderr, and KEEP the recovery row!
     let unsynced_out = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -1190,6 +1200,8 @@ async fn unsynced_plain_text_mls_inspection_retains_recovery_until_synced_retry_
     drop(mls_lock);
 
     let synced_out = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([

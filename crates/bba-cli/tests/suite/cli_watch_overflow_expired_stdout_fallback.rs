@@ -282,6 +282,8 @@ async fn watch_sse_rate_limit_overflow_expired_delivers_once_on_stdout_without_d
     let _ = sse_tx.send(sse_bytes);
 
     let watch_out = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -400,6 +402,8 @@ async fn watch_sse_rate_limit_overflow_expired_delivers_once_on_stdout_without_d
     let _ = sse_tx.send(sse_bytes_b);
 
     let watch_stdout_out = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -738,6 +742,8 @@ async fn watch_sse_full_queue_overflow_expired_delivers_once_on_stdout_without_d
     )?;
 
     let mut child = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .stdin(Stdio::null())
@@ -928,6 +934,8 @@ async fn inbox_run_hooks_and_watch_report_expired_callback_omissions_on_stderr()
     let _ = inbox_tx.send(serde_json::to_vec(&vec![inbox_item])?);
 
     let inbox_out = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -978,6 +986,8 @@ async fn inbox_run_hooks_and_watch_report_expired_callback_omissions_on_stderr()
     let _ = sse_tx.send(format_sse_item(&watch_item)?.into_bytes());
 
     let watch_out = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -1065,6 +1075,8 @@ async fn inbox_run_hooks_and_watch_report_expired_callback_omissions_on_stderr()
         let _ = sse_tx.send(format_sse_item(&sock_item)?.into_bytes());
 
         let uds_out = Command::new(hgy_bin())
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
             .env("HGY_PASSPHRASE", pass)
             .env("HOME", &dir)
             .args([

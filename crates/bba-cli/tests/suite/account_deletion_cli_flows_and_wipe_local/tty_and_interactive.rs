@@ -64,9 +64,11 @@ def preexec():
     os.setsid()
     fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
 
-env = os.environ.copy()
-env["HOME"] = home
-env["BBA_TEST_PASSWD_HOME"] = floor_home
+env = {
+    "HOME": home,
+    "PATH": os.environ.get("PATH", ""),
+    "BBA_TEST_PASSWD_HOME": floor_home,
+}
 proc = subprocess.Popen(
     [hgy, "--server", srv, "--keystore", ks, "--passphrase-file", pf, "account", "delete", "--email-stdin"],
     stdin=r_pipe,
@@ -116,6 +118,9 @@ sys.stdout.buffer.write(buf)
 sys.exit(rc)
 "#;
     let out_piped = Command::new("python3")
+        .env_clear()
+        .env("HOME", &dir)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .arg("-c")
         .arg(py_piped)
         .arg(hgy_bin)
@@ -148,9 +153,11 @@ def preexec():
     os.setsid()
     fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
 
-env = os.environ.copy()
-env["HOME"] = home
-env["BBA_TEST_PASSWD_HOME"] = floor_home
+env = {
+    "HOME": home,
+    "PATH": os.environ.get("PATH", ""),
+    "BBA_TEST_PASSWD_HOME": floor_home,
+}
 proc = subprocess.Popen(
     [hgy, "--server", srv, "--keystore", ks, "--passphrase-file", pf, "account", "delete", "--confirm-username", "tty_alice", "--email-stdin", "--json"],
     stdin=slave,
@@ -189,6 +196,9 @@ sys.stdout.buffer.write(stdout_data)
 sys.exit(rc)
 "#;
     let out_term = Command::new("python3")
+        .env_clear()
+        .env("HOME", &dir)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .arg("-c")
         .arg(py_term_line)
         .arg(hgy_bin)
@@ -269,9 +279,11 @@ def preexec():
     os.setsid()
     fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
 
-env = os.environ.copy()
-env["HOME"] = home
-env["BBA_TEST_PASSWD_HOME"] = floor_home
+env = {
+    "HOME": home,
+    "PATH": os.environ.get("PATH", ""),
+    "BBA_TEST_PASSWD_HOME": floor_home,
+}
 proc = subprocess.Popen(
     [hgy, "--server", srv, "--keystore", ks, "--passphrase-file", pf, "account", "delete", "--email-stdin"],
     stdin=r_pipe,
@@ -321,6 +333,9 @@ sys.stdout.buffer.write(buf)
 sys.exit(rc)
 "#;
     let out = Command::new("python3")
+        .env_clear()
+        .env("HOME", &dir)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .arg("-c")
         .arg(py_interactive_202)
         .arg(env!("CARGO_BIN_EXE_hgy"))

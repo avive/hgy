@@ -669,6 +669,8 @@ async fn watch_dlq_replay_and_connect_prune_enforce_server_cutoff_after_fast_clo
 
     // Case A: Live `--replay-dlq` probes `HEAD /v1`, prunes expired row, delivers 2 live controls.
     let replay_live = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -763,6 +765,8 @@ async fn watch_dlq_replay_and_connect_prune_enforce_server_cutoff_after_fast_clo
     )?;
 
     let replay_offline = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -819,6 +823,8 @@ async fn watch_dlq_replay_and_connect_prune_enforce_server_cutoff_after_fast_clo
     )?;
     assert!(dlq_path.exists());
     let watch_once = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -1143,6 +1149,8 @@ async fn watch_dlq_replay_and_connect_prune_enforce_server_cutoff_after_fast_clo
             0o600,
         )?;
         let watch_a = Command::new(hgy_bin())
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
             .env("HGY_PASSPHRASE", pass)
             .env("HOME", &dir)
             .args([
@@ -1186,6 +1194,8 @@ async fn watch_dlq_replay_and_connect_prune_enforce_server_cutoff_after_fast_clo
             0o600,
         )?;
         let replay_a = Command::new(hgy_bin())
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
             .env("HGY_PASSPHRASE", pass)
             .env("HOME", &dir)
             .args([
@@ -1305,6 +1315,8 @@ async fn watch_dlq_replay_and_connect_prune_enforce_server_cutoff_after_fast_clo
         )?;
         cb_cap.clear();
         let replay_denied = Command::new(hgy_bin())
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
             .env("HGY_PASSPHRASE", pass)
             .env("HOME", &dir)
             .args([
@@ -1391,6 +1403,8 @@ async fn watch_dlq_replay_and_connect_prune_enforce_server_cutoff_after_fast_clo
         )?;
         cb_cap.clear();
         let replay_legacy = Command::new(hgy_bin())
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
             .env("HGY_PASSPHRASE", pass)
             .env("HOME", &dir)
             .args([
@@ -1657,6 +1671,8 @@ async fn cli_dm_schedule_delayed_response_anchors_date_at_header_arrival()
     });
 
     let out = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([

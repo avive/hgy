@@ -92,6 +92,9 @@ fn assert_clean_unexpected_arg(
 fn every_documented_flag_is_accepted_and_undocumented_flags_are_rejected() -> std::io::Result<()> {
     let home = isolated_home()?;
     let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .args(["help", "--all", "--format", "json"])
         .output()
         .expect("run bba help");

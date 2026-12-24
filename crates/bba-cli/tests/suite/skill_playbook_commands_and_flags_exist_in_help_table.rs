@@ -556,8 +556,14 @@ fn is_non_command_token(tok: &str) -> bool {
 fn skill_playbook_commands_and_flags_exist_in_help_table() -> Result<(), Box<dyn std::error::Error>>
 {
     let bin = env!("CARGO_BIN_EXE_hgy");
+    let home = crate::common::files::temp_dir("skill-playbook")?;
 
-    let help_out = Command::new(bin).args(["help", "--json"]).output()?;
+    let help_out = Command::new(bin)
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .args(["help", "--json"])
+        .output()?;
     assert!(
         help_out.status.success(),
         "`hgy help --json` failed: {}",
@@ -567,7 +573,13 @@ fn skill_playbook_commands_and_flags_exist_in_help_table() -> Result<(), Box<dyn
     let table = HelpTable::from_help_json(&help_json)
         .map_err(|e| std::io::Error::other(format!("parse help JSON: {e}")))?;
 
-    let guide_out = Command::new(bin).arg("guide").output()?;
+    let guide_out = Command::new(bin)
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .arg("guide")
+        .output()?;
+    let _ = std::fs::remove_dir_all(&home);
     assert!(
         guide_out.status.success(),
         "`hgy guide` failed: {}",

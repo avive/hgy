@@ -477,10 +477,15 @@ async fn symlinked_parent_dirs_work_while_dangling_foreign_and_symlink_hgy_home_
 
 #[tokio::test]
 async fn cli_help_examples_avoid_tmp_for_secrets_and_use_valid_signup_token_length() -> TestResult {
+    let home = crate::common::files::temp_dir("signup-help-examples")?;
     let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .args(["help", "--all", "--format", "json"])
         .output()
         .await?;
+    let _ = fs::remove_dir_all(&home);
     assert!(
         out.status.success(),
         "hgy help --all --format json failed: {}",

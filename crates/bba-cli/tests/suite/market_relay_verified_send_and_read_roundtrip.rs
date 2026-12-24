@@ -163,6 +163,9 @@ async fn market_relay_verified_send_and_read_roundtrip() -> Result<(), Box<dyn s
 
     // 1. Check `hgy help --json` exit-1 meaning qualifies retry advice with `retryable is false`.
     let help_out = StdCommand::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("HOME", &dir)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .args(["help", "--json"])
         .output()?;
     assert!(help_out.status.success());

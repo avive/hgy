@@ -15,14 +15,18 @@ use tokio::task::JoinSet;
 const DEFAULT_DOCS: &str = "https://hyperground.net/docs";
 
 async fn run_bba(docs_url: Option<&str>, args: &[&str]) -> std::io::Result<Output> {
+    let home = crate::common::files::temp_dir("docs-origin")?;
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.args(args)
-        .env_remove("HGY_SERVER")
-        .env_remove("HGY_DOCS_URL");
+    cmd.env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .args(args);
     if let Some(url) = docs_url {
         cmd.env("HGY_DOCS_URL", url);
     }
-    cmd.output().await
+    let out = cmd.output().await;
+    let _ = std::fs::remove_dir_all(&home);
+    out
 }
 
 fn stdout_trimmed(out: &Output) -> String {

@@ -522,6 +522,8 @@ async fn timed_out_post_decrypt_hook_and_unsupported_version_retain_recovery_for
     // 1a. Plain-text `hgy inbox --include-filtered` under timed-out hook: quarantine notices MUST
     //     emit while ALL 3 items remain retained in recovery (zero drained).
     let inbox_timeout_text = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -564,6 +566,8 @@ async fn timed_out_post_decrypt_hook_and_unsupported_version_retain_recovery_for
     // 1b. `--json` `hgy inbox --include-filtered` under timed-out hook: quarantined `dm_request`
     //     MUST also remain retained (not drained via `dec.quarantined_by_hook`).
     let inbox_timeout_json = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -600,6 +604,8 @@ async fn timed_out_post_decrypt_hook_and_unsupported_version_retain_recovery_for
     //     (unsupported schema notice only) MUST stay retained for a future CLI upgrade!
     write_hooks(&allow_script, 5000)?;
     let inbox_recovered = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -700,6 +706,8 @@ async fn timed_out_post_decrypt_hook_and_unsupported_version_retain_recovery_for
     )?;
 
     let dm_timeout = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -745,6 +753,8 @@ async fn timed_out_post_decrypt_hook_and_unsupported_version_retain_recovery_for
     // Repair hook and retry direct `hgy dm read --include-filtered` with server still empty!
     write_hooks(&allow_script, 5000)?;
     let dm_repaired = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -895,6 +905,8 @@ async fn inspection_persists_shorter_duplicate_expiry_and_flag_without_resurrect
     // Phase 1: `--json --include-filtered` inspects opaque MLS rows (so they are NOT drained)
     // while observing the shorter `Some(false)` duplicate AND legacy `None -> Some(false)` update.
     let inspect_phase1 = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -967,6 +979,8 @@ async fn inspection_persists_shorter_duplicate_expiry_and_flag_without_resurrect
     }
 
     let inspect_phase2 = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -1288,6 +1302,8 @@ async fn watch_dlq_callback_failure_clamps_disappearing_and_prunes_on_start_and_
     save_keystore(&ks_path, pass.as_bytes(), &bob_ks).map_err(std::io::Error::other)?;
 
     let run_hooks_out = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -1397,6 +1413,8 @@ async fn watch_dlq_callback_failure_clamps_disappearing_and_prunes_on_start_and_
         tokio::time::sleep(std::time::Duration::from_millis(wait_until - now_mid)).await;
     }
     let watch_once = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -1460,6 +1478,8 @@ async fn watch_dlq_callback_failure_clamps_disappearing_and_prunes_on_start_and_
 
     write_watch_hooks(&ok_cb)?;
     let replay_out = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -1678,6 +1698,8 @@ async fn watch_deliver_once_after_processing_delay_and_no_expired_redisplay()
     );
     write_mode(&hooks_path, inbox_hooks_toml.as_bytes(), 0o600)?;
     let inbox_run = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -1720,6 +1742,8 @@ async fn watch_deliver_once_after_processing_delay_and_no_expired_redisplay()
     );
     write_mode(&hooks_path, watch_slow_hooks_toml.as_bytes(), 0o600)?;
     let watch_ok_run = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -1763,6 +1787,8 @@ async fn watch_deliver_once_after_processing_delay_and_no_expired_redisplay()
     );
     write_mode(&hooks_path, watch_fail_hooks_toml.as_bytes(), 0o600)?;
     let watch_fail_run = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -1808,6 +1834,8 @@ async fn watch_deliver_once_after_processing_delay_and_no_expired_redisplay()
     };
     save_suppressed_inbox_items(&rec_ctx, &[(rec_expired_item, "muted_dm".to_string())])?;
     let rec_reread = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -1857,6 +1885,8 @@ async fn watch_deliver_once_after_processing_delay_and_no_expired_redisplay()
     )?;
     write_mode(&hooks_path, watch_slow_hooks_toml.as_bytes(), 0o600)?;
     let replay_expired = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -1961,6 +1991,8 @@ async fn watch_deliver_once_after_processing_delay_and_no_expired_redisplay()
     );
     save_keystore(&rl_ks_path, pass.as_bytes(), &rl_ks).map_err(std::io::Error::other)?;
     let rl_out = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &rl_dir)
         .args([
@@ -2308,6 +2340,8 @@ async fn default_unmuted_reads_and_opaque_plain_text_summary_preserve_recovery_i
     // 1. Default unmuted `hgy inbox --lane dm --since cur_page_2` (no `--include-filtered`,
     //    different opaque cursor!): MUST tighten BOTH `evt_default_id` and `evt_cursor_id` on disk!
     let default_inbox = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -2350,6 +2384,8 @@ async fn default_unmuted_reads_and_opaque_plain_text_summary_preserve_recovery_i
     // 2. Default unmuted `hgy dm read <dm_id>` (no `--include-filtered`!): MUST tighten
     //    `msg_direct_id` on disk!
     let default_dm = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -2386,6 +2422,8 @@ async fn default_unmuted_reads_and_opaque_plain_text_summary_preserve_recovery_i
     server_empty.store(true, Ordering::SeqCst);
     server_clock_override_ms.store(short_exp + 3_000, Ordering::SeqCst);
     let after_exp_inbox = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -2410,6 +2448,8 @@ async fn default_unmuted_reads_and_opaque_plain_text_summary_preserve_recovery_i
         "inbox --include-filtered after tightened short expiry must not return stale copies"
     );
     let after_exp_dm = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -2471,6 +2511,8 @@ async fn default_unmuted_reads_and_opaque_plain_text_summary_preserve_recovery_i
     save_suppressed_inbox_items(&opaque_ctx, &[(opaque_item, "muted_account".to_string())])?;
 
     let plain_opaque = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -2504,6 +2546,8 @@ async fn default_unmuted_reads_and_opaque_plain_text_summary_preserve_recovery_i
     );
 
     let json_opaque = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([

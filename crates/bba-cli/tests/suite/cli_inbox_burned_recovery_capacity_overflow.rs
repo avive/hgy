@@ -306,12 +306,9 @@ fn build_hgy_cmd(
     extra_args: &[&str],
 ) -> Command {
     let mut cmd = Command::new(hgy_bin());
-    for (key, _) in std::env::vars() {
-        if key.starts_with("HGY_") || key.starts_with("BBA_") || key.starts_with("XDG_") {
-            cmd.env_remove(&key);
-        }
-    }
-    cmd.env("HOME", home_dir)
+    cmd.env_clear()
+        .env("HOME", home_dir)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("XDG_CONFIG_HOME", home_dir.join(".config"))
         .env("XDG_DATA_HOME", home_dir.join(".local/share"))
         .env("XDG_CACHE_HOME", home_dir.join(".cache"))

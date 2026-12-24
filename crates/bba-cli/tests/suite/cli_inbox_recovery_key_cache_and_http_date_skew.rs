@@ -1022,6 +1022,8 @@ async fn cli_inbox_and_watch_warn_once_and_retain_suppressed_items_under_skewed_
     //    - Must retain BOTH suppressed items locally (`evt_page1_id` Tier 1, `evt_page2_id` Tier 0)
     //      with `saved_server_now_ms` populated (never pruning `evt_page1_id` despite `expires_at_ms < local_now`).
     let inbox_default = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -1094,6 +1096,8 @@ async fn cli_inbox_and_watch_warn_once_and_retain_suppressed_items_under_skewed_
     //    MUST recover and return both muted items intact (and drain them cleanly).
     inbox_empty.store(true, Ordering::SeqCst);
     let inbox_recover = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -1143,6 +1147,8 @@ async fn cli_inbox_and_watch_warn_once_and_retain_suppressed_items_under_skewed_
     );
     write_mode(&hooks_path, hooks_toml.as_bytes(), 0o600)?;
     let watch_out = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -1505,6 +1511,8 @@ async fn cli_dm_read_skewed_http_date_preserves_cached_and_recovered_mls_message
     // OpenMLS receive ratchet, caches `msg_30` in `mls-state.enc` with a translated local expiry,
     // and retains `msg_10` in encrypted `inbox-filtered-recovery.enc`.
     let first_read = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -1579,6 +1587,8 @@ async fn cli_dm_read_skewed_http_date_preserves_cached_and_recovered_mls_message
     // wire `created_at_ms` / `expires_at_ms` timestamps.
     drop_10m_on_server.store(true, Ordering::SeqCst);
     let second_read = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -1880,6 +1890,8 @@ async fn cli_corrected_fast_clock_prunes_and_unlinks_expired_recovery_on_empty_r
     // Step A: `hgy --json inbox --lane dm --include-filtered` gets empty `200 OK []` with fresh
     // `Date = now`: must return `[]` AND unlink `inbox-filtered-recovery.enc` on disk!
     let inbox_out = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -1925,6 +1937,8 @@ async fn cli_corrected_fast_clock_prunes_and_unlinks_expired_recovery_on_empty_r
     )?;
     assert!(rec_path.exists());
     let dm_out = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -2127,6 +2141,8 @@ async fn cli_delayed_http_body_anchors_date_at_header_arrival_not_body_completio
 
     // Sub-case A: Muted `+3 s` item over a 4.2 s delayed body must NOT be retained in recovery.
     let muted_run = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -2151,6 +2167,8 @@ async fn cli_delayed_http_body_anchors_date_at_header_arrival_not_body_completio
     empty_inbox.store(true, Ordering::SeqCst);
     delay_inbox.store(false, Ordering::SeqCst);
     let rec_check = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -2191,6 +2209,8 @@ async fn cli_delayed_http_body_anchors_date_at_header_arrival_not_body_completio
     empty_inbox.store(false, Ordering::SeqCst);
     delay_inbox.store(true, Ordering::SeqCst);
     let hooks_run = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([

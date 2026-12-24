@@ -491,6 +491,9 @@ async fn failing_base64_signature_shape_passes_and_user_field_secrets_remain_blo
         std::fs::set_permissions(&pass_path, std::fs::Permissions::from_mode(0o600))?;
     }
     let init_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("HOME", &tmp.0)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .args([
             "--json",
             "--keystore",
@@ -501,7 +504,6 @@ async fn failing_base64_signature_shape_passes_and_user_field_secrets_remain_blo
             "--label",
             "primary",
         ])
-        .env("HOME", &tmp.0)
         .output()
         .await?;
     assert!(
@@ -516,6 +518,9 @@ async fn failing_base64_signature_shape_passes_and_user_field_secrets_remain_blo
 
     for secret in [FAKE_AWS_KEY, FAKE_GOOGLE_KEY, FAKE_GITHUB_TOKEN] {
         let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("HOME", &tmp.0)
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
             .args([
                 "--json",
                 "--server",
@@ -532,7 +537,6 @@ async fn failing_base64_signature_shape_passes_and_user_field_secrets_remain_blo
                 "--bio",
                 &format!("contact key: {secret}"),
             ])
-            .env("HOME", &tmp.0)
             .output()
             .await?;
         assert_eq!(

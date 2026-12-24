@@ -522,7 +522,9 @@ async fn group_update_card_flags_validation_dlp_signing_and_framing()
     let server_url = format!("http://{}", listener.local_addr()?);
 
     let init_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
         .env("HOME", &dir)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .args([
             "--server",
             &server_url,

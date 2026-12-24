@@ -29,16 +29,26 @@ fn write_passphrase_file(dir: &Path) -> std::io::Result<PathBuf> {
     Ok(p)
 }
 
+fn hgy_cmd(bin: &str, home: &Path) -> Command {
+    let mut cmd = Command::new(bin);
+    cmd.env_clear()
+        .env("HOME", home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default());
+    cmd
+}
+
 #[test]
 fn cli_keystore_compact_encoding_safe_hints_profile_validation_and_guide_fence() {
     let bin = env!("CARGO_BIN_EXE_hgy");
     let dir = temp_dir("guardrails").expect("create temp dir");
+    let home = dir.join("home");
+    fs::create_dir_all(&home).expect("create home dir");
     let pass_file = write_passphrase_file(&dir).expect("write pass file");
     let ks_path = dir.join("keystore.json");
 
     // 1. `hgy guide` must document the exact `<bba-untrusted-data nonce="..." source="...">`
     //    opening tag, matching `</bba-untrusted-data nonce="...">` closing tag, and matching-nonce rule.
-    let guide_out = Command::new(bin)
+    let guide_out = hgy_cmd(bin, &home)
         .arg("guide")
         .output()
         .expect("run bba guide");
@@ -50,7 +60,7 @@ fn cli_keystore_compact_encoding_safe_hints_profile_validation_and_guide_fence()
     assert!(guide.contains("closes ONLY on the exact matching nonce"));
 
     // 2. Missing keystore MUST mention `hgy init` in its error message.
-    let missing_out = Command::new(bin)
+    let missing_out = hgy_cmd(bin, &home)
         .args([
             "--keystore",
             ks_path.to_str().unwrap(),
@@ -70,7 +80,7 @@ fn cli_keystore_compact_encoding_safe_hints_profile_validation_and_guide_fence()
     );
 
     // 3. `hgy init` writes a compact base64-encoded keystore (no JSON byte array `[123, ...]`) at 0600.
-    let init_out = Command::new(bin)
+    let init_out = hgy_cmd(bin, &home)
         .args([
             "--keystore",
             ks_path.to_str().unwrap(),
@@ -102,7 +112,7 @@ fn cli_keystore_compact_encoding_safe_hints_profile_validation_and_guide_fence()
     {
         use std::os::unix::fs::PermissionsExt as _;
         fs::set_permissions(&ks_path, fs::Permissions::from_mode(0o644)).expect("chmod 0644");
-        let perm_out = Command::new(bin)
+        let perm_out = hgy_cmd(bin, &home)
             .args([
                 "--keystore",
                 ks_path.to_str().unwrap(),
@@ -132,7 +142,7 @@ fn cli_keystore_compact_encoding_safe_hints_profile_validation_and_guide_fence()
         use std::os::unix::fs::PermissionsExt as _;
         fs::set_permissions(&big_ks, fs::Permissions::from_mode(0o600)).expect("chmod 0600");
     }
-    let big_out = Command::new(bin)
+    let big_out = hgy_cmd(bin, &home)
         .args([
             "--keystore",
             big_ks.to_str().unwrap(),
@@ -168,7 +178,7 @@ fn cli_keystore_compact_encoding_safe_hints_profile_validation_and_guide_fence()
         fs::write(&decoy, "do-not-touch").expect("write decoy");
         std::os::unix::fs::symlink(&decoy, sym_dir.join(".bba-keystore.lock"))
             .expect("create symlink lockfile");
-        let sym_out = Command::new(bin)
+        let sym_out = hgy_cmd(bin, &home)
             .args([
                 "--keystore",
                 sym_ks.to_str().unwrap(),
@@ -197,7 +207,7 @@ fn cli_keystore_compact_encoding_safe_hints_profile_validation_and_guide_fence()
         //     - symlink lockfile on `hgy init` (non-force) exits 3 (`UNAUTHORIZED`), NOT 5
         //     - symlink lockfile on `hgy init --force` exits 3 (`UNAUTHORIZED`), NOT 1
         //     - symlink keystore target on `hgy init` exits 3 (`UNAUTHORIZED`), NOT 5
-        let exists_out = Command::new(bin)
+        let exists_out = hgy_cmd(bin, &home)
             .args([
                 "--keystore",
                 ks_path.to_str().unwrap(),
@@ -216,7 +226,7 @@ fn cli_keystore_compact_encoding_safe_hints_profile_validation_and_guide_fence()
             String::from_utf8_lossy(&exists_out.stderr)
         );
         let fresh_sym_ks = sym_dir.join("fresh-keystore.json");
-        let init_symlock_out = Command::new(bin)
+        let init_symlock_out = hgy_cmd(bin, &home)
             .args([
                 "--keystore",
                 fresh_sym_ks.to_str().unwrap(),
@@ -234,7 +244,7 @@ fn cli_keystore_compact_encoding_safe_hints_profile_validation_and_guide_fence()
             "bba init with symlink lockfile must exit 3 (UNAUTHORIZED), not 5: {}",
             String::from_utf8_lossy(&init_symlock_out.stderr)
         );
-        let init_force_symlock_out = Command::new(bin)
+        let init_force_symlock_out = hgy_cmd(bin, &home)
             .args([
                 "--keystore",
                 fresh_sym_ks.to_str().unwrap(),
@@ -259,7 +269,7 @@ fn cli_keystore_compact_encoding_safe_hints_profile_validation_and_guide_fence()
         let decoy2 = sym_target_dir.join("decoy2.txt");
         fs::write(&decoy2, "do-not-overwrite").expect("write decoy2");
         std::os::unix::fs::symlink(&decoy2, &sym_target_ks).expect("create symlink keystore");
-        let init_symtarget_out = Command::new(bin)
+        let init_symtarget_out = hgy_cmd(bin, &home)
             .args([
                 "--keystore",
                 sym_target_ks.to_str().unwrap(),
@@ -286,7 +296,7 @@ fn cli_keystore_compact_encoding_safe_hints_profile_validation_and_guide_fence()
     let existing_backup = backup_dir.join("root.key");
     fs::write(&existing_backup, "existing-root-seed-sentinel\n").expect("write existing backup");
     let backup_ks = backup_dir.join("device-only-keystore.json");
-    let init_existing_backup = Command::new(bin)
+    let init_existing_backup = hgy_cmd(bin, &home)
         .args([
             "--keystore",
             backup_ks.to_str().unwrap(),
@@ -317,7 +327,7 @@ fn cli_keystore_compact_encoding_safe_hints_profile_validation_and_guide_fence()
     );
 
     // 6. Origin-binding clash MUST exit with permanent code 3 (Forbidden), not retryable 1.
-    let bind1 = Command::new(bin)
+    let bind1 = hgy_cmd(bin, &home)
         .args([
             "--keystore",
             ks_path.to_str().unwrap(),
@@ -330,7 +340,7 @@ fn cli_keystore_compact_encoding_safe_hints_profile_validation_and_guide_fence()
         .output()
         .expect("bind first origin");
     assert!(bind1.status.success());
-    let bind_clash = Command::new(bin)
+    let bind_clash = hgy_cmd(bin, &home)
         .args([
             "--keystore",
             ks_path.to_str().unwrap(),
@@ -350,7 +360,7 @@ fn cli_keystore_compact_encoding_safe_hints_profile_validation_and_guide_fence()
     );
 
     // 7. `hgy profile set-wallet` rejects malformed EVM addresses locally with exit 2.
-    let bad_wallet = Command::new(bin)
+    let bad_wallet = hgy_cmd(bin, &home)
         .args([
             "--keystore",
             ks_path.to_str().unwrap(),
@@ -379,7 +389,7 @@ fn cli_keystore_compact_encoding_safe_hints_profile_validation_and_guide_fence()
         fs::set_permissions(&wrong_pass_file, fs::Permissions::from_mode(0o600))
             .expect("chmod 0600 wrong_pass_file");
     }
-    let bounty_get_bad_pass = Command::new(bin)
+    let bounty_get_bad_pass = hgy_cmd(bin, &home)
         .args([
             "--server",
             "http://127.0.0.1:9",
@@ -402,7 +412,7 @@ fn cli_keystore_compact_encoding_safe_hints_profile_validation_and_guide_fence()
     );
     // (b) Freshly initialized unbound keystore proceeds directly to accountless GET:
     let fresh_ks = dir.join("fresh_unbound.json");
-    let init_fresh = Command::new(bin)
+    let init_fresh = hgy_cmd(bin, &home)
         .args([
             "--keystore",
             fresh_ks.to_str().unwrap(),
@@ -415,7 +425,7 @@ fn cli_keystore_compact_encoding_safe_hints_profile_validation_and_guide_fence()
         .output()
         .expect("init fresh unbound keystore");
     assert!(init_fresh.status.success());
-    let bounty_get_fresh = Command::new(bin)
+    let bounty_get_fresh = hgy_cmd(bin, &home)
         .args([
             "--server",
             "http://127.0.0.1:9",
@@ -441,7 +451,7 @@ fn cli_keystore_compact_encoding_safe_hints_profile_validation_and_guide_fence()
         "fresh unbound keystore without an enrolled session must not emit expired-session warning: {fresh_stderr}"
     );
     // (c) Keystore bound to `http://127.0.0.1:8080` called against `http://127.0.0.1:9` exits 3:
-    let bounty_get_origin_mismatch = Command::new(bin)
+    let bounty_get_origin_mismatch = hgy_cmd(bin, &home)
         .args([
             "--server",
             "http://127.0.0.1:9",
@@ -494,7 +504,7 @@ fn cli_keystore_compact_encoding_safe_hints_profile_validation_and_guide_fence()
         fs::set_permissions(&expired_ks, fs::Permissions::from_mode(0o600))
             .expect("chmod 0600 expired_ks");
     }
-    let bounty_get_expired = Command::new(bin)
+    let bounty_get_expired = hgy_cmd(bin, &home)
         .args([
             "--server",
             "http://127.0.0.1:9",
@@ -565,7 +575,7 @@ fn cli_keystore_compact_encoding_safe_hints_profile_validation_and_guide_fence()
         .set_nonblocking(true)
         .expect("set nonblocking canary listener");
     let canary_url = format!("http://{}", canary_listener.local_addr().unwrap());
-    let legacy_signup_out = Command::new(bin)
+    let legacy_signup_out = hgy_cmd(bin, &home)
         .args([
             "--server",
             &canary_url,
@@ -588,7 +598,7 @@ fn cli_keystore_compact_encoding_safe_hints_profile_validation_and_guide_fence()
         "signup on legacy enrolled unbound keystore must fail exit 3: {}",
         String::from_utf8_lossy(&legacy_signup_out.stderr)
     );
-    let legacy_verify_out = Command::new(bin)
+    let legacy_verify_out = hgy_cmd(bin, &home)
         .args([
             "--server",
             &canary_url,
@@ -636,7 +646,7 @@ fn cli_keystore_compact_encoding_safe_hints_profile_validation_and_guide_fence()
     //     or `--device-only` keystore missing `--root-backup-file` must fail locally BEFORE
     //     binding `trusted_origin` so a corrected retry works without `hgy trust-origin --force`.
     let fresh_ks = dir.join("fresh_signup.json");
-    let fresh_init = Command::new(bin)
+    let fresh_init = hgy_cmd(bin, &home)
         .args([
             "--keystore",
             fresh_ks.to_str().unwrap(),
@@ -649,7 +659,7 @@ fn cli_keystore_compact_encoding_safe_hints_profile_validation_and_guide_fence()
         .output()
         .expect("init fresh_ks");
     assert!(fresh_init.status.success());
-    let bad_http_signup = Command::new(bin)
+    let bad_http_signup = hgy_cmd(bin, &home)
         .args([
             "--server",
             "http://bba.example.com",
@@ -687,7 +697,7 @@ fn cli_keystore_compact_encoding_safe_hints_profile_validation_and_guide_fence()
 
     // 11. `hgy signup --email ...+...@...` MUST fail locally exit 2 (`INVALID_INPUT`) with zero
     //     HTTP traffic and leave `trusted_origin` unbound.
-    let plus_signup = Command::new(bin)
+    let plus_signup = hgy_cmd(bin, &home)
         .args([
             "--server",
             &canary_url,
@@ -742,7 +752,7 @@ fn cli_keystore_compact_encoding_safe_hints_profile_validation_and_guide_fence()
 
     let devonly_ks = dir.join("devonly_signup.json");
     let devonly_backup = dir.join("devonly_root.hex");
-    let devonly_init = Command::new(bin)
+    let devonly_init = hgy_cmd(bin, &home)
         .args([
             "--keystore",
             devonly_ks.to_str().unwrap(),
@@ -758,7 +768,7 @@ fn cli_keystore_compact_encoding_safe_hints_profile_validation_and_guide_fence()
         .output()
         .expect("init devonly_ks");
     assert!(devonly_init.status.success());
-    let missing_root_signup = Command::new(bin)
+    let missing_root_signup = hgy_cmd(bin, &home)
         .args([
             "--server",
             &canary_url,

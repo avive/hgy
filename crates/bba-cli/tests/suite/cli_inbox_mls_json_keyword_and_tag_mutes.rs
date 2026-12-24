@@ -410,8 +410,9 @@ async fn run_hgy_inbox_with_hooks(
     }
     args.extend(extra_args.iter().map(|s| (*s).to_string()));
     Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HOME", home)
-        .env_remove("HGY_PASSPHRASE")
         .args(&args)
         .output()
         .await
@@ -3901,8 +3902,9 @@ async fn inbox_json_burned_page_staging_mute_recheck_lossless_retry_and_error_fa
         bind_bob_with_client(&bob_mls, &server_url, &ks2, &mls2)?;
 
         let mut pipe_child = Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
             .env("HOME", &sub)
-            .env_remove("HGY_PASSPHRASE")
             .args([
                 "--server",
                 &server_url,
@@ -4794,9 +4796,10 @@ async fn inbox_json_burned_page_staging_mute_recheck_lossless_retry_and_error_fa
         // Run default multi-lane `hgy --json inbox` (no `--lane` flag); wait until `social`
         // stalls AFTER `dm` already returned and burned `evt_ml`, then SIGKILL immediately.
         let mut child = Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
             .env("HOME", &sub)
             .env("XDG_CONFIG_HOME", sub.join("xdg"))
-            .env_remove("HGY_PASSPHRASE")
             .args([
                 "--server",
                 &server_url,
@@ -5080,9 +5083,10 @@ async fn inbox_json_burned_page_staging_mute_recheck_lossless_retry_and_error_fa
         }
 
         let mut child = Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
             .env("HOME", &sub)
             .env("XDG_CONFIG_HOME", sub.join("xdg"))
-            .env_remove("HGY_PASSPHRASE")
             .args([
                 "--server",
                 &server_url,

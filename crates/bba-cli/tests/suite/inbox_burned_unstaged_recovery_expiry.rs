@@ -272,8 +272,10 @@ async fn unstaged_burned_recovery_row_honors_the_burned_clamp_at_read_time() {
 
     // A default read with nothing waiting on the server.
     let out = Command::new(hgy_bin())
+        .env_clear()
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .args([
             "--server",
             &base_url,

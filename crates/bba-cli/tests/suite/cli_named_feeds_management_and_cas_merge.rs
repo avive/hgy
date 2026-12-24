@@ -742,9 +742,10 @@ async fn run_hgy(
     args: &[&str],
 ) -> Result<std::process::Output, Box<dyn std::error::Error>> {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.env("HOME", home)
+    cmd.env_clear()
+        .env("HOME", home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("XDG_CONFIG_HOME", home.join("xdg"))
-        .env_remove("HGY_PASSPHRASE")
         .args([
             "--server",
             server_url,

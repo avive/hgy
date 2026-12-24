@@ -173,8 +173,9 @@ async fn run_mock_history_case(
     args.extend(cli_extra_args.iter().map(|s| (*s).to_string()));
 
     let output = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
         .env("HOME", &home)
-        .env_remove("HGY_PASSPHRASE")
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .args(&args)
         .output()
         .await?;

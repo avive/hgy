@@ -715,12 +715,9 @@ impl TwoDeviceFixture {
         };
         let _ = fs::create_dir_all(&home_sub);
         let mut cmd = Command::new(hgy_bin());
-        for (key, _) in std::env::vars() {
-            if key.starts_with("HGY_") || key.starts_with("BBA_") || key.starts_with("XDG_") {
-                cmd.env_remove(&key);
-            }
-        }
-        cmd.env("HOME", &home_sub)
+        cmd.env_clear()
+            .env("HOME", &home_sub)
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
             .env("XDG_CONFIG_HOME", home_sub.join(".config"))
             .env("XDG_DATA_HOME", home_sub.join(".local/share"))
             .env("XDG_CACHE_HOME", home_sub.join(".cache"))

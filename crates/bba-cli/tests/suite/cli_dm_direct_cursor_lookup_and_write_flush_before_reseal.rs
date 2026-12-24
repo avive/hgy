@@ -211,10 +211,10 @@ async fn dm_read_send_and_mute_resolve_dm_id_via_direct_before_plus_one_cursor()
 
     let run_cli = |args: &[&str]| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-        cmd.env("HOME", &home)
+        cmd.env_clear()
+            .env("HOME", &home)
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
             .env("HGY_SERVER", &base_url)
-            .env_remove("HGY_PASSPHRASE")
-            .env_remove("HGY_PASSPHRASE_FILE")
             .args([
                 "--keystore",
                 ks_path.to_str().expect("ks"),
@@ -457,10 +457,10 @@ async fn doc_put_emits_and_flushes_stdout_before_post_write_living_doc_reseal_fi
     });
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
         .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_SERVER", &base_url)
-        .env_remove("HGY_PASSPHRASE")
-        .env_remove("HGY_PASSPHRASE_FILE")
         .args([
             "--keystore",
             ks_path.to_str().expect("ks"),

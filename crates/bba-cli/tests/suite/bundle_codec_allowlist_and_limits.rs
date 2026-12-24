@@ -509,6 +509,9 @@ fn seed_enrolled_home(
 
 fn run_hgy(home: &Path, pass: &str, args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_HOME", home)
         .env("HGY_PASSPHRASE", pass)
         .env("HGY_NO_KEYCHAIN", "1")

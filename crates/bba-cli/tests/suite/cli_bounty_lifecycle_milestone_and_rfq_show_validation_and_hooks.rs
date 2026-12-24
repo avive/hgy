@@ -773,10 +773,10 @@ async fn market_relay_milestone_preserves_auto_generated_salt_in_error_hint_on_u
     });
 
     let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
         .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_SERVER", &base_url)
-        .env_remove("HGY_PASSPHRASE")
-        .env_remove("HGY_PASSPHRASE_FILE")
         .args([
             "--keystore",
             ks_path.to_str().expect("ks path"),
@@ -974,10 +974,10 @@ async fn bounty_close_formats_paid_and_amount_as_decimal_money()
     // Plain-text output formats `paid_total_cents` and `amount_cents` as decimal currency,
     // matching `hgy bounty get` instead of printing raw cents (100x overstated).
     let plain_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
         .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_SERVER", &base_url)
-        .env_remove("HGY_PASSPHRASE")
-        .env_remove("HGY_PASSPHRASE_FILE")
         .args([
             "--keystore",
             ks_path.to_str().expect("ks path"),
@@ -1009,10 +1009,10 @@ async fn bounty_close_formats_paid_and_amount_as_decimal_money()
 
     // `--json` preserves exact wire integer fields (`paid_total_cents`, `amount_cents`).
     let json_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
         .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_SERVER", &base_url)
-        .env_remove("HGY_PASSPHRASE")
-        .env_remove("HGY_PASSPHRASE_FILE")
         .args([
             "--keystore",
             ks_path.to_str().expect("ks path"),

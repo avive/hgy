@@ -59,13 +59,9 @@ fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
 
 async fn run_hgy(home: &Path, args: &[&str]) -> std::io::Result<Output> {
     Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
         .env("HOME", home)
-        .env_remove("XDG_CONFIG_HOME")
-        .env_remove("HGY_HOOKS_CONFIG")
-        .env_remove("HGY_PASSPHRASE")
-        .env_remove("HGY_PASSPHRASE_FILE")
-        .env_remove("HGY_SERVER")
-        .env_remove("HGY_DOCS_URL")
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .args(args)
         .stdin(Stdio::null())
         .output()

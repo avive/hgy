@@ -4577,7 +4577,9 @@ async fn feed_read_private_list_skips_page2_unauthed_retry_and_enforces_64_page_
     });
 
     let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
         .env("HOME", &dir)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE_FILE", &pass_file)
         .env("HGY_ALLOW_INSECURE_HTTP", "1")
         .args([

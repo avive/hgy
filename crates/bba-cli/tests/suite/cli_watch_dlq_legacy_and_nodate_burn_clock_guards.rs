@@ -365,6 +365,8 @@ async fn watch_dlq_legacy_no_server_deadline_and_nodate_burn_on_read_never_repla
     )?;
 
     let replay_burn = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -543,6 +545,8 @@ async fn watch_dlq_legacy_no_server_deadline_and_nodate_burn_on_read_never_repla
     )?;
 
     let replay_1b = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([
@@ -635,6 +639,8 @@ async fn watch_dlq_legacy_no_server_deadline_and_nodate_burn_on_read_never_repla
     )?;
 
     let replay_legacy = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HGY_PASSPHRASE", pass)
         .env("HOME", &dir)
         .args([

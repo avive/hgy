@@ -648,6 +648,8 @@ async fn hgy_inbox_watch_and_replay_dlq_clamp_long_timer_disappearing_flag_end_t
     //      `~failed_at + 15m` (local & server) while leaving the ordinary 48h item unbounded.
     // -------------------------------------------------------------------------
     let inbox_out = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .args([
             "--server",
             &base_url,
@@ -709,6 +711,8 @@ async fn hgy_inbox_watch_and_replay_dlq_clamp_long_timer_disappearing_flag_end_t
     //      server) while leaving the 7d ordinary item unbounded.
     // -------------------------------------------------------------------------
     let watch_out = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .args([
             "--server",
             &base_url,
@@ -862,6 +866,8 @@ async fn hgy_inbox_watch_and_replay_dlq_clamp_long_timer_disappearing_flag_end_t
     )?;
     cb_cap.clear();
     let withheld_out = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .args([
             "--server",
             &base_url,
@@ -915,6 +921,8 @@ async fn hgy_inbox_watch_and_replay_dlq_clamp_long_timer_disappearing_flag_end_t
     server_clock_offset_ms.store((16 * MIN_MS) as i64, Ordering::SeqCst);
 
     let replay_out = Command::new(hgy_bin())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .args([
             "--server",
             &base_url,

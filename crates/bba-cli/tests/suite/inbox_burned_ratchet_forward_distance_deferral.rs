@@ -245,7 +245,9 @@ async fn run_hgy(
     args: &[&str],
 ) -> std::io::Result<std::process::Output> {
     Command::new(hgy_bin())
+        .env_clear()
         .env("HOME", home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("XDG_CACHE_HOME", home.join(".cache"))
         .env("XDG_STATE_HOME", home.join(".local/state"))

@@ -4004,6 +4004,8 @@ async fn c4_init_force_refuses_non_keystore_and_spend_ledger_rejects_unknown_fie
     write_mode(&ledger_path, ledger_bytes, 0o600)?;
 
     let out_ledger = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .args([
             "--json",
             "--keystore",
@@ -4037,6 +4039,8 @@ async fn c4_init_force_refuses_non_keystore_and_spend_ledger_rejects_unknown_fie
     write_mode(&mls_path, &mls_bytes, 0o600)?;
 
     let out_mls = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .args([
             "--json",
             "--keystore",
@@ -4065,6 +4069,8 @@ async fn c4_init_force_refuses_non_keystore_and_spend_ledger_rejects_unknown_fie
     //    with the matching passphrase.
     let ks_path = dir.join("ks.json");
     let init_ok = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .args([
             "--json",
             "--keystore",
@@ -4080,6 +4086,8 @@ async fn c4_init_force_refuses_non_keystore_and_spend_ledger_rejects_unknown_fie
     let orig_ks_bytes = fs::read(&ks_path)?;
 
     let force_wrong = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .args([
             "--json",
             "--keystore",
@@ -4105,6 +4113,8 @@ async fn c4_init_force_refuses_non_keystore_and_spend_ledger_rejects_unknown_fie
     );
 
     let force_right = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .args([
             "--json",
             "--keystore",
@@ -4143,6 +4153,8 @@ async fn c4_init_force_refuses_non_keystore_and_spend_ledger_rejects_unknown_fie
         0o600,
     )?;
     let pay_err = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .args([
             "--json",
             "--hooks-config",
@@ -4243,6 +4255,8 @@ async fn c5_accountless_reads_enforce_dlp_and_pre_send_before_network_e2e()
     ];
     for argv in dlp_cases {
         let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
             .args(&argv)
             .env("HOME", &dir)
             .output()
@@ -4382,6 +4396,8 @@ async fn c5_accountless_reads_enforce_dlp_and_pre_send_before_network_e2e()
         ];
         for (expected_cmd, argv) in &hook_cases {
             let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+                .env_clear()
+                .env("PATH", std::env::var("PATH").unwrap_or_default())
                 .args(argv)
                 .env("HOME", &dir)
                 .output()
@@ -4463,6 +4479,8 @@ async fn r2_unauthenticated_http_client_guard_and_origin_canonicalization_e2e()
     write_mode(&pass_path, b"r2-test-passphrase\n", 0o600)?;
     for p in [&ks_path, &ks_bound_path] {
         let init_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
             .args([
                 "--json",
                 "--keystore",
@@ -4483,6 +4501,8 @@ async fn r2_unauthenticated_http_client_guard_and_origin_canonicalization_e2e()
         );
     }
     let bind_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .args([
             "--json",
             "--server",
@@ -4516,6 +4536,8 @@ async fn r2_unauthenticated_http_client_guard_and_origin_canonicalization_e2e()
 
     // 1. Userinfo `@` in `--server` MUST fail closed with exit 2 before any hook or socket!
     let userinfo_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .args([
             "--json",
             "--server",
@@ -4722,6 +4744,8 @@ async fn r2_unauthenticated_http_client_guard_and_origin_canonicalization_e2e()
     ];
     for (label, expected_code, argv) in &no_hooks_cases {
         let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
             .args(argv)
             .env("HOME", &dir)
             .output()
@@ -4890,6 +4914,8 @@ async fn r2_unauthenticated_http_client_guard_and_origin_canonicalization_e2e()
     ];
     for (label, _, argv) in &hook_cases {
         let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
             .args(argv)
             .env("HOME", &dir)
             .output()
@@ -5260,6 +5286,8 @@ async fn server_origin_rejects_paths_dlp_hosts_guards_trust_origin_and_canonical
     let pass_path = dir.join("pass.txt");
     write_mode(&pass_path, b"origin-test-pass\n", 0o600)?;
     let init_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .args([
             "--json",
             "--keystore",
@@ -5279,6 +5307,8 @@ async fn server_origin_rejects_paths_dlp_hosts_guards_trust_origin_and_canonical
         String::from_utf8_lossy(&init_out.stderr)
     );
     let bind_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .args([
             "--json",
             "--server",
@@ -5317,6 +5347,8 @@ async fn server_origin_rejects_paths_dlp_hosts_guards_trust_origin_and_canonical
     ];
     for bad in &bad_urls {
         let out_boards = Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
             .args(["--json", "--server", bad, "board", "show", "devtools"])
             .env("HOME", &dir)
             .output()
@@ -5329,6 +5361,8 @@ async fn server_origin_rejects_paths_dlp_hosts_guards_trust_origin_and_canonical
         );
 
         let out_env = Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
             .args(["--json", "board", "show", "devtools"])
             .env("HOME", &dir)
             .env("HGY_SERVER", bad)
@@ -5342,6 +5376,8 @@ async fn server_origin_rejects_paths_dlp_hosts_guards_trust_origin_and_canonical
         );
 
         let out_dev_list = Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
             .args([
                 "--json",
                 "--server",
@@ -5364,6 +5400,8 @@ async fn server_origin_rejects_paths_dlp_hosts_guards_trust_origin_and_canonical
         );
 
         let out_trust = Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
             .args([
                 "--json",
                 "--server",
@@ -5401,6 +5439,8 @@ async fn server_origin_rejects_paths_dlp_hosts_guards_trust_origin_and_canonical
         ),
     ] {
         let out_dlp = Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
             .args(["--json", "--server", dlp_host, "board", "show", "devtools"])
             .env("HOME", &dir)
             .output()
@@ -5413,6 +5453,8 @@ async fn server_origin_rejects_paths_dlp_hosts_guards_trust_origin_and_canonical
         );
 
         let out_dlp_trust = Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
             .args([
                 "--json",
                 "--server",
@@ -5459,6 +5501,8 @@ async fn server_origin_rejects_paths_dlp_hosts_guards_trust_origin_and_canonical
         0o600,
     )?;
     let rebind_denied = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .args([
             "--json",
             "--hooks-config",
@@ -5672,6 +5716,9 @@ async fn home_floor_hook_pins_utf8_locale_against_latin1_caller_env_e2e()
         0o600,
     )?;
     let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("HOME", &dir)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .args([
             "--json",
             "--hooks-config",
@@ -5687,8 +5734,6 @@ async fn home_floor_hook_pins_utf8_locale_against_latin1_caller_env_e2e()
         .env("LC_ALL", "en_US.ISO8859-1")
         .env("LANG", "en_US.ISO8859-1")
         .env("LC_CTYPE", "en_US.ISO8859-1")
-        .env_remove("PYTHONUTF8")
-        .env_remove("PYTHONIOENCODING")
         .output()
         .await?;
     assert_eq!(
