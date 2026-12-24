@@ -579,6 +579,40 @@ impl CatchUpOutcome {
     }
 }
 
+/// Another member's commit, checked and ready to be merged.
+struct PreparedCommit {
+    bytes: Vec<u8>,
+    /// The time its sender signed, or else the time hg stored it. The keys in it must have been valid
+    /// then. `0` when neither is known, and then the current time counts.
+    accept_secs: u64,
+    /// The only changes that its sender signed for.
+    expected: ExpectedMlsCommitTransition,
+    /// Whether the check fetched keys, which aren't saved yet.
+    fetched_keys: bool,
+}
+
+impl PreparedCommit {
+    fn merge_into(
+        &self,
+        mls: &MlsAgentClient,
+        group: &mut MlsGroup,
+        device_keys: &HashMap<(u64, u64), Vec<u8>>,
+    ) -> Result<(), bba_crypto::CryptoError> {
+        let key_of = |agent, device| device_keys.get(&(agent, device)).cloned();
+        if self.accept_secs > 0 {
+            mls.merge_verified_commit_bytes_at(
+                group,
+                &self.bytes,
+                &self.expected,
+                self.accept_secs,
+                key_of,
+            )
+        } else {
+            mls.merge_verified_commit_bytes(group, &self.bytes, &self.expected, key_of)
+        }
+    }
+}
+
 /// Per-channel failure entry recorded when bare `hgy group sync-mls` isolates a channel error
 /// so healthy channels continue syncing.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -3052,23 +3086,17 @@ impl MlsSession {
                     return Ok(false);
                 };
 
-            let (commits, commits_headers) = match fetch_mls_commits_page(
-                client,
-                channel_id,
-                pending_ref.expected_epoch,
-                10,
-                ks,
-                &opts.keystore_path,
-                passphrase,
-            )
-            .await
-            {
-                Ok(v) => v,
-                Err(err) => {
-                    self.clear_doc_pins_on_commit_log_access_loss(passphrase, channel_id, &err);
-                    return Err(err);
-                }
-            };
+            let (commits, commits_headers) = self
+                .fetch_commits(
+                    client,
+                    ks,
+                    opts,
+                    passphrase,
+                    channel_id,
+                    pending_ref.expected_epoch,
+                    10,
+                )
+                .await?;
             let outcome = commits
                 .iter()
                 .find(|c| c.epoch == pending_ref.target_epoch)
@@ -3163,23 +3191,9 @@ impl MlsSession {
         // orphaned staged commit and persist the cleared group so explicit sync does not retry
         // forever.
         let Some(verified_file) = current_disk_file else {
-            let (commits, commits_headers) = match fetch_mls_commits_page(
-                client,
-                channel_id,
-                local_ep,
-                10,
-                ks,
-                &opts.keystore_path,
-                passphrase,
-            )
-            .await
-            {
-                Ok(v) => v,
-                Err(err) => {
-                    self.clear_doc_pins_on_commit_log_access_loss(passphrase, channel_id, &err);
-                    return Err(err);
-                }
-            };
+            let (commits, commits_headers) = self
+                .fetch_commits(client, ks, opts, passphrase, channel_id, local_ep, 10)
+                .await?;
             match commits.iter().find(|c| c.epoch == next_ep) {
                 Some(at_next) => {
                     let matches_staged = at_next.committer_device_id == self.self_device_id
@@ -3294,32 +3308,27 @@ impl MlsSession {
             );
         }
 
+        let self_device_id = self.self_device_id.clone();
         let inspect_target_epoch = |commits: &[MlsCommitViewDto]| -> Option<bool> {
             let at_target = commits.iter().find(|c| c.epoch == pending.target_epoch)?;
-            let is_ours = at_target.committer_device_id == self.self_device_id
+            let is_ours = at_target.committer_device_id == self_device_id
                 && b64_decode(&at_target.commit_ciphertext_b64)
                     .map(|raw| sha384(&raw).as_slice() == pending.commit_sha384.as_slice())
                     .unwrap_or(false);
             Some(is_ours)
         };
 
-        let (commits, commits_headers) = match fetch_mls_commits_page(
-            client,
-            channel_id,
-            pending.expected_epoch,
-            10,
-            ks,
-            &opts.keystore_path,
-            passphrase,
-        )
-        .await
-        {
-            Ok(v) => v,
-            Err(err) => {
-                self.clear_doc_pins_on_commit_log_access_loss(passphrase, channel_id, &err);
-                return Err(err);
-            }
-        };
+        let (commits, commits_headers) = self
+            .fetch_commits(
+                client,
+                ks,
+                opts,
+                passphrase,
+                channel_id,
+                pending.expected_epoch,
+                10,
+            )
+            .await?;
 
         match inspect_target_epoch(&commits) {
             Some(true) => {
@@ -3437,25 +3446,17 @@ impl MlsSession {
                 // POST committed right before this replay, a rival commit won `target_epoch`, or
                 // `target_epoch` was already pruned. Re-check the authoritative commit log and
                 // `X-BBA-Epoch-Pruned` header.
-                let (recheck, recheck_headers) = match fetch_mls_commits_page(
-                    client,
-                    channel_id,
-                    pending.expected_epoch,
-                    10,
-                    ks,
-                    &opts.keystore_path,
-                    passphrase,
-                )
-                .await
-                {
-                    Ok(v) => v,
-                    Err(get_err) => {
-                        self.clear_doc_pins_on_commit_log_access_loss(
-                            passphrase, channel_id, &get_err,
-                        );
-                        return Err(get_err);
-                    }
-                };
+                let (recheck, recheck_headers) = self
+                    .fetch_commits(
+                        client,
+                        ks,
+                        opts,
+                        passphrase,
+                        channel_id,
+                        pending.expected_epoch,
+                        10,
+                    )
+                    .await?;
                 match inspect_target_epoch(&recheck) {
                     Some(true) => {
                         self.settle_own_commit(
@@ -3507,16 +3508,17 @@ impl MlsSession {
                 // original POST committed concurrently before this replay was rejected; otherwise
                 // clear the staged commit and pending record so the device is never locked out of
                 // the group.
-                match fetch_mls_commits_page(
-                    client,
-                    channel_id,
-                    pending.expected_epoch,
-                    10,
-                    ks,
-                    &opts.keystore_path,
-                    passphrase,
-                )
-                .await
+                match self
+                    .fetch_commits(
+                        client,
+                        ks,
+                        opts,
+                        passphrase,
+                        channel_id,
+                        pending.expected_epoch,
+                        10,
+                    )
+                    .await
                 {
                     Ok((recheck, recheck_headers)) => match inspect_target_epoch(&recheck) {
                         Some(true) => {
@@ -3576,9 +3578,6 @@ impl MlsSession {
                         }
                     },
                     Err(get_err) => {
-                        self.clear_doc_pins_on_commit_log_access_loss(
-                            passphrase, channel_id, &get_err,
-                        );
                         if get_err.parsed_from_api_error
                             && matches!(get_err.server_http_status, Some(402..=404))
                         {
@@ -3626,46 +3625,40 @@ impl MlsSession {
             let _ = self.mls.clear_pending_commit(group);
             return Ok(false);
         };
-        match fetch_mls_commits_page(
-            client,
-            channel_id,
-            pending.expected_epoch,
-            10,
-            ks,
-            &opts.keystore_path,
-            passphrase,
-        )
-        .await
+        if let Ok((recheck, _headers)) = self
+            .fetch_commits(
+                client,
+                ks,
+                opts,
+                passphrase,
+                channel_id,
+                pending.expected_epoch,
+                10,
+            )
+            .await
         {
-            Ok((recheck, _headers)) => {
-                let is_ours = recheck
-                    .iter()
-                    .find(|c| c.epoch == pending.target_epoch)
-                    .is_some_and(|at_target| {
-                        at_target.committer_device_id == self.self_device_id
-                            && b64_decode(&at_target.commit_ciphertext_b64)
-                                .map(|raw| {
-                                    sha384(&raw).as_slice() == pending.commit_sha384.as_slice()
-                                })
-                                .unwrap_or(false)
-                    });
-                if is_ours {
-                    self.settle_own_commit(
-                        client,
-                        ks,
-                        opts,
-                        passphrase,
-                        channel_id,
-                        group,
-                        UnreadOnLeave::Keep,
-                        None,
-                    )
-                    .await?;
-                    return Ok(true);
-                }
-            }
-            Err(get_err) => {
-                self.clear_doc_pins_on_commit_log_access_loss(passphrase, channel_id, &get_err);
+            let is_ours = recheck
+                .iter()
+                .find(|c| c.epoch == pending.target_epoch)
+                .is_some_and(|at_target| {
+                    at_target.committer_device_id == self.self_device_id
+                        && b64_decode(&at_target.commit_ciphertext_b64)
+                            .map(|raw| sha384(&raw).as_slice() == pending.commit_sha384.as_slice())
+                            .unwrap_or(false)
+                });
+            if is_ours {
+                self.settle_own_commit(
+                    client,
+                    ks,
+                    opts,
+                    passphrase,
+                    channel_id,
+                    group,
+                    UnreadOnLeave::Keep,
+                    None,
+                )
+                .await?;
+                return Ok(true);
             }
         }
         // Originating POST itself returned a structured non-5xx server API error without a CAS
@@ -5169,6 +5162,86 @@ impl MlsSession {
         Ok(fetched_any_agent)
     }
 
+    /// Check another member's commit against `group`: its outer signature, and the keys of the
+    /// devices it names, which are fetched when this device doesn't have them.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the session's usual request arguments, the group, the commit and the DM peer"
+    )]
+    async fn prepare_commit(
+        &mut self,
+        client: &BbaHttpClient,
+        ks: &mut LocalKeystoreState,
+        opts: &GlobalOpts,
+        passphrase: &[u8],
+        channel_id: &str,
+        channel_raw: u64,
+        group: &MlsGroup,
+        commit: &MlsCommitViewDto,
+        dm_peer: Option<u64>,
+    ) -> Result<PreparedCommit, CliError> {
+        let bytes = b64_decode(&commit.commit_ciphertext_b64).map_err(|_| {
+            CliError::local(ErrorCode::InvalidSignature, "invalid commit_ciphertext_b64")
+        })?;
+        let (
+            committer_agent_id,
+            committer_device_id,
+            mut allowed_add_agents,
+            allowed_remove_agents,
+            remove_device,
+        ) = self
+            .verify_commit_outer_signature(
+                client,
+                ks,
+                opts,
+                passphrase,
+                channel_raw,
+                commit,
+                &bytes,
+            )
+            .await?;
+        if let Some(peer) = dm_peer
+            && allowed_add_agents.is_empty()
+        {
+            allowed_add_agents.push(peer);
+        }
+        let accept_secs = commit.signed_at_ms.unwrap_or(commit.created_at_ms) / 1000;
+        let fetched_keys = self
+            .resolve_commit_referenced_device_keys(
+                client,
+                ks,
+                opts,
+                passphrase,
+                channel_id,
+                group,
+                &bytes,
+                accept_secs,
+                &allowed_add_agents,
+            )
+            .await?;
+        // The commit names the device it removes. Its owner comes from the group's own member list.
+        let allowed_remove_device = remove_device.and_then(|target| {
+            group.members().find_map(|m| {
+                MlsDeviceBindingCredential::from_bytes(m.credential.serialized_content())
+                    .ok()
+                    .filter(|cred| cred.device_id == target)
+                    .map(|cred| (cred.agent_id, cred.device_id))
+            })
+        });
+        Ok(PreparedCommit {
+            bytes,
+            accept_secs,
+            expected: ExpectedMlsCommitTransition {
+                committer_agent_id,
+                committer_device_id,
+                allowed_add_agents,
+                allowed_remove_agents,
+                allowed_remove_device,
+            },
+            fetched_keys,
+        })
+    }
+
     /// Clear persisted awaiting-rewrap doc pins for `channel_id` (leaving snapshots intact as
     /// evictable rollback cache so re-add or subscription renewal can still re-seal) whenever
     /// `GET /v1/groups/{id}/mls/commits` for an already-joined channel returns a structured,
@@ -5190,6 +5263,38 @@ impl MlsSession {
         }
     }
 
+    /// List up to `limit` commits after `since_epoch`. When the server answers that this agent has
+    /// lost access to the group, its documents no longer wait for a re-seal.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the session's usual request arguments, the epoch and the page size"
+    )]
+    async fn fetch_commits(
+        &mut self,
+        client: &BbaHttpClient,
+        ks: &mut LocalKeystoreState,
+        opts: &GlobalOpts,
+        passphrase: &[u8],
+        channel_id: &str,
+        since_epoch: u64,
+        limit: usize,
+    ) -> Result<(Vec<MlsCommitViewDto>, http::HeaderMap), CliError> {
+        let page = fetch_mls_commits_page(
+            client,
+            channel_id,
+            since_epoch,
+            limit,
+            ks,
+            &opts.keystore_path,
+            passphrase,
+        )
+        .await;
+        if let Err(err) = &page {
+            self.clear_doc_pins_on_commit_log_access_loss(passphrase, channel_id, err);
+        }
+        page
+    }
+
     /// Strictly zero-mutation pre-send commit probe for state-bundle-managed devices:
     /// bypasses `reconcile_pending_commit`, fails closed immediately if a local
     /// pending commit exists, and inspects `group.is_active()`, `X-BBA-Epoch-Pruned`, and commits
@@ -5208,7 +5313,21 @@ impl MlsSession {
                 "local pending MLS commit awaiting reconciliation",
             ));
         }
-        let Some(group) = self.load_channel_group(&canon)? else {
+        self.read_next_commit(client, ks, opts, passphrase, &canon)
+            .await
+    }
+
+    /// Say how this device stands to the next commit of the group. It writes nothing, neither the
+    /// group's state nor the document pins, and settles no pending commit.
+    async fn read_next_commit(
+        &mut self,
+        client: &BbaHttpClient,
+        ks: &mut LocalKeystoreState,
+        opts: &GlobalOpts,
+        passphrase: &[u8],
+        channel_id: &str,
+    ) -> Result<JoinCommitProbeOutcome, CliError> {
+        let Some(group) = self.load_channel_group(channel_id)? else {
             return Ok(JoinCommitProbeOutcome::NeedsExternalResync(
                 "local MLS group is missing",
             ));
@@ -5221,7 +5340,7 @@ impl MlsSession {
         let local_ep = group.epoch().as_u64();
         let (commits, resp_headers) = fetch_mls_commits_page(
             client,
-            &canon,
+            channel_id,
             local_ep,
             1,
             ks,
@@ -5274,53 +5393,13 @@ impl MlsSession {
                 PendingCommitReconcileOptions::default(),
             )
             .await?;
-        let Some(group) = self.load_channel_group(channel_id)? else {
-            return Ok(JoinCommitProbeOutcome::NeedsExternalResync(
-                "local MLS group is missing",
-            ));
-        };
-        if !group.is_active() {
-            return Ok(JoinCommitProbeOutcome::NeedsExternalResync(
-                "local MLS group is inactive",
-            ));
+        let outcome = self
+            .read_next_commit(client, ks, opts, passphrase, channel_id)
+            .await;
+        if let Err(err) = &outcome {
+            self.clear_doc_pins_on_commit_log_access_loss(passphrase, channel_id, err);
         }
-        let local_ep = group.epoch().as_u64();
-        let (commits, resp_headers) = match fetch_mls_commits_page(
-            client,
-            channel_id,
-            local_ep,
-            1,
-            ks,
-            &opts.keystore_path,
-            passphrase,
-        )
-        .await
-        {
-            Ok(v) => v,
-            Err(err) => {
-                self.clear_doc_pins_on_commit_log_access_loss(passphrase, channel_id, &err);
-                return Err(err);
-            }
-        };
-        if header_indicates_epoch_pruned(&resp_headers) {
-            return Ok(JoinCommitProbeOutcome::NeedsExternalResync(
-                "commit history was pruned (X-BBA-Epoch-Pruned: true)",
-            ));
-        }
-        if let Some(next_commit) = commits.into_iter().find(|c| c.epoch > local_ep) {
-            if next_commit.epoch != local_ep + 1 {
-                return Ok(JoinCommitProbeOutcome::NeedsExternalResync(
-                    "non-contiguous commit epoch",
-                ));
-            }
-            return Ok(JoinCommitProbeOutcome::DeferredForUnread {
-                local_epoch: local_ep,
-                next_server_epoch: next_commit.epoch,
-            });
-        }
-        Ok(JoinCommitProbeOutcome::UpToDate {
-            local_epoch: local_ep,
-        })
+        outcome
     }
 
     /// Unread-safe MLS sync for `hgy group sync-mls` (when `--skip-unread` is not passed):
@@ -5393,23 +5472,9 @@ impl MlsSession {
                 return Ok(CatchUpOutcome::rejoined(merged + 1));
             }
             let local_ep = group.epoch().as_u64();
-            let (commits, resp_headers) = match fetch_mls_commits_page(
-                client,
-                channel_id,
-                local_ep,
-                1,
-                ks,
-                &opts.keystore_path,
-                passphrase,
-            )
-            .await
-            {
-                Ok(v) => v,
-                Err(err) => {
-                    self.clear_doc_pins_on_commit_log_access_loss(passphrase, channel_id, &err);
-                    return Err(err);
-                }
-            };
+            let (commits, resp_headers) = self
+                .fetch_commits(client, ks, opts, passphrase, channel_id, local_ep, 1)
+                .await?;
             if header_indicates_epoch_pruned(&resp_headers) {
                 self.resync(
                     client,
@@ -5451,56 +5516,19 @@ impl MlsSession {
                 return Ok(CatchUpOutcome::rejoined(merged + 1));
             }
 
-            let commit_bytes = b64_decode(&c.commit_ciphertext_b64).map_err(|_| {
-                CliError::local(ErrorCode::InvalidSignature, "invalid commit_ciphertext_b64")
-            })?;
-            let (committer_agent, committer_device, mut add_ids, rem_ids, rem_dev) = self
-                .verify_commit_outer_signature(
-                    client,
-                    ks,
-                    opts,
-                    passphrase,
-                    chn_raw,
-                    &c,
-                    &commit_bytes,
-                )
-                .await?;
-            if let Some(peer) = dm_peer_agent_raw
-                && add_ids.is_empty()
-            {
-                add_ids.push(peer);
-            }
-            let accept_secs = c.signed_at_ms.unwrap_or(c.created_at_ms) / 1000;
-            let fetched_any_agent = self
-                .resolve_commit_referenced_device_keys(
+            let commit = self
+                .prepare_commit(
                     client,
                     ks,
                     opts,
                     passphrase,
                     channel_id,
+                    chn_raw,
                     &group,
-                    &commit_bytes,
-                    accept_secs,
-                    &add_ids,
+                    &c,
+                    dm_peer_agent_raw,
                 )
                 .await?;
-
-            // Map optional `remove_device_id` to `(owner_agent_id, device_id)` from live tree.
-            let allowed_remove_device = rem_dev.and_then(|target_dev| {
-                group.members().find_map(|m| {
-                    MlsDeviceBindingCredential::from_bytes(m.credential.serialized_content())
-                        .ok()
-                        .filter(|cred| cred.device_id == target_dev)
-                        .map(|cred| (cred.agent_id, cred.device_id))
-                })
-            });
-            let expected = ExpectedMlsCommitTransition {
-                committer_agent_id: committer_agent,
-                committer_device_id: committer_device,
-                allowed_add_agents: add_ids,
-                allowed_remove_agents: rem_ids,
-                allowed_remove_device,
-            };
 
             // Verify the next contiguous commit on a non-mutating single-group staging clone so live
             // epoch keys stay completely intact when deferring for unread messages, while still
@@ -5529,23 +5557,7 @@ impl MlsSession {
                 .ok_or_else(|| {
                     CliError::local(ErrorCode::InternalError, "missing staging group")
                 })?;
-            let keys_snapshot = self.device_keys.clone();
-            let merge_res = if accept_secs > 0 {
-                staging_mls.merge_verified_commit_bytes_at(
-                    &mut staging_group,
-                    &commit_bytes,
-                    &expected,
-                    accept_secs,
-                    |aid, did| keys_snapshot.get(&(aid, did)).cloned(),
-                )
-            } else {
-                staging_mls.merge_verified_commit_bytes(
-                    &mut staging_group,
-                    &commit_bytes,
-                    &expected,
-                    |aid, did| keys_snapshot.get(&(aid, did)).cloned(),
-                )
-            };
+            let merge_res = commit.merge_into(&staging_mls, &mut staging_group, &self.device_keys);
             if let Err(e) = merge_res {
                 self.resync(
                     client,
@@ -5563,7 +5575,7 @@ impl MlsSession {
                 .await?;
                 return Ok(CatchUpOutcome::rejoined(merged + 1));
             }
-            if fetched_any_agent {
+            if commit.fetched_keys {
                 self.save(passphrase)?;
             }
 
@@ -5796,23 +5808,9 @@ impl MlsSession {
             if max_target_epoch.is_some_and(|cap| cur_epoch >= cap) {
                 break;
             }
-            let (commits, resp_headers) = match fetch_mls_commits_page(
-                client,
-                channel_id,
-                cur_epoch,
-                100,
-                ks,
-                &opts.keystore_path,
-                passphrase,
-            )
-            .await
-            {
-                Ok(v) => v,
-                Err(err) => {
-                    self.clear_doc_pins_on_commit_log_access_loss(passphrase, channel_id, &err);
-                    return Err(err);
-                }
-            };
+            let (commits, resp_headers) = self
+                .fetch_commits(client, ks, opts, passphrase, channel_id, cur_epoch, 100)
+                .await?;
             if header_indicates_epoch_pruned(&resp_headers) {
                 let mut rejoined = self
                     .resync(
@@ -5890,37 +5888,17 @@ impl MlsSession {
                     on_epoch_ready(self, &mut rejoined);
                     return Ok(CatchUpOutcome::rejoined(merged + 1));
                 }
-                let commit_bytes = b64_decode(&c.commit_ciphertext_b64).map_err(|_| {
-                    CliError::local(ErrorCode::InvalidSignature, "invalid commit_ciphertext_b64")
-                })?;
-                let (committer_agent, committer_device, mut add_ids, rem_ids, rem_dev) = self
-                    .verify_commit_outer_signature(
-                        client,
-                        ks,
-                        opts,
-                        passphrase,
-                        chn_raw,
-                        &c,
-                        &commit_bytes,
-                    )
-                    .await?;
-                if let Some(peer) = dm_peer_agent_raw
-                    && add_ids.is_empty()
-                {
-                    add_ids.push(peer);
-                }
-                let accept_secs = c.signed_at_ms.unwrap_or(c.created_at_ms) / 1000;
-                let _ = self
-                    .resolve_commit_referenced_device_keys(
+                let commit = self
+                    .prepare_commit(
                         client,
                         ks,
                         opts,
                         passphrase,
                         channel_id,
+                        chn_raw,
                         &group,
-                        &commit_bytes,
-                        accept_secs,
-                        &add_ids,
+                        &c,
+                        dm_peer_agent_raw,
                     )
                     .await?;
                 // Capture ALL live current-epoch Living Doc heads & policies (including newly
@@ -5944,40 +5922,8 @@ impl MlsSession {
                 } else {
                     Vec::new()
                 };
-                // Map optional `remove_device_id` to `(owner_agent_id, device_id)` from live tree.
-                let allowed_remove_device = rem_dev.and_then(|target_dev| {
-                    group.members().find_map(|m| {
-                        MlsDeviceBindingCredential::from_bytes(m.credential.serialized_content())
-                            .ok()
-                            .filter(|cred| cred.device_id == target_dev)
-                            .map(|cred| (cred.agent_id, cred.device_id))
-                    })
-                });
-                let expected = ExpectedMlsCommitTransition {
-                    committer_agent_id: committer_agent,
-                    committer_device_id: committer_device,
-                    allowed_add_agents: add_ids,
-                    allowed_remove_agents: rem_ids,
-                    allowed_remove_device,
-                };
                 let _ = self.materialize_staged_burned_for_group(channel_id, &group, passphrase)?;
-                let keys_snapshot = self.device_keys.clone();
-                let merge_res = if accept_secs > 0 {
-                    self.mls.merge_verified_commit_bytes_at(
-                        &mut group,
-                        &commit_bytes,
-                        &expected,
-                        accept_secs,
-                        |aid, did| keys_snapshot.get(&(aid, did)).cloned(),
-                    )
-                } else {
-                    self.mls.merge_verified_commit_bytes(
-                        &mut group,
-                        &commit_bytes,
-                        &expected,
-                        |aid, did| keys_snapshot.get(&(aid, did)).cloned(),
-                    )
-                };
+                let merge_res = commit.merge_into(&self.mls, &mut group, &self.device_keys);
                 if let Err(e) = merge_res {
                     let mut rejoined = self
                         .resync(
