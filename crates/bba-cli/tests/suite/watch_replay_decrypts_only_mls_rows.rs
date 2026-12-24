@@ -182,16 +182,22 @@ fn f46_pointer_text_uses_dm_id_and_distinguishes_already_decrypted_locally() {
 
 #[test]
 fn mls_secret_reuse_and_past_generation_errors_are_classified_separately() {
-    let reuse = CryptoError::Mls(
-        "process application message failed: ValidationError(SecretReuseError)".to_string(),
-    );
-    let own = CryptoError::Mls(
-        "process application message failed: ValidationError(CannotDecryptOwnMessage)".to_string(),
-    );
-    let past = CryptoError::Mls(
-        "process application message failed: ValidationError(TooDistantInThePast)".to_string(),
-    );
+    let reuse = CryptoError::MlsSecretReuse;
+    let own = CryptoError::MlsOwnPrivateMessage;
+    let past = CryptoError::MlsGenerationTooDistantInPast;
     let future = CryptoError::MlsGenerationTooDistantInFuture;
+    // The variant decides, never the wording: an error that only names the OpenMLS refusal in
+    // its text is not one of these classes.
+    let reuse_in_text_only = CryptoError::Mls(
+        "process application message failed: ValidationError(UnableToDecrypt(SecretTreeError(SecretReuseError)))"
+            .to_string(),
+    );
+    let past_in_text_only = CryptoError::Mls(
+        "process application message failed: ValidationError(UnableToDecrypt(SecretTreeError(TooDistantInThePast)))"
+            .to_string(),
+    );
+    assert!(!is_mls_secret_reuse_or_own_error(&reuse_in_text_only));
+    assert!(!is_mls_past_generation_error(&past_in_text_only));
     let wrong_epoch = CryptoError::Mls(
         "process application message failed: ValidationError(WrongEpoch)".to_string(),
     );

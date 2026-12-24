@@ -4855,7 +4855,7 @@ impl MlsSession {
                             w.epoch
                         );
                         let is_missing_local_kp =
-                            msg.contains("no local KeyPackage matches Welcome recipient");
+                            matches!(err, bba_crypto::CryptoError::MlsWelcomeKeyPackageMissing);
                         let is_bundle = self.is_bundle_managed()?;
                         if is_missing_local_kp && is_bundle {
                             // On a state-bundle-managed device, a missing local KeyPackage means
@@ -4885,12 +4885,13 @@ impl MlsSession {
                         // hostile Welcomes stop exhausting `group-info` rate limits. Never
                         // acknowledge missing-KeyPackage errors from a fresh `--mls-state` path
                         // that has not uploaded KeyPackages yet.
-                        let should_ack_terminal = msg.contains("refusing delayed Welcome rollback")
-                            || msg.contains("Welcome matched local KeyPackage lifetime invalid")
-                            || msg.contains(
-                                "refusing Welcome whose MLS group_id does not match expected",
-                            )
-                            || (self.state.key_packages_uploaded && is_missing_local_kp);
+                        let should_ack_terminal = matches!(
+                            err,
+                            bba_crypto::CryptoError::MlsWelcomeRollback { .. }
+                                | bba_crypto::CryptoError::MlsWelcomeKeyPackageInvalid(_)
+                                | bba_crypto::CryptoError::MlsWelcomeGroupMismatch
+                        ) || (self.state.key_packages_uploaded
+                            && is_missing_local_kp);
                         if should_ack_terminal {
                             if self.state.clear_welcome_transient_failure(&w.welcome_id) {
                                 let _ = self.save(passphrase);

@@ -802,10 +802,7 @@ impl MlsAgentClient {
             if let Some(expected_gid) = expected_group_id
                 && receipt.group_id.as_slice() != expected_gid
             {
-                return Err(CryptoError::Mls(
-                    "refusing Welcome whose MLS group_id does not match expected channel group_id"
-                        .into(),
-                ));
+                return Err(CryptoError::MlsWelcomeGroupMismatch);
             }
             let gid_obj = GroupId::from_slice(&receipt.group_id);
             let existing_ctx: Option<GroupContext> =
@@ -862,9 +859,8 @@ impl MlsAgentClient {
                 break;
             }
         }
-        let (matched_ref, matched_bundle) = matched_kp.ok_or_else(|| {
-            CryptoError::Mls("no local KeyPackage matches Welcome recipient".into())
-        })?;
+        let (matched_ref, matched_bundle) =
+            matched_kp.ok_or(CryptoError::MlsWelcomeKeyPackageMissing)?;
         // Validate our OWN matched KeyPackage lifetime against the Welcome's stored timestamp
         // (or current wall clock) before skipping historical existing-tree leaf lifetime checks,
         // so a malicious committer cannot add this device using an expired KeyPackage.
@@ -876,11 +872,7 @@ impl MlsAgentClient {
             .key_package()
             .life_time()
             .validate_with_time(kp_check_time)
-            .map_err(|e| {
-                CryptoError::Mls(format!(
-                    "Welcome matched local KeyPackage lifetime invalid: {e:?}"
-                ))
-            })?;
+            .map_err(|e| CryptoError::MlsWelcomeKeyPackageInvalid(format!("{e:?}")))?;
         let is_last_resort = matched_bundle.key_package().last_resort();
 
         let grp_provider = self.new_group_provider()?;
@@ -943,10 +935,7 @@ impl MlsAgentClient {
         if let Some(expected_gid) = expected_group_id
             && gid.as_slice() != expected_gid
         {
-            return Err(CryptoError::Mls(
-                "refusing Welcome whose MLS group_id does not match expected channel group_id"
-                    .into(),
-            ));
+            return Err(CryptoError::MlsWelcomeGroupMismatch);
         }
 
         // Check authoritative existing group state BEFORE replacing `self.group_providers` or
@@ -993,11 +982,10 @@ impl MlsAgentClient {
                     });
                 }
                 Ordering::Less => {
-                    return Err(CryptoError::Mls(format!(
-                        "refusing delayed Welcome rollback from epoch {} to {}",
-                        existing_ctx.epoch().as_u64(),
-                        welcome_epoch.as_u64()
-                    )));
+                    return Err(CryptoError::MlsWelcomeRollback {
+                        current_epoch: existing_ctx.epoch().as_u64(),
+                        welcome_epoch: welcome_epoch.as_u64(),
+                    });
                 }
                 Ordering::Greater => {
                     if !allow_newer_rejoin {
@@ -1719,17 +1707,24 @@ impl MlsAgentClient {
             CryptoError::Mls(format!("app msg into protocol message failed: {e:?}"))
         })?;
         let processed = group.process_message(prov, proto).map_err(|e| {
-            if matches!(
-                e,
+            use openmls::framing::errors::{MessageDecryptionError, SecretTreeError};
+            // The sender ratchet's refusals get their own variants: a caller decides by them
+            // whether the device read the message before.
+            let ratchet_refusal = match &e {
                 ProcessMessageError::ValidationError(ValidationError::UnableToDecrypt(
-                    openmls::framing::errors::MessageDecryptionError::SecretTreeError(
-                        openmls::framing::errors::SecretTreeError::TooDistantInTheFuture
-                    )
-                ))
-            ) {
-                CryptoError::MlsGenerationTooDistantInFuture
-            } else {
-                CryptoError::Mls(format!("process application message failed: {e:?}"))
+                    MessageDecryptionError::SecretTreeError(refusal),
+                )) => Some(refusal),
+                _ => None,
+            };
+            match ratchet_refusal {
+                Some(SecretTreeError::TooDistantInTheFuture) => {
+                    CryptoError::MlsGenerationTooDistantInFuture
+                }
+                Some(SecretTreeError::SecretReuseError) => CryptoError::MlsSecretReuse,
+                Some(SecretTreeError::TooDistantInThePast) => {
+                    CryptoError::MlsGenerationTooDistantInPast
+                }
+                _ => CryptoError::Mls(format!("process application message failed: {e:?}")),
             }
         })?;
         let sender_device =

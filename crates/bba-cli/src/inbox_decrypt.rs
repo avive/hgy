@@ -2994,41 +2994,23 @@ fn try_decrypt_mls_channel_raw_read_only(
 /// Explicitly excludes `TooDistantInThePast` and `MlsGenerationTooDistantInFuture`.
 #[must_use]
 pub fn is_mls_secret_reuse_error(err: &bba_crypto::CryptoError) -> bool {
-    if matches!(
-        err,
-        bba_crypto::CryptoError::MlsGenerationTooDistantInFuture
-            | bba_crypto::CryptoError::MlsOwnPrivateMessage
-    ) {
-        return false;
-    }
-    err.to_string().contains("SecretReuseError")
+    matches!(err, bba_crypto::CryptoError::MlsSecretReuse)
 }
 
 /// Returns `true` strictly when OpenMLS reports that this device authored the private application
-/// message itself (`CryptoError::MlsOwnPrivateMessage`, `CannotDecryptOwnMessage`, or
-/// `OwnPrivateMessage`).
+/// message itself (`CryptoError::MlsOwnPrivateMessage`).
 ///
 /// Because OpenMLS returns `OwnPrivateMessage` before checking inner MLS signatures, callers MUST
 /// cryptographically verify the outer v2 ML-DSA-87 `author_signature_b64` against this device's
 /// signing public key before reporting `sent_by_this_device_uncached`.
 #[must_use]
 pub fn is_mls_own_private_message_error(err: &bba_crypto::CryptoError) -> bool {
-    if matches!(err, bba_crypto::CryptoError::MlsOwnPrivateMessage) {
-        return true;
-    }
-    if matches!(
-        err,
-        bba_crypto::CryptoError::MlsGenerationTooDistantInFuture
-    ) {
-        return false;
-    }
-    let err_s = err.to_string();
-    err_s.contains("CannotDecryptOwnMessage") || err_s.contains("OwnPrivateMessage")
+    matches!(err, bba_crypto::CryptoError::MlsOwnPrivateMessage)
 }
 
 /// Returns `true` strictly when OpenMLS reports that a same-epoch message's secret was already
 /// consumed on this device (`SecretReuseError`) or that this device authored the message itself
-/// (`CannotDecryptOwnMessage` / `MlsOwnPrivateMessage`).
+/// (`MlsOwnPrivateMessage`).
 ///
 /// Explicitly excludes `TooDistantInThePast` (which OpenMLS can return on a first decrypt attempt
 /// for a skipped generation) and `MlsGenerationTooDistantInFuture`.
@@ -3044,13 +3026,7 @@ pub fn is_mls_secret_reuse_or_own_error(err: &bba_crypto::CryptoError) -> bool {
 /// specific `(group_id, msg_id)`.
 #[must_use]
 pub fn is_mls_past_generation_error(err: &bba_crypto::CryptoError) -> bool {
-    if matches!(
-        err,
-        bba_crypto::CryptoError::MlsGenerationTooDistantInFuture
-    ) {
-        return false;
-    }
-    err.to_string().contains("TooDistantInThePast")
+    matches!(err, bba_crypto::CryptoError::MlsGenerationTooDistantInPast)
 }
 
 /// Returns `lane` strictly when it matches one of the 5 closed Hyperground inbox lanes (`dm`,

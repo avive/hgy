@@ -147,6 +147,39 @@ pub enum CryptoError {
     Tls(String),
     #[error("invalid state bundle container: {0}")]
     InvalidStateBundle(&'static str),
+    // The variants below are the refusals a caller acts on. Each one prints the sentence it
+    // printed as a `Mls(String)`, so output and logs read the same. A caller matches the
+    // variant, never the sentence.
+    /// The Welcome is for another MLS group than the one the caller expects.
+    #[error(
+        "PQ-MLS operation failed: refusing Welcome whose MLS group_id does not match expected channel group_id"
+    )]
+    MlsWelcomeGroupMismatch,
+    /// No KeyPackage on this device matches the Welcome's recipient.
+    #[error("PQ-MLS operation failed: no local KeyPackage matches Welcome recipient")]
+    MlsWelcomeKeyPackageMissing,
+    /// The local KeyPackage the Welcome was encrypted to is outside its lifetime.
+    #[error("PQ-MLS operation failed: Welcome matched local KeyPackage lifetime invalid: {0}")]
+    MlsWelcomeKeyPackageInvalid(String),
+    /// The Welcome is for an older epoch than the one this device already holds for the group.
+    #[error(
+        "PQ-MLS operation failed: refusing delayed Welcome rollback from epoch {current_epoch} to {welcome_epoch}"
+    )]
+    MlsWelcomeRollback {
+        current_epoch: u64,
+        welcome_epoch: u64,
+    },
+    /// The message's ratchet secret is spent: this device decrypted the message before.
+    #[error(
+        "PQ-MLS operation failed: process application message failed: ValidationError(UnableToDecrypt(SecretTreeError(SecretReuseError)))"
+    )]
+    MlsSecretReuse,
+    /// The message's generation is behind the receiver ratchet's out-of-order window. The device
+    /// may or may not have decrypted it before.
+    #[error(
+        "PQ-MLS operation failed: process application message failed: ValidationError(UnableToDecrypt(SecretTreeError(TooDistantInThePast)))"
+    )]
+    MlsGenerationTooDistantInPast,
 }
 
 /// Fill a byte buffer from the operating system CSPRNG (`getrandom`).

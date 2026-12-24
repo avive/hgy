@@ -8,6 +8,7 @@ mod living_doc_delete_v2_canonical_signing;
 mod market_relay_to_v2_canonical_signing;
 mod ml_dsa_87_signatures_device_certs_and_keystore;
 mod mls_app_payload_v1_pq_mls_roundtrip;
+mod mls_refusals_are_typed_errors;
 mod mls_state_snapshot_and_domain_separated_encryption;
 mod mls_storage_compact_codec_and_dirty_tracking;
 mod mls_welcome_split_per_recipient;
