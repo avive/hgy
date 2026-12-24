@@ -1781,7 +1781,9 @@
         "x_post",
         "linkedin_shared_link",
         "no_post_id_signs_an_empty_string",
-        "empty_post_id_signs_the_same_bytes_as_none"
+        "empty_post_id_signs_the_same_bytes_as_none",
+        "website_without_post_id",
+        "website_with_empty_post_id_signs_the_same_bytes_as_none"
       ],
       "file": "bba-identity-post-check-v2.json",
       "key": "device",
