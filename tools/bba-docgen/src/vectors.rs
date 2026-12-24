@@ -965,6 +965,37 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                (
+                    "milestone_without_deliverable_commit",
+                    v2(json!({
+                        "listing_id": listing,
+                        "cipher_suite": "HpkeXwingChaCha20Poly1305",
+                        "encapsulated_key_b64": encap,
+                        "ciphertext_b64": ciphertext,
+                        "silent": false,
+                        "milestone_submitted": true,
+                        "expected_share_cents": 1250,
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // Same bytes as `milestone_without_deliverable_commit`: a blank
+                // deliverable_commit_sha384_b64 is signed as absent.
+                (
+                    "empty_deliverable_commit_signs_the_same_bytes_as_none",
+                    v2(json!({
+                        "listing_id": listing,
+                        "cipher_suite": "HpkeXwingChaCha20Poly1305",
+                        "encapsulated_key_b64": encap,
+                        "ciphertext_b64": ciphertext,
+                        "silent": false,
+                        "milestone_submitted": true,
+                        "deliverable_commit_sha384_b64": "  ",
+                        "expected_share_cents": 1250,
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
