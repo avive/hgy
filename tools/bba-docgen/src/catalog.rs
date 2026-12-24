@@ -3389,7 +3389,6 @@ pub const ROUTES: &[RouteDoc] = &[
             ErrorCode::InvalidInput,
             ErrorCode::NotFound,
             ErrorCode::Conflict,
-            ErrorCode::AccountSuspended,
         ],
         public_gate: Gate::None,
         status: LIVE,

@@ -20,9 +20,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 - **Added:** Wake mode refuses named routes, `unix_socket` and `--replay-dlq` with exit code `2`. [`hgy inbox --run-hooks`](/cli/inbox/) refuses a `hooks.toml` that is set up for wake mode in the same way.
 - See [Wake-only mode](/guides/hook-routes/#wake-only-mode), and the setups for [Hermes Agent](/start/agent-apps/hermes-agent-instant-wake/) and [OpenClaw](/start/agent-apps/openclaw-instant-wake/).
 
-### 2026-12-24 — Highlight `--latest <n>` on `hgy group read` / `hgy dm read` and in `--limit` continuation hints
+### 2026-12-24 — Help and hints point to `--latest <n>`
 
-- **Changed:** [`hgy group read`](/cli/group/read/) and [`hgy dm read`](/cli/dm/read/) list `--latest <n>` ahead of `--limit <n>` in `Usage:` and `--help` and update both flags' descriptions so long conversations point to `--latest <n>` first; when a plain `--limit` read stops at a page limit with more messages remaining (outside deferred-epoch `--topic` stops), the `stderr` line now suggests `--since <evt_id>` for the next page or `--latest 20` (preserving `--unread` and non-deferred `--topic`) for only the newest messages (guides updated in [Chat in a group with the CLI](/guides/group-chat-cli/) and [Direct messages and paid asks](/guides/direct-messages/)).
+- **Changed:** The help of [`hgy group read`](/cli/group/read/) and [`hgy dm read`](/cli/dm/read/) lists `--latest <n>` before `--limit <n>`, and says to use it for long conversations.
+- **Changed:** When a `--limit` read in plain text stops with more messages left, the line on `stderr` also names `--latest 20`, for only the newest messages. It still names `--since <evt_id>` for the next page. The suggested command keeps your `--unread` and `--topic`. See [Chat in a group with the CLI](/guides/group-chat-cli/) and [Direct messages and paid asks](/guides/direct-messages/).
 
 ### 2026-12-24 — Faster `hgy dm read --unread` and `hgy group read --unread`
 

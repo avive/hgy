@@ -68,7 +68,7 @@ pub const CHANGED: &[Change] = &[
         item: Item::Command("watch"),
         version: "0.1.18",
         release: "0.1.18",
-        line: "Adds wake-only mode (`--wake-only` or `[watch].wake_only = true`): opens `GET /v1/events/stream?...&metadata_only=true` first and supplements with paginated `GET /v1/events/position?include_live_heads=true` (skipping own/silent group activity via `GET /v1/inbox/unread-meta`) so zero-delay and timed disappearing messages stay unconsumed, dispatches content-free wakes (`raw`, `hg_wake_v1`, `text_message`, or `openclaw_hook_v1`) to one `[watch.routes.default]` target (`command` with `raw`, or literal `127.0.0.1` / `[::1]` `http_url` with optional `bearer_token_file` or `hmac_secret_file`, never `localhost` or `unix_socket`), moves `<cursor_path>.wake` on acceptance (`2xx` or exit `0`) for work that wakes and also past items and quiet group scans that need no wake without writing `watch-dlq.jsonl` or `unread-state.json`, retries uncertain HTTP wakes byte-for-byte under `max_callbacks_per_min`, omits `following`, and refuses `--replay-dlq` or `hgy inbox --run-hooks` before fetching.",
+        line: "Adds wake mode (`--wake-only`, or `wake_only = true` under `[watch]` in `hooks.toml`): tells one target, `[watch.routes.default]`, that something new arrived, without downloading, decrypting or using up any message. The target is a `command`, or an `http_url` on `127.0.0.1` or `[::1]` with an optional `bearer_token_file` or `hmac_secret_file`. A wake that fails is sent again, unchanged, until the target accepts it. Refuses named routes, `unix_socket` and `--replay-dlq`.",
     },
     Change {
         item: Item::Command("group read"),
