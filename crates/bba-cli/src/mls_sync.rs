@@ -243,8 +243,10 @@ pub(crate) enum PendingCommitReconcileMode {
     ObserveOnly,
     /// Explicit recovery reconciliation: when `target_epoch` is still empty on the server, replays
     /// the persisted staged commit via `POST /v1/groups/{id}/mls/commit` and clears it on any
-    /// definitive structured non-5xx refusal without a CAS `actual=` hint. Only for `sync-mls`,
-    /// `add-member` and `remove-member`: a read or an ordinary message never sends a commit again.
+    /// definitive structured non-5xx refusal without a CAS `actual=` hint. For `sync-mls`,
+    /// `add-member` and `remove-member`, and for `dm send` and `dm schedule` while the other agent
+    /// isn't in the DM's group yet: they add it themselves, and an add whose answer was lost must
+    /// be sent again. A read and every other message never send a commit again.
     ReplayIfUndecided,
 }
 
@@ -265,7 +267,9 @@ pub(crate) struct PendingCommitReconcileOptions<'a> {
 /// How [`MlsSession::catch_up_commits`] moves a group on to the server's latest epoch.
 ///
 /// The defaults are the safe choice: rejoin a group that can't be followed, never send a commit of
-/// ours again, and save the unread messages of every epoch on the way.
+/// ours again, and save the unread messages of an epoch before a commit ends it. One loss remains:
+/// a rejoin doesn't save them when the group is inactive on this device, or when the server says
+/// that the next commit is gone.
 pub(crate) struct CatchUpOptions<'a> {
     /// `false` returns an error where the group would be rejoined by External Commit: a rejoin
     /// skips the unread messages of a Welcome that is still pending, and work that another command
@@ -288,8 +292,9 @@ impl Default for CatchUpOptions<'_> {
     }
 }
 
-/// How [`MlsSession::sync_channel_commits_defer_unread`] checks a group for new commits. It leaves
-/// no epoch with unread messages, so it has no choice to make about them.
+/// How [`MlsSession::sync_channel_commits_defer_unread`] checks a group for new commits. It stops at
+/// a commit that would end an epoch with unread messages, so it has no choice to make about them.
+/// When it has to rejoin the group, it does so without saving them.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DeferUnreadOptions {
     /// See [`CatchUpOptions::allow_external_commit`].
@@ -1580,21 +1585,10 @@ impl MlsSession {
     /// Persist a newly merged staged commit in exact crash-safe order: write `<grp>.enc` (`E+1`)
     /// FIRST, unlink `.pending.enc` and stale `.secrets.enc` SECOND, write `index.enc` THIRD, and
     /// write `mls-state.enc` (clearing `pending_commits[grp]`) FOURTH.
+    ///
+    /// `promoted_payload` is what [`Self::take_last_promoted_pending_commit`] gives to a command that
+    /// finds its own earlier commit done.
     pub(crate) fn finish_merged_pending_commit(
-        &mut self,
-        channel_id: &str,
-        passphrase: &[u8],
-        record_last_promoted: bool,
-    ) -> Result<(), CliError> {
-        let promoted_payload = if record_last_promoted {
-            self.load_pending_commit_payload(channel_id)
-        } else {
-            None
-        };
-        self.finish_merged_pending_commit_with_payload(channel_id, passphrase, promoted_payload)
-    }
-
-    fn finish_merged_pending_commit_with_payload(
         &mut self,
         channel_id: &str,
         passphrase: &[u8],
@@ -1612,6 +1606,30 @@ impl MlsSession {
         let _ = self.remove_pending_commit_header(&canon);
         self.save_and_unlink_pending(passphrase, std::slice::from_ref(&canon))?;
         Ok(())
+    }
+
+    /// Move this device on to its own commit, which the server has accepted: save the unread messages
+    /// of the epoch it ends, merge it, mark the cached documents for a re-seal, and persist.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the session's usual request arguments, the group, its unread messages and the commit's payload"
+    )]
+    async fn settle_own_commit(
+        &mut self,
+        client: &BbaHttpClient,
+        ks: &mut LocalKeystoreState,
+        opts: &GlobalOpts,
+        passphrase: &[u8],
+        channel_id: &str,
+        group: &mut MlsGroup,
+        unread: UnreadOnLeave,
+        promoted_payload: Option<PendingCommitReplayPayload>,
+    ) -> Result<(), CliError> {
+        self.merge_own_accepted_commit(client, ks, opts, passphrase, channel_id, group, unread)
+            .await?;
+        self.state
+            .mark_cached_docs_pending_rewrap_below_epoch(channel_id, group.epoch().as_u64());
+        self.finish_merged_pending_commit(channel_id, passphrase, promoted_payload)
     }
 
     /// Read optional `bundle-claim.enc` (`None` on standard persistent-disk devices).
@@ -3178,7 +3196,7 @@ impl MlsSession {
                             })
                             .unwrap_or(false);
                     if matches_staged {
-                        self.merge_own_accepted_commit(
+                        self.settle_own_commit(
                             client,
                             ks,
                             opts,
@@ -3186,15 +3204,9 @@ impl MlsSession {
                             channel_id,
                             &mut group,
                             options.unread,
+                            None,
                         )
                         .await?;
-                        self.state.mark_cached_docs_pending_rewrap_below_epoch(
-                            channel_id,
-                            group.epoch().as_u64(),
-                        );
-                        self.finish_merged_pending_commit_with_payload(
-                            channel_id, passphrase, None,
-                        )?;
                         return Ok(true);
                     }
                     if at_next.committer_device_id == self.self_device_id {
@@ -3317,7 +3329,7 @@ impl MlsSession {
 
         match inspect_target_epoch(&commits) {
             Some(true) => {
-                self.merge_own_accepted_commit(
+                self.settle_own_commit(
                     client,
                     ks,
                     opts,
@@ -3325,17 +3337,9 @@ impl MlsSession {
                     channel_id,
                     &mut group,
                     options.unread,
+                    Some(verified_payload),
                 )
                 .await?;
-                self.state.mark_cached_docs_pending_rewrap_below_epoch(
-                    channel_id,
-                    group.epoch().as_u64(),
-                );
-                self.finish_merged_pending_commit_with_payload(
-                    channel_id,
-                    passphrase,
-                    Some(verified_payload),
-                )?;
                 return Ok(true);
             }
             Some(false) => {
@@ -3421,7 +3425,7 @@ impl MlsSession {
             .await
         {
             Ok(_) => {
-                self.merge_own_accepted_commit(
+                self.settle_own_commit(
                     client,
                     ks,
                     opts,
@@ -3429,17 +3433,9 @@ impl MlsSession {
                     channel_id,
                     &mut group,
                     options.unread,
+                    Some(replay_payload),
                 )
                 .await?;
-                self.state.mark_cached_docs_pending_rewrap_below_epoch(
-                    channel_id,
-                    group.epoch().as_u64(),
-                );
-                self.finish_merged_pending_commit_with_payload(
-                    channel_id,
-                    passphrase,
-                    Some(replay_payload),
-                )?;
                 Ok(true)
             }
             Err(err) if is_commit_cas_conflict(&err) => {
@@ -3468,7 +3464,7 @@ impl MlsSession {
                 };
                 match inspect_target_epoch(&recheck) {
                     Some(true) => {
-                        self.merge_own_accepted_commit(
+                        self.settle_own_commit(
                             client,
                             ks,
                             opts,
@@ -3476,17 +3472,9 @@ impl MlsSession {
                             channel_id,
                             &mut group,
                             options.unread,
+                            Some(replay_payload),
                         )
                         .await?;
-                        self.state.mark_cached_docs_pending_rewrap_below_epoch(
-                            channel_id,
-                            group.epoch().as_u64(),
-                        );
-                        self.finish_merged_pending_commit_with_payload(
-                            channel_id,
-                            passphrase,
-                            Some(replay_payload),
-                        )?;
                         Ok(true)
                     }
                     Some(false) => self.clear_dropped_staged_commit(
@@ -3538,7 +3526,7 @@ impl MlsSession {
                 {
                     Ok((recheck, recheck_headers)) => match inspect_target_epoch(&recheck) {
                         Some(true) => {
-                            self.merge_own_accepted_commit(
+                            self.settle_own_commit(
                                 client,
                                 ks,
                                 opts,
@@ -3546,17 +3534,9 @@ impl MlsSession {
                                 channel_id,
                                 &mut group,
                                 options.unread,
+                                Some(replay_payload),
                             )
                             .await?;
-                            self.state.mark_cached_docs_pending_rewrap_below_epoch(
-                                channel_id,
-                                group.epoch().as_u64(),
-                            );
-                            self.finish_merged_pending_commit_with_payload(
-                                channel_id,
-                                passphrase,
-                                Some(replay_payload),
-                            )?;
                             return Ok(true);
                         }
                         Some(false) => {
@@ -3676,7 +3656,7 @@ impl MlsSession {
                                 .unwrap_or(false)
                     });
                 if is_ours {
-                    self.merge_own_accepted_commit(
+                    self.settle_own_commit(
                         client,
                         ks,
                         opts,
@@ -3684,13 +3664,9 @@ impl MlsSession {
                         channel_id,
                         group,
                         UnreadOnLeave::Keep,
+                        None,
                     )
                     .await?;
-                    self.state.mark_cached_docs_pending_rewrap_below_epoch(
-                        channel_id,
-                        group.epoch().as_u64(),
-                    );
-                    self.finish_merged_pending_commit(channel_id, passphrase, false)?;
                     return Ok(true);
                 }
             }

@@ -1579,7 +1579,7 @@ impl MlsSession {
                         });
                     }
                     self.apply_staged_doc_pending_marks(channel_id, &staged_pending_marks);
-                    self.finish_merged_pending_commit(channel_id, passphrase, false)?;
+                    self.finish_merged_pending_commit(channel_id, passphrase, None)?;
                     let (rewrapped, rewrap_error) = if dm_peer_mode {
                         (Vec::new(), None)
                     } else {
@@ -2771,7 +2771,7 @@ impl MlsSession {
                         });
                     }
                     self.apply_staged_doc_pending_marks(channel_id, &staged_pending_marks);
-                    self.finish_merged_pending_commit(channel_id, passphrase, false)?;
+                    self.finish_merged_pending_commit(channel_id, passphrase, None)?;
                     // Re-seal verified live Living Doc heads and `edit_instructions` policies into
                     // the post-kick epoch with exact CAS pins so legitimate unread edits survive
                     // the epoch boundary while admins can still run cross-epoch `hgy doc rollback`
