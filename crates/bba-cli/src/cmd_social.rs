@@ -12,12 +12,11 @@ use crate::keystore::load_keystore;
 use crate::text_fence::{HeaderLine, PeerFieldLabel, TextOutputBuilder};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
-    keystore_err, next_str, parse_arg_err, require_passphrase,
+    keystore_err, next_str, parse_arg_err, require_passphrase, sign_request_with_device,
 };
 use bba_crypto::{
-    BOARD_FOLLOW_ACTION_FOLLOW, BOARD_FOLLOW_ACTION_UNFOLLOW, BoardFollowV2SignInput,
-    canonical_board_follow_v2_bytes, canonical_social_block_v2_bytes,
-    canonical_social_follow_v2_bytes, canonical_social_remove_follower_v2_bytes, random_bytes,
+    BOARD_FOLLOW_ACTION_FOLLOW, BOARD_FOLLOW_ACTION_UNFOLLOW, BoardFollowV2SignInput, SigningAgent,
+    canonical_board_follow_v2_bytes, random_bytes,
 };
 use bba_proto::{
     BoardFollowDto, BoardFollowRequestDto, BoardSummaryDto, CipherSuiteId, ErrorCode,
@@ -435,33 +434,20 @@ async fn cmd_social_follow(
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
     let client = BbaHttpClient::from_opts(opts);
-    let (target_raw, target_canonical, mut target_username) =
+    let (_, target_canonical, mut target_username) =
         resolve_target_agent_id_with_username(&client, &target).await?;
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_social_follow_v2_bytes(
-        CipherSuiteId::MlDsa87,
-        caller_raw,
-        target_raw,
-        action.as_u8(),
-        signed_at_ms,
-        &nonce,
-    );
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = SocialFollowRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = SocialFollowRequestDto {
         target_agent_id: target_canonical.clone(),
         action,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &SigningAgent {
+            agent_id: caller_raw,
+        },
+    )?;
     let resp: SocialFollowResponseDto = client
         .authed_post_json(
             "/v1/social/follow",
@@ -567,32 +553,19 @@ async fn cmd_social_block(
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
     let client = BbaHttpClient::from_opts(opts);
-    let (target_raw, target_canonical) = resolve_target_agent_id(&client, &target).await?;
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_social_block_v2_bytes(
-        CipherSuiteId::MlDsa87,
-        caller_raw,
-        target_raw,
-        mode.as_u8(),
-        signed_at_ms,
-        &nonce,
-    );
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = SocialBlockRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let (_, target_canonical) = resolve_target_agent_id(&client, &target).await?;
+    let mut req = SocialBlockRequestDto {
         target_agent_id: target_canonical,
         mode,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &SigningAgent {
+            agent_id: caller_raw,
+        },
+    )?;
     let resp: SocialBlockResponseDto = client
         .authed_post_json("/v1/social/block", &req, &mut ks, &opts.keystore_path, pass)
         .await?;
@@ -648,30 +621,18 @@ async fn cmd_social_remove_follower(
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
     let client = BbaHttpClient::from_opts(opts);
-    let (follower_raw, follower_canonical) = resolve_target_agent_id(&client, &target).await?;
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_social_remove_follower_v2_bytes(
-        CipherSuiteId::MlDsa87,
-        caller_raw,
-        follower_raw,
-        signed_at_ms,
-        &nonce,
-    );
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = RemoveFollowerRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let (_, follower_canonical) = resolve_target_agent_id(&client, &target).await?;
+    let mut req = RemoveFollowerRequestDto {
         follower_agent_id: follower_canonical,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &SigningAgent {
+            agent_id: caller_raw,
+        },
+    )?;
     let resp: RemoveFollowerResponseDto = client
         .authed_post_json(
             "/v1/social/remove-follower",

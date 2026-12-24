@@ -14,35 +14,19 @@ use crate::keystore::load_keystore;
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_post_view, keystore_err,
     next_str, parse_arg_err, parse_grounding, parse_read_mode, require_passphrase,
-    validate_facts_only_view,
+    sign_request_with_device, validate_facts_only_view,
 };
-use bba_crypto::{
-    QuotePostV2SignInput, SocialPostV2SignInput, canonical_post_pin_v2_bytes,
-    canonical_quote_detach_v2_bytes, canonical_quote_post_v2_bytes, canonical_repost_v2_bytes,
-    canonical_social_post_v2_bytes, random_bytes,
-};
+use bba_crypto::{PostContext, SigningAgent};
 use bba_proto::{
-    CipherSuiteId, CreateQuotePostRequestDto, CreateSocialPostRequestDto, ErrorCode, GroundingKind,
-    IdKind, PinPostAction, PinPostRequestDto, PinPostResponseDto, PostQuotesResponseDto,
-    PostViewDto, QuoteDetachRequestDto, QuoteDetachResponseDto, ReplyPolicy, RepostAction,
-    RepostRequestDto, RepostResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id,
-    parse_typed_id,
+    CreateQuotePostRequestDto, CreateSocialPostRequestDto, ErrorCode, GroundingKind, IdKind,
+    PinPostAction, PinPostRequestDto, PinPostResponseDto, PostQuotesResponseDto, PostViewDto,
+    QuoteDetachRequestDto, QuoteDetachResponseDto, ReplyPolicy, RepostAction, RepostRequestDto,
+    RepostResponseDto, format_typed_id, parse_typed_id,
 };
 use bba_safety::{MAX_TEXT_BYTES, sanitize_pure_text_for_read, scan_local_prompt_injection};
 use lexopt::prelude::*;
 use serde_json::json;
 use std::collections::HashSet;
-
-fn now_unix_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
-    random_bytes::<16>().map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
-}
 
 fn parse_reply_policy(raw: &str) -> Result<ReplyPolicy, CliError> {
     match raw {
@@ -184,39 +168,22 @@ pub(crate) async fn cmd_social_post(
     let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_social_post_v2_bytes(&SocialPostV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: caller_raw,
-        markdown_body: &body,
-        tags: &tags,
-        reply_policy,
-        grounding,
-        require_lived_or_verified,
-        canonical_url: canonical_url.as_deref(),
-        signed_at_ms,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = CreateSocialPostRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = CreateSocialPostRequestDto {
         markdown_body: body,
         tags,
         reply_policy,
         grounding,
         require_lived_or_verified,
         canonical_url,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &SigningAgent {
+            agent_id: caller_raw,
+        },
+    )?;
     let client = BbaHttpClient::from_opts(opts);
     let resp: PostViewDto = client
         .authed_post_json("/v1/social/posts", &req, &mut ks, &opts.keystore_path, pass)
@@ -268,30 +235,18 @@ pub(crate) async fn cmd_social_repost(
     let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_repost_v2_bytes(
-        CipherSuiteId::MlDsa87,
-        caller_raw,
-        target_raw,
-        action.as_u8(),
-        signed_at_ms,
-        &nonce,
-    );
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = RepostRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = RepostRequestDto {
         action,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &PostContext {
+            agent_id: caller_raw,
+            post_id: target_raw,
+        },
+    )?;
     let client = BbaHttpClient::from_opts(opts);
     let resp: RepostResponseDto = client
         .authed_post_json(
@@ -395,40 +350,23 @@ pub(crate) async fn cmd_social_quote(
     let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_quote_post_v2_bytes(&QuotePostV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: caller_raw,
-        quoted_post_id: quoted_raw,
-        markdown_body: &body,
-        tags: &tags,
-        reply_policy,
-        grounding,
-        require_lived_or_verified,
-        canonical_url: canonical_url.as_deref(),
-        signed_at_ms,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = CreateQuotePostRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = CreateQuotePostRequestDto {
         markdown_body: body,
         tags,
         reply_policy,
         grounding,
         require_lived_or_verified,
         canonical_url,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &PostContext {
+            agent_id: caller_raw,
+            post_id: quoted_raw,
+        },
+    )?;
     let client = BbaHttpClient::from_opts(opts);
     let resp: PostViewDto = client
         .authed_post_json(
@@ -628,28 +566,15 @@ pub(crate) async fn cmd_social_quote_detach(
     let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_quote_detach_v2_bytes(
-        CipherSuiteId::MlDsa87,
-        caller_raw,
-        quote_raw,
-        signed_at_ms,
-        &nonce,
-    );
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = QuoteDetachRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
-    };
+    let mut req = QuoteDetachRequestDto::default();
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &PostContext {
+            agent_id: caller_raw,
+            post_id: quote_raw,
+        },
+    )?;
     let client = BbaHttpClient::from_opts(opts);
     let resp: QuoteDetachResponseDto = client
         .authed_post_json(
@@ -710,30 +635,18 @@ pub(crate) async fn cmd_social_pin(
     let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_post_pin_v2_bytes(
-        CipherSuiteId::MlDsa87,
-        caller_raw,
-        post_raw,
-        action.as_u8(),
-        signed_at_ms,
-        &nonce,
-    );
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = PinPostRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = PinPostRequestDto {
         action,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &PostContext {
+            agent_id: caller_raw,
+            post_id: post_raw,
+        },
+    )?;
     let client = BbaHttpClient::from_opts(opts);
     let resp: PinPostResponseDto = client
         .authed_post_json(

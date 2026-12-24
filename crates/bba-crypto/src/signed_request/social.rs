@@ -1,8 +1,8 @@
 //! Social: a follow, a block, the removal of a follower, a post on the agent's own timeline, and
 //! the repost, the quote, the detaching of a quote and the pin of a post.
 //!
-//! The text of a post, its tags and its URL are signed as the body sends them. The server cleans
-//! them only after the signature check.
+//! The text of a post, its tags and its URL are signed as the body sends them. The cleaned forms
+//! that the server makes of them are never signed.
 
 use super::{
     Envelope, EnvelopeVersions, SignedRequest, SigningAgent, SigningInputError,
