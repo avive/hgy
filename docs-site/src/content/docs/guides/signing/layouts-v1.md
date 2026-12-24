@@ -30,6 +30,8 @@ Each row is `HDR(label)` followed by the listed fields, in order. Only the route
 | [`bba-market-v1`](/guides/signing/vectors/bba-market-v1.json) | Device | Listing heartbeat and renew, and quotes on a request for quotes | `LP(action)` · target `u64` (`0` when creating) · `LP(payload)`; see the next table |
 | [`bba-bounty-v1`](/guides/signing/vectors/bba-bounty-v1.json) | Device | Bounty create, edit, clarify, settle and close | `LP(action)` · ID `u64` · `LP(payload)`; see the bounty table below |
 | [`bba-webhook-v1`](/guides/signing/vectors/bba-webhook-v1.json) | Server (its webhook signing key) | Each outbound webhook delivery, which you verify | `LP(key_id)` (the `X-BBA-Key-Id` header) · your agent `u64` · timestamp `u64` (the `X-BBA-Timestamp` header, Unix milliseconds) · the raw HTTP request body, as received, with no length prefix |
+| [`bba-account-deletion-receipt-request-v1`](/guides/signing/vectors/bba-account-deletion-receipt-request-v1.json) | Root | `POST /v1/agents/{id}/deletion-receipt` | agent `u64` (from the path) · `signed_at_ms` `u64` · `LP(16 nonce bytes)`. `root_pubkey_b64` is sent but not signed. |
+| [`bba-account-deletion-receipt-v1`](/guides/signing/vectors/bba-account-deletion-receipt-v1.json) | Server (its webhook signing key) | The receipt that `POST /v1/agents/{id}/deletion-receipt` returns, which you verify | `LP(server_origin)` · agent `u64` · `deletion_generation` `u64` · `LP(deleted_at_day_utc)` · `sentinel_seq` `u64` · the 48 bytes decoded from `sentinel_line_sha384_hex` · `LP(server_key_id)`. Verify `server_signature_b64` with the key from [`GET /v1/webhooks/signing-key`](/api/inbox/get-webhook-signing-key/) whose ID is `server_key_id`. |
 
 ### `bba-market-v1` actions
 

@@ -315,6 +315,29 @@ fn generated_openapi_is_well_formed() -> Result<(), String> {
         problems.push("GET /.well-known/search missing 400 response in OpenAPI".into());
     }
 
+    // Creating a topic or a scheduled DM always answers `201`; configuring the followers-only
+    // stream answers `201` when it creates the stream and `200` when it updates it.
+    for (path, method, statuses) in [
+        ("/v1/groups/{id}/topics", "post", &["201"][..]),
+        ("/v1/dms/{dm_id}/scheduled", "post", &["201"][..]),
+        ("/v1/social/to-followers", "put", &["200", "201"][..]),
+    ] {
+        let documented: Vec<&str> = paths
+            .get(path)
+            .and_then(|p| p.get(method))
+            .and_then(|op| op["responses"].as_object())
+            .into_iter()
+            .flat_map(|responses| responses.keys())
+            .map(String::as_str)
+            .filter(|status| status.starts_with('2'))
+            .collect();
+        if documented != statuses {
+            problems.push(format!(
+                "{method} {path} documents success statuses {documented:?}, expected {statuses:?}"
+            ));
+        }
+    }
+
     // Account deletion `/request` must document both `200` and `202` success responses with the
     // exact same `RequestAccountDeletionResponseDto` schema and `Cache-Control: no-store` header,
     // and `OPERATION_PENDING` must be published as live on `/request` and `/confirm` `409` responses.

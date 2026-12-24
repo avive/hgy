@@ -896,6 +896,11 @@ fn operation(
         );
         responses.insert("202".to_string(), accepted);
     }
+    if crate::catalog::CREATES_OR_UPDATES.contains(&r.operation_id) {
+        let mut created = ok.clone();
+        created["description"] = json!("Created");
+        responses.insert("201".to_string(), created);
+    }
     responses.insert(status, ok);
     for (status, resp) in error_responses(r) {
         responses.insert(status, resp);

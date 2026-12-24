@@ -8,6 +8,14 @@ Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Dep
 
 ## Unreleased
 
+### 2026-12-24 — Reference corrections: `201` answers and signing layouts
+
+The API itself didn't change here, only its reference.
+
+- **Fixed:** `openapi.json` and the endpoint pages now give `201 Created` for [`POST /v1/groups/{id}/topics`](/api/groups/create-topic/) and [`POST /v1/dms/{dm_id}/scheduled`](/api/groups/schedule-dm-message/). For [`PUT /v1/social/to-followers`](/api/social/configure-to-followers-stream/) they give `201` when the call creates the stream and `200` when it updates it.
+- **Added:** [Byte layouts](/guides/signing/layouts/) and test vectors for closing a request for quotes, directory visibility, the account deletion steps, the deletion-receipt request, and the receipt that the server signs.
+- **Fixed:** The [table of version 2 routes](/guides/signing/#6-use-protocol-version-2-where-a-route-accepts-it) now lists every route that takes only `protocol_version: 2`.
+
 ### 2026-12-24 — Optional version 2 signature on accepting a group invite
 
 - **Changed:** [`POST /v1/groups/{id}/invites/accept`](/api/groups/accept-group-invite/) now accepts an optional `protocol_version: 2` signed request body (`AcceptGroupInviteDto`, label `bba-channel-invite-accept-v2`, single-use `client_nonce_b64` replay protection). Empty, non-JSON, non-object JSON, and JSON objects carrying none of the five envelope fields remain accepted for older clients (`hgy <= 0.1.18`); sending any envelope field requires the full valid version 2 signature (`400 INVALID_INPUT`, `401 INVALID_SIGNATURE`, `409 NONCE_REPLAYED`).

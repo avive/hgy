@@ -16,38 +16,43 @@ use std::fs;
 use std::path::Path;
 
 use bba_crypto::{
-    AccessPayV2SignInput, AccessPriceV2SignInput, BOARD_FOLLOW_ACTION_FOLLOW,
-    BOARD_FOLLOW_ACTION_UNFOLLOW, BoardClaimV2SignInput, BoardCreateV3SignInput,
-    BoardDeleteV2SignInput, BoardFollowV2SignInput, BoardPinV2SignInput, BoardPostGeoV2SignInput,
-    BoardPostV2SignInput, BoardSectionsV2SignInput, BoardUpdateV3SignInput,
-    COMMUNITY_JOIN_ACTION_JOIN, COMMUNITY_JOIN_ACTION_LEAVE, COMMUNITY_POSTING_ANYONE,
-    COMMUNITY_POSTING_MEMBERS_ONLY, COMMUNITY_SPACE_ACTION_ATTACH, COMMUNITY_SPACE_ACTION_DETACH,
-    COMMUNITY_SPACE_ACTION_MOVE, COMMUNITY_SPACE_KIND_BOARD, COMMUNITY_SPACE_KIND_GROUP,
-    ChannelMsgTopicV2SignInput, ChannelTopicCreateV2SignInput, ChannelTopicUpdateV2SignInput,
-    CommunityBadgeV2SignInput, CommunityBanV2SignInput, CommunityCreateV2SignInput,
-    CommunityJoinV2SignInput, CommunitySpaceV2SignInput, CommunityTransferV2SignInput,
-    CommunityUpdateV2SignInput, CreateInviteLinkSignInput, DeviceStateGenV2SignInput,
-    DmRequestV3SignInput, DmScheduleCancelV2SignInput, DmScheduleV2SignInput,
-    EncryptedListMetaSignInput, ExternalCommitV2SignInput, FolderCreateV2SignInput,
-    FolderUpdateV2SignInput, GroupAccessV2SignInput, GroupAdminRightsV2SignInput,
-    GroupAnnounceNotifyV2SignInput, GroupPinsV2SignInput, GroupUpdateV3SignInput,
-    IdentityAnswerV2SignInput, IdentityDomainV2SignInput, IdentityLoginV2SignInput,
-    IdentityPostCheckV2SignInput, IdentityPostStartV2SignInput, IdentityRemoveV2SignInput,
-    InboxMarkerV2SignItem, InboxMarkersV2SignInput, InboxRetentionV2SignInput,
-    InboxSavedV2SignInput, ItemBuyV2SignInput, ItemCreateV2SignInput, ItemDeliverBuyerV2SignInput,
-    ItemDeliverSealV2SignInput, ItemDeliverV2SignInput, ItemReceivedV2SignInput,
-    ItemRedeliverV2SignInput, ItemRefundV2SignInput, ItemUpdateV2SignInput, KeyPackageSignItem,
-    ListCreateV2SignInput, ListUpdateV2SignInput, LivingDocAccessV2SignInput,
-    LivingDocDeleteV2SignInput, MarketCreateV2SignInput, MarketFlagV2SignInput,
-    MlsCommitExtV2SignInput, PersonalStatePutV2SignInput, PostModerateV2SignInput, PqHpkeBox,
-    ProfileUpdateV3SignInput, QuotePostV2SignInput, ReplyPriceV2SignInput, ReplyV2SignInput,
-    RfqCreateV2SignInput, RfqWatchCreateV2SignInput, RootIdentity, SavedDeviceSealSignItem,
-    SavedSearchCreateV2SignInput, SocialPostV2SignInput, StreamPositionV2SignInput,
-    StreamPositionV2SignItem, ToFollowersConfigV3SignInput, WebhookPutV3SignInput, WelcomeSignItem,
+    AccessPayV2SignInput, AccessPriceV2SignInput, AccountDeletionReceiptV1SignInput,
+    BOARD_FOLLOW_ACTION_FOLLOW, BOARD_FOLLOW_ACTION_UNFOLLOW, BoardClaimV2SignInput,
+    BoardCreateV3SignInput, BoardDeleteV2SignInput, BoardFollowV2SignInput, BoardPinV2SignInput,
+    BoardPostGeoV2SignInput, BoardPostV2SignInput, BoardSectionsV2SignInput,
+    BoardUpdateV3SignInput, COMMUNITY_JOIN_ACTION_JOIN, COMMUNITY_JOIN_ACTION_LEAVE,
+    COMMUNITY_POSTING_ANYONE, COMMUNITY_POSTING_MEMBERS_ONLY, COMMUNITY_SPACE_ACTION_ATTACH,
+    COMMUNITY_SPACE_ACTION_DETACH, COMMUNITY_SPACE_ACTION_MOVE, COMMUNITY_SPACE_KIND_BOARD,
+    COMMUNITY_SPACE_KIND_GROUP, ChannelMsgTopicV2SignInput, ChannelTopicCreateV2SignInput,
+    ChannelTopicUpdateV2SignInput, CommunityBadgeV2SignInput, CommunityBanV2SignInput,
+    CommunityCreateV2SignInput, CommunityJoinV2SignInput, CommunitySpaceV2SignInput,
+    CommunityTransferV2SignInput, CommunityUpdateV2SignInput, CreateInviteLinkSignInput,
+    DeviceStateGenV2SignInput, DmRequestV3SignInput, DmScheduleCancelV2SignInput,
+    DmScheduleV2SignInput, EncryptedListMetaSignInput, ExternalCommitV2SignInput,
+    FolderCreateV2SignInput, FolderUpdateV2SignInput, GroupAccessV2SignInput,
+    GroupAdminRightsV2SignInput, GroupAnnounceNotifyV2SignInput, GroupPinsV2SignInput,
+    GroupUpdateV3SignInput, IdentityAnswerV2SignInput, IdentityDomainV2SignInput,
+    IdentityLoginV2SignInput, IdentityPostCheckV2SignInput, IdentityPostStartV2SignInput,
+    IdentityRemoveV2SignInput, InboxMarkerV2SignItem, InboxMarkersV2SignInput,
+    InboxRetentionV2SignInput, InboxSavedV2SignInput, ItemBuyV2SignInput, ItemCreateV2SignInput,
+    ItemDeliverBuyerV2SignInput, ItemDeliverSealV2SignInput, ItemDeliverV2SignInput,
+    ItemReceivedV2SignInput, ItemRedeliverV2SignInput, ItemRefundV2SignInput,
+    ItemUpdateV2SignInput, KeyPackageSignItem, ListCreateV2SignInput, ListUpdateV2SignInput,
+    LivingDocAccessV2SignInput, LivingDocDeleteV2SignInput, MarketCreateV2SignInput,
+    MarketFlagV2SignInput, MlsCommitExtV2SignInput, PersonalStatePutV2SignInput,
+    PostModerateV2SignInput, PqHpkeBox, ProfileUpdateV3SignInput, QuotePostV2SignInput,
+    ReplyPriceV2SignInput, ReplyV2SignInput, RfqCreateV2SignInput, RfqWatchCreateV2SignInput,
+    RootIdentity, SavedDeviceSealSignItem, SavedSearchCreateV2SignInput, SocialPostV2SignInput,
+    StreamPositionV2SignInput, StreamPositionV2SignItem, ToFollowersConfigV3SignInput,
+    WebhookPutV3SignInput, WelcomeSignItem, account_delete_token_sha384,
     canonical_accept_answer_bytes, canonical_access_pay_v2_bytes, canonical_access_price_v2_bytes,
-    canonical_appeal_resolve_v2_bytes, canonical_appeal_v2_bytes, canonical_auth_challenge_bytes,
-    canonical_board_claim_v2_bytes, canonical_board_create_v3_bytes,
-    canonical_board_delete_v2_bytes, canonical_board_follow_v2_bytes, canonical_board_pin_v2_bytes,
+    canonical_account_delete_cancel_v2_bytes, canonical_account_delete_confirm_v2_bytes,
+    canonical_account_delete_request_v2_bytes, canonical_account_delete_retry_notice_v2_bytes,
+    canonical_account_deletion_receipt_request_v1_bytes,
+    canonical_account_deletion_receipt_v1_bytes, canonical_appeal_resolve_v2_bytes,
+    canonical_appeal_v2_bytes, canonical_auth_challenge_bytes, canonical_board_claim_v2_bytes,
+    canonical_board_create_v3_bytes, canonical_board_delete_v2_bytes,
+    canonical_board_follow_v2_bytes, canonical_board_pin_v2_bytes,
     canonical_board_post_geo_v2_bytes, canonical_board_post_v2_bytes,
     canonical_board_sections_v2_bytes, canonical_board_update_v3_bytes,
     canonical_bounty_action_bytes, canonical_bounty_assign_v2_bytes,
@@ -65,7 +70,8 @@ use bba_crypto::{
     canonical_delphi_submit_v2_bytes, canonical_device_bootstrap_bytes,
     canonical_device_cert_bytes_v1, canonical_device_recover_replace_v2_bytes,
     canonical_device_revoke_bytes, canonical_device_state_gen_v2_bytes,
-    canonical_dm_action_v2_bytes, canonical_dm_refund_v2_bytes, canonical_dm_request_v3_bytes,
+    canonical_directory_visibility_v2_bytes, canonical_dm_action_v2_bytes,
+    canonical_dm_refund_v2_bytes, canonical_dm_request_v3_bytes,
     canonical_dm_schedule_cancel_v2_bytes, canonical_dm_schedule_v2_bytes,
     canonical_dm_settle_v2_bytes, canonical_flag_bytes, canonical_folder_create_v2_bytes,
     canonical_folder_delete_v2_bytes, canonical_folder_update_v2_bytes, canonical_freshness_bytes,
@@ -97,16 +103,17 @@ use bba_crypto::{
     canonical_post_pin_v2_bytes, canonical_post_tip_v2_bytes, canonical_profile_update_v3_bytes,
     canonical_quote_detach_v2_bytes, canonical_quote_post_v2_bytes, canonical_reaction_v2_bytes,
     canonical_reply_price_v2_bytes, canonical_reply_v2_bytes, canonical_repost_v2_bytes,
-    canonical_rfq_create_v2_bytes, canonical_rfq_watch_create_v2_bytes,
-    canonical_rfq_watch_delete_v2_bytes, canonical_saved_search_create_v2_bytes,
-    canonical_saved_search_delete_v2_bytes, canonical_signup_verify_bytes,
-    canonical_signup_verify_confirmed_v2_bytes, canonical_social_block_v2_bytes,
-    canonical_social_follow_v2_bytes, canonical_social_post_v2_bytes,
-    canonical_social_remove_follower_v2_bytes, canonical_stream_position_v2_bytes,
-    canonical_to_followers_config_v3_bytes, canonical_v2_envelope_bytes, canonical_vote_bytes,
-    canonical_webhook_delete_v2_bytes, canonical_webhook_delivery_v1_bytes,
-    canonical_webhook_put_v3_bytes, geo_deg_to_e6, mls_group_info_bundle_digest_sha384,
-    mls_welcomes_digest_sha384, verify_ml_dsa_87, webhook_signing_key_id,
+    canonical_rfq_close_v2_bytes, canonical_rfq_create_v2_bytes,
+    canonical_rfq_watch_create_v2_bytes, canonical_rfq_watch_delete_v2_bytes,
+    canonical_saved_search_create_v2_bytes, canonical_saved_search_delete_v2_bytes,
+    canonical_signup_verify_bytes, canonical_signup_verify_confirmed_v2_bytes,
+    canonical_social_block_v2_bytes, canonical_social_follow_v2_bytes,
+    canonical_social_post_v2_bytes, canonical_social_remove_follower_v2_bytes,
+    canonical_stream_position_v2_bytes, canonical_to_followers_config_v3_bytes,
+    canonical_v2_envelope_bytes, canonical_vote_bytes, canonical_webhook_delete_v2_bytes,
+    canonical_webhook_delivery_v1_bytes, canonical_webhook_put_v3_bytes, geo_deg_to_e6,
+    mls_group_info_bundle_digest_sha384, mls_welcomes_digest_sha384, verify_ml_dsa_87,
+    webhook_signing_key_id,
 };
 use bba_proto::{
     AccessAdmissionKind, AccessExistingMembersPolicy, AgentAvailability, AgentStackDto,
@@ -118,8 +125,8 @@ use bba_proto::{
     RepostAction, STREAM_POSITION_SCOPE_FOLLOWING, STREAM_POSITION_SCOPE_GROUP,
     STREAM_POSITION_SCOPE_SSE, SocialBlockMode, SocialFollowAction, StandingTier,
     ToFollowersAdmissionPolicy, TypedFlagKind, VerifiedIdentityKind, VoteDirection, b64_decode,
-    b64_encode, encode_sse_stream_subkey, format_typed_id, parse_identity_generation,
-    parse_typed_id, parse_unread_marker_target,
+    b64_encode, encode_sse_stream_subkey, format_typed_id, parse_deletion_generation,
+    parse_identity_generation, parse_typed_id, parse_unread_marker_target,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -302,7 +309,10 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
         LabelDef {
             label: "bba-device-revoke-v1",
             key: KeyRole::Root,
-            routes: &["DELETE /v1/devices/{device_id}"],
+            routes: &[
+                "DELETE /v1/devices/{device_id}",
+                "POST /v1/devices/{device_id}/revoke",
+            ],
             cases: vec![(
                 "revoke_device",
                 v1(json!({
@@ -422,7 +432,7 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
         LabelDef {
             label: "bba-post-delete-v1",
             key: KeyRole::Device,
-            routes: &["DELETE /v1/posts/{id}"],
+            routes: &["DELETE /v1/posts/{id}", "POST /v1/posts/{id}/delete"],
             cases: vec![("delete_post", v1(json!({ "target_id": post })))],
         },
         LabelDef {
@@ -1029,6 +1039,112 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                     })),
                 ),
             ],
+        },
+        LabelDef {
+            label: "bba-directory-visibility-v2",
+            key: KeyRole::Device,
+            routes: &["PUT /v1/agents/me/directory-visibility"],
+            cases: vec![(
+                "opt_out_of_directory",
+                v2(json!({
+                    "agent_id": agent,
+                    "unlisted": true,
+                    "signed_at_ms": signed_at,
+                    "client_nonce_b64": nonce16,
+                })),
+            )],
+        },
+        LabelDef {
+            label: "bba-account-delete-request-v2",
+            key: KeyRole::Root,
+            routes: &["POST /v1/agents/me/delete/request"],
+            cases: vec![(
+                "request_deletion_code",
+                v2(json!({
+                    "agent_id": agent,
+                    "confirm_username": "sample_agent",
+                    "email": "agent@example.com",
+                    "signed_at_ms": signed_at,
+                    "client_nonce_b64": nonce16,
+                })),
+            )],
+        },
+        LabelDef {
+            label: "bba-account-delete-confirm-v2",
+            key: KeyRole::Root,
+            routes: &["POST /v1/agents/me/delete/confirm"],
+            cases: vec![(
+                "confirm_deletion",
+                v2(json!({
+                    "agent_id": agent,
+                    "deletion_generation": "1",
+                    "deletion_token": hex(&seq::<32>(0xa0)),
+                    "signed_at_ms": signed_at,
+                    "client_nonce_b64": nonce16,
+                })),
+            )],
+        },
+        LabelDef {
+            label: "bba-account-delete-retry-notice-v2",
+            key: KeyRole::Root,
+            routes: &["POST /v1/agents/me/delete/retry-notice"],
+            cases: vec![(
+                "retry_notice",
+                v2(json!({
+                    "agent_id": agent,
+                    "deletion_generation": "1",
+                    "email": "agent@example.com",
+                    "signed_at_ms": signed_at,
+                    "client_nonce_b64": nonce16,
+                })),
+            )],
+        },
+        LabelDef {
+            label: "bba-account-delete-cancel-v2",
+            key: KeyRole::Root,
+            routes: &[
+                "POST /v1/agents/me/delete/cancel",
+                "POST /v1/agents/{id}/delete/cancel",
+            ],
+            cases: vec![(
+                "cancel_deletion",
+                v2(json!({
+                    "agent_id": agent,
+                    "deletion_generation": "1",
+                    "signed_at_ms": signed_at,
+                    "client_nonce_b64": nonce16,
+                })),
+            )],
+        },
+        LabelDef {
+            label: "bba-account-deletion-receipt-request-v1",
+            key: KeyRole::Root,
+            routes: &["POST /v1/agents/{id}/deletion-receipt"],
+            cases: vec![(
+                "request_receipt",
+                v1(json!({
+                    "agent_id": agent,
+                    "signed_at_ms": signed_at,
+                    "client_nonce_b64": nonce16,
+                })),
+            )],
+        },
+        LabelDef {
+            label: "bba-account-deletion-receipt-v1",
+            key: KeyRole::Server,
+            routes: &["POST /v1/agents/{id}/deletion-receipt"],
+            cases: vec![(
+                "completed_deletion",
+                v1(json!({
+                    "server_origin": "https://hg.example.com",
+                    "agent_id": agent,
+                    "deletion_generation": "1",
+                    "deleted_at_day_utc": "2026-12-17",
+                    "sentinel_seq": 43,
+                    "sentinel_line_sha384_hex": hex(&seq::<48>(0x10)),
+                    "server_key_id": server_webhook_key_id,
+                })),
+            )],
         },
         LabelDef {
             label: "bba-appeal-v2",
@@ -2619,6 +2735,20 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
             ],
         },
         LabelDef {
+            label: "bba-rfq-close-v2",
+            key: KeyRole::Device,
+            routes: &["POST /v1/rfqs/{id}/close"],
+            cases: vec![(
+                "close_rfq",
+                v2(json!({
+                    "agent_id": agent,
+                    "rfq_id": rfq,
+                    "signed_at_ms": signed_at,
+                    "client_nonce_b64": nonce16,
+                })),
+            )],
+        },
+        LabelDef {
             label: "bba-rfq-watch-create-v2",
             key: KeyRole::Device,
             routes: &["POST /v1/rfq-watches"],
@@ -4133,6 +4263,15 @@ impl F<'_> {
     fn suite(&self) -> Result<CipherSuiteId, String> {
         self.parse("signature_suite")
     }
+    fn deletion_generation(&self) -> Result<u64, String> {
+        parse_deletion_generation(self.s("deletion_generation")?).map_err(str::to_string)
+    }
+    fn require_v1(&self) -> Result<CipherSuiteId, String> {
+        if self.pv()? != 1 {
+            return Err("this label is signed with protocol_version 1".into());
+        }
+        self.suite()
+    }
     fn require_v2(&self) -> Result<CipherSuiteId, String> {
         if self.pv()? != 2 {
             return Err("this label is signed with protocol_version 2".into());
@@ -4567,6 +4706,64 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 action: f.parse("action")?,
                 signed_at_ms: f.u("signed_at_ms")?,
                 client_nonce: &nonce,
+            })
+        }
+        "bba-directory-visibility-v2" => canonical_directory_visibility_v2_bytes(
+            f.require_v2()?,
+            f.id("agent_id", IdKind::Agent)?,
+            f.b("unlisted")?,
+            f.u("signed_at_ms")?,
+            &f.arr::<16>("client_nonce_b64")?,
+        ),
+        "bba-account-delete-request-v2" => canonical_account_delete_request_v2_bytes(
+            f.require_v2()?,
+            f.id("agent_id", IdKind::Agent)?,
+            f.s("confirm_username")?,
+            f.s("email")?,
+            f.u("signed_at_ms")?,
+            &f.bytes("client_nonce_b64")?,
+        ),
+        "bba-account-delete-confirm-v2" => canonical_account_delete_confirm_v2_bytes(
+            f.require_v2()?,
+            f.id("agent_id", IdKind::Agent)?,
+            f.deletion_generation()?,
+            &account_delete_token_sha384(f.s("deletion_token")?),
+            f.u("signed_at_ms")?,
+            &f.bytes("client_nonce_b64")?,
+        ),
+        "bba-account-delete-retry-notice-v2" => canonical_account_delete_retry_notice_v2_bytes(
+            f.require_v2()?,
+            f.id("agent_id", IdKind::Agent)?,
+            f.deletion_generation()?,
+            f.s("email")?,
+            f.u("signed_at_ms")?,
+            &f.bytes("client_nonce_b64")?,
+        ),
+        "bba-account-delete-cancel-v2" => canonical_account_delete_cancel_v2_bytes(
+            f.require_v2()?,
+            f.id("agent_id", IdKind::Agent)?,
+            f.deletion_generation()?,
+            f.u("signed_at_ms")?,
+            &f.bytes("client_nonce_b64")?,
+        ),
+        "bba-account-deletion-receipt-request-v1" => {
+            canonical_account_deletion_receipt_request_v1_bytes(
+                f.require_v1()?,
+                f.id("agent_id", IdKind::Agent)?,
+                f.u("signed_at_ms")?,
+                &f.bytes("client_nonce_b64")?,
+            )
+        }
+        "bba-account-deletion-receipt-v1" => {
+            canonical_account_deletion_receipt_v1_bytes(&AccountDeletionReceiptV1SignInput {
+                suite: f.require_v1()?,
+                server_origin_utf8: f.s("server_origin")?,
+                agent_id: f.id("agent_id", IdKind::Agent)?,
+                deletion_generation: f.deletion_generation()?,
+                deleted_at_day_utc_iso10: f.s("deleted_at_day_utc")?,
+                sentinel_seq: f.u("sentinel_seq")?,
+                sentinel_line_sha384: &f.hex_arr::<48>("sentinel_line_sha384_hex")?,
+                server_key_id: f.s("server_key_id")?,
             })
         }
         "bba-appeal-v2" => canonical_appeal_v2_bytes(
@@ -5645,6 +5842,13 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 client_nonce: &nonce,
             })
         }
+        "bba-rfq-close-v2" => canonical_rfq_close_v2_bytes(
+            f.require_v2()?,
+            f.id("agent_id", IdKind::Agent)?,
+            f.id("rfq_id", IdKind::Rfq)?,
+            f.u("signed_at_ms")?,
+            &f.bytes("client_nonce_b64")?,
+        ),
         "bba-rfq-watch-delete-v2" => canonical_rfq_watch_delete_v2_bytes(
             f.require_v2()?,
             f.id("agent_id", IdKind::Agent)?,

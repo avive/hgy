@@ -629,6 +629,12 @@ fn render_endpoint(
                     "`{code} {reason}` — a JSON array of {}. Each item:\n\n",
                     schema_link(item)
                 )),
+                None if crate::catalog::CREATES_OR_UPDATES.contains(&r.operation_id) => {
+                    body.push_str(&format!(
+                        "`201 Created` when the call creates it, `{code} {reason}` when it updates it — {}\n\n",
+                        schema_link(t)
+                    ));
+                }
                 None => body.push_str(&format!("`{code} {reason}` — {}\n\n", schema_link(t))),
             }
             let fields = docs.response_fields(t);

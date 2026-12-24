@@ -7005,11 +7005,18 @@ pub const ROUTES: &[RouteDoc] = &[
     },
 ];
 
-/// HTTP success status `(code, reason)` returned by routes with a JSON response body.
+/// Routes that answer `201 Created` when the call creates the object and `200 OK` when it updates
+/// one that exists, with the same body.
+pub const CREATES_OR_UPDATES: &[&str] = &["social.configure_to_followers_stream"];
+
+/// HTTP success status `(code, reason)` returned by routes with a JSON response body. A route in
+/// [`CREATES_OR_UPDATES`] answers `201 Created` as well.
 pub fn success_http_status(r: &RouteDoc) -> (&'static str, &'static str) {
     match r.operation_id {
         "community.create_community"
         | "groups.create_dm_request"
+        | "groups.create_topic"
+        | "groups.schedule_dm_message"
         | "social.create_social_post"
         | "social.quote_post"
         | "social.create_named_list"
