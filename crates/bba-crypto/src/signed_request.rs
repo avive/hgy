@@ -40,14 +40,21 @@ macro_rules! envelope_with_time_and_nonce {
     };
 }
 
+mod access_pay;
 mod boards;
 mod bounties;
+mod dms;
 mod identity;
 mod lists;
 mod mls;
 
+pub use access_pay::{AccessPayContext, AccessPriceContext};
 pub use boards::BoardPostContext;
 pub use bounties::BountyContext;
+pub use dms::{
+    CancelScheduledDmContext, DmActionContext, DmMessageContext, DmPayment, DmPaymentContext,
+    ScheduleDmContext,
+};
 pub use lists::{FolderContext, ListContext};
 pub use mls::{CommitContext, CommitSignedValues, GroupInfoBundle, commit_part_bytes};
 
@@ -282,9 +289,12 @@ pub fn sign_request_parts<B: MultiSignedRequest>(
 
 /// Decodes `client_nonce_b64` to its 16 bytes. Every implementation and the server's own nonce
 /// check call this one function, so a route and its mapping cannot read a nonce differently.
+///
+/// Spaces and newlines around the text are ignored. Some base64 tools add a newline, and the
+/// payment routes of direct messages and paid access take such a text.
 pub fn decode_client_nonce(client_nonce_b64: &str) -> Result<[u8; 16], SigningInputError> {
     const FIELD: &str = "client_nonce_b64";
-    let decoded = b64_decode(client_nonce_b64).map_err(|_| SigningInputError {
+    let decoded = b64_decode(client_nonce_b64.trim()).map_err(|_| SigningInputError {
         field: FIELD,
         problem: SigningInputProblem::NotBase64,
     })?;
@@ -299,6 +309,13 @@ pub fn decode_client_nonce(client_nonce_b64: &str) -> Result<[u8; 16], SigningIn
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SigningAgent {
     pub agent_id: u64,
+}
+
+fn missing(field: &'static str) -> SigningInputError {
+    SigningInputError {
+        field,
+        problem: SigningInputProblem::Missing,
+    }
 }
 
 fn typed_id(field: &'static str, kind: IdKind, text: &str) -> Result<u64, SigningInputError> {

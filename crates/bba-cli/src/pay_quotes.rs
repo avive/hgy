@@ -23,7 +23,8 @@ use crate::hooks_state::{
 use crate::mls_state::LocalFileWipeOutcome;
 use bba_proto::{
     AccessAdmissionKind, AccessPlaceKind, ErrorCode, GroupPayMode, IdKind,
-    MAX_SUBSCRIPTION_PERIOD_DAYS, MIN_SUBSCRIPTION_PERIOD_DAYS, format_typed_id, parse_typed_id,
+    MAX_SUBSCRIPTION_PERIOD_DAYS, MIN_SUBSCRIPTION_PERIOD_DAYS, format_typed_id,
+    parse_membership_rev, parse_typed_id,
 };
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
@@ -95,16 +96,6 @@ pub fn resolve_pay_quotes_path(keystore_path: &Path) -> PathBuf {
     }
 }
 
-fn parse_canonical_decimal_u64_str(raw: &str) -> Option<u64> {
-    if raw.is_empty()
-        || !raw.bytes().all(|b| b.is_ascii_digit())
-        || (raw.len() > 1 && raw.starts_with('0'))
-    {
-        return None;
-    }
-    raw.parse::<u64>().ok()
-}
-
 /// Extract a complete [`SavedPayQuote`] from a server `402 PAYMENT_REQUIRED` error carrying
 /// `details.challenge`. Returns `None` if `err` is not a `402` or omits any required quote field.
 #[must_use]
@@ -166,7 +157,7 @@ pub fn extract_saved_quote_from_402(
         _ => return None,
     };
     let rev_raw = ch.membership_rev.as_deref()?.trim();
-    let rev_val = parse_canonical_decimal_u64_str(rev_raw)?;
+    let rev_val = parse_membership_rev(rev_raw).ok()?;
     let rules_version = ch.rules_version.unwrap_or(0);
 
     let payer_raw = parse_typed_id(IdKind::Agent, payer_agent_id).ok()?;

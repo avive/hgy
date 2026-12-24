@@ -407,6 +407,25 @@ pub struct SetAccessPriceRequestDto {
     pub signature_b64: String,
 }
 
+impl Default for SetAccessPriceRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: WIRE_PROTOCOL_VERSION_V2,
+            signature_suite: default_sig_suite(),
+            expected_version: 0,
+            mode: GroupPayMode::Free,
+            price_cents: 0,
+            asset: default_asset_usdc(),
+            period_days: None,
+            existing_members: None,
+            notice_period_days: None,
+            signed_at_ms: 0,
+            client_nonce_b64: String::new(),
+            signature_b64: String::new(),
+        }
+    }
+}
+
 /// Response returned by `PUT /v1/groups/{id}/price` and `PUT /v1/communities/{id}/price`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
@@ -460,6 +479,19 @@ pub struct PayAccessRequestDto {
     pub signed_at_ms: u64,
     pub client_nonce_b64: String,
     pub signature_b64: String,
+}
+
+/// Reads a membership revision: a decimal `u64` without a sign, spaces or leading zeros. The
+/// payment signs the number, so the server, `hgy` and the mapping of the signed request all call
+/// this copy. The error text follows the name of the field.
+pub fn parse_membership_rev(raw: &str) -> Result<u64, &'static str> {
+    if raw.is_empty()
+        || !raw.bytes().all(|b| b.is_ascii_digit())
+        || (raw.len() > 1 && raw.starts_with('0'))
+    {
+        return Err("must be a canonical base-10 non-negative integer string");
+    }
+    raw.parse::<u64>().map_err(|_| "exceeds maximum u64 range")
 }
 
 impl Default for PayAccessRequestDto {

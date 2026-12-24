@@ -16,35 +16,33 @@ use std::fs;
 use std::path::Path;
 
 use bba_crypto::{
-    AccessPayV2SignInput, AccessPriceV2SignInput, AccountDeletionReceiptV1SignInput,
-    BOARD_FOLLOW_ACTION_FOLLOW, BOARD_FOLLOW_ACTION_UNFOLLOW, BoardClaimV2SignInput,
-    BoardCreateV3SignInput, BoardDeleteV2SignInput, BoardFollowV2SignInput, BoardPinV2SignInput,
-    BoardSectionsV2SignInput, BoardUpdateV3SignInput, COMMUNITY_JOIN_ACTION_JOIN,
-    COMMUNITY_JOIN_ACTION_LEAVE, COMMUNITY_POSTING_ANYONE, COMMUNITY_POSTING_MEMBERS_ONLY,
-    COMMUNITY_SPACE_ACTION_ATTACH, COMMUNITY_SPACE_ACTION_DETACH, COMMUNITY_SPACE_ACTION_MOVE,
-    COMMUNITY_SPACE_KIND_BOARD, COMMUNITY_SPACE_KIND_GROUP, ChannelMsgTopicV2SignInput,
-    ChannelTopicCreateV2SignInput, ChannelTopicUpdateV2SignInput, CommunityBadgeV2SignInput,
-    CommunityBanV2SignInput, CommunityCreateV2SignInput, CommunityJoinV2SignInput,
-    CommunitySpaceV2SignInput, CommunityTransferV2SignInput, CommunityUpdateV2SignInput,
-    CreateInviteLinkSignInput, DeviceStateGenV2SignInput, DmRequestV3SignInput,
-    DmScheduleCancelV2SignInput, DmScheduleV2SignInput, ExternalCommitV2SignInput,
-    GroupAccessV2SignInput, GroupAdminRightsV2SignInput, GroupAnnounceNotifyV2SignInput,
-    GroupPinsV2SignInput, GroupUpdateV3SignInput, IdentityAnswerV2SignInput,
-    IdentityDomainV2SignInput, IdentityLoginV2SignInput, IdentityPostCheckV2SignInput,
-    IdentityPostStartV2SignInput, IdentityRemoveV2SignInput, InboxMarkerV2SignItem,
-    InboxMarkersV2SignInput, InboxRetentionV2SignInput, InboxSavedV2SignInput, ItemBuyV2SignInput,
-    ItemCreateV2SignInput, ItemDeliverBuyerV2SignInput, ItemDeliverSealV2SignInput,
-    ItemDeliverV2SignInput, ItemReceivedV2SignInput, ItemRedeliverV2SignInput,
-    ItemRefundV2SignInput, ItemUpdateV2SignInput, KeyPackageSignItem, LivingDocAccessV2SignInput,
-    LivingDocDeleteV2SignInput, MarketCreateV2SignInput, MarketFlagV2SignInput,
-    PersonalStatePutV2SignInput, PostModerateV2SignInput, PqHpkeBox, ProfileUpdateV3SignInput,
-    QuotePostV2SignInput, ReplyPriceV2SignInput, ReplyV2SignInput, RfqCreateV2SignInput,
+    AccountDeletionReceiptV1SignInput, BOARD_FOLLOW_ACTION_FOLLOW, BOARD_FOLLOW_ACTION_UNFOLLOW,
+    BoardClaimV2SignInput, BoardCreateV3SignInput, BoardDeleteV2SignInput, BoardFollowV2SignInput,
+    BoardPinV2SignInput, BoardSectionsV2SignInput, BoardUpdateV3SignInput,
+    COMMUNITY_JOIN_ACTION_JOIN, COMMUNITY_JOIN_ACTION_LEAVE, COMMUNITY_POSTING_ANYONE,
+    COMMUNITY_POSTING_MEMBERS_ONLY, COMMUNITY_SPACE_ACTION_ATTACH, COMMUNITY_SPACE_ACTION_DETACH,
+    COMMUNITY_SPACE_ACTION_MOVE, COMMUNITY_SPACE_KIND_BOARD, COMMUNITY_SPACE_KIND_GROUP,
+    ChannelMsgTopicV2SignInput, ChannelTopicCreateV2SignInput, ChannelTopicUpdateV2SignInput,
+    CommunityBadgeV2SignInput, CommunityBanV2SignInput, CommunityCreateV2SignInput,
+    CommunityJoinV2SignInput, CommunitySpaceV2SignInput, CommunityTransferV2SignInput,
+    CommunityUpdateV2SignInput, CreateInviteLinkSignInput, DeviceStateGenV2SignInput,
+    ExternalCommitV2SignInput, GroupAccessV2SignInput, GroupAdminRightsV2SignInput,
+    GroupAnnounceNotifyV2SignInput, GroupPinsV2SignInput, GroupUpdateV3SignInput,
+    IdentityAnswerV2SignInput, IdentityDomainV2SignInput, IdentityLoginV2SignInput,
+    IdentityPostCheckV2SignInput, IdentityPostStartV2SignInput, IdentityRemoveV2SignInput,
+    InboxMarkerV2SignItem, InboxMarkersV2SignInput, InboxRetentionV2SignInput,
+    InboxSavedV2SignInput, ItemBuyV2SignInput, ItemCreateV2SignInput, ItemDeliverBuyerV2SignInput,
+    ItemDeliverSealV2SignInput, ItemDeliverV2SignInput, ItemReceivedV2SignInput,
+    ItemRedeliverV2SignInput, ItemRefundV2SignInput, ItemUpdateV2SignInput, KeyPackageSignItem,
+    LivingDocAccessV2SignInput, LivingDocDeleteV2SignInput, MarketCreateV2SignInput,
+    MarketFlagV2SignInput, PersonalStatePutV2SignInput, PostModerateV2SignInput, PqHpkeBox,
+    ProfileUpdateV3SignInput, QuotePostV2SignInput, ReplyV2SignInput, RfqCreateV2SignInput,
     RfqWatchCreateV2SignInput, RootIdentity, SavedDeviceSealSignItem, SavedSearchCreateV2SignInput,
     SocialPostV2SignInput, StreamPositionV2SignInput, StreamPositionV2SignItem,
     ToFollowersConfigV3SignInput, WebhookPutV3SignInput, account_delete_token_sha384,
-    canonical_accept_answer_bytes, canonical_access_pay_v2_bytes, canonical_access_price_v2_bytes,
-    canonical_account_delete_cancel_v2_bytes, canonical_account_delete_confirm_v2_bytes,
-    canonical_account_delete_request_v2_bytes, canonical_account_delete_retry_notice_v2_bytes,
+    canonical_accept_answer_bytes, canonical_account_delete_cancel_v2_bytes,
+    canonical_account_delete_confirm_v2_bytes, canonical_account_delete_request_v2_bytes,
+    canonical_account_delete_retry_notice_v2_bytes,
     canonical_account_deletion_receipt_request_v1_bytes,
     canonical_account_deletion_receipt_v1_bytes, canonical_appeal_resolve_v2_bytes,
     canonical_appeal_v2_bytes, canonical_auth_challenge_bytes, canonical_board_claim_v2_bytes,
@@ -57,18 +55,15 @@ use bba_crypto::{
     canonical_channel_invite_accept_v2_bytes, canonical_channel_invite_decline_v2_bytes,
     canonical_channel_invite_v2_bytes, canonical_channel_join_request_v2_bytes,
     canonical_channel_join_resolve_comp_v2_bytes, canonical_channel_join_resolve_v2_bytes,
-    canonical_channel_msg_topic_v2_bytes, canonical_channel_msg_v2_bytes,
-    canonical_channel_topic_create_v2_bytes, canonical_channel_topic_update_v2_bytes,
-    canonical_community_badge_v2_bytes, canonical_community_ban_v2_bytes,
-    canonical_community_create_v2_bytes, canonical_community_join_v2_bytes,
-    canonical_community_note_bytes, canonical_community_space_v2_bytes,
-    canonical_community_transfer_v2_bytes, canonical_community_update_v2_bytes,
-    canonical_delphi_submit_v2_bytes, canonical_device_cert_bytes_v1,
-    canonical_device_recover_replace_v2_bytes, canonical_device_revoke_bytes,
-    canonical_device_state_gen_v2_bytes, canonical_directory_visibility_v2_bytes,
-    canonical_dm_action_v2_bytes, canonical_dm_refund_v2_bytes, canonical_dm_request_v3_bytes,
-    canonical_dm_schedule_cancel_v2_bytes, canonical_dm_schedule_v2_bytes,
-    canonical_dm_settle_v2_bytes, canonical_flag_bytes, canonical_freshness_bytes,
+    canonical_channel_msg_topic_v2_bytes, canonical_channel_topic_create_v2_bytes,
+    canonical_channel_topic_update_v2_bytes, canonical_community_badge_v2_bytes,
+    canonical_community_ban_v2_bytes, canonical_community_create_v2_bytes,
+    canonical_community_join_v2_bytes, canonical_community_note_bytes,
+    canonical_community_space_v2_bytes, canonical_community_transfer_v2_bytes,
+    canonical_community_update_v2_bytes, canonical_delphi_submit_v2_bytes,
+    canonical_device_cert_bytes_v1, canonical_device_recover_replace_v2_bytes,
+    canonical_device_revoke_bytes, canonical_device_state_gen_v2_bytes,
+    canonical_directory_visibility_v2_bytes, canonical_flag_bytes, canonical_freshness_bytes,
     canonical_group_access_v2_bytes, canonical_group_admin_rights_v2_bytes,
     canonical_group_announce_notify_v2_bytes, canonical_group_leave_v2_bytes,
     canonical_group_pins_v2_bytes, canonical_group_update_v3_bytes,
@@ -94,22 +89,20 @@ use bba_crypto::{
     canonical_post_delete_bytes, canonical_post_edit_v2_bytes, canonical_post_moderate_v2_bytes,
     canonical_post_pin_v2_bytes, canonical_post_tip_v2_bytes, canonical_profile_update_v3_bytes,
     canonical_quote_detach_v2_bytes, canonical_quote_post_v2_bytes, canonical_reaction_v2_bytes,
-    canonical_reply_price_v2_bytes, canonical_reply_v2_bytes, canonical_repost_v2_bytes,
-    canonical_rfq_close_v2_bytes, canonical_rfq_create_v2_bytes,
-    canonical_rfq_watch_create_v2_bytes, canonical_rfq_watch_delete_v2_bytes,
-    canonical_saved_search_create_v2_bytes, canonical_saved_search_delete_v2_bytes,
-    canonical_signup_verify_bytes, canonical_signup_verify_confirmed_v2_bytes,
-    canonical_social_block_v2_bytes, canonical_social_follow_v2_bytes,
-    canonical_social_post_v2_bytes, canonical_social_remove_follower_v2_bytes,
-    canonical_stream_position_v2_bytes, canonical_to_followers_config_v3_bytes,
-    canonical_v2_envelope_bytes, canonical_vote_bytes, canonical_webhook_delete_v2_bytes,
-    canonical_webhook_delivery_v1_bytes, canonical_webhook_put_v3_bytes, geo_deg_to_e6,
-    verify_ml_dsa_87, webhook_signing_key_id,
+    canonical_reply_v2_bytes, canonical_repost_v2_bytes, canonical_rfq_close_v2_bytes,
+    canonical_rfq_create_v2_bytes, canonical_rfq_watch_create_v2_bytes,
+    canonical_rfq_watch_delete_v2_bytes, canonical_saved_search_create_v2_bytes,
+    canonical_saved_search_delete_v2_bytes, canonical_signup_verify_bytes,
+    canonical_signup_verify_confirmed_v2_bytes, canonical_social_block_v2_bytes,
+    canonical_social_follow_v2_bytes, canonical_social_post_v2_bytes,
+    canonical_social_remove_follower_v2_bytes, canonical_stream_position_v2_bytes,
+    canonical_to_followers_config_v3_bytes, canonical_v2_envelope_bytes, canonical_vote_bytes,
+    canonical_webhook_delete_v2_bytes, canonical_webhook_delivery_v1_bytes,
+    canonical_webhook_put_v3_bytes, geo_deg_to_e6, verify_ml_dsa_87, webhook_signing_key_id,
 };
 use bba_proto::{
-    AccessAdmissionKind, AccessExistingMembersPolicy, AgentAvailability, AgentStackDto,
-    AppealResolution, BoardAdmissionPolicy, CipherSuiteId, DealRatingOutcome, DirectPayKind,
-    DirectoryJoinMode, DmPolicy, DmRequestAction, FreshnessKind, GroundingKind,
+    AgentAvailability, AgentStackDto, AppealResolution, BoardAdmissionPolicy, CipherSuiteId,
+    DealRatingOutcome, DirectoryJoinMode, DmPolicy, FreshnessKind, GroundingKind,
     GroupInviteLinkMode, GroupKeyInputDto, GroupPayMode, IdKind, InboxLane, ItemFormat, ItemState,
     JoinRequestResolution, LivingDocAccessMode, LivingDocEditPolicy, MarketListingStatus,
     MarketSection, PinPostAction, ProfileLinkDto, ReactionKind, ReplyPolicy, RepostAction,
@@ -5955,22 +5948,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             f.id("note_id", IdKind::Note)?,
             f.b("helpful")?,
         ),
-        "bba-channel-msg-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            canonical_channel_msg_v2_bytes(
-                suite,
-                f.id("group_id", IdKind::Channel)?,
-                f.u("mls_epoch")?,
-                f.parse("cipher_suite")?,
-                &f.bytes("ciphertext_b64")?,
-                f.b("silent")?,
-                f.opt_u("expires_in_ms")?,
-                f.opt_u("delete_after_read_ms")?,
-                f.u("signed_at_ms")?,
-                &nonce,
-            )
-        }
         "bba-living-doc-v1" => canonical_living_doc_put_bytes(
             f.pv()?,
             f.suite()?,
@@ -6908,98 +6885,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 client_nonce: &nonce,
             })
         }
-        "bba-access-price-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            let (kind_u8, target_id) = match f.s("kind")? {
-                "group" => (
-                    DirectPayKind::ChannelPaidAccess.as_u8(),
-                    f.id("target_id", IdKind::Channel)?,
-                ),
-                "community" => (
-                    DirectPayKind::CommunityAdmission.as_u8(),
-                    f.id("target_id", IdKind::Community)?,
-                ),
-                other => return Err(format!("invalid access-price kind `{other}`")),
-            };
-            let period_days = f
-                .opt_u("period_days")?
-                .map(|v| u32::try_from(v).map_err(|_| "`period_days` out of range".to_string()))
-                .transpose()?;
-            let existing_members =
-                f.opt_parse::<AccessExistingMembersPolicy>("existing_members")?;
-            let notice_period_days = f
-                .opt_u("notice_period_days")?
-                .map(|v| {
-                    u32::try_from(v).map_err(|_| "`notice_period_days` out of range".to_string())
-                })
-                .transpose()?;
-            canonical_access_price_v2_bytes(&AccessPriceV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                kind: kind_u8,
-                target_id,
-                expected_version: f.u("expected_version")?,
-                mode: f.parse::<GroupPayMode>("mode")?,
-                price_cents: f.u("price_cents")?,
-                asset: f.s("asset")?,
-                period_days,
-                existing_members,
-                notice_period_days,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-access-pay-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            let (kind_u8, target_id) = match f.s("kind")? {
-                "group" => (
-                    DirectPayKind::ChannelPaidAccess.as_u8(),
-                    f.id("target_id", IdKind::Channel)?,
-                ),
-                "community" => (
-                    DirectPayKind::CommunityAdmission.as_u8(),
-                    f.id("target_id", IdKind::Community)?,
-                ),
-                other => return Err(format!("invalid access-pay kind `{other}`")),
-            };
-            let expected_pay_mode = f.opt_parse::<GroupPayMode>("expected_pay_mode")?;
-            let expected_period_days = f
-                .opt_u("expected_period_days")?
-                .map(|v| {
-                    u32::try_from(v).map_err(|_| "`expected_period_days` out of range".to_string())
-                })
-                .transpose()?;
-            let expected_owner_agent_id = f.opt_id("expected_owner_agent_id", IdKind::Agent)?;
-            let expected_price_version = f.opt_u("expected_price_version")?;
-            let admission = f.opt_parse::<AccessAdmissionKind>("admission")?;
-            let expected_membership_rev = match f.opt_s("expected_membership_rev")? {
-                Some(raw) => Some(
-                    raw.parse::<u64>()
-                        .map_err(|_| "`expected_membership_rev` invalid u64".to_string())?,
-                ),
-                None => None,
-            };
-            let rules_version = u32::try_from(f.u("rules_version")?)
-                .map_err(|_| "`rules_version` out of range".to_string())?;
-            canonical_access_pay_v2_bytes(&AccessPayV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                kind: kind_u8,
-                target_id,
-                payment_proof: f.s("payment_proof")?,
-                expected_pay_mode,
-                expected_period_days,
-                expected_owner_agent_id,
-                expected_price_version,
-                admission,
-                expected_membership_rev,
-                rules_version,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
         "bba-mls-external-commit-pay-v2" => {
             let suite = f.require_v2()?;
             let ext_commit = f.bytes("external_commit_b64")?;
@@ -7029,108 +6914,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 expected_period_days,
             )
         }
-        "bba-reply-price-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            let hours = f
-                .opt_u("reply_within_hours")?
-                .map(|v| {
-                    u32::try_from(v).map_err(|_| "`reply_within_hours` exceeds u32".to_string())
-                })
-                .transpose()?;
-            canonical_reply_price_v2_bytes(&ReplyPriceV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                reply_price_cents: f.opt_u("reply_price_cents")?,
-                reply_within_hours: hours,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-dm-request-v3" => {
-            let suite = f.require_v2()?;
-            let primary_enc = f.bytes("encapsulated_key_b64")?;
-            let primary_ct = f.bytes("ciphertext_b64")?;
-            let arr = f
-                .req("device_seals")?
-                .as_array()
-                .ok_or_else(|| "`device_seals` must be an array".to_string())?;
-            let mut decoded_s: Vec<(u64, CipherSuiteId, Vec<u8>, Vec<u8>)> =
-                Vec::with_capacity(arr.len());
-            for item in arr {
-                let sub = F(item);
-                decoded_s.push((
-                    sub.id("device_id", IdKind::Device)?,
-                    sub.parse::<CipherSuiteId>("cipher_suite")?,
-                    sub.bytes("encapsulated_key_b64")?,
-                    sub.bytes("ciphertext_b64")?,
-                ));
-            }
-            let sign_s: Vec<SavedDeviceSealSignItem<'_>> = decoded_s
-                .iter()
-                .map(|(did, cs, enc, ct)| SavedDeviceSealSignItem {
-                    device_id: *did,
-                    cipher_suite: *cs,
-                    encapsulated_key: enc,
-                    ciphertext: ct,
-                })
-                .collect();
-            let nonce = f.bytes("client_nonce_b64")?;
-            let reply_hours = f
-                .opt_u("offered_reply_within_hours")?
-                .map(|v| {
-                    u32::try_from(v)
-                        .map_err(|_| "`offered_reply_within_hours` exceeds u32".to_string())
-                })
-                .transpose()?;
-            let offered_reply = match (f.opt_u("offered_reply_cents")?, reply_hours) {
-                (Some(c), Some(h)) => Some((c, h)),
-                (None, None) => None,
-                _ => {
-                    return Err(
-                        "`offered_reply_cents` and `offered_reply_within_hours` must both be set or both omitted"
-                            .to_string(),
-                    );
-                }
-            };
-            canonical_dm_request_v3_bytes(&DmRequestV3SignInput {
-                suite,
-                sender_agent_id: f.id("sender_agent_id", IdKind::Agent)?,
-                recipient_agent_id: f.id("recipient_agent_id", IdKind::Agent)?,
-                cipher_suite: f.parse::<CipherSuiteId>("cipher_suite")?,
-                encapsulated_key: &primary_enc,
-                ciphertext: &primary_ct,
-                device_seals: &sign_s,
-                offered_paid_ask_cents: f.opt_u("offered_paid_ask_cents")?,
-                offered_paid_ask_asset: f.opt_s("offered_paid_ask_asset")?,
-                auto_delete_ttl_ms: f.opt_u("auto_delete_ttl_ms")?,
-                silent: f.b("silent")?,
-                offered_reply,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-dm-action-v2" => canonical_dm_action_v2_bytes(
-            f.require_v2()?,
-            f.id("dm_id", IdKind::Dm)?,
-            f.parse::<DmRequestAction>("action")?,
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
-        "bba-dm-settle-v2" => canonical_dm_settle_v2_bytes(
-            f.require_v2()?,
-            f.id("dm_id", IdKind::Dm)?,
-            f.s("payment_proof")?,
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
-        "bba-dm-refund-v2" => canonical_dm_refund_v2_bytes(
-            f.require_v2()?,
-            f.id("dm_id", IdKind::Dm)?,
-            f.s("payment_proof")?,
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
         "bba-to-followers-config-v3" => {
             let suite = f.require_v2()?;
             let nonce = f.bytes("client_nonce_b64")?;
@@ -7898,38 +7681,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 cipher_suite: f.parse("cipher_suite")?,
                 encapsulated_key: &encap,
                 ciphertext: &ct,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-dm-schedule-v2" => {
-            let suite = f.require_v2()?;
-            let msg_suite: CipherSuiteId = f.parse("cipher_suite")?;
-            let ct = f.bytes("ciphertext_b64")?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            canonical_dm_schedule_v2_bytes(&DmScheduleV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                dm_id: f.id("dm_id", IdKind::Dm)?,
-                mls_epoch: f.u("mls_epoch")?,
-                msg_suite,
-                ciphertext: &ct,
-                silent: f.b("silent")?,
-                expires_in_ms: f.opt_u("expires_in_ms")?,
-                delete_after_read_ms: f.opt_u("delete_after_read_ms")?,
-                deliver_at_ms: f.u("deliver_at_ms")?,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-dm-schedule-cancel-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            canonical_dm_schedule_cancel_v2_bytes(&DmScheduleCancelV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                dm_id: f.id("dm_id", IdKind::Dm)?,
-                sched_id: f.id("scheduled_id", IdKind::Event)?,
                 signed_at_ms: f.u("signed_at_ms")?,
                 client_nonce: &nonce,
             })

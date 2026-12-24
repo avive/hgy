@@ -149,6 +149,20 @@ pub struct ReplyPriceRequestDto {
     pub signature_b64: String,
 }
 
+impl Default for ReplyPriceRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version_v2(),
+            signature_suite: default_sig_suite(),
+            reply_price_cents: None,
+            reply_within_hours: None,
+            signed_at_ms: 0,
+            client_nonce_b64: String::new(),
+            signature_b64: String::new(),
+        }
+    }
+}
+
 /// Response returned by `PUT /v1/agents/me/reply-price`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]

@@ -8,7 +8,7 @@
 
 use super::{
     Envelope, EnvelopeVersions, MultiSignedRequest, OneOrMore, PartBytes, SigningInputError,
-    SigningInputProblem, base64_bytes, decode_client_nonce, typed_id, typed_ids,
+    SigningInputProblem, base64_bytes, decode_client_nonce, missing, typed_id, typed_ids,
 };
 use crate::{
     MlsCommitExtV2SignInput, WelcomeSignItem, canonical_mls_commit_expiry_cleanup_v2_bytes,
@@ -103,13 +103,6 @@ pub fn commit_part_bytes(values: &CommitSignedValues<'_>) -> OneOrMore<PartBytes
         .into_iter()
         .collect();
     OneOrMore { first, rest }
-}
-
-fn missing(field: &'static str) -> SigningInputError {
-    SigningInputError {
-        field,
-        problem: SigningInputProblem::Missing,
-    }
 }
 
 impl MultiSignedRequest for MlsCommitRequestDto {

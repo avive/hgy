@@ -8,14 +8,18 @@
 
 use super::F;
 use bba_crypto::{
-    BoardPostContext, BountyContext, CommitContext, FolderContext, ListContext, MultiSignedRequest,
+    AccessPayContext, AccessPriceContext, BoardPostContext, BountyContext,
+    CancelScheduledDmContext, CommitContext, DmActionContext, DmMessageContext, DmPayment,
+    DmPaymentContext, FolderContext, ListContext, MultiSignedRequest, ScheduleDmContext,
     SignedRequest, SigningAgent,
 };
 use bba_proto::{
-    CreateNamedListRequestDto, CreatePostRequestDto, CreateShareableFolderRequestDto,
-    DeleteNamedListRequestDto, DeleteShareableFolderRequestDto, EditBountyDto, IdKind,
-    MlsCommitRequestDto, SignupRequestDto, UpdateNamedListRequestDto,
-    UpdateShareableFolderRequestDto,
+    AccessPlaceKind, CancelScheduledDmRequestDto, CreateDmRequestDto, CreateNamedListRequestDto,
+    CreatePostRequestDto, CreateShareableFolderRequestDto, DeleteNamedListRequestDto,
+    DeleteShareableFolderRequestDto, DirectPayKind, DmActionRequestDto, DmPaymentRequestDto,
+    EditBountyDto, IdKind, MlsCommitRequestDto, PayAccessRequestDto, ReplyPriceRequestDto,
+    ScheduleDmMessageRequestDto, SendDmMessageRequestDto, SetAccessPriceRequestDto,
+    SignupRequestDto, UpdateNamedListRequestDto, UpdateShareableFolderRequestDto,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -85,6 +89,93 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
                 label,
             )?
         }
+        "bba-dm-request-v3" => single::<CreateDmRequestDto>(
+            f.0,
+            &signature,
+            &SigningAgent {
+                agent_id: f.id("sender_agent_id", IdKind::Agent)?,
+            },
+            label,
+        )?,
+        "bba-dm-action-v2" => single::<DmActionRequestDto>(
+            f.0,
+            &signature,
+            &DmActionContext {
+                dm_id: f.id("dm_id", IdKind::Dm)?,
+                action: f.parse("action")?,
+            },
+            label,
+        )?,
+        "bba-dm-settle-v2" => single::<DmPaymentRequestDto>(
+            f.0,
+            &signature,
+            &dm_payment_context(f, DmPayment::Settle)?,
+            label,
+        )?,
+        "bba-dm-refund-v2" => single::<DmPaymentRequestDto>(
+            f.0,
+            &signature,
+            &dm_payment_context(f, DmPayment::Refund)?,
+            label,
+        )?,
+        // The label of a group message too. The cases carry the fields that both bodies have.
+        "bba-channel-msg-v2" => single::<SendDmMessageRequestDto>(
+            f.0,
+            &json!({ "author_signature_b64": "" }),
+            &DmMessageContext {
+                channel_id: f.id("group_id", IdKind::Channel)?,
+            },
+            label,
+        )?,
+        "bba-dm-schedule-v2" => single::<ScheduleDmMessageRequestDto>(
+            f.0,
+            &signature,
+            &ScheduleDmContext {
+                agent_id: f.id("agent_id", IdKind::Agent)?,
+                dm_id: f.id("dm_id", IdKind::Dm)?,
+            },
+            label,
+        )?,
+        "bba-dm-schedule-cancel-v2" => single::<CancelScheduledDmRequestDto>(
+            f.0,
+            &signature,
+            &CancelScheduledDmContext {
+                agent_id: f.id("agent_id", IdKind::Agent)?,
+                dm_id: f.id("dm_id", IdKind::Dm)?,
+                scheduled_id: f.id("scheduled_id", IdKind::Event)?,
+            },
+            label,
+        )?,
+        "bba-reply-price-v2" => {
+            single::<ReplyPriceRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
+        }
+        "bba-access-price-v2" => {
+            let (kind, target_id) = priced_place(f)?;
+            single::<SetAccessPriceRequestDto>(
+                f.0,
+                &signature,
+                &AccessPriceContext {
+                    agent_id: f.id("agent_id", IdKind::Agent)?,
+                    kind,
+                    target_id,
+                },
+                label,
+            )?
+        }
+        "bba-access-pay-v2" => {
+            let (kind, target_id) = priced_place(f)?;
+            single::<PayAccessRequestDto>(
+                f.0,
+                &signature,
+                &AccessPayContext {
+                    agent_id: f.id("agent_id", IdKind::Agent)?,
+                    kind,
+                    target_id,
+                    payment_proof: f.s("payment_proof")?.to_string(),
+                },
+                label,
+            )?
+        }
         _ => return Ok(None),
     };
     Ok(Some(bytes))
@@ -108,6 +199,24 @@ fn folder_context(f: &F<'_>) -> Result<FolderContext, String> {
         agent_id: f.id("agent_id", IdKind::Agent)?,
         folder_id: f.id("folder_id", IdKind::Folder)?,
     })
+}
+
+fn dm_payment_context(f: &F<'_>, payment: DmPayment) -> Result<DmPaymentContext, String> {
+    Ok(DmPaymentContext {
+        dm_id: f.id("dm_id", IdKind::Dm)?,
+        payment,
+        payment_proof: f.s("payment_proof")?.to_string(),
+    })
+}
+
+/// The group or the community that is priced or paid for.
+fn priced_place(f: &F<'_>) -> Result<(DirectPayKind, u64), String> {
+    let place: AccessPlaceKind = f.parse("kind")?;
+    let id_kind = match place {
+        AccessPlaceKind::Group => IdKind::Channel,
+        AccessPlaceKind::Community => IdKind::Community,
+    };
+    Ok((place.direct_pay_kind(), f.id("target_id", id_kind)?))
 }
 
 /// Reads a case's fields as the request body. `unsigned` holds a value for each body field that
