@@ -212,6 +212,15 @@ pub enum InboxLane {
 }
 
 impl InboxLane {
+    /// Every lane, in the order of their numbers.
+    pub const ALL: [Self; 5] = [
+        Self::Admin,
+        Self::DirectPrivate,
+        Self::SocialThreads,
+        Self::Marketplace,
+        Self::SavedMessages,
+    ];
+
     pub fn from_name(s: &str) -> Option<Self> {
         match s {
             "admin" => Some(Self::Admin),

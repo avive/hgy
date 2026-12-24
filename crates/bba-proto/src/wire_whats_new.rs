@@ -608,6 +608,19 @@ pub struct PutInboxMarkersRequestDto {
     pub signature_b64: String,
 }
 
+impl Default for PutInboxMarkersRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version_v2(),
+            signature_suite: default_sig_suite(),
+            markers: Vec::new(),
+            signed_at_ms: 0,
+            client_nonce_b64: String::new(),
+            signature_b64: String::new(),
+        }
+    }
+}
+
 /// Uniform zero-oracle skipped entry in [`PutInboxMarkersResponseDto::skipped`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
@@ -716,6 +729,19 @@ pub struct UpdateStreamPositionRequestDto {
     pub signed_at_ms: u64,
     pub client_nonce_b64: String,
     pub signature_b64: String,
+}
+
+impl Default for UpdateStreamPositionRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version_v2(),
+            signature_suite: default_sig_suite(),
+            positions: Vec::new(),
+            signed_at_ms: 0,
+            client_nonce_b64: String::new(),
+            signature_b64: String::new(),
+        }
+    }
 }
 
 /// Uniform zero-oracle skipped entry in [`UpdateStreamPositionResponseDto::skipped`].

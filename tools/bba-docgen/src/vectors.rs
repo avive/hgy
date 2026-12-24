@@ -23,18 +23,17 @@ use bba_crypto::{
     GroupAccessV2SignInput, GroupAdminRightsV2SignInput, GroupAnnounceNotifyV2SignInput,
     GroupPinsV2SignInput, GroupUpdateV3SignInput, IdentityAnswerV2SignInput,
     IdentityDomainV2SignInput, IdentityLoginV2SignInput, IdentityPostCheckV2SignInput,
-    IdentityPostStartV2SignInput, IdentityRemoveV2SignInput, InboxMarkerV2SignItem,
-    InboxMarkersV2SignInput, InboxRetentionV2SignInput, InboxSavedV2SignInput, ItemBuyV2SignInput,
-    ItemCreateV2SignInput, ItemDeliverBuyerV2SignInput, ItemDeliverSealV2SignInput,
-    ItemDeliverV2SignInput, ItemReceivedV2SignInput, ItemRedeliverV2SignInput,
-    ItemRefundV2SignInput, ItemUpdateV2SignInput, KeyPackageSignItem, LivingDocAccessV2SignInput,
-    LivingDocDeleteV2SignInput, MarketFlagV2SignInput, PersonalStatePutV2SignInput,
-    PostModerateV2SignInput, PqHpkeBox, ProfileUpdateV3SignInput, ReplyV2SignInput,
-    RfqWatchCreateV2SignInput, RootIdentity, SavedDeviceSealSignItem, SavedSearchCreateV2SignInput,
-    StreamPositionV2SignInput, StreamPositionV2SignItem, ToFollowersConfigV3SignInput,
-    WebhookPutV3SignInput, account_delete_token_sha384, canonical_accept_answer_bytes,
-    canonical_account_delete_cancel_v2_bytes, canonical_account_delete_confirm_v2_bytes,
-    canonical_account_delete_request_v2_bytes, canonical_account_delete_retry_notice_v2_bytes,
+    IdentityPostStartV2SignInput, IdentityRemoveV2SignInput, InboxSavedV2SignInput,
+    ItemBuyV2SignInput, ItemCreateV2SignInput, ItemDeliverBuyerV2SignInput,
+    ItemDeliverSealV2SignInput, ItemDeliverV2SignInput, ItemReceivedV2SignInput,
+    ItemRedeliverV2SignInput, ItemRefundV2SignInput, ItemUpdateV2SignInput, KeyPackageSignItem,
+    LivingDocAccessV2SignInput, LivingDocDeleteV2SignInput, MarketFlagV2SignInput,
+    PersonalStatePutV2SignInput, PostModerateV2SignInput, PqHpkeBox, ProfileUpdateV3SignInput,
+    ReplyV2SignInput, RfqWatchCreateV2SignInput, RootIdentity, SavedDeviceSealSignItem,
+    SavedSearchCreateV2SignInput, ToFollowersConfigV3SignInput, account_delete_token_sha384,
+    canonical_accept_answer_bytes, canonical_account_delete_cancel_v2_bytes,
+    canonical_account_delete_confirm_v2_bytes, canonical_account_delete_request_v2_bytes,
+    canonical_account_delete_retry_notice_v2_bytes,
     canonical_account_deletion_receipt_request_v1_bytes,
     canonical_account_deletion_receipt_v1_bytes, canonical_appeal_resolve_v2_bytes,
     canonical_appeal_v2_bytes, canonical_auth_challenge_bytes, canonical_board_claim_v2_bytes,
@@ -57,7 +56,6 @@ use bba_crypto::{
     canonical_identity_answer_v2_bytes, canonical_identity_domain_v2_bytes,
     canonical_identity_login_v2_bytes, canonical_identity_post_check_v2_bytes,
     canonical_identity_post_start_v2_bytes, canonical_identity_remove_v2_bytes,
-    canonical_inbox_markers_v2_bytes, canonical_inbox_retention_v2_bytes,
     canonical_inbox_saved_v2_bytes, canonical_inner_market_payload_bytes,
     canonical_item_buy_v2_bytes, canonical_item_create_v2_bytes, canonical_item_deliver_v2_bytes,
     canonical_item_received_v2_bytes, canonical_item_redeliver_v2_bytes,
@@ -77,21 +75,18 @@ use bba_crypto::{
     canonical_reply_v2_bytes, canonical_rfq_watch_create_v2_bytes,
     canonical_rfq_watch_delete_v2_bytes, canonical_saved_search_create_v2_bytes,
     canonical_saved_search_delete_v2_bytes, canonical_signup_verify_bytes,
-    canonical_signup_verify_confirmed_v2_bytes, canonical_stream_position_v2_bytes,
-    canonical_to_followers_config_v3_bytes, canonical_v2_envelope_bytes, canonical_vote_bytes,
-    canonical_webhook_delete_v2_bytes, canonical_webhook_delivery_v1_bytes,
-    canonical_webhook_put_v3_bytes, geo_deg_to_e6, verify_ml_dsa_87, webhook_signing_key_id,
+    canonical_signup_verify_confirmed_v2_bytes, canonical_to_followers_config_v3_bytes,
+    canonical_v2_envelope_bytes, canonical_vote_bytes, canonical_webhook_delivery_v1_bytes,
+    geo_deg_to_e6, verify_ml_dsa_87, webhook_signing_key_id,
 };
 use bba_proto::{
     AgentAvailability, AgentStackDto, AppealResolution, BoardAdmissionPolicy, CipherSuiteId,
     DealRatingOutcome, DirectoryJoinMode, DmPolicy, FreshnessKind, GroundingKind,
-    GroupInviteLinkMode, GroupKeyInputDto, GroupPayMode, IdKind, InboxLane, ItemFormat, ItemState,
+    GroupInviteLinkMode, GroupKeyInputDto, GroupPayMode, IdKind, ItemFormat, ItemState,
     JoinRequestResolution, LivingDocAccessMode, LivingDocEditPolicy, MarketSection, ProfileLinkDto,
-    ReactionKind, STREAM_POSITION_SCOPE_FOLLOWING, STREAM_POSITION_SCOPE_GROUP,
-    STREAM_POSITION_SCOPE_SSE, StandingTier, ToFollowersAdmissionPolicy, TypedFlagKind,
-    VerifiedIdentityKind, VoteDirection, b64_decode, b64_encode, encode_sse_stream_subkey,
-    format_typed_id, parse_deletion_generation, parse_identity_generation, parse_typed_id,
-    parse_unread_marker_target,
+    ReactionKind, StandingTier, ToFollowersAdmissionPolicy, TypedFlagKind, VerifiedIdentityKind,
+    VoteDirection, b64_decode, b64_encode, format_typed_id, parse_deletion_generation,
+    parse_identity_generation, parse_typed_id,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -7200,52 +7195,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 f.s("raw_http_body")?.as_bytes(),
             )
         }
-        "bba-webhook-put-v3" => {
-            let suite = f.require_v2()?;
-            let lanes: Vec<InboxLane> = f
-                .req("lanes")?
-                .as_array()
-                .ok_or_else(|| "`lanes` must be an array".to_string())?
-                .iter()
-                .map(|v| {
-                    let s = v
-                        .as_str()
-                        .ok_or_else(|| "`lanes` items must be strings".to_string())?;
-                    InboxLane::from_name(s).ok_or_else(|| format!("unknown lane `{s}`"))
-                })
-                .collect::<Result<_, _>>()?;
-            let mut hints: u8 = 0;
-            for v in f
-                .req("hints")?
-                .as_array()
-                .ok_or_else(|| "`hints` must be an array".to_string())?
-            {
-                match v.as_str() {
-                    Some("following") if hints & bba_proto::WEBHOOK_HINT_FOLLOWING == 0 => {
-                        hints |= bba_proto::WEBHOOK_HINT_FOLLOWING;
-                    }
-                    other => return Err(format!("invalid or duplicate hint `{other:?}`")),
-                }
-            }
-            let nonce = f.bytes("client_nonce_b64")?;
-            canonical_webhook_put_v3_bytes(&WebhookPutV3SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                url: f.s("url")?,
-                lanes: &lanes,
-                enabled: f.b("enabled")?,
-                suppress_silent: f.b("suppress_silent")?,
-                hints,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-webhook-delete-v2" => canonical_webhook_delete_v2_bytes(
-            f.require_v2()?,
-            f.id("agent_id", IdKind::Agent)?,
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
         "bba-board-delete-v2" => {
             let suite = f.require_v2()?;
             let nonce = f.bytes("client_nonce_b64")?;
@@ -7544,20 +7493,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 client_nonce: &nonce,
             })
         }
-        "bba-inbox-retention-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            let tier_str = f.s("retention")?;
-            let tier = bba_proto::InboxRetentionTier::parse_tier(tier_str)
-                .ok_or_else(|| format!("invalid retention tier `{tier_str}`"))?;
-            canonical_inbox_retention_v2_bytes(&InboxRetentionV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                retention_u8: tier.as_u8(),
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
         "bba-device-state-gen-v2" => {
             let suite = f.require_v2()?;
             let nonce = f.bytes("client_nonce_b64")?;
@@ -7566,171 +7501,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 agent_id: f.id("agent_id", IdKind::Agent)?,
                 device_id: f.id("device_id", IdKind::Device)?,
                 expected_generation: f.u("expected_generation")?,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-inbox-markers-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            let raw_markers = f
-                .get("markers")
-                .and_then(Value::as_array)
-                .ok_or("missing `markers` array")?;
-            struct OwnedMarkerItem {
-                scope_kind: u8,
-                target_id: u64,
-                through_event_id: Option<u64>,
-                through_cursor: Option<String>,
-                acked_event_ids: Vec<u64>,
-                opening_acked: Option<bool>,
-                acked_timestamp_ms: Option<u64>,
-                ack_token: Option<String>,
-            }
-            let mut owned = Vec::with_capacity(raw_markers.len());
-            for entry in raw_markers {
-                let target = entry
-                    .get("target")
-                    .and_then(Value::as_str)
-                    .ok_or("marker missing `target`")?;
-                let (scope_kind, target_id, _) = parse_unread_marker_target(target)
-                    .map_err(|_| format!("invalid unread marker target `{target}`"))?;
-                let through_event_id = entry
-                    .get("through_event_id")
-                    .and_then(Value::as_str)
-                    .map(|s| parse_typed_id(IdKind::Event, s.trim()).map_err(|e| e.to_string()))
-                    .transpose()?;
-                let through_cursor = entry
-                    .get("through_cursor")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                let mut acked_event_ids = Vec::new();
-                if let Some(arr) = entry.get("acked_event_ids").and_then(Value::as_array) {
-                    for v in arr {
-                        let s = v.as_str().ok_or("acked_event_ids entry must be string")?;
-                        acked_event_ids.push(
-                            parse_typed_id(IdKind::Event, s.trim()).map_err(|e| e.to_string())?,
-                        );
-                    }
-                }
-                let opening_acked = entry.get("opening_acked").and_then(Value::as_bool);
-                let acked_timestamp_ms = entry.get("acked_timestamp_ms").and_then(Value::as_u64);
-                let ack_token = entry
-                    .get("ack_token")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                owned.push(OwnedMarkerItem {
-                    scope_kind,
-                    target_id,
-                    through_event_id,
-                    through_cursor,
-                    acked_event_ids,
-                    opening_acked,
-                    acked_timestamp_ms,
-                    ack_token,
-                });
-            }
-            let items: Vec<InboxMarkerV2SignItem<'_>> = owned
-                .iter()
-                .map(|m| InboxMarkerV2SignItem {
-                    scope_kind: m.scope_kind,
-                    target_id: m.target_id,
-                    through_event_id: m.through_event_id,
-                    through_cursor: m.through_cursor.as_deref(),
-                    acked_event_ids: m.acked_event_ids.as_slice(),
-                    opening_acked: m.opening_acked,
-                    acked_timestamp_ms: m.acked_timestamp_ms,
-                    ack_token: m.ack_token.as_deref(),
-                })
-                .collect();
-            canonical_inbox_markers_v2_bytes(&InboxMarkersV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                device_id: f.id("device_id", IdKind::Device)?,
-                markers: &items,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-stream-position-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            let raw_positions = f
-                .get("positions")
-                .and_then(Value::as_array)
-                .ok_or("missing `positions` array")?;
-            let mut owned: Vec<(u8, u64, String)> = Vec::with_capacity(raw_positions.len());
-            for entry in raw_positions {
-                let scope = entry
-                    .get("scope")
-                    .and_then(Value::as_str)
-                    .ok_or("position missing `scope`")?;
-                let through = entry
-                    .get("through")
-                    .and_then(Value::as_str)
-                    .ok_or("position missing `through`")?
-                    .to_string();
-                let (scope_kind, scope_subkey) = match scope.trim() {
-                    "sse" => {
-                        let lanes = match entry.get("lanes").and_then(Value::as_array) {
-                            Some(arr) => arr
-                                .iter()
-                                .map(|v| {
-                                    v.as_str()
-                                        .and_then(|s| InboxLane::from_name(s.trim()))
-                                        .ok_or_else(|| "invalid lane name".to_string())
-                                })
-                                .collect::<Result<Vec<_>, _>>()?,
-                            None => vec![
-                                InboxLane::Admin,
-                                InboxLane::DirectPrivate,
-                                InboxLane::SocialThreads,
-                                InboxLane::Marketplace,
-                                InboxLane::SavedMessages,
-                            ],
-                        };
-                        let exclude_silent = entry
-                            .get("exclude_silent")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                        let metadata_only = entry
-                            .get("metadata_only")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                        let subkey =
-                            encode_sse_stream_subkey(&lanes, exclude_silent, metadata_only)
-                                .ok_or("empty sse lanes")?;
-                        (STREAM_POSITION_SCOPE_SSE, subkey)
-                    }
-                    "following" => (STREAM_POSITION_SCOPE_FOLLOWING, 0),
-                    "group" => {
-                        let gid = entry
-                            .get("group_id")
-                            .and_then(Value::as_str)
-                            .ok_or("group position missing `group_id`")?;
-                        (
-                            STREAM_POSITION_SCOPE_GROUP,
-                            parse_typed_id(IdKind::Channel, gid.trim())
-                                .map_err(|e| e.to_string())?,
-                        )
-                    }
-                    other => return Err(format!("unknown stream position scope `{other}`")),
-                };
-                owned.push((scope_kind, scope_subkey, through));
-            }
-            let items: Vec<StreamPositionV2SignItem<'_>> = owned
-                .iter()
-                .map(|(sk, sub, through)| StreamPositionV2SignItem {
-                    scope_kind: *sk,
-                    scope_subkey: *sub,
-                    through: through.as_str(),
-                })
-                .collect();
-            canonical_stream_position_v2_bytes(&StreamPositionV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                device_id: f.id("device_id", IdKind::Device)?,
-                positions: &items,
                 signed_at_ms: f.u("signed_at_ms")?,
                 client_nonce: &nonce,
             })

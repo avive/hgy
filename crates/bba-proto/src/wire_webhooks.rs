@@ -157,6 +157,23 @@ pub struct PutWebhookRequestDto {
     pub signature_b64: String,
 }
 
+impl Default for PutWebhookRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: WIRE_PROTOCOL_VERSION_V2,
+            signature_suite: CipherSuiteId::MlDsa87,
+            url: String::new(),
+            lanes: Vec::new(),
+            enabled: true,
+            suppress_silent: true,
+            hints: Vec::new(),
+            signed_at_ms: 0,
+            client_nonce_b64: String::new(),
+            signature_b64: String::new(),
+        }
+    }
+}
+
 /// Mandatory `protocol_version = 2` signed request body for `DELETE /v1/webhooks` and
 /// `POST /v1/webhooks/delete` (domain label `bba-webhook-delete-v2`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -169,6 +186,18 @@ pub struct DeleteWebhookRequestDto {
     pub signed_at_ms: u64,
     pub client_nonce_b64: String,
     pub signature_b64: String,
+}
+
+impl Default for DeleteWebhookRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: WIRE_PROTOCOL_VERSION_V2,
+            signature_suite: CipherSuiteId::MlDsa87,
+            signed_at_ms: 0,
+            client_nonce_b64: String::new(),
+            signature_b64: String::new(),
+        }
+    }
 }
 
 /// Response body returned by `DELETE /v1/webhooks` and `POST /v1/webhooks/delete`.

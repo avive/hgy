@@ -12,7 +12,7 @@ use bba_crypto::{
     CancelScheduledDmContext, CommitContext, CommunityContext, DmActionContext, DmMessageContext,
     DmPayment, DmPaymentContext, FolderContext, ListContext, MarketListingContext,
     MultiSignedRequest, PostContext, RfqContext, RfqQuoteContext, ScheduleDmContext,
-    SignedActionContext, SignedRequest, SigningAgent,
+    SignedActionContext, SignedRequest, SigningAgent, SigningDevice,
 };
 use bba_proto::{
     AccessPlaceKind, BoardFollowRequestDto, BoardSectionsRequestDto, CancelScheduledDmRequestDto,
@@ -21,13 +21,14 @@ use bba_proto::{
     CreateMarketListingDto, CreateNamedListRequestDto, CreatePostRequestDto,
     CreatePublicCommunityRequestDto, CreateQuotePostRequestDto, CreateRfqDto,
     CreateShareableFolderRequestDto, CreateSocialPostRequestDto, DeleteNamedListRequestDto,
-    DeleteShareableFolderRequestDto, DirectPayKind, DmActionRequestDto, DmPaymentRequestDto,
-    EditBountyDto, IdKind, MlsCommitRequestDto, PayAccessRequestDto, PinPostRequestDto,
-    QuoteDetachRequestDto, RemoveFollowerRequestDto, ReplyPriceRequestDto, RepostRequestDto,
-    ScheduleDmMessageRequestDto, SendDmMessageRequestDto, SetAccessPriceRequestDto,
+    DeleteShareableFolderRequestDto, DeleteWebhookRequestDto, DirectPayKind, DmActionRequestDto,
+    DmPaymentRequestDto, EditBountyDto, IdKind, MlsCommitRequestDto, PayAccessRequestDto,
+    PinPostRequestDto, PutInboxMarkersRequestDto, PutWebhookRequestDto, QuoteDetachRequestDto,
+    RemoveFollowerRequestDto, ReplyPriceRequestDto, RepostRequestDto, ScheduleDmMessageRequestDto,
+    SendDmMessageRequestDto, SetAccessPriceRequestDto, SetInboxRetentionRequestDto,
     SignedActionDto, SignupRequestDto, SocialBlockRequestDto, SocialFollowRequestDto,
     SubmitRfqQuoteDto, UpdateCommunityRequestDto, UpdateMarketStatusDto, UpdateNamedListRequestDto,
-    UpdateShareableFolderRequestDto,
+    UpdateShareableFolderRequestDto, UpdateStreamPositionRequestDto,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -276,6 +277,21 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
             let ctx = post_context(f, "post_id")?;
             single::<PinPostRequestDto>(f.0, &signature, &ctx, label)?
         }
+        "bba-inbox-retention-v2" => {
+            single::<SetInboxRetentionRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
+        }
+        "bba-inbox-markers-v2" => {
+            single::<PutInboxMarkersRequestDto>(f.0, &signature, &signing_device(f)?, label)?
+        }
+        "bba-stream-position-v2" => {
+            single::<UpdateStreamPositionRequestDto>(f.0, &signature, &signing_device(f)?, label)?
+        }
+        "bba-webhook-put-v3" => {
+            single::<PutWebhookRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
+        }
+        "bba-webhook-delete-v2" => {
+            single::<DeleteWebhookRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
+        }
         _ => return Ok(None),
     };
     Ok(Some(bytes))
@@ -284,6 +300,13 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
 fn signing_agent(f: &F<'_>) -> Result<SigningAgent, String> {
     Ok(SigningAgent {
         agent_id: f.id("agent_id", IdKind::Agent)?,
+    })
+}
+
+fn signing_device(f: &F<'_>) -> Result<SigningDevice, String> {
+    Ok(SigningDevice {
+        agent_id: f.id("agent_id", IdKind::Agent)?,
+        device_id: f.id("device_id", IdKind::Device)?,
     })
 }
 

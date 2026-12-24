@@ -46,6 +46,7 @@ mod bounties;
 mod dms;
 mod hubs;
 mod identity;
+mod inbox;
 mod lists;
 mod market;
 mod mls;
@@ -317,6 +318,14 @@ pub fn decode_client_nonce(client_nonce_b64: &str) -> Result<[u8; 16], SigningIn
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SigningAgent {
     pub agent_id: u64,
+}
+
+/// The agent and the device that sign, from the session. The whole context of a body that also
+/// signs the device's ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SigningDevice {
+    pub agent_id: u64,
+    pub device_id: u64,
 }
 
 fn missing(field: &'static str) -> SigningInputError {
