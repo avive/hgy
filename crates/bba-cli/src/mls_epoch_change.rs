@@ -23,9 +23,11 @@
 //!    `mls-state.enc`.
 //!
 //! **A rejoin by External Commit**
-//! 1. and 2. The same, but only when the walk that merges found a gap or a commit it can't apply.
-//!    Every other rejoin skips them, and the unread messages of the old epoch are lost: a rejoin
-//!    from the walk that defers, of a group that is inactive here, or after pruned history.
+//! 1. and 2. Done before the commit, when the walk that merges found a gap, a commit it can't apply
+//!    or its own removal, unless `--skip-unread` gave the messages up. These rejoins skip them, and
+//!    the unread messages of the old epoch are lost: from the walk that defers, by `group join` and
+//!    `social stream join`, of a group that is inactive here, and after pruned history. hg refuses the
+//!    rejoin of a state bundle while a newer message waits.
 //! 3. Capture the documents.
 //! 4. Decrypt the staged messages.
 //! 5. Post, on a separate copy of the state.
@@ -288,9 +290,10 @@ impl MlsSession {
     /// Replace the group on this device, if there is one, by an External Commit: steps 4 to 7 of a
     /// rejoin. `marks` are the documents captured in step 3.
     ///
-    /// The outer error is this device's own: it had no room for a staged message and refused, before
-    /// anything was sent, or it couldn't load or save. The inner one is the join's, untouched, because
-    /// callers read its status, its hint and its payment fields.
+    /// The outer error is this device's own: it had no room for a staged message, or it couldn't load
+    /// the group. It doesn't prove that nothing was sent, because step 7 can refuse too, after hg
+    /// accepted the rejoin. The inner error is the join's, its save included, and untouched, because
+    /// callers read its status, its hint and its payment fields. A failure of the last save is ignored.
     #[allow(
         clippy::too_many_arguments,
         reason = "the session's usual request arguments, the documents and the join"

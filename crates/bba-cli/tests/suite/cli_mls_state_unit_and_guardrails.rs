@@ -2281,7 +2281,7 @@ fn burned_spool_absorption_respects_256_per_channel_cap_and_refuses_advancement_
         .expect("append spool entry");
     }
 
-    // 1. Advancing `grp1` MUST FAIL CLOSED (`ServiceUnavailable`, "refusing to advance") because
+    // 1. Advancing `grp1` MUST FAIL CLOSED (`ServiceUnavailable`, with the way out as its hint) because
     //    `M_old` + 256 spool entries = 257 > 256 per-channel limit. Neither `M_old` nor any of the
     //    256 spooled entries may be evicted or deleted, and `<grp1>.enc` / `<grp1>.secrets.enc`
     //    ratchet files on disk must remain byte-for-byte unchanged.
@@ -2332,10 +2332,13 @@ fn burned_spool_absorption_respects_256_per_channel_cap_and_refuses_advancement_
         )
         .expect_err("advancing grp1 with 1 inbox + 256 spool entries must refuse without eviction");
     assert_eq!(err.code, ErrorCode::ServiceUnavailable);
+    assert_eq!(err.retryable, Some(false));
     assert!(
-        err.message.contains("refusing to advance"),
-        "unexpected refusal message: {}",
-        err.message
+        err.hint
+            .as_deref()
+            .is_some_and(|hint| hint.contains("hgy inbox --include-filtered")),
+        "the refusal must name the way out: {:?}",
+        err.hint
     );
     assert_eq!(
         std::fs::read(&grp1_enc_path).expect("read grp1.enc post-refusal"),
@@ -2823,7 +2826,7 @@ fn burned_spool_cumulative_materialized_bytes_enforces_8mib_cap() {
         )
         .expect_err("advancing grp1 with 64 x 60 KiB spool entries must refuse due to cumulative 8 MiB materialized cap");
     assert_eq!(err.code, ErrorCode::ServiceUnavailable);
-    assert!(err.message.contains("refusing to advance"));
+    assert_eq!(err.retryable, Some(false));
     assert_eq!(
         std::fs::read(&grp1_enc_path).expect("grp1.enc after refusal"),
         grp1_enc_before

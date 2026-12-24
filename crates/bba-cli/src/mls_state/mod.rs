@@ -46,7 +46,8 @@ pub(crate) use burned_spool::{
     absorb_burned_watch_spool_into_state, count_unabsorbed_burned_usage_by_channel,
     has_ciphertext_only_staged_burned_for_channel,
     import_live_burned_inbox_recovery_for_epoch_within_caps,
-    materialize_staged_burned_rows_from_snapshot, remove_burned_watch_pending_entries,
+    materialize_staged_burned_rows_from_snapshot, no_room_for_waiting_messages,
+    remove_burned_watch_pending_entries,
     remove_burned_watch_spool_entries_both_strict, remove_quarantined_mls_entries,
 };
 pub(crate) use caches::max_cached_mls_messages;

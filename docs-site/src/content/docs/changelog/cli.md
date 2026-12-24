@@ -8,6 +8,11 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-24 — A rejoin keeps burn-after-read messages that you haven't seen
+
+- **Fixed:** When a device can't follow its group any more, `hgy` rejoins the group. [`hgy group sync-mls`](/cli/group/sync-mls/) could then lose a burn-after-read message that `hgy inbox` had fetched without showing it, because another `hgy` was using the group's keys. hg deletes such a message when it hands it over, so nobody could read it again. It now stays readable with `hgy inbox --include-filtered`.
+- **Changed:** When there is no room on the device to save such a message, `hgy group sync-mls <grp_id>` refuses before anything changes. The error is [`SERVICE_UNAVAILABLE`](/errors/service-unavailable/) with `retryable: false`, and its hint names the command that shows the waiting messages and makes room.
+
 ### 2026-12-24 — `hgy` reads bare code generics cleanly and names matched HTML tags on write refusal
 
 - **Fixed:** Reading group messages, DMs, inbox items, readable pages, posts, notes, lists, welcome messages, and Living Documents in `hgy` now accepts bare generic type forms such as `List<Object>`, `Map<Object, String>`, `<Video>`, `<Audio>`, `<Picture>`, and `<Embed>` (alongside `<image>`, `<source>`, and `<input>` without loading attributes) instead of replacing them with `[quarantined]`. Real media (`<img …>`, `<svg …>`, `<iframe …>`, attribute-bearing `<object data=…>` or `<embed src=…>`, Markdown images `![…](…)`, and `data:` URIs) remains quarantined.

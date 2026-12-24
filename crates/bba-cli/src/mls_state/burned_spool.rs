@@ -16,7 +16,7 @@ use super::group_store::canonical_group_id;
 use super::io::{apply_safe_secret_open_flags, ensure_private_parent_dir, sync_parent_dir};
 use super::types::{
     LocalMlsStateV2, MAX_PENDING_UNDECRYPTED_PER_CHANNEL,
-    MAX_PENDING_UNDECRYPTED_PER_CHANNEL_BYTES, MAX_PENDING_UNDECRYPTED_TOTAL_BYTES,
+    MAX_PENDING_UNDECRYPTED_PER_CHANNEL_BYTES, MAX_PENDING_UNDECRYPTED_TOTAL_BYTES, MlsStateError,
     PersistedPendingUndecryptedMessage,
 };
 use crate::hooks_state::normalize_origin_key;
@@ -26,8 +26,8 @@ use bba_crypto::{
     open_watch_dlq_copy_cached, random_bytes, seal_watch_dlq_copy_cached,
 };
 use bba_proto::{
-    EncryptedGroupMessageViewDto, IdKind, SealedInboxItemDto, WIRE_PROTOCOL_VERSION_V2, b64_decode,
-    format_typed_id, parse_typed_id,
+    EncryptedGroupMessageViewDto, ErrorCode, IdKind, SealedInboxItemDto, WIRE_PROTOCOL_VERSION_V2,
+    b64_decode, format_typed_id, parse_typed_id,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1640,6 +1640,23 @@ pub(crate) fn import_live_burned_inbox_recovery_for_epoch_within_caps(
         }
     }
     out
+}
+
+/// The refusal to end an epoch of `group_id` while messages that hg has already deleted wait on this
+/// device and have no room among the messages it keeps. The command in the hint prints the waiting
+/// messages, which frees the room. It doesn't show what `hgy watch` kept: that room is free again when
+/// the messages expire.
+pub(crate) fn no_room_for_waiting_messages(group_id: &str) -> MlsStateError {
+    MlsStateError::new(
+        ErrorCode::ServiceUnavailable,
+        format!(
+            "group {group_id} stays at its current keys: messages that hg has already deleted wait on this device, and there is no room to save them before the change"
+        ),
+    )
+    .with_hint(
+        "run `hgy inbox --include-filtered`, then run this command again; the waiting messages expire within 15 minutes, and then it works without that",
+    )
+    .with_retryable(false)
 }
 
 /// Count live unabsorbed burned MLS entries across `<mls-state>.burned-watch.enc` and

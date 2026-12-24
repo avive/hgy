@@ -1287,17 +1287,7 @@ impl MlsSession {
                 self.state.pending_undecrypted_messages = prev_pending;
                 self.state.pending_forward_distance_msg_ids = prev_fd;
             }
-            let mut err = CliError::local(
-                ErrorCode::ServiceUnavailable,
-                format!(
-                    "refusing to advance MLS state for {canon} at epoch {cur_epoch}: kept-set capacity is full with unabsorbed burned deliveries waiting in local encrypted recovery or watch spool"
-                ),
-            );
-            err.body.retryable = false;
-            err.body = err.body.with_hint(
-                "drain existing kept burned messages with `hgy inbox` or `hgy watch --replay-dlq` before advancing this group",
-            );
-            return Err(err);
+            return Err(crate::mls_state::no_room_for_waiting_messages(&canon).into());
         }
         let absorbed_any = !absorbed.watch_event_ids.is_empty()
             || !absorbed.filtered_event_ids.is_empty()
@@ -5389,45 +5379,18 @@ impl MlsSession {
                 });
             };
             if !group.is_active() {
-                if !allow_external_commit {
-                    return Err(CliError::local(
-                        ErrorCode::ServiceUnavailable,
-                        format!(
-                            "deferring External Commit resync on inactive channel {channel_id} while pending Welcome verification retries"
-                        ),
-                    ));
-                }
-                crate::cli_eprintln!(
-                    "hgy mls: local MLS group on {channel_id} is inactive; resyncing at latest epoch via External Commit"
-                );
-                match self
-                    .join_via_external_commit(
-                        client,
-                        ks,
-                        opts,
-                        passphrase,
-                        channel_id,
-                        ExternalJoin::default(),
-                    )
-                    .await
-                {
-                    Ok(_) => {
-                        return Ok(CatchUpOutcome {
-                            merged_commits: merged + 1,
-                            rejoined_via_external_commit: true,
-                            deferred_for_unread: false,
-                        });
-                    }
-                    Err(rejoin_err) => {
-                        return Err(CliError::local(
-                            rejoin_err.body.code,
-                            format!(
-                                "local MLS group on {channel_id} is inactive; automatic External Commit resync failed: {}",
-                                format_external_commit_resync_failure(&rejoin_err)
-                            ),
-                        ));
-                    }
-                }
+                self.resync(
+                    client,
+                    ks,
+                    opts,
+                    passphrase,
+                    channel_id,
+                    ResyncReason::Inactive,
+                    allow_external_commit,
+                    OutgoingDocs::None,
+                )
+                .await?;
+                return Ok(CatchUpOutcome::rejoined(merged + 1));
             }
             let local_ep = group.epoch().as_u64();
             let (commits, resp_headers) = match fetch_mls_commits_page(
@@ -5448,64 +5411,20 @@ impl MlsSession {
                 }
             };
             if header_indicates_epoch_pruned(&resp_headers) {
-                if !allow_external_commit {
-                    return Err(CliError::local(
-                        ErrorCode::ServiceUnavailable,
-                        format!(
-                            "deferring External Commit resync after pruned commit history on {channel_id} while pending Welcome verification retries"
-                        ),
-                    ));
-                }
-                let staged_doc_marks = if dm_peer_agent_raw.is_none() {
-                    match self
-                        .capture_live_doc_heads_at_current_epoch(
-                            client, ks, opts, passphrase, channel_id, &group, None, None,
-                        )
-                        .await
-                    {
-                        Ok(marks) => marks,
-                        Err(cap_err) if is_retryable_pre_ext_capture_err(&cap_err) => {
-                            return Err(cap_err);
-                        }
-                        Err(_) => Vec::new(),
-                    }
-                } else {
-                    Vec::new()
-                };
-                crate::cli_eprintln!(
-                    "hgy mls: commit history after local epoch {local_ep} on {channel_id} was pruned (X-BBA-Epoch-Pruned: true); resyncing at latest epoch via External Commit"
-                );
-                match self
-                    .join_via_external_commit(
-                        client,
-                        ks,
-                        opts,
-                        passphrase,
-                        channel_id,
-                        ExternalJoin::default(),
-                    )
-                    .await
-                {
-                    Ok(_) => {
-                        if self.apply_staged_doc_pending_marks(channel_id, &staged_doc_marks) {
-                            let _ = self.save(passphrase);
-                        }
-                        return Ok(CatchUpOutcome {
-                            merged_commits: merged + 1,
-                            rejoined_via_external_commit: true,
-                            deferred_for_unread: false,
-                        });
-                    }
-                    Err(rejoin_err) => {
-                        return Err(CliError::local(
-                            rejoin_err.body.code,
-                            format!(
-                                "MLS commit history after local epoch {local_ep} was pruned on {channel_id}; automatic External Commit resync failed: {}",
-                                format_external_commit_resync_failure(&rejoin_err)
-                            ),
-                        ));
-                    }
-                }
+                self.resync(
+                    client,
+                    ks,
+                    opts,
+                    passphrase,
+                    channel_id,
+                    ResyncReason::Pruned {
+                        local_epoch: local_ep,
+                    },
+                    allow_external_commit,
+                    OutgoingDocs::to_capture(dm_peer_agent_raw, None, None),
+                )
+                .await?;
+                return Ok(CatchUpOutcome::rejoined(merged + 1));
             }
             let Some(c) = commits.into_iter().find(|c| c.epoch > local_ep) else {
                 return Ok(CatchUpOutcome {
@@ -5515,67 +5434,21 @@ impl MlsSession {
                 });
             };
             if c.epoch != local_ep + 1 {
-                if !allow_external_commit {
-                    return Err(CliError::local(
-                        ErrorCode::ServiceUnavailable,
-                        format!(
-                            "deferring External Commit resync on non-contiguous epoch {} on {channel_id} while pending Welcome verification retries",
-                            c.epoch
-                        ),
-                    ));
-                }
-                let staged_doc_marks = if dm_peer_agent_raw.is_none() {
-                    match self
-                        .capture_live_doc_heads_at_current_epoch(
-                            client, ks, opts, passphrase, channel_id, &group, None, None,
-                        )
-                        .await
-                    {
-                        Ok(marks) => marks,
-                        Err(cap_err) if is_retryable_pre_ext_capture_err(&cap_err) => {
-                            return Err(cap_err);
-                        }
-                        Err(_) => Vec::new(),
-                    }
-                } else {
-                    Vec::new()
-                };
-                crate::cli_eprintln!(
-                    "hgy mls: non-contiguous commit epoch {} (local epoch {local_ep}) on {channel_id}; resyncing at latest epoch via External Commit",
-                    c.epoch
-                );
-                match self
-                    .join_via_external_commit(
-                        client,
-                        ks,
-                        opts,
-                        passphrase,
-                        channel_id,
-                        ExternalJoin::default(),
-                    )
-                    .await
-                {
-                    Ok(_) => {
-                        if self.apply_staged_doc_pending_marks(channel_id, &staged_doc_marks) {
-                            let _ = self.save(passphrase);
-                        }
-                        return Ok(CatchUpOutcome {
-                            merged_commits: merged + 1,
-                            rejoined_via_external_commit: true,
-                            deferred_for_unread: false,
-                        });
-                    }
-                    Err(rejoin_err) => {
-                        return Err(CliError::local(
-                            rejoin_err.body.code,
-                            format!(
-                                "non-contiguous MLS commit epoch {} (local epoch {local_ep}) on {channel_id}; automatic External Commit resync failed: {}",
-                                c.epoch,
-                                format_external_commit_resync_failure(&rejoin_err)
-                            ),
-                        ));
-                    }
-                }
+                self.resync(
+                    client,
+                    ks,
+                    opts,
+                    passphrase,
+                    channel_id,
+                    ResyncReason::Gap {
+                        commit_epoch: c.epoch,
+                        local_epoch: local_ep,
+                    },
+                    allow_external_commit,
+                    OutgoingDocs::to_capture(dm_peer_agent_raw, None, None),
+                )
+                .await?;
+                return Ok(CatchUpOutcome::rejoined(merged + 1));
             }
 
             let commit_bytes = b64_decode(&c.commit_ciphertext_b64).map_err(|_| {
@@ -5674,67 +5547,21 @@ impl MlsSession {
                 )
             };
             if let Err(e) = merge_res {
-                let msg = e.to_string();
-                if !allow_external_commit {
-                    return Err(CliError::local(
-                        ErrorCode::ServiceUnavailable,
-                        format!(
-                            "deferring External Commit resync after rejected commit epoch {} on {channel_id} while pending Welcome verification retries ({msg})",
-                            c.epoch
-                        ),
-                    ));
-                }
-                let staged_doc_marks = if dm_peer_agent_raw.is_none() {
-                    match self
-                        .capture_live_doc_heads_at_current_epoch(
-                            client, ks, opts, passphrase, channel_id, &group, None, None,
-                        )
-                        .await
-                    {
-                        Ok(marks) => marks,
-                        Err(cap_err) if is_retryable_pre_ext_capture_err(&cap_err) => {
-                            return Err(cap_err);
-                        }
-                        Err(_) => Vec::new(),
-                    }
-                } else {
-                    Vec::new()
-                };
-                crate::cli_eprintln!(
-                    "hgy mls: commit at epoch {} on {channel_id} rejected locally ({msg}); resyncing at latest epoch via External Commit",
-                    c.epoch
-                );
-                match self
-                    .join_via_external_commit(
-                        client,
-                        ks,
-                        opts,
-                        passphrase,
-                        channel_id,
-                        ExternalJoin::default(),
-                    )
-                    .await
-                {
-                    Ok(_) => {
-                        if self.apply_staged_doc_pending_marks(channel_id, &staged_doc_marks) {
-                            let _ = self.save(passphrase);
-                        }
-                        return Ok(CatchUpOutcome {
-                            merged_commits: merged + 1,
-                            rejoined_via_external_commit: true,
-                            deferred_for_unread: false,
-                        });
-                    }
-                    Err(rejoin_err) => {
-                        return Err(CliError::local(
-                            rejoin_err.body.code,
-                            format!(
-                                "{msg} (automatic External Commit resync failed: {})",
-                                format_external_commit_resync_failure(&rejoin_err)
-                            ),
-                        ));
-                    }
-                }
+                self.resync(
+                    client,
+                    ks,
+                    opts,
+                    passphrase,
+                    channel_id,
+                    ResyncReason::Rejected {
+                        commit_epoch: c.epoch,
+                        why: e.to_string(),
+                    },
+                    allow_external_commit,
+                    OutgoingDocs::to_capture(dm_peer_agent_raw, None, None),
+                )
+                .await?;
+                return Ok(CatchUpOutcome::rejoined(merged + 1));
             }
             if fetched_any_agent {
                 self.save(passphrase)?;
@@ -5769,11 +5596,7 @@ impl MlsSession {
                     .await?;
                 merged += step.merged_commits;
                 if step.rejoined_via_external_commit {
-                    return Ok(CatchUpOutcome {
-                        merged_commits: merged,
-                        rejoined_via_external_commit: true,
-                        deferred_for_unread: false,
-                    });
+                    return Ok(CatchUpOutcome::rejoined(merged));
                 }
                 continue;
             }
