@@ -240,6 +240,15 @@ fn is_non_retryable_structured_client_skip(err: &CliError) -> bool {
         )
 }
 
+/// Return `true` when a structured `403 Forbidden` carries hint `dm_blocked` so retries stay
+/// enabled and local cached copies remain pinned until lifted (distinct from `dm_peer_deleted`
+/// and missing role permissions).
+fn is_reversible_access_denial(err: &CliError) -> bool {
+    err.parsed_from_api_error
+        && err.body.code == ErrorCode::Forbidden
+        && err.body.hint.as_deref() == Some("dm_blocked")
+}
+
 /// Return `true` strictly when an error is a structured `404 NotFound` for a missing document or
 /// policy (matching positive living-doc/policy not-found messages rather than an anti-oracle
 /// `"group not found"` response), so kicking a member never evicts their local cached snapshots.
@@ -385,6 +394,7 @@ impl MlsSession {
                 Ok(summaries) => DocsListPageCache::Summaries(summaries),
                 Err(err) if is_non_retryable_structured_client_skip(&err) => {
                     if matches!(err.server_http_status, Some(402..=404))
+                        && !is_reversible_access_denial(&err)
                         && self.state.clear_channel_pending_doc_rewraps(channel_id)
                     {
                         let _ = self.save(passphrase);
@@ -2516,12 +2526,20 @@ impl MlsSession {
                     }
                     Err(err) => {
                         if err.parsed_from_api_error && err.body.code == ErrorCode::Forbidden {
-                            settled_updated |= self.state.mark_doc_rewrap_settled_at_epoch(
-                                channel_id,
-                                &item.doc_name,
-                                true,
-                                new_epoch,
-                            );
+                            if is_reversible_access_denial(&err) {
+                                settled_updated |= self.state.mark_doc_pending_rewrap(
+                                    channel_id,
+                                    &item.doc_name,
+                                    true,
+                                );
+                            } else {
+                                settled_updated |= self.state.mark_doc_rewrap_settled_at_epoch(
+                                    channel_id,
+                                    &item.doc_name,
+                                    true,
+                                    new_epoch,
+                                );
+                            }
                             if first_benign_err.is_none() {
                                 first_benign_err = Some(err);
                             }
@@ -2647,12 +2665,20 @@ impl MlsSession {
                     }
                     Err(err) => {
                         if err.parsed_from_api_error && err.body.code == ErrorCode::Forbidden {
-                            settled_updated |= self.state.mark_doc_rewrap_settled_at_epoch(
-                                channel_id,
-                                &item.doc_name,
-                                false,
-                                new_epoch,
-                            );
+                            if is_reversible_access_denial(&err) {
+                                settled_updated |= self.state.mark_doc_pending_rewrap(
+                                    channel_id,
+                                    &item.doc_name,
+                                    false,
+                                );
+                            } else {
+                                settled_updated |= self.state.mark_doc_rewrap_settled_at_epoch(
+                                    channel_id,
+                                    &item.doc_name,
+                                    false,
+                                    new_epoch,
+                                );
+                            }
                             if first_benign_err.is_none() {
                                 first_benign_err = Some(err);
                             }
@@ -2741,7 +2767,9 @@ impl MlsSession {
         {
             Ok(names) => names,
             Err(err) if is_non_retryable_structured_client_skip(&err) => {
-                if matches!(err.server_http_status, Some(402..=404)) {
+                if matches!(err.server_http_status, Some(402..=404))
+                    && !is_reversible_access_denial(&err)
+                {
                     cache_updated |= self.state.clear_channel_pending_doc_rewraps(channel_id);
                 }
                 if cache_updated {
@@ -2823,9 +2851,15 @@ impl MlsSession {
                             ) =>
                     {
                         if err.body.code == ErrorCode::Forbidden {
-                            cache_updated |= self.state.mark_doc_rewrap_settled_at_epoch(
-                                channel_id, &doc_name, true, cur_epoch,
-                            );
+                            if is_reversible_access_denial(&err) {
+                                cache_updated |= self
+                                    .state
+                                    .mark_doc_pending_rewrap(channel_id, &doc_name, true);
+                            } else {
+                                cache_updated |= self.state.mark_doc_rewrap_settled_at_epoch(
+                                    channel_id, &doc_name, true, cur_epoch,
+                                );
+                            }
                         }
                         let hint_suffix = err
                             .body
@@ -2981,9 +3015,15 @@ impl MlsSession {
                             ) =>
                     {
                         if err.body.code == ErrorCode::Forbidden {
-                            cache_updated |= self.state.mark_doc_rewrap_settled_at_epoch(
-                                channel_id, &doc_name, false, cur_epoch,
-                            );
+                            if is_reversible_access_denial(&err) {
+                                cache_updated |= self
+                                    .state
+                                    .mark_doc_pending_rewrap(channel_id, &doc_name, false);
+                            } else {
+                                cache_updated |= self.state.mark_doc_rewrap_settled_at_epoch(
+                                    channel_id, &doc_name, false, cur_epoch,
+                                );
+                            }
                         }
                         let hint_suffix = err
                             .body
