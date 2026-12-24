@@ -2077,8 +2077,8 @@ pub(crate) struct LoadedUnreadState {
 }
 
 /// Load `unread-state.json` safely, applying cold-start seeding ONLY from
-/// `watch-cursor.json.{following,groups}` (never from `mls-state.enc` fetch watermarks) when
-/// absent or corrupt.
+/// `watch-cursor.json.following` (never from `watch-cursor.json.groups` or `mls-state.enc` fetch
+/// watermarks) when absent or corrupt.
 pub(crate) fn load_unread_state(
     path: &Path,
     id: &UnreadStateIdentity,
