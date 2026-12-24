@@ -43432,16 +43432,6 @@
             },
             "description": "UNAUTHORIZED, INVALID_SIGNATURE, SESSION_EXPIRED"
           },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorBody"
-                }
-              }
-            },
-            "description": "ACCOUNT_SUSPENDED"
-          },
           "404": {
             "content": {
               "application/json": {
@@ -43516,7 +43506,6 @@
           "UNAUTHORIZED",
           "INVALID_SIGNATURE",
           "SESSION_EXPIRED",
-          "ACCOUNT_SUSPENDED",
           "NOT_FOUND",
           "CONFLICT",
           "RATE_LIMITED",
