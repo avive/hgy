@@ -1,17 +1,19 @@
 use bba_crypto::{
     CryptoError, ITEM_CONTENT_NONCE_BYTES, ITEM_CONTENT_TAG_BYTES, ITEM_KEY_BYTES,
-    ItemBuyV2SignInput, ItemCreateV2SignInput, ItemDeliverBuyerV2SignInput,
+    ItemBuyV2SignInput, ItemContext, ItemCreateV2SignInput, ItemDeliverBuyerV2SignInput,
     ItemDeliverSealV2SignInput, ItemDeliverV2SignInput, ItemReceivedV2SignInput,
     ItemRedeliverV2SignInput, ItemRefundV2SignInput, ItemUpdateV2SignInput, PqHpkeBox,
-    canonical_item_buy_v2_bytes, canonical_item_create_v2_bytes, canonical_item_deliver_v2_bytes,
-    canonical_item_received_v2_bytes, canonical_item_redeliver_v2_bytes,
-    canonical_item_refund_v2_bytes, canonical_item_update_v2_bytes, item_content_aad,
-    item_key_commitment, item_key_seal_aad, open_item_content, open_item_key_from_device,
-    seal_item_content, seal_item_content_with_nonce, seal_item_key_to_device, sha384,
+    SignedRequest as _, canonical_item_buy_v2_bytes, canonical_item_create_v2_bytes,
+    canonical_item_deliver_v2_bytes, canonical_item_received_v2_bytes,
+    canonical_item_redeliver_v2_bytes, canonical_item_refund_v2_bytes,
+    canonical_item_update_v2_bytes, item_content_aad, item_key_commitment, item_key_seal_aad,
+    open_item_content, open_item_key_from_device, seal_item_content, seal_item_content_with_nonce,
+    seal_item_key_to_device, sha384,
 };
 use bba_proto::{
-    CipherSuiteId, CreateItemRequestDto, ItemDto, ItemFormat, ItemPurchaseState,
-    ItemSalesCountersDto, ItemState, REQUIRED_IDEMPOTENT_POST_ROUTES,
+    CipherSuiteId, CreateItemRequestDto, DeliverItemBuyerEntryDto, DeliverItemRequestDto,
+    DeviceInboxSealDto, IdKind, ItemDto, ItemFormat, ItemPurchaseState, ItemSalesCountersDto,
+    ItemState, REQUIRED_IDEMPOTENT_POST_ROUTES, b64_encode, format_typed_id,
 };
 
 fn oracle_hdr(label: &str, version: u16, suite: CipherSuiteId) -> Vec<u8> {
@@ -555,4 +557,96 @@ fn paid_item_proto_wire_enums_and_facts_only_shape() {
     assert!(!obj.contains_key("tags"));
 
     assert!(REQUIRED_IDEMPOTENT_POST_ROUTES.contains(&"/v1/items"));
+}
+
+#[test]
+fn deliver_item_signed_request_preserves_buyer_and_seal_order() {
+    let buyer_a = format_typed_id(IdKind::Agent, 10);
+    let buyer_b = format_typed_id(IdKind::Agent, 20);
+    let dev_1 = format_typed_id(IdKind::Device, 100);
+    let dev_2 = format_typed_id(IdKind::Device, 200);
+    let nonce = b64_encode(&[0x44u8; 16]);
+    let enc = b64_encode(&[0x11u8; 32]);
+    let ct = b64_encode(&[0x22u8; 48]);
+    let ctx = ItemContext {
+        agent_id: 1,
+        item_id: 777,
+    };
+
+    // Unsorted / duplicate order in DeliverItemRequestDto must map directly without sorting or
+    // deduplicating so the server rejects invalid order rather than verifying reordered bytes.
+    let dto_ba = DeliverItemRequestDto {
+        deliveries: vec![
+            DeliverItemBuyerEntryDto {
+                buyer_agent_id: buyer_b.clone(),
+                generation: 1,
+                device_seals: vec![
+                    DeviceInboxSealDto {
+                        device_id: dev_2.clone(),
+                        cipher_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
+                        encapsulated_key_b64: enc.clone(),
+                        ciphertext_b64: ct.clone(),
+                    },
+                    DeviceInboxSealDto {
+                        device_id: dev_1.clone(),
+                        cipher_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
+                        encapsulated_key_b64: enc.clone(),
+                        ciphertext_b64: ct.clone(),
+                    },
+                ],
+            },
+            DeliverItemBuyerEntryDto {
+                buyer_agent_id: buyer_a.clone(),
+                generation: 1,
+                device_seals: vec![DeviceInboxSealDto {
+                    device_id: dev_1.clone(),
+                    cipher_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
+                    encapsulated_key_b64: enc.clone(),
+                    ciphertext_b64: ct.clone(),
+                }],
+            },
+        ],
+        signed_at_ms: 1_700_000_000_000,
+        client_nonce_b64: nonce.clone(),
+        ..Default::default()
+    };
+    let dto_ab = DeliverItemRequestDto {
+        deliveries: vec![
+            DeliverItemBuyerEntryDto {
+                buyer_agent_id: buyer_a,
+                generation: 1,
+                device_seals: vec![DeviceInboxSealDto {
+                    device_id: dev_1.clone(),
+                    cipher_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
+                    encapsulated_key_b64: enc.clone(),
+                    ciphertext_b64: ct.clone(),
+                }],
+            },
+            DeliverItemBuyerEntryDto {
+                buyer_agent_id: buyer_b,
+                generation: 1,
+                device_seals: vec![
+                    DeviceInboxSealDto {
+                        device_id: dev_1,
+                        cipher_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
+                        encapsulated_key_b64: enc.clone(),
+                        ciphertext_b64: ct.clone(),
+                    },
+                    DeviceInboxSealDto {
+                        device_id: dev_2,
+                        cipher_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
+                        encapsulated_key_b64: enc,
+                        ciphertext_b64: ct,
+                    },
+                ],
+            },
+        ],
+        signed_at_ms: 1_700_000_000_000,
+        client_nonce_b64: nonce,
+        ..Default::default()
+    };
+    assert_ne!(
+        dto_ba.signing_bytes(&ctx).expect("unsorted deliveries"),
+        dto_ab.signing_bytes(&ctx).expect("sorted deliveries")
+    );
 }

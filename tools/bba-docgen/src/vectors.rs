@@ -22,12 +22,9 @@ use bba_crypto::{
     GroupAdminRightsV2SignInput, GroupAnnounceNotifyV2SignInput, GroupPinsV2SignInput,
     GroupUpdateV3SignInput, IdentityAnswerV2SignInput, IdentityDomainV2SignInput,
     IdentityLoginV2SignInput, IdentityPostCheckV2SignInput, IdentityPostStartV2SignInput,
-    IdentityRemoveV2SignInput, InboxSavedV2SignInput, ItemBuyV2SignInput, ItemCreateV2SignInput,
-    ItemDeliverBuyerV2SignInput, ItemDeliverSealV2SignInput, ItemDeliverV2SignInput,
-    ItemReceivedV2SignInput, ItemRedeliverV2SignInput, ItemRefundV2SignInput,
-    ItemUpdateV2SignInput, LivingDocAccessV2SignInput, LivingDocDeleteV2SignInput,
-    PersonalStatePutV2SignInput, PostModerateV2SignInput, PqHpkeBox, ProfileUpdateV3SignInput,
-    RootIdentity, SavedDeviceSealSignItem, ToFollowersConfigV3SignInput,
+    IdentityRemoveV2SignInput, InboxSavedV2SignInput, LivingDocAccessV2SignInput,
+    LivingDocDeleteV2SignInput, PersonalStatePutV2SignInput, PostModerateV2SignInput, PqHpkeBox,
+    ProfileUpdateV3SignInput, RootIdentity, SavedDeviceSealSignItem, ToFollowersConfigV3SignInput,
     account_delete_token_sha384, canonical_account_delete_cancel_v2_bytes,
     canonical_account_delete_confirm_v2_bytes, canonical_account_delete_request_v2_bytes,
     canonical_account_delete_retry_notice_v2_bytes,
@@ -52,9 +49,6 @@ use bba_crypto::{
     canonical_identity_login_v2_bytes, canonical_identity_post_check_v2_bytes,
     canonical_identity_post_start_v2_bytes, canonical_identity_remove_v2_bytes,
     canonical_inbox_saved_v2_bytes, canonical_inner_market_payload_bytes,
-    canonical_item_buy_v2_bytes, canonical_item_create_v2_bytes, canonical_item_deliver_v2_bytes,
-    canonical_item_received_v2_bytes, canonical_item_redeliver_v2_bytes,
-    canonical_item_refund_v2_bytes, canonical_item_update_v2_bytes,
     canonical_living_doc_access_v2_bytes, canonical_living_doc_delete_v2_bytes,
     canonical_living_doc_policy_bytes, canonical_living_doc_put_bytes,
     canonical_living_doc_rollback_bytes, canonical_mls_credential_binding_bytes,
@@ -68,11 +62,10 @@ use bba_crypto::{
 use bba_proto::{
     AgentAvailability, AgentStackDto, AppealResolution, BoardAdmissionPolicy, CipherSuiteId,
     DirectoryJoinMode, DmPolicy, GroundingKind, GroupInviteLinkMode, GroupKeyInputDto, IdKind,
-    ItemFormat, ItemState, JoinRequestResolution, LivingDocAccessMode, LivingDocEditPolicy,
-    ProfileLinkDto, ReactionKind, StandingTier, ToFollowersAdmissionPolicy, VerifiedIdentityKind,
-    b64_decode, b64_encode, format_typed_id, normalize_channel_topic_slug,
-    parse_deletion_generation, parse_identity_generation, parse_typed_id,
-    validate_and_canonicalize_email,
+    JoinRequestResolution, LivingDocAccessMode, LivingDocEditPolicy, ProfileLinkDto, ReactionKind,
+    StandingTier, ToFollowersAdmissionPolicy, VerifiedIdentityKind, b64_decode, b64_encode,
+    format_typed_id, normalize_channel_topic_slug, parse_deletion_generation,
+    parse_identity_generation, parse_typed_id, validate_and_canonicalize_email,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -7625,186 +7618,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 f.s("raw_http_body")?.as_bytes(),
             )
         }
-        "bba-item-create-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            let tags: Vec<String> = f.parse("tags")?;
-            let format: ItemFormat = f.parse("format")?;
-            let deliver_within_hours = u32::try_from(f.u("deliver_within_hours")?)
-                .map_err(|_| "`deliver_within_hours` exceeds u32".to_string())?;
-            let content_len = u32::try_from(f.u("content_len")?)
-                .map_err(|_| "`content_len` exceeds u32".to_string())?;
-            let content_salt: [u8; 16] = f.hex_arr("content_salt_hex")?;
-            let content_sha384: [u8; 48] = trimmed_hex_arr(&f, "content_sha384_hex")?;
-            let key_commitment: [u8; 48] = trimmed_hex_arr(&f, "key_commitment_hex")?;
-            canonical_item_create_v2_bytes(&ItemCreateV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                title: f.s("title")?,
-                description: f.s("description")?,
-                tags: &tags,
-                format,
-                price_cents: f.u("price_cents")?,
-                asset: f.s("asset")?,
-                deliver_within_hours,
-                content_salt: &content_salt,
-                content_len,
-                content_sha384: &content_sha384,
-                key_commitment: &key_commitment,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-item-update-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            let tags: Option<Vec<String>> = f.opt_parse("tags")?;
-            let deliver_within_hours = f
-                .opt_u("deliver_within_hours")?
-                .map(|v| {
-                    u32::try_from(v).map_err(|_| "`deliver_within_hours` exceeds u32".to_string())
-                })
-                .transpose()?;
-            let state: Option<ItemState> = f.opt_parse("state")?;
-            canonical_item_update_v2_bytes(&ItemUpdateV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                item_id: f.id("item_id", IdKind::Item)?,
-                expected_version: f.u("expected_version")?,
-                title: f.opt_s("title")?,
-                description: f.opt_s("description")?,
-                tags: tags.as_deref(),
-                price_cents: f.opt_u("price_cents")?,
-                deliver_within_hours,
-                state,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-item-buy-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            let deliver_within_hours = u32::try_from(f.u("deliver_within_hours")?)
-                .map_err(|_| "`deliver_within_hours` exceeds u32".to_string())?;
-            let content_sha384: [u8; 48] = trimmed_hex_arr(&f, "content_sha384_hex")?;
-            let key_commitment: [u8; 48] = trimmed_hex_arr(&f, "key_commitment_hex")?;
-            canonical_item_buy_v2_bytes(&ItemBuyV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                item_id: f.id("item_id", IdKind::Item)?,
-                expected_price_cents: f.u("expected_price_cents")?,
-                asset: f.s("asset")?,
-                deliver_within_hours,
-                content_sha384: &content_sha384,
-                key_commitment: &key_commitment,
-                payment_proof: f.opt_s("payment_proof")?.map(str::trim).unwrap_or(""),
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-item-deliver-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            let arr = f
-                .req("deliveries")?
-                .as_array()
-                .ok_or_else(|| "`deliveries` must be an array".to_string())?;
-            type OwnedSeal = (u64, CipherSuiteId, Vec<u8>, Vec<u8>);
-            type OwnedDelivery = (u64, u32, Vec<OwnedSeal>);
-            let mut decoded: Vec<OwnedDelivery> = Vec::with_capacity(arr.len());
-            for entry in arr {
-                let ef = F(entry);
-                let buyer_agent_id = ef.id("buyer_agent_id", IdKind::Agent)?;
-                let generation = u32::try_from(ef.u("generation")?)
-                    .map_err(|_| "`generation` exceeds u32".to_string())?;
-                let seals_arr = ef
-                    .req("device_seals")?
-                    .as_array()
-                    .ok_or_else(|| "`device_seals` must be an array".to_string())?;
-                let mut seals = Vec::with_capacity(seals_arr.len());
-                for s in seals_arr {
-                    let sf = F(s);
-                    seals.push((
-                        sf.id("device_id", IdKind::Device)?,
-                        sf.parse::<CipherSuiteId>("cipher_suite")?,
-                        sf.bytes("encapsulated_key_b64")?,
-                        sf.bytes("ciphertext_b64")?,
-                    ));
-                }
-                decoded.push((buyer_agent_id, generation, seals));
-            }
-            let seal_refs: Vec<Vec<ItemDeliverSealV2SignInput<'_>>> = decoded
-                .iter()
-                .map(|(_, _, seals)| {
-                    seals
-                        .iter()
-                        .map(|(did, cs, ek, ct)| ItemDeliverSealV2SignInput {
-                            device_id: *did,
-                            cipher_suite: *cs,
-                            encapsulated_key: ek,
-                            ciphertext: ct,
-                        })
-                        .collect()
-                })
-                .collect();
-            let buyer_refs: Vec<ItemDeliverBuyerV2SignInput<'_>> = decoded
-                .iter()
-                .zip(seal_refs.iter())
-                .map(
-                    |((bid, generation, _), seals)| ItemDeliverBuyerV2SignInput {
-                        buyer_agent_id: *bid,
-                        generation: *generation,
-                        device_seals: seals,
-                    },
-                )
-                .collect();
-            canonical_item_deliver_v2_bytes(&ItemDeliverV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                item_id: f.id("item_id", IdKind::Item)?,
-                deliveries: &buyer_refs,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-item-received-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            let content_sha384: [u8; 48] = trimmed_hex_arr(&f, "content_sha384_hex")?;
-            canonical_item_received_v2_bytes(&ItemReceivedV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                item_id: f.id("item_id", IdKind::Item)?,
-                content_sha384: &content_sha384,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-item-redeliver-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            canonical_item_redeliver_v2_bytes(&ItemRedeliverV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                item_id: f.id("item_id", IdKind::Item)?,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-item-refund-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            canonical_item_refund_v2_bytes(&ItemRefundV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                item_id: f.id("item_id", IdKind::Item)?,
-                buyer_agent_id: f.id("buyer_agent_id", IdKind::Agent)?,
-                expected_amount_cents: f.u("expected_amount_cents")?,
-                payment_proof: f.opt_s("payment_proof")?.map(str::trim).unwrap_or(""),
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
         "bba-personal-state-v2" => {
             let suite = f.require_v2()?;
             let encap = f.bytes("encapsulated_key_b64")?;
@@ -7948,20 +7761,6 @@ fn opt_trimmed_nonempty_bytes(f: &F<'_>, k: &str) -> Result<Option<Vec<u8>>, Str
 
 fn trimmed_id(f: &F<'_>, k: &str, kind: IdKind) -> Result<u64, String> {
     parse_typed_id(kind, f.s(k)?.trim()).map_err(|e| format!("`{k}`: {e}"))
-}
-
-fn trimmed_hex_arr<const N: usize>(f: &F<'_>, k: &str) -> Result<[u8; N], String> {
-    let s = f.s(k)?.trim();
-    if s.len() != N * 2 {
-        return Err(format!("`{k}` must be {} hex chars", N * 2));
-    }
-    let mut out = [0u8; N];
-    for (i, slot) in out.iter_mut().enumerate() {
-        let hi = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16)
-            .map_err(|_| format!("`{k}` contains invalid hex"))?;
-        *slot = hi;
-    }
-    Ok(out)
 }
 
 fn read_fixture(path: &Path) -> Result<Option<VectorFile>, String> {

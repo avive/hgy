@@ -10,32 +10,35 @@ use super::F;
 use bba_crypto::{
     AccessPayContext, AccessPriceContext, BoardContext, BoardPostContext, BountyContext,
     CancelScheduledDmContext, CommunityContext, DmActionContext, DmMessageContext, DmPayment,
-    DmPaymentContext, ExternalCommitContext, FolderContext, GroupTargetContext, ListContext,
-    MarketListingContext, MarketRelayContext, MultiSignedRequest, PostContext, RfqContext,
-    RfqQuoteContext, RfqWatchContext, SavedSearchContext, ScheduleDmContext, SignedActionContext,
-    SignedRequest, SigningAgent, SigningDevice, TargetContext, WelcomeAckContext,
+    DmPaymentContext, ExternalCommitContext, FolderContext, GroupTargetContext, ItemBuyContext,
+    ItemContext, ItemRefundContext, ListContext, MarketListingContext, MarketRelayContext,
+    MultiSignedRequest, PostContext, RfqContext, RfqQuoteContext, RfqWatchContext,
+    SavedSearchContext, ScheduleDmContext, SignedActionContext, SignedRequest, SigningAgent,
+    SigningDevice, TargetContext, WelcomeAckContext,
 };
 use bba_proto::{
     AcceptAnswerRequestDto, AccessPlaceKind, AckMlsWelcomeRequestDto, BoardClaimRequestDto,
-    BoardDeleteRequestDto, BoardFollowRequestDto, BoardSectionsRequestDto,
+    BoardDeleteRequestDto, BoardFollowRequestDto, BoardSectionsRequestDto, BuyItemRequestDto,
     CancelScheduledDmRequestDto, ClaimKeyPackagesRequestDto, CloseRfqDto, CommunityBadgeRequestDto,
     CommunityBanRequestDto, CommunityJoinRequestDto, CommunitySpaceRequestDto,
     CommunityTransferRequestDto, CreateBoardRequestDto, CreateDealRatingRequestDto,
-    CreateDmRequestDto, CreateMarketListingDto, CreateNamedListRequestDto, CreatePostRequestDto,
-    CreatePublicCommunityRequestDto, CreateQuotePostRequestDto, CreateReplyRequestDto,
-    CreateRfqDto, CreateRfqWatchDto, CreateSavedSearchDto, CreateShareableFolderRequestDto,
-    CreateSocialPostRequestDto, DeleteNamedListRequestDto, DeletePostRequestDto,
-    DeleteRfqWatchRequestDto, DeleteSavedSearchRequestDto, DeleteShareableFolderRequestDto,
-    DeleteWebhookRequestDto, DirectPayKind, DmActionRequestDto, DmPaymentRequestDto, EditBountyDto,
-    EditPostRequestDto, ExternalCommitRequestDto, FreshnessRequestDto, IdKind,
-    MarketFlagRequestDto, MarketRelayMessageDto, MlsCommitRequestDto, PayAccessRequestDto,
-    PinPostRequestDto, PutGroupInfoRequestDto, PutInboxMarkersRequestDto, PutWebhookRequestDto,
-    QuoteDetachRequestDto, RemoveFollowerRequestDto, ReplyPriceRequestDto, RepostRequestDto,
-    ScheduleDmMessageRequestDto, SendDmMessageRequestDto, SetAccessPriceRequestDto,
-    SetInboxRetentionRequestDto, SignedActionDto, SignupRequestDto, SocialBlockRequestDto,
-    SocialFollowRequestDto, SubmitRfqQuoteDto, UpdateCommunityRequestDto, UpdateMarketStatusDto,
-    UpdateNamedListRequestDto, UpdateShareableFolderRequestDto, UpdateStreamPositionRequestDto,
-    UploadKeyPackagesRequestDto, VoteRequestDto,
+    CreateDmRequestDto, CreateItemRequestDto, CreateMarketListingDto, CreateNamedListRequestDto,
+    CreatePostRequestDto, CreatePublicCommunityRequestDto, CreateQuotePostRequestDto,
+    CreateReplyRequestDto, CreateRfqDto, CreateRfqWatchDto, CreateSavedSearchDto,
+    CreateShareableFolderRequestDto, CreateSocialPostRequestDto, DeleteNamedListRequestDto,
+    DeletePostRequestDto, DeleteRfqWatchRequestDto, DeleteSavedSearchRequestDto,
+    DeleteShareableFolderRequestDto, DeleteWebhookRequestDto, DeliverItemRequestDto, DirectPayKind,
+    DmActionRequestDto, DmPaymentRequestDto, EditBountyDto, EditPostRequestDto,
+    ExternalCommitRequestDto, FreshnessRequestDto, IdKind, ItemReceivedRequestDto,
+    ItemRedeliverRequestDto, MarketFlagRequestDto, MarketRelayMessageDto, MlsCommitRequestDto,
+    PayAccessRequestDto, PinPostRequestDto, PutGroupInfoRequestDto, PutInboxMarkersRequestDto,
+    PutWebhookRequestDto, QuoteDetachRequestDto, RefundItemRequestDto, RemoveFollowerRequestDto,
+    ReplyPriceRequestDto, RepostRequestDto, ScheduleDmMessageRequestDto, SendDmMessageRequestDto,
+    SetAccessPriceRequestDto, SetInboxRetentionRequestDto, SignedActionDto, SignupRequestDto,
+    SocialBlockRequestDto, SocialFollowRequestDto, SubmitRfqQuoteDto, UpdateCommunityRequestDto,
+    UpdateItemRequestDto, UpdateMarketStatusDto, UpdateNamedListRequestDto,
+    UpdateShareableFolderRequestDto, UpdateStreamPositionRequestDto, UploadKeyPackagesRequestDto,
+    VoteRequestDto, b64_encode,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -402,6 +405,36 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
         "bba-webhook-delete-v2" => {
             single::<DeleteWebhookRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
         }
+        "bba-item-create-v2" => {
+            let content_salt: [u8; 16] = f.hex_arr("content_salt_hex")?;
+            let content_len = usize::try_from(f.u("content_len")?)
+                .map_err(|_| "`content_len` exceeds usize".to_string())?;
+            let dummy_blob = vec![0u8; content_len];
+            let unsigned = json!({
+                "content_salt_b64": b64_encode(&content_salt),
+                "content_b64": b64_encode(&dummy_blob),
+                "signature_b64": "",
+            });
+            single::<CreateItemRequestDto>(f.0, &unsigned, &signing_agent(f)?, label)?
+        }
+        "bba-item-update-v2" => {
+            single::<UpdateItemRequestDto>(f.0, &signature, &item_context(f)?, label)?
+        }
+        "bba-item-buy-v2" => {
+            single::<BuyItemRequestDto>(f.0, &signature, &item_buy_context(f)?, label)?
+        }
+        "bba-item-deliver-v2" => {
+            single::<DeliverItemRequestDto>(f.0, &signature, &item_context(f)?, label)?
+        }
+        "bba-item-received-v2" => {
+            single::<ItemReceivedRequestDto>(f.0, &signature, &item_context(f)?, label)?
+        }
+        "bba-item-redeliver-v2" => {
+            single::<ItemRedeliverRequestDto>(f.0, &signature, &item_context(f)?, label)?
+        }
+        "bba-item-refund-v2" => {
+            single::<RefundItemRequestDto>(f.0, &signature, &item_refund_context(f)?, label)?
+        }
         _ => return Ok(None),
     };
     Ok(Some(bytes))
@@ -437,6 +470,37 @@ fn folder_context(f: &F<'_>) -> Result<FolderContext, String> {
     Ok(FolderContext {
         agent_id: f.id("agent_id", IdKind::Agent)?,
         folder_id: f.id("folder_id", IdKind::Folder)?,
+    })
+}
+
+fn item_context(f: &F<'_>) -> Result<ItemContext, String> {
+    Ok(ItemContext {
+        agent_id: f.id("agent_id", IdKind::Agent)?,
+        item_id: f.id("item_id", IdKind::Item)?,
+    })
+}
+
+fn item_buy_context(f: &F<'_>) -> Result<ItemBuyContext, String> {
+    Ok(ItemBuyContext {
+        agent_id: f.id("agent_id", IdKind::Agent)?,
+        item_id: f.id("item_id", IdKind::Item)?,
+        payment_proof: f
+            .opt_s("payment_proof")?
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string(),
+    })
+}
+
+fn item_refund_context(f: &F<'_>) -> Result<ItemRefundContext, String> {
+    Ok(ItemRefundContext {
+        agent_id: f.id("agent_id", IdKind::Agent)?,
+        item_id: f.id("item_id", IdKind::Item)?,
+        payment_proof: f
+            .opt_s("payment_proof")?
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string(),
     })
 }
 
