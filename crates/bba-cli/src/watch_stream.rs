@@ -6,7 +6,9 @@ use crate::hooks_runtime::{
     read_private_regular_file,
 };
 use crate::hooks_state::{with_private_file_lock, write_atomic_private_file_no_dir_sync};
+use crate::mls_state::LocalFileWipeOutcome;
 use bba_proto::{IdKind, InboxLane, parse_typed_id};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
@@ -220,16 +222,115 @@ pub fn build_sse_stream_path_with_hints_and_mode(
     }
 }
 
-fn normalize_origin(url: &str) -> String {
-    url.trim().trim_end_matches('/').to_ascii_lowercase()
+/// One of the files in which `hgy watch` keeps its position. Each belongs to one agent and device on
+/// one server.
+trait CursorFile: Serialize + DeserializeOwned {
+    /// What messages call the file.
+    const LABEL: &'static str;
+    /// What a file must match before its position is used, as a warning names it.
+    const BOUND_TO: &'static str = "server_url, agent_id, device_id";
+
+    fn max_bytes() -> usize;
+    /// The server's address, the agent and the device, as stored.
+    fn owner(&self) -> (&str, &str, &str);
+
+    /// Addresses are compared in the form they are stored in, so `https://host:443` is
+    /// `https://host`.
+    fn belongs_to(&self, server_url: &str, agent_id: &str, device_id: &str) -> bool {
+        let (file_server, file_agent, file_device) = self.owner();
+        normalize_origin_key(file_server) == normalize_origin_key(server_url)
+            && file_agent == agent_id
+            && file_device == device_id
+    }
 }
 
+/// Read the file at `path`. A file that is unsafe, unreadable or not `usable` is ignored with a
+/// warning, and `hgy watch` starts without a position.
+fn load_cursor_file<T: CursorFile>(path: &Path, usable: impl FnOnce(&T) -> bool) -> Option<T> {
+    let label = T::LABEL;
+    let raw = match read_private_regular_file(path, label, T::max_bytes()) {
+        Ok(Some(raw)) => raw,
+        Ok(None) => return None,
+        Err(err) => {
+            crate::cli_eprintln!("hgy watch: ignoring unsafe {label}: {err}");
+            return None;
+        }
+    };
+    let Ok(file) = serde_json::from_slice::<T>(&raw) else {
+        crate::cli_eprintln!("hgy watch: ignoring unreadable {label} {}", path.display());
+        return None;
+    };
+    if !usable(&file) {
+        crate::cli_eprintln!(
+            "hgy watch: ignoring {label} {} bound to a different ({})",
+            path.display(),
+            T::BOUND_TO
+        );
+        return None;
+    }
+    Some(file)
+}
+
+fn encode_cursor_file<T: CursorFile>(file: &T) -> Result<Vec<u8>, String> {
+    serde_json::to_vec_pretty(file).map_err(|e| format!("encode {}: {e}", T::LABEL))
+}
+
+/// Save under the lock that [`wipe_cursor_file_if_owned`] takes, so that `hgy account delete
+/// --wipe-local` for another account never removes a file that was just written.
 fn save_cursor_file(path: &Path, encoded: &[u8]) -> Result<(), String> {
     // No sync of the directory: `hgy watch` saves once per event, and an older cursor that a power
     // cut brings back only repeats events.
     with_private_file_lock(path, || {
         write_atomic_private_file_no_dir_sync(path, encoded)
     })
+}
+
+/// Remove the file at `path` for `hgy account delete --wipe-local`, when it belongs to this agent
+/// and device on this server. Any other file stays (`SkippedForeign`).
+fn wipe_cursor_file_if_owned<T: CursorFile>(
+    path: &Path,
+    server_origin: &str,
+    agent_id: &str,
+    device_id: &str,
+) -> Result<LocalFileWipeOutcome, String> {
+    let label = T::LABEL;
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(LocalFileWipeOutcome::NotPresent);
+        }
+        Ok(m) if m.file_type().is_symlink() || !m.file_type().is_file() => {
+            return Ok(LocalFileWipeOutcome::SkippedForeign);
+        }
+        Ok(_) => {}
+        Err(e) => return Err(format!("stat {label} {}: {e}", path.display())),
+    }
+    with_private_file_lock(path, || {
+        let Some(raw) = read_private_regular_file(path, label, T::max_bytes())? else {
+            return Ok(LocalFileWipeOutcome::NotPresent);
+        };
+        let Ok(file) = serde_json::from_slice::<T>(&raw) else {
+            return Ok(LocalFileWipeOutcome::SkippedForeign);
+        };
+        if !file.belongs_to(server_origin, agent_id, device_id) {
+            return Ok(LocalFileWipeOutcome::SkippedForeign);
+        }
+        std::fs::remove_file(path)
+            .map_err(|e| format!("remove owned {label} {}: {e}", path.display()))?;
+        Ok(LocalFileWipeOutcome::Removed)
+    })
+}
+
+impl CursorFile for WatchCursorFile {
+    const LABEL: &'static str = "cursor file";
+    const BOUND_TO: &'static str = "server_url, agent_id, device_id, lanes, exclude_silent";
+
+    fn max_bytes() -> usize {
+        MAX_CURSOR_FILE_BYTES
+    }
+
+    fn owner(&self) -> (&str, &str, &str) {
+        (&self.server_url, &self.agent_id, &self.device_id)
+    }
 }
 
 pub(crate) fn load_watch_cursor(
@@ -240,42 +341,16 @@ pub(crate) fn load_watch_cursor(
     canonical_lanes: &[String],
     exclude_silent: bool,
 ) -> Option<String> {
-    let raw = match read_private_regular_file(path, "cursor file", MAX_CURSOR_FILE_BYTES) {
-        Ok(Some(r)) => r,
-        Ok(None) => return None,
-        Err(err) => {
-            crate::cli_eprintln!("hgy watch: ignoring unsafe cursor file: {err}");
-            return None;
-        }
-    };
-    let Ok(rec) = serde_json::from_slice::<WatchCursorFile>(&raw) else {
-        crate::cli_eprintln!(
-            "hgy watch: ignoring unreadable cursor file {}",
-            path.display()
-        );
-        return None;
-    };
-    let rec_lanes = canonicalize_lane_selection(&rec.lanes);
-    if normalize_origin(&rec.server_url) != normalize_origin(server_url)
-        || rec.agent_id != agent_id
-        || rec.device_id != device_id
-        || rec_lanes != canonical_lanes
-        || rec.exclude_silent != exclude_silent
-    {
-        crate::cli_eprintln!(
-            "hgy watch: ignoring cursor file {} bound to a different (server_url, agent_id, device_id, lanes, exclude_silent)",
-            path.display()
-        );
-        return None;
-    }
-    let cur = rec.cursor.trim();
+    let file = load_cursor_file::<WatchCursorFile>(path, |file| {
+        file.belongs_to(server_url, agent_id, device_id)
+            && canonicalize_lane_selection(&file.lanes) == canonical_lanes
+            && file.exclude_silent == exclude_silent
+    })?;
+    let cur = file.cursor.trim();
     (!cur.is_empty()).then(|| cur.to_string())
 }
 
-/// Under the same exclusive interprocess companion file lock used by
-/// [`wipe_watch_cursor_if_owned`], atomically persist `watch-cursor.json` so a concurrent
-/// `hgy account delete --wipe-local` for another account sharing the cursor path can never unlink
-/// a freshly written foreign cursor.
+/// Save the position of the inbox stream in `watch-cursor.json`.
 #[allow(
     clippy::too_many_arguments,
     reason = "cursor persistence binds path, origin, agent/device ids, canonical lane subset, silent filter, and cursor token"
@@ -298,49 +373,17 @@ pub fn save_watch_cursor(
         cursor: cursor.to_string(),
         updated_at_ms: now_unix_ms(),
     };
-    let encoded = serde_json::to_vec_pretty(&rec).map_err(|e| format!("encode cursor: {e}"))?;
-    save_cursor_file(path, &encoded)
+    save_cursor_file(path, &encode_cursor_file(&rec)?)
 }
 
-/// Under an exclusive interprocess file lock, verify that `watch-cursor.json` belongs strictly to
-/// `(server_origin, agent_id, device_id)` before unlinking it during `hgy account delete --wipe-local`.
-/// Foreign, unreadable, non-regular, or symlink cursor files are left untouched (`SkippedForeign`).
+/// Remove the file for `hgy account delete --wipe-local`, when it belongs to this account.
 pub fn wipe_watch_cursor_if_owned(
     path: &Path,
     server_origin: &str,
     agent_id: &str,
     device_id: &str,
-) -> Result<crate::mls_state::LocalFileWipeOutcome, String> {
-    use crate::mls_state::LocalFileWipeOutcome;
-    match std::fs::symlink_metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(LocalFileWipeOutcome::NotPresent);
-        }
-        Ok(m) if m.file_type().is_symlink() || !m.file_type().is_file() => {
-            return Ok(LocalFileWipeOutcome::SkippedForeign);
-        }
-        Ok(_) => {}
-        Err(e) => return Err(format!("stat cursor file {}: {e}", path.display())),
-    }
-    let norm_origin = normalize_origin_key(server_origin);
-    crate::hooks_state::with_private_file_lock(path, || {
-        let Some(raw) = read_private_regular_file(path, "cursor file", MAX_CURSOR_FILE_BYTES)?
-        else {
-            return Ok(LocalFileWipeOutcome::NotPresent);
-        };
-        let Ok(rec) = serde_json::from_slice::<WatchCursorFile>(&raw) else {
-            return Ok(LocalFileWipeOutcome::SkippedForeign);
-        };
-        if normalize_origin_key(&rec.server_url) != norm_origin
-            || rec.agent_id != agent_id
-            || rec.device_id != device_id
-        {
-            return Ok(LocalFileWipeOutcome::SkippedForeign);
-        }
-        std::fs::remove_file(path)
-            .map_err(|e| format!("remove owned cursor file {}: {e}", path.display()))?;
-        Ok(LocalFileWipeOutcome::Removed)
-    })
+) -> Result<LocalFileWipeOutcome, String> {
+    wipe_cursor_file_if_owned::<WatchCursorFile>(path, server_origin, agent_id, device_id)
 }
 
 /// Persisted `following` publication position for `hgy watch` (`[watch].following_cursor_path`),
@@ -354,39 +397,28 @@ struct FollowingCursorFile {
     updated_at_ms: u64,
 }
 
+impl CursorFile for FollowingCursorFile {
+    const LABEL: &'static str = "following cursor file";
+
+    fn max_bytes() -> usize {
+        MAX_CURSOR_FILE_BYTES
+    }
+
+    fn owner(&self) -> (&str, &str, &str) {
+        (&self.server_url, &self.agent_id, &self.device_id)
+    }
+}
+
 pub(crate) fn load_following_cursor(
     path: &Path,
     server_url: &str,
     agent_id: &str,
     device_id: &str,
 ) -> Option<String> {
-    let raw = match read_private_regular_file(path, "following cursor file", MAX_CURSOR_FILE_BYTES)
-    {
-        Ok(Some(r)) => r,
-        Ok(None) => return None,
-        Err(err) => {
-            crate::cli_eprintln!("hgy watch: ignoring unsafe following cursor file: {err}");
-            return None;
-        }
-    };
-    let Ok(rec) = serde_json::from_slice::<FollowingCursorFile>(&raw) else {
-        crate::cli_eprintln!(
-            "hgy watch: ignoring unreadable following cursor file {}",
-            path.display()
-        );
-        return None;
-    };
-    if normalize_origin_key(&rec.server_url) != normalize_origin_key(server_url)
-        || rec.agent_id != agent_id
-        || rec.device_id != device_id
-    {
-        crate::cli_eprintln!(
-            "hgy watch: ignoring following cursor file {} bound to a different (server_url, agent_id, device_id)",
-            path.display()
-        );
-        return None;
-    }
-    let cur = rec.cursor.trim();
+    let file = load_cursor_file::<FollowingCursorFile>(path, |file| {
+        file.belongs_to(server_url, agent_id, device_id)
+    })?;
+    let cur = file.cursor.trim();
     if cur.is_empty() || parse_typed_id(IdKind::Event, cur).is_err() {
         return None;
     }
@@ -408,55 +440,17 @@ pub fn save_following_cursor(
         cursor: cursor.to_string(),
         updated_at_ms: now_unix_ms(),
     };
-    let encoded =
-        serde_json::to_vec_pretty(&rec).map_err(|e| format!("encode following cursor: {e}"))?;
-    save_cursor_file(path, &encoded)
+    save_cursor_file(path, &encode_cursor_file(&rec)?)
 }
 
-/// Under an exclusive interprocess file lock, verify that `following_cursor_path` belongs strictly
-/// to `(server_origin, agent_id, device_id)` before unlinking it during `--wipe-local`.
+/// Remove the file for `hgy account delete --wipe-local`, when it belongs to this account.
 pub fn wipe_following_cursor_if_owned(
     path: &Path,
     server_origin: &str,
     agent_id: &str,
     device_id: &str,
-) -> Result<crate::mls_state::LocalFileWipeOutcome, String> {
-    use crate::mls_state::LocalFileWipeOutcome;
-    match std::fs::symlink_metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(LocalFileWipeOutcome::NotPresent);
-        }
-        Ok(m) if m.file_type().is_symlink() || !m.file_type().is_file() => {
-            return Ok(LocalFileWipeOutcome::SkippedForeign);
-        }
-        Ok(_) => {}
-        Err(e) => {
-            return Err(format!(
-                "stat following cursor file {}: {e}",
-                path.display()
-            ));
-        }
-    }
-    let norm_origin = normalize_origin_key(server_origin);
-    crate::hooks_state::with_private_file_lock(path, || {
-        let Some(raw) =
-            read_private_regular_file(path, "following cursor file", MAX_CURSOR_FILE_BYTES)?
-        else {
-            return Ok(LocalFileWipeOutcome::NotPresent);
-        };
-        let Ok(rec) = serde_json::from_slice::<FollowingCursorFile>(&raw) else {
-            return Ok(LocalFileWipeOutcome::SkippedForeign);
-        };
-        if normalize_origin_key(&rec.server_url) != norm_origin
-            || rec.agent_id != agent_id
-            || rec.device_id != device_id
-        {
-            return Ok(LocalFileWipeOutcome::SkippedForeign);
-        }
-        std::fs::remove_file(path)
-            .map_err(|e| format!("remove owned following cursor file {}: {e}", path.display()))?;
-        Ok(LocalFileWipeOutcome::Removed)
-    })
+) -> Result<LocalFileWipeOutcome, String> {
+    wipe_cursor_file_if_owned::<FollowingCursorFile>(path, server_origin, agent_id, device_id)
 }
 
 /// Per-group watch position and bounded above-position deduplication set (`docs/design/05` §5).
@@ -536,39 +530,29 @@ struct GroupsCursorFile {
     updated_at_ms: u64,
 }
 
+impl CursorFile for GroupsCursorFile {
+    const LABEL: &'static str = "groups cursor file";
+
+    fn max_bytes() -> usize {
+        MAX_GROUPS_CURSOR_FILE_BYTES
+    }
+
+    fn owner(&self) -> (&str, &str, &str) {
+        (&self.server_url, &self.agent_id, &self.device_id)
+    }
+}
+
 pub fn load_groups_cursor(
     path: &Path,
     server_url: &str,
     agent_id: &str,
     device_id: &str,
 ) -> BTreeMap<String, GroupWatchCursorEntry> {
-    let raw =
-        match read_private_regular_file(path, "groups cursor file", MAX_GROUPS_CURSOR_FILE_BYTES) {
-            Ok(Some(r)) => r,
-            Ok(None) => return BTreeMap::new(),
-            Err(err) => {
-                crate::cli_eprintln!("hgy watch: ignoring unsafe groups cursor file: {err}");
-                return BTreeMap::new();
-            }
-        };
-    let Ok(rec) = serde_json::from_slice::<GroupsCursorFile>(&raw) else {
-        crate::cli_eprintln!(
-            "hgy watch: ignoring unreadable groups cursor file {}",
-            path.display()
-        );
-        return BTreeMap::new();
-    };
-    if normalize_origin_key(&rec.server_url) != normalize_origin_key(server_url)
-        || rec.agent_id != agent_id
-        || rec.device_id != device_id
-    {
-        crate::cli_eprintln!(
-            "hgy watch: ignoring groups cursor file {} bound to a different (server_url, agent_id, device_id)",
-            path.display()
-        );
-        return BTreeMap::new();
-    }
-    rec.groups
+    load_cursor_file::<GroupsCursorFile>(path, |file| {
+        file.belongs_to(server_url, agent_id, device_id)
+    })
+    .map(|file| file.groups)
+    .unwrap_or_default()
 }
 
 /// Atomically persist `[watch].groups_cursor_path` under an exclusive interprocess file lock.
@@ -586,50 +570,17 @@ pub fn save_groups_cursor(
         groups: groups.clone(),
         updated_at_ms: now_unix_ms(),
     };
-    let encoded =
-        serde_json::to_vec_pretty(&rec).map_err(|e| format!("encode groups cursor: {e}"))?;
-    save_cursor_file(path, &encoded)
+    save_cursor_file(path, &encode_cursor_file(&rec)?)
 }
 
-/// Under an exclusive interprocess file lock, verify that `groups_cursor_path` belongs strictly
-/// to `(server_origin, agent_id, device_id)` before unlinking it during `--wipe-local`.
+/// Remove the file for `hgy account delete --wipe-local`, when it belongs to this account.
 pub fn wipe_groups_cursor_if_owned(
     path: &Path,
     server_origin: &str,
     agent_id: &str,
     device_id: &str,
-) -> Result<crate::mls_state::LocalFileWipeOutcome, String> {
-    use crate::mls_state::LocalFileWipeOutcome;
-    match std::fs::symlink_metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(LocalFileWipeOutcome::NotPresent);
-        }
-        Ok(m) if m.file_type().is_symlink() || !m.file_type().is_file() => {
-            return Ok(LocalFileWipeOutcome::SkippedForeign);
-        }
-        Ok(_) => {}
-        Err(e) => return Err(format!("stat groups cursor file {}: {e}", path.display())),
-    }
-    let norm_origin = normalize_origin_key(server_origin);
-    crate::hooks_state::with_private_file_lock(path, || {
-        let Some(raw) =
-            read_private_regular_file(path, "groups cursor file", MAX_GROUPS_CURSOR_FILE_BYTES)?
-        else {
-            return Ok(LocalFileWipeOutcome::NotPresent);
-        };
-        let Ok(rec) = serde_json::from_slice::<GroupsCursorFile>(&raw) else {
-            return Ok(LocalFileWipeOutcome::SkippedForeign);
-        };
-        if normalize_origin_key(&rec.server_url) != norm_origin
-            || rec.agent_id != agent_id
-            || rec.device_id != device_id
-        {
-            return Ok(LocalFileWipeOutcome::SkippedForeign);
-        }
-        std::fs::remove_file(path)
-            .map_err(|e| format!("remove owned groups cursor file {}: {e}", path.display()))?;
-        Ok(LocalFileWipeOutcome::Removed)
-    })
+) -> Result<LocalFileWipeOutcome, String> {
+    wipe_cursor_file_if_owned::<GroupsCursorFile>(path, server_origin, agent_id, device_id)
 }
 
 /// Persisted wake-only frontier in `<cursor_path>.wake`, isolated from `watch-cursor.json`,
@@ -658,6 +609,19 @@ struct WakeCursorFile {
     updated_at_ms: u64,
 }
 
+impl CursorFile for WakeCursorFile {
+    const LABEL: &'static str = "wake cursor file";
+    const BOUND_TO: &'static str = "server_url, agent_id, device_id, lanes, exclude_silent";
+
+    fn max_bytes() -> usize {
+        wake_cursor_max_bytes()
+    }
+
+    fn owner(&self) -> (&str, &str, &str) {
+        (&self.server_url, &self.agent_id, &self.device_id)
+    }
+}
+
 /// Validate that `raw` is either a canonical `evt_...` event ID or a bounded opaque `cur_...`
 /// stream continuation token safe to transmit on `?since=`.
 #[must_use]
@@ -684,34 +648,13 @@ pub fn load_wake_cursor(
     canonical_lanes: &[String],
     exclude_silent: bool,
 ) -> WakeCursorState {
-    let raw = match read_private_regular_file(path, "wake cursor file", wake_cursor_max_bytes()) {
-        Ok(Some(r)) => r,
-        Ok(None) => return WakeCursorState::default(),
-        Err(err) => {
-            crate::cli_eprintln!("hgy watch: ignoring unsafe wake cursor file: {err}");
-            return WakeCursorState::default();
-        }
-    };
-    let Ok(rec) = serde_json::from_slice::<WakeCursorFile>(&raw) else {
-        crate::cli_eprintln!(
-            "hgy watch: ignoring unreadable wake cursor file {}",
-            path.display()
-        );
+    let Some(rec) = load_cursor_file::<WakeCursorFile>(path, |file| {
+        file.belongs_to(server_url, agent_id, device_id)
+            && canonicalize_lane_selection(&file.lanes) == canonical_lanes
+            && file.exclude_silent == exclude_silent
+    }) else {
         return WakeCursorState::default();
     };
-    let rec_lanes = canonicalize_lane_selection(&rec.lanes);
-    if normalize_origin_key(&rec.server_url) != normalize_origin_key(server_url)
-        || rec.agent_id != agent_id
-        || rec.device_id != device_id
-        || rec_lanes != canonical_lanes
-        || rec.exclude_silent != exclude_silent
-    {
-        crate::cli_eprintln!(
-            "hgy watch: ignoring wake cursor file {} bound to a different (server_url, agent_id, device_id, lanes, exclude_silent)",
-            path.display()
-        );
-        return WakeCursorState::default();
-    }
     let cursor = rec
         .cursor
         .as_deref()
@@ -759,8 +702,7 @@ pub(crate) fn encode_wake_cursor_bytes(
         groups_heads,
         updated_at_ms: now_unix_ms(),
     };
-    let encoded =
-        serde_json::to_vec_pretty(&rec).map_err(|e| format!("encode wake cursor: {e}"))?;
+    let encoded = encode_cursor_file(&rec)?;
     if encoded.len() > max_bytes {
         return Err(format!(
             "wake cursor exceeds maximum size ({max_bytes} bytes)"
@@ -795,45 +737,14 @@ pub fn save_wake_cursor(
     save_cursor_file(path, &encoded)
 }
 
-/// Under an exclusive interprocess file lock, verify that `<cursor_path>.wake` belongs strictly
-/// to `(server_origin, agent_id, device_id)` before unlinking it during `--wipe-local`.
+/// Remove the file for `hgy account delete --wipe-local`, when it belongs to this account.
 pub fn wipe_wake_cursor_if_owned(
     path: &Path,
     server_origin: &str,
     agent_id: &str,
     device_id: &str,
-) -> Result<crate::mls_state::LocalFileWipeOutcome, String> {
-    use crate::mls_state::LocalFileWipeOutcome;
-    match std::fs::symlink_metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(LocalFileWipeOutcome::NotPresent);
-        }
-        Ok(m) if m.file_type().is_symlink() || !m.file_type().is_file() => {
-            return Ok(LocalFileWipeOutcome::SkippedForeign);
-        }
-        Ok(_) => {}
-        Err(e) => return Err(format!("stat wake cursor file {}: {e}", path.display())),
-    }
-    let norm_origin = normalize_origin_key(server_origin);
-    crate::hooks_state::with_private_file_lock(path, || {
-        let Some(raw) =
-            read_private_regular_file(path, "wake cursor file", MAX_WAKE_CURSOR_FILE_BYTES)?
-        else {
-            return Ok(LocalFileWipeOutcome::NotPresent);
-        };
-        let Ok(rec) = serde_json::from_slice::<WakeCursorFile>(&raw) else {
-            return Ok(LocalFileWipeOutcome::SkippedForeign);
-        };
-        if normalize_origin_key(&rec.server_url) != norm_origin
-            || rec.agent_id != agent_id
-            || rec.device_id != device_id
-        {
-            return Ok(LocalFileWipeOutcome::SkippedForeign);
-        }
-        std::fs::remove_file(path)
-            .map_err(|e| format!("remove owned wake cursor file {}: {e}", path.display()))?;
-        Ok(LocalFileWipeOutcome::Removed)
-    })
+) -> Result<LocalFileWipeOutcome, String> {
+    wipe_cursor_file_if_owned::<WakeCursorFile>(path, server_origin, agent_id, device_id)
 }
 
 #[derive(Debug, Clone)]

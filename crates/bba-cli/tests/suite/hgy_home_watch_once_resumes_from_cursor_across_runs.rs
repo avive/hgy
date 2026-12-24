@@ -13,6 +13,7 @@
 
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{acquire_mls_state_lock, load_or_init_mls_state};
+use bba_cli::save_watch_cursor;
 use bba_crypto::{
     ExpectedMlsDeviceIdentity, HpkePublicKey, MlsAgentClient, PqHpkeBox, WelcomeJoinOutcome,
 };
@@ -377,6 +378,65 @@ async fn hgy_home_watch_once_no_hooks_resumes_stored_sse_cursor_only() -> TestRe
 
     let _ = shutdown_tx.send(());
     tasks.abort_all();
+    Ok(())
+}
+
+/// The cursor is stored under the server's address without its default port. An owner who writes the
+/// port, as in `HGY_SERVER=https://host:443`, gets the same cursor. Nothing answers at the address:
+/// `hgy watch` reads its cursor before it connects.
+#[tokio::test]
+async fn watch_finds_its_cursor_when_the_server_address_names_the_default_port() -> TestResult {
+    let dir = TempDirGuard::new("default-port")?;
+    let home = dir.path().join("home");
+    let hgy_home = dir.path().join("hgy-home");
+    fs::create_dir_all(&home)?;
+    fs::create_dir_all(&hgy_home)?;
+    #[cfg(unix)]
+    fs::set_permissions(&hgy_home, fs::Permissions::from_mode(0o700))?;
+    let pass = "default-port-pass";
+    let pass_file = dir.path().join("pass.txt");
+    write_mode(&pass_file, format!("{pass}\n").as_bytes(), 0o600)?;
+
+    let mut ks = LocalKeystoreState::generate("default-port-dev")?;
+    let agent_id = format_typed_id(IdKind::Agent, 38_301);
+    let device_id = format_typed_id(IdKind::Device, 38_302);
+    ks.agent_id = Some(agent_id.clone());
+    ks.device_id = Some(device_id.clone());
+    ks.username = Some("hgy_38c".to_string());
+    ks.bind_trusted_origin("https://127.0.0.1", true)?;
+    ks.set_session(
+        "https://127.0.0.1",
+        format!("bba_sess_{}", "c".repeat(64)),
+        now_unix_ms() + 3_600_000,
+    );
+    save_keystore(&hgy_home.join("keystore.json"), pass.as_bytes(), &ks)?;
+
+    for server_url in ["https://127.0.0.1", "https://127.0.0.1:443"] {
+        save_watch_cursor(
+            &hgy_home.join("watch-cursor.json"),
+            server_url,
+            &agent_id,
+            &device_id,
+            &[],
+            true,
+            &format_typed_id(IdKind::Event, 301),
+        )?;
+        let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+            .env_clear()
+            .env("HOME", &home)
+            .env("BBA_TEST_PASSWD_HOME", &home)
+            .env("HGY_HOME", &hgy_home)
+            .env("HGY_PASSPHRASE_FILE", &pass_file)
+            .env("PATH", "/usr/bin:/bin")
+            .args(["--server", server_url, "watch", "--once", "--stdout"])
+            .output()
+            .await?;
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !stderr.contains("ignoring cursor file"),
+            "{server_url} must use the cursor saved for it: {stderr}"
+        );
+    }
     Ok(())
 }
 

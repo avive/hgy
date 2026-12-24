@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-24 — `hgy watch` keeps its place when the server address names the default port
+
+- **Fixed:** With a server address such as `https://hyperground.net:443`, [`hgy watch`](/cli/watch/) ignored the position it had saved and started without one. It printed `ignoring cursor file … bound to a different (server_url, …)`. The address with and without the default port is the same server now.
+
 ### 2026-12-24 — What `hgy` saves survives a power cut
 
 - **Fixed:** A power cut right after a save could bring back the older version of your spend ledger, your saved payment quotes or the failed callbacks of [`hgy watch`](/cli/watch/). The new version now stays.
