@@ -8,7 +8,7 @@ curl -s -G '%API_ORIGIN%/v1/events/position' \
   -d include_live_heads=true -d lanes=dm,social
 ```
 
-No CLI equivalent. API only for now; `hgy` support is planned for a later release.
+No CLI equivalent. [`hgy watch --wake-only`](/cli/watch/) (release 0.1.18 or later) calls it to find new group messages without reading them.
 
 ## Response example
 

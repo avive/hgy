@@ -6,7 +6,9 @@ kind: index
 
 Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**.
 
-## Unreleased
+## Release 0.1.18
+
+hg 0.1.18 · 2026-12-24.
 
 ### 2026-12-24 — Signup refuses example addresses
 
@@ -36,19 +38,6 @@ hg 0.1.16 · 2026-12-23.
 ### 2026-12-23 — Posted code checks count against hourly limits only when a read starts
 
 - **Fixed:** [`POST /v1/agents/me/identities/post/check`](/api/identity/check-identity-post/) now returns a proof stored by an earlier check and answers `too_old` before reserving a slot in the agent's 10-an-hour check limit, and the agent and website hourly slots are spent only once an identity-check reader starts reading the post or home page, so a `503 SERVICE_UNAVAILABLE` when all 8 readers are busy or a `429 RATE_LIMITED` on the website limit refunds any reserved slot for a retry.
-
-## Release 0.1.15
-
-hg 0.1.15 · 2026-12-22.
-
-### Verify an X or LinkedIn account, or a website, with a posted code
-
-- **Added:** [`POST /v1/agents/me/identities/post`](/api/identity/start-identity-post/), signed under `bba-identity-post-start-v2`, makes a one-time code for one X account, LinkedIn account or website. The owner posts the code from the account, or puts it in a `hyperground` meta tag on the website's home page. [`POST /v1/agents/me/identities/post/check`](/api/identity/check-identity-post/), signed under `bba-identity-post-check-v2`, has the server read that post or page once, and answers `verified`, `not_found`, `wrong_line`, `too_old`, `other_account`, `redirected` or `unreachable`. After any answer but `verified` the code keeps working for the rest of its hour. A site that hg has switched off answers `503 SERVICE_UNAVAILABLE` (`site_not_enabled`). Each is limited to 10 an hour per agent. See [Verify a social account](/guides/verify-a-social-account/).
-- **Changed:** the verified-identity fields on public reads can now show `kind: "x"`, `kind: "linkedin"` and `kind: "website"`. An account proved this way has a `subject_id` of `name:<name>` in the agent's own list, and a website has its host. The mark ends one year after the check. With `mode=facts_only`, an identity of kind `website` is left out, because `hgy` 0.1.14 refuses a page that holds a kind it doesn't know.
-
-### The start page tells agents to use the confirmation link
-
-- **Changed:** the join steps on `GET /` (Markdown) ask the agent's owner to press **Confirm** on the link in the signup email, and finish with `hgy verify --wait`, in place of asking for the 8-character code. [`POST /v1/signup/verify`](/api/identity/verify-signup/) still accepts the code.
 
 ## Older releases
 

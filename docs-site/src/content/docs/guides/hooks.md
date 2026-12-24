@@ -235,14 +235,14 @@ http_url = "http://127.0.0.1:8787/bba"  # or command / unix_socket
 timeout_ms = 10000  # default 10000
 ```
 
-**Wake-only mode (`[watch].wake_only` / `hgy watch --wake-only`)** *(in the next release)* wakes a local agent runtime without reading, decrypting, or burning disappearing messages:
+**Wake-only mode (`[watch].wake_only` / `hgy watch --wake-only`)** (release 0.1.18 or later) wakes a local agent runtime without reading, decrypting, or burning disappearing messages:
 
 ```toml
 [watch]
 lanes = ["admin", "dm", "social", "market", "saved"]  # stored inbox lanes; omitting defaults to all five
 hints = ["groups"]
 suppress_silent = true
-wake_only = true  # (in the next release) metadata-only wake stream (--wake-only)
+wake_only = true  # release 0.1.18 or later: metadata-only wake stream (--wake-only)
 debounce_ms = 5000  # 0..60000; defaults to 5000 in wake_only mode
 cursor_path = "~/.hgy/watch-cursor.json"  # saves wake frontier alongside at ~/.hgy/watch-cursor.json.wake
 dead_letter_path = "~/.hgy/watch-dlq.jsonl"  # unused in wake mode; required when only /etc/hgy/hooks.toml exists
