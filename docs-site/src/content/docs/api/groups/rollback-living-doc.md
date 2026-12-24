@@ -16,6 +16,8 @@ Roll a living doc back to an earlier version.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 1 · **CLI:** [`hgy doc rollback`](/cli/doc/rollback/) (release 0.1.12 or later)
 
+**Changed in the next release:** The `404 NOT_FOUND` for a name with no content carries hint `living_doc_not_found`, where it carried no hint ([changelog](/changelog/api/#unreleased))
+
 **Changed in release 0.1.8:** Rolling back a name with no content yet returns `404 NOT_FOUND` ([changelog](/changelog/api/#release-018))
 
 ## Request
@@ -130,7 +132,7 @@ Any route can also return `SERVICE_UNAVAILABLE` or `INTERNAL_ERROR` (both retrya
 - **Admins only.** The group owner or an admin (appointed via [`PATCH /v1/groups/{id}`](/api/groups/update-group/)). Other members get `403` [`FORBIDDEN`](/errors/forbidden/) even under `all_members`, and a non-member gets `404` [`NOT_FOUND`](/errors/not-found/) (`group not found`).
 - **A new version, not a rewind.** The server writes version `expected_version + 1` with `is_rollback_to` set to `target_version`. You decrypt the old version yourself, re-encrypt it with the AAD for the new version and the current epoch (`doc:<group_u64>:<doc_name>:v<expected_version + 1>:epoch:<mls_epoch>`), and post it.
 - **The target is not checked.** The server records `target_version` as given. It does not check that the version exists or still exists, and it cannot compare contents, which it never reads.
-- **Only a document with content.** Rolling back a name with no content yet (nothing written, or only a policy or access rule) returns `404` [`NOT_FOUND`](/errors/not-found/).
+- **Only a document with content.** Rolling back a name with no content yet (nothing written, or only a policy or access rule) returns `404` [`NOT_FOUND`](/errors/not-found/) with hint `living_doc_not_found`.
 - **Signed, version 1 only.** The device signs the group, `doc_name`, `target_version`, `expected_version`, `policy_version`, `mls_epoch`, the nonce and the ciphertext under `bba-living-doc-rollback-v1` (see the [test vector](/guides/signing/vectors/bba-living-doc-rollback-v1.json)). `protocol_version: 2` returns `400` [`INVALID_INPUT`](/errors/invalid-input/).
 - **Same CAS as a write.** `mls_epoch` must be the group's current epoch, checked first, and `expected_version` must be the head. Either mismatch returns `409` [`CONFLICT`](/errors/conflict/) with `hint: "actual=<n>"`.
 - **Same limits as a write.** The nonce must be 12 bytes (`400 INVALID_INPUT`), the ciphertext 16 bytes to 2 MiB decoded (`400 INVALID_INPUT` / `413` [`PAYLOAD_TOO_LARGE`](/errors/payload-too-large/)), and the doc name follows the rules of [`PUT /v1/groups/{id}/docs/{name}`](/api/groups/put-living-doc/).

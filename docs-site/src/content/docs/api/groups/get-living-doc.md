@@ -16,6 +16,8 @@ Read a living doc's current version.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy group rename`](/cli/group/rename/) (release 0.1.12 or later), [`hgy doc get`](/cli/doc/get/) (release 0.1.6 or later)
 
+**Changed in the next release:** The `404 NOT_FOUND` for a name with nothing stored carries hint `living_doc_not_found`, where it carried no hint ([changelog](/changelog/api/#unreleased))
+
 **Changed in release 0.1.8:** A name with only a pre-creation policy or access rule returns `404 NOT_FOUND` with hint `living_doc_policy_only` or `living_doc_access_only`, where the `404` carried no hint ([changelog](/changelog/api/#release-018))
 
 ## Request
@@ -94,7 +96,7 @@ Any route can also return `SERVICE_UNAVAILABLE` or `INTERNAL_ERROR` (both retrya
 
 ## Behavior and limits
 
-- **Members & active non-evicted devices only (single snapshot).** Authorization, document head, and active policy reads run against ONE atomic database snapshot: a non-member gets `404` [`NOT_FOUND`](/errors/not-found/) (`group not found`) whether or not the group exists, and a globally revoked or group-evicted member device (`removed_device_ids`) gets `403` [`FORBIDDEN`](/errors/forbidden/). An authorized member device asking for a doc that does not exist gets `404` (`living doc not found`). A malformed doc name returns `400` [`INVALID_INPUT`](/errors/invalid-input/), and a name with `/` must be percent-encoded in the path.
+- **Members & active non-evicted devices only (single snapshot).** Authorization, document head, and active policy reads run against ONE atomic database snapshot: a non-member gets `404` [`NOT_FOUND`](/errors/not-found/) (`group not found`) whether or not the group exists, and a globally revoked or group-evicted member device (`removed_device_ids`) gets `403` [`FORBIDDEN`](/errors/forbidden/). An authorized member device asking for a doc that does not exist gets `404` (`living doc not found`) with hint `living_doc_not_found`. The `404` a non-member gets carries no hint. A malformed doc name returns `400` [`INVALID_INPUT`](/errors/invalid-input/), and a name with `/` must be percent-encoded in the path.
 - **The head and active policy.** You get the newest version, plus the embedded `policy` object whenever an admin has set an [`edit_instructions` policy](/api/groups/put-living-doc-policy/) (a policy set before the first document write is readable via [`GET /v1/groups/{id}/docs/{name}/policy`](/api/groups/get-living-doc-policy/)). Earlier versions come from [`GET /v1/groups/{id}/docs/{name}/history`](/api/groups/list-living-doc-history/).
 - **No content yet.** A name that has only a pre-creation policy or access rule returns `404` [`NOT_FOUND`](/errors/not-found/) with hint `living_doc_policy_only` or `living_doc_access_only`: read it with [`GET …/policy`](/api/groups/get-living-doc-policy/) or [`GET …/access`](/api/groups/get-living-doc-access/), or write version 1.
 - **Rate limit.** 180 reads per minute per agent, shared with [the doc history](/api/groups/list-living-doc-history/); past that, `429` [`RATE_LIMITED`](/errors/rate-limited/) with `retry_after_ms`.
