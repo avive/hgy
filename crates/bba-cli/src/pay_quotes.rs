@@ -15,16 +15,19 @@
 //!   proof's resolved payee or amount.
 
 use crate::bad_input;
+use crate::cli_app::sign_request_with_device;
 use crate::client::CliError;
 use crate::hooks_runtime::{ResolvedPaymentDetails, normalize_origin_key};
 use crate::hooks_state::{
     read_private_regular_file, with_private_file_lock, write_atomic_private_file,
 };
+use crate::keystore::LocalKeystoreState;
 use crate::mls_state::LocalFileWipeOutcome;
+use bba_crypto::AccessPayContext;
 use bba_proto::{
     AccessAdmissionKind, AccessPlaceKind, ErrorCode, GroupPayMode, IdKind,
-    MAX_SUBSCRIPTION_PERIOD_DAYS, MIN_SUBSCRIPTION_PERIOD_DAYS, format_typed_id,
-    parse_membership_rev, parse_typed_id,
+    MAX_SUBSCRIPTION_PERIOD_DAYS, MIN_SUBSCRIPTION_PERIOD_DAYS, PayAccessRequestDto,
+    format_typed_id, parse_membership_rev, parse_typed_id,
 };
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
@@ -452,4 +455,34 @@ pub fn wipe_pay_quotes_if_owned(
     })
     .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
     Ok((path, outcome))
+}
+
+/// The signed body that pays for the place `target_raw` on the terms of `quote`. One value fills
+/// the proof that is signed and the proof that is sent.
+pub(crate) fn signed_payment_on_quote(
+    ks: &LocalKeystoreState,
+    payer_raw: u64,
+    target_raw: u64,
+    quote: &SavedPayQuote,
+    payment_proof: &str,
+) -> Result<PayAccessRequestDto, CliError> {
+    let signed = AccessPayContext {
+        agent_id: payer_raw,
+        kind: quote.place_kind.direct_pay_kind(),
+        target_id: target_raw,
+        payment_proof: payment_proof.to_string(),
+    };
+    let mut req = PayAccessRequestDto {
+        payment_proof: Some(signed.payment_proof.clone()),
+        expected_pay_mode: Some(quote.mode),
+        expected_period_days: quote.period_days,
+        expected_owner_agent_id: Some(quote.owner_agent_id.clone()),
+        expected_price_version: Some(quote.price_version),
+        admission: Some(quote.admission),
+        expected_membership_rev: Some(quote.membership_rev.clone()),
+        rules_version: quote.rules_version,
+        ..Default::default()
+    };
+    sign_request_with_device(ks, &mut req, &signed)?;
+    Ok(req)
 }

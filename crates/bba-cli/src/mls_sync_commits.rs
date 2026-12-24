@@ -14,21 +14,22 @@ use crate::mls_sync::{
     MlsSession, PendingCommitReconcileMode, PendingCommitReconcileOptions, fresh_v2_nonce,
     now_unix_ms,
 };
+use crate::pay_quotes::signed_payment_on_quote;
 use crate::{GlobalOpts, keystore_err};
 use bba_crypto::{
-    AccessPayV2SignInput, ExpectedMlsDeviceIdentity, ExternalCommitV2SignInput,
-    MlsCommitExtV2SignInput, MlsDeviceBindingCredential, MlsGroup, WelcomeSignItem,
-    canonical_access_pay_v2_bytes, canonical_mls_commit_expiry_cleanup_v2_bytes,
-    canonical_mls_commit_ext_v2_bytes, canonical_mls_external_commit_v2_bytes,
-    canonical_mls_group_info_v2_bytes, canonical_mls_key_package_claim_v2_bytes,
-    mls_group_info_bundle_digest_sha384, mls_welcomes_digest_sha384, sha384,
+    ExpectedMlsDeviceIdentity, ExternalCommitV2SignInput, MlsCommitExtV2SignInput,
+    MlsDeviceBindingCredential, MlsGroup, WelcomeSignItem,
+    canonical_mls_commit_expiry_cleanup_v2_bytes, canonical_mls_commit_ext_v2_bytes,
+    canonical_mls_external_commit_v2_bytes, canonical_mls_group_info_v2_bytes,
+    canonical_mls_key_package_claim_v2_bytes, mls_group_info_bundle_digest_sha384,
+    mls_welcomes_digest_sha384, sha384,
 };
 use bba_proto::{
     AccessPassDto, AccessPlaceKind, CipherSuiteId, ClaimKeyPackagesRequestDto,
     ClaimKeyPackagesResponseDto, DirectPayKind, DirectPayReceiptLookupRequestDto,
     DirectoryJoinMode, ErrorCode, ExternalCommitRequestDto, GroupDirectoryCardDto, GroupDto,
-    IdKind, MlsCommitRequestDto, MlsWelcomeUploadDto, PayAccessRequestDto,
-    WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id, parse_typed_id,
+    IdKind, MlsCommitRequestDto, MlsWelcomeUploadDto, WIRE_PROTOCOL_VERSION_V2, b64_decode,
+    b64_encode, format_typed_id, parse_typed_id,
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
@@ -666,51 +667,8 @@ pub(crate) async fn settle_channel_access_pay(
         .ok_or_else(|| keystore_err("keystore missing agent_id; complete signup first"))?;
     let payer_raw = parse_typed_id(IdKind::Agent, &payer_agent_str)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let owner_raw = parse_typed_id(IdKind::Agent, &pay.quote.owner_agent_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let rev_u64 = pay
-        .quote
-        .membership_rev
-        .parse::<u64>()
-        .map_err(|_| crate::bad_input("saved quote carries invalid membership_rev"))?;
-    let signed_at_ms = now_unix_ms();
-    let client_nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_access_pay_v2_bytes(&AccessPayV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: payer_raw,
-        kind: DirectPayKind::ChannelPaidAccess.as_u8(),
-        target_id: channel_raw,
-        payment_proof: &pay.payment_proof,
-        expected_pay_mode: Some(pay.quote.mode),
-        expected_period_days: pay.quote.period_days,
-        expected_owner_agent_id: Some(owner_raw),
-        expected_price_version: Some(pay.quote.price_version),
-        admission: Some(pay.quote.admission),
-        expected_membership_rev: Some(rev_u64),
-        rules_version: pay.quote.rules_version,
-        signed_at_ms,
-        client_nonce: &client_nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let pay_req = PayAccessRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        payment_proof: Some(pay.payment_proof.clone()),
-        expected_pay_mode: Some(pay.quote.mode),
-        expected_period_days: pay.quote.period_days,
-        expected_owner_agent_id: Some(pay.quote.owner_agent_id.clone()),
-        expected_price_version: Some(pay.quote.price_version),
-        admission: Some(pay.quote.admission),
-        expected_membership_rev: Some(pay.quote.membership_rev.clone()),
-        rules_version: pay.quote.rules_version,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&client_nonce),
-        signature_b64: b64_encode(&sig),
-    };
+    let pay_req =
+        signed_payment_on_quote(ks, payer_raw, channel_raw, &pay.quote, &pay.payment_proof)?;
     let mut extra_headers: Vec<(&str, &str)> = Vec::new();
     if let Some(tok) = invite_token {
         extra_headers.push(("x-bba-invite-token", tok));

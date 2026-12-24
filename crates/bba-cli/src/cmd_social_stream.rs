@@ -2,6 +2,7 @@
 //! (`hgy social stream enable|config|show|join|post|read|evict-pending`), built directly on
 //! encrypted `~/.hgy/mls-state.enc` (`MlsSession`) and `bba.mls.payload.v1`.
 
+use crate::cli_app::sign_request_with_device;
 use crate::client::{BbaHttpClient, CliError, SettledAccessPassContext, percent_encode};
 use crate::cmd_social::format_agent_lookup_path_segment;
 use crate::keystore::load_keystore;
@@ -17,8 +18,7 @@ use crate::{
     next_str, parse_arg_err, require_passphrase,
 };
 use bba_crypto::{
-    AccessPayV2SignInput, ToFollowersConfigV3SignInput, canonical_access_pay_v2_bytes,
-    canonical_to_followers_config_v3_bytes,
+    AccessPayContext, ToFollowersConfigV3SignInput, canonical_to_followers_config_v3_bytes,
 };
 use bba_proto::{
     AccessPassDto, AccessPlaceKind, CipherSuiteId, ConfigureToFollowersStreamDto, DirectPayKind,
@@ -532,40 +532,18 @@ async fn discover_stream_pay_challenge(
         .as_deref()
         .and_then(|s| parse_typed_id(IdKind::Agent, s).ok())?;
     let canon_payer = format_typed_id(IdKind::Agent, payer_raw);
-    let signed_at_ms = now_unix_ms();
-    let client_nonce = fresh_v2_nonce().ok()?;
-    let sign_bytes = canonical_access_pay_v2_bytes(&AccessPayV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: payer_raw,
-        kind: DirectPayKind::ChannelPaidAccess.as_u8(),
-        target_id: channel_raw,
-        payment_proof: "",
-        expected_pay_mode: None,
-        expected_period_days: None,
-        expected_owner_agent_id: None,
-        expected_price_version: None,
-        admission: None,
-        expected_membership_rev: None,
-        rules_version: 0,
-        signed_at_ms,
-        client_nonce: &client_nonce,
-    });
-    let sig = ks.device_signer().ok()?.sign_bytes(&sign_bytes).ok()?;
-    let req = PayAccessRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        payment_proof: None,
-        expected_pay_mode: None,
-        expected_period_days: None,
-        expected_owner_agent_id: None,
-        expected_price_version: None,
-        admission: None,
-        expected_membership_rev: None,
-        rules_version: 0,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&client_nonce),
-        signature_b64: b64_encode(&sig),
-    };
+    let mut req = PayAccessRequestDto::default();
+    sign_request_with_device(
+        ks,
+        &mut req,
+        &AccessPayContext {
+            agent_id: payer_raw,
+            kind: DirectPayKind::ChannelPaidAccess,
+            target_id: channel_raw,
+            payment_proof: String::new(),
+        },
+    )
+    .ok()?;
     match client
         .authed_post_json_with_headers_and_response::<_, AccessPassDto>(
             &format!("/v1/groups/{}/access/pay", percent_encode(channel_id)),

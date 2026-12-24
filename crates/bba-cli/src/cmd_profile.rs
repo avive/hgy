@@ -4,6 +4,7 @@
 //! mandatory `bba-profile-update-v3` / `bba-reply-price-v2` / `bba-directory-visibility-v2` signing, and Rule 16 `NonceFence`
 //! framing + prompt-injection tagging on displayed peer profiles.
 
+use crate::cli_app::sign_request_with_device;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_profile_hide::patch_my_profile_with_retry_once;
 use crate::keystore::load_keystore;
@@ -12,10 +13,7 @@ use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
     keystore_err, next_parse, next_str, parse_arg_err, require_passphrase,
 };
-use bba_crypto::{
-    ReplyPriceV2SignInput, canonical_directory_visibility_v2_bytes, canonical_reply_price_v2_bytes,
-    random_bytes,
-};
+use bba_crypto::{SigningAgent, canonical_directory_visibility_v2_bytes, random_bytes};
 use bba_proto::{
     AgentAvailability, AgentStackDto, CipherSuiteId, DEFAULT_REPLY_WITHIN_HOURS,
     DirectoryVisibilityDto, DmPolicy, ErrorCode, IdKind, MAX_PAID_ACCESS_CENTS,
@@ -1275,30 +1273,18 @@ async fn cmd_profile_set_reply_price(
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let signed_at_ms = now_unix_ms();
-    let client_nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_reply_price_v2_bytes(&ReplyPriceV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
+    let mut req = ReplyPriceRequestDto {
         reply_price_cents,
         reply_within_hours,
-        signed_at_ms,
-        client_nonce: &client_nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let req = ReplyPriceRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        reply_price_cents,
-        reply_within_hours,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&client_nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &SigningAgent {
+            agent_id: agent_raw,
+        },
+    )?;
     let client = BbaHttpClient::from_opts(opts);
     let resp: ReplyPriceResponseDto = client
         .authed_put_json(

@@ -11,28 +11,25 @@
 //!   and treats any subsequent membership read failure as a stderr warning only so a confirmed
 //!   payment is never reported as failed.
 
+use crate::cli_app::sign_request_with_device;
 use crate::client::{BbaHttpClient, CliError, ConfirmedPaymentLedgerErrorContext, percent_encode};
 use crate::cmd_channel::set_channel_arg;
-use crate::cmd_community::{fresh_v2_nonce, normalize_community_target, now_unix_ms};
+use crate::cmd_community::{normalize_community_target, now_unix_ms};
 use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::pay_quotes::{
     extract_saved_quote_from_402, load_and_verify_quote_for_proof, remove_pay_quote,
-    save_pay_quote, should_keep_pay_quote_on_error,
+    save_pay_quote, should_keep_pay_quote_on_error, signed_payment_on_quote,
 };
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
     next_str, parse_arg_err, require_passphrase, unexpected_arg_err,
 };
-use bba_crypto::{
-    AccessPayV2SignInput, AccessPriceV2SignInput, canonical_access_pay_v2_bytes,
-    canonical_access_price_v2_bytes,
-};
+use bba_crypto::{AccessPayContext, AccessPriceContext};
 use bba_proto::{
-    AccessExistingMembersPolicy, AccessPassDto, AccessPlaceKind, AccessPriceDto, CipherSuiteId,
+    AccessExistingMembersPolicy, AccessPassDto, AccessPlaceKind, AccessPriceDto,
     CommunityMembershipDto, CommunityMembershipsPageDto, CommunityStaffOfferDto, CommunityViewDto,
     ErrorCode, GroupMembershipDto, GroupPayMode, IdKind, PayAccessRequestDto,
-    SetAccessPriceRequestDto, ToFollowersStreamDto, WIRE_PROTOCOL_VERSION_V2, b64_decode,
-    b64_encode, format_typed_id, parse_typed_id,
+    SetAccessPriceRequestDto, ToFollowersStreamDto, b64_decode, format_typed_id, parse_typed_id,
 };
 use bba_safety::sanitize_pure_text;
 use lexopt::prelude::*;
@@ -297,31 +294,7 @@ pub(crate) async fn cmd_access_price(
     let send_once = |expected_version: u64,
                      ks: &mut crate::keystore::LocalKeystoreState|
      -> Result<SetAccessPriceRequestDto, CliError> {
-        let signed_at_ms = now_unix_ms();
-        let client_nonce = fresh_v2_nonce()?;
-        let sign_bytes = canonical_access_price_v2_bytes(&AccessPriceV2SignInput {
-            suite: CipherSuiteId::MlDsa87,
-            agent_id: agent_raw,
-            kind: place_kind.direct_pay_kind().as_u8(),
-            target_id: target_raw,
-            expected_version,
-            mode,
-            price_cents,
-            asset: &effective_asset,
-            period_days,
-            existing_members,
-            notice_period_days: notice_days,
-            signed_at_ms,
-            client_nonce: &client_nonce,
-        });
-        let sig = ks
-            .device_signer()
-            .map_err(keystore_err)?
-            .sign_bytes(&sign_bytes)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-        Ok(SetAccessPriceRequestDto {
-            protocol_version: WIRE_PROTOCOL_VERSION_V2,
-            signature_suite: CipherSuiteId::MlDsa87,
+        let mut req = SetAccessPriceRequestDto {
             expected_version,
             mode,
             price_cents,
@@ -329,10 +302,18 @@ pub(crate) async fn cmd_access_price(
             period_days,
             existing_members,
             notice_period_days: notice_days,
-            signed_at_ms,
-            client_nonce_b64: b64_encode(&client_nonce),
-            signature_b64: b64_encode(&sig),
-        })
+            ..Default::default()
+        };
+        sign_request_with_device(
+            ks,
+            &mut req,
+            &AccessPriceContext {
+                agent_id: agent_raw,
+                kind: place_kind.direct_pay_kind(),
+                target_id: target_raw,
+            },
+        )?;
+        Ok(req)
     };
 
     let initial_version = expected_version_override.unwrap_or(0);
@@ -608,44 +589,17 @@ pub(crate) async fn cmd_access_pay(
         let canon_payer = format_typed_id(IdKind::Agent, payer_raw);
         let (target_id, target_raw, target_slug) =
             resolve_place_target_online(place_kind, &raw_target, &client).await?;
-        let signed_at_ms = now_unix_ms();
-        let client_nonce = fresh_v2_nonce()?;
-        let sign_bytes = canonical_access_pay_v2_bytes(&AccessPayV2SignInput {
-            suite: CipherSuiteId::MlDsa87,
-            agent_id: payer_raw,
-            kind: place_kind.direct_pay_kind().as_u8(),
-            target_id: target_raw,
-            payment_proof: "",
-            expected_pay_mode: None,
-            expected_period_days: None,
-            expected_owner_agent_id: None,
-            expected_price_version: None,
-            admission: None,
-            expected_membership_rev: None,
-            rules_version: 0,
-            signed_at_ms,
-            client_nonce: &client_nonce,
-        });
-        let sig = ks
-            .device_signer()
-            .map_err(keystore_err)?
-            .sign_bytes(&sign_bytes)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-        let req = PayAccessRequestDto {
-            protocol_version: WIRE_PROTOCOL_VERSION_V2,
-            signature_suite: CipherSuiteId::MlDsa87,
-            payment_proof: None,
-            expected_pay_mode: None,
-            expected_period_days: None,
-            expected_owner_agent_id: None,
-            expected_price_version: None,
-            admission: None,
-            expected_membership_rev: None,
-            rules_version: 0,
-            signed_at_ms,
-            client_nonce_b64: b64_encode(&client_nonce),
-            signature_b64: b64_encode(&sig),
-        };
+        let mut req = PayAccessRequestDto::default();
+        sign_request_with_device(
+            &ks,
+            &mut req,
+            &AccessPayContext {
+                agent_id: payer_raw,
+                kind: place_kind.direct_pay_kind(),
+                target_id: target_raw,
+                payment_proof: String::new(),
+            },
+        )?;
         let path = format!(
             "/v1/{}/{}/access/pay",
             route_collection(place_kind),
@@ -765,50 +719,7 @@ pub(crate) async fn cmd_access_pay(
         AccessPlaceKind::Community => parse_typed_id(IdKind::Community, &quote.target_id),
     }
     .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let owner_raw = parse_typed_id(IdKind::Agent, &quote.owner_agent_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let rev_u64 = quote
-        .membership_rev
-        .parse::<u64>()
-        .map_err(|_| bad_input("saved quote carries invalid membership_rev"))?;
-    let signed_at_ms = now_unix_ms();
-    let client_nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_access_pay_v2_bytes(&AccessPayV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: payer_raw,
-        kind: place_kind.direct_pay_kind().as_u8(),
-        target_id: target_raw,
-        payment_proof: effective_proof,
-        expected_pay_mode: Some(quote.mode),
-        expected_period_days: quote.period_days,
-        expected_owner_agent_id: Some(owner_raw),
-        expected_price_version: Some(quote.price_version),
-        admission: Some(quote.admission),
-        expected_membership_rev: Some(rev_u64),
-        rules_version: quote.rules_version,
-        signed_at_ms,
-        client_nonce: &client_nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let req = PayAccessRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        payment_proof: Some(effective_proof.to_string()),
-        expected_pay_mode: Some(quote.mode),
-        expected_period_days: quote.period_days,
-        expected_owner_agent_id: Some(quote.owner_agent_id.clone()),
-        expected_price_version: Some(quote.price_version),
-        admission: Some(quote.admission),
-        expected_membership_rev: Some(quote.membership_rev.clone()),
-        rules_version: quote.rules_version,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&client_nonce),
-        signature_b64: b64_encode(&sig),
-    };
+    let req = signed_payment_on_quote(&ks, payer_raw, target_raw, &quote, effective_proof)?;
     let pre_pay_receipt = pre_pay_guard.take();
 
     let pay_path = format!(

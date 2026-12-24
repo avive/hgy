@@ -12,6 +12,7 @@
 //! - [`crate::mls_sync::MlsSession`] locked `~/.hgy/mls-state.enc` persistence and `409 Conflict`
 //!   catch-up retry loop.
 
+use crate::cli_app::sign_request_with_device;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_inbox_unread::state::{UnreadCursorPlan, fetch_commits_check, plan_unread_cursor};
 use crate::inbox_filter::InboxFilterEngine;
@@ -50,10 +51,10 @@ use crate::screened_message::{
 };
 use crate::{GlobalOpts, bad_input, keystore_err, require_passphrase};
 use bba_crypto::{
-    ChannelMsgTopicV2SignInput, PersistedMlsClientSnapshot, PersistedMlsGroupSnapshot,
-    SCHEDULED_DM_EXPORTER_MAGIC_V2, canonical_channel_msg_topic_v2_bytes,
-    canonical_channel_msg_v2_bytes, inspect_private_application_message_header,
-    is_scheduled_dm_exporter_wire,
+    ChannelMsgTopicV2SignInput, DmMessageContext, PersistedMlsClientSnapshot,
+    PersistedMlsGroupSnapshot, SCHEDULED_DM_EXPORTER_MAGIC_V2,
+    canonical_channel_msg_topic_v2_bytes, canonical_channel_msg_v2_bytes,
+    inspect_private_application_message_header, is_scheduled_dm_exporter_wire,
 };
 use bba_proto::{
     CipherSuiteId, DecodedMlsPayloadOutcome, EncryptedGroupMessageViewDto, ErrorCode, IdKind,
@@ -625,6 +626,12 @@ pub(crate) fn verify_own_mls_outer_signature(
     bba_crypto::verify_ml_dsa_87(self_device_pubkey, &sign_bytes, &outer_sig).is_ok()
 }
 
+/// An encrypted message, signed and ready to send.
+enum SignedMessageBody {
+    Dm(SendDmMessageRequestDto),
+    Group(SendEncryptedGroupMsgDto),
+}
+
 enum OutboundMlsPayload<'a> {
     V2(&'a MlsAppPayloadV2),
     V3(&'a MlsAppPayloadV3),
@@ -891,6 +898,14 @@ async fn execute_mls_payload_send_inner(
         }
     };
     let channel_id = target.channel_id();
+    let post_path = match target {
+        MlsChatTarget::Dm { dm_id, .. } => {
+            format!("/v1/dms/{}/messages", percent_encode(dm_id))
+        }
+        MlsChatTarget::Channel { channel_id } => {
+            format!("/v1/groups/{}/messages", percent_encode(channel_id))
+        }
+    };
 
     for attempt in 0..=MAX_MLS_CONFLICT_RETRIES {
         let pre_post_result: Result<_, CliError> = (|| {
@@ -912,6 +927,22 @@ async fn execute_mls_payload_send_inner(
             // POST so a mid-flight crash, kill, or network ambiguity can NEVER reuse an AES-256-GCM
             // generation/nonce (accepting a harmless 1-generation skip on a definite 4xx rejection).
             session.save(pass)?;
+            if matches!(target, MlsChatTarget::Dm { .. }) {
+                let mut req = SendDmMessageRequestDto {
+                    mls_epoch: cur_epoch,
+                    cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
+                    ciphertext_b64: b64_encode(&ct),
+                    silent,
+                    expires_in_ms,
+                    delete_after_read_ms,
+                    ..Default::default()
+                };
+                let signed = DmMessageContext {
+                    channel_id: chn_raw,
+                };
+                sign_request_with_device(&ks, &mut req, &signed)?;
+                return Ok((cur_epoch, SignedMessageBody::Dm(req)));
+            }
             let ts = now_unix_ms();
             let nonce = fresh_v2_nonce()?;
             let sign_bytes = if let Some(topic_slug) = topic {
@@ -947,9 +978,24 @@ async fn execute_mls_payload_send_inner(
                 .map_err(keystore_err)?
                 .sign_bytes(&sign_bytes)
                 .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-            Ok((cur_epoch, ct, ts, nonce, sig))
+            let req = SendEncryptedGroupMsgDto {
+                protocol_version: WIRE_PROTOCOL_VERSION_V2,
+                signature_suite: CipherSuiteId::MlDsa87,
+                mls_epoch: cur_epoch,
+                cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
+                ciphertext_b64: b64_encode(&ct),
+                author_signature_b64: b64_encode(&sig),
+                silent,
+                notify_agent_ids: notify_clean.clone(),
+                expires_in_ms,
+                delete_after_read_ms,
+                signed_at_ms: Some(ts),
+                client_nonce_b64: Some(b64_encode(&nonce)),
+                topic: topic.map(str::to_string),
+            };
+            Ok((cur_epoch, SignedMessageBody::Group(req)))
         })();
-        let (cur_epoch, ct, ts, nonce, sig) = match pre_post_result {
+        let (cur_epoch, signed_body) = match pre_post_result {
             Ok(v) => v,
             Err(err) => {
                 if let Some(ref mut resv) = pre_pay_resv {
@@ -967,22 +1013,8 @@ async fn execute_mls_payload_send_inner(
                 Option<crate::client::ServerClockAnchor>,
             ),
             CliError,
-        > = match target {
-            MlsChatTarget::Dm { dm_id, .. } => {
-                let req = SendDmMessageRequestDto {
-                    protocol_version: WIRE_PROTOCOL_VERSION_V2,
-                    signature_suite: CipherSuiteId::MlDsa87,
-                    mls_epoch: cur_epoch,
-                    cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
-                    ciphertext_b64: b64_encode(&ct),
-                    author_signature_b64: b64_encode(&sig),
-                    silent,
-                    expires_in_ms,
-                    delete_after_read_ms,
-                    signed_at_ms: Some(ts),
-                    client_nonce_b64: Some(b64_encode(&nonce)),
-                };
-                let post_path = format!("/v1/dms/{}/messages", percent_encode(dm_id));
+        > = match signed_body {
+            SignedMessageBody::Dm(req) => {
                 let res = if let Some(idem_key) = idempotency_key {
                     let raw_json = match serde_json::to_vec(&req) {
                         Ok(v) => v,
@@ -1023,23 +1055,7 @@ async fn execute_mls_payload_send_inner(
                     (r.msg_id, r.expires_at_ms, v, clock)
                 })
             }
-            MlsChatTarget::Channel { channel_id } => {
-                let req = SendEncryptedGroupMsgDto {
-                    protocol_version: WIRE_PROTOCOL_VERSION_V2,
-                    signature_suite: CipherSuiteId::MlDsa87,
-                    mls_epoch: cur_epoch,
-                    cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
-                    ciphertext_b64: b64_encode(&ct),
-                    author_signature_b64: b64_encode(&sig),
-                    silent,
-                    notify_agent_ids: notify_clean.clone(),
-                    expires_in_ms,
-                    delete_after_read_ms,
-                    signed_at_ms: Some(ts),
-                    client_nonce_b64: Some(b64_encode(&nonce)),
-                    topic: topic.map(str::to_string),
-                };
-                let post_path = format!("/v1/groups/{}/messages", percent_encode(channel_id));
+            SignedMessageBody::Group(req) => {
                 let res = if let Some(idem_key) = idempotency_key {
                     let raw_json = match serde_json::to_vec(&req) {
                         Ok(v) => v,

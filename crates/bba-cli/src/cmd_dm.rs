@@ -2,7 +2,7 @@
 //! enforcing local outbound pure-text + DLP filtering, PQ-HPKE multi-device sealing (`bba-dm-request-v1`),
 //! and `NonceFence` untrusted framing + prompt-injection tagging on decrypted DM requests.
 
-use crate::cli_app::next_guarded_option_value;
+use crate::cli_app::{next_guarded_option_value, sign_request_with_device};
 use crate::client::{BbaHttpClient, CliError, ConfirmedPaymentLedgerErrorContext, percent_encode};
 use crate::cmd_dm_opening::{
     DmLookupId, ResolvedDmForRead, decrypt_and_render_dm_opening_with_wallet,
@@ -31,17 +31,13 @@ use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
     parse_arg_err, require_passphrase,
 };
-use bba_crypto::{
-    DmRequestV3SignInput, SavedDeviceSealSignItem, canonical_dm_action_v2_bytes,
-    canonical_dm_refund_v2_bytes, canonical_dm_request_v3_bytes, canonical_dm_settle_v2_bytes,
-    random_bytes, seal_dm_request,
-};
+use bba_crypto::{DmActionContext, DmPayment, DmPaymentContext, SigningAgent, seal_dm_request};
 use bba_proto::{
-    AgentDeviceKeysDto, CipherSuiteId, CreateDmRequestDto, DeviceInboxSealDto, DmActionRequestDto,
+    AgentDeviceKeysDto, CreateDmRequestDto, DeviceInboxSealDto, DmActionRequestDto,
     DmListResponseDto, DmPaymentRequestDto, DmRequestAction, DmStatus, DmViewDto, ErrorCode,
     IdKind, MAX_PAID_ACCESS_CENTS, MAX_REPLY_WITHIN_HOURS, MIN_PAID_ACCESS_CENTS,
-    MIN_REPLY_WITHIN_HOURS, PaymentCommitment, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode,
-    format_typed_id, parse_typed_id,
+    MIN_REPLY_WITHIN_HOURS, PaymentCommitment, b64_decode, b64_encode, format_typed_id,
+    parse_typed_id,
 };
 use bba_safety::sanitize_pure_text;
 use lexopt::prelude::*;
@@ -52,10 +48,6 @@ fn now_unix_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
-}
-
-fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
-    random_bytes::<16>().map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
 }
 
 pub(crate) async fn cmd_dm(
@@ -490,14 +482,7 @@ async fn open_dm_with_opening_message(
             Vec::new()
         };
 
-        struct SealedDeviceItem {
-            dev_id: u64,
-            dev_id_str: String,
-            suite: CipherSuiteId,
-            enc: Vec<u8>,
-            ct: Vec<u8>,
-        }
-        let mut sealed_raw: Vec<SealedDeviceItem> = Vec::with_capacity(
+        let mut device_seals: Vec<DeviceInboxSealDto> = Vec::with_capacity(
             recip_keys
                 .active_devices
                 .len()
@@ -524,12 +509,11 @@ async fn open_dm_with_opening_message(
             )
             .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
             if seen_dev_ids.insert(dev_id) {
-                sealed_raw.push(SealedDeviceItem {
-                    dev_id,
-                    dev_id_str: dev.device_id.clone(),
-                    suite: dev.hpke_suite,
-                    enc,
-                    ct,
+                device_seals.push(DeviceInboxSealDto {
+                    device_id: dev.device_id.clone(),
+                    cipher_suite: dev.hpke_suite,
+                    encapsulated_key_b64: b64_encode(&enc),
+                    ciphertext_b64: b64_encode(&ct),
                 });
             }
         }
@@ -545,81 +529,37 @@ async fn open_dm_with_opening_message(
                 &sealed_plain_bytes,
             )
             .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-            sealed_raw.push(SealedDeviceItem {
-                dev_id,
-                dev_id_str,
-                suite,
-                enc,
-                ct,
+            device_seals.push(DeviceInboxSealDto {
+                device_id: dev_id_str,
+                cipher_suite: suite,
+                encapsulated_key_b64: b64_encode(&enc),
+                ciphertext_b64: b64_encode(&ct),
             });
         }
 
-        let primary_suite = sealed_raw[0].suite;
-        let primary_enc = sealed_raw[0].enc.clone();
-        let primary_ct = sealed_raw[0].ct.clone();
-        let sign_seals: Vec<SavedDeviceSealSignItem<'_>> = sealed_raw
-            .iter()
-            .map(|item| SavedDeviceSealSignItem {
-                device_id: item.dev_id,
-                cipher_suite: item.suite,
-                encapsulated_key: item.enc.as_slice(),
-                ciphertext: item.ct.as_slice(),
-            })
-            .collect();
-        let signed_at_ms = now_unix_ms();
-        let client_nonce = fresh_v2_nonce()?;
-        let (reply_cents, reply_within_hours) = match terms.reply {
-            Some((c, h)) => (Some(c), Some(h)),
-            None => (None, None),
-        };
-        let sign_bytes = canonical_dm_request_v3_bytes(&DmRequestV3SignInput {
-            suite: CipherSuiteId::MlDsa87,
-            sender_agent_id: sender_raw,
-            recipient_agent_id: recipient_raw,
-            cipher_suite: primary_suite,
-            encapsulated_key: &primary_enc,
-            ciphertext: &primary_ct,
-            device_seals: &sign_seals,
-            offered_paid_ask_cents: terms.offer_cents,
-            offered_paid_ask_asset: terms.clean_asset.as_deref(),
-            auto_delete_ttl_ms: terms.auto_delete_ttl_ms,
-            silent: terms.silent,
-            offered_reply: terms.reply,
-            signed_at_ms,
-            client_nonce: &client_nonce,
-        });
-        let sig = ks
-            .device_signer()
-            .map_err(keystore_err)?
-            .sign_bytes(&sign_bytes)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-        Ok(CreateDmRequestDto {
-            protocol_version: WIRE_PROTOCOL_VERSION_V2,
-            signature_suite: CipherSuiteId::MlDsa87,
+        let primary = device_seals[0].clone();
+        let mut req = CreateDmRequestDto {
             recipient_agent_id: recipient_id.clone(),
-            cipher_suite: primary_suite,
-            encapsulated_key_b64: b64_encode(&primary_enc),
-            ciphertext_b64: b64_encode(&primary_ct),
-            device_seals: sealed_raw
-                .into_iter()
-                .map(|item| DeviceInboxSealDto {
-                    device_id: item.dev_id_str,
-                    cipher_suite: item.suite,
-                    encapsulated_key_b64: b64_encode(&item.enc),
-                    ciphertext_b64: b64_encode(&item.ct),
-                })
-                .collect(),
+            cipher_suite: primary.cipher_suite,
+            encapsulated_key_b64: primary.encapsulated_key_b64,
+            ciphertext_b64: primary.ciphertext_b64,
+            device_seals,
             offered_paid_ask_cents: terms.offer_cents,
             offered_paid_ask_asset: terms.clean_asset,
             auto_delete_ttl_ms: terms.auto_delete_ttl_ms,
             silent: terms.silent,
-            signed_at_ms,
-            client_nonce_b64: b64_encode(&client_nonce),
-            signature_b64: b64_encode(&sig),
-            offered_reply_cents: reply_cents,
-            offered_reply_within_hours: reply_within_hours,
-        })
+            offered_reply_cents: terms.reply.map(|(cents, _)| cents),
+            offered_reply_within_hours: terms.reply.map(|(_, hours)| hours),
+            ..Default::default()
+        };
+        sign_request_with_device(
+            &ks,
+            &mut req,
+            &SigningAgent {
+                agent_id: sender_raw,
+            },
+        )?;
+        Ok(req)
     }
     .await;
 
@@ -1334,27 +1274,15 @@ async fn cmd_dm_action(
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let signed_at_ms = now_unix_ms();
-    let client_nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_dm_action_v2_bytes(
-        CipherSuiteId::MlDsa87,
-        dm_raw,
-        action,
-        signed_at_ms,
-        &client_nonce,
-    );
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let req = DmActionRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&client_nonce),
-        signature_b64: b64_encode(&sig),
-    };
+    let mut req = DmActionRequestDto::default();
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &DmActionContext {
+            dm_id: dm_raw,
+            action,
+        },
+    )?;
     let canonical_dm_id = format_typed_id(IdKind::Dm, dm_raw);
     let client = BbaHttpClient::from_opts(opts);
     let path = format!("/v1/dms/{}/{}", percent_encode(&dm_id_str), action.as_str());
@@ -1512,38 +1440,20 @@ async fn cmd_dm_payment(
     > = (|| {
         let pass = require_passphrase(opts)?;
         let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-        let signed_at_ms = now_unix_ms();
-        let client_nonce = fresh_v2_nonce()?;
-        let sign_bytes = if is_refund {
-            canonical_dm_refund_v2_bytes(
-                CipherSuiteId::MlDsa87,
-                dm_raw,
-                effective_proof,
-                signed_at_ms,
-                &client_nonce,
-            )
-        } else {
-            canonical_dm_settle_v2_bytes(
-                CipherSuiteId::MlDsa87,
-                dm_raw,
-                effective_proof,
-                signed_at_ms,
-                &client_nonce,
-            )
+        let signed = DmPaymentContext {
+            dm_id: dm_raw,
+            payment: if is_refund {
+                DmPayment::Refund
+            } else {
+                DmPayment::Settle
+            },
+            payment_proof: effective_proof.to_string(),
         };
-        let sig = ks
-            .device_signer()
-            .map_err(keystore_err)?
-            .sign_bytes(&sign_bytes)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-        let req = DmPaymentRequestDto {
-            protocol_version: WIRE_PROTOCOL_VERSION_V2,
-            signature_suite: CipherSuiteId::MlDsa87,
-            payment_proof: (!effective_proof.is_empty()).then(|| effective_proof.to_string()),
-            signed_at_ms,
-            client_nonce_b64: b64_encode(&client_nonce),
-            signature_b64: b64_encode(&sig),
+        let mut req = DmPaymentRequestDto {
+            payment_proof: (!signed.payment_proof.is_empty()).then(|| signed.payment_proof.clone()),
+            ..Default::default()
         };
+        sign_request_with_device(&ks, &mut req, &signed)?;
         Ok((ks, pass, req))
     })();
     let (mut ks, pass, req) = match prep_res {

@@ -2,6 +2,7 @@
 //! persisted strictly inside `living_docs/pst:<agent_id>:dm_prefs`) and sender-scheduled PQ-MLS 1:1
 //! DM messages (`hgy dm schedule|scheduled|cancel-scheduled`).
 
+use crate::cli_app::sign_request_with_device;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_dm::resolve_active_dm_target;
 use crate::cmd_mutes::mutate_dm_prefs_state;
@@ -12,23 +13,19 @@ use crate::mls_payload_codec::mls_payload_pre_send_hook_fields;
 use crate::mls_state::{CachedMlsMessage, PENDING_SCHEDULED_DM_TTL_MS, PendingScheduledDmRequest};
 use crate::mls_sync::{
     BootstrapPolicy, BundleWritePreflight, CatchUpOptions, CommitCatchUpMode,
-    MAX_MLS_CONFLICT_RETRIES, MlsSession, bundle_epoch_conflict_error, fresh_v2_nonce,
-    is_mls_epoch_conflict,
+    MAX_MLS_CONFLICT_RETRIES, MlsSession, bundle_epoch_conflict_error, is_mls_epoch_conflict,
 };
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
     next_str, parse_arg_err, require_passphrase,
 };
-use bba_crypto::{
-    DmScheduleCancelV2SignInput, DmScheduleV2SignInput, canonical_dm_schedule_cancel_v2_bytes,
-    canonical_dm_schedule_v2_bytes, sha384,
-};
+use bba_crypto::{CancelScheduledDmContext, ScheduleDmContext, sha384};
 use bba_proto::{
     CancelScheduledDmRequestDto, CancelScheduledDmResponseDto, CipherSuiteId,
     DEFAULT_RELAY_RETENTION_MS, DmArchiveEntry, DmListResponseDto, DmMuteEntry, ErrorCode, IdKind,
     MAX_DM_PREFS, MAX_SCHEDULED_DM_DELAY_MS, MIN_SCHEDULED_DM_DELAY_MS,
-    ScheduleDmMessageRequestDto, ScheduledDmViewDto, WIRE_PROTOCOL_VERSION_V2, b64_encode,
-    parse_mute_duration_ms, parse_typed_id,
+    ScheduleDmMessageRequestDto, ScheduledDmViewDto, b64_encode, parse_mute_duration_ms,
+    parse_typed_id,
 };
 use lexopt::prelude::*;
 use serde_json::json;
@@ -571,29 +568,7 @@ pub(crate) async fn cmd_dm_schedule(
                     &payload_bytes,
                 )
                 .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-            let ts = now_unix_ms();
-            let nonce = fresh_v2_nonce()?;
-            let sign_bytes = canonical_dm_schedule_v2_bytes(&DmScheduleV2SignInput {
-                suite: CipherSuiteId::MlDsa87,
-                agent_id: self_agent_raw,
-                dm_id: dm_raw,
-                mls_epoch: cur_epoch,
-                msg_suite: CipherSuiteId::MlsPqCnsa2Level5,
-                ciphertext: &ct,
-                silent,
-                expires_in_ms,
-                delete_after_read_ms,
-                deliver_at_ms,
-                signed_at_ms: ts,
-                client_nonce: &nonce,
-            });
-            let sig = dev_signer
-                .sign_bytes(&sign_bytes)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-            let req = ScheduleDmMessageRequestDto {
-                protocol_version: WIRE_PROTOCOL_VERSION_V2,
-                signature_suite: CipherSuiteId::MlDsa87,
+            let mut req = ScheduleDmMessageRequestDto {
                 mls_epoch: cur_epoch,
                 cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
                 ciphertext_b64: b64_encode(&ct),
@@ -601,10 +576,16 @@ pub(crate) async fn cmd_dm_schedule(
                 expires_in_ms,
                 delete_after_read_ms,
                 deliver_at_ms,
-                signed_at_ms: ts,
-                client_nonce_b64: b64_encode(&nonce),
-                signature_b64: b64_encode(&sig),
+                ..Default::default()
             };
+            sign_request_with_device(
+                &ks,
+                &mut req,
+                &ScheduleDmContext {
+                    agent_id: self_agent_raw,
+                    dm_id: dm_raw,
+                },
+            )?;
             let encoded = serde_json::to_vec(&req).map_err(|e| {
                 CliError::local(
                     ErrorCode::InternalError,
@@ -874,29 +855,16 @@ pub(crate) async fn cmd_dm_cancel_scheduled(
     let self_agent_raw = parse_typed_id(IdKind::Agent, &self_agent_str)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
-    let ts = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_dm_schedule_cancel_v2_bytes(&DmScheduleCancelV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: self_agent_raw,
-        dm_id: dm_raw,
-        sched_id: sched_raw,
-        signed_at_ms: ts,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = CancelScheduledDmRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        signed_at_ms: ts,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
-    };
+    let mut req = CancelScheduledDmRequestDto::default();
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &CancelScheduledDmContext {
+            agent_id: self_agent_raw,
+            dm_id: dm_raw,
+            scheduled_id: sched_raw,
+        },
+    )?;
     let client = BbaHttpClient::from_opts(opts);
     let path = format!(
         "/v1/dms/{}/scheduled/{}/cancel",
