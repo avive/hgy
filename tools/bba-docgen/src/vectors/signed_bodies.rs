@@ -8,18 +8,21 @@
 
 use super::F;
 use bba_crypto::{
-    AccessPayContext, AccessPriceContext, BoardPostContext, BountyContext,
-    CancelScheduledDmContext, CommitContext, DmActionContext, DmMessageContext, DmPayment,
-    DmPaymentContext, FolderContext, ListContext, MultiSignedRequest, ScheduleDmContext,
+    AccessPayContext, AccessPriceContext, BoardContext, BoardPostContext, BountyContext,
+    CancelScheduledDmContext, CommitContext, CommunityContext, DmActionContext, DmMessageContext,
+    DmPayment, DmPaymentContext, FolderContext, ListContext, MultiSignedRequest, ScheduleDmContext,
     SignedRequest, SigningAgent,
 };
 use bba_proto::{
-    AccessPlaceKind, CancelScheduledDmRequestDto, CreateDmRequestDto, CreateNamedListRequestDto,
-    CreatePostRequestDto, CreateShareableFolderRequestDto, DeleteNamedListRequestDto,
-    DeleteShareableFolderRequestDto, DirectPayKind, DmActionRequestDto, DmPaymentRequestDto,
-    EditBountyDto, IdKind, MlsCommitRequestDto, PayAccessRequestDto, ReplyPriceRequestDto,
-    ScheduleDmMessageRequestDto, SendDmMessageRequestDto, SetAccessPriceRequestDto,
-    SignupRequestDto, UpdateNamedListRequestDto, UpdateShareableFolderRequestDto,
+    AccessPlaceKind, BoardFollowRequestDto, BoardSectionsRequestDto, CancelScheduledDmRequestDto,
+    CommunityBadgeRequestDto, CommunityBanRequestDto, CommunityJoinRequestDto,
+    CommunitySpaceRequestDto, CommunityTransferRequestDto, CreateDmRequestDto,
+    CreateNamedListRequestDto, CreatePostRequestDto, CreatePublicCommunityRequestDto,
+    CreateShareableFolderRequestDto, DeleteNamedListRequestDto, DeleteShareableFolderRequestDto,
+    DirectPayKind, DmActionRequestDto, DmPaymentRequestDto, EditBountyDto, IdKind,
+    MlsCommitRequestDto, PayAccessRequestDto, ReplyPriceRequestDto, ScheduleDmMessageRequestDto,
+    SendDmMessageRequestDto, SetAccessPriceRequestDto, SignupRequestDto, UpdateCommunityRequestDto,
+    UpdateNamedListRequestDto, UpdateShareableFolderRequestDto,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -46,6 +49,33 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
         }
         "bba-folder-delete-v2" => {
             single::<DeleteShareableFolderRequestDto>(f.0, &signature, &folder_context(f)?, label)?
+        }
+        "bba-community-create-v2" => {
+            single::<CreatePublicCommunityRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
+        }
+        "bba-community-update-v2" => {
+            single::<UpdateCommunityRequestDto>(f.0, &signature, &community_context(f)?, label)?
+        }
+        "bba-community-space-v2" => {
+            single::<CommunitySpaceRequestDto>(f.0, &signature, &community_context(f)?, label)?
+        }
+        "bba-community-join-v2" => {
+            single::<CommunityJoinRequestDto>(f.0, &signature, &community_context(f)?, label)?
+        }
+        "bba-community-transfer-v2" => {
+            single::<CommunityTransferRequestDto>(f.0, &signature, &community_context(f)?, label)?
+        }
+        "bba-community-badge-v2" => {
+            single::<CommunityBadgeRequestDto>(f.0, &signature, &community_context(f)?, label)?
+        }
+        "bba-community-ban-v2" => {
+            single::<CommunityBanRequestDto>(f.0, &signature, &community_context(f)?, label)?
+        }
+        "bba-board-sections-v2" => {
+            single::<BoardSectionsRequestDto>(f.0, &signature, &board_context(f)?, label)?
+        }
+        "bba-board-follow-v2" => {
+            single::<BoardFollowRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
         }
         // One body, two labels: the mapping takes the geo label when the fields carry a
         // coordinate or a place.
@@ -198,6 +228,20 @@ fn folder_context(f: &F<'_>) -> Result<FolderContext, String> {
     Ok(FolderContext {
         agent_id: f.id("agent_id", IdKind::Agent)?,
         folder_id: f.id("folder_id", IdKind::Folder)?,
+    })
+}
+
+fn community_context(f: &F<'_>) -> Result<CommunityContext, String> {
+    Ok(CommunityContext {
+        agent_id: f.id("agent_id", IdKind::Agent)?,
+        community_id: f.id("community_id", IdKind::Community)?,
+    })
+}
+
+fn board_context(f: &F<'_>) -> Result<BoardContext, String> {
+    Ok(BoardContext {
+        agent_id: f.id("agent_id", IdKind::Agent)?,
+        board_id: f.id("board_id", IdKind::Board)?,
     })
 }
 

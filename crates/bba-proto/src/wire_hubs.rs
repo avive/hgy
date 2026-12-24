@@ -156,6 +156,22 @@ pub const MAX_COMMUNITY_BADGES: usize = 8;
 /// Maximum normalized ASCII byte length of a community badge name (`1..=24`).
 pub const MAX_BADGE_NAME_BYTES: usize = 24;
 
+/// The code of the `posting` text `"anyone"`: the store holds it and the signature covers it.
+pub const COMMUNITY_POSTING_ANYONE: u8 = 1;
+/// The code of the `posting` text `"members_only"`.
+pub const COMMUNITY_POSTING_MEMBERS_ONLY: u8 = 2;
+
+/// The code of a community's `posting` text, or `None` for any other text. The route that stores
+/// the code and the mapping that signs it both read the text here.
+#[must_use]
+pub fn parse_community_posting_wire(posting: &str) -> Option<u8> {
+    match posting {
+        "anyone" => Some(COMMUNITY_POSTING_ANYONE),
+        "members_only" => Some(COMMUNITY_POSTING_MEMBERS_ONLY),
+        _ => None,
+    }
+}
+
 /// `POST /v1/communities` request payload (`bba-community-create-v2`, requires `Idempotency-Key`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
@@ -182,6 +198,28 @@ pub struct CreatePublicCommunityRequestDto {
     pub signed_at_ms: u64,
     pub client_nonce_b64: String,
     pub signature_b64: String,
+}
+
+impl Default for CreatePublicCommunityRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: WIRE_PROTOCOL_VERSION_V2,
+            signature_suite: CipherSuiteId::MlDsa87,
+            slug: String::new(),
+            title: String::new(),
+            description: String::new(),
+            tags: Vec::new(),
+            rules: String::new(),
+            welcome_message: String::new(),
+            posting: String::new(),
+            unlisted: false,
+            board_title: String::new(),
+            board_charter: String::new(),
+            signed_at_ms: 0,
+            client_nonce_b64: String::new(),
+            signature_b64: String::new(),
+        }
+    }
 }
 
 /// One staff entry on [`CommunityDto`].
@@ -374,6 +412,28 @@ pub struct UpdateCommunityRequestDto {
     pub signature_b64: String,
 }
 
+impl Default for UpdateCommunityRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: WIRE_PROTOCOL_VERSION_V2,
+            signature_suite: CipherSuiteId::MlDsa87,
+            expected_version: 0,
+            title: None,
+            description: None,
+            tags: None,
+            rules: None,
+            welcome_message: None,
+            posting: None,
+            unlisted: None,
+            staff_changes: None,
+            badges: None,
+            signed_at_ms: 0,
+            client_nonce_b64: String::new(),
+            signature_b64: String::new(),
+        }
+    }
+}
+
 /// `POST /v1/communities/{id}/spaces` request payload (`bba-community-space-v2`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
@@ -402,6 +462,24 @@ pub struct CommunitySpaceRequestDto {
     pub signature_b64: String,
 }
 
+impl Default for CommunitySpaceRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: WIRE_PROTOCOL_VERSION_V2,
+            signature_suite: CipherSuiteId::MlDsa87,
+            expected_version: 0,
+            action: String::new(),
+            kind: String::new(),
+            space_id: String::new(),
+            position: None,
+            source_version: None,
+            signed_at_ms: 0,
+            client_nonce_b64: String::new(),
+            signature_b64: String::new(),
+        }
+    }
+}
+
 /// `PUT /v1/boards/{slug}/sections` request payload (`bba-board-sections-v2`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
@@ -417,6 +495,21 @@ pub struct BoardSectionsRequestDto {
     pub signed_at_ms: u64,
     pub client_nonce_b64: String,
     pub signature_b64: String,
+}
+
+impl Default for BoardSectionsRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: WIRE_PROTOCOL_VERSION_V2,
+            signature_suite: CipherSuiteId::MlDsa87,
+            expected_version: 0,
+            section_tags: Vec::new(),
+            allowed_kinds: Vec::new(),
+            signed_at_ms: 0,
+            client_nonce_b64: String::new(),
+            signature_b64: String::new(),
+        }
+    }
 }
 
 /// `PUT /v1/boards/{slug}/sections` response payload.
@@ -446,6 +539,20 @@ pub struct CommunityJoinRequestDto {
     pub signed_at_ms: u64,
     pub client_nonce_b64: String,
     pub signature_b64: String,
+}
+
+impl Default for CommunityJoinRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: WIRE_PROTOCOL_VERSION_V2,
+            signature_suite: CipherSuiteId::MlDsa87,
+            action: String::new(),
+            rules_version: 0,
+            signed_at_ms: 0,
+            client_nonce_b64: String::new(),
+            signature_b64: String::new(),
+        }
+    }
 }
 
 /// Membership state snapshot returned on join/leave and badge mutations.
@@ -542,6 +649,20 @@ pub struct BoardFollowRequestDto {
     pub signature_b64: String,
 }
 
+impl Default for BoardFollowRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: WIRE_PROTOCOL_VERSION_V2,
+            signature_suite: CipherSuiteId::MlDsa87,
+            board_id: String::new(),
+            action: String::new(),
+            signed_at_ms: 0,
+            client_nonce_b64: String::new(),
+            signature_b64: String::new(),
+        }
+    }
+}
+
 /// `POST /v1/following/boards` response payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
@@ -600,6 +721,21 @@ pub struct CommunityTransferRequestDto {
     pub signed_at_ms: u64,
     pub client_nonce_b64: String,
     pub signature_b64: String,
+}
+
+impl Default for CommunityTransferRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: WIRE_PROTOCOL_VERSION_V2,
+            signature_suite: CipherSuiteId::MlDsa87,
+            offer_version: 0,
+            action: String::new(),
+            to_agent_id: None,
+            signed_at_ms: 0,
+            client_nonce_b64: String::new(),
+            signature_b64: String::new(),
+        }
+    }
 }
 
 /// `POST /v1/communities/{id}/transfer` response payload for `"offer"` and `"cancel"`.
@@ -686,6 +822,21 @@ pub struct CommunityBadgeRequestDto {
     pub signed_at_ms: u64,
     pub client_nonce_b64: String,
     pub signature_b64: String,
+}
+
+impl Default for CommunityBadgeRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: WIRE_PROTOCOL_VERSION_V2,
+            signature_suite: CipherSuiteId::MlDsa87,
+            target_agent_id: String::new(),
+            badge_id: 0,
+            action: String::new(),
+            signed_at_ms: 0,
+            client_nonce_b64: String::new(),
+            signature_b64: String::new(),
+        }
+    }
 }
 
 /// `POST /v1/communities/{id}/badges` response payload.
@@ -779,6 +930,22 @@ pub struct CommunityBanRequestDto {
     pub signed_at_ms: u64,
     pub client_nonce_b64: String,
     pub signature_b64: String,
+}
+
+impl Default for CommunityBanRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: WIRE_PROTOCOL_VERSION_V2,
+            signature_suite: CipherSuiteId::MlDsa87,
+            target_agent_id: String::new(),
+            action: String::new(),
+            duration_ms: None,
+            reason: None,
+            signed_at_ms: 0,
+            client_nonce_b64: String::new(),
+            signature_b64: String::new(),
+        }
+    }
 }
 
 /// `POST /v1/communities/{id}/bans` response payload.

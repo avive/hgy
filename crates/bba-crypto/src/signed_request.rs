@@ -44,6 +44,7 @@ mod access_pay;
 mod boards;
 mod bounties;
 mod dms;
+mod hubs;
 mod identity;
 mod lists;
 mod mls;
@@ -55,6 +56,7 @@ pub use dms::{
     CancelScheduledDmContext, DmActionContext, DmMessageContext, DmPayment, DmPaymentContext,
     ScheduleDmContext,
 };
+pub use hubs::{BoardContext, CommunityContext};
 pub use lists::{FolderContext, ListContext};
 pub use mls::{CommitContext, CommitSignedValues, GroupInfoBundle, commit_part_bytes};
 
@@ -316,6 +318,16 @@ fn missing(field: &'static str) -> SigningInputError {
         field,
         problem: SigningInputProblem::Missing,
     }
+}
+
+/// The number that a text is signed as: an action, a kind. `code` is what the field's own
+/// function read from the text. A route refuses a text it does not know before it builds the
+/// bytes, and no text is ever signed under a default code.
+fn known_code(field: &'static str, code: Option<u8>) -> Result<u8, SigningInputError> {
+    code.ok_or(SigningInputError {
+        field,
+        problem: SigningInputProblem::Invalid("is not a value this field takes"),
+    })
 }
 
 fn typed_id(field: &'static str, kind: IdKind, text: &str) -> Result<u64, SigningInputError> {

@@ -7,31 +7,84 @@ use crate::signing_primitives::{
 };
 use bba_proto::CipherSuiteId;
 
-/// Wire action code for `POST /v1/communities` and `PATCH /v1/communities/{id}` `posting`.
-pub const COMMUNITY_POSTING_ANYONE: u8 = 1;
-pub const COMMUNITY_POSTING_MEMBERS_ONLY: u8 = 2;
+/// Wire action code for `POST /v1/communities` and `PATCH /v1/communities/{id}` `posting`. The
+/// route stores the code, so the constants and the function that reads the text are in
+/// `bba-proto`.
+pub use bba_proto::{COMMUNITY_POSTING_ANYONE, COMMUNITY_POSTING_MEMBERS_ONLY};
 
 /// Wire action codes for `POST /v1/communities/{id}/spaces`.
 pub const COMMUNITY_SPACE_ACTION_ATTACH: u8 = 1;
 pub const COMMUNITY_SPACE_ACTION_DETACH: u8 = 2;
 pub const COMMUNITY_SPACE_ACTION_MOVE: u8 = 3;
 
+/// The code of the `action` text of that route, or `None` for any other text.
+#[must_use]
+pub fn community_space_action_code(action: &str) -> Option<u8> {
+    match action {
+        "attach" => Some(COMMUNITY_SPACE_ACTION_ATTACH),
+        "detach" => Some(COMMUNITY_SPACE_ACTION_DETACH),
+        "move" => Some(COMMUNITY_SPACE_ACTION_MOVE),
+        _ => None,
+    }
+}
+
 /// Wire space-kind codes for `POST /v1/communities/{id}/spaces`.
 pub const COMMUNITY_SPACE_KIND_BOARD: u8 = 2;
 pub const COMMUNITY_SPACE_KIND_GROUP: u8 = 4;
+
+/// The code of the `kind` text of that route, or `None` for any other text.
+#[must_use]
+pub fn community_space_kind_code(kind: &str) -> Option<u8> {
+    match kind {
+        "board" => Some(COMMUNITY_SPACE_KIND_BOARD),
+        "group" => Some(COMMUNITY_SPACE_KIND_GROUP),
+        _ => None,
+    }
+}
 
 /// Wire action codes for `POST /v1/communities/{id}/join`.
 pub const COMMUNITY_JOIN_ACTION_JOIN: u8 = 1;
 pub const COMMUNITY_JOIN_ACTION_LEAVE: u8 = 2;
 
+/// The code of a community join `action` text, or `None` for any other text.
+#[must_use]
+pub fn community_join_action_code(action: &str) -> Option<u8> {
+    match action {
+        "join" => Some(COMMUNITY_JOIN_ACTION_JOIN),
+        "leave" => Some(COMMUNITY_JOIN_ACTION_LEAVE),
+        _ => None,
+    }
+}
+
 /// Wire action codes for `POST /v1/following/boards`.
 pub const BOARD_FOLLOW_ACTION_FOLLOW: u8 = 1;
 pub const BOARD_FOLLOW_ACTION_UNFOLLOW: u8 = 2;
+
+/// The code of a board follow `action` text, or `None` for any other text.
+#[must_use]
+pub fn board_follow_action_code(action: &str) -> Option<u8> {
+    match action {
+        "follow" => Some(BOARD_FOLLOW_ACTION_FOLLOW),
+        "unfollow" => Some(BOARD_FOLLOW_ACTION_UNFOLLOW),
+        _ => None,
+    }
+}
 
 /// Wire action codes for `POST /v1/communities/{id}/transfer`.
 pub const COMMUNITY_TRANSFER_ACTION_OFFER: u8 = 1;
 pub const COMMUNITY_TRANSFER_ACTION_ACCEPT: u8 = 2;
 pub const COMMUNITY_TRANSFER_ACTION_CANCEL: u8 = 3;
+
+/// The code of a community transfer `action` text, or `None` for any other text.
+#[must_use]
+pub fn community_transfer_action_code(action: &str) -> Option<u8> {
+    match action {
+        "offer" => Some(COMMUNITY_TRANSFER_ACTION_OFFER),
+        "accept" => Some(COMMUNITY_TRANSFER_ACTION_ACCEPT),
+        "cancel" => Some(COMMUNITY_TRANSFER_ACTION_CANCEL),
+        _ => None,
+    }
+}
 
 /// Wire action codes for `POST /v1/posts/{id}/moderate`.
 pub const POST_MODERATE_ACTION_APPROVE: u8 = 1;
@@ -43,10 +96,31 @@ pub const POST_MODERATE_ACTION_REJECT: u8 = 4;
 pub const COMMUNITY_BADGE_ACTION_GRANT: u8 = 1;
 pub const COMMUNITY_BADGE_ACTION_REVOKE: u8 = 2;
 
+/// The code of a community badge `action` text, or `None` for any other text.
+#[must_use]
+pub fn community_badge_action_code(action: &str) -> Option<u8> {
+    match action {
+        "grant" => Some(COMMUNITY_BADGE_ACTION_GRANT),
+        "revoke" => Some(COMMUNITY_BADGE_ACTION_REVOKE),
+        _ => None,
+    }
+}
+
 /// Wire action codes for `POST /v1/communities/{id}/bans`.
 pub const COMMUNITY_BAN_ACTION_BAN: u8 = 1;
 pub const COMMUNITY_BAN_ACTION_TIMEOUT: u8 = 2;
 pub const COMMUNITY_BAN_ACTION_UNBAN: u8 = 3;
+
+/// The code of a community ban `action` text, or `None` for any other text.
+#[must_use]
+pub fn community_ban_action_code(action: &str) -> Option<u8> {
+    match action {
+        "ban" => Some(COMMUNITY_BAN_ACTION_BAN),
+        "timeout" => Some(COMMUNITY_BAN_ACTION_TIMEOUT),
+        "unban" => Some(COMMUNITY_BAN_ACTION_UNBAN),
+        _ => None,
+    }
+}
 
 /// Wire action codes for `POST /v1/groups/{id}/admin-rights`.
 pub const GROUP_ADMIN_RIGHTS_ACTION_SET: u8 = 1;

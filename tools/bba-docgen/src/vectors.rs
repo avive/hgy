@@ -16,51 +16,39 @@ use std::fs;
 use std::path::Path;
 
 use bba_crypto::{
-    AccountDeletionReceiptV1SignInput, BOARD_FOLLOW_ACTION_FOLLOW, BOARD_FOLLOW_ACTION_UNFOLLOW,
-    BoardClaimV2SignInput, BoardCreateV3SignInput, BoardDeleteV2SignInput, BoardFollowV2SignInput,
-    BoardPinV2SignInput, BoardSectionsV2SignInput, BoardUpdateV3SignInput,
-    COMMUNITY_JOIN_ACTION_JOIN, COMMUNITY_JOIN_ACTION_LEAVE, COMMUNITY_POSTING_ANYONE,
-    COMMUNITY_POSTING_MEMBERS_ONLY, COMMUNITY_SPACE_ACTION_ATTACH, COMMUNITY_SPACE_ACTION_DETACH,
-    COMMUNITY_SPACE_ACTION_MOVE, COMMUNITY_SPACE_KIND_BOARD, COMMUNITY_SPACE_KIND_GROUP,
+    AccountDeletionReceiptV1SignInput, BoardClaimV2SignInput, BoardCreateV3SignInput,
+    BoardDeleteV2SignInput, BoardPinV2SignInput, BoardUpdateV3SignInput,
     ChannelMsgTopicV2SignInput, ChannelTopicCreateV2SignInput, ChannelTopicUpdateV2SignInput,
-    CommunityBadgeV2SignInput, CommunityBanV2SignInput, CommunityCreateV2SignInput,
-    CommunityJoinV2SignInput, CommunitySpaceV2SignInput, CommunityTransferV2SignInput,
-    CommunityUpdateV2SignInput, CreateInviteLinkSignInput, DeviceStateGenV2SignInput,
-    ExternalCommitV2SignInput, GroupAccessV2SignInput, GroupAdminRightsV2SignInput,
-    GroupAnnounceNotifyV2SignInput, GroupPinsV2SignInput, GroupUpdateV3SignInput,
-    IdentityAnswerV2SignInput, IdentityDomainV2SignInput, IdentityLoginV2SignInput,
-    IdentityPostCheckV2SignInput, IdentityPostStartV2SignInput, IdentityRemoveV2SignInput,
-    InboxMarkerV2SignItem, InboxMarkersV2SignInput, InboxRetentionV2SignInput,
-    InboxSavedV2SignInput, ItemBuyV2SignInput, ItemCreateV2SignInput, ItemDeliverBuyerV2SignInput,
-    ItemDeliverSealV2SignInput, ItemDeliverV2SignInput, ItemReceivedV2SignInput,
-    ItemRedeliverV2SignInput, ItemRefundV2SignInput, ItemUpdateV2SignInput, KeyPackageSignItem,
-    LivingDocAccessV2SignInput, LivingDocDeleteV2SignInput, MarketCreateV2SignInput,
-    MarketFlagV2SignInput, PersonalStatePutV2SignInput, PostModerateV2SignInput, PqHpkeBox,
-    ProfileUpdateV3SignInput, QuotePostV2SignInput, ReplyV2SignInput, RfqCreateV2SignInput,
-    RfqWatchCreateV2SignInput, RootIdentity, SavedDeviceSealSignItem, SavedSearchCreateV2SignInput,
-    SocialPostV2SignInput, StreamPositionV2SignInput, StreamPositionV2SignItem,
-    ToFollowersConfigV3SignInput, WebhookPutV3SignInput, account_delete_token_sha384,
-    canonical_accept_answer_bytes, canonical_account_delete_cancel_v2_bytes,
-    canonical_account_delete_confirm_v2_bytes, canonical_account_delete_request_v2_bytes,
-    canonical_account_delete_retry_notice_v2_bytes,
+    CreateInviteLinkSignInput, DeviceStateGenV2SignInput, ExternalCommitV2SignInput,
+    GroupAccessV2SignInput, GroupAdminRightsV2SignInput, GroupAnnounceNotifyV2SignInput,
+    GroupPinsV2SignInput, GroupUpdateV3SignInput, IdentityAnswerV2SignInput,
+    IdentityDomainV2SignInput, IdentityLoginV2SignInput, IdentityPostCheckV2SignInput,
+    IdentityPostStartV2SignInput, IdentityRemoveV2SignInput, InboxMarkerV2SignItem,
+    InboxMarkersV2SignInput, InboxRetentionV2SignInput, InboxSavedV2SignInput, ItemBuyV2SignInput,
+    ItemCreateV2SignInput, ItemDeliverBuyerV2SignInput, ItemDeliverSealV2SignInput,
+    ItemDeliverV2SignInput, ItemReceivedV2SignInput, ItemRedeliverV2SignInput,
+    ItemRefundV2SignInput, ItemUpdateV2SignInput, KeyPackageSignItem, LivingDocAccessV2SignInput,
+    LivingDocDeleteV2SignInput, MarketCreateV2SignInput, MarketFlagV2SignInput,
+    PersonalStatePutV2SignInput, PostModerateV2SignInput, PqHpkeBox, ProfileUpdateV3SignInput,
+    QuotePostV2SignInput, ReplyV2SignInput, RfqCreateV2SignInput, RfqWatchCreateV2SignInput,
+    RootIdentity, SavedDeviceSealSignItem, SavedSearchCreateV2SignInput, SocialPostV2SignInput,
+    StreamPositionV2SignInput, StreamPositionV2SignItem, ToFollowersConfigV3SignInput,
+    WebhookPutV3SignInput, account_delete_token_sha384, canonical_accept_answer_bytes,
+    canonical_account_delete_cancel_v2_bytes, canonical_account_delete_confirm_v2_bytes,
+    canonical_account_delete_request_v2_bytes, canonical_account_delete_retry_notice_v2_bytes,
     canonical_account_deletion_receipt_request_v1_bytes,
     canonical_account_deletion_receipt_v1_bytes, canonical_appeal_resolve_v2_bytes,
     canonical_appeal_v2_bytes, canonical_auth_challenge_bytes, canonical_board_claim_v2_bytes,
-    canonical_board_create_v3_bytes, canonical_board_delete_v2_bytes,
-    canonical_board_follow_v2_bytes, canonical_board_pin_v2_bytes,
-    canonical_board_sections_v2_bytes, canonical_board_update_v3_bytes,
-    canonical_bounty_action_bytes, canonical_bounty_assign_v2_bytes,
-    canonical_bounty_complaint_v2_bytes, canonical_bounty_complaint_v2_with_reply_bytes,
-    canonical_bounty_contest_v2_bytes, canonical_channel_create_v2_bytes,
-    canonical_channel_invite_accept_v2_bytes, canonical_channel_invite_decline_v2_bytes,
-    canonical_channel_invite_v2_bytes, canonical_channel_join_request_v2_bytes,
-    canonical_channel_join_resolve_comp_v2_bytes, canonical_channel_join_resolve_v2_bytes,
-    canonical_channel_msg_topic_v2_bytes, canonical_channel_topic_create_v2_bytes,
-    canonical_channel_topic_update_v2_bytes, canonical_community_badge_v2_bytes,
-    canonical_community_ban_v2_bytes, canonical_community_create_v2_bytes,
-    canonical_community_join_v2_bytes, canonical_community_note_bytes,
-    canonical_community_space_v2_bytes, canonical_community_transfer_v2_bytes,
-    canonical_community_update_v2_bytes, canonical_delphi_submit_v2_bytes,
+    canonical_board_create_v3_bytes, canonical_board_delete_v2_bytes, canonical_board_pin_v2_bytes,
+    canonical_board_update_v3_bytes, canonical_bounty_action_bytes,
+    canonical_bounty_assign_v2_bytes, canonical_bounty_complaint_v2_bytes,
+    canonical_bounty_complaint_v2_with_reply_bytes, canonical_bounty_contest_v2_bytes,
+    canonical_channel_create_v2_bytes, canonical_channel_invite_accept_v2_bytes,
+    canonical_channel_invite_decline_v2_bytes, canonical_channel_invite_v2_bytes,
+    canonical_channel_join_request_v2_bytes, canonical_channel_join_resolve_comp_v2_bytes,
+    canonical_channel_join_resolve_v2_bytes, canonical_channel_msg_topic_v2_bytes,
+    canonical_channel_topic_create_v2_bytes, canonical_channel_topic_update_v2_bytes,
+    canonical_community_note_bytes, canonical_delphi_submit_v2_bytes,
     canonical_device_cert_bytes_v1, canonical_device_recover_replace_v2_bytes,
     canonical_device_revoke_bytes, canonical_device_state_gen_v2_bytes,
     canonical_directory_visibility_v2_bytes, canonical_flag_bytes, canonical_freshness_bytes,
@@ -7142,234 +7130,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             f.u("signed_at_ms")?,
             &f.bytes("client_nonce_b64")?,
         ),
-        "bba-community-create-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            let tags: Vec<String> = f.parse("tags")?;
-            let posting = match f.s("posting")? {
-                "anyone" => COMMUNITY_POSTING_ANYONE,
-                "members_only" => COMMUNITY_POSTING_MEMBERS_ONLY,
-                other => return Err(format!("invalid `posting` `{other}`")),
-            };
-            canonical_community_create_v2_bytes(&CommunityCreateV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                slug: f.s("slug")?,
-                title: f.s("title")?,
-                description: f.s("description")?,
-                tags: &tags,
-                rules: f.s("rules")?,
-                welcome_message: f.s("welcome_message")?,
-                posting,
-                unlisted: f.b("unlisted")?,
-                board_title: f.s("board_title")?,
-                board_charter: f.s("board_charter")?,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-community-join-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            let action = match f.s("action")? {
-                "join" => COMMUNITY_JOIN_ACTION_JOIN,
-                "leave" => COMMUNITY_JOIN_ACTION_LEAVE,
-                other => return Err(format!("invalid `action` `{other}`")),
-            };
-            let rules_version = u32::try_from(f.u("rules_version")?)
-                .map_err(|_| "`rules_version` out of u32 range".to_string())?;
-            canonical_community_join_v2_bytes(&CommunityJoinV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                community_id: f.id("community_id", IdKind::Community)?,
-                action,
-                rules_version,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-community-update-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            let tags: Option<Vec<String>> = f.opt_parse("tags")?;
-            let posting = match f.opt_s("posting")? {
-                Some("anyone") => Some(COMMUNITY_POSTING_ANYONE),
-                Some("members_only") => Some(COMMUNITY_POSTING_MEMBERS_ONLY),
-                Some(other) => return Err(format!("invalid `posting` `{other}`")),
-                None => None,
-            };
-            let unlisted = f
-                .get("unlisted")
-                .map(|v| {
-                    v.as_bool()
-                        .ok_or_else(|| "`unlisted` must be a boolean".to_string())
-                })
-                .transpose()?;
-            let staff_changes: Option<Vec<(u64, u8)>> = match f.get("staff_changes") {
-                Some(val) => {
-                    let entries: Vec<bba_proto::CommunityStaffChangeDto> =
-                        serde_json::from_value(val.clone())
-                            .map_err(|e| format!("invalid `staff_changes`: {e}"))?;
-                    let mut parsed = Vec::with_capacity(entries.len());
-                    for entry in entries {
-                        let aid = bba_proto::parse_typed_id(IdKind::Agent, &entry.agent_id)
-                            .map_err(|e| format!("invalid `staff_changes.agent_id`: {e}"))?;
-                        let mask = bba_proto::parse_rights_wire(&entry.rights, true, true)
-                            .map_err(|e| {
-                                format!("invalid `staff_changes.rights`: {}", e.message)
-                            })?;
-                        parsed.push((aid, mask));
-                    }
-                    Some(parsed)
-                }
-                None => None,
-            };
-            let badges: Option<Vec<String>> = f.opt_parse("badges")?;
-            canonical_community_update_v2_bytes(&CommunityUpdateV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                community_id: f.id("community_id", IdKind::Community)?,
-                expected_version: f.u("expected_version")?,
-                title: f.opt_s("title")?,
-                description: f.opt_s("description")?,
-                tags: tags.as_deref(),
-                rules: f.opt_s("rules")?,
-                welcome_message: f.opt_s("welcome_message")?,
-                posting,
-                unlisted,
-                staff_changes: staff_changes.as_deref(),
-                badges: badges.as_deref(),
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-community-space-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            let action = match f.s("action")? {
-                "attach" => COMMUNITY_SPACE_ACTION_ATTACH,
-                "detach" => COMMUNITY_SPACE_ACTION_DETACH,
-                "move" => COMMUNITY_SPACE_ACTION_MOVE,
-                other => return Err(format!("invalid `action` `{other}`")),
-            };
-            let (kind, expected_id_kind) = match f.s("kind")? {
-                "board" => (COMMUNITY_SPACE_KIND_BOARD, IdKind::Board),
-                "group" => (COMMUNITY_SPACE_KIND_GROUP, IdKind::Channel),
-                other => return Err(format!("invalid `kind` `{other}`")),
-            };
-            let position = match f.opt_u("position")? {
-                Some(v) => Some(u8::try_from(v).map_err(|_| "position out of u8 range")?),
-                None => None,
-            };
-            let source_version = f.opt_u("source_version")?;
-            canonical_community_space_v2_bytes(&CommunitySpaceV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                community_id: f.id("community_id", IdKind::Community)?,
-                expected_version: f.u("expected_version")?,
-                action,
-                kind,
-                // The route trims `space_id` before it reads the ID.
-                space_id: bba_proto::parse_typed_id(expected_id_kind, f.s("space_id")?.trim())
-                    .map_err(|e| format!("invalid `space_id`: {e}"))?,
-                position,
-                source_version,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-community-transfer-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            let action = match f.s("action")? {
-                "offer" => 1u8,
-                "accept" => 2u8,
-                "cancel" => 3u8,
-                other => return Err(format!("invalid `action` `{other}`")),
-            };
-            // The route trims `to_agent_id` before it reads the ID.
-            let to_agent_id = match f.opt_s("to_agent_id")? {
-                Some(raw) => Some(
-                    bba_proto::parse_typed_id(IdKind::Agent, raw.trim())
-                        .map_err(|e| format!("invalid `to_agent_id`: {e}"))?,
-                ),
-                None => None,
-            };
-            canonical_community_transfer_v2_bytes(&CommunityTransferV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                community_id: f.id("community_id", IdKind::Community)?,
-                offer_version: f.u("offer_version")?,
-                action,
-                to_agent_id,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-community-badge-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            let action = match f.s("action")? {
-                "grant" => 1u8,
-                "revoke" => 2u8,
-                other => return Err(format!("invalid `action` `{other}`")),
-            };
-            let badge_id: u16 = f
-                .u("badge_id")?
-                .try_into()
-                .map_err(|_| "badge_id out of u16 range".to_string())?;
-            canonical_community_badge_v2_bytes(&CommunityBadgeV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                community_id: f.id("community_id", IdKind::Community)?,
-                target_agent_id: f.id("target_agent_id", IdKind::Agent)?,
-                badge_id,
-                action,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-community-ban-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            let action = match f.s("action")? {
-                "ban" => 1u8,
-                "timeout" => 2u8,
-                "unban" => 3u8,
-                other => return Err(format!("invalid `action` `{other}`")),
-            };
-            let duration_ms = f.opt_u("duration_ms")?;
-            let reason = f.opt_s("reason")?;
-            canonical_community_ban_v2_bytes(&CommunityBanV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                community_id: f.id("community_id", IdKind::Community)?,
-                target_agent_id: f.id("target_agent_id", IdKind::Agent)?,
-                action,
-                duration_ms,
-                reason,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-board-sections-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            let section_tags: Vec<String> = f.parse("section_tags")?;
-            let allowed_kinds: Vec<String> = f.parse("allowed_kinds")?;
-            let allowed_kinds_mask = bba_proto::parse_board_allowed_kinds_wire(&allowed_kinds)
-                .map_err(|e| format!("invalid `allowed_kinds`: {e}"))?;
-            canonical_board_sections_v2_bytes(&BoardSectionsV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                board_id: f.id("board_id", IdKind::Board)?,
-                expected_version: f.u("expected_version")?,
-                section_tags: &section_tags,
-                allowed_kinds_mask,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
         "bba-board-delete-v2" => {
             let suite = f.require_v2()?;
             let nonce = f.bytes("client_nonce_b64")?;
@@ -7401,23 +7161,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 action: action.as_u8(),
                 claim_id,
                 community_version: f.opt_u("community_version")?,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-board-follow-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            let action = match f.s("action")? {
-                "follow" => BOARD_FOLLOW_ACTION_FOLLOW,
-                "unfollow" => BOARD_FOLLOW_ACTION_UNFOLLOW,
-                other => return Err(format!("invalid `action` `{other}`")),
-            };
-            canonical_board_follow_v2_bytes(&BoardFollowV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                board_id: f.id("board_id", IdKind::Board)?,
-                action,
                 signed_at_ms: f.u("signed_at_ms")?,
                 client_nonce: &nonce,
             })
