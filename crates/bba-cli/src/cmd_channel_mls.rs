@@ -299,6 +299,7 @@ pub(crate) async fn cmd_channel_read(
         &read_args,
         MlsReadExecOptions {
             keystore: Some(ks),
+            unread,
             unread_ack,
             unread_explicit_ack_raw: explicit_ack_raw(unread_ack),
             ..Default::default()

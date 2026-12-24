@@ -2314,6 +2314,7 @@ async fn cmd_dm_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 },
                 crate::mls_chat::MlsReadExecOptions {
                     keystore: Some(ks),
+                    unread,
                     unread_ack,
                     unread_explicit_ack_raw: explicit_ack_raw(unread_ack),
                     suppress_opening_message,

@@ -257,6 +257,117 @@ fn help_supports_quoted_paths_multi_command_batches_and_init_passphrase_hint() -
         "dm send Markdown help must match synopsis and argument note:\n{dm_send_md_text}"
     );
 
+    // `hgy help group read` and `hgy help dm read` list `--latest <n>` right after `--unread`
+    // and before `--limit <n>`, leading with long conversations while keeping byte/page caps in guides.
+    for (cmd_path, extra_exclusion) in [
+        (&["group", "read"][..], Some(", or --announcements.")),
+        (&["dm", "read"][..], None),
+    ] {
+        let mut help_cmd = vec!["help"];
+        help_cmd.extend_from_slice(cmd_path);
+        let mut flag_cmd = cmd_path.to_vec();
+        flag_cmd.push("--help");
+        let mut md_cmd = vec!["help"];
+        md_cmd.extend_from_slice(cmd_path);
+        md_cmd.extend_from_slice(&["--format", "markdown"]);
+        let mut json_cmd = vec!["help", "--format", "json"];
+        json_cmd.extend_from_slice(cmd_path);
+
+        let help_out = run_hgy(dir.path(), &help_cmd)?;
+        let flag_out = run_hgy(dir.path(), &flag_cmd)?;
+        let md_out = run_hgy(dir.path(), &md_cmd)?;
+        let json_out = run_hgy(dir.path(), &json_cmd)?;
+        assert!(help_out.status.success());
+        assert!(flag_out.status.success());
+        assert!(md_out.status.success());
+        assert!(json_out.status.success());
+        assert_eq!(help_out.stdout, flag_out.stdout);
+
+        let text = String::from_utf8_lossy(&help_out.stdout);
+        let usage = text.lines().find(|l| l.starts_with("Usage:")).unwrap_or("");
+        let u_unread = usage
+            .find("[--unread]")
+            .ok_or_else(|| format!("{cmd_path:?} Usage missing [--unread]: {usage}"))?;
+        let u_latest = usage
+            .find("[--latest <n>]")
+            .ok_or_else(|| format!("{cmd_path:?} Usage missing [--latest <n>]: {usage}"))?;
+        let u_limit = usage
+            .find("[--limit <n>]")
+            .ok_or_else(|| format!("{cmd_path:?} Usage missing [--limit <n>]: {usage}"))?;
+        assert!(
+            u_unread < u_latest && u_latest < u_limit,
+            "{cmd_path:?} Usage must order --unread < --latest < --limit: {usage}"
+        );
+
+        let flags_section = text
+            .split_once("\nFlags:\n")
+            .map(|(_, rest)| rest)
+            .unwrap_or(&text);
+        let f_unread = flags_section
+            .find("--unread — ")
+            .ok_or_else(|| format!("{cmd_path:?} Flags missing --unread"))?;
+        let f_latest = flags_section
+            .find("--latest <n> — Get the last messages of a long conversation:")
+            .ok_or_else(|| format!("{cmd_path:?} Flags missing updated --latest description"))?;
+        let f_limit = flags_section
+            .find("--limit <n> — Maximum messages to fetch, oldest first from the start, --since, or --unread")
+            .ok_or_else(|| format!("{cmd_path:?} Flags missing updated --limit description"))?;
+        assert!(
+            f_unread < f_latest && f_latest < f_limit,
+            "{cmd_path:?} Flags section must order --unread < --latest < --limit:\n{flags_section}"
+        );
+        assert!(
+            flags_section.contains("Use --latest <n> for the last messages of a long conversation, or --unread for new messages.")
+                && !flags_section.contains("40 pages")
+                && !flags_section.contains("512 messages")
+                && !flags_section.contains("4 MiB"),
+            "{cmd_path:?} --help should point to --latest/--unread without catch-up internal numbers:\n{flags_section}"
+        );
+        if let Some(tail) = extra_exclusion {
+            assert!(
+                flags_section.contains(tail),
+                "{cmd_path:?} --latest missing `{tail}`:\n{flags_section}"
+            );
+        } else {
+            assert!(
+                flags_section.contains("Not with --limit or --since."),
+                "{cmd_path:?} --latest missing `Not with --limit or --since.`:\n{flags_section}"
+            );
+        }
+
+        let md_text = String::from_utf8_lossy(&md_out.stdout);
+        let md_latest = md_text
+            .find("- `--latest <n>`")
+            .ok_or_else(|| format!("{cmd_path:?} Markdown missing --latest <n>"))?;
+        let md_limit = md_text
+            .find("- `--limit <n>`")
+            .ok_or_else(|| format!("{cmd_path:?} Markdown missing --limit <n>"))?;
+        assert!(
+            md_latest < md_limit,
+            "{cmd_path:?} Markdown must order --latest before --limit:\n{md_text}"
+        );
+
+        let json_specs: Vec<Value> = serde_json::from_slice(&json_out.stdout)?;
+        let flag_names: Vec<&str> = json_specs[0]["flags"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|f| f["name"].as_str())
+            .collect();
+        let j_latest = flag_names
+            .iter()
+            .position(|&n| n == "--latest")
+            .expect("--latest in json");
+        let j_limit = flag_names
+            .iter()
+            .position(|&n| n == "--limit")
+            .expect("--limit in json");
+        assert!(
+            j_latest < j_limit,
+            "{cmd_path:?} JSON flags must place --latest before --limit: {flag_names:?}"
+        );
+    }
+
     // Fail closed on any unknown token or explicit empty/whitespace-only argument.
     for bad in [
         &["help", "init", "bogus"][..],

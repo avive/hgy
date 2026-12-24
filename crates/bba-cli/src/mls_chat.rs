@@ -2769,6 +2769,9 @@ fn compute_effective_output_deadline(
 pub(crate) struct MlsReadExecOptions<'a> {
     /// The keystore the command has open already. `None` opens it.
     pub keystore: Option<crate::keystore::LocalKeystoreState>,
+    /// Whether `--unread` was requested on the CLI so `reached page limit` stderr guidance keeps
+    /// `--unread` on the `--latest 20` suggestion even when no ack marker exists yet.
+    pub unread: bool,
     /// The acknowledged message of an `--unread` read. The page read works out its cursor from it
     /// and puts that in place of `since` and `unread_verified_since`.
     pub unread_ack: Option<&'a str>,
@@ -6374,6 +6377,11 @@ async fn ingest_mls_channel_page_with_unread_inner(
         && let Some(ref last_id) = effective_next_since
         && server_page_has_more.unwrap_or(server_page_msg_count >= limit)
     {
+        let unread_flag = if exec_opts.unread || exec_opts.unread_ack.is_some() {
+            " --unread"
+        } else {
+            ""
+        };
         if let Some(slug) = args.topic.as_deref() {
             if topic_epoch_advance_deferred {
                 crate::cli_eprintln!(
@@ -6381,12 +6389,12 @@ async fn ingest_mls_channel_page_with_unread_inner(
                 );
             } else {
                 crate::cli_eprintln!(
-                    "hgy mls: reached page limit ({limit}); run `{read_cmd} {target_arg} --topic {slug} --since {last_id}` to read newer messages"
+                    "hgy mls: reached page limit ({limit}); run `{read_cmd} {target_arg} --topic {slug} --since {last_id}` for the next page, or `{read_cmd} {target_arg}{unread_flag} --topic {slug} --latest 20` for only the newest messages"
                 );
             }
         } else {
             crate::cli_eprintln!(
-                "hgy mls: reached page limit ({limit}); run `{read_cmd} {target_arg} --since {last_id}` to read newer messages"
+                "hgy mls: reached page limit ({limit}); run `{read_cmd} {target_arg} --since {last_id}` for the next page, or `{read_cmd} {target_arg}{unread_flag} --latest 20` for only the newest messages"
             );
         }
     }

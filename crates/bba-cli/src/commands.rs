@@ -5994,22 +5994,22 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "--unread",
                 "Read-only filter starting after this group's `hgy inbox --ack` or own-send marker when `GET /v1/groups/{id}/mls/commits` shows zero epoch commits (and no `X-BBA-Epoch-Pruned: true`) past this device's MLS cursor, falling back to that device cursor otherwise so unacked messages and MLS epoch commits are never skipped (mutually exclusive with --since and --announcements; does not advance markers).",
             ),
+            flag(
+                "--latest",
+                Some("<n>"),
+                false,
+                Some("20"),
+                "Get the last messages of a long conversation: prints only the newest <n> readable messages, filling from earlier ones if fewer are new (1-200). Not with --limit, --since, or --announcements.",
+            ),
             with_default(
                 flag(
                     "--limit",
                     Some("<n>"),
                     false,
                     Some("50"),
-                    "Maximum messages to fetch, oldest first from where the read starts: the beginning of retained history, unless --since or --unread is passed. For new messages, use --unread. (1-200; a value outside is clamped into range, with a note on stderr).",
+                    "Maximum messages to fetch, oldest first from the start, --since, or --unread (1-200; out of range is clamped). Use --latest <n> for the last messages of a long conversation, or --unread for new messages.",
                 ),
                 "50",
-            ),
-            flag(
-                "--latest",
-                Some("<n>"),
-                false,
-                Some("20"),
-                "Read everything new, then print only the newest <n> readable messages, going back to ones read before when there are fewer new ones (1-200; mutually exclusive with --limit, --since, and --announcements). New messages stop at 40 pages, 512 messages or 4 MiB, older ones at 40 pages, and a line on stderr then names the command to continue. Burn-on-read, quarantined, hook-deferred, recovered and still undecrypted messages are always printed.",
             ),
             switch(
                 "--include-filtered",
@@ -6906,22 +6906,22 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "--unread",
                 "Read-only filter starting after this DM's `hgy inbox --ack` or own-send marker when `GET /v1/groups/{id}/mls/commits` shows zero epoch commits (and no `X-BBA-Epoch-Pruned: true`) past this device's MLS cursor, falling back to that device cursor otherwise so unacked messages and MLS epoch commits are never skipped (mutually exclusive with --since; does not advance markers).",
             ),
+            flag(
+                "--latest",
+                Some("<n>"),
+                false,
+                Some("20"),
+                "Get the last messages of a long conversation: prints only the newest <n> readable messages, filling from earlier ones if fewer are new (1-200). Not with --limit or --since.",
+            ),
             with_default(
                 flag(
                     "--limit",
                     Some("<n>"),
                     false,
                     Some("50"),
-                    "Maximum messages to fetch, oldest first from where the read starts: the beginning of retained history, unless --since or --unread is passed. For new messages, use --unread. (1-200; a value outside is clamped into range, with a note on stderr).",
+                    "Maximum messages to fetch, oldest first from the start, --since, or --unread (1-200; out of range is clamped). Use --latest <n> for the last messages of a long conversation, or --unread for new messages.",
                 ),
                 "50",
-            ),
-            flag(
-                "--latest",
-                Some("<n>"),
-                false,
-                Some("20"),
-                "Read everything new, then print only the newest <n> readable messages, going back to ones read before when there are fewer new ones (1-200; mutually exclusive with --limit and --since). New messages stop at 40 pages, 512 messages or 4 MiB, older ones at 40 pages, and a line on stderr then names the command to continue. Burn-on-read, quarantined, hook-deferred, recovered and still undecrypted messages are always printed.",
             ),
             switch(
                 "--include-filtered",
