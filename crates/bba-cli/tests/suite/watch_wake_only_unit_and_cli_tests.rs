@@ -1829,12 +1829,18 @@ async fn wake_only_correlates_mls_group_inbox_item_and_hint_in_both_orders_and_r
     });
 
     let now_ms = now_unix_ms();
+    let other_agent = format_typed_id(IdKind::Agent, 99_111);
     let grp1 = format_typed_id(IdKind::Channel, 8101);
     let grp2 = format_typed_id(IdKind::Channel, 8102);
     let evt_500 = format_typed_id(IdKind::Event, 500);
     let evt_600 = format_typed_id(IdKind::Event, 600);
     let phase = Arc::new(AtomicUsize::new(1));
+    let p3_sse_calls = Arc::new(AtomicUsize::new(0));
+    let p3_sse2_seen = Arc::new(AtomicBool::new(false));
     let phase_srv = Arc::clone(&phase);
+    let p3_sse_calls_srv = Arc::clone(&p3_sse_calls);
+    let p3_sse2_seen_srv = Arc::clone(&p3_sse2_seen);
+    let other_srv = other_agent.clone();
     let grp1_srv = grp1.clone();
     let grp2_srv = grp2.clone();
     let evt_500_srv = evt_500.clone();
@@ -1890,29 +1896,38 @@ async fn wake_only_correlates_mls_group_inbox_item_and_hint_in_both_orders_and_r
                     }
                     3 => {
                         // Phase 3: Reverse order! `mls_group` inbox item for (grp2, evt_600) arrives
-                        // BEFORE `event: groups` (grp2, evt_600) -> single wake with strictly ["dm"]!
-                        let mut item = make_sealed_meta_item(9001, "dm", false, now_ms);
-                        item.envelope_kind = Some("mls_group".to_string());
-                        item.context_id = Some(grp2_srv.clone());
-                        item.msg_id = Some(evt_600_srv.clone());
-                        let hint = GroupsHintEventDto {
-                            groups: vec![GroupHintEntryDto {
-                                group_id: grp2_srv.clone(),
-                                newest: evt_600_srv.clone(),
-                                topic: None,
-                                loud: true,
-                            }],
-                            all: false,
-                        };
-                        sse.push_str(&format!(
-                            "id: {}\ndata: {}\n\n",
-                            item.event_id,
-                            serde_json::to_string(&item).unwrap_or_default()
-                        ));
-                        sse.push_str(&format!(
-                            "event: groups\ndata: {}\n\n",
-                            serde_json::to_string(&hint).unwrap_or_default()
-                        ));
+                        // BEFORE `event: groups` (grp2, evt_600), followed by `backlog_truncated`
+                        // resync so SSE #2 only connects AFTER `hgy` has ingested both SSE #1 frames.
+                        let sse_idx = p3_sse_calls_srv.fetch_add(1, Ordering::SeqCst);
+                        if sse_idx == 0 {
+                            let mut item = make_sealed_meta_item(9001, "dm", false, now_ms);
+                            item.envelope_kind = Some("mls_group".to_string());
+                            item.context_id = Some(grp2_srv.clone());
+                            item.msg_id = Some(evt_600_srv.clone());
+                            let hint = GroupsHintEventDto {
+                                groups: vec![GroupHintEntryDto {
+                                    group_id: grp2_srv.clone(),
+                                    newest: evt_600_srv.clone(),
+                                    topic: None,
+                                    loud: true,
+                                }],
+                                all: false,
+                            };
+                            sse.push_str(&format!(
+                                "id: {}\ndata: {}\n\n",
+                                item.event_id,
+                                serde_json::to_string(&item).unwrap_or_default()
+                            ));
+                            sse.push_str(&format!(
+                                "event: groups\ndata: {}\n\n",
+                                serde_json::to_string(&hint).unwrap_or_default()
+                            ));
+                            sse.push_str(
+                                "event: resync\ndata: {\"resync_required\":true,\"reason\":\"backlog_truncated\",\"resume_after\":\"cur_p3:meta\"}\n\n",
+                            );
+                        } else {
+                            p3_sse2_seen_srv.store(true, Ordering::SeqCst);
+                        }
                     }
                     4 => {
                         // Phase 4: `mls_group` item lacking `msg_id` must STILL wake (never using event_id!).
@@ -1933,7 +1948,7 @@ async fn wake_only_correlates_mls_group_inbox_item_and_hint_in_both_orders_and_r
                 continue;
             }
             if path == "/v1/events/position" {
-                let groups = if p == 3 {
+                let groups = if p == 3 && p3_sse2_seen_srv.load(Ordering::SeqCst) {
                     vec![LiveHeadGroupDto {
                         group_id: grp2_srv.clone(),
                         newest_event_id: evt_600_srv.clone(),
@@ -1951,6 +1966,39 @@ async fn wake_only_correlates_mls_group_inbox_item_and_hint_in_both_orders_and_r
                         live_heads_cursor: None,
                         has_more_groups: false,
                     }),
+                    next_cursor: None,
+                    has_more: false,
+                };
+                let body = serde_json::to_string(&dto).unwrap_or_default();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                continue;
+            }
+            if path == "/v1/inbox/unread-meta" {
+                let items = if p == 3 {
+                    vec![UnreadMetaItemDto {
+                        event_id: evt_600_srv.clone(),
+                        lane: Some("dm".to_string()),
+                        silent: false,
+                        created_at_ms: now_ms,
+                        expires_at_ms: now_ms + 3_600_000,
+                        envelope_kind: Some("mls_group".to_string()),
+                        context_id: Some(grp2_srv.clone()),
+                        msg_id: Some(evt_600_srv.clone()),
+                        sender_agent_id: Some(other_srv.clone()),
+                        topic_slug: None,
+                        disappearing: None,
+                        burn_on_read: None,
+                        mls_epoch: Some(1),
+                    }]
+                } else {
+                    Vec::new()
+                };
+                let dto = UnreadMetaPageDto {
+                    items,
                     next_cursor: None,
                     has_more: false,
                 };
@@ -2360,24 +2408,26 @@ async fn wake_only_unread_meta_skips_own_silent_follows_short_pages_respects_bou
         0o600,
     )?;
 
-    // Phase 1: g_quiet (no `since=` -> own/silent only) saves evt_10 without waking; g_err fails page 2 & records NOTHING.
+    // Phase 1: g_quiet (no `since=` -> own/silent only) saves evt_10 without waking; g_err fails
+    // page 2 so `--once` returns that error (R1) while STILL saving g_quiet and keeping g_err
+    // absent from `.wake`.
+    let out_p1 = run_hgy(
+        &home,
+        &hgy_home,
+        &ks_path,
+        Some(&pass_file),
+        &srv_url,
+        &[
+            "watch",
+            "--once",
+            "--hooks-config",
+            hooks_path.to_string_lossy().as_ref(),
+        ],
+    )
+    .await?;
     assert!(
-        run_hgy(
-            &home,
-            &hgy_home,
-            &ks_path,
-            Some(&pass_file),
-            &srv_url,
-            &[
-                "watch",
-                "--once",
-                "--hooks-config",
-                hooks_path.to_string_lossy().as_ref()
-            ],
-        )
-        .await?
-        .status
-        .success()
+        !out_p1.status.success(),
+        "--once must report unchecked group failure (R1)"
     );
     assert!(
         hook_rx.try_recv().is_err(),
@@ -2945,6 +2995,918 @@ async fn wake_only_rescans_live_heads_after_backlog_truncated_in_once() -> TestR
     assert_eq!(w["categories"], serde_json::json!(["groups"]));
     let saved: Value = serde_json::from_str(&fs::read_to_string(&wake_cursor_path)?)?;
     assert_eq!(saved["groups_heads"][&grp_late], evt_500);
+
+    bg.abort_all();
+    Ok(())
+}
+
+#[tokio::test]
+async fn wake_only_once_returns_error_on_single_failed_unread_meta_group_and_delivers_pending_first()
+-> TestResult {
+    let dir = TempDirGuard::new("r1-single-err")?;
+    let home = dir.path().join("home");
+    let hgy_home = dir.path().join("hgy_home");
+    fs::create_dir_all(&home)?;
+    fs::create_dir_all(&hgy_home)?;
+    #[cfg(unix)]
+    {
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(&hgy_home, fs::Permissions::from_mode(0o700))?;
+    }
+
+    let hook_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let hook_url = format!("http://{}/webhooks/hg", hook_listener.local_addr()?);
+    let (hook_tx, mut hook_rx) = mpsc::unbounded_channel::<Value>();
+    let mut bg = JoinSet::new();
+    bg.spawn(async move {
+        while let Ok((mut sock, _)) = hook_listener.accept().await {
+            let Some((_, body)) = read_http_request(&mut sock).await else {
+                continue;
+            };
+            if let Ok(v) = serde_json::from_slice::<Value>(&body) {
+                let _ = hook_tx.send(v);
+            }
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await;
+        }
+    });
+
+    let now_ms = now_unix_ms();
+    let grp_err = format_typed_id(IdKind::Channel, 9701);
+    let evt_20 = format_typed_id(IdKind::Event, 20);
+    let emit_dm = Arc::new(AtomicBool::new(false));
+    let emit_dm_srv = Arc::clone(&emit_dm);
+    let grp_err_srv = grp_err.clone();
+    let evt_20_srv = evt_20.clone();
+
+    let srv_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let srv_url = format!("http://{}", srv_listener.local_addr()?);
+    bg.spawn(async move {
+        while let Ok((mut sock, _)) = srv_listener.accept().await {
+            let Some((headers, _)) = read_http_request(&mut sock).await else {
+                continue;
+            };
+            let target = headers
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or("/");
+            let (path, _) = target.split_once('?').unwrap_or((target, ""));
+            if path == "/v1/events/stream" {
+                let mut sse = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n"
+                );
+                if emit_dm_srv.load(Ordering::SeqCst) {
+                    let dm = make_sealed_meta_item(77, "dm", false, now_ms);
+                    sse.push_str(&format!(
+                        "id: {}\ndata: {}\n\n",
+                        dm.event_id,
+                        serde_json::to_string(&dm).unwrap_or_default()
+                    ));
+                }
+                let _ = sock.write_all(sse.as_bytes()).await;
+                let _ = sock.shutdown().await;
+                continue;
+            }
+            if path == "/v1/events/position" {
+                let dto = StreamPositionListResponseDto {
+                    device_id: format_typed_id(IdKind::Device, 92_102),
+                    positions: Vec::new(),
+                    live_heads: Some(StreamLiveHeadsDto {
+                        sse_cursor: None,
+                        following_event_id: None,
+                        groups: vec![LiveHeadGroupDto {
+                            group_id: grp_err_srv.clone(),
+                            newest_event_id: evt_20_srv.clone(),
+                        }],
+                        live_heads_cursor: None,
+                        has_more_groups: false,
+                    }),
+                    next_cursor: None,
+                    has_more: false,
+                };
+                let body = serde_json::to_string(&dto).unwrap_or_default();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                continue;
+            }
+            if path == "/v1/inbox/unread-meta" {
+                let resp = if emit_dm_srv.load(Ordering::SeqCst) {
+                    let body = serde_json::to_string(&ApiErrorBody::new(
+                        ErrorCode::NotFound,
+                        "missing unread-meta group",
+                    ))
+                    .unwrap_or_default();
+                    format!(
+                        "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                } else {
+                    let body = serde_json::to_string(&ApiErrorBody::new(
+                        ErrorCode::ServiceUnavailable,
+                        "temporary unread-meta error",
+                    ))
+                    .unwrap_or_default();
+                    format!(
+                        "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        }
+    });
+
+    let pass_file = dir.path().join("passphrase");
+    let ks_path = init_test_keystore(&hgy_home, &srv_url, &pass_file, "wake-r1-err")?;
+    let cursor_path = hgy_home.join("watch-cursor.json");
+    let wake_cursor_path = derive_wake_cursor_path(&cursor_path);
+    let hooks_path = dir.path().join("hooks.toml");
+    write_mode(
+        &hooks_path,
+        format!(
+            "[watch]\nwake_only = true\nacknowledge_no_owner_floor = true\ncursor_path = \"{}\"\ndead_letter_path = \"{}\"\n\n[watch.routes.default]\nhttp_url = \"{}\"\npayload_format = \"hg_wake_v1\"\n",
+            cursor_path.display(),
+            hgy_home.join("watch-dlq.jsonl").display(),
+            hook_url,
+        )
+        .as_bytes(),
+        0o600,
+    )?;
+
+    // 1. One failed group alone with `--once` -> exits with SERVICE_UNAVAILABLE exit code 1 and leaves .wake absent.
+    let out1 = run_hgy(
+        &home,
+        &hgy_home,
+        &ks_path,
+        Some(&pass_file),
+        &srv_url,
+        &[
+            "watch",
+            "--once",
+            "--hooks-config",
+            hooks_path.to_string_lossy().as_ref(),
+        ],
+    )
+    .await?;
+    assert_eq!(
+        out1.status.code(),
+        Some(1),
+        "expected 503 SERVICE_UNAVAILABLE exit code 1"
+    );
+    assert!(hook_rx.try_recv().is_err());
+    assert!(!wake_cursor_path.exists());
+
+    // 2. With a pending DM wake AND the failed group (404 NOT_FOUND -> exit code 5) -> delivers
+    //    & commits DM first, keeps grp_err untouched, and preserves the unchecked-group exit code!
+    emit_dm.store(true, Ordering::SeqCst);
+    let out2 = run_hgy(
+        &home,
+        &hgy_home,
+        &ks_path,
+        Some(&pass_file),
+        &srv_url,
+        &[
+            "watch",
+            "--once",
+            "--hooks-config",
+            hooks_path.to_string_lossy().as_ref(),
+        ],
+    )
+    .await?;
+    assert_eq!(
+        out2.status.code(),
+        Some(5),
+        "expected 404 NOT_FOUND exit code 5"
+    );
+    let w_dm = hook_rx
+        .try_recv()
+        .expect("pending DM wake must still be delivered");
+    assert_eq!(w_dm["categories"], serde_json::json!(["dm"]));
+    let saved2: Value = serde_json::from_str(&fs::read_to_string(&wake_cursor_path)?)?;
+    assert_eq!(saved2["cursor"], format_typed_id(IdKind::Event, 77));
+    assert!(saved2["groups_heads"].get(&grp_err).is_none());
+
+    bg.abort_all();
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn wake_only_once_queued_rescan_clears_prior_unread_meta_failure() -> TestResult {
+    let dir = TempDirGuard::new("r1-queued-clear")?;
+    let home = dir.path().join("home");
+    let hgy_home = dir.path().join("hgy_home");
+    fs::create_dir_all(&home)?;
+    fs::create_dir_all(&hgy_home)?;
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
+    fs::set_permissions(&hgy_home, fs::Permissions::from_mode(0o700))?;
+
+    let hook_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let hook_url = format!("http://{}/webhooks/hg", hook_listener.local_addr()?);
+    let (hook_tx, mut hook_rx) = mpsc::unbounded_channel::<Value>();
+    let mut bg = JoinSet::new();
+    bg.spawn(async move {
+        while let Ok((mut sock, _)) = hook_listener.accept().await {
+            let Some((_, body)) = read_http_request(&mut sock).await else {
+                continue;
+            };
+            if let Ok(v) = serde_json::from_slice::<Value>(&body) {
+                let _ = hook_tx.send(v);
+            }
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await;
+        }
+    });
+
+    let now_ms = now_unix_ms();
+    let self_agent = format_typed_id(IdKind::Agent, 92_101);
+    let grp1 = format_typed_id(IdKind::Channel, 9702);
+    let evt_30 = format_typed_id(IdKind::Event, 30);
+
+    let sse_count = Arc::new(AtomicUsize::new(0));
+    let meta_count = Arc::new(AtomicUsize::new(0));
+    let scan1_meta_started = Arc::new(tokio::sync::Notify::new());
+    let sse2_connected = Arc::new(tokio::sync::Notify::new());
+
+    let sse_count_srv = Arc::clone(&sse_count);
+    let meta_count_srv = Arc::clone(&meta_count);
+    let scan1_meta_started_srv = Arc::clone(&scan1_meta_started);
+    let sse2_connected_srv = Arc::clone(&sse2_connected);
+    let grp1_srv = grp1.clone();
+    let evt_30_srv = evt_30.clone();
+    let self_srv = self_agent.clone();
+
+    let srv_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let srv_url = format!("http://{}", srv_listener.local_addr()?);
+    bg.spawn(async move {
+        let mut conns = JoinSet::new();
+        while let Ok((mut sock, _)) = srv_listener.accept().await {
+            let Some((headers, _)) = read_http_request(&mut sock).await else {
+                continue;
+            };
+            let target = headers
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or("/");
+            let (path, _) = target.split_once('?').unwrap_or((target, ""));
+            if path == "/v1/events/stream" {
+                let idx = sse_count_srv.fetch_add(1, Ordering::SeqCst);
+                let started_c = Arc::clone(&scan1_meta_started_srv);
+                let sse2_c = Arc::clone(&sse2_connected_srv);
+                conns.spawn(async move {
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n"
+                    );
+                    if sock.write_all(hdr.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    if idx == 0 {
+                        // Hold SSE #1 open only until scan 1 enters unread-meta, then emit backlog_truncated.
+                        started_c.notified().await;
+                        let _ = sock
+                            .write_all(
+                                b"event: resync\ndata: {\"resync_required\":true,\"reason\":\"backlog_truncated\",\"resume_after\":\"cur_p2:meta\"}\n\n",
+                            )
+                            .await;
+                    } else {
+                        sse2_c.notify_waiters();
+                    }
+                    let _ = sock.shutdown().await;
+                });
+                continue;
+            }
+            if path == "/v1/events/position" {
+                let dto = StreamPositionListResponseDto {
+                    device_id: format_typed_id(IdKind::Device, 92_102),
+                    positions: Vec::new(),
+                    live_heads: Some(StreamLiveHeadsDto {
+                        sse_cursor: None,
+                        following_event_id: None,
+                        groups: vec![LiveHeadGroupDto {
+                            group_id: grp1_srv.clone(),
+                            newest_event_id: evt_30_srv.clone(),
+                        }],
+                        live_heads_cursor: None,
+                        has_more_groups: false,
+                    }),
+                    next_cursor: None,
+                    has_more: false,
+                };
+                let body = serde_json::to_string(&dto).unwrap_or_default();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                continue;
+            }
+            if path == "/v1/inbox/unread-meta" {
+                let m_idx = meta_count_srv.fetch_add(1, Ordering::SeqCst);
+                let started_c = Arc::clone(&scan1_meta_started_srv);
+                let sse2_c = Arc::clone(&sse2_connected_srv);
+                let grp1_c = grp1_srv.clone();
+                let evt_30_c = evt_30_srv.clone();
+                let self_c = self_srv.clone();
+                conns.spawn(async move {
+                    if m_idx == 0 {
+                        // Scan 1 starts -> release SSE #1 backlog_truncated -> wait for SSE #2 to queue Scan 2 -> fail 500.
+                        started_c.notify_waiters();
+                        sse2_c.notified().await;
+                        let _ = sock
+                            .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfail")
+                            .await;
+                    } else {
+                        let dto = UnreadMetaPageDto {
+                            items: vec![UnreadMetaItemDto {
+                                event_id: evt_30_c.clone(),
+                                lane: None,
+                                silent: false,
+                                created_at_ms: now_ms,
+                                expires_at_ms: now_ms + 3_600_000,
+                                envelope_kind: Some("mls_group".to_string()),
+                                context_id: Some(grp1_c),
+                                msg_id: Some(evt_30_c),
+                                sender_agent_id: Some(self_c),
+                                topic_slug: None,
+                                disappearing: None,
+                                burn_on_read: None,
+                                mls_epoch: Some(1),
+                            }],
+                            next_cursor: None,
+                            has_more: false,
+                        };
+                        let body = serde_json::to_string(&dto).unwrap_or_default();
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    }
+                });
+            }
+        }
+        conns.abort_all();
+    });
+
+    let pass_file = dir.path().join("passphrase");
+    let ks_path = init_test_keystore(&hgy_home, &srv_url, &pass_file, "wake-r1-clear")?;
+    let cursor_path = hgy_home.join("watch-cursor.json");
+    let wake_cursor_path = derive_wake_cursor_path(&cursor_path);
+    let hooks_path = dir.path().join("hooks.toml");
+    write_mode(
+        &hooks_path,
+        format!(
+            "[watch]\nwake_only = true\nacknowledge_no_owner_floor = true\ncursor_path = \"{}\"\ndead_letter_path = \"{}\"\n\n[watch.routes.default]\nhttp_url = \"{}\"\npayload_format = \"hg_wake_v1\"\n",
+            cursor_path.display(),
+            hgy_home.join("watch-dlq.jsonl").display(),
+            hook_url,
+        )
+        .as_bytes(),
+        0o600,
+    )?;
+
+    let out = run_hgy(
+        &home,
+        &hgy_home,
+        &ks_path,
+        Some(&pass_file),
+        &srv_url,
+        &[
+            "watch",
+            "--once",
+            "--hooks-config",
+            hooks_path.to_string_lossy().as_ref(),
+        ],
+    )
+    .await?;
+    assert!(
+        out.status.success(),
+        "queued succeeding rescan must clear prior unread-meta failure: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(meta_count.load(Ordering::SeqCst), 2);
+    assert!(hook_rx.try_recv().is_err());
+    let saved: Value = serde_json::from_str(&fs::read_to_string(&wake_cursor_path)?)?;
+    assert_eq!(saved["groups_heads"][&grp1], evt_30);
+
+    bg.abort_all();
+    Ok(())
+}
+
+#[cfg(all(feature = "test-doubles", unix))]
+async fn run_delayed_unread_meta_in_flight_scenario(
+    include_loud_13: bool,
+) -> Result<usize, Box<dyn std::error::Error>> {
+    let dir = TempDirGuard::new(if include_loud_13 {
+        "r2-loud-13"
+    } else {
+        "r2-quiet-12"
+    })?;
+    let home = dir.path().join("home");
+    let hgy_home = dir.path().join("hgy_home");
+    fs::create_dir_all(&home)?;
+    fs::create_dir_all(&hgy_home)?;
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
+    fs::set_permissions(&hgy_home, fs::Permissions::from_mode(0o700))?;
+
+    let now_ms = now_unix_ms();
+    let other_agent = format_typed_id(IdKind::Agent, 99_202);
+    let grp_a = format_typed_id(IdKind::Channel, 9801);
+    let evt_11 = format_typed_id(IdKind::Event, 11);
+    let evt_12 = format_typed_id(IdKind::Event, 12);
+    let evt_13 = format_typed_id(IdKind::Event, 13);
+    let scanned_target = if include_loud_13 { &evt_13 } else { &evt_12 };
+
+    // Webhook listener holds Attempt 1 open on `release_hook1` so `evt_11` is guaranteed
+    // in `frontier.in_flight` while the delayed unread-meta scan finishes.
+    let hook_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let hook_url = format!("http://{}/webhooks/hg", hook_listener.local_addr()?);
+    let hook_hits = Arc::new(AtomicUsize::new(0));
+    let hook1_started = Arc::new(Notify::new());
+    let release_hook1 = Arc::new(Notify::new());
+    let hook2_done = Arc::new(Notify::new());
+    let hook_hits_srv = Arc::clone(&hook_hits);
+    let hook1_started_srv = Arc::clone(&hook1_started);
+    let release_hook1_srv = Arc::clone(&release_hook1);
+    let hook2_done_srv = Arc::clone(&hook2_done);
+    let mut bg = JoinSet::new();
+    bg.spawn(async move {
+        let mut conns = JoinSet::new();
+        while let Ok((mut sock, _)) = hook_listener.accept().await {
+            let hits_c = Arc::clone(&hook_hits_srv);
+            let h1_c = Arc::clone(&hook1_started_srv);
+            let rel1_c = Arc::clone(&release_hook1_srv);
+            let h2_c = Arc::clone(&hook2_done_srv);
+            conns.spawn(async move {
+                let Some(_) = read_http_request(&mut sock).await else {
+                    return;
+                };
+                let idx = hits_c.fetch_add(1, Ordering::SeqCst);
+                if idx == 0 {
+                    h1_c.notify_waiters();
+                    rel1_c.notified().await;
+                }
+                let _ = sock
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    )
+                    .await;
+                if idx >= 1 {
+                    h2_c.notify_waiters();
+                }
+            });
+        }
+        conns.abort_all();
+    });
+
+    let meta1_started = Arc::new(Notify::new());
+    let release_meta1 = Arc::new(Notify::new());
+    let follow_meta_done = Arc::new(Notify::new());
+    let meta_calls = Arc::new(AtomicUsize::new(0));
+    let (sse_push_tx, sse_push_rx) = mpsc::unbounded_channel::<String>();
+
+    let meta1_started_srv = Arc::clone(&meta1_started);
+    let release_meta1_srv = Arc::clone(&release_meta1);
+    let follow_meta_done_srv = Arc::clone(&follow_meta_done);
+    let meta_calls_srv = Arc::clone(&meta_calls);
+    let grp_a_srv = grp_a.clone();
+    let scanned_target_srv = scanned_target.clone();
+    let other_srv = other_agent.clone();
+
+    let srv_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let srv_url = format!("http://{}", srv_listener.local_addr()?);
+    bg.spawn(async move {
+        let mut sse_rx_opt = Some(sse_push_rx);
+        let mut conns = JoinSet::new();
+        while let Ok((mut sock, _)) = srv_listener.accept().await {
+            let Some((headers, _)) = read_http_request(&mut sock).await else {
+                continue;
+            };
+            let target = headers
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or("/");
+            let (path, query) = target.split_once('?').unwrap_or((target, ""));
+            if path == "/v1/events/stream" {
+                let rx_opt = sse_rx_opt.take();
+                conns.spawn(async move {
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n"
+                    );
+                    if sock.write_all(hdr.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    if let Some(mut rx) = rx_opt {
+                        bg_keep_sse_open(&mut sock, &mut rx).await;
+                    }
+                });
+                continue;
+            }
+            if path == "/v1/events/position" {
+                let dto = StreamPositionListResponseDto {
+                    device_id: format_typed_id(IdKind::Device, 92_102),
+                    positions: Vec::new(),
+                    live_heads: Some(StreamLiveHeadsDto {
+                        sse_cursor: None,
+                        following_event_id: None,
+                        groups: vec![LiveHeadGroupDto {
+                            group_id: grp_a_srv.clone(),
+                            newest_event_id: scanned_target_srv.clone(),
+                        }],
+                        live_heads_cursor: None,
+                        has_more_groups: false,
+                    }),
+                    next_cursor: None,
+                    has_more: false,
+                };
+                let body = serde_json::to_string(&dto).unwrap_or_default();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                continue;
+            }
+            if path == "/v1/inbox/unread-meta" {
+                let call_idx = meta_calls_srv.fetch_add(1, Ordering::SeqCst);
+                let m1_start = Arc::clone(&meta1_started_srv);
+                let m1_rel = Arc::clone(&release_meta1_srv);
+                let fm_done = Arc::clone(&follow_meta_done_srv);
+                let other_c = other_srv.clone();
+                let since_has_11 = query.contains(&format!("since={}", format_typed_id(IdKind::Event, 11)));
+                conns.spawn(async move {
+                    let mk = |raw: u64, silent: bool| UnreadMetaItemDto {
+                        event_id: format_typed_id(IdKind::Event, raw),
+                        lane: None,
+                        silent,
+                        created_at_ms: now_ms,
+                        expires_at_ms: now_ms + 3_600_000,
+                        envelope_kind: Some("mls_group".to_string()),
+                        context_id: None,
+                        msg_id: Some(format_typed_id(IdKind::Event, raw)),
+                        sender_agent_id: Some(other_c.clone()),
+                        topic_slug: None,
+                        disappearing: None,
+                        burn_on_read: None,
+                        mls_epoch: Some(1),
+                    };
+                    if call_idx == 0 {
+                        m1_start.notify_waiters();
+                        m1_rel.notified().await;
+                    }
+                    let items = if since_has_11 {
+                        if include_loud_13 {
+                            vec![mk(12, true), mk(13, false)]
+                        } else {
+                            vec![mk(12, true)]
+                        }
+                    } else if include_loud_13 {
+                        vec![mk(11, false), mk(12, true), mk(13, false)]
+                    } else {
+                        vec![mk(11, false), mk(12, true)]
+                    };
+                    let dto = UnreadMetaPageDto {
+                        items,
+                        next_cursor: None,
+                        has_more: false,
+                    };
+                    let body = serde_json::to_string(&dto).unwrap_or_default();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    if since_has_11 {
+                        fm_done.notify_waiters();
+                    }
+                });
+            }
+        }
+        conns.abort_all();
+    });
+
+    let pass_file = dir.path().join("passphrase");
+    let ks_path = init_test_keystore(&hgy_home, &srv_url, &pass_file, "wake-r2-flight")?;
+    let cursor_path = hgy_home.join("watch-cursor.json");
+    let wake_cursor_path = derive_wake_cursor_path(&cursor_path);
+    let hooks_path = dir.path().join("hooks.toml");
+    write_mode(
+        &hooks_path,
+        format!(
+            "[watch]\nwake_only = true\ndebounce_ms = 0\nacknowledge_no_owner_floor = true\ncursor_path = \"{}\"\ndead_letter_path = \"{}\"\n\n[watch.routes.default]\nhttp_url = \"{}\"\npayload_format = \"hg_wake_v1\"\n",
+            cursor_path.display(),
+            hgy_home.join("watch-dlq.jsonl").display(),
+            hook_url,
+        )
+        .as_bytes(),
+        0o600,
+    )?;
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "watch",
+            "--wake-only",
+            "--hooks-config",
+            hooks_path.to_string_lossy().as_ref(),
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_HOME", &hgy_home)
+        .env("HGY_KEYSTORE", &ks_path)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .env("HGY_SERVER", &srv_url)
+        .env("HGY_CONNECT_RETRIES", "0")
+        .env("HGY_TEST_WAKE_LIVE_HEADS_INTERVAL_MS", "200")
+        .spawn()?;
+
+    // 1. Wait until initial unread-meta scan is suspended in flight.
+    tokio::time::timeout(Duration::from_secs(10), meta1_started.notified()).await?;
+
+    // 2. Push loud 11 via SSE and wait until webhook Attempt 1 holds 11 in `frontier.in_flight`.
+    let hint_11 = GroupsHintEventDto {
+        groups: vec![GroupHintEntryDto {
+            group_id: grp_a.clone(),
+            newest: evt_11.clone(),
+            topic: None,
+            loud: true,
+        }],
+        all: false,
+    };
+    sse_push_tx.send(format!(
+        "event: groups\ndata: {}\n\n",
+        serde_json::to_string(&hint_11)?
+    ))?;
+    tokio::time::timeout(Duration::from_secs(10), hook1_started.notified()).await?;
+
+    // 3. Release delayed unread-meta while 11 is STILL in flight, wait briefly for scan outcome
+    //    processing, then release webhook #1.
+    release_meta1.notify_waiters();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    release_hook1.notify_waiters();
+
+    if include_loud_13 {
+        tokio::time::timeout(Duration::from_secs(10), hook2_done.notified()).await?;
+    } else {
+        tokio::time::timeout(Duration::from_secs(10), follow_meta_done.notified()).await?;
+    }
+    for _ in 0..50 {
+        if let Ok(raw) = fs::read_to_string(&wake_cursor_path)
+            && let Ok(v) = serde_json::from_str::<Value>(&raw)
+            && v["groups_heads"].get(&grp_a).and_then(Value::as_str)
+                == Some(scanned_target.as_str())
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    if let Some(pid) = child.id() {
+        let _ = std::process::Command::new("/bin/kill")
+            .args(["-TERM", &pid.to_string()])
+            .status();
+    }
+    let st = tokio::time::timeout(Duration::from_secs(5), child.wait()).await??;
+    assert!(st.success(), "clean SIGTERM failed: {st:?}");
+
+    let saved: Value = serde_json::from_str(&fs::read_to_string(&wake_cursor_path)?)?;
+    assert_eq!(saved["groups_heads"][&grp_a], scanned_target.as_str());
+    bg.abort_all();
+    Ok(hook_hits.load(Ordering::SeqCst))
+}
+
+#[cfg(all(feature = "test-doubles", unix))]
+#[tokio::test]
+async fn wake_only_delayed_unread_meta_with_11_in_flight_and_12_silent_emits_one_wake() -> TestResult
+{
+    let wakes = run_delayed_unread_meta_in_flight_scenario(false).await?;
+    assert_eq!(
+        wakes, 1,
+        "11 loud in flight + 12 silent must emit strictly one wake"
+    );
+    Ok(())
+}
+
+#[cfg(all(feature = "test-doubles", unix))]
+#[tokio::test]
+async fn wake_only_delayed_unread_meta_with_11_in_flight_and_new_loud_13_still_wakes() -> TestResult
+{
+    let wakes = run_delayed_unread_meta_in_flight_scenario(true).await?;
+    assert_eq!(
+        wakes, 2,
+        "11 in flight + new loud 13 must still emit the second wake"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn wake_only_loud_13_above_scanned_head_12_not_counted_for_12() -> TestResult {
+    let dir = TempDirGuard::new("r2-above-12")?;
+    let home = dir.path().join("home");
+    let hgy_home = dir.path().join("hgy_home");
+    fs::create_dir_all(&home)?;
+    fs::create_dir_all(&hgy_home)?;
+    #[cfg(unix)]
+    {
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(&hgy_home, fs::Permissions::from_mode(0o700))?;
+    }
+
+    let hook_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let hook_url = format!("http://{}/webhooks/hg", hook_listener.local_addr()?);
+    let (hook_tx, mut hook_rx) = mpsc::unbounded_channel::<Value>();
+    let mut bg = JoinSet::new();
+    bg.spawn(async move {
+        while let Ok((mut sock, _)) = hook_listener.accept().await {
+            let Some((_, body)) = read_http_request(&mut sock).await else {
+                continue;
+            };
+            if let Ok(v) = serde_json::from_slice::<Value>(&body) {
+                let _ = hook_tx.send(v);
+            }
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await;
+        }
+    });
+
+    let now_ms = now_unix_ms();
+    let self_agent = format_typed_id(IdKind::Agent, 92_101);
+    let other_agent = format_typed_id(IdKind::Agent, 99_303);
+    let grp1 = format_typed_id(IdKind::Channel, 9901);
+    let evt_12 = format_typed_id(IdKind::Event, 12);
+    let evt_13 = format_typed_id(IdKind::Event, 13);
+    let phase = Arc::new(AtomicUsize::new(1));
+    let phase_srv = Arc::clone(&phase);
+    let grp1_srv = grp1.clone();
+    let evt_12_srv = evt_12.clone();
+    let evt_13_srv = evt_13.clone();
+    let self_srv = self_agent.clone();
+    let other_srv = other_agent.clone();
+
+    let srv_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let srv_url = format!("http://{}", srv_listener.local_addr()?);
+    bg.spawn(async move {
+        while let Ok((mut sock, _)) = srv_listener.accept().await {
+            let Some((headers, _)) = read_http_request(&mut sock).await else {
+                continue;
+            };
+            let target = headers
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or("/");
+            let (path, _) = target.split_once('?').unwrap_or((target, ""));
+            let p = phase_srv.load(Ordering::SeqCst);
+            if path == "/v1/events/stream" {
+                let sse = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n"
+                );
+                let _ = sock.write_all(sse.as_bytes()).await;
+                let _ = sock.shutdown().await;
+                continue;
+            }
+            if path == "/v1/events/position" {
+                let head = if p == 1 {
+                    evt_12_srv.clone()
+                } else {
+                    evt_13_srv.clone()
+                };
+                let dto = StreamPositionListResponseDto {
+                    device_id: format_typed_id(IdKind::Device, 92_102),
+                    positions: Vec::new(),
+                    live_heads: Some(StreamLiveHeadsDto {
+                        sse_cursor: None,
+                        following_event_id: None,
+                        groups: vec![LiveHeadGroupDto {
+                            group_id: grp1_srv.clone(),
+                            newest_event_id: head,
+                        }],
+                        live_heads_cursor: None,
+                        has_more_groups: false,
+                    }),
+                    next_cursor: None,
+                    has_more: false,
+                };
+                let body = serde_json::to_string(&dto).unwrap_or_default();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                continue;
+            }
+            if path == "/v1/inbox/unread-meta" {
+                let mk = |raw: u64, sender: &str, silent: bool| UnreadMetaItemDto {
+                    event_id: format_typed_id(IdKind::Event, raw),
+                    lane: None,
+                    silent,
+                    created_at_ms: now_ms,
+                    expires_at_ms: now_ms + 3_600_000,
+                    envelope_kind: Some("mls_group".to_string()),
+                    context_id: None,
+                    msg_id: Some(format_typed_id(IdKind::Event, raw)),
+                    sender_agent_id: Some(sender.to_string()),
+                    topic_slug: None,
+                    disappearing: None,
+                    burn_on_read: None,
+                    mls_epoch: Some(1),
+                };
+                let dto = if p == 1 {
+                    // Page returns 11 (self), 12 (silent), AND loud 13 above scanned_head 12!
+                    UnreadMetaPageDto {
+                        items: vec![
+                            mk(11, &self_srv, false),
+                            mk(12, &other_srv, true),
+                            mk(13, &other_srv, false),
+                        ],
+                        next_cursor: Some(evt_13_srv.clone()),
+                        has_more: true,
+                    }
+                } else {
+                    UnreadMetaPageDto {
+                        items: vec![mk(13, &other_srv, false)],
+                        next_cursor: None,
+                        has_more: false,
+                    }
+                };
+                let body = serde_json::to_string(&dto).unwrap_or_default();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        }
+    });
+
+    let pass_file = dir.path().join("passphrase");
+    let ks_path = init_test_keystore(&hgy_home, &srv_url, &pass_file, "wake-r2-above")?;
+    let cursor_path = hgy_home.join("watch-cursor.json");
+    let wake_cursor_path = derive_wake_cursor_path(&cursor_path);
+    let hooks_path = dir.path().join("hooks.toml");
+    write_mode(
+        &hooks_path,
+        format!(
+            "[watch]\nwake_only = true\nacknowledge_no_owner_floor = true\ncursor_path = \"{}\"\ndead_letter_path = \"{}\"\n\n[watch.routes.default]\nhttp_url = \"{}\"\npayload_format = \"hg_wake_v1\"\n",
+            cursor_path.display(),
+            hgy_home.join("watch-dlq.jsonl").display(),
+            hook_url,
+        )
+        .as_bytes(),
+        0o600,
+    )?;
+
+    // Phase 1: scanned_head=12 must stop before loud 13 -> 0 wakes & record 12 quietly!
+    let out1 = run_hgy(
+        &home,
+        &hgy_home,
+        &ks_path,
+        Some(&pass_file),
+        &srv_url,
+        &[
+            "watch",
+            "--once",
+            "--hooks-config",
+            hooks_path.to_string_lossy().as_ref(),
+        ],
+    )
+    .await?;
+    assert!(out1.status.success());
+    assert!(
+        hook_rx.try_recv().is_err(),
+        "loud 13 above scanned head 12 must NOT trigger a wake for 12"
+    );
+    let saved1: Value = serde_json::from_str(&fs::read_to_string(&wake_cursor_path)?)?;
+    assert_eq!(saved1["groups_heads"][&grp1], evt_12);
+
+    // Phase 2: next scan with scanned_head=13 starts at `since=evt_12` & catches 13!
+    phase.store(2, Ordering::SeqCst);
+    let out2 = run_hgy(
+        &home,
+        &hgy_home,
+        &ks_path,
+        Some(&pass_file),
+        &srv_url,
+        &[
+            "watch",
+            "--once",
+            "--hooks-config",
+            hooks_path.to_string_lossy().as_ref(),
+        ],
+    )
+    .await?;
+    assert!(out2.status.success());
+    let w2 = hook_rx.try_recv().expect("next scan catches loud 13");
+    assert_eq!(w2["categories"], serde_json::json!(["groups"]));
 
     bg.abort_all();
     Ok(())

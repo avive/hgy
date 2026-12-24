@@ -216,8 +216,10 @@ fn insert_higher_group_head(
 
 #[derive(Debug, Default)]
 struct LiveHeadsScanOutcome {
-    activity_heads: BTreeMap<String, String>,
+    /// Qualifying group advances as `(scanned_head, highest_qualifying_id)`.
+    activity_heads: BTreeMap<String, (String, String)>,
     quiet_heads: BTreeMap<String, String>,
+    unchecked_error: Option<CliError>,
 }
 
 struct WakeFrontierState {
@@ -301,6 +303,22 @@ impl WakeFrontierState {
             }
         }
         out
+    }
+
+    fn apply_scanned_group_activity(
+        &mut self,
+        group_id: &str,
+        scanned_head: &str,
+        qualifying_id: &str,
+    ) {
+        let Some(qual_raw) = event_id_raw(qualifying_id) else {
+            return;
+        };
+        if qual_raw > self.max_seen_group_raw(group_id) {
+            self.record_group_activity(group_id, scanned_head);
+        } else {
+            self.record_quiet_group_head(group_id, scanned_head);
+        }
     }
 
     fn record_group_activity(&mut self, group_id: &str, newest_event_id: &str) {
@@ -543,9 +561,9 @@ async fn fetch_live_heads_snapshot(
 }
 
 enum GroupMetaOutcome {
-    Activity,
+    Activity { qualifying_id: String },
     QuietNoActivity,
-    LeaveForNextScan,
+    LeaveForNextScan(CliError),
 }
 
 #[allow(
@@ -562,10 +580,13 @@ async fn check_group_unread_meta_activity(
     exclude_silent: bool,
 ) -> Result<GroupMetaOutcome, CliError> {
     let Some(scanned_raw) = event_id_raw(scanned_head) else {
-        return Ok(GroupMetaOutcome::Activity);
+        return Ok(GroupMetaOutcome::Activity {
+            qualifying_id: scanned_head.to_string(),
+        });
     };
     let mut cursor: Option<String> = seen_since.map(ToString::to_string);
     let mut reached_scanned_head = false;
+    let mut highest_qualifying_id: Option<(u64, String)> = None;
     for page_idx in 0..MAX_UNREAD_META_PAGES_PER_GROUP {
         let mut path = format!(
             "/v1/inbox/unread-meta?group_id={}&limit={UNREAD_META_PAGE_LIMIT}",
@@ -593,47 +614,71 @@ async fn check_group_unread_meta_activity(
                     "hgy watch --wake-only: unread-meta scan skipped group {group_id}: {}",
                     e.body.message
                 );
-                return Ok(GroupMetaOutcome::LeaveForNextScan);
+                return Ok(GroupMetaOutcome::LeaveForNextScan(e));
             }
         };
 
         let last_id_on_page = page.items.last().map(|it| it.event_id.clone());
         for item in &page.items {
+            let item_raw_opt = item
+                .msg_id
+                .as_deref()
+                .and_then(|s| event_id_raw(s).map(|r| (s.to_string(), r)))
+                .or_else(|| event_id_raw(&item.event_id).map(|r| (item.event_id.clone(), r)));
+            let Some((item_id_str, item_raw)) = item_raw_opt else {
+                return Ok(GroupMetaOutcome::Activity {
+                    qualifying_id: scanned_head.to_string(),
+                });
+            };
+            if item_raw > scanned_raw {
+                reached_scanned_head = true;
+                break;
+            }
             let sender_is_self = item
                 .sender_agent_id
                 .as_deref()
                 .map(str::trim)
                 .is_some_and(|s| s == self_agent_id);
             let silent_suppressed = exclude_silent && item.silent;
-            if !sender_is_self && !silent_suppressed {
-                return Ok(GroupMetaOutcome::Activity);
+            if !sender_is_self
+                && !silent_suppressed
+                && highest_qualifying_id
+                    .as_ref()
+                    .is_none_or(|(best_raw, _)| item_raw > *best_raw)
+            {
+                highest_qualifying_id = Some((item_raw, item_id_str));
             }
-            let item_raw = item
-                .msg_id
-                .as_deref()
-                .and_then(event_id_raw)
-                .or_else(|| event_id_raw(&item.event_id))
-                .unwrap_or(0);
             if item_raw >= scanned_raw {
                 reached_scanned_head = true;
             }
         }
 
         if reached_scanned_head || !page.has_more {
-            return Ok(GroupMetaOutcome::QuietNoActivity);
+            return Ok(match highest_qualifying_id {
+                Some((_, qualifying_id)) => GroupMetaOutcome::Activity { qualifying_id },
+                None => GroupMetaOutcome::QuietNoActivity,
+            });
         }
         if page_idx + 1 >= MAX_UNREAD_META_PAGES_PER_GROUP {
-            return Ok(GroupMetaOutcome::Activity);
+            return Ok(GroupMetaOutcome::Activity {
+                qualifying_id: scanned_head.to_string(),
+            });
         }
         let Some(next) = page.next_cursor.or(last_id_on_page) else {
-            return Ok(GroupMetaOutcome::Activity);
+            return Ok(GroupMetaOutcome::Activity {
+                qualifying_id: scanned_head.to_string(),
+            });
         };
         if cursor.as_deref() == Some(next.as_str()) {
-            return Ok(GroupMetaOutcome::Activity);
+            return Ok(GroupMetaOutcome::Activity {
+                qualifying_id: scanned_head.to_string(),
+            });
         }
         cursor = Some(next);
     }
-    Ok(GroupMetaOutcome::Activity)
+    Ok(GroupMetaOutcome::Activity {
+        qualifying_id: scanned_head.to_string(),
+    })
 }
 
 #[allow(
@@ -665,7 +710,8 @@ async fn scan_live_heads_and_activity(
     let mut out = LiveHeadsScanOutcome::default();
     for (idx, (gid, scanned_head)) in candidates.into_iter().enumerate() {
         if idx >= MAX_UNREAD_META_GROUPS_PER_SCAN {
-            out.activity_heads.insert(gid, scanned_head);
+            out.activity_heads
+                .insert(gid, (scanned_head.clone(), scanned_head));
             continue;
         }
         let seen_since = snapshot_seen.get(&gid).map(String::as_str);
@@ -680,13 +726,16 @@ async fn scan_live_heads_and_activity(
         )
         .await?
         {
-            GroupMetaOutcome::Activity => {
-                out.activity_heads.insert(gid, scanned_head);
+            GroupMetaOutcome::Activity { qualifying_id } => {
+                out.activity_heads
+                    .insert(gid, (scanned_head, qualifying_id));
             }
             GroupMetaOutcome::QuietNoActivity => {
                 out.quiet_heads.insert(gid, scanned_head);
             }
-            GroupMetaOutcome::LeaveForNextScan => {}
+            GroupMetaOutcome::LeaveForNextScan(err) => {
+                out.unchecked_error = Some(err);
+            }
         }
     }
     Ok(out)
@@ -943,6 +992,7 @@ pub(crate) async fn run_wake_watch(
     let mut live_heads_rescan_queued = false;
     let mut once_live_heads_started = false;
     let mut once_live_heads_auth_retried = false;
+    let mut once_scan_error: Option<CliError> = None;
     let mut sse_done_once = false;
     let mut signaled_shutdown = false;
     let mut fatal_err: Option<CliError> = None;
@@ -1136,8 +1186,13 @@ pub(crate) async fn run_wake_watch(
             Some(res) = live_heads_set.join_next(), if !live_heads_set.is_empty() => {
                 match res {
                     Ok(Ok(outcome)) => {
-                        for (gid, eid) in outcome.activity_heads {
-                            frontier.record_group_activity(&gid, &eid);
+                        once_scan_error = outcome.unchecked_error;
+                        for (gid, (scanned_head, qualifying_id)) in outcome.activity_heads {
+                            frontier.apply_scanned_group_activity(
+                                &gid,
+                                &scanned_head,
+                                &qualifying_id,
+                            );
                         }
                         for (gid, eid) in outcome.quiet_heads {
                             frontier.record_quiet_group_head(&gid, &eid);
@@ -1746,6 +1801,9 @@ pub(crate) async fn run_wake_watch(
                 &frontier.committed,
             )
             .await?;
+        }
+        if let Some(err) = once_scan_error {
+            return Err(err);
         }
     }
 
