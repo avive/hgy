@@ -8,7 +8,7 @@ use crate::cli_app::GlobalOpts;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::keystore::LocalKeystoreState;
 use crate::mls_doc_rewrap::HookPassBreaker;
-use crate::mls_sync::{MAX_MLS_CONFLICT_RETRIES, MlsSession, PendingCommitReconcileMode};
+use crate::mls_sync::{DeferUnreadOptions, MAX_MLS_CONFLICT_RETRIES, MlsSession};
 use bba_proto::{
     ErrorCode, GroupRemovalsPageDto, IdKind, UnreadMetaPageDto, format_typed_id, parse_typed_id,
 };
@@ -159,15 +159,17 @@ impl MlsSession {
                 {
                     conflicts += 1;
                     let synced = self
-                        .sync_channel_commits_defer_unread_with_mode(
+                        .sync_channel_commits_defer_unread(
                             client,
                             ks,
                             opts,
                             passphrase,
                             channel_id,
                             None,
-                            false,
-                            PendingCommitReconcileMode::ObserveOnly,
+                            DeferUnreadOptions {
+                                allow_external_commit: false,
+                                ..DeferUnreadOptions::default()
+                            },
                         )
                         .await?;
                     if synced.deferred_for_unread {

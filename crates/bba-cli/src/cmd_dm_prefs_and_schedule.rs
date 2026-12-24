@@ -11,8 +11,9 @@ use crate::mls_chat::{MlsChatTarget, MlsSendArgs};
 use crate::mls_payload_codec::mls_payload_pre_send_hook_fields;
 use crate::mls_state::{CachedMlsMessage, PENDING_SCHEDULED_DM_TTL_MS, PendingScheduledDmRequest};
 use crate::mls_sync::{
-    BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, MAX_MLS_CONFLICT_RETRIES, MlsSession,
-    bundle_epoch_conflict_error, fresh_v2_nonce, is_mls_epoch_conflict,
+    BootstrapPolicy, BundleWritePreflight, CatchUpOptions, CommitCatchUpMode,
+    MAX_MLS_CONFLICT_RETRIES, MlsSession, bundle_epoch_conflict_error, fresh_v2_nonce,
+    is_mls_epoch_conflict,
 };
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
@@ -737,7 +738,15 @@ pub(crate) async fn cmd_dm_schedule(
                     && attempt < MAX_MLS_CONFLICT_RETRIES =>
             {
                 if let Err(catch_err) = session
-                    .catch_up_commits(&client, &mut ks, opts, pass, &channel_id, Some(peer_raw))
+                    .catch_up_commits(
+                        &client,
+                        &mut ks,
+                        opts,
+                        pass,
+                        &channel_id,
+                        Some(peer_raw),
+                        CatchUpOptions::default(),
+                    )
                     .await
                 {
                     // hg stored nothing: the next try seals the message again, for the epoch the

@@ -11,7 +11,7 @@ use crate::keystore::LocalKeystoreState;
 use crate::mls_state::{
     DocCacheOverflowReason, living_doc_envelope_b64_sha384, living_doc_envelope_sha384,
 };
-use crate::mls_sync::{MlsSession, now_unix_ms};
+use crate::mls_sync::{DeferUnreadOptions, MlsSession, now_unix_ms};
 use crate::{GlobalOpts, keystore_err};
 use bba_crypto::{
     MlsGroup, PROTOCOL_VERSION, aes256_gcm_open, aes256_gcm_seal,
@@ -3341,8 +3341,18 @@ impl MlsSession {
             let mut deferred = false;
             if is_solo_epoch_zero {
                 match session
-                    .sync_channel_commits_defer_unread_quiet(
-                        client, ks, opts, passphrase, &chn, None, false,
+                    .sync_channel_commits_defer_unread(
+                        client,
+                        ks,
+                        opts,
+                        passphrase,
+                        &chn,
+                        None,
+                        DeferUnreadOptions {
+                            allow_external_commit: false,
+                            quiet: true,
+                            ..DeferUnreadOptions::default()
+                        },
                     )
                     .await
                 {

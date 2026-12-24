@@ -15,6 +15,7 @@ use crate::mls_state::{
     PendingLocalMlsCommit, acquire_mls_state_lock, canonical_group_id, load_or_init_mls_state,
     resolve_mls_state_path, save_mls_state_locked,
 };
+use crate::mls_sync_commits::ExternalJoin;
 use crate::{GlobalOpts, keystore_err};
 use bba_crypto::{
     DeviceStateGenV2SignInput, ExpectedMlsCommitTransition, ExpectedMlsDeviceIdentity,
@@ -181,7 +182,7 @@ pub(crate) enum BootstrapPolicy {
     OwnerOnly,
 }
 
-/// Controls how [`MlsSession::ensure_channel_group_with_options`] handles server commits newer
+/// Controls how [`MlsSession::ensure_channel_group_with_policy`] handles server commits newer
 /// than the device's local (or newly welcomed) epoch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CommitCatchUpMode {
@@ -231,23 +232,25 @@ async fn fetch_mls_commits_page(
         .await
 }
 
-/// Controls how [`MlsSession::reconcile_pending_commit_with_mode`] handles a staged local MLS
-/// commit when `GET /v1/groups/{id}/mls/commits` shows no entry at `target_epoch` yet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Controls how [`MlsSession::reconcile_pending_commit`] handles a staged local MLS commit when
+/// `GET /v1/groups/{id}/mls/commits` shows no entry at `target_epoch` yet.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PendingCommitReconcileMode {
     /// Observe-only commit-log reconciliation: promotes our commit if `target_epoch` already holds
     /// it, clears staged state if a rival commit or pruned history won `target_epoch`, and leaves
     /// undecided staged state untouched without ever replaying `POST /v1/groups/{id}/mls/commit`.
+    #[default]
     ObserveOnly,
     /// Explicit recovery reconciliation: when `target_epoch` is still empty on the server, replays
     /// the persisted staged commit via `POST /v1/groups/{id}/mls/commit` and clears it on any
-    /// definitive structured non-5xx refusal without a CAS `actual=` hint.
+    /// definitive structured non-5xx refusal without a CAS `actual=` hint. Only for `sync-mls`,
+    /// `add-member` and `remove-member`: a read or an ordinary message never sends a commit again.
     ReplayIfUndecided,
 }
 
-/// Options controlling how [`MlsSession::reconcile_pending_commit_with_options`] reconciles a
-/// staged [`PendingLocalMlsCommit`].
-#[derive(Debug, Clone, Copy)]
+/// Options controlling how [`MlsSession::reconcile_pending_commit`] reconciles a staged
+/// [`PendingLocalMlsCommit`]. The default observes, and saves unread messages.
+#[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct PendingCommitReconcileOptions<'a> {
     pub mode: PendingCommitReconcileMode,
     /// When `Some(targets)`, the caller is an active `remove-member` command targeting those exact
@@ -259,12 +262,50 @@ pub(crate) struct PendingCommitReconcileOptions<'a> {
     pub unread: UnreadOnLeave,
 }
 
-impl PendingCommitReconcileOptions<'_> {
-    pub(crate) const fn from_mode(mode: PendingCommitReconcileMode) -> Self {
+/// How [`MlsSession::catch_up_commits`] moves a group on to the server's latest epoch.
+///
+/// The defaults are the safe choice: rejoin a group that can't be followed, never send a commit of
+/// ours again, and save the unread messages of every epoch on the way.
+pub(crate) struct CatchUpOptions<'a> {
+    /// `false` returns an error where the group would be rejoined by External Commit: a rejoin
+    /// skips the unread messages of a Welcome that is still pending, and work that another command
+    /// does on the side never starts an epoch.
+    pub allow_external_commit: bool,
+    pub pending_commit: PendingCommitReconcileMode,
+    pub unread: UnreadOnLeave,
+    /// The hook budget that a command shares between its passes over the documents.
+    pub breaker: Option<&'a mut crate::mls_doc_rewrap::HookPassBreaker>,
+}
+
+impl Default for CatchUpOptions<'_> {
+    fn default() -> Self {
         Self {
-            mode,
-            restaging_remove_agents: None,
-            unread: UnreadOnLeave::Keep,
+            allow_external_commit: true,
+            pending_commit: PendingCommitReconcileMode::default(),
+            unread: UnreadOnLeave::default(),
+            breaker: None,
+        }
+    }
+}
+
+/// How [`MlsSession::sync_channel_commits_defer_unread`] checks a group for new commits. It leaves
+/// no epoch with unread messages, so it has no choice to make about them.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DeferUnreadOptions {
+    /// See [`CatchUpOptions::allow_external_commit`].
+    pub allow_external_commit: bool,
+    pub pending_commit: PendingCommitReconcileMode,
+    /// Print no notice about waiting commits, and don't look up the DM to name in it: for work that
+    /// another command does on the side, such as the re-seal in `hgy inbox`.
+    pub quiet: bool,
+}
+
+impl Default for DeferUnreadOptions {
+    fn default() -> Self {
+        Self {
+            allow_external_commit: true,
+            pending_commit: PendingCommitReconcileMode::default(),
+            quiet: false,
         }
     }
 }
@@ -1876,13 +1917,16 @@ impl MlsSession {
             Vec::new()
         };
         let new_group = self
-            .join_via_external_commit_with_frontier(
+            .join_via_external_commit(
                 client,
                 ks,
                 opts,
                 passphrase,
                 &canon,
-                Some(expected_latest_msg_id),
+                ExternalJoin {
+                    expected_latest_msg_id: Some(expected_latest_msg_id),
+                    ..ExternalJoin::default()
+                },
             )
             .await?;
         if self.apply_staged_doc_pending_marks(&canon, &staged_doc_marks) {
@@ -2727,142 +2771,8 @@ impl MlsSession {
         Ok(false)
     }
 
-    /// Reconcile any durably persisted pre-dispatch [`PendingLocalMlsCommit`] for `channel_id`
-    /// against `GET /v1/groups/{id}/mls/commits`, replaying an undecided commit via
-    /// `POST /v1/groups/{id}/mls/commit`. Used strictly by explicit recovery/admin-commit paths
-    /// (`sync-mls`, `add-member`, `remove-member`); read-only and ordinary messaging commands MUST
-    /// call [`Self::reconcile_pending_commit_observe_only`] instead.
-    pub async fn reconcile_pending_commit(
-        &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
-        channel_id: &str,
-    ) -> Result<bool, CliError> {
-        self.reconcile_pending_commit_with_options(
-            client,
-            ks,
-            opts,
-            passphrase,
-            channel_id,
-            PendingCommitReconcileOptions::from_mode(PendingCommitReconcileMode::ReplayIfUndecided),
-        )
-        .await
-    }
-
-    /// Entry-point pending-commit reconciliation for `hgy group remove-member`: replays undecided
-    /// commits, and if a prior staged removal covering a subset of `remove_strs` lost to a rival
-    /// commit or was pruned, warns on stderr and clears so `remove-member` catches up and re-stages
-    /// at the latest epoch in one command.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "entry reconciliation for remove-member with target list"
-    )]
-    pub(crate) async fn reconcile_pending_commit_for_removal(
-        &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
-        channel_id: &str,
-        remove_strs: &[String],
-    ) -> Result<bool, CliError> {
-        self.reconcile_pending_commit_with_options(
-            client,
-            ks,
-            opts,
-            passphrase,
-            channel_id,
-            PendingCommitReconcileOptions {
-                mode: PendingCommitReconcileMode::ReplayIfUndecided,
-                restaging_remove_agents: Some(remove_strs),
-                unread: UnreadOnLeave::Keep,
-            },
-        )
-        .await
-    }
-
-    /// Read-only commit-log reconciliation for any staged [`PendingLocalMlsCommit`]: promotes our
-    /// commit if `target_epoch` already holds it, clears staged state if a rival commit or pruned
-    /// history won `target_epoch` (warning and failing ONCE with retryable `CONFLICT` if a staged
-    /// removal was dropped), and returns `Ok(false)` without ever replaying `POST /mls/commit`
-    /// when `target_epoch` is still empty on the server.
-    pub(crate) async fn reconcile_pending_commit_observe_only(
-        &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
-        channel_id: &str,
-    ) -> Result<bool, CliError> {
-        self.reconcile_pending_commit_with_options(
-            client,
-            ks,
-            opts,
-            passphrase,
-            channel_id,
-            PendingCommitReconcileOptions::from_mode(PendingCommitReconcileMode::ObserveOnly),
-        )
-        .await
-    }
-
-    /// [`Self::reconcile_pending_commit_observe_only`] for a read, which prints the messages that a
-    /// promoted commit would otherwise leave behind.
-    pub(crate) async fn reconcile_pending_commit_for_read(
-        &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
-        channel_id: &str,
-    ) -> Result<bool, CliError> {
-        self.reconcile_pending_commit_with_options(
-            client,
-            ks,
-            opts,
-            passphrase,
-            channel_id,
-            PendingCommitReconcileOptions {
-                unread: UnreadOnLeave::Read,
-                ..PendingCommitReconcileOptions::from_mode(PendingCommitReconcileMode::ObserveOnly)
-            },
-        )
-        .await
-    }
-
-    /// Reconcile any durably persisted pre-dispatch [`PendingLocalMlsCommit`] for `channel_id`
-    /// using [`PendingCommitReconcileMode`].
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the session's usual request arguments, the mode and what to do with unread messages"
-    )]
-    pub(crate) async fn reconcile_pending_commit_with_mode(
-        &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
-        channel_id: &str,
-        mode: PendingCommitReconcileMode,
-        unread: UnreadOnLeave,
-    ) -> Result<bool, CliError> {
-        self.reconcile_pending_commit_with_options(
-            client,
-            ks,
-            opts,
-            passphrase,
-            channel_id,
-            PendingCommitReconcileOptions {
-                unread,
-                ..PendingCommitReconcileOptions::from_mode(mode)
-            },
-        )
-        .await
-    }
-
     /// Read-only local consistency validator shared by pre-payment guards (`group join`,
-    /// `social stream join`) and [`Self::reconcile_pending_commit_with_options`].
+    /// `social stream join`) and [`Self::reconcile_pending_commit`].
     ///
     /// Verifies local `<grp>.enc`, optional `.secrets.enc` / `.pending.enc`, and `mls-state.enc`
     /// `pending_commits` header integrity and mutual consistency without mutating any durable
@@ -3055,7 +2965,7 @@ impl MlsSession {
     ///     `429`) rechecks the commit log and clears staged state when `target_epoch` remains
     ///     empty; transport errors, `5xx`, `429`, and non-JSON replies preserve staged state for
     ///     the next explicit retry.
-    pub(crate) async fn reconcile_pending_commit_with_options(
+    pub(crate) async fn reconcile_pending_commit(
         &mut self,
         client: &BbaHttpClient,
         ks: &mut LocalKeystoreState,
@@ -5311,7 +5221,7 @@ impl MlsSession {
     }
 
     /// Strictly zero-mutation pre-send commit probe for state-bundle-managed devices:
-    /// bypasses `reconcile_pending_commit_observe_only`, fails closed immediately if a local
+    /// bypasses `reconcile_pending_commit`, fails closed immediately if a local
     /// pending commit exists, and inspects `group.is_active()`, `X-BBA-Epoch-Pruned`, and commits
     /// `> local_ep` without modifying any local MLS or doc-pin state on disk.
     pub(crate) async fn probe_channel_commits_readonly_for_bundle_send(
@@ -5385,7 +5295,14 @@ impl MlsSession {
         channel_id: &str,
     ) -> Result<JoinCommitProbeOutcome, CliError> {
         let _ = self
-            .reconcile_pending_commit_observe_only(client, ks, opts, passphrase, channel_id)
+            .reconcile_pending_commit(
+                client,
+                ks,
+                opts,
+                passphrase,
+                channel_id,
+                PendingCommitReconcileOptions::default(),
+            )
             .await?;
         let Some(group) = self.load_channel_group(channel_id)? else {
             return Ok(JoinCommitProbeOutcome::NeedsExternalResync(
@@ -5444,6 +5361,10 @@ impl MlsSession {
     /// merging valid contiguous forward commits so unread messages (normal and disappearing) stay
     /// readable under `.max_past_epochs(0)` until `hgy group read` / `hgy dm read` drains them.
     /// Never calls `GET /messages`.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the session's usual request arguments, the DM peer and the options"
+    )]
     pub(crate) async fn sync_channel_commits_defer_unread(
         &mut self,
         client: &BbaHttpClient,
@@ -5452,144 +5373,30 @@ impl MlsSession {
         passphrase: &[u8],
         channel_id: &str,
         dm_peer_agent_raw: Option<u64>,
+        options: DeferUnreadOptions,
     ) -> Result<CatchUpOutcome, CliError> {
-        self.sync_channel_commits_defer_unread_with_mode(
-            client,
-            ks,
-            opts,
-            passphrase,
-            channel_id,
-            dm_peer_agent_raw,
-            true,
-            PendingCommitReconcileMode::ObserveOnly,
-        )
-        .await
-    }
-
-    /// Variant of [`Self::sync_channel_commits_defer_unread`] allowing callers (such as bare
-    /// `hgy group sync-mls` after a paused or early-stopped Welcome scan) to suppress External
-    /// Commit fallback so pending Welcome-epoch unread messages are never skipped.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "orchestrates unread-safe commit deferral with optional External Commit suppression"
-    )]
-    pub(crate) async fn sync_channel_commits_defer_unread_with_options(
-        &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
-        channel_id: &str,
-        dm_peer_agent_raw: Option<u64>,
-        allow_external_commit: bool,
-    ) -> Result<CatchUpOutcome, CliError> {
-        self.sync_channel_commits_defer_unread_with_mode(
-            client,
-            ks,
-            opts,
-            passphrase,
-            channel_id,
-            dm_peer_agent_raw,
+        let DeferUnreadOptions {
             allow_external_commit,
-            PendingCommitReconcileMode::ObserveOnly,
-        )
-        .await
-    }
-
-    /// Variant of [`Self::sync_channel_commits_defer_unread_with_options`] with explicit control
-    /// over whether undecided pending commits are replayed (`sync-mls`) or observed read-only
-    /// (`doc get`, `doc policy-get`).
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "orchestrates unread-safe commit deferral with External Commit and pending-commit replay controls"
-    )]
-    pub(crate) async fn sync_channel_commits_defer_unread_with_mode(
-        &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
-        channel_id: &str,
-        dm_peer_agent_raw: Option<u64>,
-        allow_external_commit: bool,
-        reconcile_mode: PendingCommitReconcileMode,
-    ) -> Result<CatchUpOutcome, CliError> {
-        self.sync_channel_commits_defer_unread_inner(
-            client,
-            ks,
-            opts,
-            passphrase,
-            channel_id,
-            dm_peer_agent_raw,
-            allow_external_commit,
-            reconcile_mode,
-            false,
-        )
-        .await
-    }
-
-    /// Quiet variant of [`Self::sync_channel_commits_defer_unread_with_options`] used by
-    /// background opportunistic helpers (such as `hgy inbox`) so multi-member unread-preserving
-    /// deferrals never print stderr notices or trigger extra DM-list lookups.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "orchestrates quiet unread-safe commit check for background inbox re-seal"
-    )]
-    pub(crate) async fn sync_channel_commits_defer_unread_quiet(
-        &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
-        channel_id: &str,
-        dm_peer_agent_raw: Option<u64>,
-        allow_external_commit: bool,
-    ) -> Result<CatchUpOutcome, CliError> {
-        self.sync_channel_commits_defer_unread_inner(
-            client,
-            ks,
-            opts,
-            passphrase,
-            channel_id,
-            dm_peer_agent_raw,
-            allow_external_commit,
-            PendingCommitReconcileMode::ObserveOnly,
-            true,
-        )
-        .await
-    }
-
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "orchestrates unread-safe commit deferral, lossless solo epoch-0 advance, External Commit resync, and quiet mode"
-    )]
-    async fn sync_channel_commits_defer_unread_inner(
-        &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
-        channel_id: &str,
-        dm_peer_agent_raw: Option<u64>,
-        allow_external_commit: bool,
-        reconcile_mode: PendingCommitReconcileMode,
-        quiet_defer_warning: bool,
-    ) -> Result<CatchUpOutcome, CliError> {
+            pending_commit,
+            quiet,
+        } = options;
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)
             .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
         let mut merged = 0usize;
-        let mut cur_reconcile_mode = reconcile_mode;
+        let mut cur_reconcile_mode = pending_commit;
 
         for pass_idx in 0..2usize {
             let reconciled = self
-                .reconcile_pending_commit_with_mode(
+                .reconcile_pending_commit(
                     client,
                     ks,
                     opts,
                     passphrase,
                     channel_id,
-                    cur_reconcile_mode,
-                    UnreadOnLeave::Keep,
+                    PendingCommitReconcileOptions {
+                        mode: cur_reconcile_mode,
+                        ..PendingCommitReconcileOptions::default()
+                    },
                 )
                 .await?;
             cur_reconcile_mode = PendingCommitReconcileMode::ObserveOnly;
@@ -5615,7 +5422,12 @@ impl MlsSession {
                 );
                 match self
                     .join_via_external_commit(
-                        client, ks, opts, passphrase, channel_id, None, None, None, false,
+                        client,
+                        ks,
+                        opts,
+                        passphrase,
+                        channel_id,
+                        ExternalJoin::default(),
                     )
                     .await
                 {
@@ -5685,7 +5497,12 @@ impl MlsSession {
                 );
                 match self
                     .join_via_external_commit(
-                        client, ks, opts, passphrase, channel_id, None, None, None, false,
+                        client,
+                        ks,
+                        opts,
+                        passphrase,
+                        channel_id,
+                        ExternalJoin::default(),
                     )
                     .await
                 {
@@ -5749,7 +5566,12 @@ impl MlsSession {
                 );
                 match self
                     .join_via_external_commit(
-                        client, ks, opts, passphrase, channel_id, None, None, None, false,
+                        client,
+                        ks,
+                        opts,
+                        passphrase,
+                        channel_id,
+                        ExternalJoin::default(),
                     )
                     .await
                 {
@@ -5904,7 +5726,12 @@ impl MlsSession {
                 );
                 match self
                     .join_via_external_commit(
-                        client, ks, opts, passphrase, channel_id, None, None, None, false,
+                        client,
+                        ks,
+                        opts,
+                        passphrase,
+                        channel_id,
+                        ExternalJoin::default(),
                     )
                     .await
                 {
@@ -5945,7 +5772,7 @@ impl MlsSession {
                 && !self.has_pending_commit(channel_id)
             {
                 let step = self
-                    .catch_up_commits_bounded_with_epoch_hook_and_options(
+                    .catch_up_commits_with_epoch_hook(
                         client,
                         ks,
                         opts,
@@ -5953,10 +5780,10 @@ impl MlsSession {
                         channel_id,
                         dm_peer_agent_raw,
                         Some(1),
-                        allow_external_commit,
-                        None,
-                        PendingCommitReconcileMode::ObserveOnly,
-                        UnreadOnLeave::Keep,
+                        CatchUpOptions {
+                            allow_external_commit,
+                            ..CatchUpOptions::default()
+                        },
                         |_, _| {},
                     )
                     .await?;
@@ -5971,7 +5798,7 @@ impl MlsSession {
                 continue;
             }
 
-            if !quiet_defer_warning {
+            if !quiet {
                 let dm_id = self
                     .resolve_dm_id_for_channel(client, ks, opts, passphrase, channel_id)
                     .await;
@@ -6002,38 +5829,11 @@ impl MlsSession {
     /// Catch up all missed server MLS commits for `channel_id` starting from the local group's
     /// current epoch, verifying every commit's ML-DSA-87 outer signature AND leaf credentials
     /// BEFORE merging each commit into local OpenMLS state.
-    pub async fn catch_up_commits(
-        &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
-        channel_id: &str,
-        dm_peer_agent_raw: Option<u64>,
-    ) -> Result<CatchUpOutcome, CliError> {
-        self.catch_up_commits_with_options(
-            client,
-            ks,
-            opts,
-            passphrase,
-            channel_id,
-            dm_peer_agent_raw,
-            true,
-            None,
-        )
-        .await
-    }
-
-    /// Variant of [`Self::catch_up_commits`] accepting External Commit suppression and an optional
-    /// shared per-pass hook circuit breaker (passed by `remove-member`, `evict-pending`, and
-    /// `ensure_channel_group_with_breaker`; bare `sync-mls` passes `None`). Uses observe-only
-    /// pending-commit reconciliation by default; explicit `sync-mls --skip-unread` passes
-    /// [`PendingCommitReconcileMode::ReplayIfUndecided`] via [`Self::catch_up_commits_with_mode`].
     #[allow(
         clippy::too_many_arguments,
-        reason = "orchestrates full commit catch-up with optional External Commit suppression and shared hook circuit breaker"
+        reason = "the session's usual request arguments, the DM peer and the options"
     )]
-    pub(crate) async fn catch_up_commits_with_options(
+    pub(crate) async fn catch_up_commits(
         &mut self,
         client: &BbaHttpClient,
         ks: &mut LocalKeystoreState,
@@ -6041,41 +5841,9 @@ impl MlsSession {
         passphrase: &[u8],
         channel_id: &str,
         dm_peer_agent_raw: Option<u64>,
-        allow_external_commit: bool,
-        breaker: Option<&mut crate::mls_doc_rewrap::HookPassBreaker>,
+        options: CatchUpOptions<'_>,
     ) -> Result<CatchUpOutcome, CliError> {
-        self.catch_up_commits_with_mode(
-            client,
-            ks,
-            opts,
-            passphrase,
-            channel_id,
-            dm_peer_agent_raw,
-            allow_external_commit,
-            breaker,
-            PendingCommitReconcileMode::ObserveOnly,
-            UnreadOnLeave::Keep,
-        )
-        .await
-    }
-
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "orchestrates full commit catch-up with External Commit, hook breaker, and pending-commit replay controls"
-    )]
-    pub(crate) async fn catch_up_commits_with_mode(
-        &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
-        channel_id: &str,
-        dm_peer_agent_raw: Option<u64>,
-        allow_external_commit: bool,
-        breaker: Option<&mut crate::mls_doc_rewrap::HookPassBreaker>,
-        reconcile_mode: PendingCommitReconcileMode,
-        unread: UnreadOnLeave,
-    ) -> Result<CatchUpOutcome, CliError> {
+        let unread = options.unread;
         let pre_advance = self
             .load_channel_group(channel_id)?
             .filter(|g| g.is_active())
@@ -6095,7 +5863,7 @@ impl MlsSession {
                 (ep, other_member_present)
             });
         let outcome = self
-            .catch_up_commits_bounded_with_epoch_hook_and_options(
+            .catch_up_commits_with_epoch_hook(
                 client,
                 ks,
                 opts,
@@ -6103,10 +5871,7 @@ impl MlsSession {
                 channel_id,
                 dm_peer_agent_raw,
                 None,
-                allow_external_commit,
-                breaker,
-                reconcile_mode,
-                unread,
+                options,
                 |_, _| {},
             )
             .await?;
@@ -6149,7 +5914,7 @@ impl MlsSession {
         clippy::too_many_arguments,
         reason = "orchestrates pending-commit reconciliation, bounded verified stepwise epoch catch-up, and per-epoch drain hook"
     )]
-    pub async fn catch_up_commits_bounded_with_epoch_hook<F>(
+    pub(crate) async fn catch_up_commits_with_epoch_hook<F>(
         &mut self,
         client: &BbaHttpClient,
         ks: &mut LocalKeystoreState,
@@ -6158,64 +5923,35 @@ impl MlsSession {
         channel_id: &str,
         dm_peer_agent_raw: Option<u64>,
         max_target_epoch: Option<u64>,
-        on_epoch_ready: F,
-    ) -> Result<CatchUpOutcome, CliError>
-    where
-        F: FnMut(&mut Self, &mut MlsGroup),
-    {
-        self.catch_up_commits_bounded_with_epoch_hook_and_options(
-            client,
-            ks,
-            opts,
-            passphrase,
-            channel_id,
-            dm_peer_agent_raw,
-            max_target_epoch,
-            true,
-            None,
-            PendingCommitReconcileMode::ObserveOnly,
-            UnreadOnLeave::Read,
-            on_epoch_ready,
-        )
-        .await
-    }
-
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "orchestrates pending-commit reconciliation, bounded stepwise catch-up, External Commit suppression, shared hook breaker, and per-epoch drain hook"
-    )]
-    async fn catch_up_commits_bounded_with_epoch_hook_and_options<F>(
-        &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
-        channel_id: &str,
-        dm_peer_agent_raw: Option<u64>,
-        max_target_epoch: Option<u64>,
-        allow_external_commit: bool,
-        breaker: Option<&mut crate::mls_doc_rewrap::HookPassBreaker>,
-        reconcile_mode: PendingCommitReconcileMode,
-        unread: UnreadOnLeave,
+        options: CatchUpOptions<'_>,
         mut on_epoch_ready: F,
     ) -> Result<CatchUpOutcome, CliError>
     where
         F: FnMut(&mut Self, &mut MlsGroup),
     {
+        let CatchUpOptions {
+            allow_external_commit,
+            pending_commit,
+            unread,
+            breaker,
+        } = options;
         let mut fallback_breaker = crate::mls_doc_rewrap::HookPassBreaker::unbounded();
         let active_breaker: &mut crate::mls_doc_rewrap::HookPassBreaker = match breaker {
             Some(b) => b,
             None => &mut fallback_breaker,
         };
         let reconciled = self
-            .reconcile_pending_commit_with_mode(
+            .reconcile_pending_commit(
                 client,
                 ks,
                 opts,
                 passphrase,
                 channel_id,
-                reconcile_mode,
-                unread,
+                PendingCommitReconcileOptions {
+                    mode: pending_commit,
+                    unread,
+                    ..PendingCommitReconcileOptions::default()
+                },
             )
             .await?;
         let Some(mut group) = self.load_channel_group(channel_id)? else {
@@ -6247,7 +5983,12 @@ impl MlsSession {
             );
             match self
                 .join_via_external_commit(
-                    client, ks, opts, passphrase, channel_id, None, None, None, false,
+                    client,
+                    ks,
+                    opts,
+                    passphrase,
+                    channel_id,
+                    ExternalJoin::default(),
                 )
                 .await
             {
@@ -6345,7 +6086,12 @@ impl MlsSession {
                 let _ = self.materialize_staged_burned_for_group(channel_id, &group, passphrase)?;
                 match self
                     .join_via_external_commit(
-                        client, ks, opts, passphrase, channel_id, None, None, None, false,
+                        client,
+                        ks,
+                        opts,
+                        passphrase,
+                        channel_id,
+                        ExternalJoin::default(),
                     )
                     .await
                 {
@@ -6454,7 +6200,12 @@ impl MlsSession {
                         self.materialize_staged_burned_for_group(channel_id, &group, passphrase)?;
                     match self
                         .join_via_external_commit(
-                            client, ks, opts, passphrase, channel_id, None, None, None, false,
+                            client,
+                            ks,
+                            opts,
+                            passphrase,
+                            channel_id,
+                            ExternalJoin::default(),
                         )
                         .await
                     {
@@ -6600,7 +6351,12 @@ impl MlsSession {
                     );
                     match self
                         .join_via_external_commit(
-                            client, ks, opts, passphrase, channel_id, None, None, None, false,
+                            client,
+                            ks,
+                            opts,
+                            passphrase,
+                            channel_id,
+                            ExternalJoin::default(),
                         )
                         .await
                     {
@@ -6697,7 +6453,12 @@ impl MlsSession {
                     );
                     match self
                         .join_via_external_commit(
-                            client, ks, opts, passphrase, channel_id, None, None, None, false,
+                            client,
+                            ks,
+                            opts,
+                            passphrase,
+                            channel_id,
+                            ExternalJoin::default(),
                         )
                         .await
                     {
@@ -6864,59 +6625,21 @@ impl MlsSession {
         }
     }
 
-    /// Ensure this device has an up-to-date local [`MlsGroup`] for `channel_id` with explicit
+    /// Ensure this device has an up-to-date local [`MlsGroup`] for `channel_id`, with explicit
     /// control over how later server commits are handled after adopting a pending Welcome or when
     /// already joined (`catch_up_mode`):
     /// 1. Ensures KeyPackages are uploaded.
     /// 2. Adopts any pending Welcomes for `channel_id`.
     /// 3. Catches up missed server commits if already joined.
     /// 4. Otherwise probes `GET /mls/group-info`: bootstraps epoch 0 on `404` (if
-    ///    `allow_bootstrap`), or joins via External Commit on `200` (if `allow_external_join`).
+    ///    [`BootstrapPolicy`] lets it), or joins via External Commit on `200` (if
+    ///    `allow_external_join`).
     ///
     /// Read paths pass [`CommitCatchUpMode::Skip`] so a newly welcomed offline device drains
     /// Welcome-epoch messages BEFORE stepping through later commits under `.max_past_epochs(0)`,
     /// and default `hgy group sync-mls` passes [`CommitCatchUpMode::DeferUnread`] so valid
     /// contiguous commits are deferred until read while broken/pruned groups still self-resync.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "orchestrates Welcome adoption, configurable commit catch-up, epoch-0 bootstrap, and External Commit join"
-    )]
-    pub async fn ensure_channel_group_with_options(
-        &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
-        channel_id: &str,
-        dm_peer_agent_id: Option<&str>,
-        allow_bootstrap: bool,
-        allow_external_join: bool,
-        catch_up_mode: CommitCatchUpMode,
-    ) -> Result<(MlsGroup, SyncMlsReport), CliError> {
-        self.ensure_channel_group_with_policy(
-            client,
-            ks,
-            opts,
-            passphrase,
-            channel_id,
-            dm_peer_agent_id,
-            if allow_bootstrap {
-                BootstrapPolicy::Allow
-            } else {
-                BootstrapPolicy::Deny
-            },
-            allow_external_join,
-            catch_up_mode,
-            None,
-        )
-        .await
-    }
-
-    /// Ensure this device has an up-to-date local [`MlsGroup`] with explicit [`BootstrapPolicy`],
-    /// [`CommitCatchUpMode`], and optional [`HookPassBreaker`] (used directly by
-    /// [`Self::prepare_channel_group_for_write`] and targeted `hgy group sync-mls --group <grp>`
-    /// to gate epoch-0 bootstrap strictly on verified group ownership and preserve pre-remove
-    /// hook budgets).
+    /// `breaker` keeps the hook budget of a command that also changes members.
     #[inline(never)]
     #[allow(
         clippy::too_many_arguments,
@@ -7290,14 +7013,17 @@ impl MlsSession {
             CommitCatchUpMode::Skip => {}
             CommitCatchUpMode::DeferUnread => {
                 let catch_up = self
-                    .sync_channel_commits_defer_unread_with_options(
+                    .sync_channel_commits_defer_unread(
                         client,
                         ks,
                         opts,
                         passphrase,
                         channel_id,
                         dm_peer_raw,
-                        allow_ext_for_catchup,
+                        DeferUnreadOptions {
+                            allow_external_commit: allow_ext_for_catchup,
+                            ..DeferUnreadOptions::default()
+                        },
                     )
                     .await?;
                 *merged_commits += catch_up.merged_commits;
@@ -7313,17 +7039,19 @@ impl MlsSession {
                     UnreadOnLeave::Keep
                 };
                 let catch_up = self
-                    .catch_up_commits_with_mode(
+                    .catch_up_commits(
                         client,
                         ks,
                         opts,
                         passphrase,
                         channel_id,
                         dm_peer_raw,
-                        allow_ext_for_catchup,
-                        breaker,
-                        PendingCommitReconcileMode::ObserveOnly,
-                        unread,
+                        CatchUpOptions {
+                            allow_external_commit: allow_ext_for_catchup,
+                            unread,
+                            breaker,
+                            ..CatchUpOptions::default()
+                        },
                     )
                     .await?;
                 *merged_commits += catch_up.merged_commits;

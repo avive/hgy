@@ -872,7 +872,13 @@ pub(crate) async fn cmd_doc(
                 if needs_sync {
                     let _ = session
                         .sync_channel_commits_defer_unread(
-                            &client, &mut ks, opts, pass, &channel, None,
+                            &client,
+                            &mut ks,
+                            opts,
+                            pass,
+                            &channel,
+                            None,
+                            crate::mls_sync::DeferUnreadOptions::default(),
                         )
                         .await?;
                     if let Some(group) = session.load_channel_group(&channel)? {
@@ -1478,7 +1484,13 @@ pub(crate) async fn cmd_doc(
                 if needs_sync {
                     let _ = session
                         .sync_channel_commits_defer_unread(
-                            &client, &mut ks, opts, pass, &channel, None,
+                            &client,
+                            &mut ks,
+                            opts,
+                            pass,
+                            &channel,
+                            None,
+                            crate::mls_sync::DeferUnreadOptions::default(),
                         )
                         .await?;
                     if let Some(group) = session.load_channel_group(&channel)? {

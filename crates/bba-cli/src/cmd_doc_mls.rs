@@ -109,16 +109,21 @@ pub(crate) async fn resolve_doc_key_and_session(
         group
     } else {
         let (group, _rep) = session
-            .ensure_channel_group_with_options(
+            .ensure_channel_group_with_policy(
                 client,
                 ks,
                 opts,
                 passphrase,
                 channel,
                 None,
-                allow_bootstrap,
+                if allow_bootstrap {
+                    BootstrapPolicy::Allow
+                } else {
+                    BootstrapPolicy::Deny
+                },
                 true,
                 catch_up_mode,
+                None,
             )
             .await?;
         group

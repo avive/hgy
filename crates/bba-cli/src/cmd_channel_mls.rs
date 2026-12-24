@@ -13,11 +13,12 @@ use crate::mls_chat::{
 use crate::mls_keep_unread::UnreadOnLeave;
 use crate::mls_left_members::LeftMemberKeys;
 use crate::mls_sync::{
-    BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, InlinePayOpts,
-    JoinCommitProbeOutcome, MlsSession, PendingCommitReconcileMode, SyncChannelFailure,
-    SyncMlsReport, format_external_commit_resync_failure,
+    BootstrapPolicy, BundleWritePreflight, CatchUpOptions, CommitCatchUpMode, DeferUnreadOptions,
+    InlinePayOpts, JoinCommitProbeOutcome, MlsSession, PendingCommitReconcileMode,
+    PendingCommitReconcileOptions, SyncChannelFailure, SyncMlsReport,
+    format_external_commit_resync_failure,
 };
-use crate::mls_sync_commits::GROUP_INFO_UNATTESTED_HINT;
+use crate::mls_sync_commits::{ExternalJoin, GROUP_INFO_UNATTESTED_HINT};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
     next_str, parse_arg_err, require_passphrase,
@@ -767,10 +768,11 @@ pub(crate) async fn join_channel_mls_group(
                         opts,
                         pass,
                         channel_id,
-                        invite_token,
-                        None,
-                        None,
-                        true,
+                        ExternalJoin {
+                            invite_token,
+                            explicit_join: true,
+                            ..ExternalJoin::default()
+                        },
                     )
                     .await
                     .map_err(|rejoin_err| format_channel_join_failure(rejoin_err, channel_id))?;
@@ -822,10 +824,11 @@ pub(crate) async fn join_channel_mls_group(
                         opts,
                         pass,
                         channel_id,
-                        invite_token,
-                        None,
-                        None,
-                        true,
+                        ExternalJoin {
+                            invite_token,
+                            explicit_join: true,
+                            ..ExternalJoin::default()
+                        },
                     )
                     .await
                     .map_err(|rejoin_err| format_channel_join_failure(rejoin_err, channel_id))?;
@@ -854,10 +857,11 @@ pub(crate) async fn join_channel_mls_group(
                         opts,
                         pass,
                         channel_id,
-                        invite_token,
-                        None,
-                        None,
-                        true,
+                        ExternalJoin {
+                            invite_token,
+                            explicit_join: true,
+                            ..ExternalJoin::default()
+                        },
                     )
                     .await
                     .map_err(|rejoin_err| format_channel_join_failure(rejoin_err, channel_id))?;
@@ -876,10 +880,11 @@ pub(crate) async fn join_channel_mls_group(
                 opts,
                 pass,
                 channel_id,
-                invite_token,
-                None,
-                None,
-                true,
+                ExternalJoin {
+                    invite_token,
+                    explicit_join: true,
+                    ..ExternalJoin::default()
+                },
             )
             .await
             .map_err(|rejoin_err| format_channel_join_failure(rejoin_err, channel_id))?;
@@ -1041,17 +1046,20 @@ pub(crate) async fn cmd_channel_sync_mls(
             0
         };
         let replayed_pending = session
-            .reconcile_pending_commit_with_mode(
+            .reconcile_pending_commit(
                 &client,
                 &mut ks,
                 opts,
                 pass,
                 chn,
-                PendingCommitReconcileMode::ReplayIfUndecided,
-                if skip_unread {
-                    UnreadOnLeave::GiveUp
-                } else {
-                    UnreadOnLeave::Keep
+                PendingCommitReconcileOptions {
+                    mode: PendingCommitReconcileMode::ReplayIfUndecided,
+                    unread: if skip_unread {
+                        UnreadOnLeave::GiveUp
+                    } else {
+                        UnreadOnLeave::Keep
+                    },
+                    ..PendingCommitReconcileOptions::default()
                 },
             )
             .await?;
@@ -1179,17 +1187,19 @@ pub(crate) async fn cmd_channel_sync_mls(
                 let mut skip_breaker =
                     crate::mls_doc_rewrap::HookPassBreaker::unbounded_allow_capture_overflow();
                 let res = session
-                    .catch_up_commits_with_mode(
+                    .catch_up_commits(
                         &client,
                         &mut ks,
                         opts,
                         pass,
                         &chn,
                         None,
-                        allow_external_commit,
-                        Some(&mut skip_breaker),
-                        PendingCommitReconcileMode::ReplayIfUndecided,
-                        UnreadOnLeave::GiveUp,
+                        CatchUpOptions {
+                            allow_external_commit,
+                            pending_commit: PendingCommitReconcileMode::ReplayIfUndecided,
+                            unread: UnreadOnLeave::GiveUp,
+                            breaker: Some(&mut skip_breaker),
+                        },
                     )
                     .await;
                 for name in skip_breaker.skipped_capture_docs {
@@ -1198,15 +1208,18 @@ pub(crate) async fn cmd_channel_sync_mls(
                 res
             } else {
                 session
-                    .sync_channel_commits_defer_unread_with_mode(
+                    .sync_channel_commits_defer_unread(
                         &client,
                         &mut ks,
                         opts,
                         pass,
                         &chn,
                         None,
-                        allow_external_commit,
-                        PendingCommitReconcileMode::ReplayIfUndecided,
+                        DeferUnreadOptions {
+                            allow_external_commit,
+                            pending_commit: PendingCommitReconcileMode::ReplayIfUndecided,
+                            ..DeferUnreadOptions::default()
+                        },
                     )
                     .await
             };
@@ -1323,16 +1336,17 @@ pub(crate) async fn cmd_channel_sync_mls(
                 continue;
             }
             match session
-                .ensure_channel_group_with_options(
+                .ensure_channel_group_with_policy(
                     &client,
                     &mut ks,
                     opts,
                     pass,
                     &chn,
                     None,
-                    false,
+                    BootstrapPolicy::Deny,
                     true,
                     catch_up_mode,
+                    None,
                 )
                 .await
             {
@@ -1794,13 +1808,17 @@ pub(crate) async fn execute_stateful_channel_remove_member(
         // 2) a lost-response staged removal that already landed promotes cleanly before member
         //    lookup.
         let _ = session
-            .reconcile_pending_commit_for_removal(
+            .reconcile_pending_commit(
                 &client,
                 &mut ks,
                 opts,
                 pass,
                 channel_id,
-                remove_strs,
+                PendingCommitReconcileOptions {
+                    mode: PendingCommitReconcileMode::ReplayIfUndecided,
+                    restaging_remove_agents: Some(remove_strs),
+                    ..PendingCommitReconcileOptions::default()
+                },
             )
             .await
             .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;

@@ -40,9 +40,10 @@ const ACCEPTED_TRIES: u32 = 3;
 const ACCEPTED_RETRY_WAIT: Duration = Duration::from_millis(500);
 
 /// What a step that leaves an epoch does about its unread messages.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UnreadOnLeave {
     /// Save them first.
+    #[default]
     Keep,
     /// The caller is a read, which prints them in this run.
     Read,

@@ -10,8 +10,9 @@ use crate::keystore::LocalKeystoreState;
 use crate::mls_keep_unread::{UnreadOnLeave, UnreadOutcome};
 use crate::mls_state::{PendingCommitReplayPayload, PendingLocalMlsCommit};
 use crate::mls_sync::{
-    InlinePayOpts, MAX_GROUP_INFO_RESPONSE_BYTES, MAX_MLS_CONFLICT_RETRIES, MlsSession,
-    fresh_v2_nonce, now_unix_ms,
+    CatchUpOptions, InlinePayOpts, MAX_GROUP_INFO_RESPONSE_BYTES, MAX_MLS_CONFLICT_RETRIES,
+    MlsSession, PendingCommitReconcileMode, PendingCommitReconcileOptions, fresh_v2_nonce,
+    now_unix_ms,
 };
 use crate::{GlobalOpts, keystore_err};
 use bba_crypto::{
@@ -783,77 +784,36 @@ pub(crate) async fn settle_channel_access_pay(
     Ok((pass_resp, pr_hdr))
 }
 
+/// What an External Commit carries besides the group. The default is the rejoin of a member.
+#[derive(Default)]
+pub(crate) struct ExternalJoin<'a> {
+    pub invite_token: Option<&'a str>,
+    pub pay_opts: Option<&'a InlinePayOpts>,
+    pub pre_pay_receipt: Option<PrePayLedgerReceipt>,
+    /// `true` only for a command whose purpose is to join: an agent that left the group can join
+    /// again only that way.
+    pub explicit_join: bool,
+    /// Sends `?expected_latest_msg_id=<evt_...|none>`, so that the server refuses the join
+    /// (`CONFLICT`, `retryable: false`, hint `unread_messages_first`) when it holds a newer live
+    /// message than the last one the caller has read.
+    pub expected_latest_msg_id: Option<u64>,
+}
+
 impl MlsSession {
     /// Join `channel_id` via an isolated RFC 9420 External Commit (`POST /mls/external-commit`),
     /// promoting into `mls-state.enc` strictly after `200 OK` and retrying up to 3 times on
-    /// `409 Conflict` epoch races. `explicit_join` is `true` only for a command whose purpose is to
-    /// join: an agent that left the group can join again only that way.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "stages isolated External Commit with optional invite token, inline x402 payment + pre_pay ledger receipt, and 409 retry loop"
-    )]
-    pub async fn join_via_external_commit(
+    /// `409 Conflict` epoch races.
+    pub(crate) async fn join_via_external_commit(
         &mut self,
         client: &BbaHttpClient,
         ks: &mut LocalKeystoreState,
         opts: &GlobalOpts,
         passphrase: &[u8],
         channel_id: &str,
-        invite_token: Option<&str>,
-        pay_opts: Option<&InlinePayOpts>,
-        pre_pay_receipt: Option<PrePayLedgerReceipt>,
-        explicit_join: bool,
+        join: ExternalJoin<'_>,
     ) -> Result<MlsGroup, CliError> {
         match self
-            .join_via_external_commit_inner(
-                client,
-                ks,
-                opts,
-                passphrase,
-                channel_id,
-                invite_token,
-                pay_opts,
-                pre_pay_receipt,
-                false,
-                None,
-                explicit_join,
-            )
-            .await?
-        {
-            ExternalJoinOutcome::ExternalCommit(group) => Ok(*group),
-            ExternalJoinOutcome::AdoptedWelcome { .. } => self
-                .load_channel_group(channel_id)?
-                .ok_or_else(|| CliError::local(ErrorCode::InternalError, "missing synced group")),
-        }
-    }
-
-    /// Variant of [`Self::join_via_external_commit`] passing optional
-    /// `?expected_latest_msg_id=<evt_...|none>` to abort atomically (`CONFLICT`,
-    /// `retryable: false`, hint `unread_messages_first`) if any newer live message exists on the
-    /// server above the caller's verified read frontier.
-    pub(crate) async fn join_via_external_commit_with_frontier(
-        &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
-        channel_id: &str,
-        expected_latest_msg_id: Option<u64>,
-    ) -> Result<MlsGroup, CliError> {
-        match self
-            .join_via_external_commit_inner(
-                client,
-                ks,
-                opts,
-                passphrase,
-                channel_id,
-                None,
-                None,
-                None,
-                false,
-                expected_latest_msg_id,
-                false,
-            )
+            .join_via_external_commit_inner(client, ks, opts, passphrase, channel_id, join, false)
             .await?
         {
             ExternalJoinOutcome::ExternalCommit(group) => Ok(*group),
@@ -881,7 +841,13 @@ impl MlsSession {
         channel_id: &str,
     ) -> Result<ExternalJoinOutcome, CliError> {
         self.join_via_external_commit_inner(
-            client, ks, opts, passphrase, channel_id, None, None, None, true, None, false,
+            client,
+            ks,
+            opts,
+            passphrase,
+            channel_id,
+            ExternalJoin::default(),
+            true,
         )
         .await
     }
@@ -927,13 +893,16 @@ impl MlsSession {
         opts: &GlobalOpts,
         passphrase: &[u8],
         channel_id: &str,
-        invite_token: Option<&str>,
-        pay_opts: Option<&InlinePayOpts>,
-        mut pre_pay_receipt: Option<PrePayLedgerReceipt>,
+        join: ExternalJoin<'_>,
         adopt_welcome_if_available: bool,
-        expected_latest_msg_id: Option<u64>,
-        explicit_join: bool,
     ) -> Result<ExternalJoinOutcome, CliError> {
+        let ExternalJoin {
+            invite_token,
+            pay_opts,
+            mut pre_pay_receipt,
+            explicit_join,
+            expected_latest_msg_id,
+        } = join;
         if let Err(e) = crate::hooks_runtime::load_hooks_config_for_opts(opts) {
             if let Some(r) = pre_pay_receipt.take() {
                 r.release_pre_dispatch();
@@ -1636,8 +1605,13 @@ impl MlsSession {
                         && attempt < MAX_MLS_CONFLICT_RETRIES =>
                 {
                     if self
-                        .reconcile_pending_commit_observe_only(
-                            client, ks, opts, passphrase, channel_id,
+                        .reconcile_pending_commit(
+                            client,
+                            ks,
+                            opts,
+                            passphrase,
+                            channel_id,
+                            PendingCommitReconcileOptions::default(),
                         )
                         .await?
                     {
@@ -1677,7 +1651,15 @@ impl MlsSession {
                         return Err(err);
                     }
                     let _ = self
-                        .catch_up_commits(client, ks, opts, passphrase, channel_id, None)
+                        .catch_up_commits(
+                            client,
+                            ks,
+                            opts,
+                            passphrase,
+                            channel_id,
+                            None,
+                            CatchUpOptions::default(),
+                        )
                         .await?;
                     *group = self.load_channel_group(channel_id)?.ok_or_else(|| {
                         CliError::local(ErrorCode::InternalError, "missing group after catch-up")
@@ -1727,8 +1709,13 @@ impl MlsSession {
                     // the drop; otherwise preserve staged state on disk without replaying so
                     // read/send commands stay unblocked and explicit `sync-mls` / retry settles it.
                     if let Ok(reconciled) = self
-                        .reconcile_pending_commit_observe_only(
-                            client, ks, opts, passphrase, channel_id,
+                        .reconcile_pending_commit(
+                            client,
+                            ks,
+                            opts,
+                            passphrase,
+                            channel_id,
+                            PendingCommitReconcileOptions::default(),
                         )
                         .await
                         && reconciled
@@ -1799,7 +1786,17 @@ impl MlsSession {
             .map(|p| p.add_agent_ids)
             .or_else(|| prior_promoted.as_ref().map(|p| p.add_agent_ids.clone()));
         let replayed_pending = self
-            .reconcile_pending_commit(client, ks, opts, passphrase, channel_id)
+            .reconcile_pending_commit(
+                client,
+                ks,
+                opts,
+                passphrase,
+                channel_id,
+                PendingCommitReconcileOptions {
+                    mode: PendingCommitReconcileMode::ReplayIfUndecided,
+                    ..PendingCommitReconcileOptions::default()
+                },
+            )
             .await?
             || prior_promoted.is_some();
         let _ = self.take_last_promoted_pending_commit(channel_id);
@@ -2487,28 +2484,34 @@ impl MlsSession {
             false
         } else {
             let replayed = self
-                .reconcile_pending_commit_for_removal(
+                .reconcile_pending_commit(
                     client,
                     ks,
                     opts,
                     passphrase,
                     channel_id,
-                    remove_strs,
+                    PendingCommitReconcileOptions {
+                        mode: PendingCommitReconcileMode::ReplayIfUndecided,
+                        restaging_remove_agents: Some(remove_strs),
+                        ..PendingCommitReconcileOptions::default()
+                    },
                 )
                 .await
                 .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?
                 || prior_promoted.is_some();
             let _ = self.take_last_promoted_pending_commit(channel_id);
             let _ = self
-                .catch_up_commits_with_options(
+                .catch_up_commits(
                     client,
                     ks,
                     opts,
                     passphrase,
                     channel_id,
                     None,
-                    true,
-                    Some(hook_breaker),
+                    CatchUpOptions {
+                        breaker: Some(hook_breaker),
+                        ..CatchUpOptions::default()
+                    },
                 )
                 .await
                 .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
@@ -2802,16 +2805,15 @@ impl MlsSession {
                         && attempt < MAX_MLS_CONFLICT_RETRIES =>
                 {
                     if self
-                        .reconcile_pending_commit_with_options(
+                        .reconcile_pending_commit(
                             client,
                             ks,
                             opts,
                             passphrase,
                             channel_id,
-                            crate::mls_sync::PendingCommitReconcileOptions {
-                                mode: crate::mls_sync::PendingCommitReconcileMode::ObserveOnly,
+                            PendingCommitReconcileOptions {
                                 restaging_remove_agents: Some(remove_strs),
-                                unread: UnreadOnLeave::Keep,
+                                ..PendingCommitReconcileOptions::default()
                             },
                         )
                         .await?
@@ -2859,15 +2861,17 @@ impl MlsSession {
                         return Err(hook_breaker.attach_skipped_capture_hint(err));
                     }
                     let _ = self
-                        .catch_up_commits_with_options(
+                        .catch_up_commits(
                             client,
                             ks,
                             opts,
                             passphrase,
                             channel_id,
                             None,
-                            true,
-                            Some(hook_breaker),
+                            CatchUpOptions {
+                                breaker: Some(hook_breaker),
+                                ..CatchUpOptions::default()
+                            },
                         )
                         .await
                         .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
@@ -2923,8 +2927,13 @@ impl MlsSession {
                     // rival commit already occupied `target_epoch`; otherwise leave staged state
                     // on disk without replaying.
                     match self
-                        .reconcile_pending_commit_observe_only(
-                            client, ks, opts, passphrase, channel_id,
+                        .reconcile_pending_commit(
+                            client,
+                            ks,
+                            opts,
+                            passphrase,
+                            channel_id,
+                            PendingCommitReconcileOptions::default(),
                         )
                         .await
                     {

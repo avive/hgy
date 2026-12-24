@@ -11,6 +11,7 @@ use crate::mls_sync::{
     BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, InlinePayOpts,
     JoinCommitProbeOutcome, MlsSession, fresh_v2_nonce, now_unix_ms,
 };
+use crate::mls_sync_commits::ExternalJoin;
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
     next_str, parse_arg_err, require_passphrase,
@@ -915,10 +916,10 @@ async fn cmd_stream_join(
                             opts,
                             pass,
                             &view.group_id,
-                            None,
-                            None,
-                            None,
-                            true,
+                            ExternalJoin {
+                                explicit_join: true,
+                                ..ExternalJoin::default()
+                            },
                         )
                         .await
                         .map(|g| {
@@ -952,10 +953,10 @@ async fn cmd_stream_join(
                             opts,
                             pass,
                             &view.group_id,
-                            None,
-                            None,
-                            None,
-                            true,
+                            ExternalJoin {
+                                explicit_join: true,
+                                ..ExternalJoin::default()
+                            },
                         )
                         .await
                         .map(|g| {
@@ -977,10 +978,10 @@ async fn cmd_stream_join(
                     opts,
                     pass,
                     &view.group_id,
-                    None,
-                    None,
-                    None,
-                    true,
+                    ExternalJoin {
+                        explicit_join: true,
+                        ..ExternalJoin::default()
+                    },
                 )
                 .await
                 .map(|g| (g, "external_commit"))

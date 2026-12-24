@@ -17,6 +17,7 @@ use crate::cmd_inbox_unread::state::{UnreadCursorPlan, fetch_commits_check, plan
 use crate::inbox_filter::InboxFilterEngine;
 use crate::keystore::load_keystore;
 use crate::mls_epoch_drain::{EpochRows, PinRule, is_scheduled_dm_row};
+use crate::mls_keep_unread::UnreadOnLeave;
 use crate::mls_payload_codec::{
     InboundRenderOptions, MlsCodecError, OutboundMlsMessageInput, OutboundMlsMessageV3Input,
     OutboundMlsQuoteInput, OutboundMlsReplyInput, RenderedMlsMessageTolerant,
@@ -35,7 +36,8 @@ use crate::mls_state::{
     eligible_dm_commitment_pin_request,
 };
 use crate::mls_sync::{
-    BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, MAX_MLS_CONFLICT_RETRIES, MlsSession,
+    BootstrapPolicy, BundleWritePreflight, CatchUpOptions, CommitCatchUpMode,
+    MAX_MLS_CONFLICT_RETRIES, MlsSession, PendingCommitReconcileOptions,
     bundle_epoch_conflict_error, fresh_v2_nonce, now_unix_ms, unread_meta_group_is_empty,
 };
 use crate::payment_commitment_cli::{
@@ -1416,7 +1418,15 @@ async fn execute_mls_payload_send_inner(
                     resv.note_attempt_error(&err);
                 }
                 let catch_up_res = session
-                    .catch_up_commits(&client, &mut ks, opts, pass, channel_id, dm_peer_raw)
+                    .catch_up_commits(
+                        &client,
+                        &mut ks,
+                        opts,
+                        pass,
+                        channel_id,
+                        dm_peer_raw,
+                        CatchUpOptions::default(),
+                    )
                     .await;
                 if let Err(catch_err) = catch_up_res {
                     if let Some(ref mut resv) = pre_pay_resv {
@@ -3491,16 +3501,17 @@ async fn ingest_mls_channel_page_with_unread_inner(
             // offline device drains messages sent at the Welcome epoch BEFORE stepping through
             // subsequent commits under `.max_past_epochs(0)`.
             if let Err(err) = session
-                .ensure_channel_group_with_options(
+                .ensure_channel_group_with_policy(
                     &client,
                     &mut ks,
                     opts,
                     pass,
                     channel_id,
                     target.dm_peer(),
-                    true,
+                    crate::mls_sync::BootstrapPolicy::Allow,
                     true,
                     crate::mls_sync::CommitCatchUpMode::Skip,
+                    None,
                 )
                 .await
             {
@@ -3515,7 +3526,17 @@ async fn ingest_mls_channel_page_with_unread_inner(
             .ensure_key_packages_uploaded(&client, &mut ks, opts, pass, false)
             .await;
         if let Err(err) = session
-            .reconcile_pending_commit_for_read(&client, &mut ks, opts, pass, channel_id)
+            .reconcile_pending_commit(
+                &client,
+                &mut ks,
+                opts,
+                pass,
+                channel_id,
+                PendingCommitReconcileOptions {
+                    unread: UnreadOnLeave::Read,
+                    ..PendingCommitReconcileOptions::default()
+                },
+            )
             .await
         {
             settle_on_early_err(&session, &budget_reservation);
@@ -4695,7 +4716,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
         && step1_failed_write_err.is_none()
         && let Some(cap) = sync_epoch_cap
         && let Err(err) = session
-            .catch_up_commits_bounded_with_epoch_hook(
+            .catch_up_commits_with_epoch_hook(
                 &client,
                 &mut ks,
                 opts,
@@ -4703,6 +4724,10 @@ async fn ingest_mls_channel_page_with_unread_inner(
                 channel_id,
                 dm_peer_raw,
                 cap,
+                CatchUpOptions {
+                    unread: UnreadOnLeave::Read,
+                    ..CatchUpOptions::default()
+                },
                 |sess, grp| {
                     drain_epoch(
                         &sess.mls,
