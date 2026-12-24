@@ -39,7 +39,7 @@ use bba_proto::{
     NamedListDirectoryResponseDto, NamedListViewDto, UpdateNamedListRequestDto,
     WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
-use bba_safety::{sanitize_pure_text, scan_local_prompt_injection};
+use bba_safety::{sanitize_pure_text_for_read, scan_local_prompt_injection};
 use lexopt::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -153,7 +153,7 @@ pub(super) fn collect_text_pi_warnings(
     seen: &mut HashSet<String>,
     out: &mut Vec<String>,
 ) {
-    let clean = sanitize_pure_text(text)
+    let clean = sanitize_pure_text_for_read(text)
         .unwrap_or_else(|_| "[quarantined: failed pure-text validation]".into());
     for hit in scan_local_prompt_injection(&clean) {
         let entry = format!("{prefix}:{hit}");

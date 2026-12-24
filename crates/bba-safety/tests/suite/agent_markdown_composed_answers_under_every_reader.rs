@@ -892,3 +892,27 @@ fn bounded_plain_escapers_never_exceed_budget_or_split_escapes() {
         sanitize_pure_text_capped(&line, usize::MAX).expect("bounded line must pass Stage-0");
     }
 }
+
+#[test]
+fn check_composed_answer_accepts_bare_generic_code_types_without_blaming() {
+    let raw = "Use `List<Object>`, Map<Object, String>, Box<Audio>, and Vec<Picture>.";
+    let clean = bba_safety::sanitize_pure_text_for_read(raw)
+        .expect("read-mode pure-text check accepts bare generic code types");
+    let prepared = agent_markdown(&clean);
+    assert!(
+        !prepared.contains("&lt;") && !prepared.contains("\\,"),
+        "agent_markdown must keep normal Markdown instead of falling back to plain escaping: {prepared}"
+    );
+    assert!(
+        prepared.contains("`List<Object>`") && prepared.contains("Map<Object, String>"),
+        "prepared Markdown must preserve backticked and unbracketed generics: {prepared}"
+    );
+    let line = agent_line("Returns `List<Object>` and Box<Audio>");
+    assert!(
+        !line.contains("&lt;") && line.contains("`List<Object>`"),
+        "agent_line must accept bare generic code types without plain fallback: {line}"
+    );
+    let (doc, pieces, headings) = server_thread(&[prepared]);
+    check_composed_answer(&doc, &pieces, &headings)
+        .expect("check_composed_answer must accept composed answers holding bare code generics");
+}

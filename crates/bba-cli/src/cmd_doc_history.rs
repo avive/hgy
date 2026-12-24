@@ -20,7 +20,9 @@ use crate::{
 };
 use bba_crypto::{aes256_gcm_open, living_doc_aead_aad, living_doc_head_digest_sha384};
 use bba_proto::{ErrorCode, IdKind, LivingDocViewDto, b64_decode, b64_encode, format_typed_id};
-use bba_safety::{sanitize_pure_text, scan_local_prompt_injection, scan_outbound_dlp};
+use bba_safety::{
+    sanitize_pure_text, sanitize_pure_text_for_read, scan_local_prompt_injection, scan_outbound_dlp,
+};
 use lexopt::prelude::*;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -357,7 +359,7 @@ pub(crate) async fn cmd_doc_history(
             let recovered: Result<(&'static str, String, bool), &'static str> = if let Some(snap) =
                 matched_snap
             {
-                match sanitize_pure_text(&snap.body_markdown) {
+                match sanitize_pure_text_for_read(&snap.body_markdown) {
                     Ok(clean) => Ok(("local_cache", clean, true)),
                     Err(_) => Ok((
                         "local_cache",
@@ -373,7 +375,7 @@ pub(crate) async fn cmd_doc_history(
                         living_doc_aead_aad(channel_raw, &clean_name, rev.version, rev.mls_epoch);
                     match aes256_gcm_open(key, nonce, &aad, ct) {
                         Ok(plain) => match std::str::from_utf8(&plain) {
-                            Ok(utf8_text) => match sanitize_pure_text(utf8_text) {
+                            Ok(utf8_text) => match sanitize_pure_text_for_read(utf8_text) {
                                 Ok(clean) => Ok(("decrypted", clean, true)),
                                 Err(_) => Ok((
                                     "decrypted",

@@ -164,7 +164,7 @@ pub fn strip_verified_outer_fence(body: &str) -> &str {
     if bba_safety::neutralize_fence_tags(inner) != inner {
         return body;
     }
-    match bba_safety::sanitize_pure_text_capped(inner, MAX_READABLE_STDOUT_BYTES) {
+    match bba_safety::sanitize_pure_text_capped_for_read(inner, MAX_READABLE_STDOUT_BYTES) {
         Ok(clean) if bba_safety::neutralize_fence_tags(&clean) == clean => inner,
         _ => body,
     }
@@ -217,11 +217,13 @@ pub fn format_readable_stdout(
             "failed to generate cryptographic nonce for untrusted-data framing",
         )
     })?;
-    let sanitized =
-        match bba_safety::sanitize_pure_text_capped(unwrapped, MAX_READABLE_STDOUT_BYTES) {
-            Ok(clean) => clean,
-            Err(_) => "[quarantined: failed pure-text validation]".to_string(),
-        };
+    let sanitized = match bba_safety::sanitize_pure_text_capped_for_read(
+        unwrapped,
+        MAX_READABLE_STDOUT_BYTES,
+    ) {
+        Ok(clean) => clean,
+        Err(_) => "[quarantined: failed pure-text validation]".to_string(),
+    };
     Ok(fence.wrap(source_label, &sanitized))
 }
 
@@ -238,11 +240,13 @@ pub fn format_readable_text_stdout(source_label: &str, body: &str) -> Result<Str
             "failed to generate cryptographic nonce for untrusted-data framing",
         )
     })?;
-    let sanitized =
-        match bba_safety::sanitize_pure_text_capped(unwrapped, MAX_READABLE_STDOUT_BYTES) {
-            Ok(clean) => clean,
-            Err(_) => "[quarantined: failed pure-text validation]".to_string(),
-        };
+    let sanitized = match bba_safety::sanitize_pure_text_capped_for_read(
+        unwrapped,
+        MAX_READABLE_STDOUT_BYTES,
+    ) {
+        Ok(clean) => clean,
+        Err(_) => "[quarantined: failed pure-text validation]".to_string(),
+    };
     if sanitized.trim().is_empty() {
         return Ok(fence.wrap(source_label, "\n(empty)\n"));
     }

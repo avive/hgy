@@ -92,16 +92,76 @@ pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 /// Maximum plaintext byte size for a single paid text item (`CMY-16`, Design Doc 06 §2 & §4).
 pub const MAX_PAID_ITEM_TEXT_BYTES: usize = 1024 * 1024;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Closed set of inline Markdown/HTML media embeds refused by Stage-0 pure-text checks.
+/// Carrying a typed variant ensures error messages name the HTML tag without ever echoing raw
+/// sender bytes.
+pub enum MediaEmbedTag {
+    MarkdownImage,
+    Img,
+    Svg,
+    Picture,
+    Video,
+    Audio,
+    Iframe,
+    Object,
+    Embed,
+    Image,
+    Source,
+    Input,
+}
+
+impl MediaEmbedTag {
+    /// Lowercase HTML tag name when the violation matched an HTML/SVG tag, or `None` for
+    /// Markdown image syntax (`![...](...)`).
+    #[must_use]
+    pub const fn html_tag_name(self) -> Option<&'static str> {
+        match self {
+            Self::MarkdownImage => None,
+            Self::Img => Some("img"),
+            Self::Svg => Some("svg"),
+            Self::Picture => Some("picture"),
+            Self::Video => Some("video"),
+            Self::Audio => Some("audio"),
+            Self::Iframe => Some("iframe"),
+            Self::Object => Some("object"),
+            Self::Embed => Some("embed"),
+            Self::Image => Some("image"),
+            Self::Source => Some("source"),
+            Self::Input => Some("input"),
+        }
+    }
+}
+
+/// Format the shared pure-text refusal message for `InlineMediaEmbed`, naming the blocked HTML
+/// tag (when matched) and suggesting `List of Object` instead of `List<Object>` for generic type
+/// names. Used by both `hgy` and `bba-gate`.
+#[must_use]
+pub fn format_inline_media_embed_error(tag: MediaEmbedTag) -> String {
+    match tag.html_tag_name() {
+        Some(name) => format!(
+            "pure-text violation: inline markdown media/image embeds (`![...](...)`) and HTML media tags are disallowed (found `<{name}>`; if that is code or a generic type, write e.g. `List of Object` instead of `List<Object>`)"
+        ),
+        None => {
+            "pure-text violation: inline markdown media/image embeds (`![...](...)`) and HTML media tags are disallowed".to_string()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PureTextMode {
+    Strict,
+    Read,
+}
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SafetyError {
     #[error("payload exceeds maximum pure-text limit ({len} > {max} bytes)")]
     TooLarge { len: usize, max: usize },
     #[error("pure-text violation: binary or NUL control bytes are disallowed")]
     BinaryPayload,
-    #[error(
-        "pure-text violation: inline markdown media/image embeds (`![...](...)`) are disallowed"
-    )]
-    InlineMediaEmbed,
+    #[error("{}", format_inline_media_embed_error(*tag))]
+    InlineMediaEmbed { tag: MediaEmbedTag },
     #[error("pure-text violation: data URI payloads (`data:...`) are disallowed")]
     DataUriDisallowed,
     #[error("outbound DLP blocked potential secret/credential leak: {finding}")]
@@ -137,7 +197,29 @@ pub fn sanitize_pure_text(input: &str) -> Result<String, SafetyError> {
 /// running NFKC, deceptive-control stripping, media-embed rejection, and data-URI rejection over
 /// the entire text in a single pass with zero chunking.
 pub fn sanitize_pure_text_capped(input: &str, max_bytes: usize) -> Result<String, SafetyError> {
-    validate_pure_text_with_spans(input, max_bytes, false).map_err(|(err, _)| err)
+    validate_pure_text_with_spans(input, max_bytes, false, PureTextMode::Strict)
+        .map_err(|(err, _)| err)
+}
+
+/// Read-side Stage-0 pure-text sanitization (at `MAX_TEXT_BYTES` = 64 KiB).
+///
+/// Enforces the same UTF-8, NUL, NFKC, deceptive-control, Markdown image, and `data:` URI rules
+/// as [`sanitize_pure_text`], while allowing bare generic code tokens (`List<Object>`,
+/// `Box<Audio>`, `<Video>`, `<Picture>`, `<Embed>`) alongside non-media `<image>`, `<source>`,
+/// `<input>` tags. `<img …>`, `<svg …>`, `<iframe …>`, attribute-bearing media tags (`<object
+/// data=…>`, `<embed src=…>`), Markdown images, and `data:` URIs remain refused.
+pub fn sanitize_pure_text_for_read(input: &str) -> Result<String, SafetyError> {
+    sanitize_pure_text_capped_for_read(input, MAX_TEXT_BYTES)
+}
+
+/// Read-side Stage-0 pure-text sanitization with an explicit UTF-8 byte cap. See
+/// [`sanitize_pure_text_for_read`] for which bare code generic forms pass.
+pub fn sanitize_pure_text_capped_for_read(
+    input: &str,
+    max_bytes: usize,
+) -> Result<String, SafetyError> {
+    validate_pure_text_with_spans(input, max_bytes, false, PureTextMode::Read)
+        .map_err(|(err, _)| err)
 }
 
 /// Full Stage-0 pure-text validation, optionally returning the exact offending byte ranges in
@@ -147,6 +229,7 @@ pub(crate) fn validate_pure_text_with_spans(
     input: &str,
     max_bytes: usize,
     collect_spans: bool,
+    mode: PureTextMode,
 ) -> Result<String, (SafetyError, Vec<std::ops::Range<usize>>)> {
     if input.len() > max_bytes {
         return Err((
@@ -183,13 +266,13 @@ pub(crate) fn validate_pure_text_with_spans(
         ));
     }
 
-    if contains_markdown_image_embed(&cleaned) {
+    if let Some(tag) = contains_markdown_image_embed(&cleaned, mode) {
         let spans = if collect_spans {
-            collect_image_embed_spans(&cleaned)
+            collect_image_embed_spans(&cleaned, mode)
         } else {
             Vec::new()
         };
-        return Err((SafetyError::InlineMediaEmbed, spans));
+        return Err((SafetyError::InlineMediaEmbed { tag }, spans));
     }
     let html_cap = max_scanned_html_bytes_for_cap(max_bytes);
     let has_md_or_html_data = contains_markdown_or_html_data_uri(&cleaned, html_cap);
@@ -420,60 +503,156 @@ fn tag_contains_media_attr(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadTagPolicy {
+    /// Refused on both writes and reads (even bare `<img`, `<svg`, `<iframe`).
+    AlwaysDisallowed,
+    /// Refused unconditionally on writes; on reads, accepted strictly in bare generic form
+    /// (`List<Object>`, `Box<Audio>`, `<Video>`, `<Picture>`, `<Embed>` — no whitespace or `/`
+    /// tail), while attribute-bearing HTML tags (`<object data=…>`, `<embed src=…>`) stay refused.
+    BareGenericAllowedOnRead,
+    /// Refused on both writes and reads when followed by whitespace/`/` and a media-loading
+    /// attribute (`src`, `srcset`, or `href`/`xlink:href` for `<image>`), so `Option<Image>`,
+    /// `Stream<Source>`, `Result<Input, Error>`, and `<input type="text">` pass.
+    AttrGated { allow_href: bool },
+}
+
+struct HtmlMediaTagSpec {
+    tag: &'static [u8],
+    variant: MediaEmbedTag,
+    read_policy: ReadTagPolicy,
+}
+
+/// Single authoritative table of HTML/SVG media tags shared by Stage-0 detection and span
+/// collection (`Strict` write mode and `Read` mode).
+const HTML_MEDIA_TAG_SPECS: &[HtmlMediaTagSpec] = &[
+    HtmlMediaTagSpec {
+        tag: b"img",
+        variant: MediaEmbedTag::Img,
+        read_policy: ReadTagPolicy::AlwaysDisallowed,
+    },
+    HtmlMediaTagSpec {
+        tag: b"svg",
+        variant: MediaEmbedTag::Svg,
+        read_policy: ReadTagPolicy::AlwaysDisallowed,
+    },
+    HtmlMediaTagSpec {
+        tag: b"iframe",
+        variant: MediaEmbedTag::Iframe,
+        read_policy: ReadTagPolicy::AlwaysDisallowed,
+    },
+    HtmlMediaTagSpec {
+        tag: b"picture",
+        variant: MediaEmbedTag::Picture,
+        read_policy: ReadTagPolicy::BareGenericAllowedOnRead,
+    },
+    HtmlMediaTagSpec {
+        tag: b"video",
+        variant: MediaEmbedTag::Video,
+        read_policy: ReadTagPolicy::BareGenericAllowedOnRead,
+    },
+    HtmlMediaTagSpec {
+        tag: b"audio",
+        variant: MediaEmbedTag::Audio,
+        read_policy: ReadTagPolicy::BareGenericAllowedOnRead,
+    },
+    HtmlMediaTagSpec {
+        tag: b"object",
+        variant: MediaEmbedTag::Object,
+        read_policy: ReadTagPolicy::BareGenericAllowedOnRead,
+    },
+    HtmlMediaTagSpec {
+        tag: b"embed",
+        variant: MediaEmbedTag::Embed,
+        read_policy: ReadTagPolicy::BareGenericAllowedOnRead,
+    },
+    HtmlMediaTagSpec {
+        tag: b"image",
+        variant: MediaEmbedTag::Image,
+        read_policy: ReadTagPolicy::AttrGated { allow_href: true },
+    },
+    HtmlMediaTagSpec {
+        tag: b"source",
+        variant: MediaEmbedTag::Source,
+        read_policy: ReadTagPolicy::AttrGated { allow_href: false },
+    },
+    HtmlMediaTagSpec {
+        tag: b"input",
+        variant: MediaEmbedTag::Input,
+        read_policy: ReadTagPolicy::AttrGated { allow_href: false },
+    },
+];
+
+/// Match one HTML/SVG media tag starting at `bytes[lt_idx] == b'<'` under `mode`, returning its
+/// typed [`MediaEmbedTag`], the tag-name end offset, and any matching media-attribute offset.
+fn match_html_media_tag_at(
+    bytes: &[u8],
+    lt_idx: usize,
+    mode: PureTextMode,
+    media_attr_last: &mut Option<Option<usize>>,
+    tag_scan_budget: &mut usize,
+) -> Option<(MediaEmbedTag, usize, Option<usize>)> {
+    let tail = &bytes[lt_idx + 1..];
+    for spec in HTML_MEDIA_TAG_SPECS {
+        if tail.len() < spec.tag.len() || !tail[..spec.tag.len()].eq_ignore_ascii_case(spec.tag) {
+            continue;
+        }
+        let next_byte = tail.get(spec.tag.len()).copied();
+        if next_byte.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            continue;
+        }
+        let tag_end = lt_idx + 1 + spec.tag.len();
+        let has_tag_attr_sep = matches!(
+            next_byte,
+            Some(b' ' | b'\t' | b'\n' | b'\r' | b'\x0C' | b'/')
+        );
+        match (mode, spec.read_policy) {
+            (
+                PureTextMode::Strict,
+                ReadTagPolicy::AlwaysDisallowed | ReadTagPolicy::BareGenericAllowedOnRead,
+            )
+            | (PureTextMode::Read, ReadTagPolicy::AlwaysDisallowed) => {
+                return Some((spec.variant, tag_end, None));
+            }
+            (PureTextMode::Read, ReadTagPolicy::BareGenericAllowedOnRead) => {
+                if has_tag_attr_sep {
+                    return Some((spec.variant, tag_end, None));
+                }
+            }
+            (_, ReadTagPolicy::AttrGated { allow_href }) => {
+                if has_tag_attr_sep {
+                    let last_pos =
+                        *media_attr_last.get_or_insert_with(|| last_media_attr_pos(bytes));
+                    if last_pos.is_some_and(|pos| pos >= tag_end)
+                        && tag_contains_media_attr(bytes, tag_end, allow_href, tag_scan_budget)
+                    {
+                        return Some((spec.variant, tag_end, last_pos));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Scan raw HTML bytes in O(N) time for embedded media tags (`<img>`, `<svg>`, `<video>`,
 /// `<audio>`, `<iframe>`, `<object>`, `<embed>`, `<picture>`, and media-attributed `<image>`,
 /// `<source>`, `<input>`) WITHOUT Markdown backslash-skipping (CommonMark never unescapes
 /// backslashes inside HTML blocks or inline HTML).
-fn scan_html_bytes_for_media_tags(bytes: &[u8]) -> bool {
-    const ALWAYS_MEDIA_TAGS: &[&[u8]] = &[
-        b"img", b"svg", b"picture", b"video", b"audio", b"iframe", b"object", b"embed",
-    ];
-    // HTML/SVG tags that overlap common programming generics (`Option<Image>`,
-    // `Stream<Source>`, `Result<Input, Error>`) are rejected when formatted as
-    // HTML tags with media attributes (`src`, `srcset`, `href`).
-    const ATTR_MEDIA_TAGS: &[&[u8]] = &[b"image", b"source", b"input"];
-
+fn scan_html_bytes_for_media_tags(bytes: &[u8], mode: PureTextMode) -> Option<MediaEmbedTag> {
     let mut media_attr_last: Option<Option<usize>> = None;
     let mut tag_scan_budget: usize = bytes.len().max(4096);
     for i in 0..bytes.len() {
         if bytes[i] != b'<' {
             continue;
         }
-        let tail = &bytes[i + 1..];
-        for &tag in ALWAYS_MEDIA_TAGS {
-            if tail.len() >= tag.len()
-                && tail[..tag.len()].eq_ignore_ascii_case(tag)
-                && !tail
-                    .get(tag.len())
-                    .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
-            {
-                return true;
-            }
-        }
-        for &tag in ATTR_MEDIA_TAGS {
-            if tail.len() > tag.len()
-                && tail[..tag.len()].eq_ignore_ascii_case(tag)
-                && matches!(
-                    tail[tag.len()],
-                    b' ' | b'\t' | b'\n' | b'\r' | b'\x0C' | b'/'
-                )
-            {
-                let attr_start = i + 1 + tag.len();
-                let last_pos = *media_attr_last.get_or_insert_with(|| last_media_attr_pos(bytes));
-                if last_pos.is_some_and(|pos| pos >= attr_start)
-                    && tag_contains_media_attr(
-                        bytes,
-                        attr_start,
-                        tag == b"image",
-                        &mut tag_scan_budget,
-                    )
-                {
-                    return true;
-                }
-            }
+        if let Some((tag, _, _)) =
+            match_html_media_tag_at(bytes, i, mode, &mut media_attr_last, &mut tag_scan_budget)
+        {
+            return Some(tag);
         }
     }
-    false
+    None
 }
 
 /// Find the last byte offset in `bytes` where an HTML media attribute (`src=`, `srcset=`,
@@ -557,13 +736,13 @@ fn collect_ref_def_label_spans(s: &str) -> HashMap<String, Vec<std::ops::Range<u
     defs
 }
 
-fn collect_image_embed_spans(s: &str) -> Vec<std::ops::Range<usize>> {
+fn collect_image_embed_spans(s: &str, mode: PureTextMode) -> Vec<std::ops::Range<usize>> {
     let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
     for (ev, range) in Parser::new_ext(s, Options::empty()).into_offset_iter() {
         match ev {
             Event::Start(Tag::Image { .. }) => spans.push(range),
             Event::Html(html) | Event::InlineHtml(html)
-                if scan_html_bytes_for_media_tags(html.as_bytes()) =>
+                if scan_html_bytes_for_media_tags(html.as_bytes(), mode).is_some() =>
             {
                 spans.push(range);
             }
@@ -572,45 +751,19 @@ fn collect_image_embed_spans(s: &str) -> Vec<std::ops::Range<usize>> {
     }
 
     let bytes = s.as_bytes();
-    if scan_html_bytes_for_media_tags(bytes) {
-        const ALWAYS_MEDIA_TAGS: &[&[u8]] = &[
-            b"img", b"svg", b"picture", b"video", b"audio", b"iframe", b"object", b"embed",
-        ];
-        const ATTR_MEDIA_TAGS: &[&[u8]] = &[b"image", b"source", b"input"];
-        let last_attr = last_media_attr_pos(bytes);
+    if scan_html_bytes_for_media_tags(bytes, mode).is_some() {
+        let mut media_attr_last: Option<Option<usize>> = None;
         let mut budget = bytes.len().max(4096);
         for i in 0..bytes.len() {
             if bytes[i] != b'<' {
                 continue;
             }
-            let tail = &bytes[i + 1..];
-            for &tag in ALWAYS_MEDIA_TAGS {
-                if tail.len() >= tag.len()
-                    && tail[..tag.len()].eq_ignore_ascii_case(tag)
-                    && !tail
-                        .get(tag.len())
-                        .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
-                {
-                    spans.push(i..(i + 1 + tag.len()));
-                }
-            }
-            for &tag in ATTR_MEDIA_TAGS {
-                if tail.len() > tag.len()
-                    && tail[..tag.len()].eq_ignore_ascii_case(tag)
-                    && matches!(
-                        tail[tag.len()],
-                        b' ' | b'\t' | b'\n' | b'\r' | b'\x0C' | b'/'
-                    )
-                {
-                    let attr_start = i + 1 + tag.len();
-                    if last_attr.is_some_and(|pos| pos >= attr_start)
-                        && tag_contains_media_attr(bytes, attr_start, tag == b"image", &mut budget)
-                    {
-                        spans.push(i..(i + 1 + tag.len()));
-                        if let Some(pos) = last_attr {
-                            spans.push(pos..(pos + 7).min(bytes.len()));
-                        }
-                    }
+            if let Some((_, tag_end, attr_pos)) =
+                match_html_media_tag_at(bytes, i, mode, &mut media_attr_last, &mut budget)
+            {
+                spans.push(i..tag_end);
+                if let Some(pos) = attr_pos {
+                    spans.push(pos..(pos + 7).min(bytes.len()));
                 }
             }
         }
@@ -778,7 +931,7 @@ fn collect_ref_def_labels(s: &str) -> HashSet<String> {
     defs
 }
 
-fn contains_markdown_image_embed(s: &str) -> bool {
+fn contains_markdown_image_embed(s: &str, mode: PureTextMode) -> Option<MediaEmbedTag> {
     // First run a full CommonMark parser (`pulldown-cmark`) to catch every spec-valid image
     // embed regardless of backslash escapes (`![\]](url)`), inline code spans (`` ![`]`](url) ``),
     // autolinks, nested brackets, or Unicode full case-folding (`![ẞ]` + `[SS]: url`), AND
@@ -786,11 +939,11 @@ fn contains_markdown_image_embed(s: &str) -> bool {
     // without backslash-skipping.
     for ev in Parser::new_ext(s, Options::empty()) {
         match ev {
-            Event::Start(Tag::Image { .. }) => return true,
-            Event::Html(html) | Event::InlineHtml(html)
-                if scan_html_bytes_for_media_tags(html.as_bytes()) =>
-            {
-                return true;
+            Event::Start(Tag::Image { .. }) => return Some(MediaEmbedTag::MarkdownImage),
+            Event::Html(html) | Event::InlineHtml(html) => {
+                if let Some(tag) = scan_html_bytes_for_media_tags(html.as_bytes(), mode) {
+                    return Some(tag);
+                }
             }
             _ => {}
         }
@@ -800,8 +953,8 @@ fn contains_markdown_image_embed(s: &str) -> bool {
     // Defense-in-depth O(N) raw HTML media-tag scan over the entire text without Markdown
     // backslash-skipping so raw tags like `<div>\<img src="..."></div>` or unparsed HTML
     // fragments can never slip past CommonMark block boundaries.
-    if scan_html_bytes_for_media_tags(bytes) {
-        return true;
+    if let Some(tag) = scan_html_bytes_for_media_tags(bytes, mode) {
+        return Some(tag);
     }
 
     // Secondary single-pass O(N) structural scanner catching unresolved reference-style image
@@ -845,7 +998,7 @@ fn contains_markdown_image_embed(s: &str) -> bool {
                         k += 1;
                     }
                     if matches!(bytes.get(k), Some(b'(' | b'[')) {
-                        return true;
+                        return Some(MediaEmbedTag::MarkdownImage);
                     }
                     if !nested && i.saturating_sub(start) <= 1000 {
                         let norm = normalize_ref_label(&s[start..i]);
@@ -864,10 +1017,10 @@ fn contains_markdown_image_embed(s: &str) -> bool {
     if !shortcut_img_labels.is_empty() {
         let ref_defs = collect_ref_def_labels(s);
         if shortcut_img_labels.iter().any(|lbl| ref_defs.contains(lbl)) {
-            return true;
+            return Some(MediaEmbedTag::MarkdownImage);
         }
     }
-    false
+    None
 }
 
 /// Returns `true` when `abs_pos` starts at a secret-token boundary: start of string, immediately

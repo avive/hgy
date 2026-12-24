@@ -28,7 +28,7 @@ use bba_proto::{
     RepostRequestDto, RepostResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id,
     parse_typed_id,
 };
-use bba_safety::{sanitize_pure_text, scan_local_prompt_injection};
+use bba_safety::{sanitize_pure_text_for_read, scan_local_prompt_injection};
 use lexopt::prelude::*;
 use serde_json::json;
 use std::collections::HashSet;
@@ -82,7 +82,7 @@ pub(crate) fn collect_post_pi_warnings(
     out: &mut Vec<String>,
 ) {
     let mut scan = |field: &str, text: &str| {
-        let clean = sanitize_pure_text(text)
+        let clean = sanitize_pure_text_for_read(text)
             .unwrap_or_else(|_| "[quarantined: failed pure-text validation]".into());
         for hit in scan_local_prompt_injection(&clean) {
             let entry = format!("{}:{field}:{hit}", post.id);

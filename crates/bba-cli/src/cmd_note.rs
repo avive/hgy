@@ -6,7 +6,7 @@
 //! - `hgy note rate <note_id> --helpful | --not-helpful` (`POST /v1/notes/{id}/rate`)
 
 fn sanitize_or_quarantine(raw: &str) -> String {
-    sanitize_pure_text(raw)
+    sanitize_pure_text_for_read(raw)
         .unwrap_or_else(|_| "[quarantined: payload failed pure-text validation]".into())
 }
 
@@ -21,7 +21,9 @@ use bba_proto::{
     CipherSuiteId, CommunityNoteViewDto, CreateCommunityNoteDto, ErrorCode, IdKind,
     PendingNotesQueueResponseDto, RateNoteDto, b64_encode,
 };
-use bba_safety::{sanitize_pure_text, scan_local_prompt_injection, scan_outbound_dlp};
+use bba_safety::{
+    sanitize_pure_text, sanitize_pure_text_for_read, scan_local_prompt_injection, scan_outbound_dlp,
+};
 use lexopt::prelude::*;
 use serde_json::{Value, json};
 

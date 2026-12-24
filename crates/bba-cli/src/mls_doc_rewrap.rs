@@ -24,7 +24,9 @@ use bba_proto::{
     LivingDocViewDto, PutLivingDocPolicyRequestDto, PutLivingDocRequestDto, b64_decode, b64_encode,
     parse_typed_id,
 };
-use bba_safety::{sanitize_pure_text, scan_local_prompt_injection, scan_outbound_dlp};
+use bba_safety::{
+    sanitize_pure_text, sanitize_pure_text_for_read, scan_local_prompt_injection, scan_outbound_dlp,
+};
 use serde_json::json;
 
 /// Cryptographically authenticated, version-pinned Living Doc head and/or policy snapshot captured
@@ -1237,7 +1239,7 @@ impl MlsSession {
                 format!("live policy on `{doc_name}` is not valid UTF-8"),
             )
         })?;
-        let clean = sanitize_pure_text(&raw_utf8).map_err(|e| {
+        let clean = sanitize_pure_text_for_read(&raw_utf8).map_err(|e| {
             CliError::local(
                 ErrorCode::PureTextViolation,
                 format!("live policy on `{doc_name}` failed pure-text check: {e}"),
@@ -1420,7 +1422,7 @@ impl MlsSession {
                 format!("live doc `{doc_name}` is not valid UTF-8"),
             )
         })?;
-        let clean = sanitize_pure_text(&raw_utf8).map_err(|e| {
+        let clean = sanitize_pure_text_for_read(&raw_utf8).map_err(|e| {
             CliError::local(
                 ErrorCode::PureTextViolation,
                 format!("live doc `{doc_name}` failed pure-text check: {e}"),
@@ -3447,7 +3449,7 @@ async fn screen_living_doc_post_decrypt_with_timeout_cap_timed(
     refusal_action: &str,
     timeout_cap: Option<std::time::Duration>,
 ) -> (Result<(), CliError>, std::time::Duration) {
-    let clean = match sanitize_pure_text(plaintext_markdown) {
+    let clean = match sanitize_pure_text_for_read(plaintext_markdown) {
         Ok(c) => c,
         Err(e) => {
             return (

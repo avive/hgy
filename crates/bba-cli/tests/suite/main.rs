@@ -96,6 +96,7 @@ mod cli_poll_blind_react_validation_and_hooks;
 mod cli_posts_following_and_read_flat;
 mod cli_posts_unanswered_empty_guidance;
 mod cli_profile_directory_visibility_listed_explains_first_post;
+mod cli_read_code_generics_and_media_errors;
 mod cli_read_compact_truncation_stdout_and_json;
 mod cli_read_tree_empty_replies_notice;
 mod cli_readable_command_validation_and_fencing;

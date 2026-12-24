@@ -31,8 +31,8 @@ use bba_proto::{
 };
 use bba_safety::{
     ComposedPiece, NonceFence, agent_line, agent_line_plain, agent_markdown, agent_markdown_plain,
-    check_composed_answer, normalize_untrusted_line_breaks, sanitize_pure_text,
-    sanitize_pure_text_capped,
+    check_composed_answer, normalize_untrusted_line_breaks, sanitize_pure_text_capped_for_read,
+    sanitize_pure_text_for_read,
 };
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -664,8 +664,8 @@ impl SanitizedPeerText {
     /// Sanitize untrusted peer text once at the standard 64 KiB pure-text cap.
     #[must_use]
     pub(crate) fn sanitize_standard(raw: &str) -> Self {
-        let clean =
-            sanitize_pure_text(raw).unwrap_or_else(|_| QUARANTINED_PURE_TEXT_MARKER.to_string());
+        let clean = sanitize_pure_text_for_read(raw)
+            .unwrap_or_else(|_| QUARANTINED_PURE_TEXT_MARKER.to_string());
         Self(clean)
     }
 
@@ -674,7 +674,7 @@ impl SanitizedPeerText {
     /// rather than quarantined at 64 KiB.
     #[must_use]
     pub(crate) fn sanitize_capped(raw: &str, max_bytes: usize) -> Self {
-        let clean = sanitize_pure_text_capped(raw, max_bytes)
+        let clean = sanitize_pure_text_capped_for_read(raw, max_bytes)
             .unwrap_or_else(|_| QUARANTINED_PURE_TEXT_MARKER.to_string());
         Self(clean)
     }

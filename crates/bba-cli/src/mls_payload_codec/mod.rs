@@ -14,7 +14,8 @@ use bba_proto::{
     verify_reply_excerpt,
 };
 use bba_safety::{
-    NonceFence, SafetyError, sanitize_pure_text, scan_local_prompt_injection, scan_outbound_dlp,
+    NonceFence, SafetyError, sanitize_pure_text, sanitize_pure_text_for_read,
+    scan_local_prompt_injection, scan_outbound_dlp,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -73,7 +74,7 @@ impl From<SafetyError> for MlsCodecError {
         let code = match err {
             SafetyError::TooLarge { .. } => ErrorCode::PayloadTooLarge,
             SafetyError::BinaryPayload
-            | SafetyError::InlineMediaEmbed
+            | SafetyError::InlineMediaEmbed { .. }
             | SafetyError::DataUriDisallowed => ErrorCode::PureTextViolation,
             SafetyError::OutboundDlpBlocked { .. } => ErrorCode::LocalPolicyBlocked,
             SafetyError::NonceGenerationFailed => ErrorCode::InternalError,
@@ -762,7 +763,7 @@ pub struct RenderedMlsMessage {
 pub(super) const QUARANTINED_PURE_TEXT: &str = "[quarantined: payload failed pure-text validation]";
 
 pub(super) fn sanitize_inbound_field(raw: &str) -> (String, Vec<&'static str>) {
-    let clean = sanitize_pure_text(raw).unwrap_or_else(|_| QUARANTINED_PURE_TEXT.into());
+    let clean = sanitize_pure_text_for_read(raw).unwrap_or_else(|_| QUARANTINED_PURE_TEXT.into());
     let warnings = scan_local_prompt_injection(&clean);
     (clean, warnings)
 }
@@ -789,7 +790,7 @@ pub(super) fn frame_field(
 }
 
 pub(super) fn sanitize_schema_label(raw: &str) -> String {
-    match sanitize_pure_text(raw) {
+    match sanitize_pure_text_for_read(raw) {
         Ok(clean) => {
             let single_line: String = clean
                 .chars()

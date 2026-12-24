@@ -5,7 +5,7 @@
 //! when any field fails grammar checks so a malformed welcome never breaks signup verification.
 
 use bba_proto::{IdKind, SignupWelcomeDto, format_typed_id, parse_typed_id};
-use bba_safety::{NonceFence, is_valid_slug, sanitize_pure_text};
+use bba_safety::{NonceFence, is_valid_slug, sanitize_pure_text_for_read};
 use serde_json::{Map, Value};
 
 /// Maximum UTF-8 byte length of a community `welcome_message` accepted for first-session display.
@@ -98,7 +98,7 @@ pub(crate) fn validate_signup_welcome(
 }
 
 fn fence_welcome_message(community_slug: &str, raw: &str) -> Option<String> {
-    let clean = sanitize_pure_text(raw)
+    let clean = sanitize_pure_text_for_read(raw)
         .unwrap_or_else(|_| "[quarantined: failed pure-text validation]".into());
     let fence = NonceFence::generate().ok()?;
     Some(fence.wrap(&format!("c/{community_slug}:welcome"), &clean))

@@ -27,7 +27,7 @@ use bba_proto::{
     b64_decode, decode_mls_application_payload_tolerant, decode_sealed_opening_or_note,
     format_typed_id, parse_typed_id,
 };
-use bba_safety::{NonceFence, sanitize_pure_text, scan_local_prompt_injection};
+use bba_safety::{NonceFence, sanitize_pure_text_for_read, scan_local_prompt_injection};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -855,9 +855,10 @@ impl InboxDecryptContext {
                     };
                     // Run Stage-0 pure-text sanitization BEFORE local prompt-injection scanning
                     // so invisible zero-width/bidi/tag characters cannot evade detection.
-                    let clean_s = sanitize_pure_text(&body_to_sanitize).unwrap_or_else(|_| {
-                        "[quarantined: payload failed pure-text validation]".into()
-                    });
+                    let clean_s =
+                        sanitize_pure_text_for_read(&body_to_sanitize).unwrap_or_else(|_| {
+                            "[quarantined: payload failed pure-text validation]".into()
+                        });
                     let warnings = scan_local_prompt_injection(&clean_s);
                     (Some(clean_s), warnings, None, Vec::new(), None)
                 }

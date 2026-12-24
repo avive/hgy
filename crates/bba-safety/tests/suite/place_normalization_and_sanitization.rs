@@ -1,8 +1,8 @@
 //! High-signal contracts for structured place sanitization and search-key normalization.
 
 use bba_safety::{
-    MAX_PLACE_BYTES, MAX_RAW_PLACE_BYTES, PlaceValidationError, SafetyError, normalize_place_key,
-    sanitize_place_component,
+    MAX_PLACE_BYTES, MAX_RAW_PLACE_BYTES, MediaEmbedTag, PlaceValidationError, SafetyError,
+    normalize_place_key, sanitize_place_component,
 };
 
 #[test]
@@ -49,7 +49,9 @@ fn sanitize_place_component_enforces_bounds_single_line_and_pure_text() {
     assert_eq!(
         sanitize_place_component("![img](https://example.com/x.png)", "city"),
         Err(PlaceValidationError::PureText(
-            SafetyError::InlineMediaEmbed
+            SafetyError::InlineMediaEmbed {
+                tag: MediaEmbedTag::MarkdownImage,
+            }
         ))
     );
     assert_eq!(

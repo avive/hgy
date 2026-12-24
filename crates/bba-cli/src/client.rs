@@ -618,7 +618,7 @@ impl From<SafetyError> for CliError {
         let code = match err {
             SafetyError::TooLarge { .. } => ErrorCode::PayloadTooLarge,
             SafetyError::BinaryPayload
-            | SafetyError::InlineMediaEmbed
+            | SafetyError::InlineMediaEmbed { .. }
             | SafetyError::DataUriDisallowed => ErrorCode::PureTextViolation,
             SafetyError::OutboundDlpBlocked { .. } => ErrorCode::LocalPolicyBlocked,
             SafetyError::NonceGenerationFailed => ErrorCode::InternalError,

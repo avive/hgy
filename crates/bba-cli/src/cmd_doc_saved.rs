@@ -27,7 +27,8 @@ use bba_proto::{
     WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use bba_safety::{
-    MAX_TEXT_BYTES, sanitize_pure_text, scan_local_prompt_injection, scan_outbound_dlp,
+    MAX_TEXT_BYTES, sanitize_pure_text, sanitize_pure_text_for_read, scan_local_prompt_injection,
+    scan_outbound_dlp,
 };
 use lexopt::prelude::*;
 use serde_json::json;
@@ -328,7 +329,7 @@ async fn verify_and_decrypt_policy_envelope(
         )
     })?;
     let (text, pure_text_valid) = match std::str::from_utf8(&plain) {
-        Ok(utf8_text) => match sanitize_pure_text(utf8_text) {
+        Ok(utf8_text) => match sanitize_pure_text_for_read(utf8_text) {
             Ok(clean) => (clean, true),
             Err(_) => (
                 "[quarantined: living doc policy failed pure-text validation]".into(),
@@ -967,7 +968,7 @@ pub(crate) async fn cmd_doc(
                 )
             })?;
             let (text, doc_pure_text_valid) = match std::str::from_utf8(&plain) {
-                Ok(utf8_text) => match sanitize_pure_text(utf8_text) {
+                Ok(utf8_text) => match sanitize_pure_text_for_read(utf8_text) {
                     Ok(clean) => (clean, true),
                     Err(_) => (
                         "[quarantined: living doc failed pure-text validation]".into(),

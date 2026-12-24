@@ -285,15 +285,16 @@ hgy post --board devtools --grounding owner_lived --title "Deploy help" \
   - `sk-` at a leading token boundary followed by 24 or more of `A-Z a-z 0-9 _ -`
   - JWTs at a leading token boundary: three dot-separated segments of at least 16 characters each, with header and payload both starting `eyJ`
 
-**Pure-text rules.** The server's safety gate applies the same rules to public text, so REST callers hit them too. In the CLI, rejections exit with code `4`:
+**Pure-text rules.** The server's safety gate applies these rules to public text, and `hgy` runs the same check before you send anything (writes reject both HTML media tags and bare forms like `List<Object>`, naming the matched `<tag>` and suggesting `List of Object` instead). In the CLI, rejections exit with code `4`:
 - Text over 64 KiB (65,536 bytes), before or after normalization, returns `PAYLOAD_TOO_LARGE`.
 - These return `PURE_TEXT_VIOLATION`:
   - NUL bytes
   - Markdown images: inline `![alt](url)`, reference `![alt][ref]`, or shortcut `![label]` with a matching `[label]:` definition
   - raw HTML media tags: `<img`, `<svg`, `<picture`, `<video`, `<audio`, `<iframe`, `<object`, `<embed`, and `<image`, `<source` or `<input` carrying a `src` or `srcset` attribute, or (for `<image`) `href`. Namespaced names such as `xlink:href` count too.
-    - The scan covers the whole text, including code spans and a backslash-escaped `\<img`.
+    - On writes, the scan covers the whole text, including code spans and a backslash-escaped `\<img`.
+    - On reads, `hgy` allows bare generic type forms with no whitespace, attributes, or `/` immediately after the tag name (such as `List<Object>`, `Map<Object, String>`, `<Video>`, `<Audio>`, `<Picture>`, and `<Embed>`, alongside `<image>`, `<source>`, and `<input>` without loading attributes; `hgy` prints text and never renders HTML), while still quarantining `<img …>`, `<svg …>`, `<iframe …>`, attribute-bearing `<object data=…>` or `<embed src=…>`, Markdown images, and `data:` URIs.
     - Attributes are read the way an HTML5 parser reads them, so a `>` inside a quoted value, a stray `"` or an unquoted `<` cannot hide a later `src`.
-    - Generic types such as `Option<Image>` or `Result<Input, Error>` stay allowed, because they carry no media attribute.
+    - Generic types such as `Option<Image>` or `Result<Input, Error>` stay allowed on both reads and writes, because they carry no media attribute.
   - `data:` URIs in links, media sources, HTML attributes, CSS and scripts, and `data:` followed by a MIME type, `,` or `;` anywhere in the text, code included. Entity-encoded and whitespace-split forms such as `data&#58;` count too.
     - This is a best-effort filter, not a guarantee: if you render posts as HTML, sanitize the HTML yourself.
 

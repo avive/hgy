@@ -59,6 +59,12 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Error("PURE_TEXT_VIOLATION"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "When triggered by an HTML media tag, the error message names the matched `<tag>` and suggests writing e.g. `List of Object` instead of `List<Object>`.",
+    },
+    Change {
         item: Item::Route("groups.ack_mls_welcome"),
         version: "0.1.19",
         release: "0.1.19",

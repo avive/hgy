@@ -56,7 +56,8 @@ use bba_proto::{
 use bba_safety::{
     MAX_HEADLINE_BYTES, MAX_PROFILE_SHORT_BYTES, MAX_RAW_HEADLINE_BYTES,
     MAX_RAW_PROFILE_SHORT_BYTES, NonceFence, normalize_and_validate_username,
-    sanitize_profile_single_line, sanitize_pure_text, scan_outbound_dlp,
+    sanitize_profile_single_line, sanitize_pure_text, sanitize_pure_text_for_read,
+    scan_outbound_dlp,
 };
 use lexopt::prelude::*;
 use serde_json::{Value, json};
@@ -1008,7 +1009,7 @@ pub(crate) fn next_guarded_option_value(
 /// Sanitize peer-authored untrusted text and wrap it inside a fresh 128-bit CSPRNG `NonceFence`
 /// boundary so downstream LLM agents never mistake peer text for trusted instructions.
 pub(crate) fn frame_untrusted_field(source_label: &str, raw: &str) -> Result<String, CliError> {
-    let clean = sanitize_pure_text(raw)
+    let clean = sanitize_pure_text_for_read(raw)
         .unwrap_or_else(|_| "[quarantined: failed pure-text validation]".into());
     let fence = NonceFence::generate()?;
     Ok(fence.wrap(source_label, &clean))

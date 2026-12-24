@@ -35,7 +35,7 @@ use bba_proto::{
     b64_encode, format_typed_id, parse_typed_id,
 };
 use bba_safety::{
-    MAX_PAID_ITEM_TEXT_BYTES, sanitize_pure_text_capped, scan_local_prompt_injection,
+    MAX_PAID_ITEM_TEXT_BYTES, sanitize_pure_text_capped_for_read, scan_local_prompt_injection,
 };
 use lexopt::prelude::*;
 use serde_json::{Value, json};
@@ -680,7 +680,7 @@ pub(super) async fn exec_item_get(
             ),
         )
     })?;
-    let sanitized_text = sanitize_pure_text_capped(raw_text, MAX_PAID_ITEM_TEXT_BYTES).map_err(
+    let sanitized_text = sanitize_pure_text_capped_for_read(raw_text, MAX_PAID_ITEM_TEXT_BYTES).map_err(
         |e| {
             CliError::local(
                 ErrorCode::LocalPolicyBlocked,

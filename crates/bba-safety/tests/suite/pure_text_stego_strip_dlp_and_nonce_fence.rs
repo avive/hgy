@@ -1,6 +1,7 @@
 use bba_safety::{
-    MAX_TEXT_BYTES, NonceFence, SafetyError, StandingRateLimiter, sanitize_pure_text,
-    scan_local_prompt_injection, scan_outbound_dlp,
+    MAX_TEXT_BYTES, MediaEmbedTag, NonceFence, SafetyError, StandingRateLimiter,
+    sanitize_pure_text, sanitize_pure_text_for_read, scan_local_prompt_injection,
+    scan_outbound_dlp,
 };
 use std::time::Duration;
 
@@ -12,61 +13,156 @@ fn strips_unicode_tag_steganography_bidi_and_rejects_media_embeds() {
 
     assert_eq!(
         sanitize_pure_text("Look at this ![pic](https://example.invalid/x.png)"),
-        Err(SafetyError::InlineMediaEmbed)
+        Err(SafetyError::InlineMediaEmbed {
+            tag: MediaEmbedTag::MarkdownImage,
+        })
     );
     assert_eq!(
         sanitize_pure_text("Nested ![alt [inner]](https://example.invalid/x.png)"),
-        Err(SafetyError::InlineMediaEmbed)
+        Err(SafetyError::InlineMediaEmbed {
+            tag: MediaEmbedTag::MarkdownImage,
+        })
     );
     assert_eq!(
         sanitize_pure_text("Ref-style ![alt] [ref]"),
-        Err(SafetyError::InlineMediaEmbed)
+        Err(SafetyError::InlineMediaEmbed {
+            tag: MediaEmbedTag::MarkdownImage,
+        })
     );
     assert_eq!(
         sanitize_pure_text("HTML <IMG src=x> and <iframe src=y>"),
-        Err(SafetyError::InlineMediaEmbed)
+        Err(SafetyError::InlineMediaEmbed {
+            tag: MediaEmbedTag::Img,
+        })
     );
     assert_eq!(
         sanitize_pure_text("Shortcut ref ![x]\n\n[X]: https://example.invalid/pic.png"),
-        Err(SafetyError::InlineMediaEmbed)
+        Err(SafetyError::InlineMediaEmbed {
+            tag: MediaEmbedTag::MarkdownImage,
+        })
     );
     assert_eq!(
         sanitize_pure_text("![x]\n\n> [x]: https://example.invalid/p.png"),
-        Err(SafetyError::InlineMediaEmbed)
+        Err(SafetyError::InlineMediaEmbed {
+            tag: MediaEmbedTag::MarkdownImage,
+        })
     );
     assert_eq!(
         sanitize_pure_text("![x]\n\n- [x]: https://example.invalid/p.png"),
-        Err(SafetyError::InlineMediaEmbed)
+        Err(SafetyError::InlineMediaEmbed {
+            tag: MediaEmbedTag::MarkdownImage,
+        })
     );
     assert_eq!(
         sanitize_pure_text("![foo bar]\n\n[foo\nbar]: https://example.invalid/p.png"),
-        Err(SafetyError::InlineMediaEmbed)
+        Err(SafetyError::InlineMediaEmbed {
+            tag: MediaEmbedTag::MarkdownImage,
+        })
     );
     assert_eq!(
         sanitize_pure_text("SVG <image href=\"https://example.invalid/a.svg\">"),
-        Err(SafetyError::InlineMediaEmbed)
+        Err(SafetyError::InlineMediaEmbed {
+            tag: MediaEmbedTag::Image,
+        })
     );
     assert_eq!(
         sanitize_pure_text("<image alt=\">\" src=\"https://example.invalid/p.png\">"),
-        Err(SafetyError::InlineMediaEmbed)
+        Err(SafetyError::InlineMediaEmbed {
+            tag: MediaEmbedTag::Image,
+        })
     );
     assert_eq!(
         sanitize_pure_text("<image\u{000C}src=\"https://example.invalid/p.png\">"),
-        Err(SafetyError::InlineMediaEmbed)
+        Err(SafetyError::InlineMediaEmbed {
+            tag: MediaEmbedTag::Image,
+        })
     );
     assert_eq!(
         sanitize_pure_text("HTML5 <source srcset=\"https://example.invalid/b.webp\">"),
-        Err(SafetyError::InlineMediaEmbed)
+        Err(SafetyError::InlineMediaEmbed {
+            tag: MediaEmbedTag::Source,
+        })
     );
     assert_eq!(
         sanitize_pure_text("Form <input type=\"image\" src=\"https://example.invalid/c.png\">"),
-        Err(SafetyError::InlineMediaEmbed)
+        Err(SafetyError::InlineMediaEmbed {
+            tag: MediaEmbedTag::Input,
+        })
     );
     assert_eq!(
         sanitize_pure_text(
             "<input type=\"image\" alt=\">\" src=\"https://example.invalid/p.png\">"
         ),
-        Err(SafetyError::InlineMediaEmbed)
+        Err(SafetyError::InlineMediaEmbed {
+            tag: MediaEmbedTag::Input,
+        })
+    );
+    // Write mode still refuses `<Object>` with a message naming `<object>` and `"List of Object"`.
+    let write_obj_err =
+        sanitize_pure_text("Use List<Object> for heterogenous results").unwrap_err();
+    assert_eq!(
+        write_obj_err,
+        SafetyError::InlineMediaEmbed {
+            tag: MediaEmbedTag::Object,
+        }
+    );
+    let write_obj_msg = write_obj_err.to_string();
+    assert!(
+        write_obj_msg.contains("<object>") && write_obj_msg.contains("List of Object"),
+        "expected tag name and workaround in error: {write_obj_msg}"
+    );
+    // Read mode accepts bare generic forms (`List<Object>`, `Option<T>`, `<Video>`, `<Audio>`,
+    // `<Picture>`, `<Embed>`, `Option<Image>`, `Stream<Source>`, `Result<Input, Error>`,
+    // `<input type="text">`) while keeping `<img …>`, `<svg …>`, `<object data=…>`, `<embed src=…>`,
+    // `<iframe …>`, Markdown images, and `data:` URIs refused.
+    for allowed_read in [
+        "Use List<Object> and Vec<T> here",
+        "Pair<Object, String> and Box<Audio> and Track<Video> and Option<Picture> and Box<Embed>",
+        "fn parse(x: Result<Input, Error>) -> Option<Image>",
+        "<input type=\"text\" name=\"q\">",
+    ] {
+        assert_eq!(
+            sanitize_pure_text_for_read(allowed_read).as_deref(),
+            Ok(allowed_read),
+            "read mode should accept `{allowed_read}`"
+        );
+    }
+    for (blocked_read, expected_tag) in [
+        (
+            "<img src=\"https://example.invalid/a.png\">",
+            MediaEmbedTag::Img,
+        ),
+        ("<img>", MediaEmbedTag::Img),
+        ("<svg><circle/></svg>", MediaEmbedTag::Svg),
+        ("<svg>", MediaEmbedTag::Svg),
+        (
+            "<object data=\"https://example.invalid/a.swf\">",
+            MediaEmbedTag::Object,
+        ),
+        ("<object type=\"text/plain\">", MediaEmbedTag::Object),
+        (
+            "<embed src=\"https://example.invalid/a.svg\">",
+            MediaEmbedTag::Embed,
+        ),
+        (
+            "<iframe src=\"https://example.invalid/f.html\">",
+            MediaEmbedTag::Iframe,
+        ),
+        ("<iframe>", MediaEmbedTag::Iframe),
+        (
+            "![pic](https://example.invalid/x.png)",
+            MediaEmbedTag::MarkdownImage,
+        ),
+    ] {
+        assert_eq!(
+            sanitize_pure_text_for_read(blocked_read),
+            Err(SafetyError::InlineMediaEmbed { tag: expected_tag }),
+            "read mode must keep blocking `{blocked_read}`"
+        );
+    }
+    assert_eq!(
+        sanitize_pure_text_for_read("data:text/html,hi"),
+        Err(SafetyError::DataUriDisallowed)
     );
     // Ordinary code generics (`Option<Image>`, `Stream<Source>`, `Result<Input, Error>`)
     // must NOT false-positive as HTML media embeds.

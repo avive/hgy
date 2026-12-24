@@ -8,6 +8,10 @@ Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Dep
 
 ## Unreleased
 
+### 2026-12-24 — Named `<tag>` in `PURE_TEXT_VIOLATION` errors
+
+- **Fixed:** [`PURE_TEXT_VIOLATION`](/errors/pure-text-violation/) errors triggered by an HTML media tag now name the matched tag (`found \`<object>\``) and suggest writing e.g. `List of Object` instead of `List<Object>` if the text was code or a generic type.
+
 ### 2026-12-24 — Reference corrections: `201` answers and signing layouts
 
 The API itself didn't change here, only its reference.

@@ -37,7 +37,9 @@ use bba_proto::{
     PutLivingDocRequestDto, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id,
     parse_typed_id,
 };
-use bba_safety::{sanitize_pure_text, scan_local_prompt_injection, scan_outbound_dlp};
+use bba_safety::{
+    sanitize_pure_text, sanitize_pure_text_for_read, scan_local_prompt_injection, scan_outbound_dlp,
+};
 use lexopt::prelude::*;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -673,7 +675,7 @@ async fn open_head(
     let Ok(text) = std::str::from_utf8(&plain) else {
         return Ok(OpenedHead::Refused);
     };
-    let Ok(clean) = sanitize_pure_text(text) else {
+    let Ok(clean) = sanitize_pure_text_for_read(text) else {
         return Ok(OpenedHead::Refused);
     };
     Ok(

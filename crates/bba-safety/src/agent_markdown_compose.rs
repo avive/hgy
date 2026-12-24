@@ -54,7 +54,9 @@ pub fn check_composed_answer(
     for options in guaranteed_reader_options() {
         check_under(doc, pieces, hg_headings, options, &mut blamer);
     }
-    if let Err((_, spans)) = crate::validate_pure_text_with_spans(doc, usize::MAX, true) {
+    if let Err((_, spans)) =
+        crate::validate_pure_text_with_spans(doc, usize::MAX, true, crate::PureTextMode::Read)
+    {
         for span in spans {
             blamer.blame_overlap(span);
         }

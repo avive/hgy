@@ -792,7 +792,7 @@ fn markdown_is_inert(text: &str) -> bool {
     let doc = format!("{CONTEXT_PREFIX}{text}{CONTEXT_SUFFIX}");
     let piece = CONTEXT_PREFIX.len()..CONTEXT_PREFIX.len() + text.len();
     let end_heading_at = doc.len() - "# end\n".len();
-    crate::sanitize_pure_text_capped(&doc, usize::MAX).is_ok()
+    crate::sanitize_pure_text_capped_for_read(&doc, usize::MAX).is_ok()
         && reader_options()
             .into_iter()
             .all(|options| context_free_under(&doc, &piece, end_heading_at, options))
@@ -871,7 +871,7 @@ fn context_free_under(
 /// heading's text, and on a server list item's second line. No HTML, image, metadata block,
 /// footnote definition, link reference definition or heading attribute is left.
 fn line_is_inert(line: &str) -> bool {
-    crate::sanitize_pure_text_capped(line, usize::MAX).is_ok()
+    crate::sanitize_pure_text_capped_for_read(line, usize::MAX).is_ok()
         && [LINE_PREFIX, HEADING_PREFIX, LIST_ITEM_PREFIX]
             .into_iter()
             .all(|prefix| {

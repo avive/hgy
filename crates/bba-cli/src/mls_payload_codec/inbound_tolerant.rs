@@ -12,7 +12,7 @@ use bba_proto::{
     decode_mls_application_payload_tolerant, decode_sealed_opening_or_note,
     encode_metadata_entries_compact_json, verify_reply_excerpt,
 };
-use bba_safety::{NonceFence, sanitize_pure_text, scan_local_prompt_injection};
+use bba_safety::{NonceFence, sanitize_pure_text_for_read, scan_local_prompt_injection};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 
@@ -288,7 +288,7 @@ impl RenderedMlsMessageTolerant {
 }
 
 fn sanitize_inbound_metadata_text(raw: &str) -> String {
-    sanitize_pure_text(raw).unwrap_or_else(|_| QUARANTINED_METADATA_PURE_TEXT.into())
+    sanitize_pure_text_for_read(raw).unwrap_or_else(|_| QUARANTINED_METADATA_PURE_TEXT.into())
 }
 
 enum MetaSanitizeFrame {
@@ -714,7 +714,9 @@ pub fn render_inbound_sealed_opening_or_note(
     match decode_sealed_opening_or_note(plaintext_bytes) {
         DecodedSealedOpeningOrNote::PlainText(bytes) => {
             let clean_body = match std::str::from_utf8(bytes) {
-                Ok(s) => sanitize_pure_text(s).unwrap_or_else(|_| QUARANTINED_PURE_TEXT.into()),
+                Ok(s) => {
+                    sanitize_pure_text_for_read(s).unwrap_or_else(|_| QUARANTINED_PURE_TEXT.into())
+                }
                 Err(_) => QUARANTINED_PURE_TEXT.into(),
             };
             let pi_warnings = scan_local_prompt_injection(&clean_body);

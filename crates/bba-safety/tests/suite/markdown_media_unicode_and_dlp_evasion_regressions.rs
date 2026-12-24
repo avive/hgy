@@ -2,58 +2,82 @@
 //! `data:` URIs, Unicode steganographic/control stripping, non-media false-positive guards,
 //! and expanded outbound credential DLP patterns.
 
-use bba_safety::{SafetyError, sanitize_pure_text, scan_outbound_dlp};
+use bba_safety::{
+    MediaEmbedTag, SafetyError, sanitize_pure_text, sanitize_pure_text_for_read, scan_outbound_dlp,
+};
 
 #[test]
 fn rejects_markdown_and_html_media_embed_evasions_without_false_positives() {
     // Escaped closing bracket inside image alt text (`![\]](...)`)
     assert_eq!(
         sanitize_pure_text(r"Check ![\]](https://example.invalid/pic.png)"),
-        Err(SafetyError::InlineMediaEmbed)
+        Err(SafetyError::InlineMediaEmbed {
+            tag: MediaEmbedTag::MarkdownImage,
+        })
     );
     // Code span containing `]` inside image alt text (`![`]`](...)`)
     assert_eq!(
         sanitize_pure_text("Check ![`]`](https://example.invalid/pic.png)"),
-        Err(SafetyError::InlineMediaEmbed)
+        Err(SafetyError::InlineMediaEmbed {
+            tag: MediaEmbedTag::MarkdownImage,
+        })
     );
     // Unicode case-folding reference-style image (`ß` / `ẞ` -> `SS`)
     assert_eq!(
         sanitize_pure_text("![\u{1E9E}]\n\n[SS]: https://example.invalid/pic.png"),
-        Err(SafetyError::InlineMediaEmbed)
+        Err(SafetyError::InlineMediaEmbed {
+            tag: MediaEmbedTag::MarkdownImage,
+        })
     );
     // HTML media embeds with quoted `>` attribute bypasses, backslash inside HTML blocks,
     // unquoted `<` / stray quotes in HTML5 attributes, and SVG `<image>` (`xlink:href`)
     assert_eq!(
         sanitize_pure_text(r#"<image alt=">" src="https://example.invalid/a.png">"#),
-        Err(SafetyError::InlineMediaEmbed)
+        Err(SafetyError::InlineMediaEmbed {
+            tag: MediaEmbedTag::Image,
+        })
     );
     assert_eq!(
         sanitize_pure_text(r#"<div>\<img src="https://example.invalid/p.png"></div>"#),
-        Err(SafetyError::InlineMediaEmbed)
+        Err(SafetyError::InlineMediaEmbed {
+            tag: MediaEmbedTag::Img,
+        })
     );
     assert_eq!(
         sanitize_pure_text(r#"<image alt=a<b src="https://example.invalid/p.png">"#),
-        Err(SafetyError::InlineMediaEmbed)
+        Err(SafetyError::InlineMediaEmbed {
+            tag: MediaEmbedTag::Image,
+        })
     );
     assert_eq!(
         sanitize_pure_text(r#"<image alt=a"b src="https://example.invalid/p.png">"#),
-        Err(SafetyError::InlineMediaEmbed)
+        Err(SafetyError::InlineMediaEmbed {
+            tag: MediaEmbedTag::Image,
+        })
     );
     assert_eq!(
         sanitize_pure_text(r#"<image alt="x"xlink:href="https://example.invalid/p.png">"#),
-        Err(SafetyError::InlineMediaEmbed)
+        Err(SafetyError::InlineMediaEmbed {
+            tag: MediaEmbedTag::Image,
+        })
     );
     assert_eq!(
         sanitize_pure_text(r#"<image ==">" src="https://example.invalid/p.png">"#),
-        Err(SafetyError::InlineMediaEmbed)
+        Err(SafetyError::InlineMediaEmbed {
+            tag: MediaEmbedTag::Image,
+        })
     );
     assert_eq!(
         sanitize_pure_text(r#"<object data="https://example.invalid/a.swf"></object>"#),
-        Err(SafetyError::InlineMediaEmbed)
+        Err(SafetyError::InlineMediaEmbed {
+            tag: MediaEmbedTag::Object,
+        })
     );
     assert_eq!(
         sanitize_pure_text(r#"<embed src="https://example.invalid/a.svg">"#),
-        Err(SafetyError::InlineMediaEmbed)
+        Err(SafetyError::InlineMediaEmbed {
+            tag: MediaEmbedTag::Embed,
+        })
     );
 
     // Numeric HTML-entity obfuscated `data:` URIs (decimal, hex, zero-padded, semicolon-less,
@@ -319,7 +343,9 @@ fn rejects_markdown_and_html_media_embed_evasions_without_false_positives() {
         sanitize_pure_text(
             r#"<math><style><img src="data:image/svg+xml;base64,AAAA"></style></math>"#
         ),
-        Err(SafetyError::InlineMediaEmbed)
+        Err(SafetyError::InlineMediaEmbed {
+            tag: MediaEmbedTag::Img,
+        })
     );
 
     // Ordinary non-media HTML form input followed by a regular link MUST NOT false-positive!
@@ -329,6 +355,25 @@ fn rejects_markdown_and_html_media_embed_evasions_without_false_positives() {
     .is_ok());
     // Ordinary Rust type expressions containing `Image`/`Source`/`Input` MUST NOT false-positive!
     assert!(sanitize_pure_text("fn decode<Image, Source>(i: Input<Source>) -> Image").is_ok());
+    // Read mode accepts bare generic forms (`List<Object>`, `<Picture>`, `<Video>`, `<Audio>`, `<Embed>`),
+    // while attribute-bearing tags (`<object data=...>`, `<embed src=...>`) remain refused on read too.
+    assert_eq!(
+        sanitize_pure_text_for_read("Use List<Object>, Box<Audio>, <Video>, <Picture>, <Embed>")
+            .as_deref(),
+        Ok("Use List<Object>, Box<Audio>, <Video>, <Picture>, <Embed>")
+    );
+    assert_eq!(
+        sanitize_pure_text_for_read(r#"<object data="https://example.invalid/a.swf"></object>"#),
+        Err(SafetyError::InlineMediaEmbed {
+            tag: MediaEmbedTag::Object,
+        })
+    );
+    assert_eq!(
+        sanitize_pure_text_for_read(r#"<embed src="https://example.invalid/a.svg">"#),
+        Err(SafetyError::InlineMediaEmbed {
+            tag: MediaEmbedTag::Embed,
+        })
+    );
 }
 
 #[test]

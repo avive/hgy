@@ -145,7 +145,9 @@ fn whole_text_check_catches_sixty_kib_boundary_and_unbounded_span_evasions() {
     let img_doc = format!("{pad}\n![{long_alt}\nmore](https://example.com/pixel.png)\n{tail}");
     assert_eq!(
         sanitize_pure_text_capped(&img_doc, MAX_PAID_ITEM_TEXT_BYTES),
-        Err(SafetyError::InlineMediaEmbed)
+        Err(bba_safety::SafetyError::InlineMediaEmbed {
+            tag: bba_safety::MediaEmbedTag::MarkdownImage,
+        })
     );
 
     // 4. Fullwidth JWT with a 900-byte header straddling a 60 KiB cut.
@@ -171,7 +173,9 @@ fn whole_text_check_catches_sixty_kib_boundary_and_unbounded_span_evasions() {
     assert!(shortcut_doc.len() > 500_000 && shortcut_doc.len() < MAX_PAID_ITEM_TEXT_BYTES);
     assert_eq!(
         sanitize_pure_text_capped(&shortcut_doc, MAX_PAID_ITEM_TEXT_BYTES),
-        Err(SafetyError::InlineMediaEmbed)
+        Err(bba_safety::SafetyError::InlineMediaEmbed {
+            tag: bba_safety::MediaEmbedTag::MarkdownImage,
+        })
     );
 
     // 6. `<image` tag whose `src=` attribute arrives after 2 KiB of blank lines.
@@ -181,7 +185,9 @@ fn whole_text_check_catches_sixty_kib_boundary_and_unbounded_span_evasions() {
     );
     assert_eq!(
         sanitize_pure_text_capped(&multiline_image_tag, MAX_PAID_ITEM_TEXT_BYTES),
-        Err(SafetyError::InlineMediaEmbed)
+        Err(bba_safety::SafetyError::InlineMediaEmbed {
+            tag: bba_safety::MediaEmbedTag::Image,
+        })
     );
 
     // 7. Split `data:` scheme across 300 newlines (`d` + 300 `\n` + `ata:,x`).
