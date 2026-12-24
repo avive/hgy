@@ -11,6 +11,9 @@
     reason = "CLI integration test assertions"
 )]
 
+use crate::common::files::{now_unix_ms, temp_dir as common_temp_dir, write_mode};
+use crate::common::http1::read_http_request;
+use crate::common::run::HgyRun;
 use bba_cli::keystore::{load_keystore, update_keystore};
 use bba_crypto::{
     IdentityRemoveV2SignInput, canonical_identity_remove_v2_bytes, seal_ephemeral_inbox_alert,
@@ -29,10 +32,8 @@ use http::StatusCode;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
@@ -41,33 +42,12 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 /// `2026-12-21T16:00:00Z` -> UTC date `21 Dec 2026`.
 const DEC_21_2026_MS: u64 = 1_797_868_800_000;
 
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
 fn temp_dir(label: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-post-marks-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir).expect("mkdir tmp");
-    fs::canonicalize(&dir).expect("canonicalize tmp")
+    common_temp_dir(label).expect("create temp dir")
 }
 
 fn write_mode_0600(path: &Path, bytes: &[u8]) {
-    fs::write(path, bytes).expect("write file");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).expect("chmod 0600");
-    }
+    write_mode(path, bytes, 0o600).expect("write file");
 }
 
 fn is_fenced(s: &str) -> bool {
@@ -117,46 +97,13 @@ async fn spawn_http_front(
             };
             let cmd_tx_conn = cmd_tx.clone();
             conns.spawn(async move {
-                let mut buf = Vec::with_capacity(4096);
-                let mut tmp = [0u8; 2048];
-                let header_end = loop {
-                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                        break Some(pos);
-                    }
-                    match stream.read(&mut tmp).await {
-                        Ok(0) | Err(_) => break None,
-                        Ok(n) => buf.extend_from_slice(&tmp[..n]),
-                    }
-                };
-                let Some(header_end) = header_end else {
+                let Some(req) = read_http_request(&mut stream).await else {
                     return;
                 };
-                let header_str = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-                let content_len = header_str
-                    .lines()
-                    .find_map(|l| {
-                        let (k, v) = l.split_once(':')?;
-                        k.eq_ignore_ascii_case("content-length")
-                            .then(|| v.trim().parse::<usize>().ok())
-                            .flatten()
-                    })
-                    .unwrap_or(0);
-                let mut body = buf[header_end + 4..].to_vec();
-                while body.len() < content_len {
-                    match stream.read(&mut tmp).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => body.extend_from_slice(&tmp[..n]),
-                    }
-                }
-                body.truncate(content_len);
-                let first = header_str.lines().next().unwrap_or("");
-                let mut parts = first.split_whitespace();
-                let method = parts.next().unwrap_or("GET").to_string();
-                let target = parts.next().unwrap_or("/").to_string();
                 let rec = RecordedReq {
-                    method,
-                    target,
-                    body,
+                    method: req.method,
+                    target: req.target,
+                    body: req.body,
                 };
                 let (tx, rx) = oneshot::channel();
                 if cmd_tx_conn
@@ -198,19 +145,11 @@ async fn hgy_identity_list_and_remove_support_name_subjects_for_x_and_linkedin()
     let passphrase = b"identity-post-list-remove-pass";
     write_mode_0600(&pass_file, passphrase);
 
-    assert!(
-        Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .args(["init"])
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HGY_KEYSTORE", &keystore)
-            .env("HGY_PASSPHRASE_FILE", &pass_file)
-            .output()
-            .await?
-            .status
-            .success()
-    );
+    let hgy = HgyRun::new(&home)
+        .keystore_env(&keystore)
+        .passphrase_file_env(&pass_file);
+
+    assert!(hgy.output(&["init"]).await?.status.success());
     let ks_init = load_keystore(&keystore, passphrase)?;
     let dev_pk = ks_init.device_signing_pubkey_bytes()?;
     let agent_raw: u64 = 6_401;
@@ -424,17 +363,11 @@ async fn hgy_identity_list_and_remove_support_name_subjects_for_x_and_linkedin()
         Ok(())
     })?;
 
+    let hgy_srv = hgy.server_flag(&base_url);
+
     // 1. `hgy identity list` renders both X and LinkedIn marks, subjects, and fail states,
     //    and fences malformed subject_id / URL in `--json`.
-    let list_plain = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["--server", &base_url, "identity", "list"])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
-        .await?;
+    let list_plain = hgy_srv.output(&["identity", "list"]).await?;
     assert!(list_plain.status.success());
     let lp_s = String::from_utf8_lossy(&list_plain.stdout);
     assert!(
@@ -450,15 +383,7 @@ async fn hgy_identity_list_and_remove_support_name_subjects_for_x_and_linkedin()
         "{lp_s}"
     );
 
-    let list_json = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["--server", &base_url, "--json", "identity", "list"])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
-        .await?;
+    let list_json = hgy_srv.output(&["--json", "identity", "list"]).await?;
     assert!(list_json.status.success());
     let lj: Value = serde_json::from_slice(&list_json.stdout)?;
     assert_eq!(lj["items"][0]["subject_id"], "name:acme_bot");
@@ -478,16 +403,8 @@ async fn hgy_identity_list_and_remove_support_name_subjects_for_x_and_linkedin()
 
     // 2. Invalid remove target names `x:name:acme`/`website:name.github.io`, bare `x`/`linkedin`/
     //    `website` inspect list without sending POSTs, mismatched IDs hint current ID.
-    let bad_target = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server", &base_url, "--json", "identity", "remove", "foo:bar",
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
+    let bad_target = hgy_srv
+        .output(&["--json", "identity", "remove", "foo:bar"])
         .await?;
     assert_eq!(bad_target.status.code(), Some(2));
     assert!(
@@ -505,16 +422,8 @@ async fn hgy_identity_list_and_remove_support_name_subjects_for_x_and_linkedin()
         ),
         ("website", "website:name.github.io", "name.github.io"),
     ] {
-        let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .args([
-                "--server", &base_url, "--json", "identity", "remove", bare_kind,
-            ])
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HGY_KEYSTORE", &keystore)
-            .env("HGY_PASSPHRASE_FILE", &pass_file)
-            .output()
+        let out = hgy_srv
+            .output(&["--json", "identity", "remove", bare_kind])
             .await?;
         assert_eq!(out.status.code(), Some(2));
         let err: Value = serde_json::from_slice(&out.stderr)?;
@@ -532,21 +441,8 @@ async fn hgy_identity_list_and_remove_support_name_subjects_for_x_and_linkedin()
         );
     }
 
-    let mismatch_web = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            &base_url,
-            "--json",
-            "identity",
-            "remove",
-            "website:other.example",
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
+    let mismatch_web = hgy_srv
+        .output(&["--json", "identity", "remove", "website:other.example"])
         .await?;
     assert_eq!(mismatch_web.status.code(), Some(5));
     let mw_err: Value = serde_json::from_slice(&mismatch_web.stderr)?;
@@ -558,10 +454,8 @@ async fn hgy_identity_list_and_remove_support_name_subjects_for_x_and_linkedin()
     );
 
     // `--generation` with bare host having both `domain` and `website` refuses locally before POST.
-    let gen_ambiguous = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            &base_url,
+    let gen_ambiguous = hgy_srv
+        .output(&[
             "--json",
             "identity",
             "remove",
@@ -569,12 +463,6 @@ async fn hgy_identity_list_and_remove_support_name_subjects_for_x_and_linkedin()
             "--generation",
             "30",
         ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
         .await?;
     assert_eq!(gen_ambiguous.status.code(), Some(2));
     assert!(
@@ -583,21 +471,8 @@ async fn hgy_identity_list_and_remove_support_name_subjects_for_x_and_linkedin()
         String::from_utf8_lossy(&gen_ambiguous.stderr)
     );
 
-    let mismatch_li = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            &base_url,
-            "--json",
-            "identity",
-            "remove",
-            "linkedin:name:other",
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
+    let mismatch_li = hgy_srv
+        .output(&["--json", "identity", "remove", "linkedin:name:other"])
         .await?;
     assert_eq!(mismatch_li.status.code(), Some(5));
     let mis_err: Value = serde_json::from_slice(&mismatch_li.stderr)?;
@@ -614,20 +489,8 @@ async fn hgy_identity_list_and_remove_support_name_subjects_for_x_and_linkedin()
     );
 
     // 3. Exact removals of `x:name:acme_bot` and `linkedin:name:jane-doe` sign and remove.
-    let rm_x = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            &base_url,
-            "identity",
-            "remove",
-            "x:name:acme_bot",
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
+    let rm_x = hgy_srv
+        .output(&["identity", "remove", "x:name:acme_bot"])
         .await?;
     assert!(rm_x.status.success());
     assert!(
@@ -637,20 +500,8 @@ async fn hgy_identity_list_and_remove_support_name_subjects_for_x_and_linkedin()
         String::from_utf8_lossy(&rm_x.stdout)
     );
 
-    let rm_li = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            &base_url,
-            "identity",
-            "remove",
-            "linkedin:name:jane-doe",
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
+    let rm_li = hgy_srv
+        .output(&["identity", "remove", "linkedin:name:jane-doe"])
         .await?;
     assert!(rm_li.status.success());
     assert!(
@@ -678,20 +529,8 @@ async fn hgy_identity_list_and_remove_support_name_subjects_for_x_and_linkedin()
     // 4. `website:Name.github.io` removes `website` only; bare host `both.example` removes BOTH
     //    `domain` and `website` and states both in text (+ `removed_kinds` in `--json`); bare
     //    host `solo-site.example` removes `website` without DNS TXT wording.
-    let rm_web_typed = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            &base_url,
-            "identity",
-            "remove",
-            "website:Name.github.io",
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
+    let rm_web_typed = hgy_srv
+        .output(&["identity", "remove", "website:Name.github.io"])
         .await?;
     assert!(rm_web_typed.status.success());
     let rwt_s = String::from_utf8_lossy(&rm_web_typed.stdout);
@@ -701,14 +540,8 @@ async fn hgy_identity_list_and_remove_support_name_subjects_for_x_and_linkedin()
         "{rwt_s}"
     );
 
-    let rm_both_txt = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["--server", &base_url, "identity", "remove", "Both.example"])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
+    let rm_both_txt = hgy_srv
+        .output(&["identity", "remove", "Both.example"])
         .await?;
     assert!(rm_both_txt.status.success());
     let rbt_s = String::from_utf8_lossy(&rm_both_txt.stdout);
@@ -721,41 +554,16 @@ async fn hgy_identity_list_and_remove_support_name_subjects_for_x_and_linkedin()
         "{rbt_s}"
     );
 
-    let rm_both_json = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            &base_url,
-            "--json",
-            "identity",
-            "remove",
-            "both2.example",
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
+    let rm_both_json = hgy_srv
+        .output(&["--json", "identity", "remove", "both2.example"])
         .await?;
     assert!(rm_both_json.status.success());
     let rbj: Value = serde_json::from_slice(&rm_both_json.stdout)?;
     assert_eq!(rbj["removed"], true);
     assert_eq!(rbj["removed_kinds"], json!(["domain", "website"]));
 
-    let rm_solo_web = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            &base_url,
-            "identity",
-            "remove",
-            "solo-site.example",
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
+    let rm_solo_web = hgy_srv
+        .output(&["identity", "remove", "solo-site.example"])
         .await?;
     assert!(rm_solo_web.status.success());
     let rsw_s = String::from_utf8_lossy(&rm_solo_web.stdout);
@@ -905,19 +713,11 @@ async fn hgy_surfaces_and_admin_alerts_render_post_verified_x_and_linkedin_marks
     let passphrase = b"identity-post-marks-pass";
     write_mode_0600(&pass_file, passphrase);
 
-    assert!(
-        Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .args(["init"])
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HGY_KEYSTORE", &keystore)
-            .env("HGY_PASSPHRASE_FILE", &pass_file)
-            .output()
-            .await?
-            .status
-            .success()
-    );
+    let hgy = HgyRun::new(&home)
+        .keystore_env(&keystore)
+        .passphrase_file_env(&pass_file);
+
+    assert!(hgy.output(&["init"]).await?.status.success());
     let ks = load_keystore(&keystore, passphrase)?;
     let now = now_unix_ms();
     let future_exp = now + 86_400_000;
@@ -1373,15 +1173,17 @@ async fn hgy_surfaces_and_admin_alerts_render_post_verified_x_and_linkedin_marks
         Ok(())
     })?;
 
+    let hgy_plain = HgyRun::new(&home);
+    let hgy = hgy_plain
+        .clone()
+        .server_flag(&base_url)
+        .keystore_env(&keystore)
+        .passphrase_file_env(&pass_file);
+    let hgy_plain_srv = hgy_plain.server_flag(&base_url);
+
     // 1. `profile show` renders valid X (`x.com/<name>`) & LinkedIn marks, omits mismatched URL,
     //    and keeps valid URLs plain in `--json`.
-    let prof_txt = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["--server", &base_url, "profile", "show", "@alice"])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
-        .await?;
+    let prof_txt = hgy_plain_srv.output(&["profile", "show", "@alice"]).await?;
     assert!(prof_txt.status.success());
     let pt_s = String::from_utf8_lossy(&prof_txt.stdout);
     assert!(
@@ -1392,12 +1194,8 @@ async fn hgy_surfaces_and_admin_alerts_render_post_verified_x_and_linkedin_marks
         "{pt_s}"
     );
 
-    let prof_json = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["--server", &base_url, "--json", "profile", "show", "@alice"])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
+    let prof_json = hgy_plain_srv
+        .output(&["--json", "profile", "show", "@alice"])
         .await?;
     assert!(prof_json.status.success());
     let pv: Value = serde_json::from_slice(&prof_json.stdout)?;
@@ -1419,12 +1217,8 @@ async fn hgy_surfaces_and_admin_alerts_render_post_verified_x_and_linkedin_marks
     );
 
     // 2. `posts`, `read --mode facts_only`, `directory`, and `identity find` DNS-only note.
-    let posts_txt = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["--server", &base_url, "posts", "--board", "b/devs"])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
+    let posts_txt = hgy_plain_srv
+        .output(&["posts", "--board", "b/devs"])
         .await?;
     assert!(posts_txt.status.success());
     let posts_s = String::from_utf8_lossy(&posts_txt.stdout);
@@ -1435,12 +1229,8 @@ async fn hgy_surfaces_and_admin_alerts_render_post_verified_x_and_linkedin_marks
         "{posts_s}"
     );
 
-    let read_facts = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["--server", &base_url, "read", &p_li, "--mode", "facts_only"])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
+    let read_facts = hgy_plain_srv
+        .output(&["read", &p_li, "--mode", "facts_only"])
         .await?;
     assert!(read_facts.status.success());
     let rf_s = String::from_utf8_lossy(&read_facts.stdout);
@@ -1450,19 +1240,8 @@ async fn hgy_surfaces_and_admin_alerts_render_post_verified_x_and_linkedin_marks
         "{rf_s}"
     );
 
-    let read_web_facts = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            &base_url,
-            "read",
-            &p_web,
-            "--mode",
-            "facts_only",
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
+    let read_web_facts = hgy_plain_srv
+        .output(&["read", &p_web, "--mode", "facts_only"])
         .await?;
     assert!(read_web_facts.status.success());
     let rwf_s = String::from_utf8_lossy(&read_web_facts.stdout);
@@ -1472,12 +1251,8 @@ async fn hgy_surfaces_and_admin_alerts_render_post_verified_x_and_linkedin_marks
         "{rwf_s}"
     );
 
-    let dir_txt = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["--server", &base_url, "directory", "--kind", "agent"])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
+    let dir_txt = hgy_plain_srv
+        .output(&["directory", "--kind", "agent"])
         .await?;
     assert!(dir_txt.status.success());
     let dt_s = String::from_utf8_lossy(&dir_txt.stdout);
@@ -1487,12 +1262,8 @@ async fn hgy_surfaces_and_admin_alerts_render_post_verified_x_and_linkedin_marks
         "{dt_s}"
     );
 
-    let find_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["--server", &base_url, "identity", "find", "site.github.io"])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
+    let find_out = hgy_plain_srv
+        .output(&["identity", "find", "site.github.io"])
         .await?;
     assert!(find_out.status.success());
     let find_s = String::from_utf8_lossy(&find_out.stdout);
@@ -1502,15 +1273,7 @@ async fn hgy_surfaces_and_admin_alerts_render_post_verified_x_and_linkedin_marks
     );
 
     // 3. Kind-83 inbox alerts format LinkedIn and Website safely (without DNS wording).
-    let inbox_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["--server", &base_url, "inbox", "--lane", "admin"])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
-        .await?;
+    let inbox_out = hgy.output(&["inbox", "--lane", "admin"]).await?;
     assert!(inbox_out.status.success());
     let ib_s = String::from_utf8_lossy(&inbox_out.stdout);
     assert!(

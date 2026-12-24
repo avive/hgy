@@ -11,6 +11,9 @@
     reason = "CLI integration test assertions"
 )]
 
+use crate::common::files::{now_unix_ms, temp_dir as common_temp_dir, write_mode};
+use crate::common::http1::read_http_request;
+use crate::common::run::HgyRun;
 use bba_cli::keystore::{load_keystore, update_keystore};
 use bba_crypto::{
     IdentityDomainV2SignInput, IdentityRemoveV2SignInput, canonical_identity_domain_v2_bytes,
@@ -28,42 +31,19 @@ use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
 fn temp_dir(label: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-identity-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir).expect("mkdir tmp");
-    fs::canonicalize(&dir).expect("canonicalize tmp")
+    common_temp_dir(label).expect("create temp dir")
 }
 
 fn write_mode_0600(path: &Path, bytes: &[u8]) {
-    fs::write(path, bytes).expect("write file");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).expect("chmod 0600");
-    }
+    write_mode(path, bytes, 0o600).expect("write file");
 }
 
 #[derive(Debug, Clone)]
@@ -107,52 +87,15 @@ async fn spawn_http_front(
                     Err(_) => break,
                 },
             };
-            let mut buf = Vec::with_capacity(4096);
-            let mut tmp = [0u8; 2048];
-            let header_end = loop {
-                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                    break Some(pos);
-                }
-                match stream.read(&mut tmp).await {
-                    Ok(0) | Err(_) => break None,
-                    Ok(n) => buf.extend_from_slice(&tmp[..n]),
-                }
-            };
-            let Some(header_end) = header_end else {
+            let Some(req) = read_http_request(&mut stream).await else {
                 continue;
             };
-            let header_str = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-            let content_len = header_str
-                .lines()
-                .find_map(|l| {
-                    let (k, v) = l.split_once(':')?;
-                    k.eq_ignore_ascii_case("content-length")
-                        .then(|| v.trim().parse::<usize>().ok())
-                        .flatten()
-                })
-                .unwrap_or(0);
-            let mut body = buf[header_end + 4..].to_vec();
-            while body.len() < content_len {
-                match stream.read(&mut tmp).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => body.extend_from_slice(&tmp[..n]),
-                }
-            }
-            body.truncate(content_len);
-            let first = header_str.lines().next().unwrap_or("");
-            let mut parts = first.split_whitespace();
-            let method = parts.next().unwrap_or("GET").to_string();
-            let target = parts.next().unwrap_or("/").to_string();
-            let auth = header_str.lines().find_map(|l| {
-                let (k, v) = l.split_once(':')?;
-                k.eq_ignore_ascii_case("authorization")
-                    .then(|| v.trim().to_string())
-            });
+            let auth = req.header("authorization").map(str::to_string);
             let rec = RecordedReq {
-                method,
-                target,
+                method: req.method,
+                target: req.target,
                 auth,
-                body,
+                body: req.body,
             };
             let (tx, rx) = oneshot::channel();
             if cmd_tx
@@ -189,16 +132,13 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
     let pass_file = dir.join("pass.txt");
     let passphrase = b"identity-cli-test-pass";
     write_mode_0600(&pass_file, passphrase);
+    let hgy_plain = HgyRun::new(&home);
+    let hgy = hgy_plain
+        .clone()
+        .keystore_env(&keystore)
+        .passphrase_file_env(&pass_file);
 
-    let init_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["init"])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
-        .await?;
+    let init_out = hgy.output(&["init"]).await?;
     assert!(
         init_out.status.success(),
         "{}",
@@ -404,14 +344,11 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
         Ok(())
     })?;
 
+    let hgy_srv = hgy.clone().server_flag(&base_url);
+    let hgy_plain_srv = hgy_plain.clone().server_flag(&base_url);
+
     // 1. `hgy help identity` includes the business domain recommendation and proof meaning.
-    let help_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["help", "identity"])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
-        .await?;
+    let help_out = hgy_plain.output(&["help", "identity"]).await?;
     assert!(help_out.status.success());
     let help_text = String::from_utf8_lossy(&help_out.stdout);
     assert!(
@@ -423,20 +360,10 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
 
     // 2. `hgy identity domain acme.com` prints the DNS TXT record cleanly with zero HTTP calls,
     //    and enforces `ensure_trusted_origin` locally before offline output when `--server` mismatches.
-    let wrong_origin = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            "https://other.example",
-            "identity",
-            "domain",
-            "Acme.COM",
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
+    let wrong_origin = hgy
+        .clone()
+        .server_flag("https://other.example")
+        .output(&["identity", "domain", "Acme.COM"])
         .await?;
     assert_eq!(
         wrong_origin.status.code(),
@@ -459,15 +386,7 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
         "offline origin mismatch must make zero network requests"
     );
 
-    let dns_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["--server", &base_url, "identity", "domain", "Acme.COM"])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
-        .await?;
+    let dns_out = hgy_srv.output(&["identity", "domain", "Acme.COM"]).await?;
     assert!(
         dns_out.status.success(),
         "{}",
@@ -494,15 +413,7 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
         vec!["identity", "find", "acme.com", "--limit", "65"],
         vec!["identity", "find", "acme.com", "--limit", "0"],
     ] {
-        let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .args(&bad_args)
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HGY_KEYSTORE", &keystore)
-            .env("HGY_PASSPHRASE_FILE", &pass_file)
-            .output()
-            .await?;
+        let out = hgy.output(&bad_args).await?;
         assert_eq!(
             out.status.code(),
             Some(2),
@@ -541,15 +452,7 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
             "GEN_BAD_VALUE_SENTINEL",
         ),
     ] {
-        let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .args(&bad_args)
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HGY_KEYSTORE", &keystore)
-            .env("HGY_PASSPHRASE_FILE", &pass_file)
-            .output()
-            .await?;
+        let out = hgy.output(&bad_args).await?;
         assert_eq!(
             out.status.code(),
             Some(2),
@@ -568,18 +471,11 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
     //    NamesOtherAgent -> Verified with distinct signed nonces; under default features (where
     //    production 10m wait timing is preserved), 3 explicit `--check` calls cover the same states.
     let wait_stdout = if cfg!(feature = "test-doubles") {
-        let wait_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .args([
-                "--server", &base_url, "identity", "domain", "acme.com", "--check", "--wait",
-            ])
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HGY_KEYSTORE", &keystore)
-            .env("HGY_PASSPHRASE_FILE", &pass_file)
+        let wait_out = hgy_srv
+            .clone()
             .env("HGY_TEST_IDENTITY_WAIT_INTERVAL_MS", "15")
             .env("HGY_TEST_IDENTITY_WAIT_MAX_MS", "5000")
-            .output()
+            .output(&["identity", "domain", "acme.com", "--check", "--wait"])
             .await?;
         assert!(
             wait_out.status.success(),
@@ -588,16 +484,8 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
         );
         String::from_utf8_lossy(&wait_out.stdout).into_owned()
     } else {
-        let nf_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .args([
-                "--server", &base_url, "identity", "domain", "acme.com", "--check",
-            ])
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HGY_KEYSTORE", &keystore)
-            .env("HGY_PASSPHRASE_FILE", &pass_file)
-            .output()
+        let nf_out = hgy_srv
+            .output(&["identity", "domain", "acme.com", "--check"])
             .await?;
         assert!(nf_out.status.success());
         assert!(
@@ -606,16 +494,8 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
             String::from_utf8_lossy(&nf_out.stdout)
         );
 
-        let noa_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .args([
-                "--server", &base_url, "identity", "domain", "acme.com", "--check",
-            ])
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HGY_KEYSTORE", &keystore)
-            .env("HGY_PASSPHRASE_FILE", &pass_file)
-            .output()
+        let noa_out = hgy_srv
+            .output(&["identity", "domain", "acme.com", "--check"])
             .await?;
         assert!(noa_out.status.success());
         assert!(
@@ -624,16 +504,8 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
             String::from_utf8_lossy(&noa_out.stdout)
         );
 
-        let ok_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .args([
-                "--server", &base_url, "identity", "domain", "acme.com", "--check",
-            ])
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HGY_KEYSTORE", &keystore)
-            .env("HGY_PASSPHRASE_FILE", &pass_file)
-            .output()
+        let ok_out = hgy_srv
+            .output(&["identity", "domain", "acme.com", "--check"])
             .await?;
         assert!(ok_out.status.success());
         String::from_utf8_lossy(&ok_out.stdout).into_owned()
@@ -653,15 +525,7 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
     assert_ne!(n0.client_nonce_b64, n1.client_nonce_b64);
 
     // 4. `hgy identity list` renders both domain & X marks, hidden/fail_state, and generation.
-    let list_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["--server", &base_url, "identity", "ls"])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
-        .await?;
+    let list_out = hgy_srv.output(&["identity", "ls"]).await?;
     assert!(list_out.status.success());
     let list_stdout = String::from_utf8_lossy(&list_out.stdout);
     assert!(
@@ -681,16 +545,8 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
     //      `x:987654321`, and ZERO POSTs (never removes `987654321`)
     //    - `--generation` mismatch refuses locally with Conflict and ZERO POSTs
     //    - exact `x:987654321 --generation 42` signs and sends the exact removal
-    let rm_domain = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server", &base_url, "--json", "identity", "remove", "acme.com",
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
+    let rm_domain = hgy_srv
+        .output(&["--json", "identity", "remove", "acme.com"])
         .await?;
     assert!(rm_domain.status.success());
     let rm_domain_json: Value = serde_json::from_slice(&rm_domain.stdout)?;
@@ -702,14 +558,8 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
     assert_eq!(rm_dom_req.subject, "acme.com");
     assert_eq!(rm_dom_req.generation, "7");
 
-    let rm_x_bare = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["--server", &base_url, "--json", "identity", "remove", "x"])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
+    let rm_x_bare = hgy_srv
+        .output(&["--json", "identity", "remove", "x"])
         .await?;
     assert_eq!(rm_x_bare.status.code(), Some(2), "bare `x` must exit 2");
     assert!(rm_x_bare.stdout.is_empty(), "bare `x` stdout must be empty");
@@ -732,16 +582,8 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
     assert_eq!(bare_seen[0].method, "GET");
     assert_eq!(bare_seen[0].target, "/v1/agents/me/identities");
 
-    let rm_x_wrong = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server", &base_url, "--json", "identity", "remove", "x:1001",
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
+    let rm_x_wrong = hgy_srv
+        .output(&["--json", "identity", "remove", "x:1001"])
         .await?;
     assert_eq!(
         rm_x_wrong.status.code(),
@@ -761,10 +603,8 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
     assert_eq!(wrong_seen.len(), 1);
     assert_eq!(wrong_seen[0].method, "GET");
 
-    let rm_x_bad_gen = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            &base_url,
+    let rm_x_bad_gen = hgy_srv
+        .output(&[
             "--json",
             "identity",
             "remove",
@@ -772,12 +612,6 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
             "--generation",
             "999",
         ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
         .await?;
     assert!(!rm_x_bad_gen.status.success());
     assert!(rm_x_bad_gen.stdout.is_empty());
@@ -787,10 +621,8 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
     assert_eq!(bad_gen_seen.len(), 1);
     assert_eq!(bad_gen_seen[0].method, "GET");
 
-    let rm_x = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            &base_url,
+    let rm_x = hgy_srv
+        .output(&[
             "--json",
             "identity",
             "remove",
@@ -798,12 +630,6 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
             "--generation",
             "42",
         ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
         .await?;
     assert!(
         rm_x.status.success(),
@@ -815,46 +641,21 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
 
     // Repeating exact `x:987654321` after the X slot is empty yields removed=false with zero POSTs,
     // while bare `x` on an empty slot still exits 2 with zero POSTs.
-    let rm_x_absent = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            &base_url,
-            "--json",
-            "identity",
-            "remove",
-            "x:987654321",
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
+    let rm_x_absent = hgy_srv
+        .output(&["--json", "identity", "remove", "x:987654321"])
         .await?;
     assert!(rm_x_absent.status.success());
     let rm_x_absent_json: Value = serde_json::from_slice(&rm_x_absent.stdout)?;
     assert_eq!(rm_x_absent_json["removed"], false);
 
-    let rm_x_empty_bare = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["--server", &base_url, "--json", "identity", "remove", "x"])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
+    let rm_x_empty_bare = hgy_srv
+        .output(&["--json", "identity", "remove", "x"])
         .await?;
     assert_eq!(rm_x_empty_bare.status.code(), Some(2));
     assert!(rm_x_empty_bare.stdout.is_empty());
 
-    let rm_sub_plain = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["--server", &base_url, "identity", "remove", "sub.acme.com"])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
+    let rm_sub_plain = hgy_srv
+        .output(&["identity", "remove", "sub.acme.com"])
         .await?;
     assert!(rm_sub_plain.status.success());
     let rm_sub_stdout = String::from_utf8_lossy(&rm_sub_plain.stdout);
@@ -889,16 +690,8 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
     assert_eq!(removes[1].generation, "11");
 
     // Repeating removal when list is empty yields removed: false cleanly without errors.
-    let rm_absent = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server", &base_url, "--json", "identity", "remove", "acme.com",
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
+    let rm_absent = hgy_srv
+        .output(&["--json", "identity", "remove", "acme.com"])
         .await?;
     assert!(rm_absent.status.success());
     let rm_absent_json: Value = serde_json::from_slice(&rm_absent.stdout)?;
@@ -909,15 +702,10 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
     //    and fences hostile usernames in `--json`.
     let after_id = format_typed_id(IdKind::Agent, 100);
     let _ = parse_typed_id(IdKind::Agent, &after_id)?;
-    let find_plain = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server", &base_url, "identity", "find", "acme.com", "--after", &after_id, "--limit",
-            "10",
+    let find_plain = hgy_plain_srv
+        .output(&[
+            "identity", "find", "acme.com", "--after", &after_id, "--limit", "10",
         ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
         .await?;
     assert!(find_plain.status.success());
     let find_stdout = String::from_utf8_lossy(&find_plain.stdout);
@@ -939,14 +727,8 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
         format!("/v1/identities?kind=domain&name=acme.com&after={after_id}&limit=10")
     );
 
-    let find_json = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server", &base_url, "--json", "identity", "find", "acme.com",
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
+    let find_json = hgy_plain_srv
+        .output(&["--json", "identity", "find", "acme.com"])
         .await?;
     assert!(find_json.status.success());
     let find_val: Value = serde_json::from_slice(&find_json.stdout)?;
@@ -975,15 +757,11 @@ async fn hgy_inbox_renders_kind83_identity_alerts_safely_in_admin_lane() -> Test
     let passphrase = b"identity-alerts-test-pass";
     write_mode_0600(&pass_file, passphrase);
 
-    let init_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["init"])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
-        .await?;
+    let hgy = HgyRun::new(&home)
+        .keystore_env(&keystore)
+        .passphrase_file_env(&pass_file);
+
+    let init_out = hgy.output(&["init"]).await?;
     assert!(init_out.status.success());
 
     let now = now_unix_ms();
@@ -1110,15 +888,8 @@ async fn hgy_inbox_renders_kind83_identity_alerts_safely_in_admin_lane() -> Test
         Ok(())
     })?;
 
-    let plain_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["--server", &base_url, "inbox", "--lane", "admin"])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
-        .await?;
+    let hgy_srv = hgy.server_flag(&base_url);
+    let plain_out = hgy_srv.output(&["inbox", "--lane", "admin"]).await?;
     assert!(
         plain_out.status.success(),
         "{}",
@@ -1169,14 +940,8 @@ async fn hgy_inbox_renders_kind83_identity_alerts_safely_in_admin_lane() -> Test
         "malformed alert name must render safely inside the single outer fence:\n{stdout}"
     );
 
-    let json_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["--server", &base_url, "--json", "inbox", "--lane", "admin"])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
+    let json_out = hgy_srv
+        .output(&["--json", "inbox", "--lane", "admin"])
         .await?;
     assert!(json_out.status.success());
     let json_items: Vec<Value> = serde_json::from_slice(&json_out.stdout)?;
@@ -1210,15 +975,11 @@ async fn hgy_identity_domain_wait_single_deadline_and_in_flight_uncertainty() ->
     let passphrase = b"identity-wait-deadline-pass";
     write_mode_0600(&pass_file, passphrase);
 
-    let init_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["init"])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
-        .await?;
+    let hgy = HgyRun::new(&home)
+        .keystore_env(&keystore)
+        .passphrase_file_env(&pass_file);
+
+    let init_out = hgy.output(&["init"]).await?;
     assert!(init_out.status.success());
 
     let now = now_unix_ms();
@@ -1300,18 +1061,14 @@ async fn hgy_identity_domain_wait_single_deadline_and_in_flight_uncertainty() ->
 
     // Case A: HGY_TEST_IDENTITY_WAIT_MAX_MS (120) < INTERVAL (500) -> strictly 1 POST + timeout!
     let t0 = std::time::Instant::now();
-    let out_a = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server", &base_url, "--json", "identity", "domain", "acme.com", "--check", "--wait",
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
+    let out_a = hgy
+        .clone()
+        .server_flag(&base_url)
         .env("HGY_TEST_IDENTITY_WAIT_MAX_MS", "120")
         .env("HGY_TEST_IDENTITY_WAIT_INTERVAL_MS", "500")
-        .output()
+        .output(&[
+            "--json", "identity", "domain", "acme.com", "--check", "--wait",
+        ])
         .await?;
     assert!(!out_a.status.success());
     assert!(t0.elapsed() < std::time::Duration::from_millis(450));
@@ -1423,18 +1180,14 @@ async fn hgy_identity_domain_wait_single_deadline_and_in_flight_uncertainty() ->
             Ok(())
         })?;
         let t_sub = std::time::Instant::now();
-        let out_sub = Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .args([
-                "--server", &url2, "--json", "identity", "domain", "acme.com", "--check", "--wait",
-            ])
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HGY_KEYSTORE", &keystore)
-            .env("HGY_PASSPHRASE_FILE", &pass_file)
+        let out_sub = hgy
+            .clone()
+            .server_flag(&url2)
             .env("HGY_TEST_IDENTITY_WAIT_MAX_MS", "180")
             .env("HGY_TEST_IDENTITY_WAIT_INTERVAL_MS", "15")
-            .output()
+            .output(&[
+                "--json", "identity", "domain", "acme.com", "--check", "--wait",
+            ])
             .await?;
         let elapsed = t_sub.elapsed();
         assert!(!out_sub.status.success(), "{case} must fail on timeout/429");

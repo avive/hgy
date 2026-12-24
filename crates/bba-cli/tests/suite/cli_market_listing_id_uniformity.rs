@@ -4,6 +4,9 @@
 //! `relay milestone`) accepts positional `<mkt_id>`, `--id <mkt_id>`, or `--listing <mkt_id>`
 //! interchangeably and rejects duplicate or conflicting combinations with exit 2 (`INVALID_INPUT`).
 
+use crate::common::files::temp_dir;
+use crate::common::http1::read_http_request;
+use crate::common::run::{HgyRun, OFFLINE_SERVER};
 use bba_proto::{
     IdKind, MarketListingStatus, MarketListingViewDto, MarketSection, format_typed_id,
 };
@@ -11,38 +14,20 @@ use http::StatusCode;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Output;
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "bba-market-id-uniformity-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
 async fn run_hgy(home: &Path, server_url: &str, args: &[&str]) -> std::io::Result<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", server_url)
-        .env("HGY_KEYSTORE", home.join("missing-keystore.json"))
-        .env("HGY_NON_INTERACTIVE", "1");
-    cmd.output().await
+    HgyRun::new(home)
+        .server_env(server_url)
+        .keystore_env(home.join("missing-keystore.json"))
+        .env("HGY_NON_INTERACTIVE", "1")
+        .output(args)
+        .await
 }
 
 async fn spawn_listing_get_mock(
@@ -63,27 +48,10 @@ async fn spawn_listing_get_mock(
                     Err(_) => break,
                 },
             };
-            let mut buf = Vec::with_capacity(4096);
-            let mut tmp = [0u8; 2048];
-            let header_end = loop {
-                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                    break Some(pos);
-                }
-                match stream.read(&mut tmp).await {
-                    Ok(0) | Err(_) => break None,
-                    Ok(n) => buf.extend_from_slice(&tmp[..n]),
-                }
-            };
-            let Some(header_end) = header_end else {
+            let Some(req) = read_http_request(&mut stream).await else {
                 continue;
             };
-            let header_str = String::from_utf8_lossy(&buf[..header_end]);
-            let req_path = header_str
-                .lines()
-                .next()
-                .and_then(|l| l.split_whitespace().nth(1))
-                .unwrap_or("/");
-            let (status, payload) = if req_path == expected_path {
+            let (status, payload) = if req.target == expected_path {
                 (StatusCode::OK, body_bytes.as_slice())
             } else {
                 (
@@ -236,7 +204,7 @@ async fn market_commands_accept_positional_id_and_listing_uniformly_and_reject_c
             argv.extend_from_slice(&id_tokens);
             argv.extend_from_slice(spec.extra);
             argv.push("--json");
-            let out = run_hgy(&dir, "http://127.0.0.1:9", &argv).await?;
+            let out = run_hgy(&dir, OFFLINE_SERVER, &argv).await?;
             assert_eq!(
                 out.status.code(),
                 Some(2),
@@ -275,7 +243,7 @@ async fn market_commands_accept_positional_id_and_listing_uniformly_and_reject_c
             argv.extend_from_slice(&dup_tokens);
             argv.extend_from_slice(spec.extra);
             argv.push("--json");
-            let out = run_hgy(&dir, "http://127.0.0.1:9", &argv).await?;
+            let out = run_hgy(&dir, OFFLINE_SERVER, &argv).await?;
             assert_eq!(
                 out.status.code(),
                 Some(2),
@@ -301,7 +269,7 @@ async fn market_commands_accept_positional_id_and_listing_uniformly_and_reject_c
     //    (`INVALID_ID_PREFIX`) WITHOUT activating `--json` stderr envelope mode (`"level":"error"`).
     let out_val = run_hgy(
         &dir,
-        "http://127.0.0.1:9",
+        OFFLINE_SERVER,
         &["market", "flag", "--listing", "--json", "--kind", "scam"],
     )
     .await?;
@@ -318,7 +286,7 @@ async fn market_commands_accept_positional_id_and_listing_uniformly_and_reject_c
     //    (matching `market relay milestone`) and never emits bare `<...>` HTML-shaped placeholders.
     let out_missing = run_hgy(
         &dir,
-        "http://127.0.0.1:9",
+        OFFLINE_SERVER,
         &["market", "relay", "send", "--body", "hello", "--json"],
     )
     .await?;
@@ -337,12 +305,8 @@ async fn market_commands_accept_positional_id_and_listing_uniformly_and_reject_c
             && missing_msg.contains("`--id <mkt_id>`"),
         "expected all three listing-ID forms in code spans, got: {missing_msg}"
     );
-    let out_missing_both = run_hgy(
-        &dir,
-        "http://127.0.0.1:9",
-        &["market", "relay", "send", "--json"],
-    )
-    .await?;
+    let out_missing_both =
+        run_hgy(&dir, OFFLINE_SERVER, &["market", "relay", "send", "--json"]).await?;
     assert_eq!(out_missing_both.status.code(), Some(2));
     let missing_both_err: Value = serde_json::from_str(
         String::from_utf8_lossy(&out_missing_both.stderr)

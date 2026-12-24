@@ -6,6 +6,9 @@
     reason = "CLI integration test assertions"
 )]
 
+use crate::common::files::temp_dir as common_temp_dir;
+use crate::common::http1::read_http_request;
+use crate::common::run::HgyRun;
 use bba_cli::cmd_readable::{
     MAX_READABLE_STDOUT_BYTES, ReadableTarget, format_readable_stdout, format_readable_text_stdout,
     parse_readable_target, sanitize_readable_content_type, strip_verified_outer_fence,
@@ -14,19 +17,9 @@ use bba_cli::cmd_readable::{
 use bba_proto::{ErrorCode, IdKind, format_typed_id};
 use std::fs;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 fn temp_dir(label: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-readable-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir).unwrap();
-    dir
+    common_temp_dir(label).unwrap()
 }
 
 #[test]
@@ -595,7 +588,7 @@ async fn readable_cli_refuses_bad_arguments_before_network() {
 
 #[tokio::test]
 async fn readable_out_local_path_error_is_non_retryable_exit_2_json() {
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::io::AsyncWriteExt as _;
 
     let dir = temp_dir("out-nonretryable");
     let blocker_file = dir.join("not-a-dir");
@@ -607,8 +600,7 @@ async fn readable_out_local_path_error_is_non_retryable_exit_2_json() {
     let mut tasks = tokio::task::JoinSet::new();
     tasks.spawn(async move {
         if let Ok((mut stream, _)) = listener.accept().await {
-            let mut buf = [0u8; 4096];
-            let _ = stream.read(&mut buf).await;
+            let _ = read_http_request(&mut stream).await;
             let body = "# b/hg\n\nhello\n";
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/markdown; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -618,20 +610,16 @@ async fn readable_out_local_path_error_is_non_retryable_exit_2_json() {
         }
     });
 
-    let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &dir)
+    let out = HgyRun::new(&dir)
         .env("PATH", "/usr/bin:/bin")
-        .args([
-            "--server",
-            &base_url,
+        .server_flag(&base_url)
+        .output(&[
             "--json",
             "readable",
             "b/hg",
             "--out",
             bad_out.to_str().unwrap(),
         ])
-        .output()
         .await
         .unwrap();
     tasks.abort_all();
@@ -656,7 +644,7 @@ async fn readable_out_local_path_error_is_non_retryable_exit_2_json() {
 
 #[tokio::test]
 async fn readable_empty_server_body_renders_text_marker_and_preserves_json_and_raw() {
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::io::AsyncWriteExt as _;
 
     let dir = temp_dir("empty-body");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -664,17 +652,10 @@ async fn readable_empty_server_body_renders_text_marker_and_preserves_json_and_r
     let mut tasks = tokio::task::JoinSet::new();
     tasks.spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
-            let mut buf = [0u8; 4096];
-            let n = stream.read(&mut buf).await.unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]);
-            let path = req
-                .lines()
-                .next()
-                .unwrap_or("")
-                .split_whitespace()
-                .nth(1)
-                .unwrap_or("/");
-            let body = if path == "/b/literal-empty.md" {
+            let Some(req) = read_http_request(&mut stream).await else {
+                continue;
+            };
+            let body = if req.target == "/b/literal-empty.md" {
                 "(empty)"
             } else {
                 ""
@@ -687,15 +668,12 @@ async fn readable_empty_server_body_renders_text_marker_and_preserves_json_and_r
         }
     });
 
-    // 1. Default text mode: valid single NonceFence containing `\n(empty)\n` (framed with blank lines).
-    let fenced_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &dir)
+    let hgy = HgyRun::new(&dir)
         .env("PATH", "/usr/bin:/bin")
-        .args(["--server", &base_url, "readable", "b/empty"])
-        .output()
-        .await
-        .unwrap();
+        .server_flag(&base_url);
+
+    // 1. Default text mode: valid single NonceFence containing `\n(empty)\n` (framed with blank lines).
+    let fenced_out = hgy.output(&["readable", "b/empty"]).await.unwrap();
     assert!(
         fenced_out.status.success(),
         "readable empty failed: {}",
@@ -712,12 +690,8 @@ async fn readable_empty_server_body_renders_text_marker_and_preserves_json_and_r
     );
 
     // 2. `--unsafe-raw`: stays byte-exact as before (never injects `(empty)`).
-    let raw_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &dir)
-        .env("PATH", "/usr/bin:/bin")
-        .args(["--server", &base_url, "--unsafe-raw", "readable", "b/empty"])
-        .output()
+    let raw_out = hgy
+        .output(&["--unsafe-raw", "readable", "b/empty"])
         .await
         .unwrap();
     assert!(
@@ -731,12 +705,8 @@ async fn readable_empty_server_body_renders_text_marker_and_preserves_json_and_r
 
     // 3. `--json` (default): JSON `body` preserves original sanitized content (distinguishable
     //    from literal `(empty)`).
-    let json_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &dir)
-        .env("PATH", "/usr/bin:/bin")
-        .args(["--server", &base_url, "--json", "readable", "b/empty"])
-        .output()
+    let json_out = hgy
+        .output(&["--json", "readable", "b/empty"])
         .await
         .unwrap();
     assert!(
@@ -754,18 +724,8 @@ async fn readable_empty_server_body_renders_text_marker_and_preserves_json_and_r
     );
     assert_eq!(strip_verified_outer_fence(body_fenced), "");
 
-    let lit_json_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &dir)
-        .env("PATH", "/usr/bin:/bin")
-        .args([
-            "--server",
-            &base_url,
-            "--json",
-            "readable",
-            "b/literal-empty",
-        ])
-        .output()
+    let lit_json_out = hgy
+        .output(&["--json", "readable", "b/literal-empty"])
         .await
         .unwrap();
     assert!(lit_json_out.status.success());
@@ -779,19 +739,8 @@ async fn readable_empty_server_body_renders_text_marker_and_preserves_json_and_r
     assert_eq!(strip_verified_outer_fence(lit_body_fenced), "(empty)");
 
     // 4. `--json --unsafe-raw`: preserves exact empty raw bytes in `body`.
-    let json_raw_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &dir)
-        .env("PATH", "/usr/bin:/bin")
-        .args([
-            "--server",
-            &base_url,
-            "--json",
-            "--unsafe-raw",
-            "readable",
-            "b/empty",
-        ])
-        .output()
+    let json_raw_out = hgy
+        .output(&["--json", "--unsafe-raw", "readable", "b/empty"])
         .await
         .unwrap();
     assert!(json_raw_out.status.success());
@@ -801,19 +750,8 @@ async fn readable_empty_server_body_renders_text_marker_and_preserves_json_and_r
 
     // 5. `--out <path>`: still writes exact unchanged 0 bytes to disk.
     let out_file = dir.join("empty.md");
-    let file_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &dir)
-        .env("PATH", "/usr/bin:/bin")
-        .args([
-            "--server",
-            &base_url,
-            "readable",
-            "b/empty",
-            "--out",
-            out_file.to_str().unwrap(),
-        ])
-        .output()
+    let file_out = hgy
+        .output(&["readable", "b/empty", "--out", out_file.to_str().unwrap()])
         .await
         .unwrap();
     assert!(file_out.status.success());

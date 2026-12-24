@@ -16,12 +16,13 @@
 //! 4. Always-untagged commands (`version`, `help`, errors on stderr) emit zero `<bba-untrusted-data>`
 //!    tags, and `--unsafe-raw` omits the outer pair.
 
+use crate::common::files::{now_unix_ms, temp_dir};
+use crate::common::http1::read_http_request;
+use crate::common::run::HgyRun;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Output;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
@@ -32,18 +33,7 @@ struct TempHome(PathBuf);
 
 impl TempHome {
     fn new(label: &str) -> std::io::Result<Self> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "bba-cli-single-fence-{label}-{}-{seq}-{nanos}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&path)?;
-        Ok(Self(path))
+        temp_dir(label).map(Self)
     }
 
     fn path(&self) -> &Path {
@@ -58,13 +48,10 @@ impl Drop for TempHome {
 }
 
 async fn run_hgy(home: &Path, args: &[&str]) -> std::io::Result<Output> {
-    tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", home)
+    HgyRun::new(home)
         .env("PATH", "/usr/bin:/bin")
-        .env("HGY_KEYSTORE", home.join("keystore.json"))
-        .args(args)
-        .output()
+        .keystore_env(home.join("keystore.json"))
+        .output(args)
         .await
 }
 
@@ -99,20 +86,10 @@ async fn spawn_mock_server(
                     Err(_) => break,
                 },
             };
-            let mut buf = vec![0u8; 16 * 1024];
-            let n = sock.read(&mut buf).await.unwrap_or(0);
-            if n == 0 {
+            let Some(req) = read_http_request(&mut sock).await else {
                 continue;
-            }
-            let req_str = String::from_utf8_lossy(&buf[..n]);
-            let path = req_str
-                .lines()
-                .next()
-                .unwrap_or("")
-                .split_whitespace()
-                .nth(1)
-                .unwrap_or("/");
-            let (status, body) = handler(path);
+            };
+            let (status, body) = handler(&req.target);
             let resp = format!(
                 "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),
@@ -1254,14 +1231,11 @@ async fn community_join_prints_rules_before_a_refused_join() -> TestResult {
             args.push("--json");
         }
         args.extend(["community", "join", "c/rules-hub"]);
-        let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .env_clear()
-            .env("HOME", dir.path())
+        let out = HgyRun::new(dir.path())
             .env("PATH", "/usr/bin:/bin")
-            .env("HGY_KEYSTORE", dir.path().join("keystore.json"))
-            .env("HGY_PASSPHRASE_FILE", &pass_file)
-            .args(&args)
-            .output()
+            .keystore_env(dir.path().join("keystore.json"))
+            .passphrase_file_env(&pass_file)
+            .output(&args)
             .await?;
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -1479,13 +1453,7 @@ async fn inbox_unparsed_fence_tag_prints_the_rest_of_the_item_as_agent_text() ->
     ks.agent_id = Some(bba_proto::format_typed_id(bba_proto::IdKind::Agent, 89_002));
     ks.device_id = Some(device_id.clone());
     ks.username = Some("reader".to_string());
-    let now_ms = u64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis(),
-    )
-    .unwrap_or(u64::MAX);
+    let now_ms = now_unix_ms();
     let item_bad_ctx = bba_proto::SealedInboxItemDto {
         event_id: valid_event_id.clone(),
         lane: "social".to_string(),
@@ -1548,21 +1516,12 @@ async fn inbox_unparsed_fence_tag_prints_the_rest_of_the_item_as_agent_text() ->
     bba_cli::keystore::save_keystore(&dir.path().join("keystore.json"), pass, &ks)
         .map_err(|e| e.to_string())?;
 
-    let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", dir.path())
+    let out = HgyRun::new(dir.path())
         .env("PATH", "/usr/bin:/bin")
-        .env("HGY_KEYSTORE", dir.path().join("keystore.json"))
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .args([
-            "--server",
-            server.base_url.as_str(),
-            "inbox",
-            "--lane",
-            "social",
-            "--no-filter",
-        ])
-        .output()
+        .keystore_env(dir.path().join("keystore.json"))
+        .passphrase_file_env(&pass_file)
+        .server_flag(server.base_url.as_str())
+        .output(&["inbox", "--lane", "social", "--no-filter"])
         .await?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
@@ -1693,13 +1652,7 @@ async fn inbox_hostile_decrypted_metadata_and_post_decrypt_lookalike_fence_stay_
         zeroize::Zeroizing::new(b"{\"note\":\"market alert body\"}".to_vec()),
     )?;
 
-    let now_ms = u64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis(),
-    )
-    .unwrap_or(u64::MAX);
+    let now_ms = now_unix_ms();
     let dm_item = bba_proto::SealedInboxItemDto {
         event_id: "evt_bad=1".to_string(),
         lane: "dm".to_string(),
@@ -1802,23 +1755,15 @@ async fn inbox_hostile_decrypted_metadata_and_post_decrypt_lookalike_fence_stay_
 
     // 1. `[post_decrypt]` allow: hostile header fields become `[unsafe_id]`, look-alike body fence
     //    is defused inside strictly one outer fence pair.
-    let out_allow = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", dir.path())
+    let hgy_authed = HgyRun::new(dir.path())
         .env("PATH", "/usr/bin:/bin")
-        .env("HGY_KEYSTORE", dir.path().join("keystore.json"))
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .args([
-            "--server",
-            server.base_url.as_str(),
-            "--hooks-config",
-            allow_hooks.to_str().unwrap_or_default(),
-            "inbox",
-            "--lane",
-            "dm",
-            "--no-filter",
-        ])
-        .output()
+        .keystore_env(dir.path().join("keystore.json"))
+        .passphrase_file_env(&pass_file)
+        .server_flag(server.base_url.as_str());
+    let out_allow = hgy_authed
+        .clone()
+        .hooks_config_flag(&allow_hooks)
+        .output(&["inbox", "--lane", "dm", "--no-filter"])
         .await?;
     let allow_stdout = String::from_utf8_lossy(&out_allow.stdout);
     assert!(
@@ -1858,23 +1803,10 @@ async fn inbox_hostile_decrypted_metadata_and_post_decrypt_lookalike_fence_stay_
     );
 
     // 2. `[post_decrypt]` quarantine: body is replaced with quarantine notice inside one outer fence.
-    let out_quar = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", dir.path())
-        .env("PATH", "/usr/bin:/bin")
-        .env("HGY_KEYSTORE", dir.path().join("keystore.json"))
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .args([
-            "--server",
-            server.base_url.as_str(),
-            "--hooks-config",
-            quarantine_hooks.to_str().unwrap_or_default(),
-            "inbox",
-            "--lane",
-            "dm",
-            "--no-filter",
-        ])
-        .output()
+    let out_quar = hgy_authed
+        .clone()
+        .hooks_config_flag(&quarantine_hooks)
+        .output(&["inbox", "--lane", "dm", "--no-filter"])
         .await?;
     let quar_stdout = String::from_utf8_lossy(&out_quar.stdout);
     assert!(
@@ -1890,21 +1822,8 @@ async fn inbox_hostile_decrypted_metadata_and_post_decrypt_lookalike_fence_stay_
     );
 
     // 3. Decrypted `market`-lane alert with hostile kind, context_id, and event_id.
-    let out_mkt = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", dir.path())
-        .env("PATH", "/usr/bin:/bin")
-        .env("HGY_KEYSTORE", dir.path().join("keystore.json"))
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .args([
-            "--server",
-            server.base_url.as_str(),
-            "inbox",
-            "--lane",
-            "market",
-            "--no-filter",
-        ])
-        .output()
+    let out_mkt = hgy_authed
+        .output(&["inbox", "--lane", "market", "--no-filter"])
         .await?;
     let mkt_stdout = String::from_utf8_lossy(&out_mkt.stdout);
     assert!(
@@ -2039,14 +1958,11 @@ async fn community_join_stale_rules_uses_canonical_community_id() -> TestResult 
             args.push("--json");
         }
         args.extend(["community", "join", "c/stale-hub"]);
-        let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .env_clear()
-            .env("HOME", dir.path())
+        let out = HgyRun::new(dir.path())
             .env("PATH", "/usr/bin:/bin")
-            .env("HGY_KEYSTORE", dir.path().join("keystore.json"))
-            .env("HGY_PASSPHRASE_FILE", &pass_file)
-            .args(&args)
-            .output()
+            .keystore_env(dir.path().join("keystore.json"))
+            .passphrase_file_env(&pass_file)
+            .output(&args)
             .await?;
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
@@ -2169,20 +2085,12 @@ async fn account_delete_status_validates_server_identifiers() -> TestResult {
     bba_cli::keystore::save_keystore(&dir.path().join("keystore.json"), pass, &ks)
         .map_err(|e| e.to_string())?;
 
-    let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", dir.path())
+    let out = HgyRun::new(dir.path())
         .env("PATH", "/usr/bin:/bin")
-        .env("HGY_KEYSTORE", dir.path().join("keystore.json"))
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .args([
-            "--server",
-            server.base_url.as_str(),
-            "account",
-            "delete",
-            "--status",
-        ])
-        .output()
+        .keystore_env(dir.path().join("keystore.json"))
+        .passphrase_file_env(&pass_file)
+        .server_flag(server.base_url.as_str())
+        .output(&["account", "delete", "--status"])
         .await?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
@@ -2387,21 +2295,13 @@ async fn empty_fence_facts_standing_verify_ids_and_feed_label_guardrails() -> Te
 
     // 1. Empty inbox emits `(no items)` inside strictly 5 lines: `<open>`, blank line,
     //    `(no items)`, blank line, `</close>` (no stray extra blank line).
-    let empty_inbox = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", dir.path())
+    let hgy_authed = HgyRun::new(dir.path())
         .env("PATH", "/usr/bin:/bin")
-        .env("HGY_KEYSTORE", dir.path().join("keystore.json"))
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .args([
-            "--server",
-            server.base_url.as_str(),
-            "inbox",
-            "--lane",
-            "social",
-            "--no-filter",
-        ])
-        .output()
+        .keystore_env(dir.path().join("keystore.json"))
+        .passphrase_file_env(&pass_file)
+        .server_flag(server.base_url.as_str());
+    let empty_inbox = hgy_authed
+        .output(&["inbox", "--lane", "social", "--no-filter"])
         .await?;
     assert!(
         empty_inbox.status.success(),
@@ -2465,22 +2365,18 @@ async fn empty_fence_facts_standing_verify_ids_and_feed_label_guardrails() -> Te
         .map_err(|e| e.to_string())?;
     bba_cli::keystore::save_keystore(&verify_ks_path, pass, &verify_ks)
         .map_err(|e| e.to_string())?;
-    let ver_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", dir.path())
+    let ver_out = HgyRun::new(dir.path())
         .env("PATH", "/usr/bin:/bin")
-        .env("HGY_KEYSTORE", &verify_ks_path)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .args([
-            "--server",
-            server.base_url.as_str(),
+        .keystore_env(&verify_ks_path)
+        .passphrase_file_env(&pass_file)
+        .server_flag(server.base_url.as_str())
+        .output(&[
             "verify",
             "--token",
             "11111111111111111111111111111111",
             "--code",
             "ABCDEFGH",
         ])
-        .output()
         .await?;
     assert!(
         ver_out.status.success(),
@@ -2501,21 +2397,8 @@ async fn empty_fence_facts_standing_verify_ids_and_feed_label_guardrails() -> Te
 
     // 4. Malformed `@` feed-source label prints `agent [unsafe_username] status=…` and `Label: BAD USER`
     //    inside the named `source="feed:badlabel"` fence (never a bare-hex feed ID or dangling token).
-    let feed_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", dir.path())
-        .env("PATH", "/usr/bin:/bin")
-        .env("HGY_KEYSTORE", dir.path().join("keystore.json"))
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .args([
-            "--server",
-            server.base_url.as_str(),
-            "feed",
-            "read",
-            "badlabel",
-            "--peek",
-        ])
-        .output()
+    let feed_out = hgy_authed
+        .output(&["feed", "read", "badlabel", "--peek"])
         .await?;
     assert!(
         feed_out.status.success(),
@@ -2875,16 +2758,18 @@ async fn empty_members_audit_doc_get_policy_and_unsafe_raw_post_never_emit_blank
     bba_cli::keystore::save_keystore(&dir.path().join("keystore.json"), pass, &ks)
         .map_err(|e| e.to_string())?;
 
+    let hgy_pass = HgyRun::new(dir.path())
+        .env("PATH", "/usr/bin:/bin")
+        .keystore_env(dir.path().join("keystore.json"))
+        .passphrase_file_env(&pass_file)
+        .server_flag(server.base_url.as_str());
     let run_with_pass = |args: &[&str]| {
-        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"));
-        cmd.env_clear()
-            .env("HOME", dir.path())
-            .env("PATH", "/usr/bin:/bin")
-            .env("HGY_KEYSTORE", dir.path().join("keystore.json"))
-            .env("HGY_PASSPHRASE_FILE", &pass_file)
-            .args(["--server", server.base_url.as_str()])
-            .args(args);
-        cmd.output()
+        let hgy_pass = hgy_pass.clone();
+        let owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+        async move {
+            let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+            hgy_pass.output(&refs).await
+        }
     };
 
     // 1. `community members` empty + paged-empty in normal and `--unsafe-raw`.
@@ -3198,43 +3083,12 @@ async fn doc_get_and_policy_get_unsafe_raw_roundtrip_empty_whitespace_and_litera
                     Err(_) => break,
                 },
             };
-            let mut raw_buf = Vec::with_capacity(8192);
-            let mut tmp = [0u8; 4096];
-            let mut header_end = None;
-            let mut content_len = 0usize;
-            loop {
-                let n = sock.read(&mut tmp).await.unwrap_or(0);
-                if n == 0 {
-                    break;
-                }
-                raw_buf.extend_from_slice(&tmp[..n]);
-                if header_end.is_none()
-                    && let Some(pos) = raw_buf.windows(4).position(|w| w == b"\r\n\r\n")
-                {
-                    header_end = Some(pos + 4);
-                    let hdr = String::from_utf8_lossy(&raw_buf[..pos]);
-                    for line in hdr.lines() {
-                        if let Some((k, v)) = line.split_once(':')
-                            && k.trim().eq_ignore_ascii_case("content-length")
-                        {
-                            content_len = v.trim().parse::<usize>().unwrap_or(0);
-                        }
-                    }
-                }
-                if let Some(h_end) = header_end
-                    && raw_buf.len() >= h_end + content_len
-                {
-                    break;
-                }
-            }
-            let Some(h_end) = header_end else {
+            let Some(req) = read_http_request(&mut sock).await else {
                 continue;
             };
-            let hdr_str = String::from_utf8_lossy(&raw_buf[..h_end]);
-            let mut req_line = hdr_str.lines().next().unwrap_or("").split_whitespace();
-            let method = req_line.next().unwrap_or("");
-            let path = req_line.next().unwrap_or("/");
-            let body_bytes = &raw_buf[h_end..raw_buf.len().min(h_end + content_len)];
+            let method = req.method.as_str();
+            let path = req.target.as_str();
+            let body_bytes = req.body.as_slice();
 
             let prefix = format!("/v1/groups/{group_srv}/docs/");
             let (status, resp_body) = if path.starts_with("/v1/agents/") && path.ends_with("/keys")
@@ -3322,16 +3176,18 @@ async fn doc_get_and_policy_get_unsafe_raw_roundtrip_empty_whitespace_and_litera
         .map_err(|e| e.to_string())?;
 
     let key_arg = key_file.to_str().unwrap();
+    let hgy_pass = HgyRun::new(dir.path())
+        .env("PATH", "/usr/bin:/bin")
+        .keystore_env(dir.path().join("keystore.json"))
+        .passphrase_file_env(&pass_file)
+        .server_flag(base_url.as_str());
     let run_with_pass = |args: &[&str]| {
-        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"));
-        cmd.env_clear()
-            .env("HOME", dir.path())
-            .env("PATH", "/usr/bin:/bin")
-            .env("HGY_KEYSTORE", dir.path().join("keystore.json"))
-            .env("HGY_PASSPHRASE_FILE", &pass_file)
-            .args(["--server", base_url.as_str()])
-            .args(args);
-        cmd.output()
+        let hgy_pass = hgy_pass.clone();
+        let owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+        async move {
+            let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+            hgy_pass.output(&refs).await
+        }
     };
 
     for (slug, payload, expect_empty_notice) in [

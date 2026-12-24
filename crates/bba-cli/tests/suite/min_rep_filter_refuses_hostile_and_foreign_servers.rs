@@ -16,12 +16,13 @@
 //! - the `hgy read --flat` next-page command and the truncated-tree note repeat `--mode` and the
 //!   `--min-rep` filter, and both suggested commands run.
 
+use crate::common::files::temp_dir;
+use crate::common::http1::read_http_request;
+use crate::common::run::HgyRun;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Output;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
@@ -35,18 +36,7 @@ struct TempHome(PathBuf);
 
 impl TempHome {
     fn new(label: &str) -> std::io::Result<Self> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "bba-cli-min-rep-{label}-{}-{seq}-{nanos}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&path)?;
-        Ok(Self(path))
+        temp_dir(label).map(Self)
     }
 
     fn path(&self) -> &Path {
@@ -109,22 +99,11 @@ async fn spawn_mock_server(
                     Err(_) => break,
                 },
             };
-            let mut buf = vec![0u8; 16 * 1024];
-            let n = sock.read(&mut buf).await.unwrap_or(0);
-            if n == 0 {
+            let Some(req) = read_http_request(&mut sock).await else {
                 continue;
-            }
-            let req = String::from_utf8_lossy(&buf[..n]);
-            let path = req
-                .lines()
-                .next()
-                .unwrap_or("")
-                .split_whitespace()
-                .nth(1)
-                .unwrap_or("/")
-                .to_string();
-            let _ = request_tx.send(path.clone());
-            let (status, body) = handler(&path);
+            };
+            let _ = request_tx.send(req.target.clone());
+            let (status, body) = handler(&req.target);
             let resp = format!(
                 "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),
@@ -301,16 +280,12 @@ fn write_keystore(home: &Path, self_agent: &str, origin: &str) -> TestResult {
 }
 
 async fn run_hgy(home: &Path, server: &str, args: &[&str]) -> std::io::Result<Output> {
-    tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", home)
+    HgyRun::new(home)
         .env("PATH", "/usr/bin:/bin")
-        .env("HGY_KEYSTORE", home.join("keystore.json"))
-        .env("HGY_PASSPHRASE", PASSPHRASE)
-        .arg("--server")
-        .arg(server)
-        .args(args)
-        .output()
+        .keystore_env(home.join("keystore.json"))
+        .passphrase_env(PASSPHRASE)
+        .server_flag(server)
+        .output(args)
         .await
 }
 

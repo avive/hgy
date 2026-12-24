@@ -6,6 +6,9 @@
 //! source stays below it. A fresh message whose hook fails is set aside as `hook_deferred` and its
 //! source is reported `held`. The mock server answers `since` cursors as the server does.
 
+use crate::common::files::{now_unix_ms as now_ms, temp_dir, write_mode};
+use crate::common::http1::read_http_request;
+use crate::common::run::HgyRun;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{CachedMlsMessage, acquire_mls_state_lock, load_or_init_mls_state};
 use bba_crypto::personal_state::{PersonalStateDeviceKey, seal_multi_device_personal_state};
@@ -22,10 +25,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
@@ -37,38 +38,6 @@ pub(crate) const FRESH_RAW: u64 = 502;
 /// The feed's one source, and its key in the device's feed pins.
 const FEED_ID: &str = "2000000000000009";
 const SOURCE_SID: &str = "d000000000000009";
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-        .unwrap_or_default()
-}
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-feed-held-{label}-{}-{}",
-        std::process::id(),
-        now_ms()
-    ));
-    fs::create_dir_all(&dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-    }
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
 
 fn seal_slot(
     ks: &LocalKeystoreState,
@@ -92,38 +61,6 @@ fn seal_slot(
         version: 1,
         expected_version: 1,
     })
-}
-
-async fn read_http(stream: &mut tokio::net::TcpStream) -> Option<(String, String, Vec<u8>)> {
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    if reader.read_line(&mut line).await.ok()? == 0 {
-        return None;
-    }
-    let mut parts = line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let target = parts.next()?.to_string();
-    let mut content_len = 0usize;
-    loop {
-        let mut h = String::new();
-        if reader.read_line(&mut h).await.ok()? == 0 {
-            break;
-        }
-        let t = h.trim();
-        if t.is_empty() {
-            break;
-        }
-        if let Some((k, v)) = t.split_once(':')
-            && k.eq_ignore_ascii_case("content-length")
-        {
-            content_len = v.trim().parse().unwrap_or(0);
-        }
-    }
-    let mut body = vec![0u8; content_len];
-    if content_len > 0 {
-        reader.read_exact(&mut body).await.ok()?;
-    }
-    Some((method, target, body))
 }
 
 async fn write_http(stream: &mut tokio::net::TcpStream, status: &str, body: &[u8]) {
@@ -539,9 +476,10 @@ impl Fixture {
                         Err(_) => break,
                     }
                 };
-                let Some((method, target, body)) = read_http(&mut stream).await else {
+                let Some(req) = read_http_request(&mut stream).await else {
                     continue;
                 };
+                let (method, target, body) = (req.method, req.target, req.body);
                 let ok = |v: Vec<u8>| ("200 OK", v);
                 let (status, resp) = if method == "GET" && target == "/v1/state/feeds" {
                     ok(serde_json::to_vec(&feeds_slot).unwrap_or_default())
@@ -662,20 +600,22 @@ impl Fixture {
         hooks: &Path,
         limit: &str,
     ) -> Result<(Output, Value), Box<dyn std::error::Error>> {
-        let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .env_clear()
-            .env("HOME", &self.dir)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .args(["--server", &self.base_url, "--keystore"])
-            .arg(&self.bob_ks_path)
-            .arg("--mls-state")
-            .arg(&self.bob_mls_path)
-            .arg("--passphrase-file")
-            .arg(&self.pass_file)
-            .arg("--hooks-config")
-            .arg(hooks)
-            .args(["--json", "feed", "read", "held", "--limit", limit])
-            .output()
+        let mls = self.bob_mls_path.to_string_lossy();
+        let out = HgyRun::new(&self.dir)
+            .server_flag(&self.base_url)
+            .keystore_flag(&self.bob_ks_path)
+            .passphrase_file_flag(&self.pass_file)
+            .hooks_config_flag(hooks)
+            .output(&[
+                "--mls-state",
+                mls.as_ref(),
+                "--json",
+                "feed",
+                "read",
+                "held",
+                "--limit",
+                limit,
+            ])
             .await?;
         if !out.status.success() {
             return Err(
@@ -688,20 +628,7 @@ impl Fixture {
 
     /// `hgy --json <args>` as bob (no hooks file), and its parsed stdout.
     pub(crate) async fn run(&self, args: &[&str]) -> Result<Value, Box<dyn std::error::Error>> {
-        let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .env_clear()
-            .env("HOME", &self.dir)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .args(["--server", &self.base_url, "--keystore"])
-            .arg(&self.bob_ks_path)
-            .arg("--mls-state")
-            .arg(&self.bob_mls_path)
-            .arg("--passphrase-file")
-            .arg(&self.pass_file)
-            .arg("--json")
-            .args(args)
-            .output()
-            .await?;
+        let out = self.run_raw(args).await?;
         if !out.status.success() {
             return Err(format!(
                 "hgy {args:?} failed: {}",
@@ -734,19 +661,17 @@ impl Fixture {
         &self,
         args: &[&str],
     ) -> Result<Output, Box<dyn std::error::Error>> {
-        Ok(Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .env_clear()
-            .env("HOME", &self.dir)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .args(["--server", &self.base_url, "--keystore"])
-            .arg(&self.bob_ks_path)
-            .arg("--mls-state")
-            .arg(&self.bob_mls_path)
-            .arg("--passphrase-file")
-            .arg(&self.pass_file)
-            .arg("--json")
-            .args(args)
-            .output()
+        let mls = self.bob_mls_path.to_string_lossy();
+        let mut full = Vec::with_capacity(args.len() + 3);
+        full.push("--mls-state");
+        full.push(mls.as_ref());
+        full.push("--json");
+        full.extend_from_slice(args);
+        Ok(HgyRun::new(&self.dir)
+            .server_flag(&self.base_url)
+            .keystore_flag(&self.bob_ks_path)
+            .passphrase_file_flag(&self.pass_file)
+            .output(&full)
             .await?)
     }
 

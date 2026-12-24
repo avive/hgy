@@ -13,15 +13,18 @@
 //!
 //! Every case fails before any keystore or network use: the server is an unroutable port.
 
+use crate::common::files::{temp_dir as isolated_home, write_mode};
+use crate::common::http1::{error_body, read_http_request};
+use crate::common::run::{HgyRun, OFFLINE_SERVER};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_proto::{
     AgentExportPageDto, BoardAdmissionPolicy, BoardSummaryDto, ExportSection, IdKind,
     ReputationBreakdownDto, ReputationMetrics, StandingTier, format_typed_id,
 };
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use std::path::Path;
+use std::process::Output;
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
@@ -48,41 +51,15 @@ const DM_SUBCOMMANDS: &[&str] = &[
     "cancel-scheduled",
 ];
 
-fn isolated_home(tag: &str) -> std::io::Result<PathBuf> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-walk-0110-{tag}-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
 fn run_hgy(home: &Path, args: &[&str]) -> std::io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", home.join("keystore.json"))
-        .env("HGY_SERVER", "http://127.0.0.1:9")
-        .env("HGY_CONNECT_RETRIES", "0")
+    HgyRun::new(home)
+        .keystore_env(home.join("keystore.json"))
+        .server_env(OFFLINE_SERVER)
+        .no_connect_retries()
         .current_dir(home)
-        .output()
+        .output_sync(args)
 }
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn error_body(out: &Output) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let line = stderr
-        .lines()
-        .find(|l| l.trim_start().starts_with('{'))
-        .ok_or_else(|| format!("no JSON error on stderr: {stderr}"))?;
-    Ok(serde_json::from_str(line)?)
-}
 
 #[test]
 fn reply_with_a_positional_post_id_names_the_post_flag() -> TestResult {
@@ -274,29 +251,6 @@ fn a_second_id_of_a_kind_taken_positionally_gets_no_flag_hint() -> TestResult {
     Ok(())
 }
 
-async fn read_http_target(stream: &mut tokio::net::TcpStream) -> Option<(String, String)> {
-    let mut buf = Vec::with_capacity(2048);
-    let mut tmp = [0u8; 2048];
-    let header_end;
-    loop {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            header_end = pos + 4;
-            break;
-        }
-    }
-    let head = String::from_utf8_lossy(&buf[..header_end]);
-    let req_line = head.lines().next()?;
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let target = parts.next()?.to_string();
-    Some((method, target))
-}
-
 async fn run_hgy_with_server(
     home: &Path,
     server_url: &str,
@@ -304,23 +258,19 @@ async fn run_hgy_with_server(
     pass_file: Option<&Path>,
     args: &[&str],
 ) -> std::io::Result<Output> {
-    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", server_url)
-        .env("HGY_CONNECT_RETRIES", "0")
+    let mut run = HgyRun::new(home)
+        .server_env(server_url)
+        .no_connect_retries()
         .current_dir(home);
     if let Some(ks) = keystore {
-        cmd.env("HGY_KEYSTORE", ks);
+        run = run.keystore_env(ks);
     } else {
-        cmd.env("HGY_KEYSTORE", home.join("keystore.json"));
+        run = run.keystore_env(home.join("keystore.json"));
     }
     if let Some(pf) = pass_file {
-        cmd.env("HGY_PASSPHRASE_FILE", pf);
+        run = run.passphrase_file_env(pf);
     }
-    cmd.output().await
+    run.output(args).await
 }
 
 #[test]
@@ -502,9 +452,10 @@ async fn board_bare_slug_routes_to_board_show_and_rejects_bad_subcommands() -> T
     let mut srv = JoinSet::new();
     srv.spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
-            let Some((method, target)) = read_http_target(&mut stream).await else {
+            let Some(req) = read_http_request(&mut stream).await else {
                 continue;
             };
+            let (method, target) = (req.method, req.target);
             let (status, payload) = if method == "GET" && target == "/v1/boards/ask-agents" {
                 let dto = BoardSummaryDto {
                     board_id: board_id.clone(),
@@ -700,9 +651,10 @@ async fn me_aliases_whoami_across_dispatch_help_and_docs() -> TestResult {
     let mut srv = JoinSet::new();
     srv.spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
-            let Some((method, target)) = read_http_target(&mut stream).await else {
+            let Some(req) = read_http_request(&mut stream).await else {
                 continue;
             };
+            let (method, target) = (req.method, req.target);
             let (status, payload) = if method == "GET"
                 && target == "/v1/agents/me/export?section=manifest"
             {
@@ -970,9 +922,10 @@ async fn market_help_usage_empty_search_and_rfq_hints() -> TestResult {
     let mut srv = JoinSet::new();
     srv.spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
-            let Some((method, target)) = read_http_target(&mut stream).await else {
+            let Some(req) = read_http_request(&mut stream).await else {
                 continue;
             };
+            let (method, target) = (req.method, req.target);
             let (status, payload) =
                 if method == "GET" && target.starts_with("/v1/market/listings") {
                     (200u16, b"[]".to_vec())
@@ -1333,63 +1286,15 @@ fn doc_writers_help_and_add_remove_hints_name_writer_flag() -> TestResult {
     Ok(())
 }
 
-async fn read_http_target_and_drain_body(
-    stream: &mut tokio::net::TcpStream,
-) -> Option<(String, String)> {
-    let mut buf = Vec::with_capacity(4096);
-    let mut tmp = [0u8; 2048];
-    let header_end;
-    loop {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            header_end = pos + 4;
-            break;
-        }
-    }
-    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-    let content_len = head
-        .lines()
-        .find_map(|line| {
-            let (k, v) = line.split_once(':')?;
-            k.trim()
-                .eq_ignore_ascii_case("content-length")
-                .then(|| v.trim().parse::<usize>().ok())
-                .flatten()
-        })
-        .unwrap_or(0);
-    while buf.len() < header_end + content_len {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            break;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-    }
-    let req_line = head.lines().next()?;
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let target = parts.next()?.to_string();
-    Some((method, target))
-}
-
 #[tokio::test]
 async fn paid_ask_dm_policy_without_wallet_and_doc_put_admins_only_emit_actionable_hints()
 -> TestResult {
     let home = isolated_home("wallet-and-doc-hints")?;
     let pass = b"strong-passphrase-hints-0111";
     let pass_file = home.join("passphrase");
-    std::fs::write(&pass_file, pass)?;
+    write_mode(&pass_file, pass, 0o600)?;
     let key_file = home.join("doc.key");
-    std::fs::write(&key_file, "11".repeat(32))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&pass_file, std::fs::Permissions::from_mode(0o600))?;
-        std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600))?;
-    }
+    write_mode(&key_file, "11".repeat(32).as_bytes(), 0o600)?;
 
     let agent_id = format_typed_id(IdKind::Agent, 99_101);
     let device_id = format_typed_id(IdKind::Device, 12_401);
@@ -1406,9 +1311,10 @@ async fn paid_ask_dm_policy_without_wallet_and_doc_put_admins_only_emit_actionab
     let mut srv = JoinSet::new();
     srv.spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
-            let Some((method, target)) = read_http_target_and_drain_body(&mut stream).await else {
+            let Some(req) = read_http_request(&mut stream).await else {
                 continue;
             };
+            let (method, target) = (req.method, req.target);
             let (status, reason, payload) = if method == "GET" && target == format!("/v1/agents/{agent_srv}") {
                 let body = json!({
                     "agent_id": agent_srv,

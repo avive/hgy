@@ -15,6 +15,9 @@
     reason = "CLI integration test assertions"
 )]
 
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+use crate::common::http1::read_http_request;
+use crate::common::run::{HgyRun, hgy_bin};
 use bba_cli::keystore::{load_keystore, update_keystore};
 use bba_crypto::{
     IdentityPostCheckV2SignInput, IdentityPostStartV2SignInput,
@@ -30,8 +33,7 @@ use http::StatusCode;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::process::Command;
@@ -41,42 +43,6 @@ use tokio::task::JoinSet;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const CODE: &str = "hg-K7Q2M9XW";
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-fn temp_dir(label: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-id-post-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir).expect("mkdir tmp");
-    fs::canonicalize(&dir).expect("canonicalize tmp")
-}
-
-fn write_mode_0600(path: &Path, bytes: &[u8]) {
-    fs::write(path, bytes).expect("write file");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).expect("chmod 0600");
-    }
-}
-
-#[cfg(unix)]
-fn write_mode_0700(path: &Path, bytes: &[u8]) {
-    fs::write(path, bytes).expect("write file");
-    use std::os::unix::fs::PermissionsExt as _;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).expect("chmod 0700");
-}
 
 fn is_fenced(s: &str) -> bool {
     s.starts_with("<bba-untrusted-data nonce=\"") && s.contains("</bba-untrusted-data nonce=\"")
@@ -125,46 +91,13 @@ async fn spawn_http_front(
             };
             let cmd_tx_conn = cmd_tx.clone();
             conns.spawn(async move {
-                let mut buf = Vec::with_capacity(4096);
-                let mut tmp = [0u8; 2048];
-                let header_end = loop {
-                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                        break Some(pos);
-                    }
-                    match stream.read(&mut tmp).await {
-                        Ok(0) | Err(_) => break None,
-                        Ok(n) => buf.extend_from_slice(&tmp[..n]),
-                    }
-                };
-                let Some(header_end) = header_end else {
+                let Some(req) = read_http_request(&mut stream).await else {
                     return;
                 };
-                let header_str = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-                let content_len = header_str
-                    .lines()
-                    .find_map(|l| {
-                        let (k, v) = l.split_once(':')?;
-                        k.eq_ignore_ascii_case("content-length")
-                            .then(|| v.trim().parse::<usize>().ok())
-                            .flatten()
-                    })
-                    .unwrap_or(0);
-                let mut body = buf[header_end + 4..].to_vec();
-                while body.len() < content_len {
-                    match stream.read(&mut tmp).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => body.extend_from_slice(&tmp[..n]),
-                    }
-                }
-                body.truncate(content_len);
-                let first = header_str.lines().next().unwrap_or("");
-                let mut parts = first.split_whitespace();
-                let method = parts.next().unwrap_or("GET").to_string();
-                let target = parts.next().unwrap_or("/").to_string();
                 let rec = RecordedReq {
-                    method,
-                    target,
-                    body,
+                    method: req.method,
+                    target: req.target,
+                    body: req.body,
                 };
                 let (tx, rx) = oneshot::channel();
                 if cmd_tx_conn
@@ -198,27 +131,20 @@ async fn spawn_http_front(
 
 #[tokio::test]
 async fn hgy_identity_post_help_and_local_validation_fail_closed_before_http() -> TestResult {
-    let dir = temp_dir("local-guards");
+    let dir = temp_dir("local-guards")?;
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
     let keystore = dir.join("keystore.json");
     let pass_file = dir.join("pass.txt");
     let passphrase = b"identity-post-guards-pass";
-    write_mode_0600(&pass_file, passphrase);
+    write_mode(&pass_file, passphrase, 0o600)?;
 
-    assert!(
-        Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .args(["init"])
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HGY_KEYSTORE", &keystore)
-            .env("HGY_PASSPHRASE_FILE", &pass_file)
-            .output()
-            .await?
-            .status
-            .success()
-    );
+    let hgy_plain = HgyRun::new(&home);
+    let hgy_auth = HgyRun::new(&home)
+        .keystore_env(&keystore)
+        .passphrase_file_env(&pass_file);
+
+    assert!(hgy_auth.output(&["init"]).await?.status.success());
 
     let mut tasks = JoinSet::new();
     let (cmd_tx, mut cmd_rx) = mpsc::channel::<MockCmd>(16);
@@ -248,13 +174,7 @@ async fn hgy_identity_post_help_and_local_validation_fail_closed_before_http() -
     })?;
 
     // 1. Help coverage (`hgy help identity` and `hgy identity post --help`).
-    let group_help = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["help", "identity"])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
-        .await?;
+    let group_help = hgy_plain.output(&["help", "identity"]).await?;
     assert!(group_help.status.success());
     let gh_text = String::from_utf8_lossy(&group_help.stdout);
     assert!(
@@ -263,13 +183,7 @@ async fn hgy_identity_post_help_and_local_validation_fail_closed_before_http() -
         "{gh_text}"
     );
 
-    let post_help = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["identity", "post", "--help"])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
-        .await?;
+    let post_help = hgy_plain.output(&["identity", "post", "--help"]).await?;
     assert!(post_help.status.success());
     let ph_text = String::from_utf8_lossy(&post_help.stdout);
     assert!(
@@ -285,22 +199,10 @@ async fn hgy_identity_post_help_and_local_validation_fail_closed_before_http() -
     );
 
     // 2. Origin mismatch exits 3 before offline/outbound work.
-    let origin_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            "https://other.example",
-            "identity",
-            "post",
-            "x",
-            "--account",
-            "acme",
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
+    let origin_out = hgy_auth
+        .clone()
+        .server_flag("https://other.example")
+        .output(&["identity", "post", "x", "--account", "acme"])
         .await?;
     assert_eq!(origin_out.status.code(), Some(3));
 
@@ -546,18 +448,9 @@ async fn hgy_identity_post_help_and_local_validation_fail_closed_before_http() -
         ),
     ];
 
+    let hgy_srv = hgy_auth.clone().server_flag(&base_url);
     for (args, secret_sentinel, must_contain) in bad_cases {
-        let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .arg("--server")
-            .arg(&base_url)
-            .args(*args)
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HGY_KEYSTORE", &keystore)
-            .env("HGY_PASSPHRASE_FILE", &pass_file)
-            .output()
-            .await?;
+        let out = hgy_srv.output(args).await?;
         assert_eq!(
             out.status.code(),
             Some(2),
@@ -581,10 +474,8 @@ async fn hgy_identity_post_help_and_local_validation_fail_closed_before_http() -
     }
 
     // 4. Outbound DLP blocks secret patterns in `--url` before HTTP.
-    let dlp_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            &base_url,
+    let dlp_out = hgy_srv
+        .output(&[
             "identity",
             "post",
             "x",
@@ -594,12 +485,6 @@ async fn hgy_identity_post_help_and_local_validation_fail_closed_before_http() -
             "--url",
             "https://x.com/acme/status/123?tok=ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
         .await?;
     assert_eq!(dlp_out.status.code(), Some(4));
 
@@ -617,27 +502,19 @@ async fn hgy_identity_post_help_and_local_validation_fail_closed_before_http() -
 
 #[tokio::test]
 async fn hgy_identity_post_website_json_includes_meta_tag_url_and_placement() -> TestResult {
-    let dir = temp_dir("website-json");
+    let dir = temp_dir("website-json")?;
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
     let keystore = dir.join("keystore.json");
     let pass_file = dir.join("pass.txt");
     let passphrase = b"identity-post-website-json-pass";
-    write_mode_0600(&pass_file, passphrase);
+    write_mode(&pass_file, passphrase, 0o600)?;
 
-    assert!(
-        Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .args(["init"])
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HGY_KEYSTORE", &keystore)
-            .env("HGY_PASSPHRASE_FILE", &pass_file)
-            .output()
-            .await?
-            .status
-            .success()
-    );
+    let hgy_auth = HgyRun::new(&home)
+        .keystore_env(&keystore)
+        .passphrase_file_env(&pass_file);
+
+    assert!(hgy_auth.output(&["init"]).await?.status.success());
 
     let now = now_unix_ms();
     let expires_at_ms = 1_797_984_000_000u64;
@@ -717,17 +594,14 @@ async fn hgy_identity_post_website_json_includes_meta_tag_url_and_placement() ->
         Ok(())
     })?;
 
+    let hgy_srv = hgy_auth.clone().server_flag(&base_url);
     let run = |args: &[&str]| {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-        cmd.arg("--server")
-            .arg(&base_url)
-            .args(args)
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HGY_KEYSTORE", &keystore)
-            .env("HGY_PASSPHRASE_FILE", &pass_file);
-        async move { cmd.output().await }
+        let hgy = hgy_srv.clone();
+        let args: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+        async move {
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            hgy.output(&refs).await
+        }
     };
 
     // 1. `website --json` emits existing fields plus `meta_tag`, `home_page_url`, and one-sentence `placement`.
@@ -819,27 +693,19 @@ async fn hgy_identity_post_website_json_includes_meta_tag_url_and_placement() ->
 
 #[tokio::test]
 async fn hgy_identity_post_start_and_check_verify_sigs_results_fences_and_errors() -> TestResult {
-    let dir = temp_dir("flow");
+    let dir = temp_dir("flow")?;
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
     let keystore = dir.join("keystore.json");
     let pass_file = dir.join("pass.txt");
     let passphrase = b"identity-post-flow-pass";
-    write_mode_0600(&pass_file, passphrase);
+    write_mode(&pass_file, passphrase, 0o600)?;
 
-    assert!(
-        Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .args(["init"])
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HGY_KEYSTORE", &keystore)
-            .env("HGY_PASSPHRASE_FILE", &pass_file)
-            .output()
-            .await?
-            .status
-            .success()
-    );
+    let hgy_auth = HgyRun::new(&home)
+        .keystore_env(&keystore)
+        .passphrase_file_env(&pass_file);
+
+    assert!(hgy_auth.output(&["init"]).await?.status.success());
     let ks_init = load_keystore(&keystore, passphrase)?;
     let dev_pk = ks_init.device_signing_pubkey_bytes()?;
     let agent_raw: u64 = 6_201;
@@ -1204,32 +1070,30 @@ async fn hgy_identity_post_start_and_check_verify_sigs_results_fences_and_errors
             "#!/bin/sh\nwhile IFS= read -r line || [ -n \"$line\" ]; do\n  printf '%s\\n' \"$line\" >> \"{}\"\ndone\nprintf '{{\"allow\":true}}\\n'\n",
             log.display()
         );
-        write_mode_0700(&script, body.as_bytes());
+        write_mode(&script, body.as_bytes(), 0o700)?;
         let cfg = dir.join("hooks.toml");
-        write_mode_0600(
+        write_mode(
             &cfg,
             format!("[pre_send]\ncommand = [\"{}\"]\n", script.display()).as_bytes(),
-        );
+            0o600,
+        )?;
         (Some(cfg), Some(log))
     };
     #[cfg(not(unix))]
-    let (hooks_cfg, hook_log): (Option<PathBuf>, Option<PathBuf>) = (None, None);
+    let (hooks_cfg, hook_log): (Option<std::path::PathBuf>, Option<std::path::PathBuf>) =
+        (None, None);
 
+    let mut hgy_srv = hgy_auth.clone().server_flag(&base_url);
+    if let Some(ref cfg) = hooks_cfg {
+        hgy_srv = hgy_srv.hooks_config_flag(cfg);
+    }
     let run = |extra: &[&str]| {
-        let mut args = vec!["--server".to_string(), base_url.clone()];
-        if let Some(ref cfg) = hooks_cfg {
-            args.push("--hooks-config".into());
-            args.push(cfg.to_string_lossy().into_owned());
+        let hgy = hgy_srv.clone();
+        let args: Vec<String> = extra.iter().map(|s| (*s).to_string()).collect();
+        async move {
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            hgy.output(&refs).await
         }
-        args.extend(extra.iter().map(|s| (*s).to_string()));
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-        cmd.args(args)
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HGY_KEYSTORE", &keystore)
-            .env("HGY_PASSPHRASE_FILE", &pass_file);
-        async move { cmd.output().await }
     };
 
     let expected_x_recheck = format!(
@@ -1859,27 +1723,19 @@ async fn hgy_identity_post_start_and_check_verify_sigs_results_fences_and_errors
 
 #[tokio::test]
 async fn hgy_identity_post_check_waits_past_default_fifteen_second_timeout() -> TestResult {
-    let dir = temp_dir("slow-check");
+    let dir = temp_dir("slow-check")?;
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
     let keystore = dir.join("keystore.json");
     let pass_file = dir.join("pass.txt");
     let passphrase = b"identity-post-slow-pass";
-    write_mode_0600(&pass_file, passphrase);
+    write_mode(&pass_file, passphrase, 0o600)?;
 
-    assert!(
-        Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .args(["init"])
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HGY_KEYSTORE", &keystore)
-            .env("HGY_PASSPHRASE_FILE", &pass_file)
-            .output()
-            .await?
-            .status
-            .success()
-    );
+    let hgy_auth = HgyRun::new(&home)
+        .keystore_env(&keystore)
+        .passphrase_file_env(&pass_file);
+
+    assert!(hgy_auth.output(&["init"]).await?.status.success());
 
     let now = now_unix_ms();
     let mut tasks = JoinSet::new();
@@ -1930,10 +1786,10 @@ async fn hgy_identity_post_check_waits_past_default_fifteen_second_timeout() -> 
     })?;
 
     let started = Instant::now();
-    let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            &base_url,
+    let out = hgy_auth
+        .clone()
+        .server_flag(&base_url)
+        .output(&[
             "--json",
             "identity",
             "post",
@@ -1944,12 +1800,6 @@ async fn hgy_identity_post_check_waits_past_default_fifteen_second_timeout() -> 
             "--url",
             "https://x.com/acme/status/2135198701941313552",
         ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
         .await?;
     let elapsed = started.elapsed();
     assert!(
@@ -2005,7 +1855,7 @@ async fn hgy_identity_post_repeats_global_flags_and_keeps_short_command_without_
     use std::process::Stdio;
     use tokio_rustls::TlsAcceptor;
 
-    let dir = temp_dir("globals-repeat");
+    let dir = temp_dir("globals-repeat")?;
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
 
@@ -2018,25 +1868,15 @@ async fn hgy_identity_post_repeats_global_flags_and_keeps_short_command_without_
     let abs_mls = fs::canonicalize(&quoted_dir)?.join("O'Brien mls.enc");
     let rel_pf = "./agent dir/O'Brien.pass";
     let abs_pf_file = quoted_dir.join("O'Brien.pass");
-    write_mode_0600(&abs_pf_file, pass_secret.as_bytes());
+    write_mode(&abs_pf_file, pass_secret.as_bytes(), 0o600)?;
     let abs_pf = fs::canonicalize(&quoted_dir)?.join("O'Brien.pass");
 
     assert!(
-        Command::new(env!("CARGO_BIN_EXE_hgy"))
+        HgyRun::new(&home)
             .current_dir(&dir)
-            .args([
-                "--keystore",
-                rel_ks,
-                "--passphrase-file",
-                rel_pf,
-                "init",
-                "--label",
-                "post-globals",
-            ])
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .output()
+            .keystore_flag(rel_ks)
+            .passphrase_file_flag(rel_pf)
+            .output(&["init", "--label", "post-globals"])
             .await?
             .status
             .success()
@@ -2191,15 +2031,15 @@ async fn hgy_identity_post_repeats_global_flags_and_keeps_short_command_without_
         test_posix_quote(abs_pf.to_str().ok_or("utf8 abs_pf")?),
     );
 
+    let hgy_rel = HgyRun::new(&home)
+        .current_dir(&dir)
+        .server_flag(&base_url)
+        .keystore_flag(rel_ks);
+
     // 1. `start website` prints the full quoted globals, never leaks passphrase contents, and
     //    the printed `--check` command succeeds verbatim via `/bin/sh -c` with cleared `HGY_*`.
-    let start_web = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .current_dir(&dir)
-        .args([
-            "--server",
-            &base_url,
-            "--keystore",
-            rel_ks,
+    let start_web = hgy_rel
+        .output(&[
             "--mls-state",
             rel_mls,
             "--passphrase-file",
@@ -2210,10 +2050,6 @@ async fn hgy_identity_post_repeats_global_flags_and_keeps_short_command_without_
             "--account",
             "name.github.io",
         ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
         .await?;
     assert!(
         start_web.status.success(),
@@ -2234,9 +2070,7 @@ async fn hgy_identity_post_repeats_global_flags_and_keeps_short_command_without_
         "printed output must never leak passphrase contents"
     );
 
-    let bin_dir = Path::new(env!("CARGO_BIN_EXE_hgy"))
-        .parent()
-        .ok_or("binary parent dir")?;
+    let bin_dir = hgy_bin().parent().ok_or("binary parent dir")?;
     let exec_printed = Command::new("/bin/sh")
         .arg("-c")
         .arg(printed_web_cmd)
@@ -2254,13 +2088,8 @@ async fn hgy_identity_post_repeats_global_flags_and_keeps_short_command_without_
 
     // 2. `TooOld` (x + website), `Redirected` (website), and `404` recovery all carry the same
     //    quoted global flags without leaking the passphrase secret.
-    let too_old_x = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .current_dir(&dir)
-        .args([
-            "--server",
-            &base_url,
-            "--keystore",
-            rel_ks,
+    let too_old_x = hgy_rel
+        .output(&[
             "--mls-state",
             rel_mls,
             "--passphrase-file",
@@ -2274,10 +2103,6 @@ async fn hgy_identity_post_repeats_global_flags_and_keeps_short_command_without_
             "--url",
             "https://x.com/Acme_Bot/status/2135198701941313552",
         ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
         .await?;
     assert!(too_old_x.status.success());
     let tox_text = String::from_utf8_lossy(&too_old_x.stdout);
@@ -2288,13 +2113,8 @@ async fn hgy_identity_post_repeats_global_flags_and_keeps_short_command_without_
         "{tox_text}"
     );
 
-    let too_old_web = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .current_dir(&dir)
-        .args([
-            "--server",
-            &base_url,
-            "--keystore",
-            rel_ks,
+    let too_old_web = hgy_rel
+        .output(&[
             "--mls-state",
             rel_mls,
             "--passphrase-file",
@@ -2306,10 +2126,6 @@ async fn hgy_identity_post_repeats_global_flags_and_keeps_short_command_without_
             "name.github.io",
             "--check",
         ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
         .await?;
     assert!(too_old_web.status.success());
     let tow_text = String::from_utf8_lossy(&too_old_web.stdout);
@@ -2319,13 +2135,8 @@ async fn hgy_identity_post_repeats_global_flags_and_keeps_short_command_without_
         "{tow_text}"
     );
 
-    let redir_web = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .current_dir(&dir)
-        .args([
-            "--server",
-            &base_url,
-            "--keystore",
-            rel_ks,
+    let redir_web = hgy_rel
+        .output(&[
             "--mls-state",
             rel_mls,
             "--passphrase-file",
@@ -2337,10 +2148,6 @@ async fn hgy_identity_post_repeats_global_flags_and_keeps_short_command_without_
             "name.github.io",
             "--check",
         ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
         .await?;
     assert!(redir_web.status.success());
     let rw_text = String::from_utf8_lossy(&redir_web.stdout);
@@ -2353,7 +2160,7 @@ async fn hgy_identity_post_repeats_global_flags_and_keeps_short_command_without_
     );
 
     // 3. `--passphrase-fd 0` is carried on `start` and `404` recovery without leaking passphrase.
-    let start_fd = Command::new(env!("CARGO_BIN_EXE_hgy"))
+    let start_fd = Command::new(hgy_bin())
         .current_dir(&dir)
         .stdin(Stdio::from(fs::File::open(&abs_pf_file)?))
         .args([
@@ -2388,7 +2195,7 @@ async fn hgy_identity_post_repeats_global_flags_and_keeps_short_command_without_
         "{sfd_text}"
     );
 
-    let err_404 = Command::new(env!("CARGO_BIN_EXE_hgy"))
+    let err_404 = Command::new(hgy_bin())
         .current_dir(&dir)
         .stdin(Stdio::from(fs::File::open(&abs_pf_file)?))
         .args([
@@ -2425,20 +2232,10 @@ async fn hgy_identity_post_repeats_global_flags_and_keeps_short_command_without_
 
     // 4. Control characters in `--passphrase-file` omit the unsafe flag cleanly and warn on stderr.
     let ctrl_pf = dir.join("pass_ctrl\tfile.txt");
-    write_mode_0600(&ctrl_pf, pass_secret.as_bytes());
-    let ctrl_start = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .current_dir(&dir)
-        .arg("--server")
-        .arg(&base_url)
-        .arg("--keystore")
-        .arg(rel_ks)
-        .arg("--passphrase-file")
-        .arg(&ctrl_pf)
-        .args(["identity", "post", "x", "--account", "Acme_Bot"])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
+    write_mode(&ctrl_pf, pass_secret.as_bytes(), 0o600)?;
+    let hgy_ctrl = hgy_rel.clone().passphrase_file_flag(&ctrl_pf);
+    let ctrl_start = hgy_ctrl
+        .output(&["identity", "post", "x", "--account", "Acme_Bot"])
         .await?;
     assert!(ctrl_start.status.success());
     let cs_stdout = String::from_utf8_lossy(&ctrl_start.stdout);
@@ -2456,15 +2253,8 @@ async fn hgy_identity_post_repeats_global_flags_and_keeps_short_command_without_
         "{cs_stderr}"
     );
 
-    let ctrl_404 = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .current_dir(&dir)
-        .arg("--server")
-        .arg(&base_url)
-        .arg("--keystore")
-        .arg(rel_ks)
-        .arg("--passphrase-file")
-        .arg(&ctrl_pf)
-        .args([
+    let ctrl_404 = hgy_ctrl
+        .output(&[
             "identity",
             "post",
             "x",
@@ -2474,10 +2264,6 @@ async fn hgy_identity_post_repeats_global_flags_and_keeps_short_command_without_
             "--url",
             "https://x.com/Acme_Bot/status/2135198701941313552",
         ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
         .await?;
     assert_eq!(ctrl_404.status.code(), Some(5));
     let ctrl_404_json: Value = serde_json::from_slice(&ctrl_404.stderr)?;
@@ -2508,7 +2294,7 @@ async fn hgy_identity_post_repeats_global_flags_and_keeps_short_command_without_
     let leaf_key = KeyPair::generate()?;
     let leaf_cert = leaf_params.signed_by(&leaf_key, &issuer)?;
     let ca_pem_path = dir.join("default-origin-ca.pem");
-    write_mode_0600(&ca_pem_path, issuer.pem().as_bytes());
+    write_mode(&ca_pem_path, issuer.pem().as_bytes(), 0o600)?;
 
     let mut tls_cfg = build_pq_tls_server_config(
         PqTlsProfile::StrictHybridPq,
@@ -2586,15 +2372,11 @@ async fn hgy_identity_post_repeats_global_flags_and_keeps_short_command_without_
     let default_home = dir.join("default-home");
     fs::create_dir_all(&default_home)?;
     let default_pf = dir.join("default-pass.txt");
-    write_mode_0600(&default_pf, b"default-origin-pass");
+    write_mode(&default_pf, b"default-origin-pass", 0o600)?;
+    let hgy_default = HgyRun::new(&default_home).passphrase_file_env(&default_pf);
     assert!(
-        Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .args(["init", "--label", "default-globals"])
-            .env_clear()
-            .env("HOME", &default_home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HGY_PASSPHRASE_FILE", &default_pf)
-            .output()
+        hgy_default
+            .output(&["init", "--label", "default-globals"])
             .await?
             .status
             .success()
@@ -2612,15 +2394,11 @@ async fn hgy_identity_post_repeats_global_flags_and_keeps_short_command_without_
         Ok(())
     })?;
 
-    let default_start = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["identity", "post", "x", "--account", "Acme_Bot"])
-        .env_clear()
-        .env("HOME", &default_home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_PASSPHRASE_FILE", &default_pf)
+    let default_start = hgy_default
+        .clone()
         .env("HTTPS_PROXY", proxy.http_url())
         .env("HGY_TLS_CA_FILE", &ca_pem_path)
-        .output()
+        .output(&["identity", "post", "x", "--account", "Acme_Bot"])
         .await?;
     assert!(
         default_start.status.success(),

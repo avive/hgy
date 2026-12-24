@@ -4,14 +4,16 @@
 //! hostile server values (newlines, forged `key=value`, look-alike tags) to `[unsafe_id]` /
 //! `[unsafe_slug]` / `[unsafe_ident]` without emitting extra lines or broken command hints.
 
+use crate::common::files::{temp_dir, write_mode};
+use crate::common::http1::read_http_request;
+use crate::common::run::HgyRun;
 use bba_proto::{IdKind, format_typed_id};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
@@ -22,18 +24,7 @@ struct TempHome(PathBuf);
 
 impl TempHome {
     fn new(label: &str) -> std::io::Result<Self> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "bba-cli-row17-writes-{label}-{}-{seq}-{nanos}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&path)?;
-        Ok(Self(path))
+        temp_dir(label).map(Self)
     }
 
     fn path(&self) -> &Path {
@@ -78,35 +69,11 @@ async fn spawn_mock_server(
                     Err(_) => break,
                 },
             };
-            let mut reader = BufReader::new(&mut sock);
-            let mut req_line = String::new();
-            if reader.read_line(&mut req_line).await.unwrap_or(0) == 0 {
+            let Some(req) = read_http_request(&mut sock).await else {
                 continue;
-            }
-            let mut parts = req_line.split_whitespace();
-            let method = parts.next().unwrap_or("GET").to_string();
-            let path = parts.next().unwrap_or("/").to_string();
-            let mut content_len = 0usize;
-            loop {
-                let mut hdr = String::new();
-                if reader.read_line(&mut hdr).await.unwrap_or(0) == 0
-                    || hdr == "\r\n"
-                    || hdr == "\n"
-                {
-                    break;
-                }
-                if let Some((name, val)) = hdr.split_once(':')
-                    && name.trim().eq_ignore_ascii_case("content-length")
-                {
-                    content_len = val.trim().parse().unwrap_or(0);
-                }
-            }
-            if content_len > 0 {
-                let mut body_buf = vec![0u8; content_len];
-                let _ = reader.read_exact(&mut body_buf).await;
-            }
-            let path_no_query = path.split('?').next().unwrap_or(&path);
-            let (status, body) = handler(&method, path_no_query);
+            };
+            let path_no_query = req.target.split('?').next().unwrap_or(&req.target);
+            let (status, body) = handler(&req.method, path_no_query);
             let reason = match status {
                 200 => "OK",
                 201 => "Created",
@@ -129,14 +96,11 @@ async fn spawn_mock_server(
 }
 
 async fn run_hgy(home: &Path, pass_file: &Path, args: &[&str]) -> std::io::Result<Output> {
-    tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", home)
+    HgyRun::new(home)
         .env("PATH", "/usr/bin:/bin")
-        .env("HGY_KEYSTORE", home.join("keystore.json"))
-        .env("HGY_PASSPHRASE_FILE", pass_file)
-        .args(args)
-        .output()
+        .keystore_env(home.join("keystore.json"))
+        .passphrase_file_env(pass_file)
+        .output(args)
         .await
 }
 
@@ -146,12 +110,7 @@ async fn plain_text_write_confirmations_validate_server_tokens_and_block_injecti
     let dir = TempHome::new("matrix")?;
     let pass = b"row17-writes-passphrase";
     let pass_file = dir.path().join("pass.txt");
-    std::fs::write(&pass_file, pass)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&pass_file, std::fs::Permissions::from_mode(0o600))?;
-    }
+    write_mode(&pass_file, pass, 0o600)?;
 
     let self_id = format_typed_id(IdKind::Agent, 75_001);
     let peer_id = format_typed_id(IdKind::Agent, 75_002);

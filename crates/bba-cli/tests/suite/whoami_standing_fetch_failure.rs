@@ -6,16 +6,18 @@
 //! response text, while preserving `NonceFence` composition invariants, exit codes, and the
 //! `--json` error envelope contract.
 
+use crate::common::files::{temp_dir, write_mode};
+use crate::common::http1::read_http_request;
+use crate::common::run::HgyRun;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_proto::{IdKind, format_typed_id};
 use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use std::path::Path;
+use std::process::Output;
+use std::time::Duration;
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
@@ -35,32 +37,6 @@ enum MockExportMode {
     Challenge401Unauthorized,
 }
 
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-whoami-fail-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
 async fn run_hgy(
     home: &Path,
     server_url: &str,
@@ -68,18 +44,16 @@ async fn run_hgy(
     pass_file: &Path,
     args: &[&str],
 ) -> std::io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_CONNECT_RETRIES", "0")
-        .env("HGY_SERVER", server_url)
-        .env("HGY_KEYSTORE", keystore)
-        .env("HGY_PASSPHRASE_FILE", pass_file)
-        .arg("--non-interactive")
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
+    let mut full = Vec::with_capacity(args.len() + 1);
+    full.push("--non-interactive");
+    full.extend_from_slice(args);
+    HgyRun::new(home)
+        .no_connect_retries()
+        .server_env(server_url)
+        .keystore_env(keystore)
+        .passphrase_file_env(pass_file)
+        .stdin_null()
+        .output(&full)
         .await
 }
 
@@ -139,18 +113,6 @@ fn parse_single_stderr_json(stderr: &[u8]) -> Result<Value, String> {
         .map_err(|e| format!("stderr line is not valid JSON ({e}): {}", lines[0]))
 }
 
-async fn read_http_head(stream: &mut tokio::net::TcpStream) -> String {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
-    while !buf.windows(4).any(|w| w == b"\r\n\r\n") && buf.len() < 65_536 {
-        match stream.read(&mut chunk).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
-        }
-    }
-    String::from_utf8_lossy(&buf).into_owned()
-}
-
 async fn spawn_mode_mock_server(
     tasks: &mut JoinSet<()>,
     mode_rx: watch::Receiver<MockExportMode>,
@@ -160,12 +122,10 @@ async fn spawn_mode_mock_server(
     let url = format!("http://{}", listener.local_addr()?);
     tasks.spawn(async move {
         while let Ok((mut sock, _)) = listener.accept().await {
-            let head = read_http_head(&mut sock).await;
-            let target = head
-                .lines()
-                .next()
-                .and_then(|l| l.split_whitespace().nth(1))
-                .unwrap_or("/");
+            let Some(req) = read_http_request(&mut sock).await else {
+                continue;
+            };
+            let target = req.target;
             let mode = mode_rx.borrow().clone();
             let (status_line, content_type, body) = match mode {
                 MockExportMode::Api500Json => (
@@ -555,7 +515,7 @@ async fn whoami_fetch_timeout_prints_local_identity_and_error_without_raw_dump()
         let mut hold_tasks = JoinSet::new();
         while let Ok((mut sock, _)) = listener.accept().await {
             hold_tasks.spawn(async move {
-                let _ = read_http_head(&mut sock).await;
+                let _ = read_http_request(&mut sock).await;
                 tokio::time::sleep(Duration::from_secs(30)).await;
             });
         }

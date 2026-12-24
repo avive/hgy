@@ -8,15 +8,16 @@
 //!    fence tags are replaced inline with `[unsafe_*]` placeholders and emitted on dedicated
 //!    `Label: value` lines inside the single outer fence with look-alike tags neutralized.
 
+use crate::common::files::{temp_dir, write_mode};
+use crate::common::http1::read_http_request;
+use crate::common::run::HgyRun;
 use bba_proto::{
     CommunityInsightsDto, GroupPinItemDto, GroupPinsResponseDto, GroupRemovalEntryDto,
     GroupRemovalsPageDto, IdKind, InsightsWindowDto, MedianRangeDto, format_typed_id,
 };
 use std::path::{Path, PathBuf};
 use std::process::Output;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
@@ -27,18 +28,7 @@ struct TempHome(PathBuf);
 
 impl TempHome {
     fn new(label: &str) -> std::io::Result<Self> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "bba-cli-row17-reads-{label}-{}-{seq}-{nanos}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&path)?;
-        Ok(Self(path))
+        temp_dir(label).map(Self)
     }
 
     fn path(&self) -> &Path {
@@ -83,18 +73,10 @@ async fn spawn_mock_server(
                     Err(_) => break,
                 },
             };
-            let mut buf = vec![0u8; 16 * 1024];
-            let n = sock.read(&mut buf).await.unwrap_or(0);
-            if n == 0 {
+            let Some(req) = read_http_request(&mut sock).await else {
                 continue;
-            }
-            let req_str = String::from_utf8_lossy(&buf[..n]);
-            let path = req_str
-                .lines()
-                .next()
-                .and_then(|l| l.split_whitespace().nth(1))
-                .unwrap_or("/");
-            let (status, body) = handler(path);
+            };
+            let (status, body) = handler(&req.target);
             let reason = match status {
                 200 => "OK",
                 404 => "Not Found",
@@ -118,12 +100,7 @@ async fn spawn_mock_server(
 fn seed_authed_home(dir: &Path, base_url: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let pass = b"row17-reads-passphrase";
     let pass_file = dir.join("pass.txt");
-    std::fs::write(&pass_file, pass)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&pass_file, std::fs::Permissions::from_mode(0o600))?;
-    }
+    write_mode(&pass_file, pass, 0o600)?;
     let mut ks = bba_cli::keystore::LocalKeystoreState::generate("row17-reads-dev")
         .map_err(|e| e.to_string())?;
     ks.agent_id = Some(format_typed_id(IdKind::Agent, 71_001));
@@ -137,15 +114,13 @@ fn seed_authed_home(dir: &Path, base_url: &str) -> Result<PathBuf, Box<dyn std::
 }
 
 async fn run_hgy(home: &Path, pass_file: Option<&Path>, args: &[&str]) -> std::io::Result<Output> {
-    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.env_clear()
-        .env("HOME", home)
+    let mut run = HgyRun::new(home)
         .env("PATH", "/usr/bin:/bin")
-        .env("HGY_KEYSTORE", home.join("keystore.json"));
+        .keystore_env(home.join("keystore.json"));
     if let Some(pf) = pass_file {
-        cmd.env("HGY_PASSPHRASE_FILE", pf);
+        run = run.passphrase_file_env(pf);
     }
-    cmd.args(args).output().await
+    run.output(args).await
 }
 
 fn assert_single_outer_pair<'a>(stdout: &'a str, label: &str) -> Vec<&'a str> {

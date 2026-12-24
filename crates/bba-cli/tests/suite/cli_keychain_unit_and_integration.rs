@@ -10,6 +10,8 @@
 //! - Clean fail-closed exit 2 with actionable hint when headless keychain is unavailable, and
 //!   preserved `--passphrase` argv refusal.
 
+use crate::common::files::{temp_dir as common_temp_dir, write_mode};
+use crate::common::run::HgyRun;
 use bba_cli::keychain::{
     KEYCHAIN_SERVICE_NAME, KeychainBackend, KeychainError, PassphraseResolutionInput,
     PassphraseSource, TtyPassphrasePrompt, build_linux_secret_tool_store_args,
@@ -21,19 +23,11 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
 
 #[allow(clippy::expect_used, reason = "test temp dir helper")]
 fn temp_dir(label: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!("bba-kc-{label}-{}-{nanos}", std::process::id()));
-    fs::create_dir_all(&dir).expect("create temp dir");
-    dir
+    common_temp_dir(label).expect("create temp dir")
 }
 
 struct MockKeychain {
@@ -431,23 +425,13 @@ fn stale_env_passphrase_file_does_not_block_unauthed_commands_or_cli_override() 
     let dir = temp_dir("lazy-env-passfile");
     let stale_path = dir.join("does-not-exist.pass");
     let valid_pass_file = dir.join("valid.pass");
-    fs::write(&valid_pass_file, "override-passphrase-2026\n").expect("write pass file");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&valid_pass_file, fs::Permissions::from_mode(0o600))
-            .expect("chmod 0600");
-    }
+    write_mode(&valid_pass_file, b"override-passphrase-2026\n", 0o600).expect("write pass file");
     let ks_path = dir.join("ks-override.json");
+    let hgy_stale = HgyRun::new(&dir).passphrase_file_env(&stale_path);
 
     // 1. Unauthenticated command (`hgy version`) succeeds even when `HGY_PASSPHRASE_FILE` is stale.
-    let ver_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &dir)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_PASSPHRASE_FILE", &stale_path)
-        .arg("version")
-        .output()
+    let ver_out = hgy_stale
+        .output_sync(&["version"])
         .expect("run bba version");
     assert!(
         ver_out.status.success(),
@@ -456,12 +440,8 @@ fn stale_env_passphrase_file_does_not_block_unauthed_commands_or_cli_override() 
     );
 
     // 2. Higher-precedence `--passphrase-file` succeeds even when `HGY_PASSPHRASE_FILE` is stale.
-    let init_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &dir)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_PASSPHRASE_FILE", &stale_path)
-        .args([
+    let init_out = hgy_stale
+        .output_sync(&[
             "init",
             "--keystore",
             ks_path.to_str().expect("ks path"),
@@ -469,7 +449,6 @@ fn stale_env_passphrase_file_does_not_block_unauthed_commands_or_cli_override() 
             valid_pass_file.to_str().expect("pass file"),
             "--json",
         ])
-        .output()
         .expect("run bba init with --passphrase-file override");
     assert!(
         init_out.status.success(),
@@ -486,37 +465,31 @@ fn cli_keychain_save_verifies_keystore_before_storing_and_never_leaks_passphrase
     let ks_path = dir.join("keystore.json");
     let right_pass = "super-secret-right-passphrase-2026";
     let wrong_pass = "wrong-passphrase-must-exit-3";
+    let hgy = HgyRun::new(&dir);
 
     // 1. `--passphrase` on argv remains unconditionally rejected with exit code 2.
-    let argv_refuse = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &dir)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .args([
+    let argv_refuse = hgy
+        .output_sync(&[
             "init",
             "--keystore",
             ks_path.to_str().expect("path"),
             "--passphrase",
             right_pass,
         ])
-        .output()
         .expect("run bba init --passphrase");
     assert_eq!(argv_refuse.status.code(), Some(2));
     assert!(!String::from_utf8_lossy(&argv_refuse.stderr).contains(right_pass));
 
     // 2. Initialize a real encrypted keystore without touching host keychain.
-    let init_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &dir)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_PASSPHRASE", right_pass)
-        .args([
+    let init_out = hgy
+        .clone()
+        .passphrase_env(right_pass)
+        .output_sync(&[
             "init",
             "--keystore",
             ks_path.to_str().expect("path"),
             "--json",
         ])
-        .output()
         .expect("run bba init");
     assert!(
         init_out.status.success(),
@@ -529,12 +502,10 @@ fn cli_keychain_save_verifies_keystore_before_storing_and_never_leaks_passphrase
 
     // 3. `hgy keystore keychain save` with WRONG passphrase fails closed with exit code 3
     //    BEFORE ever calling the OS keychain backend, and never leaks the passphrase!
-    let wrong_save = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &dir)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_PASSPHRASE", wrong_pass)
-        .args([
+    let wrong_save = hgy
+        .clone()
+        .passphrase_env(wrong_pass)
+        .output_sync(&[
             "keystore",
             "keychain",
             "save",
@@ -542,7 +513,6 @@ fn cli_keychain_save_verifies_keystore_before_storing_and_never_leaks_passphrase
             ks_path.to_str().expect("path"),
             "--non-interactive",
         ])
-        .output()
         .expect("run keychain save wrong pass");
     assert_eq!(
         wrong_save.status.code(),
@@ -555,11 +525,8 @@ fn cli_keychain_save_verifies_keystore_before_storing_and_never_leaks_passphrase
 
     // 4. `hgy keystore keychain check` on an unsaved temp keystore path fails cleanly with exit 2
     //    (not found / unavailable) without printing any secret.
-    let check_missing = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &dir)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .args([
+    let check_missing = hgy
+        .output_sync(&[
             "keystore",
             "keychain",
             "check",
@@ -567,7 +534,6 @@ fn cli_keychain_save_verifies_keystore_before_storing_and_never_leaks_passphrase
             ks_path.to_str().expect("path"),
             "--non-interactive",
         ])
-        .output()
         .expect("run keychain check");
     assert_eq!(
         check_missing.status.code(),
