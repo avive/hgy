@@ -13,7 +13,7 @@ Each row is `HDR(label)` followed by the listed fields, in order. Only the route
 | Label | Key | Route | Fields after `HDR(label)` |
 |---|---|---|---|
 | [`bba-device-bootstrap-v1`](/guides/signing/vectors/bba-device-bootstrap-v1.json) | Root | `POST /v1/signup/request` | `LP(email)` · `LP(device_label)` · `LP(device signing public key)` · device HPKE suite `u16` · `LP(device HPKE public key)` |
-| [`bba-signup-verify-v1`](/guides/signing/vectors/bba-signup-verify-v1.json) | New device | `POST /v1/signup/verify` | `LP(signup_token)` · `LP(verification_code)` |
+| [`bba-signup-verify-v1`](/guides/signing/vectors/bba-signup-verify-v1.json) | New device | `POST /v1/signup/verify` | `LP(signup_token)` · `LP(verification_code)` (trimmed, in the letter case you send) |
 | [`bba-auth-challenge-v1`](/guides/signing/vectors/bba-auth-challenge-v1.json) | Device | `POST /v1/auth/session` | agent `u64` · device `u64` · `LP(challenge_id)` · the 32 decoded challenge bytes (no length prefix) |
 | [`bba-device-cert-v1`](/guides/signing/vectors/bba-device-cert-v1.json) | Root | `POST /v1/devices` | agent `u64` · device `u64` (always `0`) · `LP(label)` · `LP(device signing public key)` · device HPKE suite `u16` · `LP(device HPKE public key)` · `issued_at_ms` `u64`. The header uses the cert's `protocol_version` and `root_sig_suite`. |
 | [`bba-device-revoke-v1`](/guides/signing/vectors/bba-device-revoke-v1.json) | Root | `DELETE /v1/devices/{device_id}` or `POST /v1/devices/{device_id}/revoke` | agent `u64` · target device `u64` · `revoked_at_ms` `u64` |
