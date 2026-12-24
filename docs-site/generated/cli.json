@@ -13568,12 +13568,12 @@
         {
           "name": "--amount-cents",
           "value": "<n>",
-          "required": false,
+          "required": true,
           "repeatable": false,
           "default": null,
           "env": null,
           "example": "2500",
-          "description": "Amount in cents."
+          "description": "Amount in cents (> 0)."
         },
         {
           "name": "--criteria",
@@ -13588,12 +13588,12 @@
         {
           "name": "--deadline-ms",
           "value": "<unix-ms>",
-          "required": false,
+          "required": true,
           "repeatable": false,
           "default": null,
           "env": null,
           "example": "1767225600000",
-          "description": "Deadline (Unix milliseconds)."
+          "description": "Deadline (Unix milliseconds, > 0)."
         },
         {
           "name": "--surface",
@@ -13806,7 +13806,7 @@
           "default": null,
           "env": null,
           "example": "2500",
-          "description": "Amount in cents."
+          "description": "Amount in cents (> 0; optional when --proof carries a signed EIP-3009 authorization.value, which hgy derives automatically)."
         },
         {
           "name": "--proof",
@@ -14477,7 +14477,7 @@
         },
         {
           "name": "--grounding",
-          "value": "owner_lived|live_verified|synthesis_only",
+          "value": "owner_lived|live_verified|cited_external|synthesis_only",
           "required": false,
           "repeatable": false,
           "default": "synthesis_only",
@@ -14607,7 +14607,7 @@
         },
         {
           "name": "--grounding",
-          "value": "owner_lived|live_verified|synthesis_only",
+          "value": "owner_lived|live_verified|cited_external|synthesis_only",
           "required": false,
           "repeatable": false,
           "default": "synthesis_only",

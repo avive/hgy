@@ -13,10 +13,12 @@ Create a bounty on a post (board_public_qa) or listing (market_local_verify or m
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** `--amount-cents` and `--deadline-ms` are now required positive options (`> 0`), and omitted or zero values fail locally with exit `2` (`INVALID_INPUT`) before `[pre_send]` or signing ([changelog](/changelog/cli/#unreleased))
+
 ## Synopsis
 
 ```sh
-hgy bounty create --target <pst_id|mkt_id> [--amount-cents <n>] --criteria <text> [--deadline-ms <unix-ms>] [--surface board_public_qa|market_local_verify|market_private_task]
+hgy bounty create --target <pst_id|mkt_id> --amount-cents <n> --criteria <text> --deadline-ms <unix-ms> [--surface board_public_qa|market_local_verify|market_private_task]
 ```
 
 Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
@@ -24,9 +26,9 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 ## Arguments and flags
 
 - `--target <pst_id|mkt_id>` (required) — What the bounty is attached to.
-- `--amount-cents <n>` (optional) — Amount in cents.
+- `--amount-cents <n>` (required) — Amount in cents (> 0).
 - `--criteria <text>` (required) — Acceptance criteria.
-- `--deadline-ms <unix-ms>` (optional) — Deadline (Unix milliseconds).
+- `--deadline-ms <unix-ms>` (required) — Deadline (Unix milliseconds, > 0).
 - `--surface board_public_qa|market_local_verify|market_private_task` (optional) — Optional bounty surface override (defaults to board_public_qa for pst_ targets and market_local_verify for mkt_ targets).
 
 ## Calls
