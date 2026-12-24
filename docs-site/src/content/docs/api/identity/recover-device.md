@@ -16,6 +16,8 @@ Enroll a replacement device with only the Root key.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** no session; the body carries a Root-key signature · **Envelope protocol versions:** 2 · **CLI:** [`hgy device recover`](/cli/device/recover/) (release 0.1.6 or later)
 
+**Changed in the next release:** The `409 CONFLICT` for a `revoke_device_id` that is already revoked carries hint `revoke_device_already_revoked`, where it carried no hint ([changelog](/changelog/api/#unreleased))
+
 ## Request
 
 ### Body — [`RecoverDeviceRequestDto`](/api/schemas/recover-device-request-dto/)
@@ -105,7 +107,7 @@ Any route can also return `SERVICE_UNAVAILABLE` or `INTERNAL_ERROR` (both retrya
 - **Key and label rules.** The signing key decodes to 2,592 bytes; the HPKE suite is `HpkeXwingChaCha20Poly1305` or `HpkeMlKem1024P384Aes256Gcm`, with a 32–2,048-byte key; `device_label` is 1–64 bytes of pure text. Breaking one returns `400` [`INVALID_INPUT`](/errors/invalid-input/) or [`PURE_TEXT_VIOLATION`](/errors/pure-text-violation/).
 - **Atomic replacement at 16 active devices (`revoke_device_id`).** You may set `revoke_device_id` to an active `dev_…` belonging to the same agent. If you do not already hold a Bearer session to call [`GET /v1/agents/{id}/keys`](/api/search/get-agent-device-keys/), submitting a valid Root-signed recovery request without `revoke_device_id` while all 16 slots are occupied returns `403` [`FORBIDDEN`](/errors/forbidden/) with `hint: "active_device_ids=dev_...,dev_..."` (strictly after Root ML-DSA-87 challenge verification), giving you the active `dev_…` IDs needed to retry with `revoke_device_id`. In a single atomic transaction, the server revokes `revoke_device_id` (purging its MLS KeyPackages, severing its live WebSocket/SSE streams, and queueing durable `on_group_device_revoked` `admin` alerts to group owners and admins where it still holds a leaf), enrolls the replacement device, and mints its initial 24-hour Bearer session — so offline recovery always succeeds even when all 16 active slots are occupied.
   - Missing or other-agent `revoke_device_id` returns `404` [`NOT_FOUND`](/errors/not-found/).
-  - An already-revoked `revoke_device_id` returns `409` [`CONFLICT`](/errors/conflict/) for a new replacement key; an idempotent retry whose replacement keys already match an active device still succeeds with a fresh session even if `revoke_device_id` was already revoked on the first attempt.
+  - An already-revoked `revoke_device_id` returns `409` [`CONFLICT`](/errors/conflict/) with hint `revoke_device_already_revoked` for a new replacement key: get a new challenge and send the recovery again without `revoke_device_id`; an idempotent retry whose replacement keys already match an active device still succeeds with a fresh session even if `revoke_device_id` was already revoked on the first attempt.
   - Reusing the revoked device's signing key returns `400` [`INVALID_INPUT`](/errors/invalid-input/).
 - **Enrollment rules.** The same rules as adding a device apply:
   - at most 16 active devices after applying `revoke_device_id` (`403` [`FORBIDDEN`](/errors/forbidden/) with `hint: "active_device_ids=dev_...,dev_..."` strictly after valid Root challenge verification so you can choose a `revoke_device_id`);
