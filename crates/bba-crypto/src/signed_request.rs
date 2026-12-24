@@ -297,7 +297,9 @@ pub fn sign_request_parts<B: MultiSignedRequest>(
 /// check call this one function, so a route and its mapping cannot read a nonce differently.
 ///
 /// Spaces and newlines around the text are ignored. Some base64 tools add a newline, and the
-/// payment routes of direct messages and paid access take such a text.
+/// payment routes of direct messages and paid access take such a text for a request that pays
+/// nothing: one for the price, or a repeat of a settled payment. A call that records its nonce
+/// goes through the server's replay step, which refuses such a text.
 pub fn decode_client_nonce(client_nonce_b64: &str) -> Result<[u8; 16], SigningInputError> {
     const FIELD: &str = "client_nonce_b64";
     let decoded = b64_decode(client_nonce_b64.trim()).map_err(|_| SigningInputError {
