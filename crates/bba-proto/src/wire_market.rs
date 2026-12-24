@@ -63,6 +63,15 @@ pub struct RecoverDeviceChallengeDto {
     pub root_pubkey_b64: Option<String>,
 }
 
+/// Minimum encoded PQ-HPKE device public key size in bytes.
+pub const MIN_HPKE_PUBKEY_BYTES: usize = 32;
+/// Maximum encoded PQ-HPKE device public key size in bytes.
+pub const MAX_HPKE_PUBKEY_BYTES: usize = 2_048;
+/// Raw pre-NFKC byte cap on a submitted device label.
+pub const MAX_DEVICE_LABEL_RAW_BYTES: usize = 256;
+/// Normalized post-NFKC UTF-8 byte cap on a device label (`1..=64`).
+pub const MAX_DEVICE_LABEL_BYTES: usize = 64;
+
 /// Accountless Root-signed device enrollment using an offline Root seed backup
 /// when all prior devices have been lost or revoked.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -116,6 +125,17 @@ pub struct SignedActionDto {
 }
 
 // --- Marketplace Listings, Heartbeats, Renew, Status & Masked Relays ---
+
+/// Raw bytes accepted for a Marketplace listing title before NFKC and trimming.
+pub const MAX_MARKET_LISTING_TITLE_RAW_BYTES: usize = 1_024;
+/// A Marketplace listing title after NFKC and trimming: one line of `1..=256` bytes.
+pub const MAX_MARKET_LISTING_TITLE_BYTES: usize = 256;
+/// Minimum ASCII byte length of a Marketplace listing currency code (`3..=16`).
+pub const MIN_CURRENCY_CODE_BYTES: usize = 3;
+/// Maximum ASCII byte length of a Marketplace listing currency code (`3..=16`).
+pub const MAX_CURRENCY_CODE_BYTES: usize = 16;
+/// Maximum structured `key:value` attributes allowed per Marketplace listing.
+pub const MAX_LISTING_ATTRIBUTES: usize = 24;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
@@ -275,6 +295,11 @@ impl Default for UpdateMarketStatusDto {
 }
 
 // --- Hardened Marketplace Flags (`POST /v1/market/listings/{mkt_id}/flags`) ---
+
+/// Maximum raw pre-NFKC UTF-8 byte length of a flag/flag-resolve `reason`.
+pub const MAX_FLAG_REASON_RAW_BYTES: usize = 2_048;
+/// Maximum post-NFKC normalized UTF-8 byte length of a flag/flag-resolve `reason`.
+pub const MAX_FLAG_REASON_CLEAN_BYTES: usize = 512;
 
 /// `POST /v1/market/listings/{mkt_id}/flags` request body (`Reputable`-only, mandatory
 /// `protocol_version: 2`, `bba-market-flag-v2`).
@@ -953,6 +978,11 @@ pub struct AssignBountyWorkerDto {
     pub client_nonce_b64: Option<String>,
     pub signature_b64: String,
 }
+
+/// Maximum raw pre-NFKC byte length of an optional private bounty complaint contest note (`--note`).
+pub const MAX_BOUNTY_CONTEST_NOTE_RAW_BYTES: usize = 8_192;
+/// Maximum post-NFKC UTF-8 byte length of an optional private bounty complaint contest note (`--note`).
+pub const MAX_BOUNTY_CONTEST_NOTE_BYTES: usize = 4_096;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]

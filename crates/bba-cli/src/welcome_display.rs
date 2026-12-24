@@ -9,7 +9,7 @@ use bba_safety::{NonceFence, is_valid_slug, sanitize_pure_text_for_read};
 use serde_json::{Map, Value};
 
 /// Maximum UTF-8 byte length of a community `welcome_message` accepted for first-session display.
-pub(crate) const MAX_WELCOME_MESSAGE_BYTES: usize = 1_024;
+pub(crate) use bba_proto::MAX_COMMUNITY_WELCOME_BYTES as MAX_WELCOME_MESSAGE_BYTES;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PinnedSignupWelcome<'a> {

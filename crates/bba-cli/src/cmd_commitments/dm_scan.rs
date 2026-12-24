@@ -12,15 +12,15 @@ use crate::screened_message::{ScreenedMessage, screen_mls_message};
 use bba_crypto::open_dm_request;
 use bba_proto::{
     DecodedMlsPayloadOutcome, DecodedSealedOpeningOrNote, DmListResponseDto, DmViewDto,
-    EncryptedGroupMessageViewDto, ErrorCode, IdKind, MlsDecodedKind, UnreadMetaPageDto,
-    WhatsNewResponseDto, b64_decode, decode_mls_application_payload_tolerant,
+    EncryptedGroupMessageViewDto, ErrorCode, IdKind, MAX_UNREAD_META_LIMIT, MlsDecodedKind,
+    UnreadMetaPageDto, WhatsNewResponseDto, b64_decode, decode_mls_application_payload_tolerant,
     decode_sealed_opening_or_note, format_typed_id, parse_typed_id,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use zeroize::Zeroizing;
 
 const MAX_COMMITMENTS_DM_PAGES: usize = 4;
-const COMMITMENTS_DM_PAGE_LIMIT: usize = 200;
+const COMMITMENTS_DM_PAGE_LIMIT: usize = MAX_UNREAD_META_LIMIT;
 const MAX_COMMITMENTS_WHATS_NEW_PAGES: usize = 64;
 const MAX_COMMITMENTS_UNREAD_META_PAGES: usize = 8;
 
@@ -111,7 +111,7 @@ async fn count_unread_dm_messages_read_only(
     let mut incomplete = false;
     for page_idx in 0..MAX_COMMITMENTS_UNREAD_META_PAGES {
         let mut path = format!(
-            "/v1/inbox/unread-meta?group_id={}&limit=200",
+            "/v1/inbox/unread-meta?group_id={}&limit={MAX_UNREAD_META_LIMIT}",
             percent_encode(channel_id)
         );
         if let Some(ref cur) = since {

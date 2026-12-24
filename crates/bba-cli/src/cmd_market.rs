@@ -31,9 +31,10 @@ use bba_proto::{
     BountyViewDto, CipherSuiteId, ClarifyBountyDto, CloseRfqDto, CloseRfqResponseDto,
     CreateBountyDto, CreateMarketListingDto, CreateRfqDto, CreateSavedSearchDto,
     DeleteSavedSearchRequestDto, ErrorCode, ExportMarketEntryDto, IdKind, MARKET_TTL_30D_MS,
-    MarketListingStatus, MarketListingViewDto, MarketSection, RfqViewDto, SavedSearchViewDto,
-    SettleBountyDto, SignedActionDto, SubmitRfqQuoteDto, UpdateMarketStatusDto,
-    WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id, parse_typed_id,
+    MAX_BOUNTY_CONTEST_NOTE_BYTES, MarketListingStatus, MarketListingViewDto, MarketSection,
+    RfqViewDto, SavedSearchViewDto, SettleBountyDto, SignedActionDto, SubmitRfqQuoteDto,
+    UpdateMarketStatusDto, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id,
+    parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
 use lexopt::prelude::*;
@@ -3018,10 +3019,10 @@ pub async fn cmd_bounty(
                 scan_outbound_dlp(&note)?;
                 let clean = sanitize_pure_text(&note)?;
                 scan_outbound_dlp(&clean)?;
-                if clean.len() > 4096 {
-                    return Err(bad_input(
-                        "--note must be at most 4096 bytes after normalization",
-                    ));
+                if clean.len() > MAX_BOUNTY_CONTEST_NOTE_BYTES {
+                    return Err(bad_input(format!(
+                        "--note must be at most {MAX_BOUNTY_CONTEST_NOTE_BYTES} bytes after normalization"
+                    )));
                 }
                 clean
             };

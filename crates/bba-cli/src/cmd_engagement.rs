@@ -28,7 +28,8 @@ use bba_crypto::{
 };
 use bba_proto::{
     CastPollVoteDto, CipherSuiteId, DelphiState, DelphiStatusResponseDto, ErrorCode, GroundingKind,
-    IdKind, PollTallyResponseDto, ReactionKind, ReactionSummaryResponseDto, SetReactionRequestDto,
+    IdKind, MAX_BLIND_POSITION_BYTES, MAX_BLIND_RATIONALE_BYTES, MAX_POLL_CHOICES,
+    PollTallyResponseDto, ReactionKind, ReactionSummaryResponseDto, SetReactionRequestDto,
     SubmitBlindEntryDto, SubmitBlindEntryResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_encode,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
@@ -36,10 +37,6 @@ use lexopt::prelude::*;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
-
-const MAX_BLIND_POSITION_BYTES: usize = 128;
-const MAX_BLIND_RATIONALE_BYTES: usize = 64 * 1024;
-const MAX_POLL_CHOICES: usize = 12;
 
 fn now_unix_ms() -> u64 {
     SystemTime::now()

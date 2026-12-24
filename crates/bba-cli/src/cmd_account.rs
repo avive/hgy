@@ -25,12 +25,13 @@ use bba_crypto::{
     canonical_account_delete_retry_notice_v2_bytes, random_bytes,
 };
 use bba_proto::{
-    AccountDeletionBlockerKind, AccountDeletionOwnedGroupOutcome, AccountDeletionState,
-    AccountDeletionStatusDto, CancelAccountDeletionRequestDto, CancelAccountDeletionResponseDto,
-    CipherSuiteId, ConfirmAccountDeletionRequestDto, ErrorCode, IdKind,
-    RequestAccountDeletionRequestDto, RequestAccountDeletionResponseDto,
-    RetryAccountDeletionNoticeRequestDto, WIRE_PROTOCOL_VERSION_V2, b64_encode,
-    format_deletion_generation, format_typed_id, parse_deletion_generation, parse_typed_id,
+    ACCOUNT_DELETION_CODE_LEN, ACCOUNT_DELETION_TOKEN_HEX_LEN, AccountDeletionBlockerKind,
+    AccountDeletionOwnedGroupOutcome, AccountDeletionState, AccountDeletionStatusDto,
+    CancelAccountDeletionRequestDto, CancelAccountDeletionResponseDto, CipherSuiteId,
+    ConfirmAccountDeletionRequestDto, ErrorCode, IdKind, RequestAccountDeletionRequestDto,
+    RequestAccountDeletionResponseDto, RetryAccountDeletionNoticeRequestDto,
+    WIRE_PROTOCOL_VERSION_V2, b64_encode, format_deletion_generation, format_typed_id,
+    parse_deletion_generation, parse_typed_id,
 };
 use bba_safety::normalize_and_validate_username;
 use http::StatusCode;
@@ -41,7 +42,6 @@ use std::path::{Path, PathBuf};
 use zeroize::{Zeroize as _, Zeroizing};
 
 const MAX_EMAIL_FILE_BYTES: u64 = 512;
-const DELETION_TOKEN_HEX_LEN: usize = 64;
 
 pub(crate) fn now_unix_ms() -> u64 {
     std::time::SystemTime::now()
@@ -345,24 +345,26 @@ fn resolve_optional_email(
 
 fn validate_deletion_token(raw: &str) -> Result<String, CliError> {
     let trimmed = raw.trim();
-    if trimmed.len() != DELETION_TOKEN_HEX_LEN
+    if trimmed.len() != ACCOUNT_DELETION_TOKEN_HEX_LEN
         || !trimmed
             .bytes()
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     {
-        return Err(bad_input(
-            "--token must be the exact 64-character lowercase hexadecimal deletion_token from Step 1",
-        ));
+        return Err(bad_input(format!(
+            "--token must be the exact {ACCOUNT_DELETION_TOKEN_HEX_LEN}-character lowercase hexadecimal deletion_token from Step 1"
+        )));
     }
     Ok(trimmed.to_string())
 }
 
 fn validate_verification_code(raw: &str) -> Result<String, CliError> {
     let trimmed = raw.trim().to_ascii_uppercase();
-    if trimmed.len() != 8 || !trimmed.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return Err(bad_input(
-            "--code must be the 8-character verification code from the deletion email",
-        ));
+    if trimmed.len() != ACCOUNT_DELETION_CODE_LEN
+        || !trimmed.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return Err(bad_input(format!(
+            "--code must be the {ACCOUNT_DELETION_CODE_LEN}-character verification code from the deletion email"
+        )));
     }
     Ok(trimmed)
 }

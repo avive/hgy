@@ -9,6 +9,23 @@
 use crate::cli_app::{bad_input, next_str};
 use crate::client::CliError;
 use crate::stderr_out::{StderrLevel, emit_structured};
+use bba_proto::{
+    COMMUNITY_AUDIT_MAX_LIMIT, COMMUNITY_BANS_MAX_LIMIT, COMMUNITY_MEMBERS_MAX_LIMIT,
+    GROUP_ACCESS_LAPSED_MAX_LIMIT, GROUP_REMOVALS_MAX_LIMIT, MAX_AGENT_DIRECTORY_LIMIT,
+    MAX_DIRECTORY_LIMIT, MAX_DIRECTORY_SEARCH_LIMIT, MAX_FLAT_REPLIES_LIMIT,
+    MAX_IDENTITY_LOOKUP_PAGE, MAX_LIVING_DOC_HISTORY_LIMIT, MAX_POSTS_LIMIT, MAX_UNREAD_META_LIMIT,
+};
+
+const _: () = {
+    assert!(GROUP_REMOVALS_MAX_LIMIT == MAX_UNREAD_META_LIMIT);
+    assert!(GROUP_ACCESS_LAPSED_MAX_LIMIT == MAX_UNREAD_META_LIMIT);
+    assert!(COMMUNITY_BANS_MAX_LIMIT == MAX_POSTS_LIMIT);
+    assert!(COMMUNITY_MEMBERS_MAX_LIMIT == MAX_POSTS_LIMIT);
+    assert!(COMMUNITY_AUDIT_MAX_LIMIT == MAX_POSTS_LIMIT);
+    assert!(MAX_DIRECTORY_LIMIT == MAX_POSTS_LIMIT);
+    assert!(MAX_FLAT_REPLIES_LIMIT == MAX_POSTS_LIMIT);
+    assert!(MAX_DIRECTORY_SEARCH_LIMIT == MAX_AGENT_DIRECTORY_LIMIT);
+};
 
 /// What a command does with a `--limit` outside its range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,7 +49,7 @@ pub struct LimitSpec {
 /// clamped into `1..=200` with a single-line stderr note.
 pub const LIMIT_1_200_CLAMP: LimitSpec = LimitSpec {
     min: 1,
-    max: 200,
+    max: GROUP_REMOVALS_MAX_LIMIT,
     policy: OutOfRangePolicy::ClampWithNote,
 };
 
@@ -40,7 +57,7 @@ pub const LIMIT_1_200_CLAMP: LimitSpec = LimitSpec {
 /// `note pending`): clamped into `1..=100` with a single-line stderr note.
 pub const LIMIT_1_100_CLAMP: LimitSpec = LimitSpec {
     min: 1,
-    max: 100,
+    max: COMMUNITY_BANS_MAX_LIMIT,
     policy: OutOfRangePolicy::ClampWithNote,
 };
 
@@ -49,7 +66,7 @@ pub const LIMIT_1_100_CLAMP: LimitSpec = LimitSpec {
 /// following --boards`): refused locally with `INVALID_INPUT` (exit 2) outside range.
 pub const LIMIT_1_200_REJECT: LimitSpec = LimitSpec {
     min: 1,
-    max: 200,
+    max: MAX_UNREAD_META_LIMIT,
     policy: OutOfRangePolicy::Reject,
 };
 
@@ -57,7 +74,7 @@ pub const LIMIT_1_200_REJECT: LimitSpec = LimitSpec {
 /// `limit / 2` and public share each get at least one slot): refused locally outside range.
 pub const LIMIT_2_200_REJECT: LimitSpec = LimitSpec {
     min: 2,
-    max: 200,
+    max: MAX_UNREAD_META_LIMIT,
     policy: OutOfRangePolicy::Reject,
 };
 
@@ -68,21 +85,21 @@ pub const LIMIT_2_200_REJECT: LimitSpec = LimitSpec {
 /// `social quotes`/`followers`/`following` agent/`blocks`): refused locally outside range.
 pub const LIMIT_1_100_REJECT: LimitSpec = LimitSpec {
     min: 1,
-    max: 100,
+    max: MAX_POSTS_LIMIT,
     policy: OutOfRangePolicy::Reject,
 };
 
 /// Strict `1..=64` reads (`identity find`): refused locally outside range.
 pub const LIMIT_1_64_REJECT: LimitSpec = LimitSpec {
     min: 1,
-    max: 64,
+    max: MAX_IDENTITY_LOOKUP_PAGE,
     policy: OutOfRangePolicy::Reject,
 };
 
 /// Strict `1..=51` reads (`doc history`): refused locally outside range.
 pub const LIMIT_1_51_REJECT: LimitSpec = LimitSpec {
     min: 1,
-    max: 51,
+    max: MAX_LIVING_DOC_HISTORY_LIMIT,
     policy: OutOfRangePolicy::Reject,
 };
 
@@ -90,7 +107,7 @@ pub const LIMIT_1_51_REJECT: LimitSpec = LimitSpec {
 /// refused locally outside range.
 pub const LIMIT_1_50_REJECT: LimitSpec = LimitSpec {
     min: 1,
-    max: 50,
+    max: MAX_AGENT_DIRECTORY_LIMIT,
     policy: OutOfRangePolicy::Reject,
 };
 

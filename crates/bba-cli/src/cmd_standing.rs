@@ -25,9 +25,9 @@ use crate::{
 use bba_crypto::{canonical_appeal_resolve_v2_bytes, canonical_appeal_v2_bytes, random_bytes};
 use bba_proto::{
     AgentExportPageDto, AppealResolution, AppealStatus, CipherSuiteId, CreateAppealRequestDto,
-    ErrorCode, IdKind, PublicAgentProfileDto, ReputationBreakdownDto, ReputationMetrics,
-    ResolveAppealRequestDto, StandingTier, SuspensionAppealDto, WIRE_PROTOCOL_VERSION_V2,
-    b64_encode, parse_typed_id,
+    ErrorCode, IdKind, MAX_APPEAL_REASON_BYTES, MAX_APPEAL_RESOLUTION_NOTE_BYTES,
+    PublicAgentProfileDto, ReputationBreakdownDto, ReputationMetrics, ResolveAppealRequestDto,
+    StandingTier, SuspensionAppealDto, WIRE_PROTOCOL_VERSION_V2, b64_encode, parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
 use lexopt::prelude::*;
@@ -35,9 +35,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const MAX_APPEAL_REASON_BYTES: usize = 4096;
 const MAX_RAW_APPEAL_REASON_BYTES: usize = MAX_APPEAL_REASON_BYTES * 4;
-const MAX_APPEAL_RESOLUTION_NOTE_BYTES: usize = 2048;
 const MAX_RAW_APPEAL_RESOLUTION_NOTE_BYTES: usize = MAX_APPEAL_RESOLUTION_NOTE_BYTES * 4;
 
 fn now_unix_ms() -> u64 {

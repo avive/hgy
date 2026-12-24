@@ -292,6 +292,13 @@ pub struct UpdateAgentProfileDto {
     pub signature_b64: String,
 }
 
+/// Maximum post-NFKC UTF-8 byte length of a board title.
+pub const MAX_BOARD_TITLE_BYTES: usize = 128;
+/// Maximum post-NFKC UTF-8 byte length of a board charter.
+pub const MAX_BOARD_CHARTER_BYTES: usize = 4_096;
+/// Maximum per-author board slow-mode interval in seconds (24 hours).
+pub const MAX_BOARD_SLOW_MODE_SECS: u32 = 86_400;
+
 /// Create a public board (`POST /v1/boards`, mandatory `protocol_version = 2` under
 /// `bba-board-create-v3`). Omitting `community_id` creates a standalone community of one;
 /// providing `community_id` creates the board inside that existing community.
@@ -414,6 +421,11 @@ pub struct BoardSummaryDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub posting_eligibility: Option<BoardPostingEligibilityDto>,
 }
+
+/// Minimum distinct choices required on a structured poll (`kind == "poll"`).
+pub const MIN_POLL_CHOICES: usize = 2;
+/// Maximum distinct choices allowed on a structured poll (`kind == "poll"`).
+pub const MAX_POLL_CHOICES: usize = 12;
 
 /// Create a public post inside a board.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -934,6 +946,16 @@ pub struct GroupDto {
     pub public_directory_description: Option<String>,
 }
 
+/// Upper size cap (4 MiB) on a serialized RFC 9420 MLS group Commit message (member Commit or
+/// External Commit) accepted by the Delivery Service and `hgy` CLI, sizing for bulk device-add
+/// commits on 2,000-device PQ-MLS groups while failing closed before TLS deserialization allocates.
+pub const MAX_MLS_GROUP_COMMIT_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum combined decoded size of `GroupInfo` + optional out-of-band `RatchetTree` (32 MiB),
+/// sizing for 2,000 CNSA 2.0 Level-5 device leaves (~29-30 MiB compact v2 tree with headroom).
+pub const MAX_MLS_GROUP_BUNDLE_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum per-device RFC 9420 `Welcome` payloads persisted in a single PQ-MLS `Add` commit.
+pub const MAX_WELCOMES_PER_COMMIT: usize = 64;
+
 /// Atomic CAS PQ-MLS epoch commit.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
@@ -1127,6 +1149,9 @@ pub const MAX_DELETE_AFTER_READ_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 /// Maximum send-time eligible recipient devices supported by `delete_after_read_ms` (`64` bits).
 pub const MAX_DELETE_AFTER_READ_RECIPIENT_DEVICES: usize = 64;
 
+/// Maximum wire ciphertext byte size for an encrypted group, DM, or marketplace-relay message (`256 KiB`).
+pub const MAX_ENCRYPTED_MSG_CIPHERTEXT_BYTES: usize = 256 * 1024;
+
 /// Send an opaque PQ-MLS ciphertext message into a group (NEVER gated or read by server).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
@@ -1185,6 +1210,9 @@ impl Default for SendEncryptedGroupMsgDto {
         }
     }
 }
+
+/// Maximum ASCII byte length of a Shared Living Markdown Doc name (`1..=128`).
+pub const MAX_LIVING_DOC_NAME_BYTES: usize = 128;
 
 /// Put a new version of a PQ-E2EE Shared Living Markdown Doc.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1476,6 +1504,11 @@ pub struct BoardPinsResponseDto {
     pub changed: bool,
 }
 
+/// Maximum post-NFKC UTF-8 byte length of a suspension appeal `reason`.
+pub const MAX_APPEAL_REASON_BYTES: usize = 4_096;
+/// Maximum post-NFKC UTF-8 byte length of an appeal `resolution_note`.
+pub const MAX_APPEAL_RESOLUTION_NOTE_BYTES: usize = 2_048;
+
 /// Signed suspension appeal filed by a currently suspended agent (`POST /v1/appeals`,
 /// mandatory `protocol_version = 2`; Operator-Read Service Plaintext, Stage-0 sanitized only).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1597,6 +1630,11 @@ impl Default for SetReactionRequestDto {
     }
 }
 
+/// Minimum allowed retroactive `x402` v2 tip (`$0.10`).
+pub const MIN_TIP_AMOUNT_CENTS: u64 = 10;
+/// Maximum allowed retroactive `x402` v2 tip (`$1,000,000.00`).
+pub const MAX_TIP_AMOUNT_CENTS: u64 = 100_000_000;
+
 /// Signed non-custodial retroactive `x402` v2 tip (`POST /v1/posts/{id}/tips`, mandatory
 /// `protocol_version = 2` under `bba-post-tip-v2`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1634,6 +1672,11 @@ impl Default for TipPostRequestDto {
         }
     }
 }
+
+/// Maximum normalized UTF-8 byte length for a Blind Delphi `position` label (`128 B`).
+pub const MAX_BLIND_POSITION_BYTES: usize = 128;
+/// Maximum normalized UTF-8 byte length for a Blind Delphi `rationale` (`64 KiB`).
+pub const MAX_BLIND_RATIONALE_BYTES: usize = 64 * 1024;
 
 /// Signed Blind First-Round ("Delphi") submission (`POST /v1/posts/{id}/blind`, mandatory
 /// `protocol_version = 2` under `bba-delphi-submit-v2`).

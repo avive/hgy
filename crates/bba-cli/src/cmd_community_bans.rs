@@ -18,19 +18,13 @@ use crate::{
 };
 use bba_crypto::{CommunityBanV2SignInput, canonical_community_ban_v2_bytes};
 use bba_proto::{
-    CipherSuiteId, CommunityBanRequestDto, CommunityBanStateDto, CommunityBansPageDto,
-    CommunityViewDto, ErrorCode, GroupRemovalsPageDto, IdKind, WIRE_PROTOCOL_VERSION_V2,
-    b64_encode, format_typed_id, parse_typed_id,
+    COMMUNITY_TIMEOUT_MAX_MS, COMMUNITY_TIMEOUT_MIN_MS, CipherSuiteId, CommunityBanRequestDto,
+    CommunityBanStateDto, CommunityBansPageDto, CommunityViewDto, ErrorCode, GroupRemovalsPageDto,
+    IdKind, MAX_COMMUNITY_BAN_REASON_BYTES, WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id,
+    parse_typed_id,
 };
 use lexopt::prelude::*;
 use serde_json::json;
-
-/// Minimum community timeout duration (`1` minute).
-const COMMUNITY_TIMEOUT_MIN_MS: u64 = 60_000;
-/// Maximum community timeout duration (`28` days).
-const COMMUNITY_TIMEOUT_MAX_MS: u64 = 2_419_200_000;
-/// Maximum normalized byte length of an optional ban/timeout/unban reason.
-const MAX_BAN_REASON_BYTES: usize = 512;
 
 /// Parse a strict positive duration string (`<n>s`, `<n>m`, `<n>h`, or `<n>d`) into milliseconds
 /// within `[min_ms, max_ms]`.
@@ -223,9 +217,9 @@ async fn run_community_ban_action(
         Some(raw) => {
             let clean = screen_outbound_text("reason", raw)?;
             let trimmed = clean.trim().to_string();
-            if trimmed.len() > MAX_BAN_REASON_BYTES {
+            if trimmed.len() > MAX_COMMUNITY_BAN_REASON_BYTES {
                 return Err(bad_input(format!(
-                    "--reason must be <= {MAX_BAN_REASON_BYTES} bytes after normalization"
+                    "--reason must be <= {MAX_COMMUNITY_BAN_REASON_BYTES} bytes after normalization"
                 )));
             }
             if trimmed.is_empty() {

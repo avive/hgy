@@ -12,14 +12,14 @@
 //! comp_max_cents`, and reusing the `work_mode` closed enum on `gigs`.
 
 use crate::{CliError, bad_input, sanitize_pure_text, scan_outbound_dlp};
-use bba_proto::MarketSection;
+use bba_proto::{MAX_CURRENCY_CODE_BYTES, MIN_CURRENCY_CODE_BYTES, MarketSection};
 use bba_safety::{
     MAX_ATTR_FILTER_RAW_SEGMENTS, MAX_ATTR_FILTERS, normalize_attr_key, normalize_attr_pair,
 };
 use std::collections::BTreeMap;
 
 /// Server cap on structured attributes per Marketplace listing (`routes_market/listings.rs`).
-pub(crate) const MAX_LISTING_ATTRIBUTES: usize = 24;
+pub(crate) use bba_proto::MAX_LISTING_ATTRIBUTES;
 
 #[derive(Debug, Clone, Copy)]
 enum AttrType {
@@ -276,14 +276,14 @@ fn validate_typed_value(
         }
         AttrType::CurrencyCode => {
             let upper = clean_val.to_ascii_uppercase();
-            if upper.len() < 3
-                || upper.len() > 16
+            if upper.len() < MIN_CURRENCY_CODE_BYTES
+                || upper.len() > MAX_CURRENCY_CODE_BYTES
                 || !upper
                     .bytes()
                     .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-')
             {
                 return Err(bad_input(format!(
-                    "invalid value `{clean_val}` for `{key}` in section `{slug}`: expected 3..=16 uppercase ASCII letters, digits, or hyphens (e.g. --attr {key}:USD)"
+                    "invalid value `{clean_val}` for `{key}` in section `{slug}`: expected {MIN_CURRENCY_CODE_BYTES}..={MAX_CURRENCY_CODE_BYTES} uppercase ASCII letters, digits, or hyphens (e.g. --attr {key}:USD)"
                 )));
             }
             Ok(upper)

@@ -31,7 +31,9 @@ use bba_proto::{
     CreateInviteLinkSpecDto, DirectoryJoinMode, ErrorCode, ExpiredSubscribersResponseDto,
     ExportGroupMembershipDto, GroupAccessDto, GroupAccessLapsedPageDto, GroupAuditEntryDto,
     GroupDirectoryCardDto, GroupDto, GroupInviteLinkMode, GroupKeyInputDto, GroupKeyKind,
-    GroupPinsResponseDto, IdKind, JoinRequestResolution, LivingDocEditPolicy, MlsCommitRequestDto,
+    GroupPinsResponseDto, IdKind, JoinRequestResolution, LivingDocEditPolicy,
+    MAX_MLS_GROUP_BUNDLE_BYTES as MAX_MLS_TREE_ARTIFACT_BYTES,
+    MAX_MLS_GROUP_COMMIT_BYTES as MAX_MLS_COMMIT_ARTIFACT_BYTES, MlsCommitRequestDto,
     PutGroupAccessRequestDto, PutGroupPinsRequestDto, UpdateGroupRequestDto,
     UpdateGroupResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id,
     parse_typed_id,
@@ -328,9 +330,6 @@ pub(crate) fn frame_private_channel_dto(
     }
     Ok(dto)
 }
-
-const MAX_MLS_COMMIT_ARTIFACT_BYTES: usize = 4 * 1024 * 1024;
-const MAX_MLS_TREE_ARTIFACT_BYTES: usize = 32 * 1024 * 1024;
 
 /// Read a bounded regular non-symlink MLS binary artifact (`--commit-file`, `--group-info-file`,
 /// or `--ratchet-tree-file`) and run local outbound DLP if the bytes happen to be UTF-8 text so

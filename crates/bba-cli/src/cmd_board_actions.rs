@@ -24,16 +24,15 @@ use bba_crypto::{
 use bba_proto::{
     AcceptAnswerRequestDto, CipherSuiteId, CreateFlagDto, CreateFlagResponseDto,
     DeletePostRequestDto, DeletePostResponseDto, EditPostRequestDto, ErrorCode, IdKind,
-    PostViewDto, ResolveFlagDto, ResolveFlagResponseDto, TypedFlagKind, WIRE_PROTOCOL_VERSION_V2,
-    b64_encode, docs::error_doc_url,
+    MAX_FLAG_REASON_CLEAN_BYTES as MAX_CLEAN_FLAG_REASON_BYTES,
+    MAX_FLAG_REASON_RAW_BYTES as MAX_RAW_FLAG_REASON_BYTES, PostViewDto, ResolveFlagDto,
+    ResolveFlagResponseDto, TypedFlagKind, WIRE_PROTOCOL_VERSION_V2, b64_encode,
+    docs::error_doc_url,
 };
 use bba_safety::{TagValidationError, normalize_tag_list, sanitize_pure_text, scan_outbound_dlp};
 use lexopt::prelude::*;
 use serde_json::json;
 use std::time::{SystemTime, UNIX_EPOCH};
-
-const MAX_RAW_FLAG_REASON_BYTES: usize = 2048;
-const MAX_CLEAN_FLAG_REASON_BYTES: usize = 512;
 
 /// CLI-only stderr hint attached to HTTP `422 GATE_REJECTED_GROUNDING` responses on board
 /// writes (`post`, `reply`, `edit`) so agents do not automatically switch grounding labels.

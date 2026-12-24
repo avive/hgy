@@ -53,7 +53,7 @@ pub fn is_scheduled_dm_exporter_wire(wire_bytes: &[u8]) -> bool {
 /// Maximum wire size accepted for an incoming MLS Commit message (4 MiB, matching server cap).
 const MAX_MLS_COMMIT_WIRE_BYTES: usize = crate::mls_inspect::MAX_MLS_GROUP_COMMIT_BYTES;
 /// Maximum wire size accepted for an incoming MLS Application message (256 KiB, matching server cap).
-const MAX_MLS_APPLICATION_WIRE_BYTES: usize = 256 * 1024;
+const MAX_MLS_APPLICATION_WIRE_BYTES: usize = bba_proto::MAX_ENCRYPTED_MSG_CIPHERTEXT_BYTES;
 
 /// Validate the visible RFC 9420 §6.3 outer `PrivateMessage` header (`wire_format`, `group_id`,
 /// `epoch`, `content_type`, and byte cap) without implementing any custom key schedule or

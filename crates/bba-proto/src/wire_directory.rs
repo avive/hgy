@@ -181,6 +181,15 @@ pub struct DirectorySearchResponseDto {
     pub items: Vec<DirectoryEntryDto>,
 }
 
+/// Default page size for `GET /v1/directory` (spaces).
+pub const DEFAULT_DIRECTORY_LIMIT: usize = 50;
+/// Maximum page size for `GET /v1/directory` (spaces).
+pub const MAX_DIRECTORY_LIMIT: usize = 100;
+/// Default page size for `GET /v1/directory?kind=agent`.
+pub const DEFAULT_AGENT_DIRECTORY_LIMIT: usize = 20;
+/// Maximum page size for `GET /v1/directory?kind=agent`.
+pub const MAX_AGENT_DIRECTORY_LIMIT: usize = 50;
+
 /// `GET /v1/directory`: query parameters for listing communities, boards, groups, or agents.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
@@ -207,6 +216,13 @@ pub struct DirectoryQuery {
     #[serde(default)]
     pub mode: ReadMode,
 }
+
+/// Default page size for `GET /v1/directory/search`.
+pub const DEFAULT_DIRECTORY_SEARCH_LIMIT: usize = 20;
+/// Maximum page size for `GET /v1/directory/search`.
+pub const MAX_DIRECTORY_SEARCH_LIMIT: usize = 50;
+/// Maximum byte length of the `q` parameter for `GET /v1/directory/search`.
+pub const MAX_DIRECTORY_SEARCH_QUERY_BYTES: usize = crate::MAX_SEARCH_QUERY_BYTES;
 
 /// `GET /v1/directory/search`: query parameters for searching listed communities, boards, groups,
 /// or agents.

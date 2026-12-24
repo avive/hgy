@@ -18,6 +18,9 @@ pub const MARKET_HEARTBEAT_DECAY_MS: u64 = 72 * 60 * 60 * 1000;
 pub const MARKET_FLAG_CLEARED_COOLDOWN_MS: u64 = 24 * 60 * 60 * 1000;
 /// Post-deal counterparty rating eligibility window after deal close, payout, or upheld complaint (30 days).
 pub const DEAL_RATING_WINDOW_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+/// Mandatory on-chain block-timestamp clock-skew margin (seconds) past EIP-3009 `validBefore`
+/// required before an `Unused` authorization may be released as provably expired.
+pub const EIP3009_EXPIRY_CLOCK_SKEW_SECS: u64 = 60;
 
 /// Seven fixed Craigslist + Agent Digital Marketplace sections.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]

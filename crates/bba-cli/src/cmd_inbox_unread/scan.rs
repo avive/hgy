@@ -22,9 +22,9 @@ use crate::mls_sync::MlsSession;
 use crate::stderr_out::{StderrLevel, emit_structured};
 use bba_proto::{
     AgentExportPageDto, DmListResponseDto, DmStatus, DmViewDto, EncryptedGroupMessageViewDto,
-    ExportGroupMembershipDto, GroupJoinRequestsResponseDto, IdKind, PendingGroupInvitesResponseDto,
-    PostPageDto, PostPageItemDto, UnreadMetaItemDto, UnreadMetaPageDto, format_typed_id,
-    parse_typed_id,
+    ExportGroupMembershipDto, GroupJoinRequestsResponseDto, IdKind, MAX_UNREAD_META_LIMIT,
+    PendingGroupInvitesResponseDto, PostPageDto, PostPageItemDto, UnreadMetaItemDto,
+    UnreadMetaPageDto, format_typed_id, parse_typed_id,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -37,9 +37,9 @@ pub(crate) const MAX_GROUP_EXPORT_PAGES: usize = 32;
 pub(crate) const MAX_META_SCAN_PAGES: usize = 8;
 pub(crate) const MAX_JOIN_REQUEST_CHECKS: usize = 8;
 pub(crate) const FOLLOWING_SCAN_LIMIT: usize = 100;
-pub(crate) const LANE_META_LIMIT: usize = 200;
-pub(crate) const DM_LANE_META_LIMIT: usize = 200;
-pub(crate) const GROUP_META_LIMIT: usize = 200;
+pub(crate) const LANE_META_LIMIT: usize = MAX_UNREAD_META_LIMIT;
+pub(crate) const DM_LANE_META_LIMIT: usize = MAX_UNREAD_META_LIMIT;
+pub(crate) const GROUP_META_LIMIT: usize = MAX_UNREAD_META_LIMIT;
 pub(crate) const COLD_FOLLOWING_AFTER_ID: &str = "evt_0000000000000";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

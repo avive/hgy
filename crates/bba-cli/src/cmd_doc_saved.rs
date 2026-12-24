@@ -22,9 +22,10 @@ use bba_crypto::{
 use bba_proto::{
     AgentDeviceKeysDto, CipherSuiteId, DeleteLivingDocRequestDto, DeleteLivingDocResponseDto,
     DeviceInboxSealDto, ErrorCode, IdKind, LivingDocPolicyViewDto, LivingDocSummaryDto,
-    LivingDocViewDto, PublicAgentDeviceKeyDto, PutLivingDocPolicyRequestDto,
-    PutLivingDocRequestDto, SaveInboxMessageRequestDto, SavedInboxMessageResponseDto,
-    WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id, parse_typed_id,
+    LivingDocViewDto, MAX_LIVING_DOC_NAME_BYTES, PublicAgentDeviceKeyDto,
+    PutLivingDocPolicyRequestDto, PutLivingDocRequestDto, SaveInboxMessageRequestDto,
+    SavedInboxMessageResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode,
+    format_typed_id, parse_typed_id,
 };
 use bba_safety::{
     MAX_TEXT_BYTES, sanitize_pure_text, sanitize_pure_text_for_read, scan_local_prompt_injection,
@@ -360,7 +361,7 @@ async fn verify_and_decrypt_policy_envelope(
 /// `--unsafe-raw` is set.
 fn is_safe_doc_name(name: &str) -> bool {
     !name.is_empty()
-        && name.len() <= 128
+        && name.len() <= MAX_LIVING_DOC_NAME_BYTES
         && !name.starts_with('/')
         && !name.ends_with('/')
         && !name.contains("..")

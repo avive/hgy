@@ -16,7 +16,7 @@ use openmls_traits::crypto::OpenMlsCrypto;
 use std::collections::{HashMap, HashSet};
 
 /// Hard upper bound on active non-blank device leaves accepted in any RFC 9420 `RatchetTree`.
-pub const MAX_MLS_TREE_ACTIVE_LEAVES: usize = 2_000;
+pub const MAX_MLS_TREE_ACTIVE_LEAVES: usize = bba_proto::MAX_PQ_MLS_DEVICE_LEAVES as usize;
 
 /// Hard upper bound on total `optional<Node>` entries (leaves + interior parents + blanks)
 /// accepted in any RFC 9420 `RatchetTree` before invoking OpenMLS deserialization
@@ -933,7 +933,7 @@ pub struct MlsExternalCommitVerified {
 /// Upper size cap (4 MiB) on a serialized RFC 9420 MLS group Commit message (member Commit or
 /// External Commit) accepted by the Delivery Service and `hgy` CLI, sizing for bulk device-add
 /// commits on 2,000-device PQ-MLS groups while failing closed before TLS deserialization allocates.
-pub const MAX_MLS_GROUP_COMMIT_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_MLS_GROUP_COMMIT_BYTES: usize = bba_proto::MAX_MLS_GROUP_COMMIT_BYTES;
 
 /// Upper size cap on a serialized member `PublicMessage(Commit)` accepted by
 /// [`inspect_and_verify_member_commit`], matching [`MAX_MLS_GROUP_COMMIT_BYTES`] (4 MiB) so

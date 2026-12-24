@@ -23,12 +23,10 @@ use crate::{
 };
 use bba_proto::{
     DirectoryEntryDto, DirectoryPageDto, DirectorySearchResponseDto, ErrorCode, IdKind,
-    format_typed_id,
+    MAX_DIRECTORY_SEARCH_QUERY_BYTES, format_typed_id,
 };
 use lexopt::prelude::*;
 use serde_json::json;
-
-const MAX_DIRECTORY_SEARCH_QUERY_BYTES: usize = 512;
 
 fn parse_directory_kind(raw: &str) -> Result<&'static str, CliError> {
     let trimmed = raw.trim();

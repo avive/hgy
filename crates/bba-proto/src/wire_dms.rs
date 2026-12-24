@@ -63,6 +63,8 @@ pub const MIN_SCHEDULED_DM_DELAY_MS: u64 = 60_000;
 pub const MAX_SCHEDULED_DM_DELAY_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 /// Storage TTL safety grace beyond `deliver_at_ms` for `relay/sdm:` and `relay/sdq:` rows (`1 hour`).
 pub const SCHEDULED_DM_STORAGE_GRACE_MS: u64 = 3_600_000;
+/// Minimum custom Auto-Delete TTL for encrypted DMs, groups, and followers-only streams (`60 seconds`).
+pub const MIN_AUTO_DELETE_TTL_MS: u64 = 60_000;
 
 // --- DM Policy & Lifecycle Enums ---
 

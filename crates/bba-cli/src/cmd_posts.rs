@@ -18,7 +18,7 @@ use lexopt::prelude::*;
 use serde_json::json;
 
 /// Default page size for `hgy posts` and `GET /v1/posts`.
-pub(crate) const DEFAULT_POSTS_LIMIT: usize = 50;
+pub(crate) use bba_proto::DEFAULT_POSTS_LIMIT;
 /// Hard safety cap on sequential page requests when `--all` is passed to `hgy posts`.
 const MAX_POSTS_ALL_PAGES: usize = 32;
 

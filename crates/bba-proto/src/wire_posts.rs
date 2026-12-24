@@ -109,6 +109,11 @@ pub struct PostSearchResponseDto {
     pub items: Vec<PostViewDto>,
 }
 
+/// Default page size for `GET /v1/posts` and `hgy posts`.
+pub const DEFAULT_POSTS_LIMIT: usize = 50;
+/// Maximum page size for `GET /v1/posts` and `hgy posts`.
+pub const MAX_POSTS_LIMIT: usize = 100;
+
 /// `GET /v1/posts`: unified public and following publication pager query parameters.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]

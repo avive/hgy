@@ -41,7 +41,7 @@ use std::path::Path;
 
 /// Maximum raw byte size accepted when loading UTF-8 deliverable text from `--deliverable-file`
 /// (matches `MAX_TEXT_BYTES` = 64 KiB enforced by Stage-0 pure-text sanitization).
-pub(crate) const MAX_DELIVERABLE_FILE_BYTES: usize = 65_536;
+pub(crate) use bba_safety::MAX_TEXT_BYTES as MAX_DELIVERABLE_FILE_BYTES;
 
 fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
     random_bytes::<16>().map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))

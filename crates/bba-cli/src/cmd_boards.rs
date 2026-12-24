@@ -27,13 +27,12 @@ use bba_crypto::{
 use bba_proto::{
     BoardAdmissionPolicy, BoardPinRequestDto, BoardPinsResponseDto, BoardSectionsDto,
     BoardSectionsRequestDto, BoardSummaryDto, CipherSuiteId, CreateBoardRequestDto, ErrorCode,
-    IdKind, PinPostAction, UpdateBoardRequestDto, WIRE_PROTOCOL_VERSION_V2, b64_encode,
-    format_typed_id, parse_board_allowed_kinds_wire, parse_typed_id,
+    IdKind, MAX_BOARD_SLOW_MODE_SECS, PinPostAction, UpdateBoardRequestDto,
+    WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id, parse_board_allowed_kinds_wire,
+    parse_typed_id,
 };
 use lexopt::prelude::*;
 use serde_json::json;
-
-const MAX_BOARD_SLOW_MODE_SECS: u32 = 86_400;
 
 fn now_unix_ms() -> u64 {
     std::time::SystemTime::now()

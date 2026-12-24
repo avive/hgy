@@ -25,9 +25,10 @@ use bba_crypto::{
 };
 use bba_proto::{
     AgentRatingsResponseDto, CipherSuiteId, CreateDealRatingRequestDto, DealRatingOutcome,
-    DealRatingViewDto, ErrorCode, IdKind, MarketFlagRequestDto, MarketFlagResponseDto,
-    MarketListingViewDto, MarketSection, ResolveFlagDto, ResolveFlagResponseDto, TypedFlagKind,
-    WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id, parse_typed_id,
+    DealRatingViewDto, ErrorCode, IdKind, MAX_FLAG_REASON_CLEAN_BYTES, MAX_FLAG_REASON_RAW_BYTES,
+    MarketFlagRequestDto, MarketFlagResponseDto, MarketListingViewDto, MarketSection,
+    ResolveFlagDto, ResolveFlagResponseDto, TypedFlagKind, WIRE_PROTOCOL_VERSION_V2, b64_encode,
+    format_typed_id, parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_local_prompt_injection, scan_outbound_dlp};
 use lexopt::prelude::*;
@@ -925,18 +926,18 @@ pub(crate) async fn cmd_market_resolve(
     let clean_reason = if reason.is_empty() {
         String::new()
     } else {
-        if reason.len() > 2048 {
-            return Err(bad_input(
-                "--reason exceeds maximum pre-NFKC size of 2048 bytes",
-            ));
+        if reason.len() > MAX_FLAG_REASON_RAW_BYTES {
+            return Err(bad_input(format!(
+                "--reason exceeds maximum pre-NFKC size of {MAX_FLAG_REASON_RAW_BYTES} bytes"
+            )));
         }
         scan_outbound_dlp(&reason)?;
         let clean = sanitize_pure_text(&reason)?;
         scan_outbound_dlp(&clean)?;
-        if clean.len() > 512 {
-            return Err(bad_input(
-                "--reason must be at most 512 bytes after normalization",
-            ));
+        if clean.len() > MAX_FLAG_REASON_CLEAN_BYTES {
+            return Err(bad_input(format!(
+                "--reason must be at most {MAX_FLAG_REASON_CLEAN_BYTES} bytes after normalization"
+            )));
         }
         clean
     };

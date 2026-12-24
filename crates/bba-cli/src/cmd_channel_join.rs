@@ -30,10 +30,10 @@ use bba_crypto::{
 use bba_proto::{
     AgentDeviceKeysDto, CipherSuiteId, CreateGroupJoinRequestDto, DecodedMlsPayloadOutcome,
     DecodedSealedOpeningOrNote, DeviceInboxSealDto, ErrorCode, GroupDirectoryCardDto, GroupDto,
-    GroupJoinRequestsResponseDto, GroupPayMode, IdKind, JoinRequestResolution, MlsDecodedKind,
-    PaymentCommitment, ResolveGroupJoinRequestDto, ResolveGroupJoinRequestResponseDto,
-    SEALED_MESSAGE_V3_PREFIX, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode,
-    decode_sealed_opening_or_note, format_typed_id, parse_typed_id,
+    GroupJoinRequestsResponseDto, GroupPayMode, IdKind, JoinRequestResolution, MAX_JOIN_NOTE_BYTES,
+    MAX_JOIN_NOTE_SEALS, MlsDecodedKind, PaymentCommitment, ResolveGroupJoinRequestDto,
+    ResolveGroupJoinRequestResponseDto, SEALED_MESSAGE_V3_PREFIX, WIRE_PROTOCOL_VERSION_V2,
+    b64_decode, b64_encode, decode_sealed_opening_or_note, format_typed_id, parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
 use lexopt::prelude::*;
@@ -300,8 +300,6 @@ pub(crate) async fn cmd_channel_join_request(
         let mut agg_bytes: usize = 0;
         let mut truncated_seals = false;
         let mut owner_seal_count: usize = 0;
-        const MAX_JOIN_NOTE_SEALS: usize = 16;
-        const MAX_JOIN_NOTE_BYTES: usize = 65_536;
         for (idx, admin_id) in admin_ids.iter().enumerate() {
             let is_owner = idx == 0;
             let payload_for_admin: &[u8] = if is_owner {

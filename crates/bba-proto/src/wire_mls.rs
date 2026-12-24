@@ -906,6 +906,9 @@ pub struct GroupAccessDto {
     pub admins_only_send: bool,
 }
 
+/// Maximum lapsed members returned per `GET /v1/groups/{id}/access/lapsed` page.
+pub const GROUP_ACCESS_LAPSED_MAX_LIMIT: usize = 200;
+
 /// Query parameters for `GET /v1/groups/{id}/access/lapsed`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
@@ -1058,6 +1061,11 @@ pub struct GroupAuditEntryDto {
     pub summary: String,
     pub created_at_ms: u64,
 }
+
+/// Maximum per-device PQ-HPKE sealed admin notes attached to one group join request.
+pub const MAX_JOIN_NOTE_SEALS: usize = 16;
+/// Maximum aggregate decoded byte size across all admin seals on one group join-request note (`64 KiB`).
+pub const MAX_JOIN_NOTE_BYTES: usize = 65_536;
 
 /// Signed request applying to join a `request_to_join` discoverable group or `request_to_join`
 /// invite link (`POST /v1/groups/{id}/join-requests`, mandatory `protocol_version = 2`).

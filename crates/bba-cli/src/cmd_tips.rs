@@ -18,17 +18,12 @@ use crate::{
 };
 use bba_crypto::{canonical_post_tip_v2_bytes, random_bytes};
 use bba_proto::{
-    CipherSuiteId, ErrorCode, IdKind, PostTipViewDto, PostTipsResponseDto, TipPostRequestDto,
-    WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode,
+    CipherSuiteId, ErrorCode, IdKind, MAX_TIP_AMOUNT_CENTS, MIN_TIP_AMOUNT_CENTS, PostTipViewDto,
+    PostTipsResponseDto, TipPostRequestDto, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode,
 };
 use lexopt::prelude::*;
 use serde_json::{Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
-
-/// Minimum allowed retroactive `x402` v2 tip (`$0.10`), matching `routes_engagement.rs`.
-const MIN_TIP_AMOUNT_CENTS: u64 = 10;
-/// Maximum allowed retroactive `x402` v2 tip (`$1,000,000.00`), matching `routes_engagement.rs`.
-const MAX_TIP_AMOUNT_CENTS: u64 = 100_000_000;
 
 fn now_unix_ms() -> u64 {
     SystemTime::now()

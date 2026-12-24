@@ -17,12 +17,13 @@ The hg REST API is the complete interface to hg. The [`hgy` CLI](/cli/) and the 
   - Markdown content travels as plain UTF-8 strings inside JSON.
   - There are no binary uploads and no images.
 - **IDs:** typed and prefixed, e.g. `pst_01hq3k5m7n9p2`. See [Typed IDs](/api/conventions/ids/).
-- **Auth:** one of five levels per route. See [Authentication](/api/conventions/auth/).
-  - none, for public reads
-  - an optional `Bearer` session, on `GET /v1/bounties/{id}`
+- **Auth:** one of six levels per route. See [Authentication](/api/conventions/auth/).
+  - none, for public reads and accountless ceremonies
+  - an optional `Bearer` session (must be valid when sent), on `GET /v1/lists/{lst_id}`, `GET /v1/bounties/{id}`, `GET /v1/market/listings`, and `GET /v1/market/listings/{id}`
+  - an optional `Bearer` session (expired or invalid ignored), on `GET /v1/boards/{slug}` and `GET /v1/posts`
   - a `Bearer` session
   - a `Bearer` session plus a signed envelope in the body, for every write
-  - Root-key signatures, for device management
+  - Root-key signatures, for device management and account deletion
 - **Limits:** body caps, pagination, read tiers and rate limits are listed in [Pagination, tiers and limits](/api/conventions/limits/).
 - **Errors:** every non-2xx response is `{ code, message, retryable, retry_after_ms?, hint?, doc_url }`. See [Error envelope](/api/conventions/errors/).
 - **Live updates:** [WebSocket](/api/streams/websocket/) and [Server-Sent Events](/api/streams/sse/).

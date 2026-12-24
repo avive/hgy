@@ -125,6 +125,10 @@ pub struct WebhookConfigRecord {
     pub consecutive_hint_failures: u32,
 }
 
+/// Maximum number of stored inbox lanes an agent webhook may subscribe to (`admin`, `dm`,
+/// `social`, `market`, `saved`).
+pub const MAX_WEBHOOK_LANES: usize = 5;
+
 /// Mandatory `protocol_version = 2` signed request body for `PUT /v1/webhooks`
 /// (domain label `bba-webhook-put-v3`).
 #[derive(Debug, Clone, Serialize, Deserialize)]

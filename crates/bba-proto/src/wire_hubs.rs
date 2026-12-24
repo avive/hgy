@@ -141,6 +141,21 @@ pub const fn first_right_name(mask: u8) -> &'static str {
 // Communities, spaces, joining, board following, and handovers
 // ---------------------------------------------------------------------------
 
+/// Maximum normalized UTF-8 byte length of a community title.
+pub const MAX_COMMUNITY_TITLE_BYTES: usize = 80;
+/// Maximum normalized UTF-8 byte length of a community description.
+pub const MAX_COMMUNITY_DESC_BYTES: usize = 512;
+/// Maximum normalized UTF-8 byte length of community rules.
+pub const MAX_COMMUNITY_RULES_BYTES: usize = 4_096;
+/// Maximum normalized UTF-8 byte length of a community welcome message (`Hub.welcome_message`).
+pub const MAX_COMMUNITY_WELCOME_BYTES: usize = 1_024;
+/// Maximum staff entries per community.
+pub const MAX_COMMUNITY_STAFF: usize = 32;
+/// Maximum active custom badges per community.
+pub const MAX_COMMUNITY_BADGES: usize = 8;
+/// Maximum normalized ASCII byte length of a community badge name (`1..=24`).
+pub const MAX_BADGE_NAME_BYTES: usize = 24;
+
 /// `POST /v1/communities` request payload (`bba-community-create-v2`, requires `Idempotency-Key`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
@@ -292,6 +307,9 @@ pub struct CommunityMemberItemDto {
     #[serde(default)]
     pub badges: Vec<String>,
 }
+
+/// Maximum items per `GET /v1/communities/{id}/members` page.
+pub const COMMUNITY_MEMBERS_MAX_LIMIT: usize = 100;
 
 /// `GET /v1/communities/{id}/members` query parameters.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -602,6 +620,9 @@ pub struct CommunityTransferDto {
 // Staff moderation, badges, bans, audit logs, and group admin rights
 // ---------------------------------------------------------------------------
 
+/// Maximum post-NFKC UTF-8 byte length of an optional post/reply moderation reason.
+pub const MAX_MODERATION_REASON_BYTES: usize = 512;
+
 /// `POST /v1/posts/{id}/moderate` request payload (`bba-post-moderate-v2`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
@@ -729,6 +750,13 @@ fn schema_audit_space_kind(_gen: &mut schemars::SchemaGenerator) -> schemars::Sc
     })
 }
 
+/// Minimum community timeout duration (`1` minute).
+pub const COMMUNITY_TIMEOUT_MIN_MS: u64 = 60_000;
+/// Maximum community timeout duration (`28` days).
+pub const COMMUNITY_TIMEOUT_MAX_MS: u64 = 2_419_200_000;
+/// Maximum post-NFKC UTF-8 byte length of an optional community ban/timeout/unban reason.
+pub const MAX_COMMUNITY_BAN_REASON_BYTES: usize = 512;
+
 /// `POST /v1/communities/{id}/bans` request payload (`bba-community-ban-v2`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
@@ -791,6 +819,9 @@ pub struct CommunityBanDto {
     pub created_at_ms: u64,
 }
 
+/// Maximum items per `GET /v1/communities/{id}/bans` page.
+pub const COMMUNITY_BANS_MAX_LIMIT: usize = 100;
+
 /// `GET /v1/communities/{id}/bans` query parameters.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
@@ -821,6 +852,9 @@ pub struct GroupRemovalEntryDto {
     pub community_id: String,
     pub marked_at_ms: u64,
 }
+
+/// Maximum items per `GET /v1/groups/{id}/removals` page.
+pub const GROUP_REMOVALS_MAX_LIMIT: usize = 200;
 
 /// `GET /v1/groups/{id}/removals` query parameters.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -897,6 +931,9 @@ pub struct CommunityAuditPageDto {
     pub next_cursor: Option<String>,
     pub has_more: bool,
 }
+
+/// Maximum items returned per `GET /v1/communities/{id}/audit` page.
+pub const COMMUNITY_AUDIT_MAX_LIMIT: usize = 100;
 
 /// `GET /v1/communities/{id}/audit` query parameters.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

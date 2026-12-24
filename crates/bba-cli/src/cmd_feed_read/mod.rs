@@ -42,8 +42,9 @@ use crate::{
     parse_arg_err, parse_read_mode, require_passphrase, unexpected_arg_err,
 };
 use bba_proto::{
-    ErrorCode, FeedMutationOp, FeedSourceKind, FeedSourceV1, IdKind, NamedFeedsError, PostPageDto,
-    PostPageItemDto, format_typed_id, parse_feed_pos_u64, parse_typed_id,
+    DEFAULT_FEED_READ_LIMIT, ErrorCode, FeedMutationOp, FeedSourceKind, FeedSourceV1, IdKind,
+    NamedFeedsError, PostPageDto, PostPageItemDto, format_typed_id, parse_feed_pos_u64,
+    parse_typed_id,
 };
 use lexopt::prelude::*;
 use private::{PrivateReadContext, read_private_feed_sources};
@@ -52,7 +53,6 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 
-const DEFAULT_FEED_READ_LIMIT: usize = 50;
 const MAX_TOTAL_SOURCE_PAGES: usize = 64;
 pub(super) const MAX_PRIVATE_SOURCE_PAGES: usize = 32;
 pub(super) const MAX_PAGES_PER_SOURCE: usize = 2;

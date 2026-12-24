@@ -34,7 +34,7 @@ use crate::watch_stream::{
     wake_max_groups_tracked,
 };
 use bba_proto::{
-    ErrorCode, GroupsHintEventDto, IdKind, InboxLane, SealedInboxItemDto,
+    ErrorCode, GroupsHintEventDto, IdKind, InboxLane, MAX_UNREAD_META_LIMIT, SealedInboxItemDto,
     StreamPositionListResponseDto, UnreadMetaPageDto, parse_typed_id,
 };
 use http_body_util::BodyExt as _;
@@ -56,7 +56,7 @@ const MAX_LIVE_HEADS_PAGES: usize = 64;
 const MAX_ONCE_PENDING_DRAIN_FRAMES: usize = 64;
 const MAX_UNREAD_META_GROUPS_PER_SCAN: usize = 32;
 const MAX_UNREAD_META_PAGES_PER_GROUP: usize = 4;
-const UNREAD_META_PAGE_LIMIT: usize = 200;
+const UNREAD_META_PAGE_LIMIT: usize = MAX_UNREAD_META_LIMIT;
 
 #[cfg(feature = "test-doubles")]
 fn wake_live_heads_interval() -> Duration {

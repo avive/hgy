@@ -5739,10 +5739,12 @@ async fn cmd_post(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
             )));
         }
     };
-    if kind == DocKind::Poll && poll_choices.len() < 2 {
-        return Err(bad_input(
-            "poll posts require at least two --poll-choice options (2..=12)",
-        ));
+    if kind == DocKind::Poll && poll_choices.len() < bba_proto::MIN_POLL_CHOICES {
+        return Err(bad_input(format!(
+            "poll posts require at least two --poll-choice options ({}..={})",
+            bba_proto::MIN_POLL_CHOICES,
+            bba_proto::MAX_POLL_CHOICES
+        )));
     }
     if poll_closes_in_ms.is_some() && poll_closes_at_ms.is_some() {
         return Err(bad_input(

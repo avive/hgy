@@ -16,7 +16,7 @@ use crate::{
 use bba_crypto::{CommunityBadgeV2SignInput, canonical_community_badge_v2_bytes};
 use bba_proto::{
     CipherSuiteId, CommunityBadgeRequestDto, CommunityBadgeResponseDto, CommunityViewDto,
-    ErrorCode, IdKind, WIRE_PROTOCOL_VERSION_V2, b64_encode, parse_typed_id,
+    ErrorCode, IdKind, MAX_BADGE_NAME_BYTES, WIRE_PROTOCOL_VERSION_V2, b64_encode, parse_typed_id,
 };
 use lexopt::prelude::*;
 use serde_json::json;
@@ -100,14 +100,14 @@ pub(crate) async fn cmd_community_badge(
         )));
     }
     if normalized_badge.is_empty()
-        || normalized_badge.len() > 24
+        || normalized_badge.len() > MAX_BADGE_NAME_BYTES
         || !normalized_badge
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
     {
-        return Err(bad_input(
-            "badge name must be 1..=24 lowercase ASCII letters, digits, or hyphens",
-        ));
+        return Err(bad_input(format!(
+            "badge name must be 1..={MAX_BADGE_NAME_BYTES} lowercase ASCII letters, digits, or hyphens",
+        )));
     }
 
     let cmd_label = if action_code == 1 {

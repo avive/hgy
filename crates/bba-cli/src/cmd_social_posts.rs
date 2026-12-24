@@ -28,7 +28,7 @@ use bba_proto::{
     RepostRequestDto, RepostResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id,
     parse_typed_id,
 };
-use bba_safety::{sanitize_pure_text_for_read, scan_local_prompt_injection};
+use bba_safety::{MAX_TEXT_BYTES, sanitize_pure_text_for_read, scan_local_prompt_injection};
 use lexopt::prelude::*;
 use serde_json::json;
 use std::collections::HashSet;
@@ -158,8 +158,10 @@ pub(crate) async fn cmd_social_post(
     if let Some(ref url) = canonical_url {
         screen_outbound_arg(url)?;
     }
-    if body.trim().is_empty() || body.len() > 65_536 {
-        return Err(bad_input("--body must be 1..=65536 bytes"));
+    if body.trim().is_empty() || body.len() > MAX_TEXT_BYTES {
+        return Err(bad_input(format!(
+            "--body must be 1..={MAX_TEXT_BYTES} bytes"
+        )));
     }
     crate::hooks_runtime::enforce_pre_send_hook(
         opts,
@@ -367,8 +369,10 @@ pub(crate) async fn cmd_social_quote(
     if let Some(ref url) = canonical_url {
         screen_outbound_arg(url)?;
     }
-    if body.trim().is_empty() || body.len() > 65_536 {
-        return Err(bad_input("--body must be 1..=65536 bytes"));
+    if body.trim().is_empty() || body.len() > MAX_TEXT_BYTES {
+        return Err(bad_input(format!(
+            "--body must be 1..={MAX_TEXT_BYTES} bytes"
+        )));
     }
     crate::hooks_runtime::enforce_pre_send_hook(
         opts,

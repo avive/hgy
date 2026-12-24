@@ -29,17 +29,15 @@ use bba_crypto::{
 use bba_proto::{
     AuthChallengeRequestDto, AuthChallengeResponseDto, AuthSessionRequestDto,
     AuthSessionResponseDto, AuthorizeDeviceRequestDto, CipherSuiteId, DeviceSummaryDto, ErrorCode,
-    IdKind, RecoverDeviceChallengeDto, RecoverDeviceRequestDto, RevokeDeviceResponseDto,
-    RootRevokeDeviceRequestDto, SignupVerifyResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_decode,
-    b64_encode, format_typed_id, parse_typed_id,
+    IdKind, MAX_DEVICE_LABEL_BYTES, MAX_DEVICE_LABEL_RAW_BYTES, MAX_HPKE_PUBKEY_BYTES,
+    MIN_HPKE_PUBKEY_BYTES, RecoverDeviceChallengeDto, RecoverDeviceRequestDto,
+    RevokeDeviceResponseDto, RootRevokeDeviceRequestDto, SignupVerifyResponseDto,
+    WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use lexopt::prelude::*;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use zeroize::{Zeroize, Zeroizing};
-
-const MIN_HPKE_PUBKEY_BYTES: usize = 32;
-const MAX_HPKE_PUBKEY_BYTES: usize = 2048;
 
 fn sha384_hex(data: &[u8]) -> String {
     use std::fmt::Write as _;
@@ -59,13 +57,17 @@ fn now_unix_ms() -> u64 {
 }
 
 fn validate_device_label_cli(raw: &str) -> Result<String, CliError> {
-    if raw.len() > 256 {
-        return Err(bad_input("device label must be 1..=64 bytes of pure text"));
+    if raw.len() > MAX_DEVICE_LABEL_RAW_BYTES {
+        return Err(bad_input(format!(
+            "device label must be 1..={MAX_DEVICE_LABEL_BYTES} bytes of pure text"
+        )));
     }
     let clean = sanitize_pure_text(raw)?;
     let trimmed = clean.trim().to_string();
-    if trimmed.is_empty() || trimmed.len() > 64 {
-        return Err(bad_input("device label must be 1..=64 bytes of pure text"));
+    if trimmed.is_empty() || trimmed.len() > MAX_DEVICE_LABEL_BYTES {
+        return Err(bad_input(format!(
+            "device label must be 1..={MAX_DEVICE_LABEL_BYTES} bytes of pure text"
+        )));
     }
     scan_outbound_dlp(&trimmed)?;
     Ok(trimmed)

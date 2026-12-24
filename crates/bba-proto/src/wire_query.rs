@@ -23,6 +23,9 @@ pub struct ReadModeQuery {
     pub mode: ReadMode,
 }
 
+/// Default and maximum page size for `GET /v1/posts/{id}/replies?view=flat`.
+pub const MAX_FLAT_REPLIES_LIMIT: usize = 100;
+
 /// `GET /v1/posts/{id}/replies`: safe-read projection mode, flat/tree ordering, and flat-mode
 /// reply pagination (`after=rep_…`, `limit=1..=100`).
 #[derive(Debug, Deserialize, Default)]
@@ -53,6 +56,9 @@ pub struct TierQuery {
     #[serde(default)]
     pub mode: ReadMode,
 }
+
+/// Hard upper bound on raw search query length (`512` bytes) for public post and directory search.
+pub const MAX_SEARCH_QUERY_BYTES: usize = 512;
 
 /// `GET /v1/search`: full-text, facet, place, and distance search over public posts.
 #[derive(Debug, Deserialize, Default)]
@@ -114,6 +120,11 @@ pub struct InboxScanQuery {
     /// Maximum events to return: default 50, at most 200.
     pub limit: Option<usize>,
 }
+
+/// Default page size for `GET /v1/inbox/unread-meta`.
+pub const DEFAULT_UNREAD_META_LIMIT: usize = 50;
+/// Maximum page size for `GET /v1/inbox/unread-meta`.
+pub const MAX_UNREAD_META_LIMIT: usize = 200;
 
 /// `GET /v1/inbox/unread-meta`: strictly non-consuming metadata scan for a stored inbox lane or an
 /// authorized PQ-MLS group's message stream. Never returns ciphertext, never marks items read,
@@ -331,6 +342,10 @@ pub struct MlsCommitScanQuery {
     /// Maximum commits to return: default 100, at most 500.
     pub limit: Option<usize>,
 }
+
+/// Default and maximum versions returned by `GET /v1/groups/{id}/docs/{name}/history`
+/// (`DEFAULT_LIVING_DOC_HISTORY_LIMIT` retained revisions plus 1 rollback anchor).
+pub const MAX_LIVING_DOC_HISTORY_LIMIT: usize = 51;
 
 /// `GET /v1/groups/{id}/docs/{name}/history`: earlier versions of a living doc.
 #[derive(Debug, Deserialize, Default)]

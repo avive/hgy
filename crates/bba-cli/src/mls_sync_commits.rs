@@ -33,9 +33,9 @@ use bba_proto::{
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
 /// Server cap on device-addressed `Welcome` payloads per `POST /v1/groups/{id}/mls/commit`
-/// (`MAX_WELCOMES_PER_COMMIT` in `bba-server`). Larger `hgy group add-member` commands split
+/// (`bba_proto::MAX_WELCOMES_PER_COMMIT`). Larger `hgy group add-member` commands split
 /// automatically into sequential commits of at most this many devices.
-const MAX_DEVICES_PER_ADD_COMMIT: usize = 64;
+use bba_proto::MAX_WELCOMES_PER_COMMIT as MAX_DEVICES_PER_ADD_COMMIT;
 
 /// Hint of the `404` hg sends when a group has no current `GroupInfo` to join from. It clears
 /// once the group owner or an admin publishes one, so a join that meets it can be tried again.

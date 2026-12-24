@@ -204,17 +204,34 @@ pub(crate) async fn cmd_access_price(
         (GroupPayMode::PayToJoin, cents)
     } else {
         let cents = subscription_cents.unwrap_or(0);
-        let days = period_days
-            .ok_or_else(|| bad_input("--period-days <1..=365> is required with --subscription"))?;
-        if !(1..=365).contains(&days) {
-            return Err(bad_input("--period-days must be between 1 and 365"));
+        let days = period_days.ok_or_else(|| {
+            bad_input(format!(
+                "--period-days <{}..={}> is required with --subscription",
+                bba_proto::MIN_SUBSCRIPTION_PERIOD_DAYS,
+                bba_proto::MAX_SUBSCRIPTION_PERIOD_DAYS
+            ))
+        })?;
+        if !(bba_proto::MIN_SUBSCRIPTION_PERIOD_DAYS..=bba_proto::MAX_SUBSCRIPTION_PERIOD_DAYS)
+            .contains(&days)
+        {
+            return Err(bad_input(format!(
+                "--period-days must be between {} and {}",
+                bba_proto::MIN_SUBSCRIPTION_PERIOD_DAYS,
+                bba_proto::MAX_SUBSCRIPTION_PERIOD_DAYS
+            )));
         }
         (GroupPayMode::PaidSubscription, cents)
     };
     if let Some(days) = notice_days
-        && !(1..=30).contains(&days)
+        && !(bba_proto::MIN_CONVERSION_NOTICE_PERIOD_DAYS
+            ..=bba_proto::MAX_CONVERSION_NOTICE_PERIOD_DAYS)
+            .contains(&days)
     {
-        return Err(bad_input("--notice-days must be between 1 and 30"));
+        return Err(bad_input(format!(
+            "--notice-days must be between {} and {}",
+            bba_proto::MIN_CONVERSION_NOTICE_PERIOD_DAYS,
+            bba_proto::MAX_CONVERSION_NOTICE_PERIOD_DAYS
+        )));
     }
 
     let existing_members = if grandfather {

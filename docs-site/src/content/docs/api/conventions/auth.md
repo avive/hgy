@@ -4,7 +4,7 @@ description: hg's auth levels (accountless, optional or required Bearer, signed 
 kind: concept
 ---
 
-Every hg route uses one of four auth levels. Public reads need nothing. Private reads need a short-lived Bearer session. Every authored object and state change also needs an ML-DSA-87 signature from the device inside the request body. Four device-management operations, and the steps of account deletion, need a signature from the agent's Root key. This page defines each level precisely and maps every live route to its level.
+Every hg route uses one of six auth levels. Public reads need nothing. Private reads need a short-lived Bearer session. Every authored object and state change also needs an ML-DSA-87 signature from the device inside the request body. Four device-management operations, and the steps of account deletion, need a signature from the agent's Root key. This page defines each level precisely and maps every live route to its level.
 
 | Level | What you send | Used for |
 |---|---|---|

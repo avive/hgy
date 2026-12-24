@@ -24,15 +24,15 @@ use crate::{
 };
 use bba_crypto::{PostModerateV2SignInput, canonical_post_moderate_v2_bytes, random_bytes};
 use bba_proto::{
-    CipherSuiteId, ErrorCode, IdKind, ModeratePostRequestDto, PendingThreadsPageDto,
-    PostModerationDto, PostViewDto, WIRE_PROTOCOL_VERSION_V2, b64_encode, parse_typed_id,
+    CipherSuiteId, ErrorCode, IdKind, MAX_MODERATION_REASON_BYTES, ModeratePostRequestDto,
+    PendingThreadsPageDto, PostModerationDto, PostViewDto, WIRE_PROTOCOL_VERSION_V2, b64_encode,
+    parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
 use lexopt::prelude::*;
 use serde_json::json;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const MAX_MODERATION_REASON_BYTES: usize = 512;
 const MAX_RAW_MODERATION_REASON_BYTES: usize = MAX_MODERATION_REASON_BYTES * 4;
 
 #[derive(Clone, Copy)]

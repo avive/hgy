@@ -22,8 +22,8 @@ use crate::hooks_state::{
 };
 use crate::mls_state::LocalFileWipeOutcome;
 use bba_proto::{
-    AccessAdmissionKind, AccessPlaceKind, ErrorCode, GroupPayMode, IdKind, format_typed_id,
-    parse_typed_id,
+    AccessAdmissionKind, AccessPlaceKind, ErrorCode, GroupPayMode, IdKind,
+    MAX_SUBSCRIPTION_PERIOD_DAYS, MIN_SUBSCRIPTION_PERIOD_DAYS, format_typed_id, parse_typed_id,
 };
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
@@ -138,7 +138,7 @@ pub fn extract_saved_quote_from_402(
         }
         GroupPayMode::PaidSubscription => {
             let days = ch.period_days?;
-            if !(1..=365).contains(&days) {
+            if !(MIN_SUBSCRIPTION_PERIOD_DAYS..=MAX_SUBSCRIPTION_PERIOD_DAYS).contains(&days) {
                 return None;
             }
             Some(days)
