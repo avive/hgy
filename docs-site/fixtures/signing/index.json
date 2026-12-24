@@ -1627,7 +1627,8 @@
         "all_optional_absent",
         "full_place_without_coords",
         "remote_only",
-        "keyword_and_place_with_spaces_are_signed_as_sent"
+        "keyword_and_place_with_spaces_are_signed_as_sent",
+        "absent_signature_suite_defaults_to_ml_dsa_87"
       ],
       "file": "bba-saved-search-create-v2.json",
       "key": "device",
