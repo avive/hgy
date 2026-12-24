@@ -115,7 +115,9 @@ pub(crate) fn without_null(mut schema: Value) -> Value {
 fn security(auth: Auth) -> Value {
     match auth {
         Auth::Bearer | Auth::BearerSigned | Auth::BearerRoot => json!([{ "bearerSession": [] }]),
-        Auth::OptionalBearer => json!([{}, { "bearerSession": [] }]),
+        Auth::OptionalBearer | Auth::OptionalBearerIgnored => {
+            json!([{}, { "bearerSession": [] }])
+        }
         Auth::Accountless | Auth::RootSigned | Auth::DeviceSigned => json!([]),
     }
 }

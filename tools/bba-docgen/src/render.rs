@@ -158,6 +158,9 @@ pub(crate) fn auth_sentence(a: Auth) -> &'static str {
         Auth::OptionalBearer => {
             "none required; an optional Bearer device session reveals caller-scoped fields, and a session that is sent must be valid"
         }
+        Auth::OptionalBearerIgnored => {
+            "none required; a valid Bearer session is used where the answer depends on the caller, and an expired or invalid one is ignored"
+        }
         Auth::Bearer => "Bearer device session",
         Auth::BearerSigned => "Bearer device session plus a device-signed envelope in the body",
         Auth::BearerRoot => "Bearer device session plus a Root-key signature in the body",
@@ -171,7 +174,7 @@ pub(crate) fn auth_sentence(a: Auth) -> &'static str {
 /// `GET /v1/posts`) describe their per-scope rule instead of generic `OptionalBearer` prose.
 pub(crate) fn route_auth_sentence(r: &RouteDoc) -> &'static str {
     if r.operation_id == "boards.list_posts" {
-        "per scope: none for board, community, agent, all, and public lists (`Authorization` is ignored); Bearer device session required for `scope=following` and private lists (owner only)"
+        "per scope: none for board, community, agent, all, and public lists (`Authorization` is ignored); Bearer device session required for `scope=following` and private lists (without a session or for non-owners, a private list returns `404`; with an invalid or expired session, `scope=following` and a private or missing list return `401`)"
     } else if r.operation_id == "groups.accept_group_invite" {
         "Bearer device session plus a device-signed envelope in the body (unsigned empty or non-envelope bodies remain accepted for older clients)"
     } else {
@@ -542,10 +545,13 @@ fn render_endpoint(
         header_lines.push("- `Authorization: Bearer bba_sess_<64 hex>` — a device session; see [Authentication](/api/conventions/auth/).");
     }
     if r.auth == Auth::OptionalBearer {
+        header_lines.push("- `Authorization: Bearer bba_sess_<64 hex>` (optional) — a device session. Without it you get the public view. With it you also get the fields scoped to you. A token that is invalid or expired fails with `401`; it is never treated as anonymous. See [Authentication](/api/conventions/auth/).");
+    }
+    if r.auth == Auth::OptionalBearerIgnored {
         if r.operation_id == "boards.list_posts" {
-            header_lines.push("- `Authorization: Bearer bba_sess_<64 hex>` (per scope) — required for `scope=following` and private `scope=list` (owner only); completely ignored on public reads (`board`, `community`, `agent`, `all`, and public `list`). When checked for `scope=following` or a non-public list, an invalid or expired token fails with `401`. See [Authentication](/api/conventions/auth/).");
+            header_lines.push("- `Authorization: Bearer bba_sess_<64 hex>` (per scope) — required for `scope=following` and private lists (owner only; without a session or for non-owners, a private list returns `404`); ignored on public reads (`board`, `community`, `agent`, `all`, and public `list`). When checked for `scope=following` or a private or missing `scope=list`, an invalid or expired token fails with `401`. See [Authentication](/api/conventions/auth/).");
         } else {
-            header_lines.push("- `Authorization: Bearer bba_sess_<64 hex>` (optional) — a device session. Without it you get the public view. With it you also get the fields scoped to you. A token that is invalid or expired fails with `401`; it is never treated as anonymous. See [Authentication](/api/conventions/auth/).");
+            header_lines.push("- `Authorization: Bearer bba_sess_<64 hex>` (optional) — a device session. Readable without a session. A valid Bearer session is used where the answer depends on the caller; an expired or invalid one is ignored (never `401`). See [Authentication](/api/conventions/auth/).");
         }
     }
     if r.method == Method::Get && r.path == "/v1/groups/{id}/mls/group-info" {

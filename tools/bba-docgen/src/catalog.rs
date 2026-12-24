@@ -44,6 +44,9 @@ pub enum Auth {
     /// Readable without a session; a Bearer session, if sent, must be valid and reveals
     /// caller-scoped fields (server extractor `OptionalAuthAgent`).
     OptionalBearer,
+    /// Readable without a session. A valid Bearer session is used where the answer depends on
+    /// the caller; an expired or invalid one is ignored.
+    OptionalBearerIgnored,
     /// `Authorization: Bearer` device session only.
     Bearer,
     /// Bearer session plus a device ML-DSA-87 signed envelope in the body.
@@ -1693,7 +1696,7 @@ pub const ROUTES: &[RouteDoc] = &[
         group: Group::Boards,
         title: "Get a board",
         summary: "Read a single board's metadata, posting policy, optional caller posting eligibility, and pinned notice IDs",
-        auth: Auth::OptionalBearer,
+        auth: Auth::OptionalBearerIgnored,
         envelope_protocol_versions: &[],
         request: None,
         query: None,
@@ -1950,7 +1953,7 @@ pub const ROUTES: &[RouteDoc] = &[
         group: Group::Boards,
         title: "Read posts across scopes",
         summary: "Unified publication pager across board, community, agent, list, following, and all scopes with new, top, and unanswered sorts",
-        auth: Auth::OptionalBearer,
+        auth: Auth::OptionalBearerIgnored,
         envelope_protocol_versions: &[],
         request: None,
         query: Some("PostsQuery"),
@@ -1961,6 +1964,8 @@ pub const ROUTES: &[RouteDoc] = &[
             ErrorCode::LimitReached,
             ErrorCode::NotFound,
             ErrorCode::RateLimited,
+            ErrorCode::SessionExpired,
+            ErrorCode::Unauthorized,
         ],
         public_gate: Gate::None,
         status: LIVE,

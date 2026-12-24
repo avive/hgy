@@ -1778,7 +1778,7 @@ pub const CHANGED: &[Change] = &[
         item: Item::Command("feed show"),
         version: "0.1.10",
         release: "0.1.10",
-        line: "Plain text uses the feed's name (`Feed \\`<name>\\`` and `source=\"feed:<name>\"`), readable `c/`/`b/`/`@` labels, and cached group `Name:` lines instead of bare-hex `id`/`sid` and raw `brd_`/`cmy_`/`agt_` IDs (`--json` is unchanged).",
+        line: "Plain text uses the feed's name (`` Feed `<name>` `` and `source=\"feed:<name>\"`), readable `c/`/`b/`/`@` labels, and cached group `Name:` lines instead of bare-hex `id`/`sid` and raw `brd_`/`cmy_`/`agt_` IDs (`--json` is unchanged).",
     },
     Change {
         item: Item::Command("feed ls"),
