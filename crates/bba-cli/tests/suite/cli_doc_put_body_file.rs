@@ -11,6 +11,9 @@
 //!    missing body source, and non-regular file targets (missing path, directory, symlink, Unix
 //!    FIFO) all exit 2 (`INVALID_INPUT`) locally with zero HTTP requests and without blocking.
 
+use crate::common::files::{temp_dir, write_mode};
+use crate::common::http1::read_http_request;
+use crate::common::run::{HgyRun, OFFLINE_SERVER};
 use bba_crypto::{
     aes256_gcm_open, canonical_auth_challenge_bytes, living_doc_aead_aad, verify_ml_dsa_87,
 };
@@ -22,13 +25,11 @@ use bba_proto::{
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Output;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
@@ -38,18 +39,7 @@ struct TempDir(PathBuf);
 
 impl TempDir {
     fn new(label: &str) -> std::io::Result<Self> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "bba-doc-body-file-{label}-{}-{seq}-{nanos}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&path)?;
-        Ok(Self(path))
+        temp_dir(label).map(Self)
     }
 
     fn path(&self) -> &Path {
@@ -63,35 +53,6 @@ impl Drop for TempDir {
     }
 }
 
-fn write_mode(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
-    std::fs::write(path, bytes)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-async fn run_hgy(
-    home: &Path,
-    server_url: &str,
-    ks_path: &Path,
-    pass_file: &Path,
-    args: &[&str],
-) -> std::io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", "/usr/bin:/bin")
-        .env("HGY_SERVER", server_url)
-        .env("HGY_KEYSTORE", ks_path)
-        .env("HGY_PASSPHRASE_FILE", pass_file)
-        .args(args)
-        .output()
-        .await
-}
-
 fn parse_stderr_error(stderr: &[u8]) -> Result<Value, Box<dyn std::error::Error>> {
     let text = String::from_utf8_lossy(stderr);
     let line = text
@@ -100,54 +61,6 @@ fn parse_stderr_error(stderr: &[u8]) -> Result<Value, Box<dyn std::error::Error>
         .find(|l| !l.trim().is_empty())
         .ok_or("expected JSON error on stderr, got empty stderr")?;
     Ok(serde_json::from_str(line)?)
-}
-
-async fn read_http_request(
-    stream: &mut tokio::net::TcpStream,
-) -> Option<(String, String, Option<String>, Vec<u8>)> {
-    let mut raw = Vec::new();
-    let mut buf = [0u8; 4096];
-    let header_end = loop {
-        let n = stream.read(&mut buf).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        raw.extend_from_slice(&buf[..n]);
-        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos;
-        }
-    };
-    let head = String::from_utf8_lossy(&raw[..header_end]).into_owned();
-    let mut lines = head.lines();
-    let first = lines.next()?;
-    let mut parts = first.split_whitespace();
-    let method = parts.next()?.to_string();
-    let target = parts.next()?.to_string();
-    let mut content_len = 0usize;
-    let mut auth_header = None;
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            if k.eq_ignore_ascii_case("content-length") {
-                content_len = v.trim().parse().unwrap_or(0);
-            } else if k.eq_ignore_ascii_case("authorization") {
-                auth_header = Some(v.trim().to_string());
-            }
-        }
-    }
-    let body_start = header_end + 4;
-    while raw.len() < body_start + content_len {
-        let n = stream.read(&mut buf).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        raw.extend_from_slice(&buf[..n]);
-    }
-    Some((
-        method,
-        target,
-        auth_header,
-        raw[body_start..body_start + content_len].to_vec(),
-    ))
 }
 
 async fn write_json_response(
@@ -195,10 +108,11 @@ impl MockDocPutServer {
                         Err(_) => break,
                     }
                 };
-                let Some((method, target, auth_hdr, body)) = read_http_request(&mut stream).await
-                else {
+                let Some(req) = read_http_request(&mut stream).await else {
                     continue;
                 };
+                let auth_hdr = req.header("authorization").map(str::to_string);
+                let (method, target, body) = (req.method, req.target, req.body);
                 total_hits_bg.fetch_add(1, Ordering::SeqCst);
                 let path = target.split_once('?').map_or(target.as_str(), |(p, _)| p);
 
@@ -369,16 +283,14 @@ async fn cli_doc_put_body_file() -> TestResult {
 
     let channel_raw = 550_001u64;
     let group_id = format_typed_id(IdKind::Channel, channel_raw);
+    let hgy_offline = HgyRun::new(dir.path())
+        .env("PATH", "/usr/bin:/bin")
+        .server_env(OFFLINE_SERVER)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file);
 
     // 1. `hgy doc put --help` documents `--body-file` and its `--file` alias.
-    let help_out = run_hgy(
-        dir.path(),
-        "http://127.0.0.1:9",
-        &ks_path,
-        &pass_file,
-        &["doc", "put", "--help"],
-    )
-    .await?;
+    let help_out = hgy_offline.output(&["doc", "put", "--help"]).await?;
     assert!(help_out.status.success());
     let help_txt = String::from_utf8_lossy(&help_out.stdout);
     assert!(
@@ -387,14 +299,9 @@ async fn cli_doc_put_body_file() -> TestResult {
     );
 
     // Seed an authenticated keystore against our local mock server.
-    let init_out = run_hgy(
-        dir.path(),
-        "http://127.0.0.1:9",
-        &ks_path,
-        &pass_file,
-        &["init", "--label", "doc-put-dev", "--json"],
-    )
-    .await?;
+    let init_out = hgy_offline
+        .output(&["init", "--label", "doc-put-dev", "--json"])
+        .await?;
     assert_eq!(init_out.status.code(), Some(0));
     let init_json: Value = serde_json::from_slice(&init_out.stdout)?;
     let dev_sig_pk = b64_decode(
@@ -408,16 +315,16 @@ async fn cli_doc_put_body_file() -> TestResult {
     let dev_str = format_typed_id(IdKind::Device, dev_raw);
 
     let mut mock = MockDocPutServer::spawn(agent_raw, dev_raw, dev_sig_pk).await?;
-    let bind_out = run_hgy(
-        dir.path(),
-        &mock.url,
-        &ks_path,
-        &pass_file,
-        &[
+    let hgy = HgyRun::new(dir.path())
+        .env("PATH", "/usr/bin:/bin")
+        .server_env(&mock.url)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file);
+    let bind_out = hgy
+        .output(&[
             "device", "bind", "--agent", &agent_str, "--device", &dev_str,
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(bind_out.status.code(), Some(0));
 
     // 2. Happy path: `--body-file <path>` reads multi-line UTF-8 Markdown, applies NFKC, and
@@ -429,12 +336,8 @@ async fn cli_doc_put_body_file() -> TestResult {
     )?;
     let key_arg = key_file.to_string_lossy().into_owned();
     let v1_arg = md_v1.to_string_lossy().into_owned();
-    let out_v1 = run_hgy(
-        dir.path(),
-        &mock.url,
-        &ks_path,
-        &pass_file,
-        &[
+    let out_v1 = hgy
+        .output(&[
             "doc",
             "put",
             "--group",
@@ -446,9 +349,8 @@ async fn cli_doc_put_body_file() -> TestResult {
             "--body-file",
             &v1_arg,
             "--json",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert!(
         out_v1.status.success(),
         "doc put --body-file failed: {}",
@@ -473,12 +375,8 @@ async fn cli_doc_put_body_file() -> TestResult {
     let md_v2 = dir.path().join("plan-v2.md");
     std::fs::write(&md_v2, "# Plan v2\n\nUpdated via --file alias.\n")?;
     let v2_arg = md_v2.to_string_lossy().into_owned();
-    let out_v2 = run_hgy(
-        dir.path(),
-        &mock.url,
-        &ks_path,
-        &pass_file,
-        &[
+    let out_v2 = hgy
+        .output(&[
             "doc",
             "put",
             "--group",
@@ -492,9 +390,8 @@ async fn cli_doc_put_body_file() -> TestResult {
             "--expected-version",
             "1",
             "--json",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert!(
         out_v2.status.success(),
         "doc put --file failed: {}",
@@ -523,12 +420,8 @@ async fn cli_doc_put_body_file() -> TestResult {
         "token = ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\n",
     )?;
     let secret_arg = secret_md.to_string_lossy().into_owned();
-    let out_dlp = run_hgy(
-        dir.path(),
-        &mock.url,
-        &ks_path,
-        &pass_file,
-        &[
+    let out_dlp = hgy
+        .output(&[
             "doc",
             "put",
             "--group",
@@ -539,9 +432,8 @@ async fn cli_doc_put_body_file() -> TestResult {
             &key_arg,
             "--body-file",
             &secret_arg,
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_dlp.status.code(), Some(4));
     assert_eq!(
         parse_stderr_error(&out_dlp.stderr)?["code"],
@@ -556,12 +448,8 @@ async fn cli_doc_put_body_file() -> TestResult {
         0o600,
     )?;
     let deny_hooks_arg = deny_hooks.to_string_lossy().into_owned();
-    let out_hook = run_hgy(
-        dir.path(),
-        &mock.url,
-        &ks_path,
-        &pass_file,
-        &[
+    let out_hook = hgy
+        .output(&[
             "--hooks-config",
             &deny_hooks_arg,
             "doc",
@@ -574,9 +462,8 @@ async fn cli_doc_put_body_file() -> TestResult {
             &key_arg,
             "--body-file",
             &v1_arg,
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_hook.status.code(), Some(4));
     assert_eq!(
         parse_stderr_error(&out_hook.stderr)?["code"],
@@ -587,12 +474,8 @@ async fn cli_doc_put_body_file() -> TestResult {
     let too_big = dir.path().join("too-big.md");
     std::fs::write(&too_big, vec![b'a'; 65_537])?;
     let too_big_arg = too_big.to_string_lossy().into_owned();
-    let out_big = run_hgy(
-        dir.path(),
-        &mock.url,
-        &ks_path,
-        &pass_file,
-        &[
+    let out_big = hgy
+        .output(&[
             "doc",
             "put",
             "--group",
@@ -603,9 +486,8 @@ async fn cli_doc_put_body_file() -> TestResult {
             &key_arg,
             "--body-file",
             &too_big_arg,
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_big.status.code(), Some(4));
     assert_eq!(
         parse_stderr_error(&out_big.stderr)?["code"],
@@ -616,12 +498,8 @@ async fn cli_doc_put_body_file() -> TestResult {
     // U+FDFA is 3 UTF-8 bytes on disk (~9 KiB total) and expands to 33 UTF-8 bytes under NFKC (~99 KiB).
     std::fs::write(&nfkc_bomb, "\u{FDFA}".repeat(3_000))?;
     let nfkc_arg = nfkc_bomb.to_string_lossy().into_owned();
-    let out_nfkc = run_hgy(
-        dir.path(),
-        &mock.url,
-        &ks_path,
-        &pass_file,
-        &[
+    let out_nfkc = hgy
+        .output(&[
             "doc",
             "put",
             "--group",
@@ -632,9 +510,8 @@ async fn cli_doc_put_body_file() -> TestResult {
             &key_arg,
             "--body-file",
             &nfkc_arg,
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_nfkc.status.code(), Some(4));
     assert_eq!(
         parse_stderr_error(&out_nfkc.stderr)?["code"],
@@ -644,12 +521,8 @@ async fn cli_doc_put_body_file() -> TestResult {
     let bad_utf8 = dir.path().join("bad-utf8.md");
     std::fs::write(&bad_utf8, [0xffu8, 0xfe, 0x80, 0x81])?;
     let bad_utf8_arg = bad_utf8.to_string_lossy().into_owned();
-    let out_utf8 = run_hgy(
-        dir.path(),
-        &mock.url,
-        &ks_path,
-        &pass_file,
-        &[
+    let out_utf8 = hgy
+        .output(&[
             "doc",
             "put",
             "--group",
@@ -660,9 +533,8 @@ async fn cli_doc_put_body_file() -> TestResult {
             &key_arg,
             "--body-file",
             &bad_utf8_arg,
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_utf8.status.code(), Some(4));
     assert_eq!(
         parse_stderr_error(&out_utf8.stderr)?["code"],
@@ -729,7 +601,7 @@ async fn cli_doc_put_body_file() -> TestResult {
         ),
     ];
     for (label, argv) in invalid_flag_cases {
-        let out = run_hgy(dir.path(), &mock.url, &ks_path, &pass_file, argv).await?;
+        let out = hgy.output(argv).await?;
         assert_eq!(
             out.status.code(),
             Some(2),
@@ -772,24 +644,18 @@ async fn cli_doc_put_body_file() -> TestResult {
         let target_arg = target.to_string_lossy().into_owned();
         let out = tokio::time::timeout(
             Duration::from_secs(5),
-            run_hgy(
-                dir.path(),
-                &mock.url,
-                &ks_path,
-                &pass_file,
-                &[
-                    "doc",
-                    "put",
-                    "--group",
-                    &group_id,
-                    "--name",
-                    "plan.md",
-                    "--key-file",
-                    &key_arg,
-                    "--body-file",
-                    &target_arg,
-                ],
-            ),
+            hgy.output(&[
+                "doc",
+                "put",
+                "--group",
+                &group_id,
+                "--name",
+                "plan.md",
+                "--key-file",
+                &key_arg,
+                "--body-file",
+                &target_arg,
+            ]),
         )
         .await
         .map_err(|_| format!("`hgy doc put --body-file` hung on {label}"))??;

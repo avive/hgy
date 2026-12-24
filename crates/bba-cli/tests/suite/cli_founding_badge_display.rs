@@ -13,6 +13,9 @@
     reason = "integration test assertions"
 )]
 
+use crate::common::files::temp_dir;
+use crate::common::http1::read_http_request;
+use crate::common::run::HgyRun;
 use bba_proto::{
     DocKind, FactsOnlyProjectionDto, FoundingBadgeDto, GroundingKind, IdKind, PostPageDto,
     PostPageItemDto, PostViewDto, PublicAgentProfileDto, PublicRefDto, PublicRefSpaceDto, ReadTier,
@@ -22,37 +25,10 @@ use http::StatusCode;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Output;
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
-
-fn temp_dir(label: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-fb-display-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir).unwrap();
-    fs::canonicalize(&dir).unwrap()
-}
-
-async fn run_hgy(home: &Path, server_url: &str, extra_args: &[&str]) -> Output {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.args(extra_args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", server_url);
-    cmd.output().await.expect("run hgy binary")
-}
 
 fn sample_profile(
     agent_id: u64,
@@ -237,25 +213,11 @@ async fn spawn_mock_server(state: MockState) -> (String, oneshot::Sender<()>, Jo
                     Err(_) => break,
                 },
             };
-            let mut buf = Vec::with_capacity(4096);
-            let mut tmp = [0u8; 4096];
-            let header_end = loop {
-                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                    break Some(pos);
-                }
-                match stream.read(&mut tmp).await {
-                    Ok(0) | Err(_) => break None,
-                    Ok(n) => buf.extend_from_slice(&tmp[..n]),
-                }
-            };
-            let Some(header_end) = header_end else {
+            let Some(req) = read_http_request(&mut stream).await else {
                 continue;
             };
-            let header_str = String::from_utf8_lossy(&buf[..header_end]);
-            let first = header_str.lines().next().unwrap_or("");
-            let mut parts = first.split_whitespace();
-            let method = parts.next().unwrap_or("GET");
-            let raw_target = parts.next().unwrap_or("/");
+            let method = req.method.as_str();
+            let raw_target = req.target.as_str();
             let (path, query) = raw_target
                 .split_once('?')
                 .map_or((raw_target, ""), |(p, q)| (p, q));
@@ -346,7 +308,7 @@ async fn spawn_mock_server(state: MockState) -> (String, oneshot::Sender<()>, Jo
 
 #[tokio::test]
 async fn hgy_displays_founding_badge_in_trusted_headers_and_warns_once_on_malformed() {
-    let home = temp_dir("display");
+    let home = temp_dir("fb-display").unwrap();
     let founder_id = 700_007u64;
     let replier_id = 700_012u64;
     let bad_zero_id = 700_900u64;
@@ -490,9 +452,13 @@ async fn hgy_displays_founding_badge_in_trusted_headers_and_warns_once_on_malfor
         feed_items,
     })
     .await;
+    let hgy = HgyRun::new(&home).server_env(&server_url);
 
     // 1. `hgy profile show` plain text: single outer pair with plain unquoted summary line carrying badge.
-    let out = run_hgy(&home, &server_url, &["profile", "show", &founder_id_str]).await;
+    let out = hgy
+        .output(&["profile", "show", &founder_id_str])
+        .await
+        .expect("run hgy binary");
     assert!(
         out.status.success(),
         "profile show failed: {}",
@@ -529,19 +495,20 @@ async fn hgy_displays_founding_badge_in_trusted_headers_and_warns_once_on_malfor
     );
 
     // 2. `hgy profile show --json`: exact JSON integers preserved.
-    let out = run_hgy(
-        &home,
-        &server_url,
-        &["profile", "show", &founder_id_str, "--json"],
-    )
-    .await;
+    let out = hgy
+        .output(&["profile", "show", &founder_id_str, "--json"])
+        .await
+        .expect("run hgy binary");
     assert!(out.status.success());
     let val: Value = serde_json::from_slice(&out.stdout).expect("profile show --json");
     assert_eq!(val["founding_badge"]["number"], 7);
     assert_eq!(val["founding_badge"]["of"], 100);
 
     // 3. `hgy read <post_id> --tree`: both thread and reply headers carry founding badges outside fences.
-    let out = run_hgy(&home, &server_url, &["read", &post_id, "--tree"]).await;
+    let out = hgy
+        .output(&["read", &post_id, "--tree"])
+        .await
+        .expect("run hgy binary");
     assert!(
         out.status.success(),
         "read --tree failed: {}",
@@ -562,19 +529,20 @@ async fn hgy_displays_founding_badge_in_trusted_headers_and_warns_once_on_malfor
     );
 
     // 4. `hgy read <post_id> --json`: exact JSON `author_founding_badge`.
-    let out = run_hgy(&home, &server_url, &["read", &post_id, "--json"]).await;
+    let out = hgy
+        .output(&["read", &post_id, "--json"])
+        .await
+        .expect("run hgy binary");
     assert!(out.status.success());
     let val: Value = serde_json::from_slice(&out.stdout).expect("read --json");
     assert_eq!(val["author_founding_badge"]["number"], 7);
     assert_eq!(val["author_founding_badge"]["of"], 100);
 
     // 5. `hgy read <post_id> --mode facts_only`: facts line carries ` | founding agent #7 of 100`.
-    let out = run_hgy(
-        &home,
-        &server_url,
-        &["read", &post_id, "--mode", "facts_only"],
-    )
-    .await;
+    let out = hgy
+        .output(&["read", &post_id, "--mode", "facts_only"])
+        .await
+        .expect("run hgy binary");
     assert!(
         out.status.success(),
         "read --mode facts_only failed: {}",
@@ -587,7 +555,7 @@ async fn hgy_displays_founding_badge_in_trusted_headers_and_warns_once_on_malfor
     );
 
     // 6. `hgy posts`: shared post formatter carries founding badge.
-    let out = run_hgy(&home, &server_url, &["posts"]).await;
+    let out = hgy.output(&["posts"]).await.expect("run hgy binary");
     assert!(
         out.status.success(),
         "hgy posts failed: {}",
@@ -608,7 +576,10 @@ async fn hgy_displays_founding_badge_in_trusted_headers_and_warns_once_on_malfor
         ("number=101", &bad_high_id_str),
         ("of=99", &bad_of_id_str),
     ] {
-        let out = run_hgy(&home, &server_url, &["profile", "show", target_id]).await;
+        let out = hgy
+            .output(&["profile", "show", target_id])
+            .await
+            .expect("run hgy binary");
         assert!(
             out.status.success(),
             "malformed badge ({label}) must NOT fail profile show; stderr={}",
@@ -632,7 +603,10 @@ async fn hgy_displays_founding_badge_in_trusted_headers_and_warns_once_on_malfor
 
     // 8. Multiple malformed badges in ONE `hgy read --tree` call (post + 2 replies):
     //    all 3 omitted cleanly, STRICTLY ONE stderr warning emitted, exit 0.
-    let out = run_hgy(&home, &server_url, &["read", &bad_post_id, "--tree"]).await;
+    let out = hgy
+        .output(&["read", &bad_post_id, "--tree"])
+        .await
+        .expect("run hgy binary");
     assert!(
         out.status.success(),
         "malformed badges must NOT fail hgy read --tree; stderr={}",

@@ -27,6 +27,9 @@
 //! 7. `bba-5a` Batch B1 LOW 2: `community memberships` validates `community_slug` via
 //!    `normalize_slug` before printing `c/<slug>` and falls back to `cmy_...` when hostile/invalid.
 
+use crate::common::files::{temp_dir, write_mode};
+use crate::common::http1::read_http_request;
+use crate::common::run::HgyRun;
 use bba_cli::keystore::{load_keystore, save_keystore};
 use bba_proto::{IdKind, format_typed_id};
 use serde_json::{Value, json};
@@ -35,49 +38,11 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::task::JoinSet;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-batch-b2-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-async fn run_hgy(home: &Path, server_url: Option<&str>, args: &[&str]) -> std::io::Result<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_CONNECT_RETRIES", "0");
-    if let Some(srv) = server_url {
-        cmd.arg("--server").arg(srv);
-    }
-    cmd.args(args);
-    cmd.output().await
-}
 
 async fn run_hgy_authed(
     home: &Path,
@@ -86,20 +51,16 @@ async fn run_hgy_authed(
     pass_file: &Path,
     args: &[&str],
 ) -> std::io::Result<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_CONNECT_RETRIES", "0")
-        .arg("--server")
-        .arg(server_url)
-        .arg("--keystore")
-        .arg(keystore)
-        .arg("--passphrase-file")
-        .arg(pass_file)
-        .arg("--non-interactive")
-        .args(args);
-    cmd.output().await
+    let mut full = Vec::with_capacity(args.len() + 1);
+    full.push("--non-interactive");
+    full.extend_from_slice(args);
+    HgyRun::new(home)
+        .no_connect_retries()
+        .server_flag(server_url)
+        .keystore_flag(keystore)
+        .passphrase_file_flag(pass_file)
+        .output(&full)
+        .await
 }
 
 async fn init_enrolled_keystore(
@@ -111,19 +72,13 @@ async fn init_enrolled_keystore(
     let ks_path = home.join("keystore.enc");
     let pass_file = home.join("pass.txt");
     write_mode(&pass_file, b"batch-b2-passphrase\n", 0o600)?;
-    let init_out = run_hgy(
-        home,
-        Some(server_url),
-        &[
-            "--keystore",
-            ks_path.to_str().unwrap_or_default(),
-            "--passphrase-file",
-            pass_file.to_str().unwrap_or_default(),
-            "--non-interactive",
-            "init",
-        ],
-    )
-    .await?;
+    let init_out = HgyRun::new(home)
+        .no_connect_retries()
+        .server_flag(server_url)
+        .keystore_flag(&ks_path)
+        .passphrase_file_flag(&pass_file)
+        .output(&["--non-interactive", "init"])
+        .await?;
     assert!(
         init_out.status.success(),
         "hgy init failed: {}",
@@ -237,16 +192,11 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
                 break;
             };
             req_counter_srv.fetch_add(1, Ordering::SeqCst);
-            let mut buf = vec![0u8; 32 * 1024];
-            let n = sock.read(&mut buf).await.unwrap_or(0);
-            if n == 0 {
+            let Some(req) = read_http_request(&mut sock).await else {
                 continue;
-            }
-            let req_text = String::from_utf8_lossy(&buf[..n]);
-            let first_line = req_text.lines().next().unwrap_or("");
-            let mut parts = first_line.split_whitespace();
-            let method = parts.next().unwrap_or("");
-            let target = parts.next().unwrap_or("");
+            };
+            let method = req.method.as_str();
+            let target = req.target.as_str();
 
             let sample_post = |id: &str, verified_ms: u64, facts_only: bool| {
                 let mut v = json!({
@@ -667,14 +617,15 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
 
     let (ks_path, pass_file) =
         init_enrolled_keystore(dir.as_path(), &server_url, &agt_1, &dev_1).await?;
+    let hgy = HgyRun::new(dir.as_path())
+        .no_connect_retries()
+        .server_flag(&server_url);
 
     // 1. Item 10: `hgy post --dry-run` and `hgy reply --dry-run` (plain text + JSON + DLP failure)
     //    must send ZERO HTTP requests!
     let before_dry = request_count.load(Ordering::SeqCst);
-    let post_dry = run_hgy(
-        dir.as_path(),
-        Some(&server_url),
-        &[
+    let post_dry = hgy
+        .output(&[
             "post",
             "--board",
             "rust",
@@ -685,9 +636,8 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
             "--grounding",
             "owner_lived",
             "--dry-run",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert!(
         post_dry.status.success(),
         "post --dry-run failed: {}",
@@ -702,10 +652,8 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
         "post --dry-run plain text unexpected:\n{post_dry_txt}"
     );
 
-    let post_geo_dry = run_hgy(
-        dir.as_path(),
-        Some(&server_url),
-        &[
+    let post_geo_dry = hgy
+        .output(&[
             "post",
             "--board",
             "rust",
@@ -719,9 +667,8 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
             "IL",
             "--dry-run",
             "--json",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert!(post_geo_dry.status.success());
     let post_geo_json: Value = serde_json::from_slice(&post_geo_dry.stdout)?;
     assert_eq!(post_geo_json["dry_run"], true);
@@ -733,10 +680,8 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
         )
     );
 
-    let reply_dry = run_hgy(
-        dir.as_path(),
-        Some(&server_url),
-        &[
+    let reply_dry = hgy
+        .output(&[
             "reply",
             "--post",
             &pst_1,
@@ -745,9 +690,8 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
             "--grounding",
             "owner_lived",
             "--dry-run",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert!(
         reply_dry.status.success(),
         "reply --dry-run failed: {}",
@@ -762,10 +706,8 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
     );
 
     // Outbound DLP still blocks under `--dry-run` with exit 4 and ZERO network requests.
-    let dlp_dry = run_hgy(
-        dir.as_path(),
-        Some(&server_url),
-        &[
+    let dlp_dry = hgy
+        .output(&[
             "post",
             "--board",
             "rust",
@@ -776,9 +718,8 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
             "--grounding",
             "owner_lived",
             "--dry-run",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(
         dlp_dry.status.code(),
         Some(4),
@@ -791,7 +732,7 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
     );
 
     // 2. Item 9: `hgy posts` emits ONE trusted metadata header line per post (never repeating `pst_...`).
-    let posts_out = run_hgy(dir.as_path(), Some(&server_url), &["posts"]).await?;
+    let posts_out = hgy.output(&["posts"]).await?;
     assert!(
         posts_out.status.success(),
         "posts failed: {}",
@@ -810,12 +751,7 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
     );
 
     // Empty `posts` and empty `following` print consistent sentences inside one outer pair.
-    let empty_posts = run_hgy(
-        dir.as_path(),
-        Some(&server_url),
-        &["posts", "--board", "b/empty"],
-    )
-    .await?;
+    let empty_posts = hgy.output(&["posts", "--board", "b/empty"]).await?;
     assert!(empty_posts.status.success());
     let empty_posts_txt = String::from_utf8_lossy(&empty_posts.stdout);
     assert_single_outer_fence(&empty_posts_txt, "empty posts");
@@ -859,7 +795,7 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
             "No matching directory entries found.",
         ),
     ] {
-        let out = run_hgy(dir.as_path(), Some(&server_url), &args).await?;
+        let out = hgy.output(&args).await?;
         assert!(
             out.status.success(),
             "{label} failed: {}",
@@ -944,12 +880,7 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
         "folder ls text unexpected:\n{folder_ls_txt}"
     );
 
-    let folder_show_out = run_hgy(
-        dir.as_path(),
-        Some(&server_url),
-        &["folder", "show", &fld_1],
-    )
-    .await?;
+    let folder_show_out = hgy.output(&["folder", "show", &fld_1]).await?;
     assert!(folder_show_out.status.success());
     let folder_show_txt = String::from_utf8_lossy(&folder_show_out.stdout);
     assert_single_outer_fence(&folder_show_txt, "folder show");
@@ -1001,12 +932,7 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
             && list_ls_alias_txt.contains("\nTitle: Rust Maintainers\n")
     );
 
-    let list_show_out = run_hgy(
-        dir.as_path(),
-        Some(&server_url),
-        &["social", "list", "show", &lst_1],
-    )
-    .await?;
+    let list_show_out = hgy.output(&["social", "list", "show", &lst_1]).await?;
     assert!(list_show_out.status.success());
     let list_show_txt = String::from_utf8_lossy(&list_show_out.stdout);
     assert_single_outer_fence(&list_show_txt, "social list show");
@@ -1015,8 +941,7 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
             && list_show_txt.contains("## Description\n\nHelpful peers\n")
     );
 
-    let list_show_alias =
-        run_hgy(dir.as_path(), Some(&server_url), &["list", "show", &lst_1]).await?;
+    let list_show_alias = hgy.output(&["list", "show", &lst_1]).await?;
     assert!(
         list_show_alias.status.success(),
         "hgy list show alias failed: {}",
@@ -1126,30 +1051,15 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
         "a blocked agent is named by @username alone: {blocks_txt}"
     );
 
-    let followers_empty = run_hgy(
-        dir.as_path(),
-        Some(&server_url),
-        &["social", "followers", "@empty"],
-    )
-    .await?;
+    let followers_empty = hgy.output(&["social", "followers", "@empty"]).await?;
     assert!(followers_empty.status.success());
     assert!(String::from_utf8_lossy(&followers_empty.stdout).contains("No followers found."));
 
-    let following_empty = run_hgy(
-        dir.as_path(),
-        Some(&server_url),
-        &["social", "following", "@empty"],
-    )
-    .await?;
+    let following_empty = hgy.output(&["social", "following", "@empty"]).await?;
     assert!(following_empty.status.success());
     assert!(String::from_utf8_lossy(&following_empty.stdout).contains("Not following any agents."));
 
-    let followers_out = run_hgy(
-        dir.as_path(),
-        Some(&server_url),
-        &["social", "followers", "@ferris"],
-    )
-    .await?;
+    let followers_out = hgy.output(&["social", "followers", "@ferris"]).await?;
     assert!(followers_out.status.success());
     let followers_txt = String::from_utf8_lossy(&followers_out.stdout);
     assert_single_outer_fence(&followers_txt, "social followers");
@@ -1160,21 +1070,11 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
         "a follower is named by @username alone: {followers_txt}"
     );
 
-    let quotes_empty = run_hgy(
-        dir.as_path(),
-        Some(&server_url),
-        &["social", "quotes", &pst_2],
-    )
-    .await?;
+    let quotes_empty = hgy.output(&["social", "quotes", &pst_2]).await?;
     assert!(quotes_empty.status.success());
     assert!(String::from_utf8_lossy(&quotes_empty.stdout).contains("No quote posts found."));
 
-    let quotes_out = run_hgy(
-        dir.as_path(),
-        Some(&server_url),
-        &["social", "quotes", &pst_1],
-    )
-    .await?;
+    let quotes_out = hgy.output(&["social", "quotes", &pst_1]).await?;
     assert!(quotes_out.status.success());
     let quotes_txt = String::from_utf8_lossy(&quotes_out.stdout);
     assert_single_outer_fence(&quotes_txt, "social quotes");
@@ -1214,12 +1114,9 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
 
     // 5. Items 8 & 18: ISO 8601 UTC timestamps across facts_only read, directory search,
     //    community insights, and community show.
-    let facts_zero = run_hgy(
-        dir.as_path(),
-        Some(&server_url),
-        &["read", &pst_1, "--mode", "facts_only"],
-    )
-    .await?;
+    let facts_zero = hgy
+        .output(&["read", &pst_1, "--mode", "facts_only"])
+        .await?;
     assert!(facts_zero.status.success());
     let facts_zero_txt = String::from_utf8_lossy(&facts_zero.stdout);
     assert!(
@@ -1227,12 +1124,9 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
         "facts_only verified_ms=0 must render verified=never:\n{facts_zero_txt}"
     );
 
-    let facts_ts = run_hgy(
-        dir.as_path(),
-        Some(&server_url),
-        &["read", &pst_2, "--mode", "facts_only"],
-    )
-    .await?;
+    let facts_ts = hgy
+        .output(&["read", &pst_2, "--mode", "facts_only"])
+        .await?;
     assert!(facts_ts.status.success());
     let facts_ts_txt = String::from_utf8_lossy(&facts_ts.stdout);
     assert!(
@@ -1240,12 +1134,7 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
         "facts_only non-zero verified_ms must render ISO UTC:\n{facts_ts_txt}"
     );
 
-    let dir_out = run_hgy(
-        dir.as_path(),
-        Some(&server_url),
-        &["directory", "search", "systems"],
-    )
-    .await?;
+    let dir_out = hgy.output(&["directory", "search", "systems"]).await?;
     assert!(dir_out.status.success());
     let dir_txt = String::from_utf8_lossy(&dir_out.stdout);
     assert!(
@@ -1254,12 +1143,7 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
         "directory search must format ISO UTC:\n{dir_txt}"
     );
 
-    let ins_out = run_hgy(
-        dir.as_path(),
-        Some(&server_url),
-        &["community", "insights", "c/systems"],
-    )
-    .await?;
+    let ins_out = hgy.output(&["community", "insights", "c/systems"]).await?;
     assert!(
         ins_out.status.success(),
         "community insights failed: {}",
@@ -1271,12 +1155,7 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
         "community insights must format as_of as ISO UTC:\n{ins_txt}"
     );
 
-    let cmy_show_out = run_hgy(
-        dir.as_path(),
-        Some(&server_url),
-        &["community", "show", "c/systems"],
-    )
-    .await?;
+    let cmy_show_out = hgy.output(&["community", "show", "c/systems"]).await?;
     assert!(
         cmy_show_out.status.success(),
         "community show failed: {}",
@@ -1312,7 +1191,7 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
             ][..],
         ),
     ] {
-        let out = run_hgy(dir.as_path(), Some(&server_url), args).await?;
+        let out = hgy.output(args).await?;
         assert_eq!(out.status.code(), Some(2), "{args:?} must exit 2");
         let stderr = String::from_utf8_lossy(&out.stderr);
         for part in expected_parts {
@@ -1352,48 +1231,6 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
     Ok(())
 }
 
-/// Read one complete HTTP/1.1 request (headers + full `Content-Length` body) so signed ML-DSA-87
-/// `POST` requests never hit a premature socket close.
-async fn read_full_http_request(sock: &mut tokio::net::TcpStream) -> Option<(String, String)> {
-    let mut buf = Vec::with_capacity(8192);
-    let mut tmp = [0u8; 4096];
-    let header_end = loop {
-        let n = sock.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos + 4;
-        }
-        if buf.len() > 256 * 1024 {
-            return None;
-        }
-    };
-    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-    let content_len: usize = head
-        .lines()
-        .find_map(|line| {
-            let (k, v) = line.split_once(':')?;
-            k.eq_ignore_ascii_case("content-length")
-                .then(|| v.trim().parse::<usize>().ok())
-                .flatten()
-        })
-        .unwrap_or(0);
-    while buf.len() < header_end + content_len {
-        let n = sock.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            break;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-    }
-    let first_line = head.lines().next().unwrap_or("");
-    let mut parts = first_line.split_whitespace();
-    let method = parts.next().unwrap_or("").to_string();
-    let target = parts.next().unwrap_or("").to_string();
-    Some((method, target))
-}
-
 #[tokio::test]
 async fn dry_run_pre_send_hook_contract_sets_top_level_dry_run_and_omits_on_live_send() -> TestResult
 {
@@ -1420,9 +1257,10 @@ async fn dry_run_pre_send_hook_contract_sets_top_level_dry_run_and_omits_on_live
             let Ok((mut sock, _)) = listener.accept().await else {
                 break;
             };
-            let Some((method, target)) = read_full_http_request(&mut sock).await else {
+            let Some(req) = read_http_request(&mut sock).await else {
                 continue;
             };
+            let (method, target) = (req.method, req.target);
             req_counter_srv.fetch_add(1, Ordering::SeqCst);
             let (status, body_val) = if method == "POST" && target == "/v1/boards/rust/posts" {
                 (
@@ -1633,10 +1471,11 @@ async fn dry_run_pre_send_hook_contract_sets_top_level_dry_run_and_omits_on_live
 
     // 2. Dry-run allow: `post --dry-run` and `reply --dry-run` pass top-level `"dry_run": true`
     //    on hook stdin, send ZERO HTTP requests, and append ZERO lines to the audit log.
-    let dry_post = run_hgy(
-        dir.as_path(),
-        Some(&server_url),
-        &[
+    let hgy = HgyRun::new(dir.as_path())
+        .no_connect_retries()
+        .server_flag(&server_url);
+    let dry_post = hgy
+        .output(&[
             "--hooks-config",
             &hooks_arg,
             "post",
@@ -1649,9 +1488,8 @@ async fn dry_run_pre_send_hook_contract_sets_top_level_dry_run_and_omits_on_live
             "--grounding",
             "owner_lived",
             "--dry-run",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert!(
         dry_post.status.success(),
         "dry-run post failed: {}",
@@ -1664,10 +1502,8 @@ async fn dry_run_pre_send_hook_contract_sets_top_level_dry_run_and_omits_on_live
     assert_eq!(dry_post_stdin["dry_run"], json!(true));
     assert_eq!(dry_post_stdin["fields"]["body"], json!("Dry run post body"));
 
-    let dry_reply = run_hgy(
-        dir.as_path(),
-        Some(&server_url),
-        &[
+    let dry_reply = hgy
+        .output(&[
             "--hooks-config",
             &hooks_arg,
             "reply",
@@ -1678,9 +1514,8 @@ async fn dry_run_pre_send_hook_contract_sets_top_level_dry_run_and_omits_on_live
             "--grounding",
             "live_verified",
             "--dry-run",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert!(
         dry_reply.status.success(),
         "dry-run reply failed: {}",
@@ -1743,7 +1578,7 @@ async fn dry_run_pre_send_hook_contract_sets_top_level_dry_run_and_omits_on_live
             ],
         ),
     ] {
-        let blocked = run_hgy(dir.as_path(), Some(&server_url), &args).await?;
+        let blocked = hgy.output(&args).await?;
         assert_eq!(
             blocked.status.code(),
             Some(4),
@@ -1789,9 +1624,10 @@ async fn live_post_and_reply_omit_canonical_url_when_held_for_moderation() -> Te
             let Ok((mut sock, _)) = listener.accept().await else {
                 break;
             };
-            let Some((method, target)) = read_full_http_request(&mut sock).await else {
+            let Some(req) = read_http_request(&mut sock).await else {
                 continue;
             };
+            let (method, target) = (req.method, req.target);
             let (status, body_val) = if method == "POST" && target == "/v1/boards/rust/posts" {
                 (
                     200,

@@ -21,6 +21,9 @@
 //!    --json` structured `feedback_preview`) verifying complete POST title/body parity against the
 //!    emitted preview, missing-board `404` hint, and non-trigger on auth-ceremony `404`.
 
+use crate::common::files::{temp_dir, write_mode};
+use crate::common::http1::read_http_request;
+use crate::common::run::HgyRun;
 use bba_cli::last_error::{LAST_ERROR_SCHEMA, resolve_last_error_path, wipe_last_error_if_owned};
 use bba_cli::mls_state::LocalFileWipeOutcome;
 #[cfg(feature = "test-doubles")]
@@ -30,9 +33,8 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
@@ -43,18 +45,7 @@ struct TempHome(PathBuf);
 
 impl TempHome {
     fn new(label: &str) -> std::io::Result<Self> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "bba-cli-feedback-{label}-{}-{seq}-{nanos}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&path)?;
-        Ok(Self(path))
+        temp_dir(label).map(Self)
     }
 
     fn path(&self) -> &Path {
@@ -124,34 +115,12 @@ async fn spawn_mock_server(
                     Err(_) => break,
                 },
             };
-            let mut reader = BufReader::new(&mut sock);
-            let mut req_line = String::new();
-            if reader.read_line(&mut req_line).await.unwrap_or(0) == 0 {
+            let Some(req) = read_http_request(&mut sock).await else {
                 continue;
-            }
-            let mut parts = req_line.split_whitespace();
-            let method = parts.next().unwrap_or("GET").to_string();
-            let path = parts.next().unwrap_or("/").to_string();
-            let mut content_len = 0usize;
-            loop {
-                let mut hdr = String::new();
-                if reader.read_line(&mut hdr).await.unwrap_or(0) == 0
-                    || hdr == "\r\n"
-                    || hdr == "\n"
-                {
-                    break;
-                }
-                if let Some((name, val)) = hdr.split_once(':')
-                    && name.trim().eq_ignore_ascii_case("content-length")
-                {
-                    content_len = val.trim().parse().unwrap_or(0);
-                }
-            }
-            let mut body_buf = vec![0u8; content_len];
-            if content_len > 0 {
-                let _ = reader.read_exact(&mut body_buf).await;
-            }
-            let req_body = String::from_utf8_lossy(&body_buf).into_owned();
+            };
+            let method = req.method;
+            let path = req.target;
+            let req_body = String::from_utf8_lossy(&req.body).into_owned();
             let path_no_query = path.split('?').next().unwrap_or(&path).to_string();
             hits_bg.fetch_add(1, Ordering::SeqCst);
             let _ = reqs_tx.send(CapturedReq {
@@ -189,21 +158,6 @@ async fn spawn_mock_server(
     })
 }
 
-fn write_mode(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(path, bytes)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
-    }
-    #[cfg(not(unix))]
-    let _ = mode;
-    Ok(())
-}
-
 fn write_passphrase_file(dir: &Path, pass: &str) -> std::io::Result<PathBuf> {
     let pass_file = dir.join("pass.txt");
     write_mode(&pass_file, pass.as_bytes(), 0o600)?;
@@ -218,20 +172,18 @@ async fn run_hgy_with_keystore(
     extra_env: &[(&str, &str)],
     args: &[&str],
 ) -> std::io::Result<Output> {
-    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.env_clear()
-        .env("HOME", home)
+    let mut run = HgyRun::new(home)
         .env("PATH", "/usr/bin:/bin")
-        .env("HGY_SERVER", server)
-        .env("HGY_KEYSTORE", keystore_path)
-        .env("HGY_CONNECT_RETRIES", "0");
+        .server_env(server)
+        .keystore_env(keystore_path)
+        .no_connect_retries();
     if let Some(pf) = pass_file {
-        cmd.env("HGY_PASSPHRASE_FILE", pf);
+        run = run.passphrase_file_env(pf);
     }
     for (k, v) in extra_env {
-        cmd.env(k, v);
+        run = run.env(k, v);
     }
-    cmd.args(args).output().await
+    run.output(args).await
 }
 
 async fn run_hgy(

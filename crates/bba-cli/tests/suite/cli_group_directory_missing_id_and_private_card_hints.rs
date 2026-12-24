@@ -4,28 +4,14 @@
 //! groups have no public directory card, and a non-JSON proxy `404` preserves the transport
 //! diagnostic without overwriting it with a group-card claim.
 
-use serde_json::Value;
-use std::path::{Path, PathBuf};
-use std::process::Output;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use crate::common::files::temp_dir;
+use crate::common::http1::{error_body, read_http_request};
+use crate::common::run::HgyRun;
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn isolated_home(tag: &str) -> std::io::Result<PathBuf> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-group-dir-{tag}-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
 
 async fn spawn_card_not_found_server() -> std::io::Result<(String, JoinSet<()>)> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -38,8 +24,7 @@ async fn spawn_card_not_found_server() -> std::io::Result<(String, JoinSet<()>)>
                 break;
             };
             conns.spawn(async move {
-                let mut buf = [0u8; 4096];
-                let _ = stream.read(&mut buf).await;
+                let _ = read_http_request(&mut stream).await;
                 let body = serde_json::json!({
                     "code": "NOT_FOUND",
                     "message": "discoverable group directory card not found",
@@ -70,8 +55,7 @@ async fn spawn_html_proxy_not_found_server() -> std::io::Result<(String, JoinSet
                 break;
             };
             conns.spawn(async move {
-                let mut buf = [0u8; 4096];
-                let _ = stream.read(&mut buf).await;
+                let _ = read_http_request(&mut stream).await;
                 let body = "<html><body><h1>404 Not Found</h1><p>reverse proxy miss</p></body></html>";
                 let resp = format!(
                     "HTTP/1.1 404 Not Found\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -85,34 +69,17 @@ async fn spawn_html_proxy_not_found_server() -> std::io::Result<(String, JoinSet
     Ok((format!("http://{addr}"), tasks))
 }
 
-async fn run_hgy(home: &Path, server: &str, args: &[&str]) -> std::io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", home.join("keystore.json"))
-        .env("HGY_SERVER", server)
-        .env("HGY_CONNECT_RETRIES", "0")
-        .current_dir(home)
-        .output()
-        .await
-}
-
-fn error_body(out: &Output) -> Result<Value, Box<dyn std::error::Error>> {
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let line = stderr
-        .lines()
-        .find(|l| l.trim_start().starts_with('{'))
-        .ok_or_else(|| format!("no JSON error on stderr: {stderr}"))?;
-    Ok(serde_json::from_str(line)?)
-}
-
 #[tokio::test]
 async fn group_directory_without_id_and_private_group_card_emit_clear_hints() -> TestResult {
-    let home = isolated_home("hints")?;
+    let home = temp_dir("group-dir-hints")?;
     let (server, _server_tasks) = spawn_card_not_found_server().await?;
     let (html_server, _html_tasks) = spawn_html_proxy_not_found_server().await?;
+    let hgy_base = HgyRun::new(&home)
+        .keystore_env(home.join("keystore.json"))
+        .no_connect_retries()
+        .current_dir(&home);
+    let hgy = hgy_base.clone().server_env(&server);
+    let hgy_html = hgy_base.server_env(&html_server);
 
     // 1. `hgy group directory` with no ID exits 2 (`INVALID_INPUT`) with a hint to
     //    `hgy directory --kind group`.
@@ -120,7 +87,7 @@ async fn group_directory_without_id_and_private_group_card_emit_clear_hints() ->
         vec!["group", "directory"],
         vec!["group", "directory", "--json"],
     ] {
-        let out = run_hgy(&home, &server, &args).await?;
+        let out = hgy.output(&args).await?;
         assert_eq!(out.status.code(), Some(2), "args={args:?}");
         let err = error_body(&out)?;
         assert_eq!(err["code"], "INVALID_INPUT", "{err}");
@@ -139,7 +106,7 @@ async fn group_directory_without_id_and_private_group_card_emit_clear_hints() ->
         vec!["group", "directory", "--help"],
         vec!["help", "group", "directory", "--format", "md"],
     ] {
-        let out = run_hgy(&home, &server, &args).await?;
+        let out = hgy.output(&args).await?;
         assert_eq!(out.status.code(), Some(0), "args={args:?}");
         let stdout = String::from_utf8(out.stdout)?;
         assert!(
@@ -156,7 +123,7 @@ async fn group_directory_without_id_and_private_group_card_emit_clear_hints() ->
         vec!["group", "directory", "grp_0000000000001"],
         vec!["group", "directory", "grp_0000000000001", "--json"],
     ] {
-        let out = run_hgy(&home, &server, &args).await?;
+        let out = hgy.output(&args).await?;
         assert_eq!(out.status.code(), Some(5), "args={args:?}");
         let err = error_body(&out)?;
         assert_eq!(err["code"], "NOT_FOUND", "{err}");
@@ -180,7 +147,7 @@ async fn group_directory_without_id_and_private_group_card_emit_clear_hints() ->
         vec!["group", "directory", "grp_0000000000001"],
         vec!["group", "directory", "grp_0000000000001", "--json"],
     ] {
-        let out = run_hgy(&home, &html_server, &args).await?;
+        let out = hgy_html.output(&args).await?;
         assert_eq!(out.status.code(), Some(5), "args={args:?}");
         let err = error_body(&out)?;
         assert_eq!(err["code"], "NOT_FOUND", "{err}");

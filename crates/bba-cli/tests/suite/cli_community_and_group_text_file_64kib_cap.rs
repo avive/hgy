@@ -10,16 +10,15 @@
 //! 3. Passing a symlinked rules file is still read cleanly through `read_text_file` into
 //!    `[pre_send]`.
 
+use crate::common::files::{temp_dir, write_mode};
+use crate::common::run::HgyRun;
 use bba_proto::ErrorCode;
 use bba_safety::MAX_TEXT_BYTES;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::process::Output;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
@@ -29,18 +28,7 @@ struct TempDir(PathBuf);
 
 impl TempDir {
     fn new(label: &str) -> std::io::Result<Self> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "bba-text-file-cap-{label}-{}-{seq}-{nanos}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&path)?;
-        Ok(Self(path))
+        temp_dir(label).map(Self)
     }
 
     fn path(&self) -> &Path {
@@ -52,34 +40,6 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
-}
-
-fn write_mode(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
-    std::fs::write(path, bytes)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-async fn run_hgy(
-    home: &Path,
-    server_url: &str,
-    hooks_path: Option<&Path>,
-    args: &[&str],
-) -> std::io::Result<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.env_clear()
-        .env("HOME", home)
-        .env("PATH", "/usr/bin:/bin")
-        .env("HGY_SERVER", server_url)
-        .args(args);
-    if let Some(hp) = hooks_path {
-        cmd.env("HGY_HOOKS_CONFIG", hp);
-    }
-    cmd.output().await
 }
 
 fn parse_stderr_error(stderr: &[u8]) -> Result<Value, Box<dyn std::error::Error>> {
@@ -101,6 +61,9 @@ async fn cli_community_and_group_text_file_64kib_cap() -> TestResult {
     // Dummy listener proving zero HTTP connections are attempted across these local checks.
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let server_url = format!("http://{}", listener.local_addr()?);
+    let hgy = HgyRun::new(&home)
+        .env("PATH", "/usr/bin:/bin")
+        .server_env(&server_url);
     let hits = Arc::new(AtomicUsize::new(0));
     let hits_bg = Arc::clone(&hits);
     let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
@@ -211,7 +174,7 @@ async fn cli_community_and_group_text_file_64kib_cap() -> TestResult {
     ];
 
     for (label, flag_name, argv) in over_cases {
-        let out = run_hgy(&home, &server_url, None, argv).await?;
+        let out = hgy.output(argv).await?;
         assert_eq!(
             out.status.code(),
             Some(i32::from(ErrorCode::PayloadTooLarge.cli_exit_code())),
@@ -231,19 +194,15 @@ async fn cli_community_and_group_text_file_64kib_cap() -> TestResult {
     }
 
     // Also verify plain-text stderr (without --json) includes flag, file, and limit.
-    let plain_out = run_hgy(
-        &home,
-        &server_url,
-        None,
-        &[
+    let plain_out = hgy
+        .output(&[
             "community",
             "update",
             "c/bounds-test",
             "--rules-file",
             &over_arg,
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(
         plain_out.status.code(),
         Some(i32::from(ErrorCode::PayloadTooLarge.cli_exit_code()))
@@ -275,19 +234,16 @@ async fn cli_community_and_group_text_file_64kib_cap() -> TestResult {
     );
     write_mode(&hooks_path, hooks_toml.as_bytes(), 0o600)?;
 
-    let out_exact = run_hgy(
-        &home,
-        &server_url,
-        Some(&hooks_path),
-        &[
+    let hgy_hooks = hgy.clone().hooks_config_env(&hooks_path);
+    let out_exact = hgy_hooks
+        .output(&[
             "community",
             "update",
             "c/bounds-test",
             "--rules-file",
             &exact_arg,
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_exact.status.code(), Some(4));
     let exact_err = parse_stderr_error(&out_exact.stderr)?;
     assert_eq!(
@@ -310,19 +266,15 @@ async fn cli_community_and_group_text_file_64kib_cap() -> TestResult {
         std::os::unix::fs::symlink(&target_file, &link_file)?;
         let link_arg = link_file.to_string_lossy().into_owned();
 
-        let out_link = run_hgy(
-            &home,
-            &server_url,
-            Some(&hooks_path),
-            &[
+        let out_link = hgy_hooks
+            .output(&[
                 "community",
                 "update",
                 "c/bounds-test",
                 "--rules-file",
                 &link_arg,
-            ],
-        )
-        .await?;
+            ])
+            .await?;
         assert_eq!(out_link.status.code(), Some(4));
         let link_err = parse_stderr_error(&out_link.stderr)?;
         assert_eq!(

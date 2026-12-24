@@ -10,42 +10,19 @@
 
 #![allow(clippy::panic, reason = "test assertions")]
 
-use bba_crypto::random_bytes;
+use crate::common::files::temp_dir;
+use crate::common::run::HgyRun;
 use serde_json::Value;
 use std::fs;
-use std::path::{Path, PathBuf};
-use tokio::process::Command;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-fn temp_dir(tag: &str) -> TestResult<PathBuf> {
-    let salt = random_bytes::<8>()?;
-    let mut hex = String::with_capacity(16);
-    for b in salt {
-        use std::fmt::Write as _;
-        let _ = write!(&mut hex, "{b:02x}");
-    }
-    let dir = std::env::temp_dir().join(format!("hg-{tag}-{hex}"));
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
-async fn run_hgy(home: &Path, args: &[&str]) -> TestResult<std::process::Output> {
-    let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .args(args)
-        .output()
-        .await?;
-    Ok(out)
-}
 
 #[tokio::test]
 async fn group_level_unknown_options_name_token_and_point_to_group_help() -> TestResult {
     let dir = temp_dir("group-unknown-args")?;
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
+    let hgy = HgyRun::new(&home);
 
     let groups: &[(&[&str], &str)] = &[
         (&["group"], "group"),
@@ -72,7 +49,7 @@ async fn group_level_unknown_options_name_token_and_point_to_group_help() -> Tes
         // 1. Unknown long option (`--bogus`) with intervening `--json`.
         let mut long_args: Vec<&str> = prefix.to_vec();
         long_args.extend(["--json", "--bogus"]);
-        let out_long = run_hgy(&home, &long_args).await?;
+        let out_long = hgy.output(&long_args).await?;
         assert_eq!(
             out_long.status.code(),
             Some(2),
@@ -103,7 +80,7 @@ async fn group_level_unknown_options_name_token_and_point_to_group_help() -> Tes
         // 2. Unknown short option (`-z`) without `--json`.
         let mut short_args: Vec<&str> = prefix.to_vec();
         short_args.push("-z");
-        let out_short = run_hgy(&home, &short_args).await?;
+        let out_short = hgy.output(&short_args).await?;
         assert_eq!(
             out_short.status.code(),
             Some(2),
@@ -120,7 +97,7 @@ async fn group_level_unknown_options_name_token_and_point_to_group_help() -> Tes
         // 3. Missing subcommand (with `--json`) still prints group usage.
         let mut empty_args: Vec<&str> = prefix.to_vec();
         empty_args.push("--json");
-        let out_empty = run_hgy(&home, &empty_args).await?;
+        let out_empty = hgy.output(&empty_args).await?;
         assert_eq!(
             out_empty.status.code(),
             Some(2),

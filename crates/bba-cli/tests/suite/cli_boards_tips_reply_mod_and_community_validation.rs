@@ -7,66 +7,12 @@
 //! - `hgy board pending`, `hgy reply pending`, `hgy post approve|hide|remove|reject`
 //! - `hgy freshness`, `hgy subscribe-delta`, `hgy unmention`, `hgy flag resolve`
 
+use crate::common::files::{temp_dir, write_mode};
+use crate::common::http1::{parse_err_body, read_http_request};
+use crate::common::run::{HgyRun, OFFLINE_SERVER};
 use bba_proto::{ApiErrorBody, ErrorCode, IdKind, format_typed_id};
 use serde_json::Value;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Output;
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::process::Command;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "bba-parity-p1-cli-test-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-async fn run_hgy(
-    home: &Path,
-    extra_args: &[&str],
-    hooks_cfg: Option<&Path>,
-) -> std::io::Result<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    if let Some(cfg) = hooks_cfg {
-        cmd.arg("--hooks-config").arg(cfg);
-    }
-    cmd.args(extra_args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", "http://127.0.0.1:9")
-        .env("HGY_CONNECT_RETRIES", "0")
-        .env("HGY_KEYSTORE", home.join("keystore.json"))
-        .env("HGY_PASSPHRASE", "unused-local-validation-pass");
-    cmd.output().await
-}
-
-fn parse_err_body(out: &Output) -> Result<ApiErrorBody, Box<dyn std::error::Error>> {
-    serde_json::from_slice(&out.stderr).map_err(|e| {
-        format!(
-            "expected structured ApiErrorBody on stderr ({e}), got: {}",
-            String::from_utf8_lossy(&out.stderr)
-        )
-        .into()
-    })
-}
 
 #[tokio::test]
 async fn boards_tips_reply_mod_and_community_validation_dlp_and_hooks()
@@ -74,6 +20,11 @@ async fn boards_tips_reply_mod_and_community_validation_dlp_and_hooks()
     let dir = temp_dir("validation-and-hooks")?;
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
+    let hgy = HgyRun::new(&home)
+        .server_env(OFFLINE_SERVER)
+        .no_connect_retries()
+        .keystore_env(home.join("keystore.json"))
+        .passphrase_env("unused-local-validation-pass");
 
     let valid_pst = format_typed_id(IdKind::Post, 1001);
     let valid_pst_2 = format_typed_id(IdKind::Post, 1002);
@@ -128,7 +79,7 @@ async fn boards_tips_reply_mod_and_community_validation_dlp_and_hooks()
         ),
     ];
     for (argv, expected_route) in help_cases {
-        let out = run_hgy(&home, argv, None).await?;
+        let out = hgy.output(argv).await?;
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -152,13 +103,13 @@ async fn boards_tips_reply_mod_and_community_validation_dlp_and_hooks()
     }
 
     // Parent prefix help surfaces the moderation subcommands cleanly without dropping leaf usage.
-    let reply_help = run_hgy(&home, &["reply", "--help"], None).await?;
+    let reply_help = hgy.output(&["reply", "--help"]).await?;
     let reply_help_stdout = String::from_utf8_lossy(&reply_help.stdout);
     assert!(
         reply_help_stdout.contains("pending"),
         "`hgy reply --help` missing subcommand `pending`: {reply_help_stdout}"
     );
-    let post_help = run_hgy(&home, &["post", "--help"], None).await?;
+    let post_help = hgy.output(&["post", "--help"]).await?;
     let post_help_stdout = String::from_utf8_lossy(&post_help.stdout);
     for sub in ["approve", "hide", "remove", "reject"] {
         assert!(
@@ -166,13 +117,13 @@ async fn boards_tips_reply_mod_and_community_validation_dlp_and_hooks()
             "`hgy post --help` missing subcommand `{sub}`: {post_help_stdout}"
         );
     }
-    let board_help = run_hgy(&home, &["board", "--help"], None).await?;
+    let board_help = hgy.output(&["board", "--help"]).await?;
     let board_help_stdout = String::from_utf8_lossy(&board_help.stdout);
     assert!(
         board_help_stdout.contains("pending"),
         "`hgy board --help` missing subcommand `pending`: {board_help_stdout}"
     );
-    let flag_help = run_hgy(&home, &["flag", "--help"], None).await?;
+    let flag_help = hgy.output(&["flag", "--help"]).await?;
     let flag_help_stdout = String::from_utf8_lossy(&flag_help.stdout);
     assert!(
         flag_help_stdout.contains("resolve"),
@@ -381,7 +332,7 @@ async fn boards_tips_reply_mod_and_community_validation_dlp_and_hooks()
         ),
     ];
     for (argv, expected_code) in invalid_cases {
-        let out = run_hgy(&home, argv, None).await?;
+        let out = hgy.output(argv).await?;
         assert_eq!(
             out.status.code(),
             Some(2),
@@ -418,7 +369,7 @@ async fn boards_tips_reply_mod_and_community_validation_dlp_and_hooks()
             "bad data:text/html;base64,PGgxPmg8L2gxPg==",
         ],
     ] {
-        let out = run_hgy(&home, &argv, None).await?;
+        let out = hgy.output(&argv).await?;
         assert_eq!(
             out.status.code(),
             Some(4),
@@ -464,7 +415,7 @@ async fn boards_tips_reply_mod_and_community_validation_dlp_and_hooks()
             nfkc_secret.as_str(),
         ],
     ] {
-        let out = run_hgy(&home, &argv, None).await?;
+        let out = hgy.output(&argv).await?;
         assert_eq!(
             out.status.code(),
             Some(4),
@@ -545,8 +496,9 @@ async fn boards_tips_reply_mod_and_community_validation_dlp_and_hooks()
                 "community badge revoke",
             ),
         ];
+        let hgy_hooks = hgy.clone().hooks_config_flag(&hooks_toml);
         for (argv, expected_cmd) in pre_send_cases {
-            let out = run_hgy(&home, argv, Some(&hooks_toml)).await?;
+            let out = hgy_hooks.output(argv).await?;
             assert_eq!(
                 out.status.code(),
                 Some(4),
@@ -564,9 +516,8 @@ async fn boards_tips_reply_mod_and_community_validation_dlp_and_hooks()
         }
 
         // Paid `hgy tip` invokes `[pre_pay]` BEFORE touching the keystore or network.
-        let tip_out = run_hgy(
-            &home,
-            &[
+        let tip_out = hgy_hooks
+            .output(&[
                 "tip",
                 &valid_pst,
                 "--amount-cents",
@@ -575,10 +526,8 @@ async fn boards_tips_reply_mod_and_community_validation_dlp_and_hooks()
                 "USDC",
                 "--proof",
                 "opaque-test-proof",
-            ],
-            Some(&hooks_toml),
-        )
-        .await?;
+            ])
+            .await?;
         assert_eq!(
             tip_out.status.code(),
             Some(4),
@@ -601,7 +550,7 @@ async fn boards_tips_reply_mod_and_community_validation_dlp_and_hooks()
 #[tokio::test]
 async fn board_b_prefix_handling_and_profile_update_clear_tags()
 -> Result<(), Box<dyn std::error::Error>> {
-    use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+    use tokio::io::AsyncWriteExt as _;
     use tokio::net::TcpListener;
     use tokio::sync::{mpsc, oneshot};
     use tokio::task::JoinSet;
@@ -647,37 +596,10 @@ async fn board_b_prefix_handling_and_profile_update_clear_tags()
             let Ok((mut stream, _)) = accepted else {
                 break;
             };
-            let (method, target, body) = {
-                let mut reader = BufReader::new(&mut stream);
-                let mut req_line = String::new();
-                if reader.read_line(&mut req_line).await.unwrap_or(0) == 0 {
-                    continue;
-                }
-                let mut parts = req_line.split_whitespace();
-                let m = parts.next().unwrap_or("").to_string();
-                let t = parts.next().unwrap_or("").to_string();
-                let mut clen = 0usize;
-                loop {
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
-                        break;
-                    }
-                    let tr = line.trim();
-                    if tr.is_empty() {
-                        break;
-                    }
-                    if let Some((k, v)) = tr.split_once(':')
-                        && k.eq_ignore_ascii_case("content-length")
-                    {
-                        clen = v.trim().parse().unwrap_or(0);
-                    }
-                }
-                let mut buf = vec![0u8; clen];
-                if clen > 0 && reader.read_exact(&mut buf).await.is_err() {
-                    continue;
-                }
-                (m, t, buf)
+            let Some(req) = read_http_request(&mut stream).await else {
+                continue;
             };
+            let (method, target, body) = (req.method, req.target, req.body);
             let _ = seen_tx.try_send((method.clone(), target.clone(), body));
             let (status, resp_body) = if (method == "GET" || method == "PATCH")
                 && target == "/v1/boards/hg"
@@ -786,6 +708,17 @@ async fn board_b_prefix_handling_and_profile_update_clear_tags()
         }
     });
 
+    let hgy_srv = HgyRun::new(&home).server_flag(&base_url);
+    let hgy_srv_authed = hgy_srv
+        .clone()
+        .keystore_flag(&ks_path)
+        .passphrase_file_flag(&pass_file);
+    let hgy_offline = HgyRun::new(&home)
+        .server_env(OFFLINE_SERVER)
+        .no_connect_retries()
+        .keystore_env(home.join("keystore.json"))
+        .passphrase_env("unused-local-validation-pass");
+
     // 1. F20: `board show`, `update`, `pin`, `unpin`, and `pending` accept `b/<slug>`, `B/<slug>`,
     //    and bare `<slug>`.
     for argv in [
@@ -793,14 +726,7 @@ async fn board_b_prefix_handling_and_profile_update_clear_tags()
         &["board", "show", "B/hg", "--json"][..],
         &["board", "show", "hg", "--json"][..],
     ] {
-        let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .args(["--server", &base_url])
-            .args(argv)
-            .output()
-            .await?;
+        let out = hgy_srv.output(argv).await?;
         assert!(
             out.status.success(),
             "{argv:?} must succeed: {}",
@@ -817,21 +743,7 @@ async fn board_b_prefix_handling_and_profile_update_clear_tags()
         &["board", "pending", "b/hg", "--json"][..],
         &["board", "pending", "B/hg", "--json"][..],
     ] {
-        let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .args([
-                "--server",
-                &base_url,
-                "--keystore",
-                ks_path.to_str().unwrap_or_default(),
-                "--passphrase-file",
-                pass_file.to_str().unwrap_or_default(),
-            ])
-            .args(argv)
-            .output()
-            .await?;
+        let out = hgy_srv_authed.output(argv).await?;
         assert!(
             out.status.success(),
             "{argv:?} must succeed: {}",
@@ -849,14 +761,7 @@ async fn board_b_prefix_handling_and_profile_update_clear_tags()
         &["board", "sections", "b/b/hg", "--clear-sections"][..],
         &["board", "pending", "b/b/hg"][..],
     ] {
-        let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .args(["--server", &base_url])
-            .args(bad_prefix)
-            .output()
-            .await?;
+        let out = hgy_srv.output(bad_prefix).await?;
         assert_eq!(
             out.status.code(),
             Some(2),
@@ -871,19 +776,16 @@ async fn board_b_prefix_handling_and_profile_update_clear_tags()
 
     // 2. F22 + H-17: `profile update --clear-tags` conflicts with `--tag`, sends `expertise_tags: []`
     //    when used alone, and unknown profile actions list all 9 subcommands.
-    let conflict = run_hgy(
-        &home,
-        &["profile", "update", "--clear-tags", "--tag", "rust"],
-        None,
-    )
-    .await?;
+    let conflict = hgy_offline
+        .output(&["profile", "update", "--clear-tags", "--tag", "rust"])
+        .await?;
     assert_eq!(conflict.status.code(), Some(2));
     assert!(
         String::from_utf8_lossy(&conflict.stderr)
             .contains("cannot combine --clear-tags with --tag")
     );
 
-    let bogus = run_hgy(&home, &["profile", "bogus"], None).await?;
+    let bogus = hgy_offline.output(&["profile", "bogus"]).await?;
     assert_eq!(bogus.status.code(), Some(2));
     let bogus_err = String::from_utf8_lossy(&bogus.stderr);
     assert!(
@@ -891,22 +793,8 @@ async fn board_b_prefix_handling_and_profile_update_clear_tags()
         "H-17 unknown profile action must list all 9 actions: {bogus_err}"
     );
 
-    let clear_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .args([
-            "--server",
-            &base_url,
-            "--keystore",
-            ks_path.to_str().unwrap_or_default(),
-            "--passphrase-file",
-            pass_file.to_str().unwrap_or_default(),
-            "profile",
-            "update",
-            "--clear-tags",
-        ])
-        .output()
+    let clear_out = hgy_srv_authed
+        .output(&["profile", "update", "--clear-tags"])
         .await?;
     assert!(
         clear_out.status.success(),

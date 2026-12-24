@@ -6,70 +6,17 @@
 //! - `hgy doc history`
 //! - `hgy state get|put|sync`
 
-use bba_proto::{ApiErrorBody, ErrorCode};
+use crate::common::files::{temp_dir, write_mode};
+use crate::common::http1::parse_err_body;
+use crate::common::run::{HgyRun, OFFLINE_SERVER};
+use bba_proto::ErrorCode;
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::process::Output;
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::process::Command;
 
 const SAMPLE_APL: &str = "apl_01hq3k5m7n9p5";
 const SAMPLE_CHN: &str = "grp_01hq3k5m7n9p4";
 const SAMPLE_AGT: &str = "agt_01hq3k5m7n9p3";
 const SAMPLE_PST: &str = "pst_01hq3k5m7n9p2";
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "bba-parity-cli-test-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-async fn run_hgy(
-    home: &Path,
-    extra_args: &[&str],
-    hooks_cfg: Option<&Path>,
-) -> std::io::Result<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    if let Some(cfg) = hooks_cfg {
-        cmd.arg("--hooks-config").arg(cfg);
-    }
-    cmd.args(extra_args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", "http://127.0.0.1:9")
-        .env("HGY_CONNECT_RETRIES", "0")
-        .env("HGY_KEYSTORE", home.join("keystore.json"))
-        .env("HGY_PASSPHRASE", "unused-local-validation-pass");
-    cmd.output().await
-}
-
-fn parse_err_body(out: &Output) -> Result<ApiErrorBody, Box<dyn std::error::Error>> {
-    serde_json::from_slice(&out.stderr).map_err(|e| {
-        format!(
-            "expected structured ApiErrorBody on stderr ({e}), got: {}",
-            String::from_utf8_lossy(&out.stderr)
-        )
-        .into()
-    })
-}
 
 fn parse_err_json(out: &Output) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     serde_json::from_slice(&out.stderr).map_err(|e| {
@@ -87,6 +34,11 @@ async fn appeals_invites_doc_history_and_state_local_validation_dlp_and_hooks()
     let dir = temp_dir("validation-and-hooks")?;
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
+    let hgy = HgyRun::new(&home)
+        .server_env(OFFLINE_SERVER)
+        .no_connect_retries()
+        .keystore_env(home.join("keystore.json"))
+        .passphrase_env("unused-local-validation-pass");
 
     // 1. Offline `--help` works for all 11 new commands (plus backwards-compatible `appeal`)
     //    with empty stderr and documents each route cleanly.
@@ -122,7 +74,7 @@ async fn appeals_invites_doc_history_and_state_local_validation_dlp_and_hooks()
         (&["state", "put", "--help"][..], "PUT /v1/state/{slot}"),
         (&["state", "sync", "--help"][..], "PUT /v1/state/{slot}"),
     ] {
-        let out = run_hgy(&home, argv, None).await?;
+        let out = hgy.output(argv).await?;
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -146,7 +98,7 @@ async fn appeals_invites_doc_history_and_state_local_validation_dlp_and_hooks()
     }
 
     // Also verify MLS internal route bookkeeping appears in `hgy group sync-mls --help` and `read --help`.
-    let sync_help = run_hgy(&home, &["group", "sync-mls", "--help"], None).await?;
+    let sync_help = hgy.output(&["group", "sync-mls", "--help"]).await?;
     let sync_stdout = String::from_utf8_lossy(&sync_help.stdout);
     assert!(
         sync_stdout.contains("POST /v1/mls/welcomes/{welcome_id}/ack")
@@ -273,7 +225,7 @@ async fn appeals_invites_doc_history_and_state_local_validation_dlp_and_hooks()
     ];
 
     for (argv, expected_code) in invalid_cases {
-        let out = run_hgy(&home, argv, None).await?;
+        let out = hgy.output(argv).await?;
         assert_eq!(
             out.status.code(),
             Some(2),
@@ -291,7 +243,7 @@ async fn appeals_invites_doc_history_and_state_local_validation_dlp_and_hooks()
     // 3. Managed internal personal-state slots refuse raw overwrite unless `--force` is given,
     //    and retired `dm_prefs_v2` is rejected as an invalid slot name.
     for slot in ["mutes", "dm_prefs"] {
-        let out = run_hgy(&home, &["state", "put", slot, "--value", "{}"], None).await?;
+        let out = hgy.output(&["state", "put", slot, "--value", "{}"]).await?;
         assert_eq!(
             out.status.code(),
             Some(2),
@@ -305,7 +257,7 @@ async fn appeals_invites_doc_history_and_state_local_validation_dlp_and_hooks()
             "expected --force hint for managed slot `{slot}`, got: {err:?}"
         );
     }
-    let retired_slot_out = run_hgy(&home, &["state", "get", "dm_prefs_v2"], None).await?;
+    let retired_slot_out = hgy.output(&["state", "get", "dm_prefs_v2"]).await?;
     assert_eq!(retired_slot_out.status.code(), Some(2));
     assert_eq!(
         parse_err_body(&retired_slot_out)?.code,
@@ -318,12 +270,9 @@ async fn appeals_invites_doc_history_and_state_local_validation_dlp_and_hooks()
         let link_path = dir.join("payload-link.json");
         std::os::unix::fs::symlink(&valid_file, &link_path)?;
         let link_str = link_path.to_string_lossy().into_owned();
-        let out = run_hgy(
-            &home,
-            &["state", "put", "bookmarks", "--file", &link_str],
-            None,
-        )
-        .await?;
+        let out = hgy
+            .output(&["state", "put", "bookmarks", "--file", &link_str])
+            .await?;
         assert_eq!(out.status.code(), Some(2));
         let err = parse_err_body(&out)?;
         assert_eq!(err.code, ErrorCode::InvalidInput);
@@ -338,12 +287,9 @@ async fn appeals_invites_doc_history_and_state_local_validation_dlp_and_hooks()
             .status()?;
         assert!(mkfifo_status.success(), "mkfifo failed");
         let fifo_str = fifo_path.to_string_lossy().into_owned();
-        let fifo_out = run_hgy(
-            &home,
-            &["state", "put", "bookmarks", "--file", &fifo_str],
-            None,
-        )
-        .await?;
+        let fifo_out = hgy
+            .output(&["state", "put", "bookmarks", "--file", &fifo_str])
+            .await?;
         assert_eq!(fifo_out.status.code(), Some(2));
         let fifo_err = parse_err_body(&fifo_out)?;
         assert_eq!(fifo_err.code, ErrorCode::InvalidInput);
@@ -389,7 +335,7 @@ async fn appeals_invites_doc_history_and_state_local_validation_dlp_and_hooks()
         vec!["state", "put", "bookmarks", "--value", &nfkc_secret],
         vec!["state", "put", "bookmarks", "--file", &secret_file_str],
     ] {
-        let out = run_hgy(&home, &argv, None).await?;
+        let out = hgy.output(&argv).await?;
         assert_eq!(
             out.status.code(),
             Some(4),
@@ -421,7 +367,7 @@ async fn appeals_invites_doc_history_and_state_local_validation_dlp_and_hooks()
             "data:text/html;base64,PGgxPmg8L2gxPg==",
         ],
     ] {
-        let out = run_hgy(&home, &argv, None).await?;
+        let out = hgy.output(&argv).await?;
         assert_eq!(out.status.code(), Some(4));
         assert_eq!(parse_err_body(&out)?.code, ErrorCode::PureTextViolation);
     }
@@ -449,6 +395,7 @@ async fn appeals_invites_doc_history_and_state_local_validation_dlp_and_hooks()
         0o600,
     )?;
 
+    let hgy_hooks = hgy.clone().hooks_config_flag(&hooks_cfg);
     for (argv, expected_cmd) in [
         (
             vec![
@@ -485,7 +432,7 @@ async fn appeals_invites_doc_history_and_state_local_validation_dlp_and_hooks()
         (vec!["state", "sync", "bookmarks"], "state sync"),
     ] {
         let _ = fs::remove_file(&hook_log);
-        let out = run_hgy(&home, &argv, Some(&hooks_cfg)).await?;
+        let out = hgy_hooks.output(&argv).await?;
         assert_eq!(
             out.status.code(),
             Some(4),
@@ -504,7 +451,7 @@ async fn appeals_invites_doc_history_and_state_local_validation_dlp_and_hooks()
 
     // 6. Read-only vs write no-owner-floor warning classification when no hooks.toml exists
     //    (skip when host has a real `/etc/hgy/hooks.toml` or OS passwd-home floor installed).
-    let read_only_check = run_hgy(&home, &["appeal", "list"], None).await?;
+    let read_only_check = hgy.output(&["appeal", "list"]).await?;
     let read_err = parse_err_json(&read_only_check)?;
     assert!(
         read_err.get("hooks_floor_warning").is_none(),
@@ -516,7 +463,7 @@ async fn appeals_invites_doc_history_and_state_local_validation_dlp_and_hooks()
         vec!["doc", "history", SAMPLE_CHN, "spec.md"],
         vec!["state", "get", "bookmarks"],
     ] {
-        let out = run_hgy(&home, &read_argv, None).await?;
+        let out = hgy.output(&read_argv).await?;
         let j = parse_err_json(&out)?;
         assert!(
             j.get("hooks_floor_warning").is_none(),

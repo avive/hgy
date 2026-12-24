@@ -9,25 +9,22 @@
 //! 3. `hgy community insights`: accountless `c/slug`, bare `slug`, and `cmy_...` lookup,
 //!    structured 7d/30d plain text and `--json` output, and 404 propagation.
 
+use crate::common::files::temp_dir;
+use crate::common::http1::read_http_request;
+use crate::common::run::HgyRun;
 use bba_proto::{
     CommunityInsightsDto, DirectoryEntryDto, DirectoryPageDto, DirectorySearchResponseDto,
     ErrorCode, GroupPayConfigDto, GroupPayMode, IdKind, InsightsWindowDto, MedianRangeDto,
     format_typed_id,
 };
 use serde_json::Value;
-use std::process::Stdio;
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn hgy_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_hgy")
-}
 
 struct MockServer {
     url: String,
@@ -74,35 +71,10 @@ where
             let Ok((mut stream, _)) = accept_res else {
                 break;
             };
-            let mut reader = BufReader::new(&mut stream);
-            let mut req_line = String::new();
-            if reader.read_line(&mut req_line).await.unwrap_or(0) == 0 {
+            let Some(req) = read_http_request(&mut stream).await else {
                 continue;
-            }
-            let path = req_line
-                .split_whitespace()
-                .nth(1)
-                .unwrap_or("/")
-                .to_string();
-            let mut content_len = 0usize;
-            loop {
-                let mut line = String::new();
-                if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
-                    break;
-                }
-                if line == "\r\n" || line == "\n" {
-                    break;
-                }
-                if let Some((k, v)) = line.split_once(':')
-                    && k.eq_ignore_ascii_case("content-length")
-                {
-                    content_len = v.trim().parse().unwrap_or(0);
-                }
-            }
-            if content_len > 0 {
-                let mut sink = vec![0u8; content_len];
-                let _ = reader.read_exact(&mut sink).await;
-            }
+            };
+            let path = req.target;
             let _ = seen_tx.send(path.clone());
             let (status, body) = handler(&path);
             let reason = match status {
@@ -129,29 +101,12 @@ where
 }
 
 async fn run_hgy(server: &str, args: &[&str]) -> std::io::Result<std::process::Output> {
-    static NEXT_HOME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let seq = NEXT_HOME.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let home = std::env::temp_dir().join(format!(
-        "bba-dir-cli-home-{}-{seq}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&home)?;
-    let out = Command::new(hgy_bin())
-        .env_clear()
-        .env("HOME", &home)
+    let home = temp_dir("dir-cli")?;
+    let out = HgyRun::new(&home)
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("XDG_CACHE_HOME", home.join("cache"))
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .arg("--server")
-        .arg(server)
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
+        .server_flag(server)
+        .output(args)
         .await;
     let _ = std::fs::remove_dir_all(&home);
     out

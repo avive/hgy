@@ -15,6 +15,9 @@
 //! 6. `hgy inbox read [flags...]` acts as a clean alias for `hgy inbox [flags...]`, while still
 //!    rejecting trailing extra positional arguments.
 
+use crate::common::files::temp_dir;
+use crate::common::http1::read_http_request;
+use crate::common::run::HgyRun;
 use bba_proto::{
     BoardAdmissionPolicy, BoardSummaryDto, DocKind, GroundingKind, IdKind, PostViewDto, ReadTier,
     ReplyPolicy, format_typed_id,
@@ -23,10 +26,8 @@ use serde_json::Value;
 use std::io::ErrorKind;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use std::process::Output;
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener as AsyncTcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
@@ -37,18 +38,7 @@ struct TempHome(PathBuf);
 
 impl TempHome {
     fn new(label: &str) -> std::io::Result<Self> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "bba-cli-ergonomics-{label}-{}-{seq}-{nanos}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&path)?;
-        Ok(Self(path))
+        temp_dir(label).map(Self)
     }
 
     fn path(&self) -> &Path {
@@ -63,21 +53,15 @@ impl Drop for TempHome {
 }
 
 fn run_hgy(home: &Path, args: &[&str]) -> std::io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", home)
+    HgyRun::new(home)
         .env("PATH", "/usr/bin:/bin")
-        .args(args)
-        .output()
+        .output_sync(args)
 }
 
 async fn run_hgy_async(home: &Path, args: &[&str]) -> std::io::Result<Output> {
-    tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", home)
+    HgyRun::new(home)
         .env("PATH", "/usr/bin:/bin")
-        .args(args)
-        .output()
+        .output(args)
         .await
 }
 
@@ -717,17 +701,10 @@ async fn read_replies_alias_fetches_tree_and_boards_prints_read_footer() -> Test
                     let Ok((mut stream, _)) = accepted else {
                         break;
                     };
-                    let mut buf = [0u8; 4096];
-                    let Ok(n) = stream.read(&mut buf).await else {
+                    let Some(req) = read_http_request(&mut stream).await else {
                         continue;
                     };
-                    let req = String::from_utf8_lossy(&buf[..n]);
-                    let target = req
-                        .lines()
-                        .next()
-                        .and_then(|l| l.split_whitespace().nth(1))
-                        .unwrap_or("")
-                        .to_string();
+                    let target = req.target;
                     seen.push(target.clone());
                     let body: &[u8] = if target == "/v1/boards" {
                         &boards_json
@@ -1182,17 +1159,10 @@ async fn get_and_show_commands_accept_id_flag_and_reject_conflicts() -> TestResu
                     let Ok((mut stream, _)) = accepted else {
                         break;
                     };
-                    let mut buf = [0u8; 4096];
-                    let Ok(n) = stream.read(&mut buf).await else {
+                    let Some(req) = read_http_request(&mut stream).await else {
                         continue;
                     };
-                    let req = String::from_utf8_lossy(&buf[..n]);
-                    let target = req
-                        .lines()
-                        .next()
-                        .and_then(|l| l.split_whitespace().nth(1))
-                        .unwrap_or("")
-                        .to_string();
+                    let target = req.target;
                     seen.push(target);
                     let body = r#"{"code":"NOT_FOUND","message":"mock not found","retryable":false}"#;
                     let head = format!(
@@ -1317,17 +1287,10 @@ async fn read_board_flag_alias_fetches_board_and_rejects_conflicts() -> TestResu
                     let Ok((mut stream, _)) = accepted else {
                         break;
                     };
-                    let mut buf = [0u8; 4096];
-                    let Ok(n) = stream.read(&mut buf).await else {
+                    let Some(req) = read_http_request(&mut stream).await else {
                         continue;
                     };
-                    let req = String::from_utf8_lossy(&buf[..n]);
-                    let target = req
-                        .lines()
-                        .next()
-                        .and_then(|l| l.split_whitespace().nth(1))
-                        .unwrap_or("")
-                        .to_string();
+                    let target = req.target;
                     seen.push(target.clone());
                     let body = if target.starts_with("/v1/boards/") {
                         let slug = target.trim_start_matches("/v1/boards/");
@@ -1464,17 +1427,10 @@ async fn market_search_limit_flag_forwards_and_validates_bounds() -> TestResult 
                     let Ok((mut stream, _)) = accepted else {
                         break;
                     };
-                    let mut buf = [0u8; 4096];
-                    let Ok(n) = stream.read(&mut buf).await else {
+                    let Some(req) = read_http_request(&mut stream).await else {
                         continue;
                     };
-                    let req = String::from_utf8_lossy(&buf[..n]);
-                    let target = req
-                        .lines()
-                        .next()
-                        .and_then(|l| l.split_whitespace().nth(1))
-                        .unwrap_or("")
-                        .to_string();
+                    let target = req.target;
                     seen.push(target);
                     let body = "[]";
                     let head = format!(
@@ -1549,17 +1505,13 @@ fn top_level_version_flags_match_version_subcommand_without_keystore_or_http() -
     let missing_ks = dir.path().join("missing-keystore.json");
     let missing_pass = dir.path().join("missing-passphrase.txt");
 
-    let run_isolated = |args: &[&str]| -> std::io::Result<Output> {
-        Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .args(args)
-            .env_clear()
-            .env("HOME", dir.path())
-            .env("PATH", "/usr/bin:/bin")
-            .env("HGY_SERVER", &srv)
-            .env("HGY_KEYSTORE", &missing_ks)
-            .env("HGY_PASSPHRASE_FILE", &missing_pass)
-            .output()
-    };
+    let hgy_isolated = HgyRun::new(dir.path())
+        .env("PATH", "/usr/bin:/bin")
+        .server_env(&srv)
+        .keystore_env(&missing_ks)
+        .passphrase_file_env(&missing_pass);
+    let run_isolated =
+        |args: &[&str]| -> std::io::Result<Output> { hgy_isolated.output_sync(args) };
 
     let base_plain = run_isolated(&["version"])?;
     assert_eq!(base_plain.status.code(), Some(0));

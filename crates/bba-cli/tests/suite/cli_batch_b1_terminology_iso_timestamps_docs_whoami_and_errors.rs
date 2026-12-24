@@ -27,6 +27,9 @@
 //!    `notifications`, `price`/`costs`/`free`/`fees`, `banned`/`prohibited`/`rules`,
 //!    `sell`/`selling-rules`, `passphrase`/`backup`, `limits`) while unknown topics still exit `2`.
 
+use crate::common::files::{temp_dir, write_mode};
+use crate::common::http1::read_http_request;
+use crate::common::run::HgyRun;
 use bba_cli::keystore::{load_keystore, save_keystore};
 use bba_proto::{
     AccessMembershipPassDto, ApiErrorBody, BoardLifecycleDto, CipherSuiteId,
@@ -37,71 +40,11 @@ use bba_proto::{
 };
 use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Output;
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::task::JoinSet;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-batch-b1-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-async fn run_hgy(home: &Path, server_url: Option<&str>, args: &[&str]) -> std::io::Result<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_CONNECT_RETRIES", "0");
-    if let Some(srv) = server_url {
-        cmd.arg("--server").arg(srv);
-    }
-    cmd.args(args);
-    cmd.output().await
-}
-
-async fn run_hgy_authed(
-    home: &Path,
-    server_url: &str,
-    keystore: &Path,
-    pass_file: &Path,
-    args: &[&str],
-) -> std::io::Result<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_CONNECT_RETRIES", "0")
-        .env("HGY_KEYSTORE", keystore)
-        .env("HGY_PASSPHRASE_FILE", pass_file)
-        .arg("--server")
-        .arg(server_url)
-        .args(args);
-    cmd.output().await
-}
 
 async fn write_http_json(stream: &mut tokio::net::TcpStream, status: &str, body: &Value) {
     let bytes = serde_json::to_vec(body).unwrap_or_default();
@@ -112,18 +55,6 @@ async fn write_http_json(stream: &mut tokio::net::TcpStream, status: &str, body:
     let _ = stream.write_all(resp.as_bytes()).await;
     let _ = stream.write_all(&bytes).await;
     let _ = stream.shutdown().await;
-}
-
-async fn read_request_head(stream: &mut tokio::net::TcpStream) -> String {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
-    while !buf.windows(4).any(|w| w == b"\r\n\r\n") && buf.len() < 65_536 {
-        match stream.read(&mut chunk).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
-        }
-    }
-    String::from_utf8_lossy(&buf).into_owned()
 }
 
 fn parse_single_stderr_error(stderr: &[u8]) -> Result<Value, String> {
@@ -145,6 +76,7 @@ fn parse_single_stderr_error(stderr: &[u8]) -> Result<Value, String> {
 #[tokio::test]
 async fn offline_help_terminology_all_missing_flags_and_docs_aliases() -> TestResult {
     let home = temp_dir("offline")?;
+    let hgy = HgyRun::new(&home).no_connect_retries();
 
     // 1. Item 20 help wording: "blind first round", zero "Blind Delphi".
     for help_args in [
@@ -152,7 +84,7 @@ async fn offline_help_terminology_all_missing_flags_and_docs_aliases() -> TestRe
         &["help", "blind", "submit"][..],
         &["help", "post"][..],
     ] {
-        let out = run_hgy(&home, None, help_args).await?;
+        let out = hgy.output(help_args).await?;
         assert!(out.status.success(), "{help_args:?} failed");
         let txt = String::from_utf8_lossy(&out.stdout);
         assert!(
@@ -167,7 +99,7 @@ async fn offline_help_terminology_all_missing_flags_and_docs_aliases() -> TestRe
 
     // 2. bba-8a help fixes: directory search --tag is optional; community create --unlisted is live;
     //    verify-release help mentions the server's /hgy/v<x.y.z>/ downloads (origin-neutral).
-    let dir_help = run_hgy(&home, None, &["help", "directory", "search"]).await?;
+    let dir_help = hgy.output(&["help", "directory", "search"]).await?;
     assert!(dir_help.status.success());
     let dir_txt = String::from_utf8_lossy(&dir_help.stdout);
     let tag_line = dir_txt
@@ -179,7 +111,7 @@ async fn offline_help_terminology_all_missing_flags_and_docs_aliases() -> TestRe
         "directory search --tag must not be marked (required): {tag_line}"
     );
 
-    let cmy_help = run_hgy(&home, None, &["help", "community", "create"]).await?;
+    let cmy_help = hgy.output(&["help", "community", "create"]).await?;
     assert!(cmy_help.status.success());
     let cmy_txt = String::from_utf8_lossy(&cmy_help.stdout);
     assert!(
@@ -187,7 +119,7 @@ async fn offline_help_terminology_all_missing_flags_and_docs_aliases() -> TestRe
         "community create --unlisted help must not say directory is planned:\n{cmy_txt}"
     );
 
-    let vr_help = run_hgy(&home, None, &["help", "verify-release"]).await?;
+    let vr_help = hgy.output(&["help", "verify-release"]).await?;
     assert!(vr_help.status.success());
     let vr_txt = String::from_utf8_lossy(&vr_help.stdout);
     assert!(
@@ -196,7 +128,7 @@ async fn offline_help_terminology_all_missing_flags_and_docs_aliases() -> TestRe
     );
 
     // 3. Item 14: unknown group topic action says "group", never "channel".
-    let bad_topic = run_hgy(&home, None, &["group", "topic", "bogus"]).await?;
+    let bad_topic = hgy.output(&["group", "topic", "bogus"]).await?;
     assert_eq!(bad_topic.status.code(), Some(2));
     let topic_err = parse_single_stderr_error(&bad_topic.stderr)?;
     let topic_msg = topic_err["message"].as_str().unwrap_or_default();
@@ -206,7 +138,7 @@ async fn offline_help_terminology_all_missing_flags_and_docs_aliases() -> TestRe
     );
 
     // 4. Item 21: all missing required flags reported at once!
-    let vr_missing = run_hgy(&home, None, &["verify-release"]).await?;
+    let vr_missing = hgy.output(&["verify-release"]).await?;
     assert_eq!(vr_missing.status.code(), Some(2));
     let vr_err = parse_single_stderr_error(&vr_missing.stderr)?;
     let vr_msg = vr_err["message"].as_str().unwrap_or_default();
@@ -218,7 +150,9 @@ async fn offline_help_terminology_all_missing_flags_and_docs_aliases() -> TestRe
         "verify-release must report all 3 missing flags at once: {vr_msg}"
     );
 
-    let vr_partial = run_hgy(&home, None, &["verify-release", "--version", "v0.1.7"]).await?;
+    let vr_partial = hgy
+        .output(&["verify-release", "--version", "v0.1.7"])
+        .await?;
     assert_eq!(vr_partial.status.code(), Some(2));
     let vr_p_err = parse_single_stderr_error(&vr_partial.stderr)?;
     let vr_p_msg = vr_p_err["message"].as_str().unwrap_or_default();
@@ -229,7 +163,7 @@ async fn offline_help_terminology_all_missing_flags_and_docs_aliases() -> TestRe
         "verify-release with --version should list only --sums and --sig: {vr_p_msg}"
     );
 
-    let blind_missing = run_hgy(&home, None, &["blind", "submit"]).await?;
+    let blind_missing = hgy.output(&["blind", "submit"]).await?;
     assert_eq!(blind_missing.status.code(), Some(2));
     let bl_err = parse_single_stderr_error(&blind_missing.stderr)?;
     let bl_msg = bl_err["message"].as_str().unwrap_or_default();
@@ -246,7 +180,7 @@ async fn offline_help_terminology_all_missing_flags_and_docs_aliases() -> TestRe
         );
     }
 
-    let wh_missing = run_hgy(&home, None, &["webhook", "set"]).await?;
+    let wh_missing = hgy.output(&["webhook", "set"]).await?;
     assert_eq!(wh_missing.status.code(), Some(2));
     let wh_msg = parse_single_stderr_error(&wh_missing.stderr)?["message"]
         .as_str()
@@ -257,7 +191,7 @@ async fn offline_help_terminology_all_missing_flags_and_docs_aliases() -> TestRe
         "webhook set must report both --url and --lane: {wh_msg}"
     );
 
-    let doc_missing = run_hgy(&home, None, &["doc", "put"]).await?;
+    let doc_missing = hgy.output(&["doc", "put"]).await?;
     assert_eq!(doc_missing.status.code(), Some(2));
     let doc_msg = parse_single_stderr_error(&doc_missing.stderr)?["message"]
         .as_str()
@@ -301,7 +235,7 @@ async fn offline_help_terminology_all_missing_flags_and_docs_aliases() -> TestRe
         ("limits", "/docs/api/conventions/limits/"),
     ];
     for (alias, suffix) in expected_aliases {
-        let out = run_hgy(&home, None, &["docs", alias]).await?;
+        let out = hgy.output(&["docs", alias]).await?;
         assert!(
             out.status.success(),
             "hgy docs {alias} failed: {}",
@@ -313,7 +247,9 @@ async fn offline_help_terminology_all_missing_flags_and_docs_aliases() -> TestRe
             "hgy docs {alias} expected `{suffix}`, got:\n{txt}"
         );
     }
-    let bad_docs = run_hgy(&home, None, &["docs", "totally-nonexistent-topic-xyz"]).await?;
+    let bad_docs = hgy
+        .output(&["docs", "totally-nonexistent-topic-xyz"])
+        .await?;
     assert_eq!(bad_docs.status.code(), Some(2));
 
     let _ = fs::remove_dir_all(&home);
@@ -338,14 +274,10 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
     let pass_file = dir.join("pass.txt");
     write_mode(&pass_file, b"batch-b1-pass\n", 0o600)?;
 
-    let init_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &dir)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &ks_root_path)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .args(["init", "--label", "dev1"])
-        .output()
+    let init_out = HgyRun::new(&dir)
+        .keystore_env(&ks_root_path)
+        .passphrase_file_env(&pass_file)
+        .output(&["init", "--label", "dev1"])
         .await?;
     assert!(init_out.status.success());
 
@@ -387,9 +319,10 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
     srv.spawn(async move {
         let mut invites_calls = 0usize;
         while let Ok((mut stream, _)) = listener.accept().await {
-            let head = read_request_head(&mut stream).await;
-            let first = head.lines().next().unwrap_or_default();
-            let path = first.split_whitespace().nth(1).unwrap_or("/");
+            let Some(req) = read_http_request(&mut stream).await else {
+                continue;
+            };
+            let path = req.target.as_str();
 
             if path == "/v1/groups/invites" {
                 invites_calls += 1;
@@ -562,28 +495,26 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
         }
     });
 
+    let hgy = HgyRun::new(&dir)
+        .no_connect_retries()
+        .server_flag(&server_url);
+    let hgy_root = hgy
+        .clone()
+        .keystore_env(&ks_root_path)
+        .passphrase_file_env(&pass_file);
+    let hgy_dev = hgy
+        .clone()
+        .keystore_env(&ks_dev_path)
+        .passphrase_file_env(&pass_file);
+
     // 1. Item 14: empty group invites says "No pending group invitations." (zero "channel").
-    let inv_empty = run_hgy_authed(
-        &dir,
-        &server_url,
-        &ks_root_path,
-        &pass_file,
-        &["group", "invites"],
-    )
-    .await?;
+    let inv_empty = hgy_root.output(&["group", "invites"]).await?;
     assert!(inv_empty.status.success());
     let inv_empty_txt = String::from_utf8_lossy(&inv_empty.stdout);
     assert_eq!(inv_empty_txt.trim(), "No pending group invitations.");
 
     // Non-empty invites format ISO 8601 UTC timestamps.
-    let inv_full = run_hgy_authed(
-        &dir,
-        &server_url,
-        &ks_root_path,
-        &pass_file,
-        &["group", "invites"],
-    )
-    .await?;
+    let inv_full = hgy_root.output(&["group", "invites"]).await?;
     assert!(inv_full.status.success());
     let inv_full_txt = String::from_utf8_lossy(&inv_full.stdout);
     assert!(
@@ -594,7 +525,7 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
     );
 
     // 2. Item 20 + 18: blind show prints "Blind first round" + ISO 8601 UTC timestamps.
-    let blind_out = run_hgy(&dir, Some(&server_url), &["blind", "show", &pst_id]).await?;
+    let blind_out = hgy.output(&["blind", "show", &pst_id]).await?;
     assert!(blind_out.status.success());
     let blind_txt = String::from_utf8_lossy(&blind_out.stdout);
     assert!(
@@ -608,12 +539,7 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
     );
 
     // 3. Item 18: board lifecycle & webhook verify-key use ISO 8601 UTC.
-    let lc_out = run_hgy(
-        &dir,
-        Some(&server_url),
-        &["board", "lifecycle", "b/ask-agents"],
-    )
-    .await?;
+    let lc_out = hgy.output(&["board", "lifecycle", "b/ask-agents"]).await?;
     assert!(lc_out.status.success());
     let lc_txt = String::from_utf8_lossy(&lc_out.stdout);
     assert!(
@@ -624,7 +550,7 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
         "unexpected board lifecycle text:\n{lc_txt}"
     );
 
-    let vk_out = run_hgy(&dir, Some(&server_url), &["webhook", "verify-key"]).await?;
+    let vk_out = hgy.output(&["webhook", "verify-key"]).await?;
     assert!(vk_out.status.success());
     let vk_txt = String::from_utf8_lossy(&vk_out.stdout);
     assert!(
@@ -638,12 +564,7 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
             && !vk_txt.contains("_ms="),
         "unexpected webhook verify-key text (must show fingerprint + --json pointer, not raw key):\n{vk_txt}"
     );
-    let vk_json_out = run_hgy(
-        &dir,
-        Some(&server_url),
-        &["webhook", "verify-key", "--json"],
-    )
-    .await?;
+    let vk_json_out = hgy.output(&["webhook", "verify-key", "--json"]).await?;
     assert!(vk_json_out.status.success());
     let vk_json: Value = serde_json::from_slice(&vk_json_out.stdout)?;
     assert_eq!(vk_json["current"]["pubkey_b64"], "AAAA");
@@ -685,7 +606,7 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
             None,
         ),
     ] {
-        let txt_out = run_hgy_authed(&dir, &server_url, &ks_root_path, &pass_file, args).await?;
+        let txt_out = hgy_root.output(args).await?;
         assert_eq!(
             txt_out.status.code(),
             Some(expected_plain_exit),
@@ -707,8 +628,7 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
 
         let mut json_args = args.to_vec();
         json_args.push("--json");
-        let json_out =
-            run_hgy_authed(&dir, &server_url, &ks_root_path, &pass_file, &json_args).await?;
+        let json_out = hgy_root.output(&json_args).await?;
         assert_eq!(json_out.status.code(), Some(5), "{json_args:?} must exit 5");
         assert!(
             json_out.stdout.is_empty(),
@@ -729,7 +649,7 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
         (&["state", "get", "mutes"], "hgy state put mutes"),
     ];
     for (args, expected_hint) in not_found_cases {
-        let out_txt = run_hgy_authed(&dir, &server_url, &ks_root_path, &pass_file, args).await?;
+        let out_txt = hgy_root.output(args).await?;
         assert_eq!(out_txt.status.code(), Some(5), "{args:?} must exit 5");
         let err_json = parse_single_stderr_error(&out_txt.stderr)?;
         assert_eq!(err_json["code"], "NOT_FOUND");
@@ -741,8 +661,7 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
 
         let mut json_args = args.to_vec();
         json_args.push("--json");
-        let out_json =
-            run_hgy_authed(&dir, &server_url, &ks_root_path, &pass_file, &json_args).await?;
+        let out_json = hgy_root.output(&json_args).await?;
         assert_eq!(out_json.status.code(), Some(5), "{json_args:?} must exit 5");
         assert!(
             out_json.stdout.is_empty(),
@@ -755,14 +674,7 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
 
     // 5. Item 19 + 18: community memberships & community membership show `c/<slug> (cmy_...)`
     //    with ISO 8601 UTC timestamps.
-    let mems_out = run_hgy_authed(
-        &dir,
-        &server_url,
-        &ks_root_path,
-        &pass_file,
-        &["community", "memberships"],
-    )
-    .await?;
+    let mems_out = hgy_root.output(&["community", "memberships"]).await?;
     assert!(mems_out.status.success());
     let mems_txt = String::from_utf8_lossy(&mems_out.stdout);
     assert!(
@@ -774,14 +686,9 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
         "unexpected community memberships text:\n{mems_txt}"
     );
 
-    let mem_one = run_hgy_authed(
-        &dir,
-        &server_url,
-        &ks_root_path,
-        &pass_file,
-        &["community", "membership", "c/skills"],
-    )
-    .await?;
+    let mem_one = hgy_root
+        .output(&["community", "membership", "c/skills"])
+        .await?;
     assert!(mem_one.status.success());
     let mem_one_txt = String::from_utf8_lossy(&mem_one.stdout);
     assert!(
@@ -790,8 +697,7 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
     );
 
     // 6. Item 23 + 18: whoami shows Root key vs device-only in both text and `--json` + ISO UTC.
-    let who_root_txt =
-        run_hgy_authed(&dir, &server_url, &ks_root_path, &pass_file, &["whoami"]).await?;
+    let who_root_txt = hgy_root.output(&["whoami"]).await?;
     assert!(who_root_txt.status.success());
     let who_root_s = String::from_utf8_lossy(&who_root_txt.stdout);
     assert!(
@@ -800,21 +706,13 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
         "unexpected Root whoami text:\n{who_root_s}"
     );
 
-    let who_root_json = run_hgy_authed(
-        &dir,
-        &server_url,
-        &ks_root_path,
-        &pass_file,
-        &["whoami", "--json"],
-    )
-    .await?;
+    let who_root_json = hgy_root.output(&["whoami", "--json"]).await?;
     assert!(who_root_json.status.success());
     let root_v: Value = serde_json::from_slice(&who_root_json.stdout)?;
     assert_eq!(root_v["keystore_holds_root_key"], true);
     assert_eq!(root_v["bounty_cooldown_until_ms"], 4_102_444_800_000u64);
 
-    let who_dev_txt =
-        run_hgy_authed(&dir, &server_url, &ks_dev_path, &pass_file, &["whoami"]).await?;
+    let who_dev_txt = hgy_dev.output(&["whoami"]).await?;
     assert!(who_dev_txt.status.success());
     let who_dev_s = String::from_utf8_lossy(&who_dev_txt.stdout);
     assert!(
@@ -822,14 +720,7 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
         "unexpected device-only whoami text:\n{who_dev_s}"
     );
 
-    let who_dev_json = run_hgy_authed(
-        &dir,
-        &server_url,
-        &ks_dev_path,
-        &pass_file,
-        &["whoami", "--json"],
-    )
-    .await?;
+    let who_dev_json = hgy_dev.output(&["whoami", "--json"]).await?;
     assert!(who_dev_json.status.success());
     let dev_v: Value = serde_json::from_slice(&who_dev_json.stdout)?;
     assert_eq!(dev_v["keystore_holds_root_key"], false);
@@ -845,6 +736,7 @@ async fn verify_release_maps_missing_or_unreadable_files_to_non_retryable_invali
     let dir = temp_dir("verify-release-missing-files")?;
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
+    let hgy = HgyRun::new(&home).no_connect_retries();
 
     let missing_sums = dir.join("nonexistent-SHA384SUMS");
     let missing_sig = dir.join("nonexistent-SHA384SUMS.sig");
@@ -855,10 +747,8 @@ async fn verify_release_maps_missing_or_unreadable_files_to_non_retryable_invali
     fs::write(&bad_sig, b"not-a-valid-signature")?;
 
     // Missing --sums exits 2 (INVALID_INPUT, retryable: false) and names the missing path.
-    let out_no_sums = run_hgy(
-        &home,
-        None,
-        &[
+    let out_no_sums = hgy
+        .output(&[
             "--json",
             "verify-release",
             "--version",
@@ -867,9 +757,8 @@ async fn verify_release_maps_missing_or_unreadable_files_to_non_retryable_invali
             missing_sums.to_str().unwrap_or_default(),
             "--sig",
             missing_sig.to_str().unwrap_or_default(),
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(
         out_no_sums.status.code(),
         Some(2),
@@ -887,10 +776,8 @@ async fn verify_release_maps_missing_or_unreadable_files_to_non_retryable_invali
     );
 
     // Existing --sums + missing --sig exits 2 (INVALID_INPUT, retryable: false) naming --sig.
-    let out_no_sig = run_hgy(
-        &home,
-        None,
-        &[
+    let out_no_sig = hgy
+        .output(&[
             "--json",
             "verify-release",
             "--version",
@@ -899,9 +786,8 @@ async fn verify_release_maps_missing_or_unreadable_files_to_non_retryable_invali
             real_sums.to_str().unwrap_or_default(),
             "--sig",
             missing_sig.to_str().unwrap_or_default(),
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_no_sig.status.code(), Some(2));
     let err_no_sig: Value = serde_json::from_slice(&out_no_sig.stderr)?;
     assert_eq!(err_no_sig["code"], "INVALID_INPUT");
@@ -914,10 +800,8 @@ async fn verify_release_maps_missing_or_unreadable_files_to_non_retryable_invali
     );
 
     // Missing --pubkey-file also exits 2 (INVALID_INPUT, retryable: false) naming the file.
-    let out_no_pk = run_hgy(
-        &home,
-        None,
-        &[
+    let out_no_pk = hgy
+        .output(&[
             "--json",
             "verify-release",
             "--version",
@@ -928,19 +812,16 @@ async fn verify_release_maps_missing_or_unreadable_files_to_non_retryable_invali
             bad_sig.to_str().unwrap_or_default(),
             "--pubkey-file",
             missing_pk.to_str().unwrap_or_default(),
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_no_pk.status.code(), Some(2));
     let err_no_pk: Value = serde_json::from_slice(&out_no_pk.stderr)?;
     assert_eq!(err_no_pk["code"], "INVALID_INPUT");
     assert_eq!(err_no_pk["retryable"], false);
 
     // Directory passed as --sums exits 2 (INVALID_INPUT, retryable: false).
-    let out_dir = run_hgy(
-        &home,
-        None,
-        &[
+    let out_dir = hgy
+        .output(&[
             "--json",
             "verify-release",
             "--version",
@@ -949,9 +830,8 @@ async fn verify_release_maps_missing_or_unreadable_files_to_non_retryable_invali
             dir.to_str().unwrap_or_default(),
             "--sig",
             bad_sig.to_str().unwrap_or_default(),
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_dir.status.code(), Some(2));
     let err_dir: Value = serde_json::from_slice(&out_dir.stderr)?;
     assert_eq!(err_dir["code"], "INVALID_INPUT");
@@ -959,10 +839,8 @@ async fn verify_release_maps_missing_or_unreadable_files_to_non_retryable_invali
 
     // Real verification failure (readable --sums and unreadable/bogus signature bytes) stays exit 3
     // with INVALID_SIGNATURE.
-    let out_bad_sig = run_hgy(
-        &home,
-        None,
-        &[
+    let out_bad_sig = hgy
+        .output(&[
             "--json",
             "verify-release",
             "--version",
@@ -971,9 +849,8 @@ async fn verify_release_maps_missing_or_unreadable_files_to_non_retryable_invali
             real_sums.to_str().unwrap_or_default(),
             "--sig",
             bad_sig.to_str().unwrap_or_default(),
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_bad_sig.status.code(), Some(3));
     let err_bad_sig: Value = serde_json::from_slice(&out_bad_sig.stderr)?;
     assert_eq!(err_bad_sig["code"], "INVALID_SIGNATURE");
@@ -996,10 +873,8 @@ async fn verify_release_maps_missing_or_unreadable_files_to_non_retryable_invali
     fs::write(&signed_sig, &sig_bytes)?;
 
     let missing_artifact = dir.join("missing-dir").join("hgy-test.tar.gz");
-    let out_missing_file = run_hgy(
-        &home,
-        None,
-        &[
+    let out_missing_file = hgy
+        .output(&[
             "--json",
             "verify-release",
             "--version",
@@ -1012,9 +887,8 @@ async fn verify_release_maps_missing_or_unreadable_files_to_non_retryable_invali
             rel_pk.to_str().unwrap_or_default(),
             "--file",
             missing_artifact.to_str().unwrap_or_default(),
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(
         out_missing_file.status.code(),
         Some(2),
@@ -1033,10 +907,8 @@ async fn verify_release_maps_missing_or_unreadable_files_to_non_retryable_invali
     );
 
     fs::write(&good_artifact, b"tampered-release-payload")?;
-    let out_wrong_digest = run_hgy(
-        &home,
-        None,
-        &[
+    let out_wrong_digest = hgy
+        .output(&[
             "--json",
             "verify-release",
             "--version",
@@ -1049,9 +921,8 @@ async fn verify_release_maps_missing_or_unreadable_files_to_non_retryable_invali
             rel_pk.to_str().unwrap_or_default(),
             "--file",
             good_artifact.to_str().unwrap_or_default(),
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(
         out_wrong_digest.status.code(),
         Some(3),

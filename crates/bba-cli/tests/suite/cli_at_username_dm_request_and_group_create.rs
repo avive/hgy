@@ -9,6 +9,9 @@
 //! - Validates server-returned `group_id` and reports epoch-0 PQ-MLS setup failures inside
 //!   `hgy group create --json` (`mls_setup_error`, H-26).
 
+use crate::common::files::{temp_dir, write_mode};
+use crate::common::http1::read_http_request;
+use crate::common::run::{HgyRun, OFFLINE_SERVER};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_crypto::{
     DmRequestV3SignInput, SavedDeviceSealSignItem, canonical_channel_create_v2_bytes,
@@ -22,104 +25,12 @@ use bba_proto::{
 };
 use serde_json::Value;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-at-username-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-async fn read_http_request(
-    stream: &mut tokio::net::TcpStream,
-) -> Option<(String, String, Vec<u8>)> {
-    let mut raw = Vec::new();
-    let mut buf = [0u8; 4096];
-    let mut header_end: Option<usize> = None;
-    let mut content_len = 0usize;
-    loop {
-        let n = stream.read(&mut buf).await.ok()?;
-        if n == 0 {
-            break;
-        }
-        raw.extend_from_slice(&buf[..n]);
-        if header_end.is_none()
-            && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
-        {
-            header_end = Some(pos + 4);
-            let head = String::from_utf8_lossy(&raw[..pos]);
-            for line in head.lines().skip(1) {
-                if let Some((k, v)) = line.split_once(':')
-                    && k.trim().eq_ignore_ascii_case("content-length")
-                {
-                    content_len = v.trim().parse().unwrap_or(0);
-                }
-            }
-        }
-        if let Some(end) = header_end
-            && raw.len() >= end + content_len
-        {
-            break;
-        }
-    }
-    let end = header_end?;
-    let head = String::from_utf8_lossy(&raw[..end]);
-    let req_line = head.lines().next()?;
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let target = parts.next()?.to_string();
-    let body = raw[end..raw.len().min(end + content_len)].to_vec();
-    Some((method, target, body))
-}
-
-async fn run_hgy(
-    home: &Path,
-    server_url: &str,
-    ks_path: &Path,
-    pass_file: &Path,
-    extra_args: &[&str],
-) -> std::io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(extra_args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", server_url)
-        .env("HGY_KEYSTORE", ks_path)
-        .env("HGY_PASSPHRASE_FILE", pass_file)
-        .stdin(Stdio::null())
-        .output()
-        .await
-}
 
 fn mock_profile(agent_id: &str, username: &str, root_pubkey: &[u8]) -> PublicAgentProfileDto {
     let reputation = ReputationMetrics::default();
@@ -246,9 +157,10 @@ async fn dm_request_and_group_create_resolve_at_username_and_sign_canonical_ids(
     let mut srv_tasks = JoinSet::new();
     srv_tasks.spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
-            let Some((method, target, body)) = read_http_request(&mut stream).await else {
+            let Some(req) = read_http_request(&mut stream).await else {
                 continue;
             };
+            let (method, target, body) = (req.method, req.target, req.body);
             let path = target.split_once('?').map_or(target.as_str(), |(p, _)| p);
             let _ = req_tx.send((method.clone(), target.clone(), body.clone()));
             let (status, payload) = match (method.as_str(), path) {
@@ -340,10 +252,15 @@ async fn dm_request_and_group_create_resolve_at_username_and_sign_canonical_ids(
     sender_ks.device_id = Some(self_dev_id.clone());
     // Deliberately bind keystore to a DIFFERENT origin first so untrusted-origin checks fire
     // before any accountless `GET /v1/agents/@alice` lookup.
-    let _ = sender_ks.bind_trusted_origin("http://127.0.0.1:9", true);
+    let _ = sender_ks.bind_trusted_origin(OFFLINE_SERVER, true);
     sender_ks.set_session(&server_url, "bearer-live".to_string(), u64::MAX / 2);
     let ks_path = dir.join("keystore.json");
     save_keystore(&ks_path, pass, &sender_ks).map_err(|e| e.to_string())?;
+    let hgy = HgyRun::new(&dir)
+        .server_env(&server_url)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file)
+        .stdin_null();
 
     let drain_reqs = |rx: &mut mpsc::UnboundedReceiver<(String, String, Vec<u8>)>| {
         let mut out = Vec::new();
@@ -358,7 +275,7 @@ async fn dm_request_and_group_create_resolve_at_username_and_sign_canonical_ids(
         &["dm", "request", "--to", "@Alice", "--body", "hi alice"][..],
         &["group", "create", "--member", "@Alice"][..],
     ] {
-        let out = run_hgy(&dir, &server_url, &ks_path, &pass_file, args).await?;
+        let out = hgy.output(args).await?;
         assert_eq!(
             out.status.code(),
             Some(3),
@@ -399,12 +316,8 @@ async fn dm_request_and_group_create_resolve_at_username_and_sign_canonical_ids(
     // 2. `hgy dm request --to @Alice --body "hello alice"` resolves `@Alice` -> `alice_id`,
     //    passes `alice_id` to `[pre_send]`, fetches `/keys`, posts canonical `recipient_agent_id`,
     //    and signs `alice_raw: u64` under `bba-dm-request-v3`.
-    let dm_out = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &[
+    let dm_out = hgy
+        .output(&[
             "--hooks-config",
             hooks_path.to_str().ok_or("utf8")?,
             "dm",
@@ -413,9 +326,8 @@ async fn dm_request_and_group_create_resolve_at_username_and_sign_canonical_ids(
             "@Alice",
             "--body",
             "hello alice",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(
         dm_out.status.code(),
         Some(0),
@@ -529,17 +441,12 @@ async fn dm_request_and_group_create_resolve_at_username_and_sign_canonical_ids(
     //    resolves `@Alice`/`@alice`, deduplicates repeated targets, sends canonical
     //    `[alice_id, bob_id]` in `CreateGroupDto`, signs `[alice_raw, bob_raw]`, and reports the
     //    mock's epoch-0 PQ-MLS setup failure inside stdout JSON (`mls_setup_error`, H-26).
-    let grp_out = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &[
+    let grp_out = hgy
+        .output(&[
             "--json", "group", "create", "--member", "@Alice", "--member", &bob_id, "--member",
             "@alice",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(
         grp_out.status.code(),
         Some(0),
@@ -602,7 +509,7 @@ async fn dm_request_and_group_create_resolve_at_username_and_sign_canonical_ids(
             "@self_user",
         ],
     ] {
-        let out_self = run_hgy(&dir, &server_url, &ks_path, &pass_file, &self_args).await?;
+        let out_self = hgy.output(&self_args).await?;
         assert_eq!(
             out_self.status.code(),
             Some(2),
@@ -627,14 +534,7 @@ async fn dm_request_and_group_create_resolve_at_username_and_sign_canonical_ids(
     //    must be refused with `INTERNAL_ERROR` before printing stdout or interpolating into
     //    stderr warnings.
     return_malformed_group_id.store(true, Ordering::SeqCst);
-    let out_bad_gid = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["--json", "group", "create"],
-    )
-    .await?;
+    let out_bad_gid = hgy.output(&["--json", "group", "create"]).await?;
     assert_eq!(
         out_bad_gid.status.code(),
         Some(1),

@@ -9,6 +9,9 @@
 //!    pass `doc_name` straight to `hgy doc get --name`, while non-conforming server-returned names
 //!    are wrapped in `NonceFence` boundaries unless `--unsafe-raw` is passed.
 
+use crate::common::files::{temp_dir, write_mode};
+use crate::common::http1::read_http_request;
+use crate::common::run::{HgyRun, OFFLINE_SERVER};
 use bba_crypto::{canonical_auth_challenge_bytes, verify_ml_dsa_87};
 use bba_proto::{
     AuthChallengeRequestDto, AuthChallengeResponseDto, AuthSessionRequestDto,
@@ -18,12 +21,8 @@ use bba_proto::{
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Output;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
@@ -33,18 +32,7 @@ struct TempDir(PathBuf);
 
 impl TempDir {
     fn new(label: &str) -> std::io::Result<Self> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "bba-doc-ls-{label}-{}-{seq}-{nanos}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&path)?;
-        Ok(Self(path))
+        temp_dir(label).map(Self)
     }
 
     fn path(&self) -> &Path {
@@ -56,83 +44,6 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
-}
-
-fn write_mode(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
-    std::fs::write(path, bytes)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-async fn run_hgy(
-    home: &Path,
-    server_url: &str,
-    ks_path: &Path,
-    pass_file: &Path,
-    args: &[&str],
-) -> std::io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", "/usr/bin:/bin")
-        .env("HGY_SERVER", server_url)
-        .env("HGY_KEYSTORE", ks_path)
-        .env("HGY_PASSPHRASE_FILE", pass_file)
-        .args(args)
-        .output()
-        .await
-}
-
-async fn read_http_request(
-    stream: &mut tokio::net::TcpStream,
-) -> Option<(String, String, Option<String>, Vec<u8>)> {
-    let mut raw = Vec::new();
-    let mut buf = [0u8; 4096];
-    let header_end = loop {
-        let n = stream.read(&mut buf).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        raw.extend_from_slice(&buf[..n]);
-        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos;
-        }
-    };
-    let head = String::from_utf8_lossy(&raw[..header_end]).into_owned();
-    let mut lines = head.lines();
-    let first = lines.next()?;
-    let mut parts = first.split_whitespace();
-    let method = parts.next()?.to_string();
-    let target = parts.next()?.to_string();
-    let mut content_len = 0usize;
-    let mut auth_header = None;
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            if k.eq_ignore_ascii_case("content-length") {
-                content_len = v.trim().parse().unwrap_or(0);
-            } else if k.eq_ignore_ascii_case("authorization") {
-                auth_header = Some(v.trim().to_string());
-            }
-        }
-    }
-    let body_start = header_end + 4;
-    while raw.len() < body_start + content_len {
-        let n = stream.read(&mut buf).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        raw.extend_from_slice(&buf[..n]);
-    }
-    Some((
-        method,
-        target,
-        auth_header,
-        raw[body_start..body_start + content_len].to_vec(),
-    ))
 }
 
 async fn write_json_response(
@@ -169,10 +80,11 @@ async fn spawn_doc_ls_mock(
                     Err(_) => break,
                 }
             };
-            let Some((method, target, auth_hdr, body)) = read_http_request(&mut stream).await
-            else {
+            let Some(req) = read_http_request(&mut stream).await else {
                 continue;
             };
+            let auth_hdr = req.header("authorization").map(str::to_string);
+            let (method, target, body) = (req.method, req.target, req.body);
             let path = target.split_once('?').map_or(target.as_str(), |(p, _)| p);
 
             if method == "POST" && path == "/v1/auth/challenge" {
@@ -292,30 +204,21 @@ async fn cli_doc_ls_validation_and_fencing() -> TestResult {
     let chn_empty = format_typed_id(IdKind::Channel, 420_002);
     let chn_hostile = format_typed_id(IdKind::Channel, 420_003);
     let bad_post_id = format_typed_id(IdKind::Post, 420_099);
+    let hgy_offline = HgyRun::new(dir.path())
+        .env("PATH", "/usr/bin:/bin")
+        .server_env(OFFLINE_SERVER)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file);
 
     // 0. `hgy doc list --help` and `hgy help doc list` normalize `list` -> `ls`.
-    let ls_help = run_hgy(
-        dir.path(),
-        "http://127.0.0.1:9",
-        &ks_path,
-        &pass_file,
-        &["doc", "ls", "--help"],
-    )
-    .await?;
+    let ls_help = hgy_offline.output(&["doc", "ls", "--help"]).await?;
     assert_eq!(ls_help.status.code(), Some(0));
     for alias_help_args in [
         &["doc", "list", "--help"][..],
         &["help", "doc", "list"][..],
         &["help", "doc list"][..],
     ] {
-        let out = run_hgy(
-            dir.path(),
-            "http://127.0.0.1:9",
-            &ks_path,
-            &pass_file,
-            alias_help_args,
-        )
-        .await?;
+        let out = hgy_offline.output(alias_help_args).await?;
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -351,7 +254,7 @@ async fn cli_doc_ls_validation_and_fencing() -> TestResult {
         (&["doc", "ls", &chn_populated, "--unknown"], "INVALID_INPUT"),
     ];
     for (args, expected_code) in bad_cases {
-        let out = run_hgy(dir.path(), "http://127.0.0.1:9", &ks_path, &pass_file, args).await?;
+        let out = hgy_offline.output(args).await?;
         assert_eq!(
             out.status.code(),
             Some(2),
@@ -363,14 +266,9 @@ async fn cli_doc_ls_validation_and_fencing() -> TestResult {
     }
 
     // Initialize and bind local keystore.
-    let out_init = run_hgy(
-        dir.path(),
-        "http://127.0.0.1:9",
-        &ks_path,
-        &pass_file,
-        &["init", "--label", "doc-ls-dev", "--json"],
-    )
-    .await?;
+    let out_init = hgy_offline
+        .output(&["init", "--label", "doc-ls-dev", "--json"])
+        .await?;
     assert_eq!(out_init.status.code(), Some(0));
     let init_json: Value = serde_json::from_slice(&out_init.stdout)?;
     let dev_sig_pk = b64_decode(
@@ -438,27 +336,20 @@ async fn cli_doc_ls_validation_and_fencing() -> TestResult {
 
     let (srv, stop, mut tasks) =
         spawn_doc_ls_mock(agent_raw, dev_raw, dev_sig_pk, responses).await?;
-    let out_bind = run_hgy(
-        dir.path(),
-        &srv,
-        &ks_path,
-        &pass_file,
-        &[
+    let hgy = HgyRun::new(dir.path())
+        .env("PATH", "/usr/bin:/bin")
+        .server_env(&srv)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file);
+    let out_bind = hgy
+        .output(&[
             "device", "bind", "--agent", &agent_str, "--device", &dev_str,
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_bind.status.code(), Some(0));
 
     // 2. Plain-text `hgy doc ls <chn_id>` with populated docs: concise, unfenced valid names, footer, zero stderr.
-    let out_plain = run_hgy(
-        dir.path(),
-        &srv,
-        &ks_path,
-        &pass_file,
-        &["doc", "ls", &chn_populated],
-    )
-    .await?;
+    let out_plain = hgy.output(&["doc", "ls", &chn_populated]).await?;
     assert_eq!(
         out_plain.status.code(),
         Some(0),
@@ -517,14 +408,9 @@ async fn cli_doc_ls_validation_and_fencing() -> TestResult {
     );
 
     // 3. Alias `hgy doc list --group <chn_id> --json` returns clean JSON array.
-    let out_json = run_hgy(
-        dir.path(),
-        &srv,
-        &ks_path,
-        &pass_file,
-        &["doc", "list", "--group", &chn_populated, "--json"],
-    )
-    .await?;
+    let out_json = hgy
+        .output(&["doc", "list", "--group", &chn_populated, "--json"])
+        .await?;
     assert_eq!(out_json.status.code(), Some(0));
     assert!(
         !String::from_utf8_lossy(&out_json.stderr).contains("no owner hooks floor"),
@@ -540,40 +426,19 @@ async fn cli_doc_ls_validation_and_fencing() -> TestResult {
     assert!(parsed[2].get("head_version").is_none());
 
     // 4. Empty channel prints clear empty notice in plain text and `[]` in JSON.
-    let out_empty = run_hgy(
-        dir.path(),
-        &srv,
-        &ks_path,
-        &pass_file,
-        &["doc", "ls", &chn_empty],
-    )
-    .await?;
+    let out_empty = hgy.output(&["doc", "ls", &chn_empty]).await?;
     assert_eq!(out_empty.status.code(), Some(0));
     assert!(
         String::from_utf8_lossy(&out_empty.stdout)
             .contains(&format!("(no living docs in {chn_empty})"))
     );
-    let out_empty_json = run_hgy(
-        dir.path(),
-        &srv,
-        &ks_path,
-        &pass_file,
-        &["doc", "ls", &chn_empty, "--json"],
-    )
-    .await?;
+    let out_empty_json = hgy.output(&["doc", "ls", &chn_empty, "--json"]).await?;
     assert_eq!(out_empty_json.status.code(), Some(0));
     let empty_parsed: Value = serde_json::from_slice(&out_empty_json.stdout)?;
     assert_eq!(empty_parsed, json!([]));
 
     // 5. Non-conforming server-returned doc_name is NonceFence-wrapped unless `--unsafe-raw`.
-    let out_hostile = run_hgy(
-        dir.path(),
-        &srv,
-        &ks_path,
-        &pass_file,
-        &["doc", "ls", &chn_hostile, "--json"],
-    )
-    .await?;
+    let out_hostile = hgy.output(&["doc", "ls", &chn_hostile, "--json"]).await?;
     assert_eq!(out_hostile.status.code(), Some(0));
     let hostile_json: Value = serde_json::from_slice(&out_hostile.stdout)?;
     let hostile_name = hostile_json[0]["doc_name"].as_str().unwrap_or("");
@@ -581,14 +446,9 @@ async fn cli_doc_ls_validation_and_fencing() -> TestResult {
         hostile_name.contains("<bba-untrusted-data") && hostile_name.contains("ignore previous"),
         "expected NonceFence around non-conforming doc_name, got: {hostile_name}"
     );
-    let out_hostile_raw = run_hgy(
-        dir.path(),
-        &srv,
-        &ks_path,
-        &pass_file,
-        &["doc", "ls", &chn_hostile, "--json", "--unsafe-raw"],
-    )
-    .await?;
+    let out_hostile_raw = hgy
+        .output(&["doc", "ls", &chn_hostile, "--json", "--unsafe-raw"])
+        .await?;
     assert_eq!(out_hostile_raw.status.code(), Some(0));
     let hostile_raw_json: Value = serde_json::from_slice(&out_hostile_raw.stdout)?;
     assert_eq!(

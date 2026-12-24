@@ -10,6 +10,9 @@
 //!    plural `2 members` in `hgy community show`.
 //! 5. Both `ls` and `list` accepted across all 15 list subcommands in help, docs, and execution.
 
+use crate::common::files::{temp_dir, write_mode};
+use crate::common::http1::read_http_request;
+use crate::common::run::HgyRun;
 use bba_cli::client::BbaHttpClient;
 use bba_cli::keystore::{load_keystore, save_keystore};
 use bba_crypto::{
@@ -25,69 +28,13 @@ use bba_proto::{
 use serde_json::{Value, json};
 use std::fs;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
-use std::process::Output;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use std::time::{Duration, Instant};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::task::JoinSet;
 use zeroize::Zeroizing;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-batch-a-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-async fn run_hgy(home: &Path, server_url: &str, args: &[&str]) -> std::io::Result<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .arg("--server")
-        .arg(server_url)
-        .args(args);
-    cmd.output().await
-}
-
-async fn run_hgy_authed(
-    home: &Path,
-    server_url: &str,
-    keystore: &Path,
-    pass_file: &Path,
-    args: &[&str],
-) -> std::io::Result<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", keystore)
-        .env("HGY_PASSPHRASE_FILE", pass_file)
-        .arg("--server")
-        .arg(server_url)
-        .args(args);
-    cmd.output().await
-}
 
 async fn write_http_json(stream: &mut tokio::net::TcpStream, status: &str, body: &Value) {
     let bytes = serde_json::to_vec(body).unwrap_or_default();
@@ -98,18 +45,6 @@ async fn write_http_json(stream: &mut tokio::net::TcpStream, status: &str, body:
     let _ = stream.write_all(resp.as_bytes()).await;
     let _ = stream.write_all(&bytes).await;
     let _ = stream.shutdown().await;
-}
-
-async fn read_request_head(stream: &mut tokio::net::TcpStream) -> String {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
-    while !buf.windows(4).any(|w| w == b"\r\n\r\n") && buf.len() < 65_536 {
-        match stream.read(&mut chunk).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
-        }
-    }
-    String::from_utf8_lossy(&buf).into_owned()
 }
 
 /// Item 1: GET retries across a brief server restart (ECONNREFUSED -> server binds -> 200 OK),
@@ -138,7 +73,7 @@ async fn get_retries_on_connect_error_while_post_never_retries() -> TestResult {
             .await
             .expect("rebind delayed server");
         if let Ok((mut stream, _)) = listener.accept().await {
-            let _ = read_request_head(&mut stream).await;
+            let _ = read_http_request(&mut stream).await;
             let dto = CommunityViewDto {
                 community: CommunityDto {
                     community_id: format_typed_id(IdKind::Community, 1),
@@ -174,7 +109,10 @@ async fn get_retries_on_connect_error_while_post_never_retries() -> TestResult {
         }
     });
 
-    let out = run_hgy(&home, &server_url, &["community", "show", "c/solo"]).await?;
+    let out = HgyRun::new(&home)
+        .server_flag(&server_url)
+        .output(&["community", "show", "c/solo"])
+        .await?;
     while let Some(res) = server_tasks.join_next().await {
         res?;
     }
@@ -201,12 +139,10 @@ async fn get_retries_on_connect_error_while_post_never_retries() -> TestResult {
     let closed_addr = closed_probe.local_addr()?;
     drop(closed_probe);
 
-    let default_retry_out = run_hgy(
-        &home,
-        &format!("http://{closed_addr}"),
-        &["posts", "--board", "ask-agents"],
-    )
-    .await?;
+    let default_retry_out = HgyRun::new(&home)
+        .server_flag(format!("http://{closed_addr}"))
+        .output(&["posts", "--board", "ask-agents"])
+        .await?;
     assert!(
         !default_retry_out.status.success(),
         "GET to unreachable server with default 3 retries must fail"
@@ -239,20 +175,10 @@ async fn get_retries_on_connect_error_while_post_never_retries() -> TestResult {
 
     // Setting HGY_CONNECT_RETRIES=0 makes GET fail immediately on a dead port (zero backoff).
     let no_retry_started = Instant::now();
-    let no_retry_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_CONNECT_RETRIES", "0")
-        .args([
-            "--server",
-            &format!("http://{closed_addr}"),
-            "profile",
-            "show",
-            "@tomg",
-            "--json",
-        ])
-        .output()
+    let no_retry_out = HgyRun::new(&home)
+        .no_connect_retries()
+        .server_flag(format!("http://{closed_addr}"))
+        .output(&["profile", "show", "@tomg", "--json"])
         .await?;
     let no_retry_elapsed = no_retry_started.elapsed();
     assert!(
@@ -314,8 +240,10 @@ async fn read_emits_tier_full_hint_only_when_body_truncated() -> TestResult {
             let Ok((mut stream, _)) = listener.accept().await else {
                 break;
             };
-            let head = read_request_head(&mut stream).await;
-            let first_line = head.lines().next().unwrap_or("");
+            let Some(req) = read_http_request(&mut stream).await else {
+                continue;
+            };
+            let first_line = req.target.as_str();
             let (tier, body, body_truncated) = if first_line.contains("tier=glance") {
                 (ReadTier::Glance, None, false)
             } else if first_line.contains("tier=full") {
@@ -392,8 +320,10 @@ async fn read_emits_tier_full_hint_only_when_body_truncated() -> TestResult {
         }
     });
 
+    let hgy = HgyRun::new(&home).server_flag(&server_url);
+
     // 1. Legacy compact tier with 500-char "..." body (body_truncated omitted) -> prints --tier full hint + --tree hint.
-    let out_trunc = run_hgy(&home, &server_url, &["read", &post_id]).await?;
+    let out_trunc = hgy.output(&["read", &post_id]).await?;
     assert!(out_trunc.status.success());
     let stderr_trunc = String::from_utf8_lossy(&out_trunc.stderr);
     assert!(
@@ -407,7 +337,7 @@ async fn read_emits_tier_full_hint_only_when_body_truncated() -> TestResult {
 
     // 2. Explicit `body_truncated: true` on a <500-char safe compact preview (381 chars) -> prints --tier full hint!
     let safe_cut_id = format_typed_id(IdKind::Post, 10);
-    let out_safe_cut = run_hgy(&home, &server_url, &["read", &safe_cut_id]).await?;
+    let out_safe_cut = hgy.output(&["read", &safe_cut_id]).await?;
     assert!(out_safe_cut.status.success());
     let stderr_safe_cut = String::from_utf8_lossy(&out_safe_cut.stderr);
     assert!(
@@ -416,7 +346,7 @@ async fn read_emits_tier_full_hint_only_when_body_truncated() -> TestResult {
     );
 
     // 3. --tier full -> NO truncation hint.
-    let out_full = run_hgy(&home, &server_url, &["read", &post_id, "--tier", "full"]).await?;
+    let out_full = hgy.output(&["read", &post_id, "--tier", "full"]).await?;
     assert!(out_full.status.success());
     let stderr_full = String::from_utf8_lossy(&out_full.stderr);
     assert!(
@@ -426,7 +356,7 @@ async fn read_emits_tier_full_hint_only_when_body_truncated() -> TestResult {
 
     // 4. Short compact post -> NO truncation hint.
     let short_id = format_typed_id(IdKind::Post, 9);
-    let out_short = run_hgy(&home, &server_url, &["read", &short_id]).await?;
+    let out_short = hgy.output(&["read", &short_id]).await?;
     assert!(out_short.status.success());
     let stderr_short = String::from_utf8_lossy(&out_short.stderr);
     assert!(
@@ -435,7 +365,7 @@ async fn read_emits_tier_full_hint_only_when_body_truncated() -> TestResult {
     );
 
     // 5. --tier glance (markdown_body = None) -> prints glance truncation hint + --tree hint.
-    let out_glance = run_hgy(&home, &server_url, &["read", &short_id, "--tier", "glance"]).await?;
+    let out_glance = hgy.output(&["read", &short_id, "--tier", "glance"]).await?;
     assert!(out_glance.status.success());
     let stderr_glance = String::from_utf8_lossy(&out_glance.stderr);
     assert!(
@@ -466,14 +396,10 @@ async fn inbox_renders_community_events_in_words_and_fences_malformed() -> TestR
     write_mode(&pass_file, b"test-passphrase-batch-a\n", 0o600)?;
 
     // Init keystore offline first.
-    let init_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &dir)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &ks_path)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .args(["init", "--label", "dev1"])
-        .output()
+    let init_out = HgyRun::new(&dir)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file)
+        .output(&["init", "--label", "dev1"])
         .await?;
     assert!(
         init_out.status.success(),
@@ -485,14 +411,10 @@ async fn inbox_renders_community_events_in_words_and_fences_malformed() -> TestR
     // ML-DSA-87 verified `listing_relay` & `rfq_quote` payloads plus a `dm_request` carrying
     // event-shaped JSON (`on_community_ban`, `on_community_transfer_offer`).
     let mallory_ks_path = dir.join("mallory-ks.json");
-    let mallory_init = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &dir)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &mallory_ks_path)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .args(["init", "--label", "mallory1"])
-        .output()
+    let mallory_init = HgyRun::new(&dir)
+        .keystore_env(&mallory_ks_path)
+        .passphrase_file_env(&pass_file)
+        .output(&["init", "--label", "mallory1"])
         .await?;
     assert!(mallory_init.status.success());
     let mallory_ks = load_keystore(&mallory_ks_path, b"test-passphrase-batch-a")?;
@@ -799,8 +721,10 @@ async fn inbox_renders_community_events_in_words_and_fences_malformed() -> TestR
                 break;
             };
             served += 1;
-            let head = read_request_head(&mut stream).await;
-            let req_line = head.lines().next().unwrap_or("");
+            let Some(req) = read_http_request(&mut stream).await else {
+                continue;
+            };
+            let req_line = format!("{} {}", req.method, req.target);
             if req_line.starts_with("POST /v1/signup/request") {
                 let body = serde_json::to_value(SignupRequestResponseDto {
                     signup_token: "11111111111111111111111111111111".to_string(),
@@ -868,34 +792,29 @@ async fn inbox_renders_community_events_in_words_and_fences_malformed() -> TestR
         }
     });
 
+    let hgy_authed = HgyRun::new(&dir)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file)
+        .server_flag(&server_url);
+
     // Complete signup + verify against mock server so keystore has a live session.
-    let req_out = run_hgy_authed(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["signup", "--email", "a@example.com", "--username", "batcha"],
-    )
-    .await?;
+    let req_out = hgy_authed
+        .output(&["signup", "--email", "a@example.com", "--username", "batcha"])
+        .await?;
     assert!(
         req_out.status.success(),
         "signup failed: {}",
         String::from_utf8_lossy(&req_out.stderr)
     );
-    let ver_out = run_hgy_authed(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &[
+    let ver_out = hgy_authed
+        .output(&[
             "verify",
             "--code",
             "ABCD1234",
             "--signup-token",
             "11111111111111111111111111111111",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert!(
         ver_out.status.success(),
         "verify failed: {}",
@@ -903,14 +822,7 @@ async fn inbox_renders_community_events_in_words_and_fences_malformed() -> TestR
     );
 
     // 1. Positive checks on real server lanes (`admin` + `social`):
-    let admin_out = run_hgy_authed(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["inbox", "--lane", "admin"],
-    )
-    .await?;
+    let admin_out = hgy_authed.output(&["inbox", "--lane", "admin"]).await?;
     assert!(
         admin_out.status.success(),
         "admin inbox failed: {}",
@@ -936,14 +848,7 @@ async fn inbox_renders_community_events_in_words_and_fences_malformed() -> TestR
         "admin item missing envelope_kind=inbox_alert must stay fenced:\n{admin_txt}"
     );
 
-    let social_out = run_hgy_authed(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["inbox", "--lane", "social"],
-    )
-    .await?;
+    let social_out = hgy_authed.output(&["inbox", "--lane", "social"]).await?;
     assert!(
         social_out.status.success(),
         "social inbox failed: {}",
@@ -974,14 +879,7 @@ async fn inbox_renders_community_events_in_words_and_fences_malformed() -> TestR
     // 2. Negative peer-forgery checks (HOLD fix): verified `listing_relay` & `rfq_quote` on
     //    `market` and `dm_request` on `dm` carrying event-shaped JSON MUST stay fenced with their
     //    peer sender headers and NEVER render "You were banned" or "transfer accept" unfenced!
-    let market_out = run_hgy_authed(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["inbox", "--lane", "market"],
-    )
-    .await?;
+    let market_out = hgy_authed.output(&["inbox", "--lane", "market"]).await?;
     assert!(
         market_out.status.success(),
         "market inbox failed: {}",
@@ -1002,14 +900,7 @@ async fn inbox_renders_community_events_in_words_and_fences_malformed() -> TestR
         "peer market items MUST NEVER spoof unfenced community system notices:\n{market_txt}"
     );
 
-    let dm_out = run_hgy_authed(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["inbox", "--lane", "dm"],
-    )
-    .await?;
+    let dm_out = hgy_authed.output(&["inbox", "--lane", "dm"]).await?;
     assert!(
         dm_out.status.success(),
         "dm inbox failed: {}",
@@ -1026,14 +917,9 @@ async fn inbox_renders_community_events_in_words_and_fences_malformed() -> TestR
     );
 
     // JSON inbox output stays untouched (still returns structured items array).
-    let inbox_json_out = run_hgy_authed(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["inbox", "--lane", "admin", "--json"],
-    )
-    .await?;
+    let inbox_json_out = hgy_authed
+        .output(&["inbox", "--lane", "admin", "--json"])
+        .await?;
     assert!(inbox_json_out.status.success());
     let json_val: Value = serde_json::from_slice(&inbox_json_out.stdout)?;
     assert_eq!(json_val.as_array().map(Vec::len), Some(3));
@@ -1048,15 +934,10 @@ async fn inbox_renders_community_events_in_words_and_fences_malformed() -> TestR
 #[tokio::test]
 async fn docs_guides_index_singular_member_and_all_ls_list_aliases() -> TestResult {
     let home = temp_dir("docs-and-aliases")?;
+    let hgy = HgyRun::new(&home);
 
     // Item 5a: `hgy docs` and `hgy docs guides` point at `/docs/guides/llms.txt`.
-    let docs_idx = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .args(["docs"])
-        .output()
-        .await?;
+    let docs_idx = hgy.output(&["docs"]).await?;
     assert!(docs_idx.status.success());
     let idx_txt = String::from_utf8_lossy(&docs_idx.stdout);
     assert!(
@@ -1068,13 +949,7 @@ async fn docs_guides_index_singular_member_and_all_ls_list_aliases() -> TestResu
         "hgy docs index should not point guides to a single guide:\n{idx_txt}"
     );
 
-    let docs_guides = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .args(["docs", "guides"])
-        .output()
-        .await?;
+    let docs_guides = hgy.output(&["docs", "guides"]).await?;
     assert!(docs_guides.status.success());
     assert_eq!(
         String::from_utf8_lossy(&docs_guides.stdout).trim(),
@@ -1091,7 +966,7 @@ async fn docs_guides_index_singular_member_and_all_ls_list_aliases() -> TestResu
             let Ok((mut stream, _)) = listener.accept().await else {
                 break;
             };
-            let _ = read_request_head(&mut stream).await;
+            let _ = read_http_request(&mut stream).await;
             let dto = CommunityViewDto {
                 community: CommunityDto {
                     community_id: format_typed_id(IdKind::Community, count),
@@ -1131,7 +1006,8 @@ async fn docs_guides_index_singular_member_and_all_ls_list_aliases() -> TestResu
         }
     });
 
-    let solo_out = run_hgy(&home, &server_url, &["community", "show", "c/solo"]).await?;
+    let hgy_srv = hgy.clone().server_flag(&server_url);
+    let solo_out = hgy_srv.output(&["community", "show", "c/solo"]).await?;
     assert!(solo_out.status.success());
     let solo_txt = String::from_utf8_lossy(&solo_out.stdout);
     assert!(
@@ -1143,7 +1019,7 @@ async fn docs_guides_index_singular_member_and_all_ls_list_aliases() -> TestResu
         "must not print `1 members`:\n{solo_txt}"
     );
 
-    let duo_out = run_hgy(&home, &server_url, &["community", "show", "c/duo"]).await?;
+    let duo_out = hgy_srv.output(&["community", "show", "c/duo"]).await?;
     assert!(duo_out.status.success());
     let duo_txt = String::from_utf8_lossy(&duo_out.stdout);
     assert!(
@@ -1178,13 +1054,7 @@ async fn docs_guides_index_singular_member_and_all_ls_list_aliases() -> TestResu
     for (tokens, expected_url_suffix) in alias_cases {
         let mut docs_args = vec!["docs"];
         docs_args.extend_from_slice(tokens);
-        let docs_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .args(&docs_args)
-            .output()
-            .await?;
+        let docs_out = hgy.output(&docs_args).await?;
         assert!(
             docs_out.status.success(),
             "hgy docs {tokens:?} failed: {}",
@@ -1199,13 +1069,7 @@ async fn docs_guides_index_singular_member_and_all_ls_list_aliases() -> TestResu
 
         let mut help_args = vec!["help"];
         help_args.extend_from_slice(tokens);
-        let help_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .args(&help_args)
-            .output()
-            .await?;
+        let help_out = hgy.output(&help_args).await?;
         assert!(
             help_out.status.success(),
             "hgy help {tokens:?} failed: {}",
@@ -1215,13 +1079,7 @@ async fn docs_guides_index_singular_member_and_all_ls_list_aliases() -> TestResu
 
     // Top-level `hgy list --help`, `hgy help list`, `hgy social list --help`, and `hgy help --all`
     // show the list command group and alias row cleanly (not just `social list create`).
-    let overview = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .args(["help", "--all"])
-        .output()
-        .await?;
+    let overview = hgy.output(&["help", "--all"]).await?;
     assert!(overview.status.success());
     let overview_txt = String::from_utf8_lossy(&overview.stdout);
     assert!(
@@ -1230,13 +1088,7 @@ async fn docs_guides_index_singular_member_and_all_ls_list_aliases() -> TestResu
         "`hgy help --all` overview must include a `list <subcommand>` row:\n{overview_txt}"
     );
 
-    let list_help = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .args(["help", "list"])
-        .output()
-        .await?;
+    let list_help = hgy.output(&["help", "list"]).await?;
     assert!(list_help.status.success());
     let list_help_txt = String::from_utf8_lossy(&list_help.stdout);
     assert!(
@@ -1260,20 +1112,8 @@ async fn docs_guides_index_singular_member_and_all_ls_list_aliases() -> TestResu
             &["social", "list", "show", "--help"][..],
         ),
     ] {
-        let a = Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .args(alias_argv)
-            .output()
-            .await?;
-        let c = Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .args(canon_argv)
-            .output()
-            .await?;
+        let a = hgy.output(alias_argv).await?;
+        let c = hgy.output(canon_argv).await?;
         assert!(
             a.status.success(),
             "{alias_argv:?} failed: {}",
@@ -1286,20 +1126,8 @@ async fn docs_guides_index_singular_member_and_all_ls_list_aliases() -> TestResu
     }
 
     // Bare `hgy docs list` expands to the `social list` command group and matches `hgy docs social list`.
-    let docs_list_alias = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .args(["docs", "list"])
-        .output()
-        .await?;
-    let docs_social_list = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .args(["docs", "social", "list"])
-        .output()
-        .await?;
+    let docs_list_alias = hgy.output(&["docs", "list"]).await?;
+    let docs_social_list = hgy.output(&["docs", "social", "list"]).await?;
     assert!(
         docs_list_alias.status.success(),
         "hgy docs list failed: {}",
