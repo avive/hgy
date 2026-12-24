@@ -5,8 +5,9 @@
 //! fewer parts.
 
 use bba_crypto::{
-    BountyContext, CommitContext, ListContext, MultiSignedRequest, RootIdentity, SignedRequest,
-    SigningInputProblem, sign_request, sign_request_parts, signed_parts, verify_ml_dsa_87,
+    BountyContext, GroupTargetContext, ListContext, MultiSignedRequest, RootIdentity,
+    SignedRequest, SigningInputProblem, sign_request, sign_request_parts, signed_parts,
+    verify_ml_dsa_87,
 };
 use bba_proto::{
     CipherSuiteId, DeleteNamedListRequestDto, EditBountyDto, IdKind, MlsCommitRequestDto,
@@ -86,7 +87,7 @@ fn a_version_1_body_gets_a_signature_and_no_time_or_nonce() {
 #[test]
 fn a_commit_with_a_group_info_gets_both_signatures_from_one_call() {
     let signer = RootIdentity::from_seed(TEST_SEED).expect("test key");
-    let ctx = CommitContext { channel_id: 21 };
+    let ctx = GroupTargetContext { channel_id: 21 };
     let mut body = commit_with_group_info();
     sign_request_parts(&mut body, &ctx, &signer).expect("sign");
 
@@ -109,7 +110,7 @@ fn a_commit_with_a_group_info_gets_both_signatures_from_one_call() {
 #[test]
 fn a_commit_without_a_group_info_has_one_signature() {
     let signer = RootIdentity::from_seed(TEST_SEED).expect("test key");
-    let ctx = CommitContext { channel_id: 21 };
+    let ctx = GroupTargetContext { channel_id: 21 };
     let mut body = MlsCommitRequestDto {
         protocol_version: 2,
         signature_suite: CipherSuiteId::MlDsa87,
@@ -129,7 +130,7 @@ fn a_commit_without_a_group_info_has_one_signature() {
 #[test]
 fn a_group_info_without_its_signature_is_an_error_and_not_a_commit_with_one_part() {
     let signer = RootIdentity::from_seed(TEST_SEED).expect("test key");
-    let ctx = CommitContext { channel_id: 21 };
+    let ctx = GroupTargetContext { channel_id: 21 };
     let mut body = commit_with_group_info();
     sign_request_parts(&mut body, &ctx, &signer).expect("sign");
     body.new_group_info_signature_b64 = None;

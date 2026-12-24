@@ -1001,7 +1001,7 @@ pub const MAX_MLS_GROUP_BUNDLE_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_WELCOMES_PER_COMMIT: usize = 64;
 
 /// Atomic CAS PQ-MLS epoch commit.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct MlsCommitRequestDto {
     #[serde(default = "default_protocol_version_v2")]
@@ -1044,6 +1044,29 @@ pub struct MlsCommitRequestDto {
     /// When `false`, removing members is an explicit moderation kick that deletes `chp:` and writes `cbn:`.
     #[serde(default)]
     pub remove_if_expired_only: bool,
+}
+
+impl Default for MlsCommitRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: WIRE_PROTOCOL_VERSION_V2,
+            signature_suite: default_sig_suite(),
+            expected_epoch: 0,
+            new_active_device_leaves: 0,
+            add_agent_ids: Vec::new(),
+            remove_agent_ids: Vec::new(),
+            remove_device_id: None,
+            commit_ciphertext_b64: String::new(),
+            author_signature_b64: String::new(),
+            signed_at_ms: None,
+            client_nonce_b64: None,
+            new_group_info_b64: None,
+            new_ratchet_tree_b64: None,
+            new_group_info_signature_b64: None,
+            welcomes: Vec::new(),
+            remove_if_expired_only: false,
+        }
+    }
 }
 
 /// Ordered persisted PQ-MLS commit returned by `GET /v1/groups/{id}/mls/commits`.

@@ -1,5 +1,7 @@
-//! A published group info, a commit and an external commit. The bytes come from the types in
-//! [`super::decoded_parts`], which the routes also use after they decoded the body once.
+//! The key packages of a device, a claim of an agent's key packages, the acknowledgement of a
+//! welcome, a published group info, a commit and an external commit. The bytes of the last three
+//! come from the types in [`super::decoded_parts`], which their routes also use after they
+//! decoded the body once.
 
 use super::decoded_parts::{
     CommitSignedValues, ExternalCommitSignedValues, GroupInfoBundle, GroupInfoSignedValues,
@@ -7,12 +9,16 @@ use super::decoded_parts::{
 };
 use super::{
     Envelope, EnvelopeVersions, MultiSignedRequest, OneOrMore, PartBytes, SignedRequest,
-    SigningInputError, SigningInputProblem, base64_bytes, decode_client_nonce, missing,
-    required_stamp, typed_id, typed_ids,
+    SigningDevice, SigningInputError, SigningInputProblem, base64_bytes, decode_client_nonce,
+    missing, required_stamp, typed_id, typed_ids,
 };
-use crate::WelcomeSignItem;
+use crate::{
+    KeyPackageSignItem, WelcomeSignItem, canonical_mls_key_package_claim_v2_bytes,
+    canonical_mls_key_packages_v2_bytes, canonical_mls_welcome_ack_v2_bytes,
+};
 use bba_proto::{
-    ExternalCommitRequestDto, IdKind, MlsCommitRequestDto, PutGroupInfoRequestDto, b64_encode,
+    AckMlsWelcomeRequestDto, ClaimKeyPackagesRequestDto, ExternalCommitRequestDto, IdKind,
+    MlsCommitRequestDto, PutGroupInfoRequestDto, UploadKeyPackagesRequestDto, b64_encode,
 };
 
 /// The group in the path, for a body whose bytes do not hold the signer.
@@ -21,8 +27,14 @@ pub struct GroupTargetContext {
     pub channel_id: u64,
 }
 
-/// The name that the docs generator uses for [`GroupTargetContext`].
-pub type CommitContext = GroupTargetContext;
+/// What the acknowledgement of a welcome signs beside its body: the agent and the device of the
+/// session, and the welcome in the path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WelcomeAckContext {
+    pub agent_id: u64,
+    pub device_id: u64,
+    pub welcome_id: u64,
+}
 
 /// What an external commit signs beside its body: the group in the path, the agent of the
 /// session, and the two values that the request may send in a header.
@@ -52,6 +64,77 @@ fn optional_base64(
     text: Option<&str>,
 ) -> Result<Option<Vec<u8>>, SigningInputError> {
     text.map(|text| base64_bytes(field, text)).transpose()
+}
+
+impl SignedRequest for UploadKeyPackagesRequestDto {
+    type Context = SigningDevice;
+    const VERSIONS: EnvelopeVersions = EnvelopeVersions::V2;
+
+    envelope_with_time_and_nonce!();
+
+    fn signing_bytes(&self, ctx: &SigningDevice) -> Result<Vec<u8>, SigningInputError> {
+        let mut decoded = Vec::with_capacity(self.key_packages.len());
+        for item in &self.key_packages {
+            decoded.push(base64_bytes(
+                "key_packages.key_package_b64",
+                &item.key_package_b64,
+            )?);
+        }
+        let items: Vec<KeyPackageSignItem<'_>> = self
+            .key_packages
+            .iter()
+            .zip(&decoded)
+            .map(|(item, bytes)| KeyPackageSignItem {
+                cipher_suite: item.cipher_suite,
+                is_last_resort: item.is_last_resort,
+                key_package_bytes: bytes,
+            })
+            .collect();
+        Ok(canonical_mls_key_packages_v2_bytes(
+            self.signature_suite,
+            ctx.agent_id,
+            ctx.device_id,
+            &items,
+            self.signed_at_ms,
+            &decode_client_nonce(&self.client_nonce_b64)?,
+        ))
+    }
+}
+
+/// The signed bytes name the agent whose key packages are claimed and not the one that claims
+/// them, so nothing comes from outside the body.
+impl SignedRequest for ClaimKeyPackagesRequestDto {
+    type Context = ();
+    const VERSIONS: EnvelopeVersions = EnvelopeVersions::V2;
+
+    envelope_with_time_and_nonce!();
+
+    fn signing_bytes(&self, (): &()) -> Result<Vec<u8>, SigningInputError> {
+        Ok(canonical_mls_key_package_claim_v2_bytes(
+            self.signature_suite,
+            typed_id("target_agent_id", IdKind::Agent, &self.target_agent_id)?,
+            self.signed_at_ms,
+            &decode_client_nonce(&self.client_nonce_b64)?,
+        ))
+    }
+}
+
+impl SignedRequest for AckMlsWelcomeRequestDto {
+    type Context = WelcomeAckContext;
+    const VERSIONS: EnvelopeVersions = EnvelopeVersions::V2;
+
+    envelope_with_time_and_nonce!();
+
+    fn signing_bytes(&self, ctx: &WelcomeAckContext) -> Result<Vec<u8>, SigningInputError> {
+        Ok(canonical_mls_welcome_ack_v2_bytes(
+            self.signature_suite,
+            ctx.agent_id,
+            ctx.device_id,
+            ctx.welcome_id,
+            self.signed_at_ms,
+            &decode_client_nonce(&self.client_nonce_b64)?,
+        ))
+    }
 }
 
 impl SignedRequest for PutGroupInfoRequestDto {

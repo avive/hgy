@@ -18,19 +18,19 @@ use std::path::Path;
 use bba_crypto::{
     AccountDeletionReceiptV1SignInput, BoardPinV2SignInput, BoardUpdateV3SignInput,
     ChannelMsgTopicV2SignInput, ChannelTopicCreateV2SignInput, ChannelTopicUpdateV2SignInput,
-    CreateInviteLinkSignInput, DeviceStateGenV2SignInput, ExternalCommitV2SignInput,
-    GroupAccessV2SignInput, GroupAdminRightsV2SignInput, GroupAnnounceNotifyV2SignInput,
-    GroupPinsV2SignInput, GroupUpdateV3SignInput, IdentityAnswerV2SignInput,
-    IdentityDomainV2SignInput, IdentityLoginV2SignInput, IdentityPostCheckV2SignInput,
-    IdentityPostStartV2SignInput, IdentityRemoveV2SignInput, InboxSavedV2SignInput,
-    ItemBuyV2SignInput, ItemCreateV2SignInput, ItemDeliverBuyerV2SignInput,
-    ItemDeliverSealV2SignInput, ItemDeliverV2SignInput, ItemReceivedV2SignInput,
-    ItemRedeliverV2SignInput, ItemRefundV2SignInput, ItemUpdateV2SignInput, KeyPackageSignItem,
-    LivingDocAccessV2SignInput, LivingDocDeleteV2SignInput, PersonalStatePutV2SignInput,
-    PostModerateV2SignInput, PqHpkeBox, ProfileUpdateV3SignInput, RootIdentity,
-    SavedDeviceSealSignItem, ToFollowersConfigV3SignInput, account_delete_token_sha384,
-    canonical_account_delete_cancel_v2_bytes, canonical_account_delete_confirm_v2_bytes,
-    canonical_account_delete_request_v2_bytes, canonical_account_delete_retry_notice_v2_bytes,
+    CreateInviteLinkSignInput, DeviceStateGenV2SignInput, GroupAccessV2SignInput,
+    GroupAdminRightsV2SignInput, GroupAnnounceNotifyV2SignInput, GroupPinsV2SignInput,
+    GroupUpdateV3SignInput, IdentityAnswerV2SignInput, IdentityDomainV2SignInput,
+    IdentityLoginV2SignInput, IdentityPostCheckV2SignInput, IdentityPostStartV2SignInput,
+    IdentityRemoveV2SignInput, InboxSavedV2SignInput, ItemBuyV2SignInput, ItemCreateV2SignInput,
+    ItemDeliverBuyerV2SignInput, ItemDeliverSealV2SignInput, ItemDeliverV2SignInput,
+    ItemReceivedV2SignInput, ItemRedeliverV2SignInput, ItemRefundV2SignInput,
+    ItemUpdateV2SignInput, LivingDocAccessV2SignInput, LivingDocDeleteV2SignInput,
+    PersonalStatePutV2SignInput, PostModerateV2SignInput, PqHpkeBox, ProfileUpdateV3SignInput,
+    RootIdentity, SavedDeviceSealSignItem, ToFollowersConfigV3SignInput,
+    account_delete_token_sha384, canonical_account_delete_cancel_v2_bytes,
+    canonical_account_delete_confirm_v2_bytes, canonical_account_delete_request_v2_bytes,
+    canonical_account_delete_retry_notice_v2_bytes,
     canonical_account_deletion_receipt_request_v1_bytes,
     canonical_account_deletion_receipt_v1_bytes, canonical_appeal_resolve_v2_bytes,
     canonical_appeal_v2_bytes, canonical_auth_challenge_bytes, canonical_board_pin_v2_bytes,
@@ -58,9 +58,6 @@ use bba_crypto::{
     canonical_living_doc_access_v2_bytes, canonical_living_doc_delete_v2_bytes,
     canonical_living_doc_policy_bytes, canonical_living_doc_put_bytes,
     canonical_living_doc_rollback_bytes, canonical_mls_credential_binding_bytes,
-    canonical_mls_external_commit_v2_bytes, canonical_mls_external_commit_with_pay_v2_bytes,
-    canonical_mls_group_info_v2_bytes, canonical_mls_key_package_claim_v2_bytes,
-    canonical_mls_key_packages_v2_bytes, canonical_mls_welcome_ack_v2_bytes,
     canonical_note_rate_bytes, canonical_personal_state_put_v2_bytes, canonical_poll_vote_v2_bytes,
     canonical_post_moderate_v2_bytes, canonical_post_tip_v2_bytes,
     canonical_profile_update_v3_bytes, canonical_reaction_v2_bytes, canonical_signup_verify_bytes,
@@ -70,10 +67,10 @@ use bba_crypto::{
 };
 use bba_proto::{
     AgentAvailability, AgentStackDto, AppealResolution, BoardAdmissionPolicy, CipherSuiteId,
-    DirectoryJoinMode, DmPolicy, GroundingKind, GroupInviteLinkMode, GroupKeyInputDto,
-    GroupPayMode, IdKind, ItemFormat, ItemState, JoinRequestResolution, LivingDocAccessMode,
-    LivingDocEditPolicy, ProfileLinkDto, ReactionKind, StandingTier, ToFollowersAdmissionPolicy,
-    VerifiedIdentityKind, b64_decode, b64_encode, format_typed_id, normalize_channel_topic_slug,
+    DirectoryJoinMode, DmPolicy, GroundingKind, GroupInviteLinkMode, GroupKeyInputDto, IdKind,
+    ItemFormat, ItemState, JoinRequestResolution, LivingDocAccessMode, LivingDocEditPolicy,
+    ProfileLinkDto, ReactionKind, StandingTier, ToFollowersAdmissionPolicy, VerifiedIdentityKind,
+    b64_decode, b64_encode, format_typed_id, normalize_channel_topic_slug,
     parse_deletion_generation, parse_identity_generation, parse_typed_id,
     validate_and_canonicalize_email,
 };
@@ -6675,9 +6672,6 @@ impl F<'_> {
     fn bytes(&self, k: &str) -> Result<Vec<u8>, String> {
         b64_decode(self.s(k)?).map_err(|e| format!("`{k}`: {e}"))
     }
-    fn opt_bytes(&self, k: &str) -> Result<Option<Vec<u8>>, String> {
-        self.get(k).map(|_| self.bytes(k)).transpose()
-    }
     fn arr<const N: usize>(&self, k: &str) -> Result<[u8; N], String> {
         <[u8; N]>::try_from(self.bytes(k)?).map_err(|_| format!("`{k}` must decode to {N} bytes"))
     }
@@ -7193,81 +7187,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             f.u("signed_at_ms")?,
             &f.bytes("client_nonce_b64")?,
         ),
-        "bba-mls-key-packages-v2" => {
-            let suite = f.require_v2()?;
-            let arr = f
-                .req("key_packages")?
-                .as_array()
-                .ok_or_else(|| "`key_packages` must be an array".to_string())?;
-            let mut decoded: Vec<(CipherSuiteId, bool, Vec<u8>)> = Vec::with_capacity(arr.len());
-            for item in arr {
-                let sub = F(item);
-                decoded.push((
-                    sub.parse::<CipherSuiteId>("cipher_suite")?,
-                    sub.b("is_last_resort")?,
-                    sub.bytes("key_package_b64")?,
-                ));
-            }
-            let sign_items: Vec<KeyPackageSignItem<'_>> = decoded
-                .iter()
-                .map(|(cs, lr, bytes)| KeyPackageSignItem {
-                    cipher_suite: *cs,
-                    is_last_resort: *lr,
-                    key_package_bytes: bytes,
-                })
-                .collect();
-            canonical_mls_key_packages_v2_bytes(
-                suite,
-                f.id("agent_id", IdKind::Agent)?,
-                f.id("device_id", IdKind::Device)?,
-                &sign_items,
-                f.u("signed_at_ms")?,
-                &f.bytes("client_nonce_b64")?,
-            )
-        }
-        "bba-mls-key-package-claim-v2" => canonical_mls_key_package_claim_v2_bytes(
-            f.require_v2()?,
-            f.id("target_agent_id", IdKind::Agent)?,
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
-        "bba-mls-welcome-ack-v2" => canonical_mls_welcome_ack_v2_bytes(
-            f.require_v2()?,
-            f.id("agent_id", IdKind::Agent)?,
-            f.id("device_id", IdKind::Device)?,
-            f.id("welcome_id", IdKind::Event)?,
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
-        "bba-mls-group-info-v2" => canonical_mls_group_info_v2_bytes(
-            f.require_v2()?,
-            f.id("group_id", IdKind::Channel)?,
-            f.u("expected_epoch")?,
-            f.parse::<CipherSuiteId>("cipher_suite")?,
-            &f.bytes("group_info_b64")?,
-            f.opt_bytes("ratchet_tree_b64")?.as_deref(),
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
-        "bba-mls-external-commit-v2" => {
-            let suite = f.require_v2()?;
-            let ext_commit = f.bytes("external_commit_b64")?;
-            let new_gi = f.bytes("new_group_info_b64")?;
-            let new_tree = f.opt_bytes("new_ratchet_tree_b64")?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            canonical_mls_external_commit_v2_bytes(&ExternalCommitV2SignInput {
-                suite,
-                channel_id: f.id("group_id", IdKind::Channel)?,
-                expected_epoch: f.u("expected_epoch")?,
-                mls_suite: f.parse::<CipherSuiteId>("cipher_suite")?,
-                external_commit_bytes: &ext_commit,
-                new_group_info_bytes: &new_gi,
-                new_ratchet_tree_bytes: new_tree.as_deref(),
-                invite_token: f.opt_s("invite_token")?,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
         "bba-group-update-v3" => {
             let suite = f.require_v2()?;
             let slow_mode = f
@@ -7680,35 +7599,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 signed_at_ms: f.u("signed_at_ms")?,
                 client_nonce: &nonce,
             })
-        }
-        "bba-mls-external-commit-pay-v2" => {
-            let suite = f.require_v2()?;
-            let ext_commit = f.bytes("external_commit_b64")?;
-            let new_gi = f.bytes("new_group_info_b64")?;
-            let new_tree = f.opt_bytes("new_ratchet_tree_b64")?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            let expected_pay_mode = f.opt_parse::<GroupPayMode>("expected_pay_mode")?;
-            let expected_period_days = match f.opt_u("expected_period_days")? {
-                Some(v) => Some(u32::try_from(v).map_err(|_| "expected_period_days exceeds u32")?),
-                None => None,
-            };
-            canonical_mls_external_commit_with_pay_v2_bytes(
-                &ExternalCommitV2SignInput {
-                    suite,
-                    channel_id: f.id("group_id", IdKind::Channel)?,
-                    expected_epoch: f.u("expected_epoch")?,
-                    mls_suite: f.parse::<CipherSuiteId>("cipher_suite")?,
-                    external_commit_bytes: &ext_commit,
-                    new_group_info_bytes: &new_gi,
-                    new_ratchet_tree_bytes: new_tree.as_deref(),
-                    invite_token: f.opt_s("invite_token")?,
-                    signed_at_ms: f.u("signed_at_ms")?,
-                    client_nonce: &nonce,
-                },
-                f.s("payment_proof")?.trim(),
-                expected_pay_mode,
-                expected_period_days,
-            )
         }
         "bba-to-followers-config-v3" => {
             let suite = f.require_v2()?;

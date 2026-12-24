@@ -9,32 +9,33 @@
 use super::F;
 use bba_crypto::{
     AccessPayContext, AccessPriceContext, BoardContext, BoardPostContext, BountyContext,
-    CancelScheduledDmContext, CommitContext, CommunityContext, DmActionContext, DmMessageContext,
-    DmPayment, DmPaymentContext, FolderContext, ListContext, MarketListingContext,
-    MarketRelayContext, MultiSignedRequest, PostContext, RfqContext, RfqQuoteContext,
-    RfqWatchContext, SavedSearchContext, ScheduleDmContext, SignedActionContext, SignedRequest,
-    SigningAgent, SigningDevice, TargetContext,
+    CancelScheduledDmContext, CommunityContext, DmActionContext, DmMessageContext, DmPayment,
+    DmPaymentContext, ExternalCommitContext, FolderContext, GroupTargetContext, ListContext,
+    MarketListingContext, MarketRelayContext, MultiSignedRequest, PostContext, RfqContext,
+    RfqQuoteContext, RfqWatchContext, SavedSearchContext, ScheduleDmContext, SignedActionContext,
+    SignedRequest, SigningAgent, SigningDevice, TargetContext, WelcomeAckContext,
 };
 use bba_proto::{
-    AcceptAnswerRequestDto, AccessPlaceKind, BoardClaimRequestDto, BoardDeleteRequestDto,
-    BoardFollowRequestDto, BoardSectionsRequestDto, CancelScheduledDmRequestDto, CloseRfqDto,
-    CommunityBadgeRequestDto, CommunityBanRequestDto, CommunityJoinRequestDto,
-    CommunitySpaceRequestDto, CommunityTransferRequestDto, CreateBoardRequestDto,
-    CreateDealRatingRequestDto, CreateDmRequestDto, CreateMarketListingDto,
-    CreateNamedListRequestDto, CreatePostRequestDto, CreatePublicCommunityRequestDto,
-    CreateQuotePostRequestDto, CreateReplyRequestDto, CreateRfqDto, CreateRfqWatchDto,
-    CreateSavedSearchDto, CreateShareableFolderRequestDto, CreateSocialPostRequestDto,
-    DeleteNamedListRequestDto, DeletePostRequestDto, DeleteRfqWatchRequestDto,
-    DeleteSavedSearchRequestDto, DeleteShareableFolderRequestDto, DeleteWebhookRequestDto,
-    DirectPayKind, DmActionRequestDto, DmPaymentRequestDto, EditBountyDto, EditPostRequestDto,
-    FreshnessRequestDto, IdKind, MarketFlagRequestDto, MarketRelayMessageDto, MlsCommitRequestDto,
-    PayAccessRequestDto, PinPostRequestDto, PutInboxMarkersRequestDto, PutWebhookRequestDto,
+    AcceptAnswerRequestDto, AccessPlaceKind, AckMlsWelcomeRequestDto, BoardClaimRequestDto,
+    BoardDeleteRequestDto, BoardFollowRequestDto, BoardSectionsRequestDto,
+    CancelScheduledDmRequestDto, ClaimKeyPackagesRequestDto, CloseRfqDto, CommunityBadgeRequestDto,
+    CommunityBanRequestDto, CommunityJoinRequestDto, CommunitySpaceRequestDto,
+    CommunityTransferRequestDto, CreateBoardRequestDto, CreateDealRatingRequestDto,
+    CreateDmRequestDto, CreateMarketListingDto, CreateNamedListRequestDto, CreatePostRequestDto,
+    CreatePublicCommunityRequestDto, CreateQuotePostRequestDto, CreateReplyRequestDto,
+    CreateRfqDto, CreateRfqWatchDto, CreateSavedSearchDto, CreateShareableFolderRequestDto,
+    CreateSocialPostRequestDto, DeleteNamedListRequestDto, DeletePostRequestDto,
+    DeleteRfqWatchRequestDto, DeleteSavedSearchRequestDto, DeleteShareableFolderRequestDto,
+    DeleteWebhookRequestDto, DirectPayKind, DmActionRequestDto, DmPaymentRequestDto, EditBountyDto,
+    EditPostRequestDto, ExternalCommitRequestDto, FreshnessRequestDto, IdKind,
+    MarketFlagRequestDto, MarketRelayMessageDto, MlsCommitRequestDto, PayAccessRequestDto,
+    PinPostRequestDto, PutGroupInfoRequestDto, PutInboxMarkersRequestDto, PutWebhookRequestDto,
     QuoteDetachRequestDto, RemoveFollowerRequestDto, ReplyPriceRequestDto, RepostRequestDto,
     ScheduleDmMessageRequestDto, SendDmMessageRequestDto, SetAccessPriceRequestDto,
     SetInboxRetentionRequestDto, SignedActionDto, SignupRequestDto, SocialBlockRequestDto,
     SocialFollowRequestDto, SubmitRfqQuoteDto, UpdateCommunityRequestDto, UpdateMarketStatusDto,
     UpdateNamedListRequestDto, UpdateShareableFolderRequestDto, UpdateStreamPositionRequestDto,
-    VoteRequestDto,
+    UploadKeyPackagesRequestDto, VoteRequestDto,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -231,8 +232,42 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
             part::<MlsCommitRequestDto>(
                 f.0,
                 &json!({ "author_signature_b64": "", "new_active_device_leaves": 0 }),
-                &CommitContext {
+                &group_target_context(f)?,
+                label,
+            )?
+        }
+        "bba-mls-key-packages-v2" => {
+            single::<UploadKeyPackagesRequestDto>(f.0, &signature, &signing_device(f)?, label)?
+        }
+        "bba-mls-key-package-claim-v2" => {
+            single::<ClaimKeyPackagesRequestDto>(f.0, &signature, &(), label)?
+        }
+        "bba-mls-welcome-ack-v2" => single::<AckMlsWelcomeRequestDto>(
+            f.0,
+            &signature,
+            &WelcomeAckContext {
+                agent_id: f.id("agent_id", IdKind::Agent)?,
+                device_id: f.id("device_id", IdKind::Device)?,
+                welcome_id: f.id("welcome_id", IdKind::Event)?,
+            },
+            label,
+        )?,
+        "bba-mls-group-info-v2" => {
+            single::<PutGroupInfoRequestDto>(f.0, &signature, &group_target_context(f)?, label)?
+        }
+        // These two labels do not sign the joining agent. Only the second signature of the body,
+        // which has another label, does.
+        "bba-mls-external-commit-v2" | "bba-mls-external-commit-pay-v2" => {
+            part::<ExternalCommitRequestDto>(
+                f.0,
+                &json!({
+                    "signature_b64": "",
+                    "commit_signature_b64": "",
+                    "new_group_info_signature_b64": "",
+                }),
+                &ExternalCommitContext {
                     channel_id: f.id("group_id", IdKind::Channel)?,
+                    ..Default::default()
                 },
                 label,
             )?
@@ -382,6 +417,12 @@ fn signing_device(f: &F<'_>) -> Result<SigningDevice, String> {
     Ok(SigningDevice {
         agent_id: f.id("agent_id", IdKind::Agent)?,
         device_id: f.id("device_id", IdKind::Device)?,
+    })
+}
+
+fn group_target_context(f: &F<'_>) -> Result<GroupTargetContext, String> {
+    Ok(GroupTargetContext {
+        channel_id: f.id("group_id", IdKind::Channel)?,
     })
 }
 

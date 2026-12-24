@@ -4,7 +4,7 @@
 //! ML-DSA-87 signature verifies (and stops verifying once the message is altered). Fails when a
 //! canonical layout changes without `npm run generate` in `open/docs-site`.
 
-use bba_crypto::{CommitContext, MultiSignedRequest};
+use bba_crypto::{GroupTargetContext, MultiSignedRequest};
 use bba_proto::{IdKind, MlsCommitRequestDto, parse_typed_id};
 use serde_json::{Value, json};
 use std::fmt::Write as _;
@@ -49,7 +49,7 @@ fn the_second_signature_of_a_commit_matches_the_committed_group_info_case() {
     .expect("the fields read as a commit");
     let group_id = fields["group_id"].as_str().expect("the case has a group");
     let parts = commit
-        .signing_bytes_of_parts(&CommitContext {
+        .signing_bytes_of_parts(&GroupTargetContext {
             channel_id: parse_typed_id(IdKind::Channel, group_id).expect("a group ID"),
         })
         .expect("the commit maps to its bytes");
