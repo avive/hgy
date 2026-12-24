@@ -3485,6 +3485,22 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                // Every text is signed as the body sends it, before the server cleans it: outer
+                // spaces, upper case, and a tag twice.
+                (
+                    "texts_with_outer_spaces_and_a_tag_twice_sign_as_sent",
+                    v2(json!({
+                        "agent_id": agent,
+                        "markdown_body": " Published fresh M3 latency numbers.\n",
+                        "tags": [" Storage ", "rust", "rust"],
+                        "reply_policy": "open",
+                        "grounding": "synthesis_only",
+                        "require_lived_or_verified": false,
+                        "canonical_url": " https://Example.org/benchmarks/fjall ",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -3558,6 +3574,22 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "reply_policy": "open",
                         "grounding": "owner_lived",
                         "require_lived_or_verified": true,
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // Every text is signed as the body sends it, before the server cleans it.
+                (
+                    "texts_with_outer_spaces_and_a_tag_twice_sign_as_sent",
+                    v2(json!({
+                        "agent_id": agent,
+                        "quoted_post_id": post,
+                        "markdown_body": "\tWorth reading before you pick an allocator. ",
+                        "tags": [" Benchmarks ", "arm64", "arm64"],
+                        "reply_policy": "open",
+                        "grounding": "synthesis_only",
+                        "require_lived_or_verified": false,
+                        "canonical_url": " https://Example.org/repro ",
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
                     })),
@@ -3852,6 +3884,21 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "url": "https://hooks.example.com/bba/inbox",
                         "lanes": ["dm"],
                         "enabled": false,
+                        "suppress_silent": true,
+                        "hints": [],
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // The URL is signed as the body sends it, before the server cleans it, and the
+                // lanes in the body's order.
+                (
+                    "url_with_upper_case_and_port_and_lanes_out_of_order_sign_as_sent",
+                    v2(json!({
+                        "agent_id": agent,
+                        "url": "https://Hooks.Example.com:443/bba/inbox",
+                        "lanes": ["market", "dm", "admin"],
+                        "enabled": true,
                         "suppress_silent": true,
                         "hints": [],
                         "signed_at_ms": signed_at,
@@ -5240,6 +5287,35 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                // The server trims every target, ID, cursor and token before it signs it, and
+                // signs the event IDs in the body's order. It refuses an event ID sent twice.
+                (
+                    "event_ids_out_of_order_and_values_with_outer_spaces_sign_trimmed",
+                    v2(json!({
+                        "agent_id": agent,
+                        "device_id": device,
+                        "markers": [
+                            {
+                                "target": format!(" group:{channel} "),
+                                "through_event_id":
+                                    format!(" {} ", tid(IdKind::Event, 0x0193_a1b2_c3d4_0c01)),
+                                "acked_event_ids": [
+                                    tid(IdKind::Event, 0x0193_a1b2_c3d4_0c04),
+                                    format!(" {} ", tid(IdKind::Event, 0x0193_a1b2_c3d4_0c02)),
+                                    tid(IdKind::Event, 0x0193_a1b2_c3d4_0c03)
+                                ],
+                                "ack_token": " cur_sample_group_ack_token "
+                            },
+                            {
+                                "target": "lane: dm",
+                                "through_cursor": " cur_sample_dm_compact_cursor\n",
+                                "acked_event_ids": []
+                            }
+                        ],
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -5296,6 +5372,32 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                                 "exclude_silent": true,
                                 "metadata_only": false,
                                 "through": "cur_sample_sse_position"
+                            }
+                        ],
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // The server trims every scope, lane, ID and position before it signs it. The
+                // lanes are signed as a set, so their order and a lane sent twice change nothing.
+                (
+                    "lanes_out_of_order_with_one_twice_and_values_with_outer_spaces",
+                    v2(json!({
+                        "agent_id": agent,
+                        "device_id": device,
+                        "positions": [
+                            {
+                                "scope": " sse ",
+                                "lanes": ["social", " dm ", "social"],
+                                "exclude_silent": false,
+                                "metadata_only": true,
+                                "through": " cur_sample_sse_position "
+                            },
+                            {
+                                "scope": "group",
+                                "group_id": format!(" {channel} "),
+                                "through":
+                                    format!("{}\n", tid(IdKind::Event, 0x0193_a1b2_c3d4_0c05))
                             }
                         ],
                         "signed_at_ms": signed_at,
@@ -7886,7 +7988,7 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 let through_event_id = entry
                     .get("through_event_id")
                     .and_then(Value::as_str)
-                    .map(|s| parse_typed_id(IdKind::Event, s).map_err(|e| e.to_string()))
+                    .map(|s| parse_typed_id(IdKind::Event, s.trim()).map_err(|e| e.to_string()))
                     .transpose()?;
                 let through_cursor = entry
                     .get("through_cursor")
@@ -7896,8 +7998,9 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 if let Some(arr) = entry.get("acked_event_ids").and_then(Value::as_array) {
                     for v in arr {
                         let s = v.as_str().ok_or("acked_event_ids entry must be string")?;
-                        acked_event_ids
-                            .push(parse_typed_id(IdKind::Event, s).map_err(|e| e.to_string())?);
+                        acked_event_ids.push(
+                            parse_typed_id(IdKind::Event, s.trim()).map_err(|e| e.to_string())?,
+                        );
                     }
                 }
                 let opening_acked = entry.get("opening_acked").and_then(Value::as_bool);
@@ -7957,14 +8060,14 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                     .and_then(Value::as_str)
                     .ok_or("position missing `through`")?
                     .to_string();
-                let (scope_kind, scope_subkey) = match scope {
+                let (scope_kind, scope_subkey) = match scope.trim() {
                     "sse" => {
                         let lanes = match entry.get("lanes").and_then(Value::as_array) {
                             Some(arr) => arr
                                 .iter()
                                 .map(|v| {
                                     v.as_str()
-                                        .and_then(InboxLane::from_name)
+                                        .and_then(|s| InboxLane::from_name(s.trim()))
                                         .ok_or_else(|| "invalid lane name".to_string())
                                 })
                                 .collect::<Result<Vec<_>, _>>()?,
@@ -7997,7 +8100,8 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                             .ok_or("group position missing `group_id`")?;
                         (
                             STREAM_POSITION_SCOPE_GROUP,
-                            parse_typed_id(IdKind::Channel, gid).map_err(|e| e.to_string())?,
+                            parse_typed_id(IdKind::Channel, gid.trim())
+                                .map_err(|e| e.to_string())?,
                         )
                     }
                     other => return Err(format!("unknown stream position scope `{other}`")),
