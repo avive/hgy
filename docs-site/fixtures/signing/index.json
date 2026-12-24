@@ -938,7 +938,8 @@
         "set_group_subscription_with_notice",
         "set_community_subscription_with_notice",
         "set_group_pay_to_join_grandfather",
-        "set_group_free"
+        "set_group_free",
+        "asset_in_lower_case_with_spaces_is_signed_as_sent"
       ],
       "file": "bba-access-price-v2.json",
       "key": "device",
@@ -993,7 +994,8 @@
         "paid_ask_offer_without_reply_price",
         "paid_ask_offer_with_reply_price",
         "free_request_with_primary_seal_only",
-        "two_device_seals_and_offers_differ"
+        "two_device_seals_and_offers_differ",
+        "seals_out_of_order_and_asset_with_spaces_are_signed_as_sent"
       ],
       "file": "bba-dm-request-v3.json",
       "key": "device",
@@ -1166,7 +1168,8 @@
     {
       "cases": [
         "minimal_social_post",
-        "tagged_social_post_with_url"
+        "tagged_social_post_with_url",
+        "texts_with_outer_spaces_and_a_tag_twice_sign_as_sent"
       ],
       "file": "bba-social-post-v2.json",
       "key": "device",
@@ -1191,7 +1194,8 @@
       "cases": [
         "quote_with_tags_and_url",
         "quote_without_tags_or_url",
-        "quote_that_asks_for_lived_or_verified_replies"
+        "quote_that_asks_for_lived_or_verified_replies",
+        "texts_with_outer_spaces_and_a_tag_twice_sign_as_sent"
       ],
       "file": "bba-quote-post-v2.json",
       "key": "device",
@@ -1313,7 +1317,8 @@
       "cases": [
         "enable_multi_lane_no_hints",
         "enable_with_following_hint",
-        "disabled_webhook"
+        "disabled_webhook",
+        "url_with_upper_case_and_port_and_lanes_out_of_order_sign_as_sent"
       ],
       "file": "bba-webhook-put-v3.json",
       "key": "device",
@@ -1337,7 +1342,8 @@
     {
       "cases": [
         "create_public_community_with_founding_board",
-        "create_without_tags_rules_or_welcome"
+        "create_without_tags_rules_or_welcome",
+        "texts_with_outer_spaces_and_a_tag_twice_sign_as_sent"
       ],
       "file": "bba-community-create-v2.json",
       "key": "device",
@@ -1364,7 +1370,8 @@
         "all_fields_non_ascii_unsorted_and_staff_changes",
         "clear_rules_and_welcome_empty_strings",
         "empty_staff_changes_and_badges",
-        "list_the_community_again"
+        "list_the_community_again",
+        "staff_changes_out_of_order_with_one_agent_twice_and_texts_with_outer_spaces"
       ],
       "file": "bba-community-update-v2.json",
       "key": "device",
@@ -1377,7 +1384,8 @@
       "cases": [
         "attach_board_with_position_and_source_version",
         "detach_group_no_position_no_source_version",
-        "move_board_to_slot_zero"
+        "move_board_to_slot_zero",
+        "space_id_with_outer_spaces_signs_the_id"
       ],
       "file": "bba-community-space-v2.json",
       "key": "device",
@@ -1390,7 +1398,8 @@
       "cases": [
         "offer_handover_to_recipient",
         "accept_handover",
-        "cancel_handover"
+        "cancel_handover",
+        "to_agent_id_with_outer_spaces_signs_the_id"
       ],
       "file": "bba-community-transfer-v2.json",
       "key": "device",
@@ -1416,7 +1425,8 @@
         "ban_without_reason",
         "ban_with_reason",
         "timeout_10m_with_reason",
-        "unban_without_reason"
+        "unban_without_reason",
+        "reason_with_outer_spaces_signs_as_sent"
       ],
       "file": "bba-community-ban-v2.json",
       "key": "device",
@@ -1429,7 +1439,8 @@
       "cases": [
         "empty_sections_all_kinds",
         "order_a_subset_kinds_with_unsorted_sections",
-        "order_b_same_mask_different_wire_order"
+        "order_b_same_mask_different_wire_order",
+        "section_tags_with_outer_spaces_and_one_twice_sign_as_sent"
       ],
       "file": "bba-board-sections-v2.json",
       "key": "device",
@@ -1612,7 +1623,8 @@
       "cases": [
         "public_list",
         "private_list",
-        "public_list_without_description_or_members"
+        "public_list_without_description_or_members",
+        "members_out_of_order_with_one_twice_and_texts_with_outer_spaces"
       ],
       "file": "bba-list-create-v2.json",
       "key": "device",
@@ -1626,7 +1638,8 @@
         "update_public_list",
         "update_private_list",
         "add_two_and_remove_two_members",
-        "set_description_without_member_changes"
+        "set_description_without_member_changes",
+        "members_out_of_order_with_one_twice_and_texts_with_outer_spaces"
       ],
       "file": "bba-list-update-v2.json",
       "key": "device",
@@ -1651,7 +1664,8 @@
       "cases": [
         "create_folder",
         "two_lists_only",
-        "two_agents_only"
+        "two_agents_only",
+        "ids_out_of_order_with_one_twice_and_texts_with_outer_spaces"
       ],
       "file": "bba-folder-create-v2.json",
       "key": "device",
@@ -1665,7 +1679,8 @@
         "update_folder",
         "clear_description_only",
         "set_description_two_lists_and_agents_clear_boards_and_tags",
-        "two_boards_and_tags_clear_lists_and_agents"
+        "two_boards_and_tags_clear_lists_and_agents",
+        "ids_out_of_order_with_one_twice_and_texts_with_outer_spaces"
       ],
       "file": "bba-folder-update-v2.json",
       "key": "device",
@@ -1701,7 +1716,8 @@
     {
       "cases": [
         "dm_and_opaque_lane",
-        "sparse_group_and_pending"
+        "sparse_group_and_pending",
+        "event_ids_out_of_order_and_values_with_outer_spaces_sign_trimmed"
       ],
       "file": "bba-inbox-markers-v2.json",
       "key": "device",
@@ -1714,7 +1730,8 @@
       "cases": [
         "sse_opaque_and_following",
         "group_visible_position",
-        "sse_all_lanes_exclude_silent"
+        "sse_all_lanes_exclude_silent",
+        "lanes_out_of_order_with_one_twice_and_values_with_outer_spaces"
       ],
       "file": "bba-stream-position-v2.json",
       "key": "device",
