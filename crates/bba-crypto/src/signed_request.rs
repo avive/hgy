@@ -48,6 +48,7 @@ mod hubs;
 mod identity;
 mod lists;
 mod mls;
+mod social;
 
 pub use access_pay::{AccessPayContext, AccessPriceContext};
 pub use boards::BoardPostContext;
@@ -59,6 +60,7 @@ pub use dms::{
 pub use hubs::{BoardContext, CommunityContext};
 pub use lists::{FolderContext, ListContext};
 pub use mls::{CommitContext, CommitSignedValues, GroupInfoBundle, commit_part_bytes};
+pub use social::PostContext;
 
 /// What a body carries beside its signed fields: the version and suite of its envelope, and the
 /// time and the nonce when it has them. A version 1 body has neither, and two version 2 bodies

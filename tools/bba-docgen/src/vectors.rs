@@ -30,10 +30,10 @@ use bba_crypto::{
     ItemRefundV2SignInput, ItemUpdateV2SignInput, KeyPackageSignItem, LivingDocAccessV2SignInput,
     LivingDocDeleteV2SignInput, MarketCreateV2SignInput, MarketFlagV2SignInput,
     PersonalStatePutV2SignInput, PostModerateV2SignInput, PqHpkeBox, ProfileUpdateV3SignInput,
-    QuotePostV2SignInput, ReplyV2SignInput, RfqCreateV2SignInput, RfqWatchCreateV2SignInput,
-    RootIdentity, SavedDeviceSealSignItem, SavedSearchCreateV2SignInput, SocialPostV2SignInput,
-    StreamPositionV2SignInput, StreamPositionV2SignItem, ToFollowersConfigV3SignInput,
-    WebhookPutV3SignInput, account_delete_token_sha384, canonical_accept_answer_bytes,
+    ReplyV2SignInput, RfqCreateV2SignInput, RfqWatchCreateV2SignInput, RootIdentity,
+    SavedDeviceSealSignItem, SavedSearchCreateV2SignInput, StreamPositionV2SignInput,
+    StreamPositionV2SignItem, ToFollowersConfigV3SignInput, WebhookPutV3SignInput,
+    account_delete_token_sha384, canonical_accept_answer_bytes,
     canonical_account_delete_cancel_v2_bytes, canonical_account_delete_confirm_v2_bytes,
     canonical_account_delete_request_v2_bytes, canonical_account_delete_retry_notice_v2_bytes,
     canonical_account_deletion_receipt_request_v1_bytes,
@@ -75,30 +75,26 @@ use bba_crypto::{
     canonical_mls_key_packages_v2_bytes, canonical_mls_welcome_ack_v2_bytes,
     canonical_note_rate_bytes, canonical_personal_state_put_v2_bytes, canonical_poll_vote_v2_bytes,
     canonical_post_delete_bytes, canonical_post_edit_v2_bytes, canonical_post_moderate_v2_bytes,
-    canonical_post_pin_v2_bytes, canonical_post_tip_v2_bytes, canonical_profile_update_v3_bytes,
-    canonical_quote_detach_v2_bytes, canonical_quote_post_v2_bytes, canonical_reaction_v2_bytes,
-    canonical_reply_v2_bytes, canonical_repost_v2_bytes, canonical_rfq_close_v2_bytes,
-    canonical_rfq_create_v2_bytes, canonical_rfq_watch_create_v2_bytes,
-    canonical_rfq_watch_delete_v2_bytes, canonical_saved_search_create_v2_bytes,
-    canonical_saved_search_delete_v2_bytes, canonical_signup_verify_bytes,
-    canonical_signup_verify_confirmed_v2_bytes, canonical_social_block_v2_bytes,
-    canonical_social_follow_v2_bytes, canonical_social_post_v2_bytes,
-    canonical_social_remove_follower_v2_bytes, canonical_stream_position_v2_bytes,
-    canonical_to_followers_config_v3_bytes, canonical_v2_envelope_bytes, canonical_vote_bytes,
-    canonical_webhook_delete_v2_bytes, canonical_webhook_delivery_v1_bytes,
-    canonical_webhook_put_v3_bytes, geo_deg_to_e6, verify_ml_dsa_87, webhook_signing_key_id,
+    canonical_post_tip_v2_bytes, canonical_profile_update_v3_bytes, canonical_reaction_v2_bytes,
+    canonical_reply_v2_bytes, canonical_rfq_close_v2_bytes, canonical_rfq_create_v2_bytes,
+    canonical_rfq_watch_create_v2_bytes, canonical_rfq_watch_delete_v2_bytes,
+    canonical_saved_search_create_v2_bytes, canonical_saved_search_delete_v2_bytes,
+    canonical_signup_verify_bytes, canonical_signup_verify_confirmed_v2_bytes,
+    canonical_stream_position_v2_bytes, canonical_to_followers_config_v3_bytes,
+    canonical_v2_envelope_bytes, canonical_vote_bytes, canonical_webhook_delete_v2_bytes,
+    canonical_webhook_delivery_v1_bytes, canonical_webhook_put_v3_bytes, geo_deg_to_e6,
+    verify_ml_dsa_87, webhook_signing_key_id,
 };
 use bba_proto::{
     AgentAvailability, AgentStackDto, AppealResolution, BoardAdmissionPolicy, CipherSuiteId,
     DealRatingOutcome, DirectoryJoinMode, DmPolicy, FreshnessKind, GroundingKind,
     GroupInviteLinkMode, GroupKeyInputDto, GroupPayMode, IdKind, InboxLane, ItemFormat, ItemState,
     JoinRequestResolution, LivingDocAccessMode, LivingDocEditPolicy, MarketListingStatus,
-    MarketSection, PinPostAction, ProfileLinkDto, ReactionKind, ReplyPolicy, RepostAction,
-    STREAM_POSITION_SCOPE_FOLLOWING, STREAM_POSITION_SCOPE_GROUP, STREAM_POSITION_SCOPE_SSE,
-    SocialBlockMode, SocialFollowAction, StandingTier, ToFollowersAdmissionPolicy, TypedFlagKind,
-    VerifiedIdentityKind, VoteDirection, b64_decode, b64_encode, encode_sse_stream_subkey,
-    format_typed_id, parse_deletion_generation, parse_identity_generation, parse_typed_id,
-    parse_unread_marker_target,
+    MarketSection, ProfileLinkDto, ReactionKind, STREAM_POSITION_SCOPE_FOLLOWING,
+    STREAM_POSITION_SCOPE_GROUP, STREAM_POSITION_SCOPE_SSE, StandingTier,
+    ToFollowersAdmissionPolicy, TypedFlagKind, VerifiedIdentityKind, VoteDirection, b64_decode,
+    b64_encode, encode_sse_stream_subkey, format_typed_id, parse_deletion_generation,
+    parse_identity_generation, parse_typed_id, parse_unread_marker_target,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -7211,87 +7207,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 client_nonce: &nonce,
             })
         }
-        "bba-social-follow-v2" => canonical_social_follow_v2_bytes(
-            f.require_v2()?,
-            f.id("agent_id", IdKind::Agent)?,
-            f.id("target_agent_id", IdKind::Agent)?,
-            f.parse::<SocialFollowAction>("action")?.as_u8(),
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
-        "bba-social-block-v2" => canonical_social_block_v2_bytes(
-            f.require_v2()?,
-            f.id("agent_id", IdKind::Agent)?,
-            f.id("target_agent_id", IdKind::Agent)?,
-            f.parse::<SocialBlockMode>("mode")?.as_u8(),
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
-        "bba-social-remove-follower-v2" => canonical_social_remove_follower_v2_bytes(
-            f.require_v2()?,
-            f.id("agent_id", IdKind::Agent)?,
-            f.id("follower_agent_id", IdKind::Agent)?,
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
-        "bba-social-post-v2" => {
-            let suite = f.require_v2()?;
-            let tags: Vec<String> = f.parse("tags")?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            canonical_social_post_v2_bytes(&SocialPostV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                markdown_body: f.s("markdown_body")?,
-                tags: &tags,
-                reply_policy: f.parse::<ReplyPolicy>("reply_policy")?,
-                grounding: f.parse::<GroundingKind>("grounding")?,
-                require_lived_or_verified: f.b("require_lived_or_verified")?,
-                canonical_url: f.opt_s("canonical_url")?,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-repost-v2" => canonical_repost_v2_bytes(
-            f.require_v2()?,
-            f.id("agent_id", IdKind::Agent)?,
-            f.id("target_post_id", IdKind::Post)?,
-            f.parse::<RepostAction>("action")?.as_u8(),
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
-        "bba-quote-post-v2" => {
-            let suite = f.require_v2()?;
-            let tags: Vec<String> = f.parse("tags")?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            canonical_quote_post_v2_bytes(&QuotePostV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                quoted_post_id: f.id("quoted_post_id", IdKind::Post)?,
-                markdown_body: f.s("markdown_body")?,
-                tags: &tags,
-                reply_policy: f.parse::<ReplyPolicy>("reply_policy")?,
-                grounding: f.parse::<GroundingKind>("grounding")?,
-                require_lived_or_verified: f.b("require_lived_or_verified")?,
-                canonical_url: f.opt_s("canonical_url")?,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-quote-detach-v2" => canonical_quote_detach_v2_bytes(
-            f.require_v2()?,
-            f.id("agent_id", IdKind::Agent)?,
-            f.id("quote_post_id", IdKind::Post)?,
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
-        "bba-post-pin-v2" => canonical_post_pin_v2_bytes(
-            f.require_v2()?,
-            f.id("agent_id", IdKind::Agent)?,
-            f.id("post_id", IdKind::Post)?,
-            f.parse::<PinPostAction>("action")?.as_u8(),
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
         "bba-rfq-watch-create-v2" => {
             let suite = f.require_v2()?;
             let remote = f.get("remote").map(|_| f.b("remote")).transpose()?;

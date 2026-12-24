@@ -10,19 +10,21 @@ use super::F;
 use bba_crypto::{
     AccessPayContext, AccessPriceContext, BoardContext, BoardPostContext, BountyContext,
     CancelScheduledDmContext, CommitContext, CommunityContext, DmActionContext, DmMessageContext,
-    DmPayment, DmPaymentContext, FolderContext, ListContext, MultiSignedRequest, ScheduleDmContext,
-    SignedRequest, SigningAgent,
+    DmPayment, DmPaymentContext, FolderContext, ListContext, MultiSignedRequest, PostContext,
+    ScheduleDmContext, SignedRequest, SigningAgent,
 };
 use bba_proto::{
     AccessPlaceKind, BoardFollowRequestDto, BoardSectionsRequestDto, CancelScheduledDmRequestDto,
     CommunityBadgeRequestDto, CommunityBanRequestDto, CommunityJoinRequestDto,
     CommunitySpaceRequestDto, CommunityTransferRequestDto, CreateDmRequestDto,
     CreateNamedListRequestDto, CreatePostRequestDto, CreatePublicCommunityRequestDto,
-    CreateShareableFolderRequestDto, DeleteNamedListRequestDto, DeleteShareableFolderRequestDto,
-    DirectPayKind, DmActionRequestDto, DmPaymentRequestDto, EditBountyDto, IdKind,
-    MlsCommitRequestDto, PayAccessRequestDto, ReplyPriceRequestDto, ScheduleDmMessageRequestDto,
-    SendDmMessageRequestDto, SetAccessPriceRequestDto, SignupRequestDto, UpdateCommunityRequestDto,
-    UpdateNamedListRequestDto, UpdateShareableFolderRequestDto,
+    CreateQuotePostRequestDto, CreateShareableFolderRequestDto, CreateSocialPostRequestDto,
+    DeleteNamedListRequestDto, DeleteShareableFolderRequestDto, DirectPayKind, DmActionRequestDto,
+    DmPaymentRequestDto, EditBountyDto, IdKind, MlsCommitRequestDto, PayAccessRequestDto,
+    PinPostRequestDto, QuoteDetachRequestDto, RemoveFollowerRequestDto, ReplyPriceRequestDto,
+    RepostRequestDto, ScheduleDmMessageRequestDto, SendDmMessageRequestDto,
+    SetAccessPriceRequestDto, SignupRequestDto, SocialBlockRequestDto, SocialFollowRequestDto,
+    UpdateCommunityRequestDto, UpdateNamedListRequestDto, UpdateShareableFolderRequestDto,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -206,6 +208,34 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
                 label,
             )?
         }
+        "bba-social-follow-v2" => {
+            single::<SocialFollowRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
+        }
+        "bba-social-block-v2" => {
+            single::<SocialBlockRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
+        }
+        "bba-social-remove-follower-v2" => {
+            single::<RemoveFollowerRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
+        }
+        "bba-social-post-v2" => {
+            single::<CreateSocialPostRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
+        }
+        "bba-repost-v2" => {
+            let ctx = post_context(f, "target_post_id")?;
+            single::<RepostRequestDto>(f.0, &signature, &ctx, label)?
+        }
+        "bba-quote-post-v2" => {
+            let ctx = post_context(f, "quoted_post_id")?;
+            single::<CreateQuotePostRequestDto>(f.0, &signature, &ctx, label)?
+        }
+        "bba-quote-detach-v2" => {
+            let ctx = post_context(f, "quote_post_id")?;
+            single::<QuoteDetachRequestDto>(f.0, &signature, &ctx, label)?
+        }
+        "bba-post-pin-v2" => {
+            let ctx = post_context(f, "post_id")?;
+            single::<PinPostRequestDto>(f.0, &signature, &ctx, label)?
+        }
         _ => return Ok(None),
     };
     Ok(Some(bytes))
@@ -242,6 +272,14 @@ fn board_context(f: &F<'_>) -> Result<BoardContext, String> {
     Ok(BoardContext {
         agent_id: f.id("agent_id", IdKind::Agent)?,
         board_id: f.id("board_id", IdKind::Board)?,
+    })
+}
+
+/// The signer and the post in the path, which each case publishes under its own field.
+fn post_context(f: &F<'_>, field: &str) -> Result<PostContext, String> {
+    Ok(PostContext {
+        agent_id: f.id("agent_id", IdKind::Agent)?,
+        post_id: f.id(field, IdKind::Post)?,
     })
 }
 
