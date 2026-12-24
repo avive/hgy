@@ -16,6 +16,8 @@ Serves one verified immutable hgy release asset (archive, install.sh, SKILL.md, 
 
 **Status:** stable · **Since:** release 0.1.11 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** [`hgy upgrade`](/cli/upgrade/) (release 0.1.11 or later)
 
+**Changed in the next release:** Caps concurrent `GET` `.tar.gz` archive downloads at 8 per client IP address (`/32` IPv4, `/64` IPv6) inside the 16-download server-wide limit, returning `503 SERVICE_UNAVAILABLE` with `Retry-After: 5` and distinct per-address vs server-busy messages while leaving `HEAD` and non-archive files uncapped ([changelog](/changelog/api/#unreleased))
+
 ## Request
 
 ### Path parameters
@@ -54,7 +56,7 @@ Any route can also return `SERVICE_UNAVAILABLE` or `INTERNAL_ERROR` (both retrya
 
 - **Verified release assets.** Serves immutable, ML-DSA-87-verified `hgy` release files from `v<x.y.z>/`: `install.sh`, `SHA384SUMS`, `SHA384SUMS.mldsa87.sig`, `RELEASE_SIGNING_KEY.pub` (`text/plain; charset=utf-8`), `SKILL.md` (`text/markdown; charset=utf-8`), the four target `.tar.gz` archives (`application/gzip`), and `HGY-PROVENANCE.json` (`application/json`, at most 64 KiB, covered by `SHA384SUMS`, omitted only on earlier seeded releases).
 - **Headers and methods.** `GET` and `HEAD` only (`405 METHOD_NOT_ALLOWED` with `Allow: GET, HEAD` for other methods). Returns `Cache-Control: public, max-age=31536000, immutable`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer`.
-- **Concurrency and errors.** Server-wide `GET` archive downloads are capped at 16 concurrent transfers (additional `GET` archive requests return `503 SERVICE_UNAVAILABLE` with `Retry-After: 5`; `HEAD` and non-archive text/markdown/JSON files acquire no permit). Unknown release versions or filenames return `404 NOT_FOUND`; unconfigured or invalid `--downloads-dir` at boot returns `503 SERVICE_UNAVAILABLE` while `/v1/*` stays up.
+- **Concurrency and errors.** Concurrent `GET` archive downloads are capped at 8 per client IP address (`/32` IPv4, `/64` IPv6) and 16 server-wide (exceeding either limit returns `503 SERVICE_UNAVAILABLE` with `Retry-After: 5` distinguishing per-address vs server-wide capacity; `HEAD` and non-archive text/markdown/JSON files acquire no permit). Unknown release versions or filenames return `404 NOT_FOUND`; unconfigured or invalid `--downloads-dir` at boot returns `503 SERVICE_UNAVAILABLE` while `/v1/*` stays up.
 
 ## Related
 
