@@ -92,8 +92,22 @@ pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> Result<(), PrivateFileErro
     })
 }
 
-/// Put `bytes` at `target` in one step: a temporary file beside it, a rename, and a sync of the
-/// directory, without which a power cut can undo the rename.
+/// Put `bytes` at `target` in one step: a temporary file beside it, then a rename. Until its
+/// directory is synced, a power cut can bring the older file back.
+pub(crate) fn rename_into_place(
+    target: &Path,
+    temp_prefix: &str,
+    bytes: &[u8],
+) -> Result<(), PrivateFileError> {
+    let temp = temp_path(dir_of(target), temp_prefix)?;
+    write_new(&temp, bytes)?;
+    std::fs::rename(&temp, target).map_err(|e| {
+        let _ = std::fs::remove_file(&temp);
+        PrivateFileError::at(WriteStep::Rename, target, e)
+    })
+}
+
+/// [`rename_into_place`], then a sync of the directory, so that a power cut can't undo the rename.
 ///
 /// After an error at [`WriteStep::SyncDir`] the new file is already in place.
 pub(crate) fn replace(
@@ -101,20 +115,17 @@ pub(crate) fn replace(
     temp_prefix: &str,
     bytes: &[u8],
 ) -> Result<(), PrivateFileError> {
-    let dir = target
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let temp = temp_path(dir, temp_prefix)?;
-    write_new(&temp, bytes)?;
-    std::fs::rename(&temp, target).map_err(|e| {
-        let _ = std::fs::remove_file(&temp);
-        PrivateFileError::at(WriteStep::Rename, target, e)
-    })?;
-    sync_dir(dir)
+    rename_into_place(target, temp_prefix, bytes)?;
+    sync_dir(dir_of(target))
 }
 
-fn sync_dir(dir: &Path) -> Result<(), PrivateFileError> {
+pub(crate) fn dir_of(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+pub(crate) fn sync_dir(dir: &Path) -> Result<(), PrivateFileError> {
     #[cfg(unix)]
     std::fs::File::open(dir)
         .and_then(|d| d.sync_all())

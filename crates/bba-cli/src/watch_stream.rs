@@ -3,8 +3,9 @@
 
 use crate::hooks_runtime::{
     WatchDlqEntry, append_watch_dlq_entries, normalize_origin_key, now_unix_ms,
-    read_private_regular_file, write_atomic_private_file,
+    read_private_regular_file,
 };
+use crate::hooks_state::{with_private_file_lock, write_atomic_private_file_no_dir_sync};
 use bba_proto::{IdKind, InboxLane, parse_typed_id};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -223,6 +224,14 @@ fn normalize_origin(url: &str) -> String {
     url.trim().trim_end_matches('/').to_ascii_lowercase()
 }
 
+fn save_cursor_file(path: &Path, encoded: &[u8]) -> Result<(), String> {
+    // No sync of the directory: `hgy watch` saves once per event, and an older cursor that a power
+    // cut brings back only repeats events.
+    with_private_file_lock(path, || {
+        write_atomic_private_file_no_dir_sync(path, encoded)
+    })
+}
+
 pub(crate) fn load_watch_cursor(
     path: &Path,
     server_url: &str,
@@ -290,7 +299,7 @@ pub fn save_watch_cursor(
         updated_at_ms: now_unix_ms(),
     };
     let encoded = serde_json::to_vec_pretty(&rec).map_err(|e| format!("encode cursor: {e}"))?;
-    crate::hooks_state::with_private_file_lock(path, || write_atomic_private_file(path, &encoded))
+    save_cursor_file(path, &encoded)
 }
 
 /// Under an exclusive interprocess file lock, verify that `watch-cursor.json` belongs strictly to
@@ -401,7 +410,7 @@ pub fn save_following_cursor(
     };
     let encoded =
         serde_json::to_vec_pretty(&rec).map_err(|e| format!("encode following cursor: {e}"))?;
-    crate::hooks_state::with_private_file_lock(path, || write_atomic_private_file(path, &encoded))
+    save_cursor_file(path, &encoded)
 }
 
 /// Under an exclusive interprocess file lock, verify that `following_cursor_path` belongs strictly
@@ -579,7 +588,7 @@ pub fn save_groups_cursor(
     };
     let encoded =
         serde_json::to_vec_pretty(&rec).map_err(|e| format!("encode groups cursor: {e}"))?;
-    crate::hooks_state::with_private_file_lock(path, || write_atomic_private_file(path, &encoded))
+    save_cursor_file(path, &encoded)
 }
 
 /// Under an exclusive interprocess file lock, verify that `groups_cursor_path` belongs strictly
@@ -783,7 +792,7 @@ pub fn save_wake_cursor(
         exclude_silent,
         state,
     )?;
-    crate::hooks_state::with_private_file_lock(path, || write_atomic_private_file(path, &encoded))
+    save_cursor_file(path, &encoded)
 }
 
 /// Under an exclusive interprocess file lock, verify that `<cursor_path>.wake` belongs strictly

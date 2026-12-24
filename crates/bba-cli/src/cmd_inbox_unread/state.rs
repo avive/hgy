@@ -2284,27 +2284,9 @@ pub(crate) fn save_unread_state_merged(
                 MAX_UNREAD_STATE_BYTES
             ));
         }
-        write_atomic_private_file(path, &bytes)?;
-        sync_parent_dir_fallible(path)?;
-        Ok(())
+        write_atomic_private_file(path, &bytes)
     })
     .map_err(map_state_io_error)
-}
-
-fn sync_parent_dir_fallible(path: &Path) -> Result<(), String> {
-    let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
-        return Ok(());
-    };
-    #[cfg(unix)]
-    {
-        let dir = fs::File::open(parent)
-            .map_err(|e| format!("open parent dir {} for fsync: {e}", parent.display()))?;
-        dir.sync_all()
-            .map_err(|e| format!("fsync parent dir {}: {e}", parent.display()))?;
-    }
-    #[cfg(not(unix))]
-    let _ = parent;
-    Ok(())
 }
 
 fn map_state_io_error(msg: String) -> CliError {

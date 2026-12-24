@@ -7,12 +7,13 @@
 //! with zero external crate dependencies.
 
 use crate::client::CliError;
+use crate::private_file::{PrivateFileError, dir_of, rename_into_place, sync_dir};
 use bba_crypto::random_bytes;
 use bba_proto::ErrorCode;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 const MAX_SPEND_LEDGER_BYTES: usize = 2 * 1024 * 1024;
@@ -892,60 +893,67 @@ fn ensure_parent_dir_for_private_file(parent: &Path, warn_writable: bool) -> Res
         .map_err(|e| e.body.message)
 }
 
-/// Atomically write a private (`0o600` on Unix) file via unique temp file + `sync_all` + `rename`,
-/// refusing symlinks and group/world-writable files on the target path.
+/// Atomically write a private (`0o600` on Unix) file and sync its directory, so that a power cut
+/// can't bring the older file back. Refuses symlinks and group/world-writable files on the target
+/// path.
+///
+/// When only the sync of the directory fails, the new file is already in place. That is a warning,
+/// once per run: as an error it would stop a running `hgy watch`.
 pub fn write_atomic_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    write_atomic_private_file_inner(path, bytes, true)
+    replace_private_file(path, bytes, true)?;
+    if let Err(e) = sync_dir(dir_of(path)) {
+        warn_directory_not_synced(path, &e);
+    }
+    Ok(())
 }
 
-/// Best-effort silent variant of [`write_atomic_private_file`] that suppresses writable-parent
-/// stderr warnings (used for background error sidecar recording that must never alter stderr JSON).
-pub fn write_atomic_private_file_quiet(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    write_atomic_private_file_inner(path, bytes, false)
-}
-
-fn write_atomic_private_file_inner(
+/// [`write_atomic_private_file`] without the sync of the directory, for a file whose older version
+/// does no harm when a power cut brings it back.
+pub(crate) fn write_atomic_private_file_no_dir_sync(
     path: &Path,
     bytes: &[u8],
-    warn_writable: bool,
 ) -> Result<(), String> {
+    replace_private_file(path, bytes, true)
+}
+
+/// Best-effort silent variant of [`write_atomic_private_file_no_dir_sync`] that suppresses
+/// writable-parent stderr warnings (used for background error sidecar recording that must never
+/// alter stderr JSON).
+pub fn write_atomic_private_file_quiet(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    replace_private_file(path, bytes, false)
+}
+
+fn replace_private_file(path: &Path, bytes: &[u8], warn_writable: bool) -> Result<(), String> {
     ensure_not_symlink_if_exists(path)?;
     if let Some(parent) = path.parent() {
         ensure_parent_dir_for_private_file(parent, warn_writable)?;
-    }
-    let rand = random_bytes::<8>().map_err(|e| format!("rng failed: {e}"))?;
-    let mut suffix = String::with_capacity(16);
-    for b in rand {
-        use std::fmt::Write as _;
-        let _ = write!(&mut suffix, "{b:02x}");
     }
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("bba-state");
-    let tmp_path = path.with_file_name(format!(".{file_name}.tmp.{suffix}"));
+    rename_into_place(path, &format!(".{file_name}."), bytes).map_err(|e| e.to_string())
+}
 
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.mode(0o600);
+fn warn_directory_not_synced(path: &Path, err: &PrivateFileError) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if WARNED.swap(true, Ordering::Relaxed) {
+        return;
     }
-    let mut f = opts
-        .open(&tmp_path)
-        .map_err(|e| format!("create temp file {}: {e}", tmp_path.display()))?;
-    if let Err(e) = f.write_all(bytes).and_then(|()| f.sync_all()) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(format!("write temp file {}: {e}", tmp_path.display()));
-    }
-    drop(f);
-    ensure_not_symlink_if_exists(path)?;
-    if let Err(e) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(format!("rename into {}: {e}", path.display()));
-    }
-    Ok(())
+    let hint = "make the directory readable for your user, or keep it on a local disk";
+    let msg = format!(
+        "warning: hgy saved {}, but could not sync its directory ({}), so a power cut can bring the older file back; {hint}",
+        crate::hooks_config::clean_one_line_path(path),
+        err.source
+    );
+    crate::stderr_out::emit_structured(
+        crate::stderr_out::StderrLevel::Warn,
+        Some("directory_not_synced"),
+        &msg,
+        Some(hint),
+        &msg,
+    );
 }
 
 /// RAII guard holding an OS advisory interprocess file lock on a verified private (`0o600`)

@@ -3,7 +3,7 @@
 //! (`docs/agent-docs-site-spec.md` §10.7, `docs/api-spec.md` §9).
 
 use crate::client::CliError;
-use crate::hooks_state::write_atomic_private_file;
+use crate::hooks_state::write_atomic_private_file_no_dir_sync;
 use crate::stderr_out::{StderrLevel, emit_structured};
 use bba_proto::ErrorCode;
 use bba_proto::docs::docs_url;
@@ -393,7 +393,7 @@ fn upsert_cache_entry_at(path: &Path, entry: ServerVersionEntry) {
     }
     if let Ok(mut bytes) = serde_json::to_vec_pretty(&cache) {
         bytes.push(b'\n');
-        let _ = write_atomic_private_file(path, &bytes);
+        let _ = write_atomic_private_file_no_dir_sync(path, &bytes);
     }
 }
 
@@ -504,7 +504,7 @@ pub(crate) fn refresh_or_drop_cache_after_upgrade(
             && let Ok(mut bytes) = serde_json::to_vec_pretty(&cache)
         {
             bytes.push(b'\n');
-            let _ = write_atomic_private_file(&path, &bytes);
+            let _ = write_atomic_private_file_no_dir_sync(&path, &bytes);
         }
     }
 }

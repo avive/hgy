@@ -20,6 +20,7 @@ use crate::hooks_state::{
 };
 use crate::keystore::{LocalKeystoreState, normalize_server_origin};
 use crate::mls_state::LocalFileWipeOutcome;
+use crate::private_file::{dir_of, sync_dir};
 use crate::stderr_out::{StderrLevel, emit_structured};
 use bba_proto::{ErrorCode, IdKind, format_typed_id, parse_typed_id};
 use serde::{Deserialize, Serialize};
@@ -421,7 +422,6 @@ fn record_first_join_epoch_if_absent_blocking(
             ));
         }
         write_atomic_private_file(&path, &bytes)?;
-        sync_parent_dir_fallible(&path)?;
         Ok(Some(join_epoch))
     })
     .map_err(map_join_epochs_io_error)
@@ -500,7 +500,7 @@ fn rotate_group_join_epochs_for_device_recovery_blocking(
                 backup_path.display()
             )
         })?;
-        sync_parent_dir_fallible(&path)?;
+        sync_dir(dir_of(&path)).map_err(|e| e.to_string())?;
         Ok(Some(backup_path))
     })
     .map_err(map_join_epochs_io_error)
@@ -733,22 +733,6 @@ fn with_join_epochs_lock<T>(
             }
         }
     }
-}
-
-fn sync_parent_dir_fallible(path: &Path) -> Result<(), String> {
-    let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
-        return Ok(());
-    };
-    #[cfg(unix)]
-    {
-        let dir = fs::File::open(parent)
-            .map_err(|e| format!("open parent dir {} for fsync: {e}", parent.display()))?;
-        dir.sync_all()
-            .map_err(|e| format!("fsync parent dir {}: {e}", parent.display()))?;
-    }
-    #[cfg(not(unix))]
-    let _ = parent;
-    Ok(())
 }
 
 fn map_join_epochs_io_error(msg: String) -> CliError {

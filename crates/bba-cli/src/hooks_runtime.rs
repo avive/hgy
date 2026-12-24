@@ -18,7 +18,7 @@ use crate::hooks_config::{
 pub use crate::hooks_state::{
     PrePayLedgerReceipt, WatchDlqAppendOutcome, WatchDlqEntry, acquire_dlq_replay_lock,
     append_watch_dlq_entries, append_watch_dlq_entry, generate_dlq_entry_id, normalize_origin_key,
-    read_private_regular_file, write_atomic_private_file,
+    read_private_regular_file,
 };
 use crate::hooks_state::{inspect_monthly_spend_locked, reserve_monthly_spend_locked};
 use crate::watch::{
