@@ -447,6 +447,10 @@ pub(crate) struct BundleWritePreflight {
     pub(crate) non_bundle_catch_up_mode: CommitCatchUpMode,
 }
 
+/// Hint code on `hgy`'s own refusal of an MLS `group_id` that another group already holds on
+/// this device. A Welcome that meets it can never be joined.
+const MLS_GROUP_ID_COLLISION_HINT: &str = "mls_group_id_collision";
+
 /// Return `true` when an error returned by `POST /v1/mls/welcomes/{id}/ack` proves that this
 /// specific deferred Welcome ID can never be acknowledged on hg (expired/absent Welcome `404`,
 /// removed-device `403`, or malformed Welcome ID) and should be retired from
@@ -461,11 +465,7 @@ fn is_terminal_deferred_welcome_ack_miss(err: &CliError) -> bool {
     if err.parsed_from_api_error
         && err.server_http_status == Some(403)
         && err.body.code == ErrorCode::Forbidden
-        && err
-            .body
-            .message
-            .to_ascii_lowercase()
-            .contains("removed from this group")
+        && err.body.hint.as_deref() == Some("device_removed_from_group")
     {
         return true;
     }
@@ -4213,12 +4213,14 @@ impl MlsSession {
             .iter()
             .find(|(chn, gid)| chn.as_str() != channel_id && gid.as_slice() == group_id)
         {
-            return Err(CliError::local(
+            let mut err = CliError::local(
                 ErrorCode::Conflict,
                 format!(
                     "refusing MLS group_id collision: channel {channel_id} advertises a group_id already bound locally to {other_chn}"
                 ),
-            ));
+            );
+            err.body = err.body.with_hint(MLS_GROUP_ID_COLLISION_HINT);
+            return Err(err);
         }
         if let Some(existing_gid) = self.channel_group_ids.get(channel_id)
             && existing_gid.as_slice() != group_id
@@ -4586,10 +4588,8 @@ impl MlsSession {
                         if (err.body.code == ErrorCode::NotFound && err.parsed_from_api_error)
                             || err.body.code == ErrorCode::InvalidSignature
                             || (err.body.code == ErrorCode::Conflict
-                                && err
-                                    .body
-                                    .message
-                                    .contains("refusing MLS group_id collision:")) =>
+                                && err.body.hint.as_deref()
+                                    == Some(MLS_GROUP_ID_COLLISION_HINT)) =>
                     {
                         crate::cli_eprintln!(
                             "hgy mls: skipping permanently invalid Welcome {} for {} (epoch {}): {}",

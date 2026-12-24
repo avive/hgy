@@ -59,6 +59,24 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Route("groups.ack_mls_welcome"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "The `403 FORBIDDEN` for a device that the group removed carries hint `device_removed_from_group`, where it carried no hint.",
+    },
+    Change {
+        item: Item::Route("identity.recover_device"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "The `409 CONFLICT` for a `revoke_device_id` that is already revoked carries hint `revoke_device_already_revoked`, where it carried no hint.",
+    },
+    Change {
+        item: Item::Route("identity.verify_signup"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "The `429 RATE_LIMITED` that invalidates the signup token after too many failed attempts carries hint `signup_token_invalidated`, where it carried no hint.",
+    },
+    Change {
         item: Item::Route("groups.upload_mls_key_packages"),
         version: "0.1.19",
         release: "0.1.19",

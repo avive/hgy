@@ -638,11 +638,8 @@ pub(super) fn should_clear_pending_on_verify_error(err: &CliError) -> bool {
         | ErrorCode::GateRejectedMarketLegitimacy
         | ErrorCode::PureTextViolation => true,
         // Both IP throttling and verification-attempt lockout return `429 RATE_LIMITED`.
-        // Only clear when the server explicitly confirms the token was invalidated by lockout.
-        ErrorCode::RateLimited => {
-            let lower = err.body.message.to_ascii_lowercase();
-            lower.contains("invalidated after failed attempts") || lower.contains("locked out")
-        }
+        // Only clear when the server confirms, by its hint, that the lockout invalidated the token.
+        ErrorCode::RateLimited => err.body.hint.as_deref() == Some("signup_token_invalidated"),
         _ => false,
     }
 }

@@ -557,10 +557,14 @@ fn handle_mock_request(
                     .get(&rid)
                     .is_some_and(|d| d.revoked_at_ms.is_some())
             {
-                return err_resp(
+                return json_resp(
                     StatusCode::CONFLICT,
-                    "CONFLICT",
-                    "revoke_device_id is already revoked",
+                    &json!({
+                        "code": "CONFLICT",
+                        "message": "revoke_device_id is already revoked",
+                        "hint": "revoke_device_already_revoked",
+                        "retryable": false,
+                    }),
                 );
             }
             let assigned = st.next_device_id;

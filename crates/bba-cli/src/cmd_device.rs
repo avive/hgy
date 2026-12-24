@@ -1562,11 +1562,7 @@ async fn cmd_device_recover(
         Err(err)
             if auto_revoked_previous
                 && err.body.code == ErrorCode::Conflict
-                && err
-                    .body
-                    .message
-                    .to_ascii_lowercase()
-                    .contains("already revoked") =>
+                && err.body.hint.as_deref() == Some("revoke_device_already_revoked") =>
         {
             // When the auto-selected previous device was already revoked (for example right after
             // `hgy device revoke <self>` or remote revocation on another machine), fetch a fresh

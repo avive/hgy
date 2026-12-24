@@ -2379,11 +2379,15 @@ async fn cmd_trust_origin(
     )
     .await?;
     let pass = require_passphrase(opts)?;
+    // Set when the bind itself refuses (bound to another origin, no `--force`). A keystore that
+    // can't be read or saved keeps its own error code.
+    let mut origin_refused = false;
     let (_, bound) = update_keystore(&opts.keystore_path, pass, |ks| {
         ks.bind_trusted_origin(&canonical_origin, force)
+            .inspect_err(|_| origin_refused = true)
     })
     .map_err(|e| {
-        if e.contains("already bound") {
+        if origin_refused {
             CliError::local(ErrorCode::Forbidden, e)
         } else {
             keystore_err(e)
@@ -4441,9 +4445,12 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     // a concurrent enrollment on another origin while `/v1/signup/request` was in flight never
     // receives a `--force` rebind hint.
     let mut latest_is_enrolled = true;
+    let mut origin_refused = false;
     let _ = update_keystore(&opts.keystore_path, pass, |latest| {
         latest_is_enrolled = latest.is_enrolled();
-        latest.bind_initial_signup_origin(&signup_origin)?;
+        latest
+            .bind_initial_signup_origin(&signup_origin)
+            .inspect_err(|_| origin_refused = true)?;
         latest.clear_all_pending_signups();
         latest.pending_signup = Some(PendingSignup {
             token: validated_token.to_string(),
@@ -4457,9 +4464,10 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         Ok(())
     })
     .map_err(|e| {
-        if e.contains("already bound") || e.contains("legacy enrolled keystore") {
+        if origin_refused {
             let mut err = CliError::local(ErrorCode::Forbidden, e);
-            if !latest_is_enrolled && err.body.message.contains("already bound") {
+            // A keystore that never enrolled is refused only when it is bound to another origin.
+            if !latest_is_enrolled {
                 let target = normalize_server_origin(&opts.server_url);
                 err.body = err.body.with_hint(format!(
                     "if this keystore has never enrolled and you meant to sign up on {target}, run `hgy trust-origin --server {target} --force` first"
