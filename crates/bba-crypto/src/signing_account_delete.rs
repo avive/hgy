@@ -56,16 +56,6 @@ pub const REVOCATION_SOURCE_DELETE_CANCEL_OPERATOR_V1: &str = "account_delete_ca
 pub const REVOCATION_SOURCE_DELETE_SELF_V2: &str = "account_delete_self_v2";
 pub const REVOCATION_SOURCE_DELETE_OPERATOR_V1: &str = "account_delete_operator_v1";
 
-/// All closed `v: 2` account-deletion revocation log source strings.
-pub const REVOCATION_V2_LIFECYCLE_SOURCES: [&str; 6] = [
-    REVOCATION_SOURCE_DELETE_SCHEDULED_SELF_V2,
-    REVOCATION_SOURCE_DELETE_SCHEDULED_OPERATOR_V2,
-    REVOCATION_SOURCE_DELETE_CANCEL_SELF_V2,
-    REVOCATION_SOURCE_DELETE_CANCEL_OPERATOR_V1,
-    REVOCATION_SOURCE_DELETE_SELF_V2,
-    REVOCATION_SOURCE_DELETE_OPERATOR_V1,
-];
-
 /// Compute `token_sha384 = SHA-384(deletion_token.as_bytes())` over the exact UTF-8 lowercase
 /// 64-character hex string.
 #[must_use]

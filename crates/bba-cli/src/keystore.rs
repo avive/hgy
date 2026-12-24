@@ -1445,22 +1445,6 @@ pub fn verify_existing_keystore_for_force_replace(
     Ok(())
 }
 
-/// Atomically create or replace a BBA keystore under `hgy init --force`.
-///
-/// When `path` does not exist yet, creates it atomically via `hard_link` (refusing to clobber a
-/// file created concurrently by another process). When `path` already exists, verifies under the
-/// advisory keystore lock that the existing file is a regular non-symlink BBA `SealedKeystore`
-/// decryptable under `aad = b"bba-keystore-v1"` with `passphrase` before atomically renaming
-/// `state` into place.
-pub fn replace_keystore_force(
-    path: &Path,
-    passphrase: &[u8],
-    state: &LocalKeystoreState,
-) -> Result<(), String> {
-    let _lock = acquire_keystore_lock(path)?;
-    replace_keystore_force_unlocked(path, passphrase, state)
-}
-
 /// Atomically create or force-replace a verified keystore and, when `save_to_keychain` is `true`,
 /// persist the same UTF-8 `passphrase` into `keychain` strictly before releasing
 /// `.bba-keystore.lock`.
@@ -1579,23 +1563,6 @@ where
     F: FnOnce(&mut LocalKeystoreState) -> Result<R, String>,
 {
     update_keystore_if_changed(path, passphrase, |state| {
-        let res = mutate(state)?;
-        Ok((true, res))
-    })
-}
-
-/// Bounded variant of [`update_keystore`] returning `Ok(None)` if `.bba-keystore.lock` cannot be
-/// acquired within `max_wait` (capped at `KEYSTORE_LOCK_TIMEOUT`).
-pub fn try_update_keystore_within<F, R>(
-    path: &Path,
-    passphrase: &[u8],
-    max_wait: Duration,
-    mutate: F,
-) -> Result<Option<(LocalKeystoreState, R)>, String>
-where
-    F: FnOnce(&mut LocalKeystoreState) -> Result<R, String>,
-{
-    try_update_keystore_if_changed_within(path, passphrase, max_wait, |state| {
         let res = mutate(state)?;
         Ok((true, res))
     })

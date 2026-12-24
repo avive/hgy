@@ -333,13 +333,6 @@ pub async fn screen_mls_message(
     })
 }
 
-/// Wrap an unauthenticated fallback [`QUARANTINED_FIELD_MARKER`] notice inside a fresh
-/// 128-bit `NonceFence` (for callers upgrading legacy/plain quarantine notices).
-pub fn fenced_quarantine_notice(fence_source: &str) -> Result<String, CliError> {
-    let fence = NonceFence::generate()?;
-    Ok(fence.wrap(fence_source, QUARANTINED_FIELD_MARKER))
-}
-
 /// Strip every sensitive, metadata, commitment, and unencrypted field from `obj` when
 /// quarantining a message across ANY reader, callback, coalesced burst, or replay row.
 pub fn sanitize_quarantined_json_map(

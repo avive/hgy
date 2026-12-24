@@ -816,13 +816,6 @@ pub fn is_irreplaceable_suppressed_item_at_server_time(
         || item.expires_at_ms <= tier_now_ms.saturating_add(INBOX_RECOVERY_TTL_MS)
 }
 
-/// Return `true` when `item` cannot safely be refetched from the server during the recovery window
-/// (authoritatively burned `delete_after_read_ms = 0` or expiring within `INBOX_RECOVERY_TTL_MS`).
-#[must_use]
-pub fn is_irreplaceable_suppressed_item(item: &SealedInboxItemDto, now_ms: u64) -> bool {
-    is_irreplaceable_suppressed_item_at_server_time(item, now_ms, None)
-}
-
 /// Return `true` when an MLS channel/DM message cannot safely be refetched from the server after
 /// local mute suppression (`delete_after_read_ms == Some(0)` or expiring within 15 minutes), using
 /// an HTTP `Date`-anchored `server_now_ms` (+ `999 ms` IMF-fixdate truncation slack on the keep
@@ -839,16 +832,6 @@ pub fn is_irreplaceable_suppressed_mls_message_at_server_time(
     wire.delete_after_read_ms == Some(0)
         || (wire.expires_at_ms > 0
             && wire.expires_at_ms <= tier_now_ms.saturating_add(INBOX_RECOVERY_TTL_MS))
-}
-
-/// Return `true` when an MLS channel/DM message cannot safely be refetched from the server after
-/// local mute suppression (`delete_after_read_ms == Some(0)` or expiring within 15 minutes).
-#[must_use]
-pub fn is_irreplaceable_suppressed_mls_message(
-    wire: &EncryptedGroupMessageViewDto,
-    now_ms: u64,
-) -> bool {
-    is_irreplaceable_suppressed_mls_message_at_server_time(wire, now_ms, None)
 }
 
 /// Conservative serialized byte footprint of one `SealedInboxItemDto` inside the recovery store.

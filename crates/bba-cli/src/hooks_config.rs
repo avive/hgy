@@ -1738,21 +1738,6 @@ pub fn passwd_floor_hooks_config_path() -> Option<PathBuf> {
     os_passwd_home_dir().map(|h| h.join(".config").join("hgy").join("hooks.toml"))
 }
 
-/// Return the agent-owned `$HOME/.config/hgy/hooks.toml` fallback path (loaded as Layer 3 when
-/// `$HOME` differs from `<passwd_home>`; never a trusted owner floor and never permitted to grant
-/// `[devices].allow`).
-pub fn default_floor_hooks_config_path() -> Option<PathBuf> {
-    env_home_dir().map(|h| h.join(".config").join("hgy").join("hooks.toml"))
-}
-
-/// Resolve hooks configuration path following `--hooks-config` > `HGY_HOOKS_CONFIG` >
-/// `$XDG_CONFIG_HOME/hgy/hooks.toml` > `$HOME/.config/hgy/hooks.toml`.
-///
-/// Returns `(path, explicitly_configured)`.
-pub fn resolve_hooks_config_path(explicit_cli: Option<&Path>) -> Option<(PathBuf, bool)> {
-    resolve_hooks_config_path_with_env_home(explicit_cli, env_home_dir().as_deref())
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Layer4Source {
     ExplicitCli,
@@ -1800,13 +1785,6 @@ fn resolve_hooks_config_path_with_source(
             Layer4Source::EnvHome,
         )
     })
-}
-
-fn resolve_hooks_config_path_with_env_home(
-    explicit_cli: Option<&Path>,
-    env_home: Option<&Path>,
-) -> Option<(PathBuf, bool)> {
-    resolve_hooks_config_path_with_source(explicit_cli, env_home).map(|(p, exp, _)| (p, exp))
 }
 
 #[derive(Debug, Clone)]
@@ -2407,16 +2385,7 @@ fn apply_hooks_layer(
 ///    account database, failing closed if OS resolution fails and immune to `HOME` spoofing).
 /// 3. Agent-owned `$HOME/.config/hgy/hooks.toml` fallback when `$HOME` differs from the OS passwd
 ///    home (never an owner floor and never permitted to grant `[devices].allow`).
-///
-/// Any override (`--hooks-config`, `HGY_HOOKS_CONFIG`, `$XDG_CONFIG_HOME/hgy/hooks.toml`, or a
-/// different `$HOME/.config/hgy/hooks.toml` when a real OS floor exists) may only tighten numeric
-/// caps/timeouts or narrow `[devices].allow` and is refused fail-closed (exit 2) if it widens
-/// `[devices].allow` or introduces any command, route target, or heartbeat listing ID not already
-/// present in the higher-precedence config or active owner floor.
-pub fn load_hooks_config(explicit_cli: Option<&Path>) -> Result<Option<HooksConfig>, CliError> {
-    Ok(load_hooks_config_detailed(explicit_cli)?.config)
-}
-
+#[cfg(not(feature = "test-doubles"))]
 pub(crate) fn load_hooks_config_detailed(
     explicit_cli: Option<&Path>,
 ) -> Result<LoadedHooks, CliError> {
@@ -2431,33 +2400,23 @@ pub(crate) fn load_hooks_config_detailed_no_create(
     load_hooks_config_detailed_inner(explicit_cli, false)
 }
 
+#[cfg(not(feature = "test-doubles"))]
 fn load_hooks_config_detailed_inner(
     explicit_cli: Option<&Path>,
     create_hgy_home: bool,
 ) -> Result<LoadedHooks, CliError> {
-    #[cfg(feature = "test-doubles")]
-    {
-        load_hooks_config_detailed_with_paths_inner(
-            explicit_cli,
-            &FloorPaths::production(),
-            create_hgy_home,
-        )
-    }
-    #[cfg(not(feature = "test-doubles"))]
-    {
-        #[cfg(unix)]
-        let system_floor = Some(Path::new(SYSTEM_FLOOR_HOOKS_PATH));
-        #[cfg(not(unix))]
-        let system_floor: Option<&Path> = None;
-        load_hooks_layers_inner(
-            explicit_cli,
-            system_floor,
-            true,
-            os_passwd_home_dir_strict(),
-            env_home_dir(),
-            create_hgy_home,
-        )
-    }
+    #[cfg(unix)]
+    let system_floor = Some(Path::new(SYSTEM_FLOOR_HOOKS_PATH));
+    #[cfg(not(unix))]
+    let system_floor: Option<&Path> = None;
+    load_hooks_layers_inner(
+        explicit_cli,
+        system_floor,
+        true,
+        os_passwd_home_dir_strict(),
+        env_home_dir(),
+        create_hgy_home,
+    )
 }
 
 fn format_home_fallback_warning(env_floor_path: &Path, passwd_floor_path: &Path) -> String {

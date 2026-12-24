@@ -197,22 +197,6 @@ impl CommitmentCachePinsState {
         changed
     }
 
-    /// Drop only time-expired entries (`valid_before_ms <= now_ms`) without inspecting
-    /// `cached_messages` (used prior to crash-recovery replay when `cached_messages` may not yet
-    /// be synchronized). Returns `true` if anything was removed.
-    pub fn prune_expired_only(&mut self, now_ms: u64) -> bool {
-        let before_pins = self.pins.len();
-        let before_unpinned = self.unpinned.len();
-        self.pins.retain(|_, rec| rec.valid_before_ms > now_ms);
-        self.unpinned
-            .retain(|id, rec| rec.valid_before_ms > now_ms && !self.pins.contains_key(id));
-        let changed = self.pins.len() != before_pins || self.unpinned.len() != before_unpinned;
-        if changed {
-            self.dirty = true;
-        }
-        changed
-    }
-
     fn enforce_unpinned_cap(&mut self) {
         while self.unpinned.len() > MAX_TRACKED_UNPINNED_COMMITMENTS {
             let Some(victim) = self

@@ -1528,38 +1528,6 @@ impl LocalMlsStateV2 {
             })
     }
 
-    /// Return `(doc_name, doc_needs_digest, policy_needs_digest)` for every cached doc/policy on
-    /// `channel_id` at `cur_epoch` whose cached snapshot lacks a SHA-384 envelope digest.
-    #[must_use]
-    pub fn cached_docs_needing_digest_refresh_at_epoch(
-        &self,
-        channel_id: &str,
-        cur_epoch: u64,
-    ) -> Vec<(String, bool, bool)> {
-        let mut out = Vec::new();
-        for doc_name in self.cached_doc_names_for_channel(channel_id) {
-            let key = doc_cache_key(channel_id, &doc_name);
-            let raw_key = format!("{channel_id}/{doc_name}");
-            let doc_needs = self
-                .living_doc_snapshots
-                .get(&key)
-                .or_else(|| self.living_doc_snapshots.get(&raw_key))
-                .is_some_and(|list| {
-                    list.iter()
-                        .any(|s| s.mls_epoch == cur_epoch && s.ciphertext_sha384.is_none())
-                });
-            let pol_needs = self
-                .living_doc_policies
-                .get(&key)
-                .or_else(|| self.living_doc_policies.get(&raw_key))
-                .is_some_and(|p| p.mls_epoch == cur_epoch && p.ciphertext_sha384.is_none());
-            if doc_needs || pol_needs {
-                out.push((doc_name, doc_needs, pol_needs));
-            }
-        }
-        out
-    }
-
     /// Return the newest cached Living Doc snapshot for `(channel_id, doc_name)`.
     #[must_use]
     pub fn latest_doc_snapshot(
@@ -2710,23 +2678,6 @@ impl LocalMlsStateV2 {
         }
     }
 
-    /// Return `(available_slots_for_channel, available_global_bytes)` remaining for irreplaceable
-    /// (`delete_after_read_ms.is_some()`) retained messages after accounting for non-expired
-    /// irreplaceable entries already stored (refetchable `delete_after_read_ms == None` entries
-    /// yield freely to irreplaceable entries).
-    #[must_use]
-    pub fn available_irreplaceable_pending_capacity(
-        &self,
-        channel_id: &str,
-        now_ms: u64,
-    ) -> (usize, usize) {
-        let u = self.irreplaceable_pending_usage(channel_id, now_ms);
-        (
-            u.avail_channel_slots,
-            u.avail_channel_bytes.min(u.avail_global_bytes),
-        )
-    }
-
     /// Return the persisted unfiltered `GET /messages` watermark for `channel_id`, if any.
     #[must_use]
     pub fn unfiltered_read_watermark(&self, channel_id: &str) -> Option<UnfilteredReadWatermark> {
@@ -3031,11 +2982,6 @@ impl LocalMlsStateV2 {
             }
         }
         freed
-    }
-
-    /// Evict a single disposable entry to reclaim serialized space in `mls-state.enc`.
-    pub fn evict_one_disposable_for_state_budget(&mut self) -> bool {
-        self.evict_disposables_for_state_budget(1) > 0
     }
 
     /// Return the group IDs currently holding non-expired irreplaceable pending messages so an

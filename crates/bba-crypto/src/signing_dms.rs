@@ -8,9 +8,8 @@ use crate::signing_mls::{
 };
 use crate::{CryptoError, HpkePrivateKey, HpkePublicKey, PqHpkeBox};
 use bba_proto::{
-    AgentAvailability, AgentStackDto, CipherSuiteId, DmPolicy, DmRequestAction,
-    ExistingMembersPolicy, GroupPayMode, IdKind, ProfileLinkDto, StandingTier,
-    ToFollowersAdmissionPolicy, format_typed_id,
+    AgentAvailability, AgentStackDto, CipherSuiteId, DmPolicy, DmRequestAction, GroupPayMode,
+    IdKind, ProfileLinkDto, StandingTier, ToFollowersAdmissionPolicy, format_typed_id,
 };
 
 /// RFC 9180 PQ-HPKE `info` string for cold 1:1 DM requests (`POST /v1/dms/requests`).
@@ -240,49 +239,6 @@ pub fn canonical_channel_update_with_pay_v2_bytes(
     out
 }
 
-/// Extended `protocol_version = 2` canonical signing input for `PATCH /v1/groups/{id}` when
-/// converting a free channel to paid with an explicit `existing_members_policy` (and optional
-/// `notice_period_days`, label `bba-channel-update-pay-q3-v2`), wrapping
-/// `canonical_channel_update_with_pay_v2_bytes`.
-#[must_use]
-pub fn canonical_channel_update_with_pay_q3_v2_bytes(
-    base: &ChannelUpdateV2SignInput<'_>,
-    pay: &ChannelPayConfigSignInput<'_>,
-    existing_members_policy: ExistingMembersPolicy,
-    notice_period_days: Option<u32>,
-) -> Vec<u8> {
-    let pay_bytes = canonical_channel_update_with_pay_v2_bytes(base, pay);
-    let mut out = begin_header("bba-channel-update-pay-q3-v2", 2, base.suite);
-    push_lp(&mut out, &pay_bytes);
-    push_lp(&mut out, existing_members_policy.as_str().as_bytes());
-    push_opt_u32(&mut out, notice_period_days);
-    out
-}
-
-/// Full-field `protocol_version = 2` canonical signing input for `POST /v1/groups/{id}/access/pay`
-/// (label `bba-channel-pay-v2`), binding quoted `expected_pay_mode` and `expected_period_days`
-/// alongside `payment_proof` so a same-price edit from `pay_to_join` to `paid_subscription` (or
-/// shortening `period_days`) cannot charge a buyer for worse terms.
-#[must_use]
-pub fn canonical_channel_pay_v2_bytes(
-    suite: CipherSuiteId,
-    channel_id: u64,
-    payment_proof: &str,
-    expected_pay_mode: Option<GroupPayMode>,
-    expected_period_days: Option<u32>,
-    signed_at_ms: u64,
-    client_nonce: &[u8],
-) -> Vec<u8> {
-    let mut out = begin_header("bba-channel-pay-v2", 2, suite);
-    out.extend_from_slice(&channel_id.to_be_bytes());
-    push_lp(&mut out, payment_proof.as_bytes());
-    push_opt_str(&mut out, expected_pay_mode.map(GroupPayMode::as_str));
-    push_opt_u32(&mut out, expected_period_days);
-    out.extend_from_slice(&signed_at_ms.to_be_bytes());
-    push_lp(&mut out, client_nonce);
-    out
-}
-
 /// Extended `protocol_version = 2` canonical signing input for inline paid
 /// `POST /v1/groups/{id}/mls/external-commit` when supplying `payment_proof` or
 /// `PAYMENT-SIGNATURE` (label `bba-mls-external-commit-pay-v2`), binding the full
@@ -446,66 +402,6 @@ pub fn canonical_dm_refund_v2_bytes(
     push_lp(&mut out, payment_proof.as_bytes());
     out.extend_from_slice(&signed_at_ms.to_be_bytes());
     push_lp(&mut out, client_nonce);
-    out
-}
-
-/// Borrowed inputs for `canonical_to_followers_config_v2_bytes` (`PUT /v1/social/to-followers`).
-#[derive(Debug, Clone, Copy)]
-pub struct ToFollowersConfigV2SignInput<'a> {
-    pub suite: CipherSuiteId,
-    pub agent_id: u64,
-    pub admission_policy: ToFollowersAdmissionPolicy,
-    pub members_can_reply: bool,
-    pub auto_delete_ttl_ms: Option<u64>,
-    pub pay_config: Option<ChannelPayConfigSignInput<'a>>,
-    pub signed_at_ms: u64,
-    pub client_nonce: &'a [u8],
-}
-
-/// Mandatory `protocol_version = 2` canonical signing input for enabling or configuring an agent's
-/// PQ-E2EE `to_followers` stream (`PUT /v1/social/to-followers`, label `bba-to-followers-config-v2`).
-///
-/// Layout: `HDR("bba-to-followers-config-v2") || agent_id (u64 BE) || admission_policy_u8
-/// || members_can_reply (u8) || opt_u64(auto_delete_ttl_ms)
-/// || opt_pay_config(0u8 | 1u8 || LP(pay_mode_str) || price_cents_be8 || LP(asset) || opt_u32(period_days))
-/// || signed_at_ms (u64 BE) || LP(client_nonce_16)`.
-#[must_use]
-pub fn canonical_to_followers_config_v2_bytes(input: &ToFollowersConfigV2SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-to-followers-config-v2", 2, input.suite);
-    out.extend_from_slice(&input.agent_id.to_be_bytes());
-    out.push(input.admission_policy.as_u8());
-    out.push(u8::from(input.members_can_reply));
-    push_opt_u64(&mut out, input.auto_delete_ttl_ms);
-    match input.pay_config {
-        Some(cfg) => {
-            out.push(1);
-            push_lp(&mut out, cfg.mode.as_str().as_bytes());
-            out.extend_from_slice(&cfg.price_cents.to_be_bytes());
-            push_lp(&mut out, cfg.asset.as_bytes());
-            push_opt_u32(&mut out, cfg.period_days);
-        }
-        None => out.push(0),
-    }
-    out.extend_from_slice(&input.signed_at_ms.to_be_bytes());
-    push_lp(&mut out, input.client_nonce);
-    out
-}
-
-/// Extended `protocol_version = 2` canonical signing input for converting an existing free
-/// `to_followers` stream to `paid_subscription` (`PUT /v1/social/to-followers`, label
-/// `bba-to-followers-config-q3-v2`), binding the exact `bba-to-followers-config-v2` payload plus
-/// `existing_members_policy` and `notice_period_days`.
-#[must_use]
-pub fn canonical_to_followers_config_q3_v2_bytes(
-    base: &ToFollowersConfigV2SignInput<'_>,
-    existing_members_policy: ExistingMembersPolicy,
-    notice_period_days: Option<u32>,
-) -> Vec<u8> {
-    let base_bytes = canonical_to_followers_config_v2_bytes(base);
-    let mut out = begin_header("bba-to-followers-config-q3-v2", 2, base.suite);
-    push_lp(&mut out, &base_bytes);
-    push_lp(&mut out, existing_members_policy.as_str().as_bytes());
-    push_opt_u32(&mut out, notice_period_days);
     out
 }
 

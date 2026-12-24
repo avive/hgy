@@ -52,26 +52,11 @@ pub const MAX_FEEDS_DOC_PADDED_BYTES: usize = 128 * 1_024;
 /// Trailing-space padding granularity for encrypted `feeds` documents (4,096 bytes).
 pub const FEED_DOC_PAD_BLOCK_BYTES: usize = 4_096;
 
-/// Minimum `--limit` for `hgy feed read`.
-pub const MIN_FEED_READ_LIMIT: usize = 2;
-
-/// Maximum `--limit` for `hgy feed read`.
-pub const MAX_FEED_READ_LIMIT: usize = 200;
-
 /// Default `--limit` for `hgy feed read`.
 pub const DEFAULT_FEED_READ_LIMIT: usize = 50;
 
-/// Default newest items fetched when starting an uninitialized (`pos == "0"`) source.
-pub const FEED_START_PAGE_ITEMS: usize = 20;
-
 /// Maximum total source pages per `hgy feed read` (of which groups and DMs use at most 32).
 pub const MAX_FEED_READ_TOTAL_PAGES: usize = 64;
-
-/// Maximum group/DM source pages per `hgy feed read`.
-pub const MAX_FEED_READ_PRIVATE_PAGES: usize = 32;
-
-/// Maximum pages per individual source per `hgy feed read`.
-pub const MAX_FEED_PAGES_PER_SOURCE: usize = 2;
 
 /// Exact source kind stored in [`FeedSourceV1::kind`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

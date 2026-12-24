@@ -1716,18 +1716,6 @@ impl MlsAgentClient {
         Ok(true)
     }
 
-    /// Return `Some(group.is_active())` when `group_id` is loaded in memory.
-    pub fn group_is_active(&self, group_id: &[u8]) -> Result<Option<bool>, CryptoError> {
-        Ok(self.load_group(group_id)?.map(|g| g.is_active()))
-    }
-
-    /// Return `Some(group.pending_commit().is_some())` when `group_id` is loaded in memory.
-    pub fn group_has_pending_commit(&self, group_id: &[u8]) -> Result<Option<bool>, CryptoError> {
-        Ok(self
-            .load_group(group_id)?
-            .map(|g| g.pending_commit().is_some()))
-    }
-
     /// Cryptographically verify whether `commit_bytes` (a TLS-serialized RFC 9420 `MlsMessageOut`
     /// Commit) matches `group`'s currently staged OpenMLS `pending_commit` via OpenMLS's
     /// `ProcessedMessageContent::OwnPendingCommit` check (comparing the 384-bit MLS

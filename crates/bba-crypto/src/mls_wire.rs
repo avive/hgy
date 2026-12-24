@@ -43,32 +43,6 @@ pub struct CommitReferencedDevices {
     pub added: Vec<(u64, u64)>,
 }
 
-/// Inspect each persisted group snapshot inside [`crate::PersistedMlsClientSnapshot`] without
-/// requiring any signing key and return the set of `group_id`s that should remain eligible for
-/// recovery auto-rejoin (omitting only groups positively confirmed inactive via
-/// `group.is_active() == false`, while failing conservative on any storage/load error so the
-/// server decides eligibility rather than silently dropping a channel).
-#[must_use]
-pub fn active_group_ids_in_snapshot(
-    snapshot: &crate::PersistedMlsClientSnapshot,
-) -> HashSet<Vec<u8>> {
-    let mut active = HashSet::new();
-    for grp in &snapshot.groups {
-        let Ok(prov) = BbaMlsProvider::from_entries(grp.entries.clone()) else {
-            active.insert(grp.group_id.clone());
-            continue;
-        };
-        let gid = GroupId::from_slice(&grp.group_id);
-        match MlsGroup::load(prov.storage(), &gid) {
-            Ok(Some(group)) if !group.is_active() => {}
-            _ => {
-                active.insert(grp.group_id.clone());
-            }
-        }
-    }
-    active
-}
-
 /// Returns true when `wire_bytes` carries the self-contained `BBASDM02` `MLS-Exporter`
 /// scheduled DM prefix.
 #[must_use]
@@ -712,28 +686,6 @@ impl MlsAgentClient {
             resolve_device_pk,
             true,
             None,
-            None,
-        )
-    }
-
-    /// Explicitly authorized newer-epoch rejoin from a TLS-serialized RFC 9420 `Welcome`,
-    /// validating this device's matched `KeyPackage` lifetime against `welcome_created_at_secs`.
-    pub fn rejoin_from_welcome_bytes_at<F>(
-        &mut self,
-        welcome_bytes: &[u8],
-        ratchet_tree_bytes: Option<&[u8]>,
-        welcome_created_at_secs: Option<u64>,
-        resolve_device_pk: F,
-    ) -> Result<WelcomeJoinOutcome, CryptoError>
-    where
-        F: Fn(u64, u64) -> Option<Vec<u8>>,
-    {
-        self.join_from_welcome_bytes_inner(
-            welcome_bytes,
-            ratchet_tree_bytes,
-            resolve_device_pk,
-            true,
-            welcome_created_at_secs,
             None,
         )
     }

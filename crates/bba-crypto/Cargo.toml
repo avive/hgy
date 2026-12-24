@@ -28,7 +28,6 @@ aws-lc-rs.workspace = true
 openmls.workspace = true
 openmls_libcrux_crypto.workspace = true
 openmls_basic_credential.workspace = true
-openmls_memory_storage.workspace = true
 openmls_traits.workspace = true
 hpke-rs.workspace = true
 hpke-rs-libcrux.workspace = true

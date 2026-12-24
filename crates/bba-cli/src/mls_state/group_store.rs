@@ -749,12 +749,6 @@ impl MlsGroupStore {
         }
     }
 
-    /// Return the 16-byte header key fingerprint bound to this store.
-    #[must_use]
-    pub fn key_fingerprint(&self) -> [u8; EXTERNAL_STORE_KEY_FP_LEN] {
-        self.key_fp
-    }
-
     /// Return `<mls-state-filename>.groups/<canonical_device_id>/`.
     #[must_use]
     pub fn device_dir(&self) -> &Path {
@@ -3843,23 +3837,6 @@ impl MlsGroupStore {
         }
         let path = self.device_dir.join(format!("{canon}.pending.enc"));
         unlink_regular_file_if_exists(&self.device_dir, &path, "mls pending commit")
-    }
-
-    /// Reference helper for reserved reset-staging HKDF constants to guarantee compile-time
-    /// alignment with the cryptographic specification.
-    #[allow(
-        dead_code,
-        reason = "reserved for the upcoming --reset-local-state staging slice"
-    )]
-    pub(crate) fn reset_container_params(
-        &self,
-        canon_grp: &str,
-    ) -> (&'static [u8; 8], &'static [u8], Vec<u8>) {
-        (
-            MAGIC_GROUP_RESET_V1,
-            HKDF_SALT_GROUP_RESET_V1,
-            build_scoped_aad(AAD_PREFIX_GROUP_RESET, canon_grp, &self.key_fp),
-        )
     }
 }
 

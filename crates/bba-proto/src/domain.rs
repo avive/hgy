@@ -1419,9 +1419,6 @@ pub const IDEMPOTENCY_IN_PROGRESS_LEASE_MS: u64 = 60_000;
 /// Maximum response body size (`256 KiB`) cached inside a `Completed` `IdempotencyRecord`.
 pub const MAX_IDEMPOTENCY_RESPONSE_BYTES: usize = 256 * 1024;
 
-/// Maximum byte length of the `Idempotency-Key` HTTP request header (`1..=64` printable ASCII).
-pub const MAX_IDEMPOTENCY_KEY_LEN: usize = 64;
-
 /// Lifecycle state of an `Idempotency-Key` record stored in `relay/idp:<key_sha384_48>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u8)]
