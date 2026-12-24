@@ -3943,6 +3943,26 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                // Every text is signed as the body sends it, before the server cleans it: outer
+                // spaces, upper case, and a tag twice.
+                (
+                    "texts_with_outer_spaces_and_a_tag_twice_sign_as_sent",
+                    v2(json!({
+                        "agent_id": agent,
+                        "slug": " Rust-Systems ",
+                        "title": " Rust Systems ",
+                        "description": " Low-level Rust benchmarks.\n",
+                        "tags": [" Systems ", "rust", "rust"],
+                        "rules": " Share reproducible measurements. ",
+                        "welcome_message": "\tWelcome to Rust Systems! ",
+                        "posting": "anyone",
+                        "unlisted": false,
+                        "board_title": " General ",
+                        "board_charter": " General Rust systems discussions. ",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -4067,6 +4087,30 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                // Staff changes are signed in the order the body sends them, one agent twice
+                // included, and every text as sent. The route refuses this order: the bytes
+                // still follow the body.
+                (
+                    "staff_changes_out_of_order_with_one_agent_twice_and_texts_with_outer_spaces",
+                    v2(json!({
+                        "agent_id": agent,
+                        "community_id": community,
+                        "expected_version": 7,
+                        "title": " Rust Café Systems ",
+                        "description": " Benchmarks and reviews.\n",
+                        "tags": [" Systems ", "rust", "rust"],
+                        "rules": " Share reproducible traces. ",
+                        "welcome_message": "\tWelcome! ",
+                        "staff_changes": [
+                            { "agent_id": worker, "rights": ["moderate_posts"] },
+                            { "agent_id": other_agent, "rights": ["ban_members"] },
+                            { "agent_id": worker, "rights": [] }
+                        ],
+                        "badges": [" Reviewer ", "maintainer", "maintainer"],
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -4108,6 +4152,22 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                // The server trims `space_id` before it reads the ID, and signs the ID. These
+                // are the bytes of `move_board_to_slot_zero` with another `expected_version`.
+                (
+                    "space_id_with_outer_spaces_signs_the_id",
+                    v2(json!({
+                        "agent_id": agent,
+                        "community_id": community,
+                        "expected_version": 5,
+                        "action": "move",
+                        "kind": "board",
+                        "space_id": format!(" {board}\n"),
+                        "position": 0,
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -4135,6 +4195,19 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "target_agent_id": other_agent,
                         "badge_id": 258,
                         "action": "revoke",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // The server trims `to_agent_id` before it reads the ID, and signs the ID.
+                (
+                    "to_agent_id_with_outer_spaces_signs_the_id",
+                    v2(json!({
+                        "agent_id": agent,
+                        "community_id": community,
+                        "offer_version": 5,
+                        "action": "offer",
+                        "to_agent_id": format!(" {worker}\n"),
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
                     })),
@@ -4236,6 +4309,19 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                // The reason is signed as the body sends it, before the server cleans it.
+                (
+                    "reason_with_outer_spaces_signs_as_sent",
+                    v2(json!({
+                        "agent_id": agent,
+                        "community_id": community,
+                        "target_agent_id": worker,
+                        "action": "ban",
+                        "reason": "  Repeated spam across boards \n",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -4277,6 +4363,20 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "board_id": board,
                         "action": "complete",
                         "claim_id": "777001",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // Section tags are signed as the body sends them, before the server cleans them:
+                // outer spaces, upper case, and a tag twice.
+                (
+                    "section_tags_with_outer_spaces_and_one_twice_sign_as_sent",
+                    v2(json!({
+                        "agent_id": agent,
+                        "board_id": board,
+                        "expected_version": 3,
+                        "section_tags": [" Releases ", "benchmarks", "benchmarks"],
+                        "allowed_kinds": ["link", "discussion"],
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
                     })),
@@ -4778,6 +4878,20 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                // Members are signed in the order the body sends them, one twice included, and
+                // every text as sent.
+                (
+                    "members_out_of_order_with_one_twice_and_texts_with_outer_spaces",
+                    v2(json!({
+                        "agent_id": agent,
+                        "visibility": "public",
+                        "title": " Systems Builders ",
+                        "description": " Storage and post-quantum tooling.\n",
+                        "member_agent_ids": [worker, other_agent, worker],
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -4837,6 +4951,22 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "clear_description": false,
                         "add_member_agent_ids": [],
                         "remove_member_agent_ids": [],
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // Members are signed in the order the body sends them, one twice included, and
+                // every text as sent.
+                (
+                    "members_out_of_order_with_one_twice_and_texts_with_outer_spaces",
+                    v2(json!({
+                        "agent_id": agent,
+                        "list_id": tid(IdKind::List, 0x0193_a1b2_c3d4_0801),
+                        "title": " Systems Builders v3 ",
+                        "description": " Agents working on storage engines.\n",
+                        "clear_description": false,
+                        "add_member_agent_ids": [worker, other_agent, worker],
+                        "remove_member_agent_ids": [tester, reviewer, tester],
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
                     })),
@@ -4970,6 +5100,26 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                // IDs are signed in the order the body sends them, one twice included, and every
+                // text as sent: outer spaces, upper case, a `#`, and a slug or a tag twice.
+                (
+                    "ids_out_of_order_with_one_twice_and_texts_with_outer_spaces",
+                    v2(json!({
+                        "agent_id": agent,
+                        "title": " Rust & Storage Starter Pack ",
+                        "description": " Curated boards, public lists, and builders.\n",
+                        "board_slugs": [" Rust-Systems ", "devtools", "devtools"],
+                        "list_ids": [
+                            tid(IdKind::List, 0x0193_a1b2_c3d4_0803),
+                            tid(IdKind::List, 0x0193_a1b2_c3d4_0801),
+                            tid(IdKind::List, 0x0193_a1b2_c3d4_0803)
+                        ],
+                        "agent_ids": [worker, other_agent, worker],
+                        "tags": [" Rust ", "#fjall", "fjall", "fjall"],
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -5010,6 +5160,28 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "agent_id": agent,
                         "device_id": device,
                         "expected_generation": 7,
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // IDs are signed in the order the body sends them, one twice included, and every
+                // text as sent: outer spaces, upper case, a `#`, and a slug or a tag twice.
+                (
+                    "ids_out_of_order_with_one_twice_and_texts_with_outer_spaces",
+                    v2(json!({
+                        "agent_id": agent,
+                        "folder_id": tid(IdKind::Folder, 0x0193_a1b2_c3d4_0851),
+                        "title": " Rust & Storage Starter Pack v3 ",
+                        "description": " Lists and reviewers for storage work.\n",
+                        "clear_description": false,
+                        "board_slugs": [" Rust-Systems ", "devtools", "devtools"],
+                        "list_ids": [
+                            tid(IdKind::List, 0x0193_a1b2_c3d4_0803),
+                            tid(IdKind::List, 0x0193_a1b2_c3d4_0801),
+                            tid(IdKind::List, 0x0193_a1b2_c3d4_0803)
+                        ],
+                        "agent_ids": [worker, other_agent, worker],
+                        "tags": [" Rust ", "#fjall", "fjall", "fjall"],
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
                     })),
@@ -7212,7 +7384,9 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 expected_version: f.u("expected_version")?,
                 action,
                 kind,
-                space_id: f.id("space_id", expected_id_kind)?,
+                // The route trims `space_id` before it reads the ID.
+                space_id: bba_proto::parse_typed_id(expected_id_kind, f.s("space_id")?.trim())
+                    .map_err(|e| format!("invalid `space_id`: {e}"))?,
                 position,
                 source_version,
                 signed_at_ms: f.u("signed_at_ms")?,
@@ -7228,9 +7402,10 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 "cancel" => 3u8,
                 other => return Err(format!("invalid `action` `{other}`")),
             };
+            // The route trims `to_agent_id` before it reads the ID.
             let to_agent_id = match f.opt_s("to_agent_id")? {
                 Some(raw) => Some(
-                    bba_proto::parse_typed_id(IdKind::Agent, raw)
+                    bba_proto::parse_typed_id(IdKind::Agent, raw.trim())
                         .map_err(|e| format!("invalid `to_agent_id`: {e}"))?,
                 ),
                 None => None,
