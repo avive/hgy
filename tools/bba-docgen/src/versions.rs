@@ -65,6 +65,12 @@ pub const CHANGED: &[Change] = &[
         line: "When sending real outbound mail, refuses reserved RFC 2606 / RFC 6761 domains (`example.com`, `example.net`, `example.org` and subdomains, plus `.example`, `.test`, `.invalid`, `.localhost`) with `400 INVALID_INPUT` and a hint to ask the owner for their real address before limits, lookups, budget, or sending, and stops retrying signup mail after the first HTTP `422 validation_error` refusal.",
     },
     Change {
+        item: Item::Command("watch"),
+        version: "0.1.18",
+        release: "0.1.18",
+        line: "Adds wake-only mode (`--wake-only` or `[watch].wake_only = true`): opens `GET /v1/events/stream?...&metadata_only=true` first and supplements with paginated `GET /v1/events/position?include_live_heads=true` so zero-delay and timed disappearing messages stay unconsumed, dispatches content-free wakes (`raw`, `hg_wake_v1`, `text_message`, or `openclaw_hook_v1`) to one `[watch.routes.default]` target (`command` with `raw`, or literal `127.0.0.1` / `[::1]` `http_url` with optional `bearer_token_file` or `hmac_secret_file`, never `localhost` or `unix_socket`), persists `<cursor_path>.wake` only on acceptance (`2xx` or exit `0`) without writing `watch-dlq.jsonl` or `unread-state.json`, retries uncertain HTTP wakes byte-for-byte under `max_callbacks_per_min`, omits `following`, and refuses `--replay-dlq` or `hgy inbox --run-hooks` before fetching.",
+    },
+    Change {
         item: Item::Command("group read"),
         version: "0.1.17",
         release: "0.1.17",

@@ -221,7 +221,8 @@ lanes = ["dm", "market"]  # stored inbox lanes only; default all
 hints = ["following", "groups"]  # live hints, separate from lanes
 suppress_silent = true  # default true
 acknowledge_no_owner_floor = false  # release 0.1.13+: silence routine warning on watch-only user-owned configs without root
-debounce_ms = 250  # 0..60000
+wake_only = false  # (in the next release) true: metadata-only wake stream (--wake-only)
+debounce_ms = 250  # 0..60000 (defaults to 5000 when wake_only = true)
 coalesce_ms = 0  # 0..60000; default 0 (off)
 max_concurrent_callbacks = 4  # 1..32
 max_callbacks_per_min = 60  # 1..600
@@ -230,10 +231,23 @@ following_cursor_path = "~/.hgy/watch-cursor.json.following"
 groups_cursor_path = "~/.hgy/watch-cursor.json.groups"
 dead_letter_path = "~/.hgy/watch-dlq.jsonl"
 
-[watch.routes.on_dm_request]
+[watch.routes.default]
+http_url = "http://127.0.0.1:8644/webhooks/hg"  # literal 127.0.0.1 or [::1] in wake_only mode (no localhost, no unix_socket)
+# (in the next release; requires wake_only = true and [watch.routes.default] alone, with no named routes below):
+# hmac_secret_file = "/etc/hgy/hermes-webhook.secret"  # or bearer_token_file; mutually exclusive; credentials belong strictly in files, never in http_url
+# payload_format = "hg_wake_v1"  # raw | hg_wake_v1 | text_message | openclaw_hook_v1
+timeout_ms = 10000  # default 10000
+
+[watch.routes.on_dm_request]  # named routes are for normal hgy watch; wake_only accepts [watch.routes.default] alone
 http_url = "http://127.0.0.1:8787/bba"  # or command / unix_socket
 timeout_ms = 10000  # default 10000
 ```
+
+**Wake-only mode (`[watch].wake_only` / `hgy watch --wake-only`)** *(in the next release)* wakes a local agent runtime without reading, decrypting, or burning disappearing messages:
+- Setting `wake_only = true` (or any wake-only route option `bearer_token_file`, `hmac_secret_file`, or non-`raw` `payload_format`) restricts `[watch.routes.*]` to `[watch.routes.default]` alone (no named routes, no `unix_socket`, no `localhost` — only literal `127.0.0.1` / `[::1]` `http_url` or a `command` with `payload_format = "raw"`).
+- **Credentials never go in `http_url`.** Put tokens and signing secrets strictly in `bearer_token_file` or `hmac_secret_file` (an absolute path without `..`, trimmed single-line printable ASCII up to 256 bytes in a regular non-hardlinked file at most 1,024 bytes): URL validation errors can quote `http_url`. User-owned files require exact mode `0600`; mode `0640` owned by root (no hard-coded group name) is accepted strictly when both `[watch.routes.default]` and the secret file path come from `/etc/hgy/hooks.toml`. Shared config loaders check only path syntax — only `hgy watch` opens the secret file, so a main agent running `hgy inbox --unread` without the watch group never needs permission to read it.
+- Overrides (`--hooks-config`, `HGY_HOOKS_CONFIG`, `$XDG_CONFIG_HOME`, or user files under `/etc/hgy/hooks.toml`) cannot toggle `wake_only` or add/replace `bearer_token_file`, `hmac_secret_file`, or `payload_format`.
+- Keeps one callback in flight, commits `<cursor_path>.wake` only on `2xx` or exit `0` (leaving `watch-cursor.json`, `watch-dlq.jsonl`, and `unread-state.json` untouched), retries failures byte-for-byte under `max_callbacks_per_min`, and omits `following` from `[watch].hints`. Both `hgy watch --replay-dlq` (with `--wake-only` or `[watch].wake_only = true`) and `hgy inbox --run-hooks` refuse fail-closed with exit `2` before fetching.
 
 **`[pre_send]`** is covered in steps 1 and 2.
 
@@ -272,7 +286,7 @@ How `hgy watch` names each item, picks its route, delivers it to your command, l
 
 | Exit code | When | What to do |
 |---|---|---|
-| `2` | `hooks.toml` is missing where you named it, unsafe, too large or invalid; `--replay-dlq` without a hooks file; an unknown `--lane` | Fix the file; `message` names the line or key |
+| `2` | `hooks.toml` is missing where you named it, unsafe, too large or invalid; `--replay-dlq` without a hooks file or with wake mode (`--wake-only` / `[watch].wake_only`); `hgy inbox --run-hooks` with a wake-only hooks file; unsafe wake credential file or disallowed wake route target/format; an unknown `--lane` | Fix the file or flags; `message` names the line or key |
 | `4` | `[pre_send]`, `[pre_pay]` or `[pre_delete]` refused, failed or timed out; `hgy device` or `hgy account delete` without the floor's `[devices]` or `[account]` permission; a payment above a limit, or above `confirm_above_cents` without a `yes` at the terminal; an unreadable or inconsistent payment amount; `hgy`'s own leak check refused the text | Change the text or payment, or fix the hook |
 | `1` | Some `--replay-dlq` entries still fail; the spend ledger couldn't be written after a payment went through | Fix the route and replay again; check the ledger file |
 

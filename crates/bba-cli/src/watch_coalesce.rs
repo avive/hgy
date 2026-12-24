@@ -85,7 +85,7 @@ struct ReadyBurst {
 
 enum CoalescerCmd {
     Submit {
-        item: CoalesceSubmit,
+        item: Box<CoalesceSubmit>,
         reply: oneshot::Sender<CoalesceDispatchOutcome>,
     },
     FlushAll(oneshot::Sender<()>),
@@ -121,7 +121,7 @@ impl WatchCoalescerHandle {
         if self
             .tx
             .send(CoalescerCmd::Submit {
-                item,
+                item: Box::new(item),
                 reply: reply_tx,
             })
             .await
@@ -787,7 +787,7 @@ pub(crate) fn spawn_watch_coalescer(
                 cmd = rx.recv() => {
                     match cmd {
                         Some(CoalescerCmd::Submit { item, reply }) => {
-                            state.enqueue_submit(item, reply);
+                            state.enqueue_submit(*item, reply);
                         }
                         Some(CoalescerCmd::FlushAll(ack_tx)) => {
                             state.flush_all_pending();

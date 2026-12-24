@@ -421,65 +421,6 @@ fn wake_secret_mode_constraint(tier: WakeSecretFileTier) -> SecretModeConstraint
     }
 }
 
-/// Validate wake secret file metadata (`lstat` + ancestor checks) WITHOUT calling `open()`.
-///
-/// Enforces regular file (no leaf symlink), `nlink == 1`, expected owner UID, exact permissions
-/// (`0o600`, or `0o600`/`0o640` strictly under validated Layer 1), safe non-symlink ancestors,
-/// and `<= MAX_WAKE_SECRET_FILE_BYTES`.
-pub fn validate_wake_secret_file_metadata(
-    path: &Path,
-    tier: WakeSecretFileTier,
-    label: &str,
-) -> Result<(), CliError> {
-    let raw = path.to_str().ok_or_else(|| {
-        bad_input(format!(
-            "{label} path {} must be valid UTF-8",
-            path.display()
-        ))
-    })?;
-    let _ = validate_wake_secret_file_path_syntax(raw, label).map_err(bad_input)?;
-    #[cfg(unix)]
-    let expected_uid = validate_wake_secret_ancestors(path, tier, label)?;
-    let link_meta = std::fs::symlink_metadata(path)
-        .map_err(|e| bad_input(format!("stat {label} {}: {e}", path.display())))?;
-    if link_meta.file_type().is_symlink() {
-        return Err(bad_input(format!(
-            "refusing symlink {label} {}",
-            path.display()
-        )));
-    }
-    if !link_meta.file_type().is_file() {
-        return Err(bad_input(format!(
-            "{label} {} must be a regular file",
-            path.display()
-        )));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-        if link_meta.nlink() != 1 {
-            return Err(bad_input(format!(
-                "refusing hardlinked {label} {} (nlink={}; expected 1)",
-                path.display(),
-                link_meta.nlink()
-            )));
-        }
-        check_secret_uid(path, link_meta.uid(), expected_uid, label).map_err(bad_input)?;
-        let mode = link_meta.permissions().mode() & 0o777;
-        check_secret_mode(path, mode, wake_secret_mode_constraint(tier), label)
-            .map_err(bad_input)?;
-    }
-    #[cfg(not(unix))]
-    let _ = tier;
-    if link_meta.len() > MAX_WAKE_SECRET_FILE_BYTES {
-        return Err(bad_input(format!(
-            "{label} {} exceeds maximum size ({MAX_WAKE_SECRET_FILE_BYTES} bytes)",
-            path.display()
-        )));
-    }
-    Ok(())
-}
-
 /// Open, verify, and read a wake credential file (`bearer_token_file` or `hmac_secret_file`)
 /// into a zeroizing buffer. Must be invoked ONLY by the wake runner (never during shared
 /// `hooks.toml` config loading).

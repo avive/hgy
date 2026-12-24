@@ -1,0 +1,1414 @@
+//! Metadata-only wake mode runner for `hgy watch --wake-only` / `[watch].wake_only = true`.
+//!
+//! Opens `GET /v1/events/stream?metadata_only=true` FIRST so live inbox metadata and `groups`
+//! hints buffer continuously while paginated `GET /v1/events/position?include_live_heads=true`
+//! snapshots catch untargeted group messages whose live hints may have been omitted or evicted.
+//! Never decrypts peer content, never downloads ciphertext, never writes to `watch-dlq.jsonl` or
+//! `unread-state.json`, keeps at most one callback in flight with identical frozen retry bytes
+//! and `X-Hub-Signature-256` headers under `max_callbacks_per_min`, and commits `<cursor_path>.wake`
+//! strictly after callback acceptance (`2xx` or exit `0`).
+
+use crate::GlobalOpts;
+use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::cmd_watch::{
+    AbortJoinSetOnDrop, MAX_RECONNECT_BACKOFF_MS, MIN_RECONNECT_BACKOFF_MS, ONCE_IDLE_TIMEOUT,
+    SHUTDOWN_DRAIN_TIMEOUT, STREAM_READ_IDLE_TIMEOUT, backoff_with_jitter,
+    wait_for_shutdown_signal, wait_for_shutdown_signal_value,
+};
+use crate::hooks_config::{
+    DEFAULT_WAKE_DEBOUNCE_MS, WatchDaemonConfig, WatchPayloadFormat, WatchRouteConfig,
+    WatchRouteTarget,
+};
+use crate::hooks_runtime::{
+    WakeCategory, WakeHttpDispatcher, build_wake_payload_value, compute_hub_signature_256,
+    generate_wake_id, now_unix_ms,
+};
+use crate::keystore::LocalKeystoreState;
+use crate::secret_file::open_and_read_wake_secret_file;
+use crate::watch::{MAX_HOOK_INPUT_BYTES, run_json_hook_command};
+use crate::watch_hints::watch_rate_limit_window;
+use crate::watch_stream::{
+    DedupRing, SseStreamParser, WakeCursorState, build_sse_stream_path_with_hints_and_mode,
+    canonicalize_hint_selection, canonicalize_lane_selection, is_valid_wake_sse_cursor,
+    load_wake_cursor, save_wake_cursor,
+};
+use bba_proto::{
+    ErrorCode, GroupsHintEventDto, IdKind, InboxLane, SealedInboxItemDto,
+    StreamPositionListResponseDto, parse_typed_id,
+};
+use http_body_util::BodyExt as _;
+use hyper::body::Incoming;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::watch as tokio_watch;
+use tokio::task::JoinSet;
+use tokio::time::{Instant, MissedTickBehavior};
+use zeroize::Zeroizing;
+
+const ALL_CANONICAL_INBOX_LANES_CSV: &str = "admin,dm,market,saved,social";
+const MIN_WAKE_RETRY_BACKOFF_MS: u64 = 2_000;
+const MAX_WAKE_RETRY_BACKOFF_MS: u64 = 60_000;
+const MAX_LIVE_HEADS_PAGES: usize = 64;
+const MAX_ONCE_PENDING_DRAIN_FRAMES: usize = 64;
+
+#[cfg(feature = "test-doubles")]
+fn wake_live_heads_interval() -> Duration {
+    std::env::var("HGY_TEST_WAKE_LIVE_HEADS_INTERVAL_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&ms| ms > 0)
+        .map(Duration::from_millis)
+        .unwrap_or_else(|| Duration::from_secs(300))
+}
+
+#[cfg(not(feature = "test-doubles"))]
+const fn wake_live_heads_interval() -> Duration {
+    Duration::from_secs(300)
+}
+
+#[derive(Debug)]
+struct AttemptRateLimiter {
+    window: Duration,
+    max_per_min: usize,
+    attempts: VecDeque<Instant>,
+}
+
+impl AttemptRateLimiter {
+    fn new(window: Duration, max_per_min: usize) -> Self {
+        Self {
+            window,
+            max_per_min: max_per_min.max(1),
+            attempts: VecDeque::with_capacity(max_per_min.min(64)),
+        }
+    }
+
+    fn prune(&mut self, now: Instant) {
+        while self
+            .attempts
+            .front()
+            .is_some_and(|ts| now.duration_since(*ts) >= self.window)
+        {
+            self.attempts.pop_front();
+        }
+    }
+
+    fn next_ready_at(&mut self, now: Instant) -> Option<Instant> {
+        self.prune(now);
+        if self.attempts.len() < self.max_per_min {
+            None
+        } else {
+            self.attempts.front().map(|oldest| *oldest + self.window)
+        }
+    }
+
+    fn record_attempt(&mut self, now: Instant) {
+        self.prune(now);
+        self.attempts.push_back(now);
+    }
+}
+
+#[derive(Debug, Default)]
+struct PendingWakeBatch {
+    categories: BTreeSet<WakeCategory>,
+    sse_cursor: Option<String>,
+    groups_heads: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone)]
+struct FrozenWake {
+    sse_cursor: Option<String>,
+    groups_heads: BTreeMap<String, String>,
+    payload_value: Value,
+    body_bytes: Arc<Vec<u8>>,
+    hub_signature_256: Option<String>,
+}
+
+impl FrozenWake {
+    fn freeze_from(
+        pending: PendingWakeBatch,
+        payload_format: WatchPayloadFormat,
+        hmac_secret: Option<&str>,
+    ) -> Result<Self, CliError> {
+        let wake_id =
+            generate_wake_id().map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
+        let sent_at_ms = now_unix_ms();
+        let categories: Vec<WakeCategory> = pending.categories.into_iter().collect();
+        let payload_value =
+            build_wake_payload_value(payload_format, &wake_id, &categories, sent_at_ms);
+        let raw_bytes = serde_json::to_vec(&payload_value).map_err(|e| {
+            CliError::local(
+                ErrorCode::InternalError,
+                format!("encode wake callback payload: {e}"),
+            )
+        })?;
+        if raw_bytes.len() > MAX_HOOK_INPUT_BYTES {
+            return Err(CliError::local(
+                ErrorCode::PayloadTooLarge,
+                format!(
+                    "wake callback payload exceeds {MAX_HOOK_INPUT_BYTES} byte cap ({} bytes)",
+                    raw_bytes.len()
+                ),
+            ));
+        }
+        let hub_signature_256 = hmac_secret.map(|sec| compute_hub_signature_256(sec, &raw_bytes));
+        Ok(Self {
+            sse_cursor: pending.sse_cursor,
+            groups_heads: pending.groups_heads,
+            payload_value,
+            body_bytes: Arc::new(raw_bytes),
+            hub_signature_256,
+        })
+    }
+}
+
+struct InFlightWake {
+    frozen: FrozenWake,
+    executing: bool,
+    next_retry_at: Option<Instant>,
+    next_backoff_ms: u64,
+}
+
+fn event_id_raw(raw: &str) -> Option<u64> {
+    parse_typed_id(IdKind::Event, raw).ok().filter(|&v| v > 0)
+}
+
+fn advance_wake_sse_cursor(slot: &mut Option<String>, candidate: &str) -> bool {
+    let trimmed = candidate.trim();
+    if !is_valid_wake_sse_cursor(trimmed) {
+        return false;
+    }
+    match slot.as_deref() {
+        None => {
+            *slot = Some(trimmed.to_string());
+            true
+        }
+        Some(existing) if existing == trimmed => false,
+        Some(existing) => {
+            if let (Some(ex_raw), Some(cand_raw)) = (event_id_raw(existing), event_id_raw(trimmed))
+            {
+                if cand_raw > ex_raw {
+                    *slot = Some(trimmed.to_string());
+                    return true;
+                }
+                return false;
+            }
+            *slot = Some(trimmed.to_string());
+            true
+        }
+    }
+}
+
+fn insert_higher_group_head(
+    map: &mut BTreeMap<String, String>,
+    group_id: &str,
+    event_id: &str,
+) -> bool {
+    if parse_typed_id(IdKind::Channel, group_id).is_err() {
+        return false;
+    }
+    let Some(new_raw) = event_id_raw(event_id) else {
+        return false;
+    };
+    let prev_raw = map.get(group_id).and_then(|e| event_id_raw(e)).unwrap_or(0);
+    if new_raw > prev_raw {
+        map.insert(group_id.to_string(), event_id.to_string());
+        true
+    } else {
+        false
+    }
+}
+
+struct WakeFrontierState {
+    committed: WakeCursorState,
+    sse_connect_cursor: Option<String>,
+    parked_nonwaking_sse_cursor: Option<String>,
+    in_flight: Option<InFlightWake>,
+    pending: Option<PendingWakeBatch>,
+    dedup: DedupRing,
+    next_debounce_ready_at: Option<Instant>,
+    committed_dirty: bool,
+}
+
+impl WakeFrontierState {
+    fn new(committed: WakeCursorState) -> Self {
+        let sse_connect_cursor = committed.cursor.clone();
+        Self {
+            committed,
+            sse_connect_cursor,
+            parked_nonwaking_sse_cursor: None,
+            in_flight: None,
+            pending: None,
+            dedup: DedupRing::default(),
+            next_debounce_ready_at: None,
+            committed_dirty: false,
+        }
+    }
+
+    fn max_seen_group_raw(&self, group_id: &str) -> u64 {
+        let committed_raw = self
+            .committed
+            .groups_heads
+            .get(group_id)
+            .and_then(|e| event_id_raw(e))
+            .unwrap_or(0);
+        let frozen_raw = self
+            .in_flight
+            .as_ref()
+            .and_then(|f| f.frozen.groups_heads.get(group_id))
+            .and_then(|e| event_id_raw(e))
+            .unwrap_or(0);
+        let pending_raw = self
+            .pending
+            .as_ref()
+            .and_then(|p| p.groups_heads.get(group_id))
+            .and_then(|e| event_id_raw(e))
+            .unwrap_or(0);
+        committed_raw.max(frozen_raw).max(pending_raw)
+    }
+
+    fn record_group_activity(&mut self, group_id: &str, newest_event_id: &str) {
+        if parse_typed_id(IdKind::Channel, group_id).is_err() {
+            return;
+        }
+        let Some(new_raw) = event_id_raw(newest_event_id) else {
+            return;
+        };
+        if new_raw <= self.max_seen_group_raw(group_id) {
+            return;
+        }
+        let batch = self.pending.get_or_insert_with(PendingWakeBatch::default);
+        batch.categories.insert(WakeCategory::Groups);
+        insert_higher_group_head(&mut batch.groups_heads, group_id, newest_event_id);
+    }
+
+    fn record_nonwaking_sse_cursor(&mut self, cursor: &str) {
+        if let Some(ref mut pending) = self.pending {
+            advance_wake_sse_cursor(&mut pending.sse_cursor, cursor);
+        } else if self.in_flight.is_some() {
+            advance_wake_sse_cursor(&mut self.parked_nonwaking_sse_cursor, cursor);
+        } else if advance_wake_sse_cursor(&mut self.committed.cursor, cursor) {
+            self.committed_dirty = true;
+        }
+    }
+
+    fn record_waking_sse_item(&mut self, category: WakeCategory, cursor: &str) {
+        let batch = self.pending.get_or_insert_with(PendingWakeBatch::default);
+        batch.categories.insert(category);
+        advance_wake_sse_cursor(&mut batch.sse_cursor, cursor);
+    }
+
+    fn apply_frozen_commit(&mut self, frozen: &FrozenWake) {
+        if let Some(ref cur) = frozen.sse_cursor {
+            advance_wake_sse_cursor(&mut self.committed.cursor, cur);
+        }
+        if self.pending.is_none()
+            && let Some(parked) = self.parked_nonwaking_sse_cursor.take()
+        {
+            advance_wake_sse_cursor(&mut self.committed.cursor, &parked);
+        }
+        for (gid, eid) in &frozen.groups_heads {
+            insert_higher_group_head(&mut self.committed.groups_heads, gid, eid);
+        }
+    }
+
+    fn next_action_deadline(
+        &self,
+        rate_limiter: &mut AttemptRateLimiter,
+        now: Instant,
+    ) -> Option<Instant> {
+        if let Some(ref in_flight) = self.in_flight {
+            if in_flight.executing {
+                return None;
+            }
+            let retry_at = in_flight.next_retry_at.unwrap_or(now);
+            let rate_at = rate_limiter.next_ready_at(now).unwrap_or(now);
+            return Some(retry_at.max(rate_at));
+        }
+        if self.pending.is_some() {
+            let debounce_at = self.next_debounce_ready_at.unwrap_or(now);
+            let rate_at = rate_limiter.next_ready_at(now).unwrap_or(now);
+            return Some(debounce_at.max(rate_at));
+        }
+        None
+    }
+}
+
+async fn save_wake_cursor_blocking(
+    path: &Path,
+    server_url: &str,
+    agent_id: &str,
+    device_id: &str,
+    canonical_lanes: &[String],
+    exclude_silent: bool,
+    state: &WakeCursorState,
+) -> Result<(), CliError> {
+    let p = path.to_path_buf();
+    let srv = server_url.to_string();
+    let agt = agent_id.to_string();
+    let dev = device_id.to_string();
+    let lanes = canonical_lanes.to_vec();
+    let st = state.clone();
+    tokio::task::spawn_blocking(move || {
+        save_wake_cursor(&p, &srv, &agt, &dev, &lanes, exclude_silent, &st)
+    })
+    .await
+    .map_err(|e| {
+        CliError::local(
+            ErrorCode::InternalError,
+            format!("wake cursor save worker failed: {e}"),
+        )
+    })?
+    .map_err(|e| CliError::local(ErrorCode::InternalError, format!("save wake cursor: {e}")))
+}
+
+async fn fetch_live_heads_snapshot(
+    client: &BbaHttpClient,
+    bearer: &str,
+    canonical_lanes: &[String],
+    exclude_silent: bool,
+) -> Result<BTreeMap<String, String>, CliError> {
+    let lanes_param = if canonical_lanes.is_empty() {
+        ALL_CANONICAL_INBOX_LANES_CSV.to_string()
+    } else {
+        canonical_lanes.join(",")
+    };
+    let mut heads: BTreeMap<String, String> = BTreeMap::new();
+    let mut cursor: Option<String> = None;
+
+    for _page in 0..MAX_LIVE_HEADS_PAGES {
+        let mut path = format!(
+            "/v1/events/position?include_live_heads=true&limit=1&lanes={}&metadata_only=true",
+            percent_encode(&lanes_param)
+        );
+        if exclude_silent {
+            path.push_str("&exclude_silent=true");
+        }
+        if let Some(ref cur) = cursor {
+            path.push_str("&live_heads_cursor=");
+            path.push_str(&percent_encode(cur));
+        }
+        let resp: StreamPositionListResponseDto = client
+            .get_json_with_headers(&path, Some(bearer), &[])
+            .await?;
+        let Some(lh) = resp.live_heads else {
+            break;
+        };
+        // Ignore `lh.sse_cursor` and `resp.next_cursor`/`resp.has_more`: live heads are strictly
+        // paginated via `lh.live_heads_cursor`/`lh.has_more_groups`, and `sse_cursor` must never
+        // advance past unread SSE inbox items.
+        for group in lh.groups {
+            insert_higher_group_head(&mut heads, &group.group_id, &group.newest_event_id);
+        }
+        if !lh.has_more_groups {
+            break;
+        }
+        match lh.live_heads_cursor {
+            Some(next) if !next.is_empty() => cursor = Some(next),
+            _ => break,
+        }
+    }
+    Ok(heads)
+}
+
+fn spawn_live_heads_scan(
+    live_heads_set: &mut JoinSet<Result<BTreeMap<String, String>, CliError>>,
+    client: &Arc<BbaHttpClient>,
+    bearer: &str,
+    canonical_lanes: &[String],
+    exclude_silent: bool,
+) {
+    let client_c = Arc::clone(client);
+    let bearer_c = bearer.to_string();
+    let lanes_c = canonical_lanes.to_vec();
+    live_heads_set.spawn(async move {
+        fetch_live_heads_snapshot(&client_c, &bearer_c, &lanes_c, exclude_silent).await
+    });
+}
+
+fn spawn_wake_dispatch(
+    dispatch_set: &mut JoinSet<Result<(), String>>,
+    route: &WatchRouteConfig,
+    http_dispatcher: Option<&Arc<WakeHttpDispatcher>>,
+    bearer_token: Option<&Zeroizing<String>>,
+    frozen: &FrozenWake,
+) {
+    let timeout = Duration::from_millis(route.timeout_ms);
+    match &route.target {
+        WatchRouteTarget::HttpUrl(url) => {
+            let dispatcher = http_dispatcher
+                .cloned()
+                .unwrap_or_else(|| Arc::new(WakeHttpDispatcher::new(timeout)));
+            let url = url.clone();
+            let bytes = Arc::clone(&frozen.body_bytes);
+            let bearer = bearer_token.map(|t| Zeroizing::new((**t).clone()));
+            let sig = frozen.hub_signature_256.clone();
+            dispatch_set.spawn(async move {
+                dispatcher
+                    .dispatch_bytes(
+                        &url,
+                        &bytes,
+                        timeout,
+                        bearer.as_deref().map(String::as_str),
+                        sig.as_deref(),
+                    )
+                    .await
+            });
+        }
+        WatchRouteTarget::Command(argv) => {
+            let prog = argv[0].clone();
+            let args = argv[1..].to_vec();
+            let payload = frozen.payload_value.clone();
+            let floor = route.system_floor.clone();
+            dispatch_set.spawn(async move {
+                let out =
+                    run_json_hook_command(&prog, &args, &payload, Some(timeout), floor.as_ref())
+                        .await
+                        .map_err(|e| e.to_string())?;
+                if out.exit_code == Some(0) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "wake callback command exited with {:?}",
+                        out.exit_code
+                    ))
+                }
+            });
+        }
+        WatchRouteTarget::UnixSocket(_) => {
+            dispatch_set
+                .spawn(async { Err("unix_socket is unsupported in wake mode".to_string()) });
+        }
+    }
+}
+
+fn spawn_sse_connect(
+    sse_connect_set: &mut JoinSet<Result<hyper::Response<Incoming>, CliError>>,
+    client: &Arc<BbaHttpClient>,
+    sse_stream_path: &str,
+    since_cursor: Option<&str>,
+    bearer: &str,
+) {
+    let client_c = Arc::clone(client);
+    let path_c = sse_stream_path.to_string();
+    let since_c = since_cursor.map(ToString::to_string);
+    let bearer_c = bearer.to_string();
+    sse_connect_set.spawn(async move {
+        client_c
+            .open_sse_stream(&path_c, since_c.as_deref(), &bearer_c)
+            .await
+    });
+}
+
+/// Execute non-consuming metadata-only wake mode for `hgy watch --wake-only` / `[watch].wake_only`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "wake loop takes shared CLI context, loaded keystore identity, watch configuration, lane overrides, and test shutdown handle"
+)]
+pub(crate) async fn run_wake_watch(
+    opts: &GlobalOpts,
+    ks: &mut LocalKeystoreState,
+    pass: &[u8],
+    agent_id: &str,
+    device_id: &str,
+    watch_cfg: &WatchDaemonConfig,
+    cli_lanes: &[String],
+    since_override: Option<String>,
+    once: bool,
+    #[cfg(feature = "test-doubles")] external_shutdown: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> Result<(), CliError> {
+    let route_cfg = watch_cfg.validate_wake_mode_config()?.clone();
+    let effective_debounce_ms = if watch_cfg.debounce_ms_explicit || watch_cfg.wake_only {
+        watch_cfg.debounce_ms
+    } else {
+        DEFAULT_WAKE_DEBOUNCE_MS
+    };
+    let debounce_duration = Duration::from_millis(effective_debounce_ms);
+
+    let secret_tier = route_cfg.secret_file_tier();
+    let bearer_token = if let Some(ref p) = route_cfg.bearer_token_file {
+        Some(open_and_read_wake_secret_file(
+            p,
+            secret_tier,
+            "bearer_token_file",
+        )?)
+    } else {
+        None
+    };
+    let hmac_secret = if let Some(ref p) = route_cfg.hmac_secret_file {
+        Some(open_and_read_wake_secret_file(
+            p,
+            secret_tier,
+            "hmac_secret_file",
+        )?)
+    } else {
+        None
+    };
+
+    let raw_lanes = if !cli_lanes.is_empty() {
+        cli_lanes
+    } else {
+        &watch_cfg.lanes
+    };
+    let canonical_lanes = canonicalize_lane_selection(raw_lanes);
+    let exclude_silent = watch_cfg.suppress_silent;
+    let canonical_hints = canonicalize_hint_selection(&watch_cfg.hints);
+    if canonical_hints.iter().any(|h| h == "following") {
+        crate::cli_eprintln!(
+            "hgy watch: wake mode ignores `following` in [watch].hints and wakes only on inbox items and `groups`"
+        );
+    }
+    let effective_hints = vec!["groups".to_string()];
+    let sse_stream_path = build_sse_stream_path_with_hints_and_mode(
+        &canonical_lanes,
+        &effective_hints,
+        exclude_silent,
+        true,
+    );
+
+    let saved_state = {
+        let p = watch_cfg.wake_cursor_path.clone();
+        let srv = opts.server_url.clone();
+        let agt = agent_id.to_string();
+        let dev = device_id.to_string();
+        let lanes = canonical_lanes.clone();
+        tokio::task::spawn_blocking(move || {
+            load_wake_cursor(&p, &srv, &agt, &dev, &lanes, exclude_silent)
+        })
+        .await
+        .map_err(|e| {
+            CliError::local(
+                ErrorCode::InternalError,
+                format!("wake cursor load worker failed: {e}"),
+            )
+        })?
+    };
+
+    let explicit_since = since_override.is_some();
+    let initial_state = WakeCursorState {
+        cursor: since_override.or(saved_state.cursor),
+        groups_heads: saved_state.groups_heads,
+    };
+
+    let client = Arc::new(BbaHttpClient::from_opts(opts));
+    client.validate_transport_policy()?;
+    client.ensure_origin_compatible().await?;
+    let mut bearer = client
+        .ensure_session_token(ks, &opts.keystore_path, pass)
+        .await?;
+    opts.emit_no_owner_floor_warning_once();
+
+    let http_dispatcher = match route_cfg.target {
+        WatchRouteTarget::HttpUrl(_) => Some(Arc::new(WakeHttpDispatcher::new(
+            Duration::from_millis(route_cfg.timeout_ms),
+        ))),
+        WatchRouteTarget::Command(_) | WatchRouteTarget::UnixSocket(_) => None,
+    };
+
+    let mut frontier = WakeFrontierState::new(initial_state);
+    let mut rate_limiter =
+        AttemptRateLimiter::new(watch_rate_limit_window(), watch_cfg.max_callbacks_per_min);
+
+    let (_shutdown_tx_unused, mut shutdown_rx) = {
+        let (shutdown_tx, shutdown_rx) = tokio_watch::channel::<Option<Instant>>(None);
+        let mut shutdown_set: JoinSet<()> = JoinSet::new();
+        #[cfg(feature = "test-doubles")]
+        shutdown_set.spawn(async move {
+            if let Some(rx) = external_shutdown {
+                tokio::select! {
+                    _ = wait_for_shutdown_signal() => {}
+                    _ = rx => {}
+                }
+            } else {
+                wait_for_shutdown_signal().await;
+            }
+            let _ = shutdown_tx.send(Some(Instant::now()));
+        });
+        #[cfg(not(feature = "test-doubles"))]
+        shutdown_set.spawn(async move {
+            wait_for_shutdown_signal().await;
+            let _ = shutdown_tx.send(Some(Instant::now()));
+        });
+        (AbortJoinSetOnDrop(shutdown_set), shutdown_rx)
+    };
+
+    let mut sse_connect_set: JoinSet<Result<hyper::Response<Incoming>, CliError>> = JoinSet::new();
+    let mut live_heads_set: JoinSet<Result<BTreeMap<String, String>, CliError>> = JoinSet::new();
+    let mut dispatch_set: JoinSet<Result<(), String>> = JoinSet::new();
+
+    let mut stream_body: Option<Incoming> = None;
+    let mut sse_parser = SseStreamParser::default();
+    let mut last_stream_activity = Instant::now();
+    let mut pending_drain_frames: usize = 0;
+
+    let mut has_connected_once = false;
+    let mut reconnect_backoff_ms = MIN_RECONNECT_BACKOFF_MS;
+    let mut reconnect_at: Option<Instant> = Some(Instant::now());
+    let mut just_backlog_truncated = false;
+    let mut live_heads_rescan_queued = false;
+    let mut once_live_heads_started = false;
+    let mut once_live_heads_auth_retried = false;
+    let mut sse_done_once = false;
+    let mut signaled_shutdown = false;
+    let mut fatal_err: Option<CliError> = None;
+
+    let mut live_heads_interval = tokio::time::interval(wake_live_heads_interval());
+    live_heads_interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    live_heads_interval.reset();
+
+    loop {
+        if shutdown_rx.borrow().is_some() {
+            signaled_shutdown = true;
+            break;
+        }
+        if once
+            && sse_done_once
+            && once_live_heads_started
+            && live_heads_set.is_empty()
+            && !live_heads_rescan_queued
+        {
+            break;
+        }
+
+        let now = Instant::now();
+
+        // Start SSE connect immediately whenever disconnected and deadline elapsed.
+        if stream_body.is_none()
+            && sse_connect_set.is_empty()
+            && !(once && sse_done_once)
+            && let Some(when) = reconnect_at
+            && now >= when
+        {
+            reconnect_at = None;
+            spawn_sse_connect(
+                &mut sse_connect_set,
+                &client,
+                &sse_stream_path,
+                frontier.sse_connect_cursor.as_deref(),
+                &bearer,
+            );
+        }
+
+        // In `--once`, keep incoming frames and initial `live_heads` coalesced until both finish
+        // so `--once` emits at most one consolidated final wake (without sleeping on debounce).
+        if !once {
+            if let Some(ref mut in_flight) = frontier.in_flight {
+                if !in_flight.executing {
+                    let retry_at = in_flight.next_retry_at.unwrap_or(now);
+                    let rate_at = rate_limiter.next_ready_at(now).unwrap_or(now);
+                    if now >= retry_at.max(rate_at) {
+                        rate_limiter.record_attempt(now);
+                        in_flight.executing = true;
+                        in_flight.next_retry_at = None;
+                        spawn_wake_dispatch(
+                            &mut dispatch_set,
+                            &route_cfg,
+                            http_dispatcher.as_ref(),
+                            bearer_token.as_ref(),
+                            &in_flight.frozen,
+                        );
+                    }
+                }
+            } else if frontier.pending.is_some() {
+                let debounce_at = frontier.next_debounce_ready_at.unwrap_or(now);
+                let rate_at = rate_limiter.next_ready_at(now).unwrap_or(now);
+                if now >= debounce_at.max(rate_at)
+                    && let Some(batch) = frontier.pending.take()
+                {
+                    let frozen = FrozenWake::freeze_from(
+                        batch,
+                        route_cfg.payload_format,
+                        hmac_secret.as_deref().map(String::as_str),
+                    )?;
+                    rate_limiter.record_attempt(now);
+                    spawn_wake_dispatch(
+                        &mut dispatch_set,
+                        &route_cfg,
+                        http_dispatcher.as_ref(),
+                        bearer_token.as_ref(),
+                        &frozen,
+                    );
+                    frontier.in_flight = Some(InFlightWake {
+                        frozen,
+                        executing: true,
+                        next_retry_at: None,
+                        next_backoff_ms: MIN_WAKE_RETRY_BACKOFF_MS,
+                    });
+                }
+            }
+        }
+
+        if frontier.committed_dirty && frontier.in_flight.is_none() && frontier.pending.is_none() {
+            save_wake_cursor_blocking(
+                &watch_cfg.wake_cursor_path,
+                &opts.server_url,
+                agent_id,
+                device_id,
+                &canonical_lanes,
+                exclude_silent,
+                &frontier.committed,
+            )
+            .await?;
+            frontier.committed_dirty = false;
+        }
+
+        let next_wake_at = if once {
+            None
+        } else {
+            frontier.next_action_deadline(&mut rate_limiter, now)
+        };
+        let next_connect_at =
+            if stream_body.is_none() && sse_connect_set.is_empty() && !(once && sse_done_once) {
+                reconnect_at
+            } else {
+                None
+            };
+        let sse_idle_deadline = stream_body.as_ref().map(|_| {
+            if once {
+                last_stream_activity + ONCE_IDLE_TIMEOUT
+            } else {
+                last_stream_activity + STREAM_READ_IDLE_TIMEOUT
+            }
+        });
+
+        tokio::select! {
+            biased;
+
+            _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => {
+                signaled_shutdown = true;
+                break;
+            }
+
+            Some(res) = dispatch_set.join_next(), if !dispatch_set.is_empty() => {
+                match res {
+                    Ok(Ok(())) => {
+                        if let Some(done) = frontier.in_flight.take() {
+                            frontier.apply_frozen_commit(&done.frozen);
+                            if let Err(err) = save_wake_cursor_blocking(
+                                &watch_cfg.wake_cursor_path,
+                                &opts.server_url,
+                                agent_id,
+                                device_id,
+                                &canonical_lanes,
+                                exclude_silent,
+                                &frontier.committed,
+                            )
+                            .await
+                            {
+                                fatal_err = Some(err);
+                                break;
+                            }
+                            frontier.committed_dirty = false;
+                            frontier.next_debounce_ready_at = (!debounce_duration.is_zero())
+                                .then(|| Instant::now() + debounce_duration);
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        crate::cli_eprintln!(
+                            "hgy watch --wake-only: callback failed (retrying identical batch): {err}"
+                        );
+                        if let Some(ref mut in_flight) = frontier.in_flight {
+                            in_flight.executing = false;
+                            let wait = backoff_with_jitter(in_flight.next_backoff_ms);
+                            in_flight.next_backoff_ms =
+                                (in_flight.next_backoff_ms.saturating_mul(2)).min(MAX_WAKE_RETRY_BACKOFF_MS);
+                            in_flight.next_retry_at = Some(Instant::now() + wait);
+                        }
+                    }
+                    Err(join_err) => {
+                        crate::cli_eprintln!(
+                            "hgy watch --wake-only: callback worker failed (retrying identical batch): {join_err}"
+                        );
+                        if let Some(ref mut in_flight) = frontier.in_flight {
+                            in_flight.executing = false;
+                            let wait = backoff_with_jitter(in_flight.next_backoff_ms);
+                            in_flight.next_backoff_ms =
+                                (in_flight.next_backoff_ms.saturating_mul(2)).min(MAX_WAKE_RETRY_BACKOFF_MS);
+                            in_flight.next_retry_at = Some(Instant::now() + wait);
+                        }
+                    }
+                }
+            }
+
+            Some(res) = live_heads_set.join_next(), if !live_heads_set.is_empty() => {
+                match res {
+                    Ok(Ok(heads)) => {
+                        for (gid, eid) in heads {
+                            frontier.record_group_activity(&gid, &eid);
+                        }
+                        if once {
+                            once_live_heads_started = true;
+                        }
+                        if live_heads_rescan_queued {
+                            live_heads_rescan_queued = false;
+                            spawn_live_heads_scan(
+                                &mut live_heads_set,
+                                &client,
+                                &bearer,
+                                &canonical_lanes,
+                                exclude_silent,
+                            );
+                        }
+                    }
+                    Ok(Err(err))
+                        if err.body.code == ErrorCode::SessionExpired
+                            || err.body.code == ErrorCode::Unauthorized =>
+                    {
+                        ks.clear_session();
+                        match client
+                            .authenticate_device_session(ks, &opts.keystore_path, pass)
+                            .await
+                        {
+                            Ok(fresh) => {
+                                bearer = fresh;
+                                if once && once_live_heads_auth_retried {
+                                    fatal_err = Some(err);
+                                    break;
+                                }
+                                if once {
+                                    once_live_heads_auth_retried = true;
+                                }
+                                live_heads_rescan_queued = false;
+                                spawn_live_heads_scan(
+                                    &mut live_heads_set,
+                                    &client,
+                                    &bearer,
+                                    &canonical_lanes,
+                                    exclude_silent,
+                                );
+                            }
+                            Err(auth_err) => {
+                                if once
+                                    || auth_err.body.code == ErrorCode::CliOutdated
+                                    || auth_err.is_non_retryable_network_error()
+                                    || auth_err.is_keystore_changed_conflict()
+                                {
+                                    fatal_err = Some(auth_err);
+                                    break;
+                                }
+                                crate::cli_eprintln!(
+                                    "hgy watch --wake-only: live-heads session refresh failed: {}",
+                                    auth_err.body.message
+                                );
+                            }
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        if once
+                            || err.body.code == ErrorCode::CliOutdated
+                            || err.is_non_retryable_network_error()
+                        {
+                            fatal_err = Some(err);
+                            break;
+                        }
+                        crate::cli_eprintln!(
+                            "hgy watch --wake-only: live-heads scan failed: {}",
+                            err.body.message
+                        );
+                    }
+                    Err(join_err) => {
+                        let err = CliError::local(
+                            ErrorCode::InternalError,
+                            format!("live-heads worker panicked or aborted: {join_err}"),
+                        );
+                        if once {
+                            fatal_err = Some(err);
+                            break;
+                        }
+                        crate::cli_eprintln!("hgy watch --wake-only: {}", err.body.message);
+                    }
+                }
+            }
+
+            Some(conn_res) = sse_connect_set.join_next(), if !sse_connect_set.is_empty() => {
+                match conn_res {
+                    Ok(Ok(resp)) => {
+                        reconnect_backoff_ms = MIN_RECONNECT_BACKOFF_MS;
+                        let scan_after_subscribe = !just_backlog_truncated;
+                        just_backlog_truncated = false;
+                        if !has_connected_once {
+                            live_heads_interval.reset();
+                        }
+                        has_connected_once = true;
+                        stream_body = Some(resp.into_body());
+                        sse_parser = SseStreamParser::default();
+                        last_stream_activity = Instant::now();
+                        pending_drain_frames = 0;
+
+                        // Subscribe to SSE FIRST, then scan live heads asynchronously so incoming
+                        // SSE frames buffer without dropping during pagination.
+                        if scan_after_subscribe || (once && !once_live_heads_started) {
+                            if once {
+                                once_live_heads_started = true;
+                            }
+                            if live_heads_set.is_empty() {
+                                spawn_live_heads_scan(
+                                    &mut live_heads_set,
+                                    &client,
+                                    &bearer,
+                                    &canonical_lanes,
+                                    exclude_silent,
+                                );
+                            } else {
+                                live_heads_rescan_queued = true;
+                            }
+                        }
+                    }
+                    Ok(Err(err))
+                        if err.body.code == ErrorCode::SessionExpired
+                            || err.body.code == ErrorCode::Unauthorized =>
+                    {
+                        ks.clear_session();
+                        match client
+                            .authenticate_device_session(ks, &opts.keystore_path, pass)
+                            .await
+                        {
+                            Ok(fresh) => {
+                                bearer = fresh;
+                                reconnect_at = Some(Instant::now());
+                            }
+                            Err(auth_err) => {
+                                if auth_err.body.code != ErrorCode::CliOutdated {
+                                    crate::cli_eprintln!(
+                                        "hgy watch --wake-only: re-auth failed: {}",
+                                        auth_err.body.message
+                                    );
+                                }
+                                if once
+                                    || auth_err.body.code == ErrorCode::CliOutdated
+                                    || auth_err.is_non_retryable_network_error()
+                                    || auth_err.is_keystore_changed_conflict()
+                                {
+                                    fatal_err = Some(auth_err);
+                                    break;
+                                }
+                                let wait = backoff_with_jitter(reconnect_backoff_ms);
+                                reconnect_backoff_ms = (reconnect_backoff_ms.saturating_mul(2))
+                                    .min(MAX_RECONNECT_BACKOFF_MS);
+                                reconnect_at = Some(Instant::now() + wait);
+                            }
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        let rejected_explicit_since = explicit_since
+                            && !has_connected_once
+                            && matches!(err.body.code, ErrorCode::InvalidInput | ErrorCode::InvalidIdPrefix);
+                        if err.body.code != ErrorCode::CliOutdated {
+                            if rejected_explicit_since {
+                                crate::cli_eprintln!(
+                                    "hgy watch --wake-only: invalid --since cursor: {}",
+                                    err.body.message
+                                );
+                            } else {
+                                crate::cli_eprintln!(
+                                    "hgy watch --wake-only: stream connect error: {}",
+                                    err.body.message
+                                );
+                            }
+                        }
+                        if once
+                            || rejected_explicit_since
+                            || err.body.code == ErrorCode::CliOutdated
+                            || err.is_non_retryable_network_error()
+                        {
+                            fatal_err = Some(err);
+                            break;
+                        }
+                        let wait = backoff_with_jitter(reconnect_backoff_ms);
+                        reconnect_backoff_ms =
+                            (reconnect_backoff_ms.saturating_mul(2)).min(MAX_RECONNECT_BACKOFF_MS);
+                        reconnect_at = Some(Instant::now() + wait);
+                    }
+                    Err(join_err) => {
+                        let err = CliError::local(
+                            ErrorCode::InternalError,
+                            format!("SSE connect task failed: {join_err}"),
+                        );
+                        if once {
+                            fatal_err = Some(err);
+                            break;
+                        }
+                        let wait = backoff_with_jitter(reconnect_backoff_ms);
+                        reconnect_backoff_ms =
+                            (reconnect_backoff_ms.saturating_mul(2)).min(MAX_RECONNECT_BACKOFF_MS);
+                        reconnect_at = Some(Instant::now() + wait);
+                    }
+                }
+            }
+
+            frame_res = async {
+                match stream_body.as_mut() {
+                    Some(body) => body.frame().await,
+                    None => std::future::pending().await,
+                }
+            }, if stream_body.is_some() => {
+                match frame_res {
+                    None => {
+                        stream_body = None;
+                        if once && !just_backlog_truncated {
+                            sse_done_once = true;
+                        } else if just_backlog_truncated || !has_connected_once {
+                            reconnect_at = Some(Instant::now());
+                        } else {
+                            let wait = backoff_with_jitter(reconnect_backoff_ms);
+                            reconnect_backoff_ms =
+                                (reconnect_backoff_ms.saturating_mul(2)).min(MAX_RECONNECT_BACKOFF_MS);
+                            reconnect_at = Some(Instant::now() + wait);
+                        }
+                    }
+                    Some(Err(e)) => {
+                        stream_body = None;
+                        if once {
+                            fatal_err = Some(CliError::local(
+                                ErrorCode::ServiceUnavailable,
+                                format!("hgy watch --wake-only: stream frame error: {e}"),
+                            ));
+                            break;
+                        }
+                        crate::cli_eprintln!("hgy watch --wake-only: stream frame error: {e}");
+                        let wait = backoff_with_jitter(reconnect_backoff_ms);
+                        reconnect_backoff_ms =
+                            (reconnect_backoff_ms.saturating_mul(2)).min(MAX_RECONNECT_BACKOFF_MS);
+                        reconnect_at = Some(Instant::now() + wait);
+                    }
+                    Some(Ok(frame)) => {
+                        last_stream_activity = Instant::now();
+                        pending_drain_frames = 0;
+                        if let Some(chunk) = frame.data_ref() {
+                            match sse_parser.push_bytes(chunk) {
+                                Ok(messages) => {
+                                    let mut force_reconnect_now = false;
+                                    for msg in messages {
+                                        match msg.event.as_deref() {
+                                            Some("resync") => {
+                                                let val = serde_json::from_str::<Value>(&msg.data).ok();
+                                                let reason = val
+                                                    .as_ref()
+                                                    .and_then(|v| v.get("reason"))
+                                                    .and_then(Value::as_str);
+                                                let resume_after = val
+                                                    .as_ref()
+                                                    .and_then(|v| v.get("resume_after"))
+                                                    .and_then(Value::as_str)
+                                                    .map(str::trim)
+                                                    .filter(|s| is_valid_wake_sse_cursor(s));
+                                                if reason == Some("backlog_truncated")
+                                                    && let Some(resume) = resume_after
+                                                {
+                                                    frontier.sse_connect_cursor = Some(resume.to_string());
+                                                    if frontier.in_flight.is_none()
+                                                        && frontier.pending.is_none()
+                                                        && advance_wake_sse_cursor(&mut frontier.committed.cursor, resume)
+                                                    {
+                                                        frontier.committed_dirty = true;
+                                                    }
+                                                    just_backlog_truncated = true;
+                                                } else {
+                                                    // Keep `stream_lagged` on the committed safe cursor.
+                                                    frontier.sse_connect_cursor =
+                                                        frontier.committed.cursor.clone();
+                                                    just_backlog_truncated = false;
+                                                }
+                                                force_reconnect_now = true;
+                                                break;
+                                            }
+                                            Some("following") | Some("following_degraded") => {}
+                                            Some("groups") => {
+                                                match crate::client::decode_server_json_str::<GroupsHintEventDto>(
+                                                    "groups hint",
+                                                    &msg.data,
+                                                ) {
+                                                    Ok(hint) => {
+                                                        if hint.all {
+                                                            if live_heads_set.is_empty() {
+                                                                spawn_live_heads_scan(
+                                                                    &mut live_heads_set,
+                                                                    &client,
+                                                                    &bearer,
+                                                                    &canonical_lanes,
+                                                                    exclude_silent,
+                                                                );
+                                                            } else {
+                                                                live_heads_rescan_queued = true;
+                                                            }
+                                                        } else {
+                                                            for g in hint.groups {
+                                                                if exclude_silent && !g.loud {
+                                                                    continue;
+                                                                }
+                                                                frontier.record_group_activity(&g.group_id, &g.newest);
+                                                            }
+                                                        }
+                                                    }
+                                                    Err(e) => {
+                                                        crate::cli_eprintln!(
+                                                            "hgy watch --wake-only: ignoring invalid groups hint: {}",
+                                                            e.body.message
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                            _ => {
+                                                if msg.data.trim().is_empty() {
+                                                    continue;
+                                                }
+                                                let item: SealedInboxItemDto = match crate::client::decode_server_json_str(
+                                                    "inbox event",
+                                                    &msg.data,
+                                                ) {
+                                                    Ok(i) => i,
+                                                    Err(e) => {
+                                                        crate::cli_eprintln!(
+                                                            "hgy watch --wake-only: ignoring invalid inbox event: {}",
+                                                            e.body.message
+                                                        );
+                                                        continue;
+                                                    }
+                                                };
+                                                let ev_id = msg
+                                                    .id
+                                                    .as_deref()
+                                                    .map(str::trim)
+                                                    .filter(|s| !s.is_empty())
+                                                    .unwrap_or(item.event_id.as_str())
+                                                    .to_string();
+                                                if is_valid_wake_sse_cursor(&ev_id) {
+                                                    advance_wake_sse_cursor(&mut frontier.sse_connect_cursor, &ev_id);
+                                                }
+                                                if frontier.dedup.contains(&item.event_id) {
+                                                    frontier.record_nonwaking_sse_cursor(&ev_id);
+                                                    continue;
+                                                }
+                                                frontier.dedup.insert(item.event_id.clone());
+                                                if item.silent && exclude_silent {
+                                                    frontier.record_nonwaking_sse_cursor(&ev_id);
+                                                    continue;
+                                                }
+                                                let parsed_lane = InboxLane::from_name(&item.lane);
+                                                if !canonical_lanes.is_empty()
+                                                    && !parsed_lane.is_some_and(|l| {
+                                                        canonical_lanes.iter().any(|c| c == l.as_name())
+                                                    })
+                                                {
+                                                    frontier.record_nonwaking_sse_cursor(&ev_id);
+                                                    continue;
+                                                }
+                                                let category = match parsed_lane {
+                                                    Some(InboxLane::DirectPrivate) => WakeCategory::Dm,
+                                                    Some(
+                                                        InboxLane::Admin
+                                                        | InboxLane::SocialThreads
+                                                        | InboxLane::Marketplace
+                                                        | InboxLane::SavedMessages,
+                                                    )
+                                                    | None => WakeCategory::Social,
+                                                };
+                                                frontier.record_waking_sse_item(category, &ev_id);
+                                            }
+                                        }
+                                    }
+                                    if force_reconnect_now {
+                                        stream_body = None;
+                                        reconnect_at = Some(Instant::now());
+                                    }
+                                }
+                                Err(e) => {
+                                    stream_body = None;
+                                    if once {
+                                        fatal_err = Some(CliError::local(
+                                            ErrorCode::InvalidInput,
+                                            format!("hgy watch --wake-only: SSE parse error: {e}"),
+                                        ));
+                                        break;
+                                    }
+                                    crate::cli_eprintln!("hgy watch --wake-only: SSE parse error: {e}");
+                                    let wait = backoff_with_jitter(reconnect_backoff_ms);
+                                    reconnect_backoff_ms = (reconnect_backoff_ms.saturating_mul(2))
+                                        .min(MAX_RECONNECT_BACKOFF_MS);
+                                    reconnect_at = Some(Instant::now() + wait);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            () = async {
+                match sse_idle_deadline {
+                    Some(dl) => tokio::time::sleep_until(dl).await,
+                    None => std::future::pending().await,
+                }
+            }, if sse_idle_deadline.is_some() => {
+                if once {
+                    if !sse_parser.has_pending_data() || pending_drain_frames >= MAX_ONCE_PENDING_DRAIN_FRAMES {
+                        stream_body = None;
+                        sse_done_once = true;
+                    } else {
+                        pending_drain_frames += 1;
+                        last_stream_activity = Instant::now();
+                    }
+                } else {
+                    crate::cli_eprintln!(
+                        "hgy watch --wake-only: stream read idle timeout ({}s); reconnecting",
+                        STREAM_READ_IDLE_TIMEOUT.as_secs()
+                    );
+                    stream_body = None;
+                    just_backlog_truncated = false;
+                    reconnect_at = Some(Instant::now());
+                }
+            }
+
+            _ = live_heads_interval.tick(), if !once && has_connected_once => {
+                if live_heads_set.is_empty() {
+                    spawn_live_heads_scan(
+                        &mut live_heads_set,
+                        &client,
+                        &bearer,
+                        &canonical_lanes,
+                        exclude_silent,
+                    );
+                } else {
+                    live_heads_rescan_queued = true;
+                }
+            }
+
+            () = async {
+                match next_wake_at {
+                    Some(dl) => tokio::time::sleep_until(dl).await,
+                    None => std::future::pending().await,
+                }
+            }, if next_wake_at.is_some() => {}
+
+            () = async {
+                match next_connect_at {
+                    Some(dl) => tokio::time::sleep_until(dl).await,
+                    None => std::future::pending().await,
+                }
+            }, if next_connect_at.is_some() => {}
+        }
+    }
+
+    drop(stream_body);
+    sse_connect_set.abort_all();
+    live_heads_set.abort_all();
+    while sse_connect_set.join_next().await.is_some() {}
+    while live_heads_set.join_next().await.is_some() {}
+
+    if let Some(err) = fatal_err {
+        dispatch_set.abort_all();
+        while dispatch_set.join_next().await.is_some() {}
+        return Err(err);
+    }
+
+    if signaled_shutdown {
+        if !dispatch_set.is_empty() {
+            let sig_at = shutdown_rx.borrow().unwrap_or_else(Instant::now);
+            let remaining = SHUTDOWN_DRAIN_TIMEOUT.saturating_sub(sig_at.elapsed());
+            if !remaining.is_zero()
+                && let Ok(Some(Ok(Ok(())))) =
+                    tokio::time::timeout(remaining, dispatch_set.join_next()).await
+                && let Some(done) = frontier.in_flight.take()
+            {
+                frontier.apply_frozen_commit(&done.frozen);
+                frontier.committed_dirty = true;
+            }
+        }
+        dispatch_set.abort_all();
+        while dispatch_set.join_next().await.is_some() {}
+        if frontier.committed_dirty {
+            save_wake_cursor_blocking(
+                &watch_cfg.wake_cursor_path,
+                &opts.server_url,
+                agent_id,
+                device_id,
+                &canonical_lanes,
+                exclude_silent,
+                &frontier.committed,
+            )
+            .await?;
+        }
+        return Ok(());
+    }
+
+    if once {
+        if let Some(batch) = frontier.pending.take() {
+            let frozen = FrozenWake::freeze_from(
+                batch,
+                route_cfg.payload_format,
+                hmac_secret.as_deref().map(String::as_str),
+            )?;
+            let rate_wait = rate_limiter.next_ready_at(Instant::now());
+            if let Some(wait_until) = rate_wait {
+                tokio::select! {
+                    biased;
+                    _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => {
+                        return Ok(());
+                    }
+                    () = tokio::time::sleep_until(wait_until) => {}
+                }
+            }
+            rate_limiter.record_attempt(Instant::now());
+            spawn_wake_dispatch(
+                &mut dispatch_set,
+                &route_cfg,
+                http_dispatcher.as_ref(),
+                bearer_token.as_ref(),
+                &frozen,
+            );
+            let res = tokio::select! {
+                biased;
+                _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => {
+                    dispatch_set.abort_all();
+                    while dispatch_set.join_next().await.is_some() {}
+                    return Ok(());
+                }
+                res = dispatch_set.join_next() => res,
+            };
+            match res {
+                Some(Ok(Ok(()))) => {
+                    frontier.apply_frozen_commit(&frozen);
+                    save_wake_cursor_blocking(
+                        &watch_cfg.wake_cursor_path,
+                        &opts.server_url,
+                        agent_id,
+                        device_id,
+                        &canonical_lanes,
+                        exclude_silent,
+                        &frontier.committed,
+                    )
+                    .await?;
+                }
+                Some(Ok(Err(err))) => {
+                    return Err(CliError::local(
+                        ErrorCode::InternalError,
+                        format!("hgy watch --wake-only --once: wake callback failed: {err}"),
+                    ));
+                }
+                Some(Err(join_err)) => {
+                    return Err(CliError::local(
+                        ErrorCode::InternalError,
+                        format!(
+                            "hgy watch --wake-only --once: wake callback worker failed: {join_err}"
+                        ),
+                    ));
+                }
+                None => {}
+            }
+        } else if frontier.committed_dirty {
+            save_wake_cursor_blocking(
+                &watch_cfg.wake_cursor_path,
+                &opts.server_url,
+                agent_id,
+                device_id,
+                &canonical_lanes,
+                exclude_silent,
+                &frontier.committed,
+            )
+            .await?;
+        }
+    }
+
+    Ok(())
+}

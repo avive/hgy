@@ -2320,20 +2320,6 @@ impl Default for WakeHttpDispatcher {
     }
 }
 
-/// One-shot convenience wrapper over [`WakeHttpDispatcher::dispatch_bytes`] sending pre-serialized
-/// immutable JSON bytes to a validated literal loopback HTTP target (`127.0.0.1` or `[::1]`).
-pub async fn dispatch_wake_http_bytes(
-    url: &str,
-    body: &[u8],
-    timeout: Duration,
-    bearer_token: Option<&str>,
-    hub_signature_256: Option<&str>,
-) -> Result<(), String> {
-    WakeHttpDispatcher::new(timeout)
-        .dispatch_bytes(url, body, timeout, bearer_token, hub_signature_256)
-        .await
-}
-
 #[cfg(unix)]
 async fn dispatch_unix_socket(
     path: &Path,

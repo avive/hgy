@@ -6656,6 +6656,14 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
     } else {
         load_hooks_config_for_read_opts(opts)?
     };
+    if run_hooks
+        && let Some(ref cfg) = hooks_cfg_opt
+        && cfg.uses_wake_only_routes()
+    {
+        return Err(bad_input(
+            "`hgy inbox --run-hooks` cannot run when hooks.toml configures wake-only mode (`[watch].wake_only` or wake-only route options `bearer_token_file`, `hmac_secret_file`, or content-free `payload_format`); run `hgy watch --wake-only` instead, or run `hgy inbox --unread` without `--run-hooks`",
+        ));
+    }
     let post_decrypt_cfg = hooks_cfg_opt.as_ref().and_then(|c| c.post_decrypt.as_ref());
 
     let pass = require_passphrase(opts)?;

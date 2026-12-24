@@ -2,7 +2,9 @@
 //! and shared `[watch.routes.*]` dispatch pipeline for `hgy inbox --run-hooks`.
 
 use crate::client::{BbaHttpClient, CliError, percent_encode};
-use crate::hooks_config::{AvailabilityHeartbeatConfig, HooksConfig, WatchDaemonConfig};
+use crate::hooks_config::{
+    AvailabilityHeartbeatConfig, HooksConfig, WatchDaemonConfig, WatchPayloadFormat,
+};
 use crate::hooks_runtime::load_hooks_config_for_opts;
 use crate::hooks_runtime::{
     WatchDlqAppendOutcome, WatchDlqEntry, acquire_dlq_replay_lock, append_watch_dlq_entry,
@@ -46,13 +48,13 @@ use tokio::time::Instant;
 use zeroize::Zeroizing;
 
 const MAX_WATCH_PENDING_QUEUE: usize = 256;
-const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
-const ONCE_IDLE_TIMEOUT: Duration = Duration::from_millis(350);
+pub(crate) const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const ONCE_IDLE_TIMEOUT: Duration = Duration::from_millis(350);
 /// Steady-state SSE read-idle timeout (server emits keepalive comments every ~15s) so half-open
 /// TCP sockets are detected and reconnected with `Last-Event-ID`.
-const STREAM_READ_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
-const MIN_RECONNECT_BACKOFF_MS: u64 = 1_000;
-const MAX_RECONNECT_BACKOFF_MS: u64 = 30_000;
+pub(crate) const STREAM_READ_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
+pub(crate) const MIN_RECONNECT_BACKOFF_MS: u64 = 1_000;
+pub(crate) const MAX_RECONNECT_BACKOFF_MS: u64 = 30_000;
 const WATCH_LOCK_WAIT: Duration = Duration::from_millis(500);
 
 struct SharedWatchLockGuard {
@@ -466,12 +468,12 @@ fn dlq_entry_for_suppressed_recovery_fallback(
     }
 }
 
-fn backoff_with_jitter(base_ms: u64) -> Duration {
+pub(crate) fn backoff_with_jitter(base_ms: u64) -> Duration {
     let jitter = random_bytes::<1>().map(|b| u64::from(b[0])).unwrap_or(0);
     Duration::from_millis(base_ms.saturating_add(jitter))
 }
 
-async fn wait_for_shutdown_signal() {
+pub(crate) async fn wait_for_shutdown_signal() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
@@ -486,7 +488,7 @@ async fn wait_for_shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
-async fn wait_for_shutdown_signal_value(
+pub(crate) async fn wait_for_shutdown_signal_value(
     rx: &mut tokio_watch::Receiver<Option<Instant>>,
 ) -> Instant {
     loop {
@@ -507,7 +509,7 @@ async fn wait_for_stop_flag(rx: &mut tokio_watch::Receiver<bool>) {
     }
 }
 
-struct AbortJoinSetOnDrop(JoinSet<()>);
+pub(crate) struct AbortJoinSetOnDrop(pub(crate) JoinSet<()>);
 
 impl Drop for AbortJoinSetOnDrop {
     fn drop(&mut self) {
@@ -670,6 +672,17 @@ async fn run_inbox_hooks_for_items_inner(
     pass: &[u8],
     server_clock: Option<crate::client::ServerClockAnchor>,
 ) -> Result<(usize, usize), CliError> {
+    if watch_cfg.wake_only
+        || watch_cfg.routes.values().any(|r| {
+            r.bearer_token_file.is_some()
+                || r.hmac_secret_file.is_some()
+                || r.payload_format != WatchPayloadFormat::Raw
+        })
+    {
+        return Err(bad_input(
+            "`hgy inbox --run-hooks` cannot run when hooks.toml configures wake-only mode (`[watch].wake_only` or wake-only route options)",
+        ));
+    }
     let sem = Arc::new(Semaphore::new(watch_cfg.max_concurrent_callbacks));
     let (coalesce_stop_tx, coalesce_stop_rx) = tokio::sync::watch::channel(false);
     let mut coalesce_hb: JoinSet<()> = JoinSet::new();
@@ -3353,7 +3366,7 @@ async fn execute_heartbeat_pass(
     terminal_network_error
 }
 
-/// Entrypoint for `hgy watch [--hooks-config <p>] [--lane <l>]... [--since <c>] [--once] [--stdout] [--replay-dlq]`.
+/// Entrypoint for `hgy watch [--hooks-config <p>] [--lane <l>]... [--since <c>] [--once] [--stdout] [--replay-dlq] [--wake-only]`.
 pub async fn cmd_watch(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
     cmd_watch_inner(
         opts,
@@ -3392,6 +3405,7 @@ async fn cmd_watch_inner(
     let mut once = false;
     let mut force_stdout = false;
     let mut replay_dlq = false;
+    let mut wake_only = false;
     let mut no_filter = false;
 
     while let Some(arg) = parser.next().map_err(parse_arg_err)? {
@@ -3423,6 +3437,7 @@ async fn cmd_watch_inner(
             Long("once") => once = true,
             Long("stdout") => force_stdout = true,
             Long("replay-dlq") => replay_dlq = true,
+            Long("wake-only") => wake_only = true,
             Long("no-filter") => no_filter = true,
             other => return Err(crate::unexpected_arg_err("watch", other)),
         }
@@ -3434,6 +3449,20 @@ async fn cmd_watch_inner(
     };
 
     let hooks_cfg_opt = load_hooks_config_for_opts(opts)?;
+    let is_wake_mode = wake_only || hooks_cfg_opt.as_ref().is_some_and(|c| c.watch.wake_only);
+    if replay_dlq && is_wake_mode {
+        return Err(bad_input(
+            "`hgy watch --wake-only` cannot be combined with `--replay-dlq` (wake mode writes no dead-letter queue)",
+        ));
+    }
+    if is_wake_mode {
+        let cfg = hooks_cfg_opt.as_ref().ok_or_else(|| {
+            bad_input(
+                "wake mode requires `[watch.routes.default]` in hooks.toml (`http_url` on 127.0.0.1 / [::1], or `command`)",
+            )
+        })?;
+        cfg.watch.validate_wake_mode_config()?;
+    }
 
     // Always load the selected keystore BEFORE replaying any DLQ or connecting to SSE so DLQ
     // replay is strictly bound to this keystore's `(server_url, agent_id, device_id)`.
@@ -3450,6 +3479,28 @@ async fn cmd_watch_inner(
         .ok_or_else(|| keystore_err("missing device_id in keystore"))?;
 
     let _watch_lock = acquire_shared_watch_lock(&opts.keystore_path).await?;
+
+    if is_wake_mode {
+        let cfg = hooks_cfg_opt.ok_or_else(|| {
+            bad_input(
+                "wake mode requires `[watch.routes.default]` in hooks.toml (`http_url` on 127.0.0.1 / [::1], or `command`)",
+            )
+        })?;
+        return crate::watch_wake::run_wake_watch(
+            opts,
+            &mut ks,
+            &pass,
+            &agent_id,
+            &device_id,
+            &cfg.watch,
+            &cli_lanes,
+            since_override,
+            once,
+            #[cfg(feature = "test-doubles")]
+            external_shutdown,
+        )
+        .await;
+    }
 
     if replay_dlq {
         let cfg = hooks_cfg_opt.ok_or_else(|| {

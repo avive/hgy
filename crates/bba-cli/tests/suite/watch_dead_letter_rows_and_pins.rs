@@ -431,12 +431,10 @@ async fn unix_socket_callback_error_keeps_only_the_status() {
             let _ = stream.write_all(reply.as_bytes()).await;
         }
     });
-    let route = WatchRouteConfig {
-        target: WatchRouteTarget::UnixSocket(sock.clone()),
-        timeout_ms: 5_000,
-        system_floor_loaded: false,
-        system_floor: None,
-    };
+    let route = WatchRouteConfig::with_target_and_timeout(
+        WatchRouteTarget::UnixSocket(sock.clone()),
+        5_000,
+    );
     let payload = serde_json::json!({"event_id": "evt_0000000000001", "fenced_body": "x"});
     let with_status = bba_cli::dispatch_watch_route(&route, &payload)
         .await

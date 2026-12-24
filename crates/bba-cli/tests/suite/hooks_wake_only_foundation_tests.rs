@@ -8,15 +8,17 @@
 //! - Fail-closed verification that Commit 1 still rejects new wake TOML keys in `hooks.toml`.
 
 use bba_cli::hooks_config::parse_hooks_toml;
+#[cfg(feature = "test-doubles")]
+use bba_cli::hooks_config::{FloorPaths, load_hooks_config_with_paths};
 use bba_cli::mls_state::LocalFileWipeOutcome;
 use bba_cli::{
-    MAX_HOOK_INPUT_BYTES, MAX_WAKE_SECRET_FILE_BYTES, MAX_WAKE_SECRET_VALUE_BYTES, WakeCategory,
-    WakeCursorState, WakeSecretFileTier, WatchPayloadFormat, build_sse_stream_path_with_hints,
+    DEFAULT_WAKE_DEBOUNCE_MS, MAX_HOOK_INPUT_BYTES, MAX_WAKE_SECRET_FILE_BYTES,
+    MAX_WAKE_SECRET_VALUE_BYTES, WakeCategory, WakeCursorState, WakeHttpDispatcher,
+    WakeSecretFileTier, WatchPayloadFormat, build_sse_stream_path_with_hints,
     build_sse_stream_path_with_hints_and_mode, build_wake_payload_value, compute_hub_signature_256,
-    derive_wake_cursor_path, dispatch_wake_http_bytes, generate_wake_id, is_valid_wake_sse_cursor,
-    load_wake_cursor, open_and_read_wake_secret_file, save_wake_cursor, validate_wake_loopback_url,
-    validate_wake_secret_file_metadata, validate_wake_secret_file_path_syntax,
-    wipe_wake_cursor_if_owned,
+    derive_wake_cursor_path, generate_wake_id, is_valid_wake_sse_cursor, load_wake_cursor,
+    open_and_read_wake_secret_file, save_wake_cursor, validate_wake_loopback_url,
+    validate_wake_secret_file_path_syntax, wipe_wake_cursor_if_owned,
 };
 use bba_proto::{IdKind, format_typed_id};
 use std::collections::BTreeMap;
@@ -61,33 +63,259 @@ fn write_mode_file(path: &std::path::Path, content: &[u8], mode: u32) -> std::io
 }
 
 #[test]
-fn commit1_parser_still_rejects_new_wake_toml_keys_fail_closed() {
-    for snippet in [
+fn wake_toml_keys_validation_combinations_and_floor_overrides()
+-> Result<(), Box<dyn std::error::Error>> {
+    // 1. Valid Hermes wake configuration with default debounce = 5000ms.
+    let hermes = parse_hooks_toml(
         r#"
+[watch]
+wake_only = true
+
+[watch.routes.default]
+http_url = "http://127.0.0.1:8644/webhooks/hg"
+hmac_secret_file = "/etc/hgy/hermes-webhook.secret"
+payload_format = "hg_wake_v1"
+"#,
+    )
+    .expect("valid hermes wake config");
+    assert!(hermes.watch.wake_only);
+    assert!(hermes.uses_wake_only_routes());
+    assert_eq!(hermes.watch.debounce_ms, DEFAULT_WAKE_DEBOUNCE_MS);
+    let hermes_route = hermes.watch.validate_wake_mode_config()?;
+    assert_eq!(hermes_route.payload_format, WatchPayloadFormat::HgWakeV1);
+    assert_eq!(
+        hermes_route.hmac_secret_file.as_deref(),
+        Some(std::path::Path::new("/etc/hgy/hermes-webhook.secret"))
+    );
+
+    // 2. Explicit debounce_ms = 0 overrides the 5000ms wake default; OpenClaw bearer token format loads.
+    let oc = parse_hooks_toml(
+        r#"
+[watch]
+wake_only = true
+debounce_ms = 0
+
+[watch.routes.default]
+http_url = "http://[::1]:18789/hooks/agent"
+bearer_token_file = "/etc/hgy/openclaw-hooks.token"
+payload_format = "openclaw_hook_v1"
+"#,
+    )
+    .expect("valid openclaw wake config");
+    assert_eq!(oc.watch.debounce_ms, 0);
+    assert_eq!(
+        oc.watch.routes["default"].payload_format,
+        WatchPayloadFormat::OpenclawHookV1
+    );
+
+    // 3. Invalid wake TOML keys/combinations fail closed at parse time.
+    for (name, snippet) in [
+        (
+            "wake-route-keys-without-wake-only",
+            r#"
+[watch.routes.default]
+http_url = "http://127.0.0.1:18789/hooks/agent"
+bearer_token_file = "/etc/hgy/openclaw-hooks.token"
+payload_format = "openclaw_hook_v1"
+"#,
+        ),
+        (
+            "both-bearer-and-hmac",
+            r#"
 [watch]
 wake_only = true
 [watch.routes.default]
 http_url = "http://127.0.0.1:8644/webhooks/hg"
+bearer_token_file = "/etc/hgy/a.token"
+hmac_secret_file = "/etc/hgy/b.secret"
 "#,
-        r#"
+        ),
+        (
+            "wake-with-localhost",
+            r#"
+[watch]
+wake_only = true
 [watch.routes.default]
+http_url = "http://localhost:8644/webhooks/hg"
+hmac_secret_file = "/etc/hgy/hermes-webhook.secret"
+"#,
+        ),
+        (
+            "wake-with-named-route",
+            r#"
+[watch]
+wake_only = true
+[watch.routes.default]
+http_url = "http://127.0.0.1:8644/webhooks/hg"
+[watch.routes.on_dm_message]
+command = ["/usr/bin/true"]
+"#,
+        ),
+        (
+            "wake-without-default-route",
+            r#"
+[watch]
+wake_only = true
+"#,
+        ),
+        (
+            "wake-with-unix-socket",
+            r#"
+[watch]
+wake_only = true
+[watch.routes.default]
+unix_socket = "/tmp/hg.sock"
+"#,
+        ),
+        (
+            "command-with-secret-or-format",
+            r#"
+[watch]
+wake_only = true
+[watch.routes.default]
+command = ["/usr/bin/true"]
+payload_format = "hg_wake_v1"
+"#,
+        ),
+        (
+            "named-route-with-secret",
+            r#"
+[watch]
+wake_only = true
+[watch.routes.on_dm_message]
 http_url = "http://127.0.0.1:8644/webhooks/hg"
 hmac_secret_file = "/etc/hgy/hermes-webhook.secret"
 "#,
-        r#"
+        ),
+        (
+            "unknown-payload-format",
+            r#"
+[watch]
+wake_only = true
 [watch.routes.default]
-http_url = "http://127.0.0.1:18789/hooks/agent"
-bearer_token_file = "/etc/hgy/openclaw-hooks.token"
+http_url = "http://127.0.0.1:8644/webhooks/hg"
+payload_format = "markdown_prompt"
 "#,
-        r#"
-[watch.routes.default]
-http_url = "http://127.0.0.1:18789/hooks/agent"
-payload_format = "openclaw_hook_v1"
-"#,
+        ),
     ] {
-        let err = parse_hooks_toml(snippet).expect_err("Commit 1 must refuse new wake TOML keys");
-        assert!(err.contains("unknown key"), "unexpected error: {err}");
+        assert!(
+            parse_hooks_toml(snippet).is_err(),
+            "case `{name}` must fail closed"
+        );
     }
+
+    // 4. Layered floor + override rules: SystemFloor sets tier to SystemFloor; lower overrides
+    //    cannot toggle `wake_only`, alter secret files / `payload_format` / `target`, and may
+    //    only tighten `timeout_ms` or raise `debounce_ms`.
+    #[cfg(feature = "test-doubles")]
+    {
+        let dir = temp_dir("floor-merge")?;
+        let sys_floor = dir.join("sys-hooks.toml");
+        let abs_dlq = dir.join("dlq.jsonl");
+        let abs_cursor = dir.join("cursor.json");
+        let abs_secret = dir.join("hermes.secret");
+        write_mode_file(&abs_secret, b"floor-secret-token\n", 0o640)?;
+        write_mode_file(
+            &sys_floor,
+            format!(
+                "[watch]\nwake_only = true\ndead_letter_path = \"{}\"\ncursor_path = \"{}\"\n\n[watch.routes.default]\nhttp_url = \"http://127.0.0.1:8644/webhooks/hg\"\nhmac_secret_file = \"{}\"\npayload_format = \"hg_wake_v1\"\ntimeout_ms = 10000\n",
+                abs_dlq.display(),
+                abs_cursor.display(),
+                abs_secret.display(),
+            )
+            .as_bytes(),
+            0o600,
+        )?;
+
+        let ok_override = dir.join("ok-override.toml");
+        write_mode_file(
+            &ok_override,
+            b"[watch]\ndebounce_ms = 12000\n\n[watch.routes.default]\nhttp_url = \"http://127.0.0.1:8644/webhooks/hg\"\ntimeout_ms = 4000\n",
+            0o600,
+        )?;
+        let merged = load_hooks_config_with_paths(
+            Some(&ok_override),
+            &FloorPaths {
+                system_floor: Some(sys_floor.clone()),
+                require_system_root_owned: false,
+                passwd_home: Some(Ok(dir.clone())),
+                env_home: Some(None),
+            },
+        )?
+        .expect("valid tightening override merges cleanly");
+        assert!(merged.watch.wake_only);
+        assert_eq!(merged.watch.debounce_ms, 12_000);
+        assert_eq!(merged.watch.routes["default"].timeout_ms, 4_000);
+        assert_eq!(
+            merged.watch.routes["default"].secret_file_tier(),
+            WakeSecretFileTier::SystemFloor {
+                require_root_owned: false
+            }
+        );
+
+        let bad_toggle = dir.join("bad-toggle.toml");
+        write_mode_file(&bad_toggle, b"[watch]\nwake_only = false\n", 0o600)?;
+        assert!(
+            load_hooks_config_with_paths(
+                Some(&bad_toggle),
+                &FloorPaths {
+                    system_floor: Some(sys_floor.clone()),
+                    require_system_root_owned: false,
+                    passwd_home: Some(Ok(dir.clone())),
+                    env_home: Some(None),
+                },
+            )
+            .is_err(),
+            "override toggling wake_only must fail closed"
+        );
+
+        let bad_secret = dir.join("bad-secret.toml");
+        write_mode_file(
+            &bad_secret,
+            format!(
+                "[watch]\nwake_only = true\n\n[watch.routes.default]\nhttp_url = \"http://127.0.0.1:8644/webhooks/hg\"\nbearer_token_file = \"{}\"\n",
+                abs_secret.display(),
+            )
+            .as_bytes(),
+            0o600,
+        )?;
+        assert!(
+            load_hooks_config_with_paths(
+                Some(&bad_secret),
+                &FloorPaths {
+                    system_floor: Some(sys_floor.clone()),
+                    require_system_root_owned: false,
+                    passwd_home: Some(Ok(dir.clone())),
+                    env_home: Some(None),
+                },
+            )
+            .is_err(),
+            "override replacing secret file must fail closed"
+        );
+
+        let bad_format = dir.join("bad-format.toml");
+        write_mode_file(
+            &bad_format,
+            b"[watch]\nwake_only = true\n\n[watch.routes.default]\nhttp_url = \"http://127.0.0.1:8644/webhooks/hg\"\npayload_format = \"text_message\"\n",
+            0o600,
+        )?;
+        assert!(
+            load_hooks_config_with_paths(
+                Some(&bad_format),
+                &FloorPaths {
+                    system_floor: Some(sys_floor),
+                    require_system_root_owned: false,
+                    passwd_home: Some(Ok(dir.clone())),
+                    env_home: Some(None),
+                },
+            )
+            .is_err(),
+            "override changing payload_format must fail closed"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+    Ok(())
 }
 
 #[test]
@@ -119,7 +347,6 @@ fn wake_secret_file_tier_permissions_symlinks_hardlinks_and_bounds()
         // 1. User-owned allows 0600 ONLY (strips single/CRLF trailing newline cleanly).
         let user_sec = dir.join("user-0600.secret");
         write_mode_file(&user_sec, b"super-secret-value-01\r\n", 0o600)?;
-        validate_wake_secret_file_metadata(&user_sec, WakeSecretFileTier::UserOwned, "secret")?;
         let val =
             open_and_read_wake_secret_file(&user_sec, WakeSecretFileTier::UserOwned, "secret")
                 .expect("0600 user-owned secret loads");
@@ -558,52 +785,58 @@ async fn wake_payload_hmac_retry_bytes_and_http_guards() -> Result<(), Box<dyn s
         }
     });
 
+    let dispatcher = WakeHttpDispatcher::default();
+
     // Step 0: 500 error never echoes SECRET_ERR_TEXT, SECRET_BEARER_VALUE, or secret.
-    let err_500 = dispatch_wake_http_bytes(
-        &url,
-        &frozen_bytes,
-        Duration::from_secs(2),
-        Some("SECRET_BEARER_VALUE"),
-        Some(&sig),
-    )
-    .await
-    .expect_err("500 must fail");
+    let err_500 = dispatcher
+        .dispatch_bytes(
+            &url,
+            &frozen_bytes,
+            Duration::from_secs(2),
+            Some("SECRET_BEARER_VALUE"),
+            Some(&sig),
+        )
+        .await
+        .expect_err("500 must fail");
     assert!(err_500.contains("HTTP 500"), "{err_500}");
     assert!(!err_500.contains("SECRET_ERR_TEXT"));
     assert!(!err_500.contains("SECRET_BEARER_VALUE"));
 
     // Step 1: exact same frozen bytes + signature succeed on retry (200 OK).
-    dispatch_wake_http_bytes(
-        &url,
-        &frozen_bytes,
-        Duration::from_secs(2),
-        Some("SECRET_BEARER_VALUE"),
-        Some(&sig),
-    )
-    .await?;
+    dispatcher
+        .dispatch_bytes(
+            &url,
+            &frozen_bytes,
+            Duration::from_secs(2),
+            Some("SECRET_BEARER_VALUE"),
+            Some(&sig),
+        )
+        .await?;
 
     // Step 2: 302 redirect is refused without following.
-    let err_302 = dispatch_wake_http_bytes(
-        &url,
-        &frozen_bytes,
-        Duration::from_secs(2),
-        Some("SECRET_BEARER_VALUE"),
-        Some(&sig),
-    )
-    .await
-    .expect_err("302 must be refused");
+    let err_302 = dispatcher
+        .dispatch_bytes(
+            &url,
+            &frozen_bytes,
+            Duration::from_secs(2),
+            Some("SECRET_BEARER_VALUE"),
+            Some(&sig),
+        )
+        .await
+        .expect_err("302 must be refused");
     assert!(err_302.contains("redirect"), "{err_302}");
 
     // Step 3: timeout is refused cleanly without leaking token.
-    let err_timeout = dispatch_wake_http_bytes(
-        &url,
-        &frozen_bytes,
-        Duration::from_millis(80),
-        Some("SECRET_BEARER_VALUE"),
-        Some(&sig),
-    )
-    .await
-    .expect_err("slow responder must time out");
+    let err_timeout = dispatcher
+        .dispatch_bytes(
+            &url,
+            &frozen_bytes,
+            Duration::from_millis(80),
+            Some("SECRET_BEARER_VALUE"),
+            Some(&sig),
+        )
+        .await
+        .expect_err("slow responder must time out");
     assert!(err_timeout.contains("timed out"), "{err_timeout}");
     assert!(!err_timeout.contains("SECRET_BEARER_VALUE"));
 
@@ -613,27 +846,29 @@ async fn wake_payload_hmac_retry_bytes_and_http_guards() -> Result<(), Box<dyn s
     // 4. `localhost` and oversized payloads fail BEFORE opening a TCP connection.
     let guard_listener = StdTcpListener::bind("127.0.0.1:0")?;
     let guard_addr = guard_listener.local_addr()?;
-    let err_localhost = dispatch_wake_http_bytes(
-        &format!("http://localhost:{}/webhooks/hg", guard_addr.port()),
-        &frozen_bytes,
-        Duration::from_secs(1),
-        None,
-        None,
-    )
-    .await
-    .expect_err("localhost must fail closed");
+    let err_localhost = dispatcher
+        .dispatch_bytes(
+            &format!("http://localhost:{}/webhooks/hg", guard_addr.port()),
+            &frozen_bytes,
+            Duration::from_secs(1),
+            None,
+            None,
+        )
+        .await
+        .expect_err("localhost must fail closed");
     assert!(err_localhost.contains("localhost"), "{err_localhost}");
 
     let oversized = vec![b'x'; MAX_HOOK_INPUT_BYTES + 1];
-    let err_oversized = dispatch_wake_http_bytes(
-        &format!("http://127.0.0.1:{}/webhooks/hg", guard_addr.port()),
-        &oversized,
-        Duration::from_secs(1),
-        None,
-        None,
-    )
-    .await
-    .expect_err("oversized wake body must fail closed before connecting");
+    let err_oversized = dispatcher
+        .dispatch_bytes(
+            &format!("http://127.0.0.1:{}/webhooks/hg", guard_addr.port()),
+            &oversized,
+            Duration::from_secs(1),
+            None,
+            None,
+        )
+        .await
+        .expect_err("oversized wake body must fail closed before connecting");
     assert!(err_oversized.contains("maximum size"), "{err_oversized}");
     drop(guard_listener);
 
@@ -681,14 +916,15 @@ async fn wake_payload_hmac_retry_bytes_and_http_guards() -> Result<(), Box<dyn s
                 }
             }
         });
-        dispatch_wake_http_bytes(
-            &v6_url,
-            &v6_body,
-            Duration::from_secs(2),
-            Some("v6_tok"),
-            None,
-        )
-        .await?;
+        dispatcher
+            .dispatch_bytes(
+                &v6_url,
+                &v6_body,
+                Duration::from_secs(2),
+                Some("v6_tok"),
+                None,
+            )
+            .await?;
         let _ = v6_set.join_next().await;
     }
 

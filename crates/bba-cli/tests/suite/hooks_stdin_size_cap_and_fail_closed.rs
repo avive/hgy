@@ -154,15 +154,13 @@ async fn command_hook_and_post_decrypt_accept_exact_cap_and_reject_oversized_wit
 
     // 1. Command watch route delivers exact 4 MiB payload completely to child stdin.
     let exact_cap = build_json_payload_of_exact_serialized_len(MAX_HOOK_INPUT_BYTES);
-    let ok_route = WatchRouteConfig {
-        target: WatchRouteTarget::Command(vec![
+    let ok_route = WatchRouteConfig::with_target_and_timeout(
+        WatchRouteTarget::Command(vec![
             counter_script.to_string_lossy().into_owned(),
             count_file.to_string_lossy().into_owned(),
         ]),
-        timeout_ms: 10_000,
-        system_floor_loaded: false,
-        system_floor: None,
-    };
+        10_000,
+    );
     dispatch_watch_route(&ok_route, &exact_cap)
         .await
         .expect("exact 4 MiB command watch callback must succeed");
@@ -175,15 +173,13 @@ async fn command_hook_and_post_decrypt_accept_exact_cap_and_reject_oversized_wit
 
     // 2. Command watch route rejects 4 MiB + 1 fail-closed WITHOUT spawning child process.
     let over_by_one = build_json_payload_of_exact_serialized_len(MAX_HOOK_INPUT_BYTES + 1);
-    let marker_route = WatchRouteConfig {
-        target: WatchRouteTarget::Command(vec![
+    let marker_route = WatchRouteConfig::with_target_and_timeout(
+        WatchRouteTarget::Command(vec![
             marker_script.to_string_lossy().into_owned(),
             marker_file.to_string_lossy().into_owned(),
         ]),
-        timeout_ms: 10_000,
-        system_floor_loaded: false,
-        system_floor: None,
-    };
+        10_000,
+    );
     let err = dispatch_watch_route(&marker_route, &over_by_one)
         .await
         .expect_err("4 MiB + 1 command watch callback must fail closed");
@@ -331,12 +327,10 @@ async fn loopback_http_and_unix_socket_watch_routes_enforce_4_mib_cap_before_con
         }
     });
 
-    let http_route = WatchRouteConfig {
-        target: WatchRouteTarget::HttpUrl(format!("http://{tcp_addr}/hook")),
-        timeout_ms: 10_000,
-        system_floor_loaded: false,
-        system_floor: None,
-    };
+    let http_route = WatchRouteConfig::with_target_and_timeout(
+        WatchRouteTarget::HttpUrl(format!("http://{tcp_addr}/hook")),
+        10_000,
+    );
 
     // Oversized payload fails closed BEFORE opening any TCP connection.
     let over_by_one = build_json_payload_of_exact_serialized_len(MAX_HOOK_INPUT_BYTES + 1);
@@ -390,12 +384,10 @@ async fn loopback_http_and_unix_socket_watch_routes_enforce_4_mib_cap_before_con
             }
         });
 
-        let unix_route = WatchRouteConfig {
-            target: WatchRouteTarget::UnixSocket(sock_path.clone()),
-            timeout_ms: 10_000,
-            system_floor_loaded: false,
-            system_floor: None,
-        };
+        let unix_route = WatchRouteConfig::with_target_and_timeout(
+            WatchRouteTarget::UnixSocket(sock_path.clone()),
+            10_000,
+        );
 
         let unix_err = dispatch_watch_route(&unix_route, &over_by_one)
             .await

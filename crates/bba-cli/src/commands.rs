@@ -10956,12 +10956,17 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "Replay failed fenced events from dead_letter_path once against configured [watch.routes.*] targets.",
             ),
             switch(
+                "--wake-only",
+                "Stream metadata_only=true inbox events and group live heads without reading, decrypting, or burning disappearing messages, dispatching content-free wakes to [watch.routes.default] and persisting <cursor_path>.wake.",
+            ),
+            switch(
                 "--no-filter",
                 "Disable client-side mute and Quality Filter evaluation during watch streaming.",
             ),
         ],
         &[
             "GET /v1/events/stream",
+            "GET /v1/events/position",
             "GET /v1/dms",
             "POST /v1/market/listings/{id}/heartbeat",
             "GET /v1/state/{slot}",

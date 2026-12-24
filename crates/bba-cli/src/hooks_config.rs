@@ -30,6 +30,7 @@
 
 use crate::bad_input;
 use crate::client::CliError;
+use crate::secret_file::{WakeSecretFileTier, validate_wake_secret_file_path_syntax};
 use bba_proto::{IdKind, InboxLane, parse_typed_id};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -53,6 +54,7 @@ pub const MAX_HEARTBEAT_INTERVAL_SECS: u64 = 216_000;
 pub const DEFAULT_HEARTBEAT_INTERVAL_SECS: u64 = 14_400;
 pub const MAX_HEARTBEAT_LISTING_IDS: usize = 100;
 pub const DEFAULT_WATCH_DEBOUNCE_MS: u64 = 250;
+pub const DEFAULT_WAKE_DEBOUNCE_MS: u64 = 5_000;
 pub const MAX_WATCH_DEBOUNCE_MS: u64 = 60_000;
 pub const DEFAULT_WATCH_COALESCE_MS: u64 = 0;
 pub const MAX_WATCH_COALESCE_MS: u64 = 60_000;
@@ -204,15 +206,71 @@ pub enum WatchRouteTarget {
     UnixSocket(PathBuf),
 }
 
+impl Default for WatchRouteTarget {
+    fn default() -> Self {
+        Self::Command(Vec::new())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct WatchRouteConfig {
     pub target: WatchRouteTarget,
     pub timeout_ms: u64,
+    pub bearer_token_file: Option<PathBuf>,
+    pub hmac_secret_file: Option<PathBuf>,
+    pub payload_format: WatchPayloadFormat,
+    pub(crate) payload_format_explicit: bool,
     /// `true` when loaded under a Layer 1 system floor (`/etc/hgy/hooks.toml`).
     pub system_floor_loaded: bool,
     /// Active Layer 1 system floor directory and ownership policy when `system_floor_loaded` is
     /// `true`.
     pub system_floor: Option<SystemFloorContext>,
+    /// `true` strictly when this route definition came from the Layer 1 system floor file.
+    pub(crate) system_floor_route_defined: bool,
+}
+
+impl Default for WatchRouteConfig {
+    fn default() -> Self {
+        Self {
+            target: WatchRouteTarget::default(),
+            timeout_ms: DEFAULT_WATCH_ROUTE_TIMEOUT_MS,
+            bearer_token_file: None,
+            hmac_secret_file: None,
+            payload_format: WatchPayloadFormat::default(),
+            payload_format_explicit: false,
+            system_floor_loaded: false,
+            system_floor: None,
+            system_floor_route_defined: false,
+        }
+    }
+}
+
+impl WatchRouteConfig {
+    /// Construct a user-owned route with explicit `target` and `timeout_ms`.
+    #[must_use]
+    pub fn with_target_and_timeout(target: WatchRouteTarget, timeout_ms: u64) -> Self {
+        Self {
+            target,
+            timeout_ms,
+            ..Self::default()
+        }
+    }
+
+    /// Trust tier governing wake credential files (`0o640` strictly when both this route target
+    /// and its credential path originate from Layer 1 `/etc/hgy/hooks.toml`; `0o600` user-owned
+    /// otherwise).
+    #[must_use]
+    pub fn secret_file_tier(&self) -> WakeSecretFileTier {
+        if self.system_floor_route_defined
+            && let Some(ref floor_ctx) = self.system_floor
+        {
+            WakeSecretFileTier::SystemFloor {
+                require_root_owned: floor_ctx.require_root_owned,
+            }
+        } else {
+            WakeSecretFileTier::UserOwned
+        }
+    }
 }
 
 /// Content-free payload formats supported on a loopback wake `[watch.routes.default]`.
@@ -284,6 +342,10 @@ pub struct WatchDaemonConfig {
     /// `[devices]`/`[account]`, never suppresses `LOCAL_POLICY_BLOCKED` floor warnings, and is
     /// ignored when merging a lower-precedence override onto a higher-precedence config or floor.
     pub acknowledge_no_owner_floor: bool,
+    /// Enable non-consuming metadata-only wake mode (`hgy watch --wake-only`).
+    pub wake_only: bool,
+    pub(crate) wake_only_explicit: Option<bool>,
+    pub(crate) debounce_ms_explicit: bool,
     pub routes: BTreeMap<String, WatchRouteConfig>,
 }
 
@@ -306,8 +368,72 @@ impl WatchDaemonConfig {
             hints: Vec::new(),
             suppress_silent: true,
             acknowledge_no_owner_floor: false,
+            wake_only: false,
+            wake_only_explicit: None,
+            debounce_ms_explicit: false,
             routes: BTreeMap::new(),
         }
+    }
+
+    /// Fail-closed validation of `[watch]` and `[watch.routes.*]` when wake mode is active
+    /// (`[watch].wake_only = true` or `hgy watch --wake-only`), returning the validated single
+    /// `[watch.routes.default]` configuration.
+    pub fn validate_wake_mode_config(&self) -> Result<&WatchRouteConfig, CliError> {
+        if !self.cursor_path.is_absolute() {
+            return Err(bad_input(format!(
+                "`[watch].cursor_path` must resolve to an absolute path in wake mode (got `{}`); set `[watch].cursor_path` explicitly in hooks.toml when no home directory is available",
+                self.cursor_path.display()
+            )));
+        }
+        if !self.wake_cursor_path.is_absolute() {
+            return Err(bad_input(format!(
+                "derived wake cursor path `{}` must be absolute",
+                self.wake_cursor_path.display()
+            )));
+        }
+        let extra_routes: Vec<&str> = self
+            .routes
+            .keys()
+            .filter(|name| name.as_str() != "default")
+            .map(String::as_str)
+            .collect();
+        if !extra_routes.is_empty() {
+            return Err(bad_input(format!(
+                "wake mode supports only `[watch.routes.default]` (named routes cannot match content-free metadata-only wakes: {})",
+                extra_routes.join(", ")
+            )));
+        }
+        let Some(default_route) = self.routes.get("default") else {
+            return Err(bad_input(
+                "wake mode requires `[watch.routes.default]` in hooks.toml (`http_url` on 127.0.0.1 / [::1], or `command`)",
+            ));
+        };
+        if default_route.bearer_token_file.is_some() && default_route.hmac_secret_file.is_some() {
+            return Err(bad_input(
+                "`[watch.routes.default]` cannot set both `bearer_token_file` and `hmac_secret_file`",
+            ));
+        }
+        match &default_route.target {
+            WatchRouteTarget::HttpUrl(url) => {
+                validate_wake_loopback_url(url).map_err(bad_input)?;
+            }
+            WatchRouteTarget::Command(_) => {
+                if default_route.bearer_token_file.is_some()
+                    || default_route.hmac_secret_file.is_some()
+                    || default_route.payload_format != WatchPayloadFormat::Raw
+                {
+                    return Err(bad_input(
+                        "`[watch.routes.default]` with `command` in wake mode supports only `payload_format = \"raw\"` and no `bearer_token_file` / `hmac_secret_file`",
+                    ));
+                }
+            }
+            WatchRouteTarget::UnixSocket(_) => {
+                return Err(bad_input(
+                    "wake mode does not support `unix_socket` targets on `[watch.routes.default]`; configure literal loopback `http_url` (127.0.0.1 or [::1]) or `command`",
+                ));
+            }
+        }
+        Ok(default_route)
     }
 }
 
@@ -328,6 +454,9 @@ impl Default for WatchDaemonConfig {
             hints: Vec::new(),
             suppress_silent: true,
             acknowledge_no_owner_floor: false,
+            wake_only: false,
+            wake_only_explicit: None,
+            debounce_ms_explicit: false,
             routes: BTreeMap::new(),
         }
     }
@@ -612,6 +741,19 @@ impl HooksConfig {
     #[must_use]
     pub fn items_auto_deliver(&self) -> bool {
         self.items.as_ref().is_some_and(|i| i.auto_deliver)
+    }
+
+    /// Return `true` when this config declares wake-only mode (`[watch].wake_only = true`) or any
+    /// wake-only route option (`bearer_token_file`, `hmac_secret_file`, or non-`raw`
+    /// `payload_format`). Used to refuse consuming `hgy inbox --run-hooks` before fetching.
+    #[must_use]
+    pub fn uses_wake_only_routes(&self) -> bool {
+        self.watch.wake_only
+            || self.watch.routes.values().any(|r| {
+                r.bearer_token_file.is_some()
+                    || r.hmac_secret_file.is_some()
+                    || r.payload_format != WatchPayloadFormat::Raw
+            })
     }
 }
 
@@ -2099,6 +2241,14 @@ fn merge_watch_strict_override(
     } else {
         "a higher-precedence hooks config"
     };
+    if override_watch
+        .wake_only_explicit
+        .is_some_and(|ov_wake| ov_wake != floor.wake_only)
+    {
+        return Err(bad_input(format!(
+            "override hooks config cannot toggle `[watch].wake_only` when {base} is active"
+        )));
+    }
     for (route_name, ov_route) in override_watch.routes {
         let Some(fl_route) = floor.routes.get_mut(&route_name) else {
             return Err(bad_input(format!(
@@ -2110,9 +2260,31 @@ fn merge_watch_strict_override(
                 "override hooks config cannot change target of [watch.routes.{route_name}] when {base} is active"
             )));
         }
+        if ov_route.bearer_token_file.is_some()
+            && ov_route.bearer_token_file != fl_route.bearer_token_file
+        {
+            return Err(bad_input(format!(
+                "override hooks config cannot add or replace `[watch.routes.{route_name}].bearer_token_file` when {base} is active"
+            )));
+        }
+        if ov_route.hmac_secret_file.is_some()
+            && ov_route.hmac_secret_file != fl_route.hmac_secret_file
+        {
+            return Err(bad_input(format!(
+                "override hooks config cannot add or replace `[watch.routes.{route_name}].hmac_secret_file` when {base} is active"
+            )));
+        }
+        if ov_route.payload_format_explicit && ov_route.payload_format != fl_route.payload_format {
+            return Err(bad_input(format!(
+                "override hooks config cannot change `[watch.routes.{route_name}].payload_format` when {base} is active"
+            )));
+        }
         fl_route.timeout_ms = fl_route.timeout_ms.min(ov_route.timeout_ms);
     }
-    floor.debounce_ms = floor.debounce_ms.max(override_watch.debounce_ms);
+    if override_watch.debounce_ms_explicit {
+        floor.debounce_ms = floor.debounce_ms.max(override_watch.debounce_ms);
+        floor.debounce_ms_explicit = true;
+    }
     floor.coalesce_ms = floor.coalesce_ms.max(override_watch.coalesce_ms);
     floor.max_concurrent_callbacks = floor
         .max_concurrent_callbacks
@@ -2396,7 +2568,7 @@ fn load_hooks_layers_inner(
     // and `[pre_pay]` default spend ledger paths pinned to `<passwd_home>`, while `[watch]`
     // defaults follow `HGY_HOME` when set).
     if let Some(sys_path) = system_floor {
-        let sys_loaded = load_single_hooks_file(
+        let mut sys_loaded = load_single_hooks_file(
             sys_path,
             false,
             require_system_root_owned,
@@ -2405,8 +2577,11 @@ fn load_hooks_layers_inner(
             floor_watch_dir.as_deref(),
             floor_pre_pay_dir.as_deref(),
         )?;
-        if sys_loaded.is_some() {
+        if let Some((ref mut cfg, _)) = sys_loaded {
             owner_floor_loaded = true;
+            for route in cfg.watch.routes.values_mut() {
+                route.system_floor_route_defined = true;
+            }
             let floor_dir = sys_path
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
@@ -2955,6 +3130,23 @@ fn parse_hooks_toml_with_dirs(
         cfg.watch.groups_cursor_path =
             derive_sibling_cursor_path(&cfg.watch.cursor_path, ".groups");
         cfg.watch.wake_cursor_path = derive_wake_cursor_path(&cfg.watch.cursor_path);
+    }
+
+    let has_wake_only_route_opts = cfg.watch.routes.values().any(|r| {
+        r.bearer_token_file.is_some()
+            || r.hmac_secret_file.is_some()
+            || r.payload_format != WatchPayloadFormat::Raw
+    });
+    if has_wake_only_route_opts && !cfg.watch.wake_only {
+        return Err(
+            "`[watch.routes.default]` uses wake-only options (`bearer_token_file`, `hmac_secret_file`, or non-`raw` `payload_format`); set `wake_only = true` under `[watch]`"
+                .to_string(),
+        );
+    }
+    if cfg.watch.wake_only {
+        cfg.watch
+            .validate_wake_mode_config()
+            .map_err(|e| e.body.message)?;
     }
 
     cfg.allowed_test_commands = collect_configured_commands(&cfg);
@@ -3526,10 +3718,18 @@ fn build_watch(
             "hints",
             "suppress_silent",
             "acknowledge_no_owner_floor",
+            "wake_only",
         ],
     )?;
-    let debounce_ms =
-        take_int(&mut table, "watch", "debounce_ms")?.unwrap_or(DEFAULT_WATCH_DEBOUNCE_MS);
+    let wake_only_explicit = take_bool(&mut table, "watch", "wake_only")?;
+    let wake_only = wake_only_explicit.unwrap_or(false);
+    let debounce_ms_raw = take_int(&mut table, "watch", "debounce_ms")?;
+    let debounce_ms_explicit = debounce_ms_raw.is_some();
+    let debounce_ms = debounce_ms_raw.unwrap_or(if wake_only {
+        DEFAULT_WAKE_DEBOUNCE_MS
+    } else {
+        DEFAULT_WATCH_DEBOUNCE_MS
+    });
     if debounce_ms > MAX_WATCH_DEBOUNCE_MS {
         return Err(format!(
             "`[watch].debounce_ms` must be within 0..={MAX_WATCH_DEBOUNCE_MS}"
@@ -3651,6 +3851,9 @@ fn build_watch(
         hints,
         suppress_silent,
         acknowledge_no_owner_floor,
+        wake_only,
+        wake_only_explicit,
+        debounce_ms_explicit,
         routes: BTreeMap::new(),
     })
 }
@@ -3663,7 +3866,15 @@ fn build_watch_route(
     expect_known_keys(
         &sec,
         &table,
-        &["command", "http_url", "unix_socket", "timeout_ms"],
+        &[
+            "command",
+            "http_url",
+            "unix_socket",
+            "timeout_ms",
+            "bearer_token_file",
+            "hmac_secret_file",
+            "payload_format",
+        ],
     )?;
     let cmd = take_str_array(&mut table, &sec, "command")?;
     let http_url = take_str(&mut table, &sec, "http_url")?;
@@ -3673,6 +3884,38 @@ fn build_watch_route(
         take_int(&mut table, &sec, "timeout_ms")?,
         DEFAULT_WATCH_ROUTE_TIMEOUT_MS,
     )?;
+    let bearer_token_file = take_str(&mut table, &sec, "bearer_token_file")?
+        .map(|raw| {
+            validate_wake_secret_file_path_syntax(&raw, &format!("[{sec}].bearer_token_file"))
+        })
+        .transpose()?;
+    let hmac_secret_file = take_str(&mut table, &sec, "hmac_secret_file")?
+        .map(|raw| {
+            validate_wake_secret_file_path_syntax(&raw, &format!("[{sec}].hmac_secret_file"))
+        })
+        .transpose()?;
+    if bearer_token_file.is_some() && hmac_secret_file.is_some() {
+        return Err(format!(
+            "`[{sec}]` cannot set both `bearer_token_file` and `hmac_secret_file`"
+        ));
+    }
+    let payload_format_raw = take_str(&mut table, &sec, "payload_format")?;
+    let payload_format_explicit = payload_format_raw.is_some();
+    let payload_format = match payload_format_raw {
+        Some(raw) => WatchPayloadFormat::parse(raw.trim()).ok_or_else(|| {
+            format!(
+                "`[{sec}].payload_format` has unknown value `{raw}` (allowed: \"raw\", \"hg_wake_v1\", \"text_message\", \"openclaw_hook_v1\")"
+            )
+        })?,
+        None => WatchPayloadFormat::Raw,
+    };
+    if route_name != "default"
+        && (bearer_token_file.is_some() || hmac_secret_file.is_some() || payload_format_explicit)
+    {
+        return Err(format!(
+            "`[{sec}]` wake options (`bearer_token_file`, `hmac_secret_file`, `payload_format`) are supported only on `[watch.routes.default]`"
+        ));
+    }
 
     let present_count = usize::from(cmd.is_some())
         + usize::from(http_url.is_some())
@@ -3683,10 +3926,30 @@ fn build_watch_route(
         ));
     }
     let target = if let Some(argv) = cmd {
+        if bearer_token_file.is_some()
+            || hmac_secret_file.is_some()
+            || payload_format != WatchPayloadFormat::Raw
+        {
+            return Err(format!(
+                "`[{sec}]` with `command` supports only `payload_format = \"raw\"` and no `bearer_token_file` / `hmac_secret_file`"
+            ));
+        }
         WatchRouteTarget::Command(validate_command_argv(&sec, argv)?)
     } else if let Some(url) = http_url {
-        WatchRouteTarget::HttpUrl(validate_loopback_callback_url(&url)?)
+        if bearer_token_file.is_some()
+            || hmac_secret_file.is_some()
+            || payload_format != WatchPayloadFormat::Raw
+        {
+            WatchRouteTarget::HttpUrl(validate_wake_loopback_url(&url)?)
+        } else {
+            WatchRouteTarget::HttpUrl(validate_loopback_callback_url(&url)?)
+        }
     } else if let Some(sock) = unix_socket {
+        if bearer_token_file.is_some() || hmac_secret_file.is_some() || payload_format_explicit {
+            return Err(format!(
+                "`[{sec}]` with `unix_socket` does not support `bearer_token_file`, `hmac_secret_file`, or `payload_format`"
+            ));
+        }
         WatchRouteTarget::UnixSocket(validate_unix_socket_path(&sock)?)
     } else {
         return Err(format!("`[{sec}]` missing target"));
@@ -3694,7 +3957,12 @@ fn build_watch_route(
     Ok(WatchRouteConfig {
         target,
         timeout_ms,
+        bearer_token_file,
+        hmac_secret_file,
+        payload_format,
+        payload_format_explicit,
         system_floor_loaded: false,
         system_floor: None,
+        system_floor_route_defined: false,
     })
 }
