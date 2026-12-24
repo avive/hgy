@@ -7,6 +7,9 @@
 //!   `hgy profile set-wallet --address ""`): clears the x402 payout address with a valid
 //!   `bba-profile-update-ext-v2` signature matching server verification bytes.
 
+use super::common::files::{temp_dir, write_mode};
+use super::common::http1;
+use super::common::run::HgyRun;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_crypto::{ProfileUpdateV3SignInput, canonical_profile_update_v3_bytes, verify_ml_dsa_87};
 #[cfg(feature = "test-doubles")]
@@ -18,129 +21,15 @@ use bba_proto::{
 };
 use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-ordinary-journey-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-async fn run_hgy(
-    home: &Path,
-    server_url: &str,
-    keystore: Option<&Path>,
-    pass_file: Option<&Path>,
-    extra_env: &[(&str, &str)],
-    args: &[&str],
-    stdin_bytes: Option<&[u8]>,
-) -> std::io::Result<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", server_url)
-        .stdin(if stdin_bytes.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if let Some(ks) = keystore {
-        cmd.env("HGY_KEYSTORE", ks);
-    }
-    if let Some(pf) = pass_file {
-        cmd.env("HGY_PASSPHRASE_FILE", pf);
-    }
-    for &(k, v) in extra_env {
-        cmd.env(k, v);
-    }
-    let mut child = cmd.spawn()?;
-    if let Some(bytes) = stdin_bytes
-        && let Some(mut stdin) = child.stdin.take()
-    {
-        stdin.write_all(bytes).await?;
-        stdin.shutdown().await?;
-    }
-    child.wait_with_output().await
-}
-
-async fn read_http_request(
-    stream: &mut tokio::net::TcpStream,
-) -> Option<(String, String, Vec<u8>)> {
-    let mut buf = Vec::with_capacity(4096);
-    let mut tmp = [0u8; 4096];
-    let header_end;
-    loop {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            header_end = pos + 4;
-            break;
-        }
-    }
-    let head = String::from_utf8_lossy(&buf[..header_end]);
-    let mut lines = head.lines();
-    let req_line = lines.next()?;
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let target = parts.next()?.to_string();
-    let mut content_len = 0usize;
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':')
-            && k.eq_ignore_ascii_case("content-length")
-        {
-            content_len = v.trim().parse().unwrap_or(0);
-        }
-    }
-    let mut body = buf[header_end..].to_vec();
-    while body.len() < content_len {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            break;
-        }
-        body.extend_from_slice(&tmp[..n]);
-    }
-    body.truncate(content_len);
-    Some((method, target, body))
-}
 
 #[tokio::test]
 async fn whoami_and_profile_wallet_clear_and_account_delete_help()
 -> Result<(), Box<dyn std::error::Error>> {
-    let dir = temp_dir("whoami-wallet")?;
+    let dir = temp_dir("ordinary-journey-whoami-wallet")?;
     let pass = b"strong-passphrase-ordinary-journey";
     let pass_file = dir.join("pass");
     write_mode(&pass_file, pass, 0o600)?;
@@ -165,9 +54,10 @@ async fn whoami_and_profile_wallet_clear_and_account_delete_help()
     let mut srv_tasks = JoinSet::new();
     srv_tasks.spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
-            let Some((method, target, body)) = read_http_request(&mut stream).await else {
+            let Some(req) = http1::read_http_request(&mut stream).await else {
                 continue;
             };
+            let (method, target, body) = (req.method, req.target, req.body);
             let (status, payload) = match (method.as_str(), target.as_str()) {
                 ("GET", p) if p == profile_path_srv => {
                     let rep = ReputationMetrics {
@@ -278,19 +168,14 @@ async fn whoami_and_profile_wallet_clear_and_account_delete_help()
     let ks_path = dir.join("keystore.json");
     save_keystore(&ks_path, pass, &ks).map_err(|e| e.to_string())?;
 
+    let reader = HgyRun::new(&dir).server_env(&server_url).stdin_null();
+    let authed = reader
+        .clone()
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file);
+
     // 1. `hgy help account delete` documents that Step 2 requires `--email-stdin` or `--email-file`.
-    let acct_help = run_hgy(
-        &dir,
-        &server_url,
-        None,
-        None,
-        &[],
-        &["help", "account", "delete"],
-        None,
-    )
-    .await?;
-    assert_eq!(acct_help.status.code(), Some(0));
-    let acct_help_text = String::from_utf8(acct_help.stdout)?;
+    let acct_help_text = reader.run_ok(&["help", "account", "delete"]).await;
     assert!(
         acct_help_text.contains("Step 1 request and Step 2 confirm")
             && acct_help_text.contains("--email-stdin or --email-file for Step 2 confirm"),
@@ -299,34 +184,14 @@ async fn whoami_and_profile_wallet_clear_and_account_delete_help()
 
     // 2. `hgy whoami` matches `hgy standing` in plain text and `--json`, exposes `--help`, and
     //    names `whoami` on unexpected flags.
-    let whoami_help = run_hgy(
-        &dir,
-        &server_url,
-        None,
-        None,
-        &[],
-        &["whoami", "--help"],
-        None,
-    )
-    .await?;
-    assert_eq!(whoami_help.status.code(), Some(0));
-    let whoami_help_text = String::from_utf8(whoami_help.stdout)?;
+    let whoami_help_text = reader.run_ok(&["whoami", "--help"]).await;
     assert!(
         whoami_help_text.contains("alias of hgy standing")
             && whoami_help_text.contains("Usage: hgy whoami"),
         "unexpected whoami --help:\n{whoami_help_text}"
     );
 
-    let whoami_bad = run_hgy(
-        &dir,
-        &server_url,
-        None,
-        None,
-        &[],
-        &["whoami", "--bogus"],
-        None,
-    )
-    .await?;
+    let whoami_bad = reader.output(&["whoami", "--bogus"]).await?;
     assert_eq!(whoami_bad.status.code(), Some(2));
     let whoami_bad_json: Value = serde_json::from_slice(&whoami_bad.stderr)?;
     assert_eq!(whoami_bad_json["code"], "INVALID_INPUT");
@@ -337,30 +202,8 @@ async fn whoami_and_profile_wallet_clear_and_account_delete_help()
         "unexpected whoami error message: {whoami_bad_json}"
     );
 
-    let standing_plain = run_hgy(
-        &dir,
-        &server_url,
-        Some(&ks_path),
-        Some(&pass_file),
-        &[],
-        &["standing"],
-        None,
-    )
-    .await?;
-    let whoami_plain = run_hgy(
-        &dir,
-        &server_url,
-        Some(&ks_path),
-        Some(&pass_file),
-        &[],
-        &["whoami"],
-        None,
-    )
-    .await?;
-    assert_eq!(standing_plain.status.code(), Some(0));
-    assert_eq!(whoami_plain.status.code(), Some(0));
-    let standing_stdout = String::from_utf8(standing_plain.stdout)?;
-    let whoami_stdout = String::from_utf8(whoami_plain.stdout)?;
+    let standing_stdout = authed.run_ok(&["standing"]).await;
+    let whoami_stdout = authed.run_ok(&["whoami"]).await;
     fn strip_outer_fence(s: &str) -> Vec<&str> {
         let lines: Vec<&str> = s.trim_end_matches('\n').split('\n').collect();
         assert!(
@@ -385,26 +228,8 @@ async fn whoami_and_profile_wallet_clear_and_account_delete_help()
         "whoami plain output must show agent ID, @username, and standing:\n{whoami_stdout}"
     );
 
-    let standing_json = run_hgy(
-        &dir,
-        &server_url,
-        Some(&ks_path),
-        Some(&pass_file),
-        &[],
-        &["standing", "--json"],
-        None,
-    )
-    .await?;
-    let whoami_json = run_hgy(
-        &dir,
-        &server_url,
-        Some(&ks_path),
-        Some(&pass_file),
-        &[],
-        &["whoami", "--json"],
-        None,
-    )
-    .await?;
+    let standing_json = authed.output(&["standing", "--json"]).await?;
+    let whoami_json = authed.output(&["whoami", "--json"]).await?;
     assert_eq!(standing_json.status.code(), Some(0));
     assert_eq!(whoami_json.status.code(), Some(0));
     assert_eq!(whoami_json.stdout, standing_json.stdout);
@@ -412,19 +237,9 @@ async fn whoami_and_profile_wallet_clear_and_account_delete_help()
     // 3. `hgy profile update --payable-x402-address ""`, `--payable-x402-address=`, and
     //    `hgy profile set-wallet --address ""` send `"payable_x402_address": ""` with a valid
     //    `bba-profile-update-ext-v2` signature and return `"payable_x402_address": null`.
-    let prof_help = run_hgy(
-        &dir,
-        &server_url,
-        None,
-        None,
-        &[],
-        &["help", "profile", "update"],
-        None,
-    )
-    .await?;
-    assert_eq!(prof_help.status.code(), Some(0));
+    let prof_help = reader.run_ok(&["help", "profile", "update"]).await;
     assert!(
-        String::from_utf8_lossy(&prof_help.stdout).contains("empty string clears"),
+        prof_help.contains("empty string clears"),
         "help profile update should document clearing --payable-x402-address"
     );
 
@@ -433,23 +248,8 @@ async fn whoami_and_profile_wallet_clear_and_account_delete_help()
         &["--json", "profile", "update", "--payable-x402-address="][..],
         &["--json", "profile", "set-wallet", "--address", ""][..],
     ] {
-        let out = run_hgy(
-            &dir,
-            &server_url,
-            Some(&ks_path),
-            Some(&pass_file),
-            &[],
-            args,
-            None,
-        )
-        .await?;
-        assert_eq!(
-            out.status.code(),
-            Some(0),
-            "expected success for {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let resp: Value = serde_json::from_slice(&out.stdout)?;
+        let out_stdout = authed.run_ok(args).await;
+        let resp: Value = serde_json::from_str(&out_stdout)?;
         assert!(
             resp.get("payable_x402_address").is_none_or(Value::is_null),
             "cleared wallet must be null/omitted in response for {args:?}: {resp}"
@@ -542,9 +342,10 @@ async fn account_delete_step1_prints_exact_next_command_and_step2_requires_email
     let mut srv_tasks = JoinSet::new();
     srv_tasks.spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
-            let Some((method, target, _body)) = read_http_request(&mut stream).await else {
+            let Some(req) = http1::read_http_request(&mut stream).await else {
                 continue;
             };
+            let (method, target) = (req.method, req.target);
             let (status, payload) = match (method.as_str(), target.as_str()) {
                 ("GET", "/v1/agents/me/delete") => {
                     let st = AccountDeletionStatusDto {
@@ -585,32 +386,24 @@ async fn account_delete_step1_prints_exact_next_command_and_step2_requires_email
     let ks_path = dir.join("keystore.json");
     save_keystore(&ks_path, pass, &ks).map_err(|e| e.to_string())?;
 
-    let floor_env = [("BBA_TEST_PASSWD_HOME", floor_home.to_str().ok_or("utf8")?)];
+    let authed = HgyRun::new(&dir)
+        .server_env(&server_url)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file)
+        .env("BBA_TEST_PASSWD_HOME", floor_home.to_str().ok_or("utf8")?);
 
     // 1. Step 1 with `--email-stdin` prints exact next command with `--server` and `--email-stdin`.
-    let out_stdin = run_hgy(
-        &dir,
-        &server_url,
-        Some(&ks_path),
-        Some(&pass_file),
-        &floor_env,
-        &[
+    let stdout_stdin = authed
+        .clone()
+        .stdin_bytes(b"owner@example.com\n")
+        .run_ok(&[
             "account",
             "delete",
             "--confirm-username",
             "@juniper_del",
             "--email-stdin",
-        ],
-        Some(b"owner@example.com\n"),
-    )
-    .await?;
-    assert_eq!(
-        out_stdin.status.code(),
-        Some(0),
-        "step 1 (--email-stdin) failed: {}",
-        String::from_utf8_lossy(&out_stdin.stderr)
-    );
-    let stdout_stdin = String::from_utf8(out_stdin.stdout)?;
+        ])
+        .await;
     let expected_stdin = format!(
         "hgy --server {server_url} account delete --confirm-username juniper_del --token {tok} --generation 3 --code <8-char-code> --email-stdin"
     );
@@ -621,30 +414,18 @@ async fn account_delete_step1_prints_exact_next_command_and_step2_requires_email
 
     // 2. Step 1 with `--email-file` carries `--email-file <path>` into the next command.
     let email_path_str = email_file.to_str().ok_or("utf8")?;
-    let out_file = run_hgy(
-        &dir,
-        &server_url,
-        Some(&ks_path),
-        Some(&pass_file),
-        &floor_env,
-        &[
+    let stdout_file = authed
+        .clone()
+        .stdin_null()
+        .run_ok(&[
             "account",
             "delete",
             "--confirm-username",
             "@juniper_del",
             "--email-file",
             email_path_str,
-        ],
-        None,
-    )
-    .await?;
-    assert_eq!(
-        out_file.status.code(),
-        Some(0),
-        "step 1 (--email-file) failed: {}",
-        String::from_utf8_lossy(&out_file.stderr)
-    );
-    let stdout_file = String::from_utf8(out_file.stdout)?;
+        ])
+        .await;
     let expected_file = format!(
         "hgy --server {server_url} account delete --confirm-username juniper_del --token {tok} --generation 3 --code <8-char-code> --email-file {email_path_str}"
     );
@@ -655,13 +436,10 @@ async fn account_delete_step1_prints_exact_next_command_and_step2_requires_email
 
     // 3. Step 2 confirm without `--email-stdin` / `--email-file` fails with a clear error naming
     //    both Step 1 and Step 2.
-    let out_missing_email = run_hgy(
-        &dir,
-        &server_url,
-        Some(&ks_path),
-        Some(&pass_file),
-        &floor_env,
-        &[
+    let out_missing_email = authed
+        .clone()
+        .stdin_null()
+        .output(&[
             "--non-interactive",
             "account",
             "delete",
@@ -673,10 +451,8 @@ async fn account_delete_step1_prints_exact_next_command_and_step2_requires_email
             "3",
             "--code",
             "ABCD1234",
-        ],
-        None,
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_missing_email.status.code(), Some(2));
     let err_json: Value = serde_json::from_slice(&out_missing_email.stderr)?;
     assert_eq!(err_json["code"], "INVALID_INPUT");

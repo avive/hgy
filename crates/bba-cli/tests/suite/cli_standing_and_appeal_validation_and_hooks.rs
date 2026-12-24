@@ -2,79 +2,30 @@
 //! `[pre_send]` hook enforcement, hooks-floor warning classification, and `--help` routing
 //! tests for `hgy standing` and `hgy appeal`.
 
-use bba_proto::{ApiErrorBody, ErrorCode};
+use super::common::files::{temp_dir, write_mode};
+use super::common::http1::parse_err_body;
+use super::common::run::{HgyRun, OFFLINE_SERVER};
+use bba_proto::ErrorCode;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Output;
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::process::Command;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "bba-standing-appeal-cli-test-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-async fn run_hgy(
-    home: &Path,
-    extra_args: &[&str],
-    hooks_cfg: Option<&Path>,
-) -> std::io::Result<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    if let Some(cfg) = hooks_cfg {
-        cmd.arg("--hooks-config").arg(cfg);
-    }
-    cmd.args(extra_args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", "http://127.0.0.1:9")
-        .env("HGY_CONNECT_RETRIES", "0")
-        .env("HGY_KEYSTORE", home.join("keystore.json"))
-        .env("HGY_PASSPHRASE", "unused-local-validation-pass");
-    cmd.output().await
-}
-
-fn parse_err_body(out: &Output) -> Result<ApiErrorBody, Box<dyn std::error::Error>> {
-    serde_json::from_slice(&out.stderr).map_err(|e| {
-        format!(
-            "expected structured ApiErrorBody on stderr ({e}), got: {}",
-            String::from_utf8_lossy(&out.stderr)
-        )
-        .into()
-    })
-}
 
 #[tokio::test]
 async fn standing_and_appeal_local_validation_dlp_and_pre_send_hooks()
 -> Result<(), Box<dyn std::error::Error>> {
-    let dir = temp_dir("validation-and-hooks")?;
+    let dir = temp_dir("standing-appeal-validation-and-hooks")?;
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
+    let hgy = HgyRun::new(&home)
+        .server_env(OFFLINE_SERVER)
+        .no_connect_retries()
+        .keystore_env(home.join("keystore.json"))
+        .passphrase_env("unused-local-validation-pass");
 
     // 1. Offline `--help` works for both commands with empty stderr and documents the routes.
     for (argv, expected_route) in [
         (&["standing", "--help"][..], "GET /v1/agents/me/export"),
         (&["appeal", "--help"][..], "POST /v1/appeals"),
     ] {
-        let out = run_hgy(&home, argv, None).await?;
+        let out = hgy.output(argv).await?;
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -126,7 +77,7 @@ async fn standing_and_appeal_local_validation_dlp_and_pre_send_hooks()
         ),
     ];
     for (argv, expected_code) in invalid_cases {
-        let out = run_hgy(&home, argv, None).await?;
+        let out = hgy.output(argv).await?;
         assert_eq!(
             out.status.code(),
             Some(2),
@@ -147,7 +98,7 @@ async fn standing_and_appeal_local_validation_dlp_and_pre_send_hooks()
         "Appeal with inline ![img](https://example.com/a.png)",
         "Appeal with data:text/html;base64,PGgxPmg8L2gxPg==",
     ] {
-        let pt_out = run_hgy(&home, &["appeal", "--reason", bad_reason], None).await?;
+        let pt_out = hgy.output(&["appeal", "--reason", bad_reason]).await?;
         assert_eq!(
             pt_out.status.code(),
             Some(4),
@@ -160,7 +111,7 @@ async fn standing_and_appeal_local_validation_dlp_and_pre_send_hooks()
     // Raw secret in `--reason`: OpenAI-style key token.
     // Accepts both `PURE_TEXT_VIOLATION` (pre-B-F2) and `LOCAL_POLICY_BLOCKED` (B-F2) on exit 4.
     let dlp_secret = format!("My key was sk-proj-{}", "AbCdEf0123456789".repeat(3));
-    let dlp_out = run_hgy(&home, &["appeal", "--reason", &dlp_secret], None).await?;
+    let dlp_out = hgy.output(&["appeal", "--reason", &dlp_secret]).await?;
     assert_eq!(
         dlp_out.status.code(),
         Some(4),
@@ -181,7 +132,7 @@ async fn standing_and_appeal_local_validation_dlp_and_pre_send_hooks()
         "Appeal containing \u{FF53}\u{FF4B}-\u{FF50}\u{FF52}\u{FF4F}\u{FF4A}-{}",
         "AbCdEf0123456789".repeat(3)
     );
-    let nfkc_out = run_hgy(&home, &["appeal", "--reason", &nfkc_secret], None).await?;
+    let nfkc_out = hgy.output(&["appeal", "--reason", &nfkc_secret]).await?;
     assert_eq!(
         nfkc_out.status.code(),
         Some(4),
@@ -221,16 +172,15 @@ async fn standing_and_appeal_local_validation_dlp_and_pre_send_hooks()
         0o600,
     )?;
 
-    let hook_out = run_hgy(
-        &home,
-        &[
+    let hook_out = hgy
+        .clone()
+        .hooks_config_flag(&hooks_cfg)
+        .output(&[
             "appeal",
             "--reason",
             "  False positive\u{202E} on benchmark post.  ",
-        ],
-        Some(&hooks_cfg),
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(
         hook_out.status.code(),
         Some(4),

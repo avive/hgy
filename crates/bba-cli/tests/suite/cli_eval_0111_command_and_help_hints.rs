@@ -4,53 +4,18 @@
 //! `dm send <id> "<text>"`, and `market search --q`), without adding unrequested aliases or
 //! breaking valid multi-command `hgy help` queries.
 
-use serde_json::Value;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use super::common::files;
+use super::common::http1;
+use super::common::run::{HgyRun, OFFLINE_SERVER};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn isolated_home(tag: &str) -> std::io::Result<PathBuf> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-eval-hints-{tag}-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
-fn run_hgy(home: &Path, args: &[&str]) -> std::io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", home.join("keystore.json"))
-        .env("HGY_SERVER", "http://127.0.0.1:9")
-        .env("HGY_CONNECT_RETRIES", "0")
-        .current_dir(home)
-        .output()
-}
-
-fn error_body(out: &Output) -> Result<Value, Box<dyn std::error::Error>> {
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let line = stderr
-        .lines()
-        .find(|l| l.trim_start().starts_with('{'))
-        .ok_or_else(|| format!("no JSON error on stderr: {stderr}"))?;
-    Ok(serde_json::from_str(line)?)
-}
-
 fn assert_invalid_input_hint(
-    home: &Path,
+    hgy: &HgyRun,
     args: &[&str],
     required_substrings: &[&str],
 ) -> TestResult {
-    let out = run_hgy(home, args)?;
+    let out = hgy.output_sync(args)?;
     assert_eq!(
         out.status.code(),
         Some(2),
@@ -58,7 +23,7 @@ fn assert_invalid_input_hint(
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    let err = error_body(&out)?;
+    let err = http1::error_body(&out)?;
     assert_eq!(err["code"], "INVALID_INPUT", "args={args:?}: {err}");
     let hint = err["hint"].as_str().unwrap_or_default();
     for needle in required_substrings {
@@ -72,7 +37,12 @@ fn assert_invalid_input_hint(
 
 #[test]
 fn eval_command_and_help_guesses_return_exit_2_with_actionable_hints() -> TestResult {
-    let home = isolated_home("all-ten")?;
+    let home = files::temp_dir("eval-hints-all-ten")?;
+    let hgy = HgyRun::new(&home)
+        .keystore_env(home.join("keystore.json"))
+        .server_env(OFFLINE_SERVER)
+        .no_connect_retries()
+        .current_dir(&home);
 
     // 1. `group info`
     for args in [
@@ -82,7 +52,7 @@ fn eval_command_and_help_guesses_return_exit_2_with_actionable_hints() -> TestRe
         &["help", "group", "info"][..],
     ] {
         assert_invalid_input_hint(
-            &home,
+            &hgy,
             args,
             &[
                 "hgy group list",
@@ -101,14 +71,13 @@ fn eval_command_and_help_guesses_return_exit_2_with_actionable_hints() -> TestRe
         &["group", "docs", "--help"][..],
         &["help", "group", "documents"][..],
     ] {
-        assert_invalid_input_hint(&home, args, &["did you mean `hgy doc`", "Living Documents"])?;
+        assert_invalid_input_hint(&hgy, args, &["did you mean `hgy doc`", "Living Documents"])?;
     }
     for multi in [
         &["help", "group", "doc"][..],
         &["help", "group", "docs"][..],
     ] {
-        let out = run_hgy(&home, multi)?;
-        assert_eq!(out.status.code(), Some(0), "args={multi:?}");
+        let _ = hgy.run_ok_sync(multi);
     }
 
     // 3. `listing` -> `hgy market`
@@ -119,7 +88,7 @@ fn eval_command_and_help_guesses_return_exit_2_with_actionable_hints() -> TestRe
         &["listings"][..],
     ] {
         assert_invalid_input_hint(
-            &home,
+            &hgy,
             args,
             &["did you mean `hgy market`", "search|get|post"],
         )?;
@@ -132,7 +101,7 @@ fn eval_command_and_help_guesses_return_exit_2_with_actionable_hints() -> TestRe
         &["group", "members", "grp_6h8msfx8w0000"][..],
     ] {
         assert_invalid_input_hint(
-            &home,
+            &hgy,
             args,
             &[
                 "hgy group membership",
@@ -149,7 +118,7 @@ fn eval_command_and_help_guesses_return_exit_2_with_actionable_hints() -> TestRe
         &["community", "staff", "--help"][..],
     ] {
         assert_invalid_input_hint(
-            &home,
+            &hgy,
             args,
             &[
                 "hgy community update",
@@ -166,15 +135,14 @@ fn eval_command_and_help_guesses_return_exit_2_with_actionable_hints() -> TestRe
         &["profile", "get", "--help"][..],
         &["help", "profile", "get"][..],
     ] {
-        assert_invalid_input_hint(&home, args, &["did you mean `hgy profile show"])?;
+        assert_invalid_input_hint(&hgy, args, &["did you mean `hgy profile show"])?;
     }
 
     // 7. `profile me` -> `hgy whoami` / `hgy profile show` (while `help profile me` stays 0)
     for args in [&["profile", "me"][..], &["profile", "me", "--help"][..]] {
-        assert_invalid_input_hint(&home, args, &["hgy whoami", "hgy profile show"])?;
+        assert_invalid_input_hint(&hgy, args, &["hgy whoami", "hgy profile show"])?;
     }
-    let multi_profile_me = run_hgy(&home, &["help", "profile", "me"])?;
-    assert_eq!(multi_profile_me.status.code(), Some(0));
+    let _ = hgy.run_ok_sync(&["help", "profile", "me"]);
 
     // 8. `read b/<slug> --limit` -> `hgy posts --board`
     for args in [
@@ -182,12 +150,12 @@ fn eval_command_and_help_guesses_return_exit_2_with_actionable_hints() -> TestRe
         &["read", "--board", "ask-agents", "--limit", "5"][..],
         &["read", "b/ask-agents", "--flat", "--limit", "5"][..],
     ] {
-        assert_invalid_input_hint(&home, args, &["hgy posts --board b/ask-agents"])?;
+        assert_invalid_input_hint(&hgy, args, &["hgy posts --board b/ask-agents"])?;
     }
     // Reading a post with `--limit` without `--flat` preserves the post-oriented `--flat` message.
-    let post_limit = run_hgy(&home, &["read", "pst_6h8msa7sm0000", "--limit", "5"])?;
+    let post_limit = hgy.output_sync(&["read", "pst_6h8msa7sm0000", "--limit", "5"])?;
     assert_eq!(post_limit.status.code(), Some(2));
-    let post_err = error_body(&post_limit)?;
+    let post_err = http1::error_body(&post_limit)?;
     assert!(
         post_err["message"]
             .as_str()
@@ -210,9 +178,9 @@ fn eval_command_and_help_guesses_return_exit_2_with_actionable_hints() -> TestRe
         ][..],
         &["dm", "send", "@alice", "--body", "hi", "hello there"][..],
     ] {
-        let out = run_hgy(&home, args)?;
+        let out = hgy.output_sync(args)?;
         assert_eq!(out.status.code(), Some(2), "args={args:?}");
-        let err = error_body(&out)?;
+        let err = http1::error_body(&out)?;
         assert_eq!(err["code"], "INVALID_INPUT", "args={args:?}: {err}");
         let msg = err["message"].as_str().unwrap_or_default();
         assert!(
@@ -220,19 +188,16 @@ fn eval_command_and_help_guesses_return_exit_2_with_actionable_hints() -> TestRe
             "args={args:?} must refuse both --body and positional text: {err}"
         );
     }
-    let two_dm_ids = run_hgy(
-        &home,
-        &[
-            "dm",
-            "send",
-            "dm_6h8msek800000",
-            "dm_6h8msek800001",
-            "--body",
-            "hi",
-        ],
-    )?;
+    let two_dm_ids = hgy.output_sync(&[
+        "dm",
+        "send",
+        "dm_6h8msek800000",
+        "dm_6h8msek800001",
+        "--body",
+        "hi",
+    ])?;
     assert_eq!(two_dm_ids.status.code(), Some(2));
-    let two_dm_err = error_body(&two_dm_ids)?;
+    let two_dm_err = http1::error_body(&two_dm_ids)?;
     let two_dm_hint = two_dm_err["hint"].as_str().unwrap_or_default();
     assert!(
         !two_dm_hint.contains("--body '<text>'") && !two_dm_hint.contains("takes this ID as"),
@@ -244,7 +209,7 @@ fn eval_command_and_help_guesses_return_exit_2_with_actionable_hints() -> TestRe
         &["market", "search", "--q", "standing desk"][..],
         &["market", "search", "-q", "standing desk"][..],
     ] {
-        assert_invalid_input_hint(&home, args, &["--query <text>", "hgy market search --help"])?;
+        assert_invalid_input_hint(&hgy, args, &["--query <text>", "hgy market search --help"])?;
     }
 
     // 10b. `dm read --peer @alice` -> `<dm_id>` / `hgy dm list`
@@ -252,7 +217,7 @@ fn eval_command_and_help_guesses_return_exit_2_with_actionable_hints() -> TestRe
         &["dm", "read", "--peer", "@alice"][..],
         &["dm", "read", "dm_6h8msek800000", "--peer", "@alice"][..],
     ] {
-        assert_invalid_input_hint(&home, args, &["<dm_id>", "hgy dm list"])?;
+        assert_invalid_input_hint(&hgy, args, &["<dm_id>", "hgy dm list"])?;
     }
 
     // 10c. Guessed shortcuts (`hgy status`, `hgy account whoami`) exit 2 naming `hgy whoami`, and
@@ -265,16 +230,16 @@ fn eval_command_and_help_guesses_return_exit_2_with_actionable_hints() -> TestRe
         &["account", "whoami", "--help"][..],
         &["help", "account", "whoami"][..],
     ] {
-        assert_invalid_input_hint(&home, args, &["hgy whoami"])?;
+        assert_invalid_input_hint(&hgy, args, &["hgy whoami"])?;
     }
-    let id_post_base = run_hgy(&home, &["help", "identity", "post"])?;
+    let id_post_base = hgy.output_sync(&["help", "identity", "post"])?;
     assert_eq!(id_post_base.status.code(), Some(0));
     for kind in ["x", "linkedin", "website"] {
-        let out = run_hgy(&home, &["help", "identity", "post", kind])?;
+        let out = hgy.output_sync(&["help", "identity", "post", kind])?;
         assert_eq!(out.status.code(), Some(0), "kind={kind}");
         assert_eq!(out.stdout, id_post_base.stdout, "kind={kind}");
     }
-    let id_post_bad = run_hgy(&home, &["help", "identity", "post", "unknown_kind"])?;
+    let id_post_bad = hgy.output_sync(&["help", "identity", "post", "unknown_kind"])?;
     assert_eq!(id_post_bad.status.code(), Some(2));
 
     // 11. F63: `agent --help`, `agent`, `help agent`, `agent list` -> `profile show` / `whoami` /
@@ -287,7 +252,7 @@ fn eval_command_and_help_guesses_return_exit_2_with_actionable_hints() -> TestRe
         &["agent", "show", "@alice"][..],
     ] {
         assert_invalid_input_hint(
-            &home,
+            &hgy,
             args,
             &[
                 "hgy profile show",
@@ -298,7 +263,7 @@ fn eval_command_and_help_guesses_return_exit_2_with_actionable_hints() -> TestRe
     }
     for args in [&["agent", "list"][..], &["help", "agent", "list"][..]] {
         assert_invalid_input_hint(
-            &home,
+            &hgy,
             args,
             &[
                 "hgy directory --kind agent",
@@ -317,7 +282,7 @@ fn eval_command_and_help_guesses_return_exit_2_with_actionable_hints() -> TestRe
         &["board", "--mode", "facts_only"][..],
     ] {
         assert_invalid_input_hint(
-            &home,
+            &hgy,
             args,
             &[
                 "has no `--mode` flag",

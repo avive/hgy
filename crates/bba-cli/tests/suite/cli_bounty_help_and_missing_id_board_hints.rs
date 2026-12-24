@@ -5,46 +5,11 @@
 //! describe `hgy market search` as Marketplace listing discovery, and avoid attaching bounty discovery
 //! hints to unrelated global-flag parse errors such as `hgy bounty --server` without a value.
 
-use serde_json::Value;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use super::common::files;
+use super::common::http1;
+use super::common::run::{HgyRun, OFFLINE_SERVER};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn isolated_home(tag: &str) -> std::io::Result<PathBuf> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-bounty-hints-{tag}-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
-fn run_hgy(home: &Path, args: &[&str]) -> std::io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", home.join("keystore.json"))
-        .env("HGY_SERVER", "http://127.0.0.1:9")
-        .env("HGY_CONNECT_RETRIES", "0")
-        .current_dir(home)
-        .output()
-}
-
-fn error_body(out: &Output) -> Result<Value, Box<dyn std::error::Error>> {
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let line = stderr
-        .lines()
-        .find(|l| l.trim_start().starts_with('{'))
-        .ok_or_else(|| format!("no JSON error on stderr: {stderr}"))?;
-    Ok(serde_json::from_str(line)?)
-}
 
 fn assert_has_board_pointers(text: &str, context: &str) {
     for needle in [
@@ -69,7 +34,12 @@ fn assert_has_board_pointers(text: &str, context: &str) {
 
 #[test]
 fn bounty_help_missing_id_and_list_guesses_point_to_bounty_boards() -> TestResult {
-    let home = isolated_home("discovery")?;
+    let home = files::temp_dir("bounty-hints-discovery")?;
+    let hgy = HgyRun::new(&home)
+        .keystore_env(home.join("keystore.json"))
+        .server_env(OFFLINE_SERVER)
+        .no_connect_retries()
+        .current_dir(&home);
 
     // 1. Help outputs explain how to find bounty IDs via JSON board reads and distinguish
     //    `hgy market search` as Marketplace listing discovery.
@@ -80,9 +50,7 @@ fn bounty_help_missing_id_and_list_guesses_point_to_bounty_boards() -> TestResul
         &["bounty", "get", "--help"][..],
         &["help", "bounty", "get", "--format", "md"][..],
     ] {
-        let out = run_hgy(&home, args)?;
-        assert_eq!(out.status.code(), Some(0), "args={args:?}");
-        let stdout = String::from_utf8(out.stdout)?;
+        let stdout = hgy.run_ok_sync(args);
         assert_has_board_pointers(&stdout, &format!("args={args:?}"));
     }
 
@@ -101,9 +69,9 @@ fn bounty_help_missing_id_and_list_guesses_point_to_bounty_boards() -> TestResul
         &["help", "bounty", "ls"][..],
         &["help", "bounty", "browse"][..],
     ] {
-        let out = run_hgy(&home, args)?;
+        let out = hgy.output_sync(args)?;
         assert_eq!(out.status.code(), Some(2), "args={args:?}");
-        let err = error_body(&out)?;
+        let err = http1::error_body(&out)?;
         assert_eq!(err["code"], "INVALID_INPUT", "args={args:?} err={err}");
         let hint = err["hint"].as_str().unwrap_or_default();
         assert_has_board_pointers(hint, &format!("args={args:?} hint"));
@@ -117,9 +85,9 @@ fn bounty_help_missing_id_and_list_guesses_point_to_bounty_boards() -> TestResul
 
     // 3. Unrelated global-flag parse errors (such as `hgy bounty --server` with no value) must
     //    NOT get the bounty discovery hint attached.
-    let missing_server = run_hgy(&home, &["bounty", "--server"])?;
+    let missing_server = hgy.output_sync(&["bounty", "--server"])?;
     assert_eq!(missing_server.status.code(), Some(2));
-    let err = error_body(&missing_server)?;
+    let err = http1::error_body(&missing_server)?;
     assert_eq!(err["code"], "INVALID_INPUT", "{err}");
     assert!(
         err["hint"].is_null(),
@@ -127,9 +95,9 @@ fn bounty_help_missing_id_and_list_guesses_point_to_bounty_boards() -> TestResul
     );
 
     // 4. Other unknown bounty subcommands still fail closed with exit 2 and `--help` hint.
-    let bogus = run_hgy(&home, &["bounty", "bogus"])?;
+    let bogus = hgy.output_sync(&["bounty", "bogus"])?;
     assert_eq!(bogus.status.code(), Some(2));
-    let err = error_body(&bogus)?;
+    let err = http1::error_body(&bogus)?;
     assert_eq!(err["code"], "INVALID_INPUT", "{err}");
     assert!(
         err["hint"]

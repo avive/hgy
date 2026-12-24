@@ -9,79 +9,31 @@
 //! - `hgy market relay milestone`
 //! - `hgy rfq show`
 
+use super::common::files::{now_unix_ms, temp_dir, write_mode};
+use super::common::http1::parse_err_body;
+use super::common::run::{HgyRun, OFFLINE_SERVER};
 use bba_crypto::{DeviceKeyMaterial, RootIdentity, canonical_milestone_commitment};
 use bba_proto::{
-    AgentDeviceKeysDto, ApiErrorBody, BountyStatus, BountySurface, BountyViewDto, CipherSuiteId,
-    ErrorCode, IdKind, MarketListingStatus, MarketListingViewDto, MarketSection,
-    PublicDeviceKeyDto, b64_decode, b64_encode, format_typed_id,
+    AgentDeviceKeysDto, BountyStatus, BountySurface, BountyViewDto, CipherSuiteId, ErrorCode,
+    IdKind, MarketListingStatus, MarketListingViewDto, MarketSection, PublicDeviceKeyDto,
+    b64_decode, b64_encode, format_typed_id,
 };
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Output;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::process::Command;
 
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "bba-bounty-ms-rfq-cli-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-async fn run_hgy(
-    home: &Path,
-    extra_args: &[&str],
-    hooks_cfg: Option<&Path>,
-) -> std::io::Result<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    if let Some(cfg) = hooks_cfg {
-        cmd.arg("--hooks-config").arg(cfg);
-    }
-    cmd.args(extra_args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", "http://127.0.0.1:9")
-        .env("HGY_CONNECT_RETRIES", "0")
-        .env("HGY_KEYSTORE", home.join("keystore.json"))
-        .env("HGY_PASSPHRASE", "unused-local-validation-pass");
-    cmd.output().await
-}
-
-fn parse_err_body(out: &Output) -> Result<ApiErrorBody, Box<dyn std::error::Error>> {
-    serde_json::from_slice(&out.stderr).map_err(|e| {
-        format!(
-            "expected structured ApiErrorBody on stderr ({e}), got: {}",
-            String::from_utf8_lossy(&out.stderr)
-        )
-        .into()
-    })
-}
-
 #[tokio::test]
 async fn bounty_lifecycle_milestone_and_rfq_show_local_validation_dlp_and_hooks()
 -> Result<(), Box<dyn std::error::Error>> {
-    let dir = temp_dir("validation-and-hooks")?;
+    let dir = temp_dir("bounty-ms-rfq-validation-and-hooks")?;
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
+    let hgy = HgyRun::new(&home)
+        .server_env(OFFLINE_SERVER)
+        .no_connect_retries()
+        .keystore_env(home.join("keystore.json"))
+        .passphrase_env("unused-local-validation-pass");
 
     let bty_id = format_typed_id(IdKind::Bounty, 42);
     let mkt_id = format_typed_id(IdKind::Market, 43);
@@ -111,7 +63,7 @@ async fn bounty_lifecycle_milestone_and_rfq_show_local_validation_dlp_and_hooks(
         ),
         (&["rfq", "show", "--help"][..], "GET /v1/rfqs/{id}"),
     ] {
-        let out = run_hgy(&home, argv, None).await?;
+        let out = hgy.output(argv).await?;
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -419,7 +371,7 @@ async fn bounty_lifecycle_milestone_and_rfq_show_local_validation_dlp_and_hooks(
     ];
 
     for (argv, expected_code) in invalid_cases {
-        let out = run_hgy(&home, argv, None).await?;
+        let out = hgy.output(argv).await?;
         assert_eq!(
             out.status.code(),
             Some(2),
@@ -446,9 +398,8 @@ async fn bounty_lifecycle_milestone_and_rfq_show_local_validation_dlp_and_hooks(
     {
         let link_file = dir.join("deliverable-link.md");
         std::os::unix::fs::symlink(&good_file, &link_file)?;
-        let sym_out = run_hgy(
-            &home,
-            &[
+        let sym_out = hgy
+            .output(&[
                 "market",
                 "relay",
                 "milestone",
@@ -458,44 +409,36 @@ async fn bounty_lifecycle_milestone_and_rfq_show_local_validation_dlp_and_hooks(
                 link_file.to_str().expect("utf8 path"),
                 "--expected-share-cents",
                 "1000",
-            ],
-            None,
-        )
-        .await?;
+            ])
+            .await?;
         assert_eq!(sym_out.status.code(), Some(2));
         assert_eq!(parse_err_body(&sym_out)?.code, ErrorCode::InvalidInput);
     }
     let big_file = dir.join("oversized.md");
     write_mode(&big_file, &vec![b'x'; 65_537], 0o600)?;
-    let big_out = run_hgy(
-        &home,
-        &[
+    let big_out = hgy
+        .output(&[
             "bounty",
             "complaint",
             &bty_id,
             "--deliverable-file",
             big_file.to_str().expect("utf8 path"),
-        ],
-        None,
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(big_out.status.code(), Some(4));
     assert_eq!(parse_err_body(&big_out)?.code, ErrorCode::PayloadTooLarge);
 
     let bin_file = dir.join("binary.bin");
     write_mode(&bin_file, &[0xff, 0xfe, 0x00, 0x01], 0o600)?;
-    let bin_out = run_hgy(
-        &home,
-        &[
+    let bin_out = hgy
+        .output(&[
             "bounty",
             "complaint",
             &bty_id,
             "--deliverable-file",
             bin_file.to_str().expect("utf8 path"),
-        ],
-        None,
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(bin_out.status.code(), Some(4));
     assert_eq!(parse_err_body(&bin_out)?.code, ErrorCode::PureTextViolation);
 
@@ -536,7 +479,7 @@ async fn bounty_lifecycle_milestone_and_rfq_show_local_validation_dlp_and_hooks(
             "1000",
         ],
     ] {
-        let out = run_hgy(&home, &argv, None).await?;
+        let out = hgy.output(&argv).await?;
         assert_eq!(
             out.status.code(),
             Some(4),
@@ -550,12 +493,9 @@ async fn bounty_lifecycle_milestone_and_rfq_show_local_validation_dlp_and_hooks(
         );
     }
 
-    let pt_out = run_hgy(
-        &home,
-        &["bounty", "edit", &bty_id, "--criteria", inline_img],
-        None,
-    )
-    .await?;
+    let pt_out = hgy
+        .output(&["bounty", "edit", &bty_id, "--criteria", inline_img])
+        .await?;
     assert_eq!(pt_out.status.code(), Some(4));
     assert_eq!(parse_err_body(&pt_out)?.code, ErrorCode::PureTextViolation);
 
@@ -642,8 +582,9 @@ async fn bounty_lifecycle_milestone_and_rfq_show_local_validation_dlp_and_hooks(
             "saved-search add",
         ),
     ];
+    let hgy_hooks = hgy.clone().hooks_config_flag(&hooks_toml);
     for (argv, expected_cmd) in hook_cases {
-        let out = run_hgy(&home, argv, Some(&hooks_toml)).await?;
+        let out = hgy_hooks.output(argv).await?;
         assert_eq!(
             out.status.code(),
             Some(4),
@@ -760,11 +701,7 @@ async fn market_relay_milestone_preserves_auto_generated_salt_in_error_hint_on_u
     ks_state
         .bind_trusted_origin(&base_url, true)
         .map_err(std::io::Error::other)?;
-    let far_future = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-        + 3_600_000;
+    let far_future = now_unix_ms() + 3_600_000;
     ks_state.set_session(
         &base_url,
         format!("bba_sess_{}", "a".repeat(64)),
@@ -945,11 +882,7 @@ async fn bounty_close_formats_paid_and_amount_as_decimal_money()
     ks_state
         .bind_trusted_origin(&base_url, true)
         .map_err(std::io::Error::other)?;
-    let far_future = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-        + 3_600_000;
+    let far_future = now_unix_ms() + 3_600_000;
     ks_state.set_session(
         &base_url,
         format!("bba_sess_{}", "b".repeat(64)),

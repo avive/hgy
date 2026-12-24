@@ -10,6 +10,8 @@
     reason = "CLI integration test assertions"
 )]
 
+use super::common::files::{self, now_unix_ms};
+use super::common::http1::format_imf_fixdate;
 use bba_cli::keystore::{load_keystore, update_keystore};
 use bba_crypto::{
     IdentityAnswerV2SignInput, IdentityLoginV2SignInput, canonical_identity_answer_v2_bytes,
@@ -28,7 +30,7 @@ use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
 use tokio::process::Command;
@@ -36,76 +38,6 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-fn format_imf_fixdate_ms(unix_ms: u64) -> String {
-    let total_secs = unix_ms / 1_000;
-    let secs_of_day = total_secs % 86_400;
-    let hour = secs_of_day / 3_600;
-    let minute = (secs_of_day % 3_600) / 60;
-    let second = secs_of_day % 60;
-    let days_since_epoch = (total_secs / 86_400) as i64;
-    let z = days_since_epoch + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if month <= 2 { y + 1 } else { y };
-    let dow_idx = (days_since_epoch + 4).rem_euclid(7) as usize;
-    let dows = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    let months = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    format!(
-        "{}, {:02} {} {:04} {:02}:{:02}:{:02} GMT",
-        dows[dow_idx],
-        day,
-        months[(month - 1) as usize],
-        year,
-        hour,
-        minute,
-        second
-    )
-}
-
-fn temp_dir(label: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-id-login-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir).expect("mkdir tmp");
-    fs::canonicalize(&dir).expect("canonicalize tmp")
-}
-
-fn write_mode_0600(path: &Path, bytes: &[u8]) {
-    fs::write(path, bytes).expect("write file");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).expect("chmod 0600");
-    }
-}
-
-#[cfg(unix)]
-fn write_mode_0700(path: &Path, bytes: &[u8]) {
-    fs::write(path, bytes).expect("write file");
-    use std::os::unix::fs::PermissionsExt as _;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).expect("chmod 0700");
-}
 
 struct WaitHarness {
     dir: PathBuf,
@@ -127,13 +59,13 @@ impl WaitHarness {
         mut answer_responses: VecDeque<(StatusCode, Vec<u8>)>,
         identities_list: Vec<OwnVerifiedIdentityDto>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let dir = temp_dir(label);
+        let dir = files::temp_dir(label).expect("temp dir");
         let home = dir.join("home");
         fs::create_dir_all(&home)?;
         let keystore = dir.join("keystore.json");
         let pass_file = dir.join("pass.txt");
         let passphrase = b"identity-login-regression-pass";
-        write_mode_0600(&pass_file, passphrase);
+        files::write_mode(&pass_file, passphrase, 0o600).expect("write pass");
 
         let init_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
             .args(["init"])
@@ -493,13 +425,13 @@ async fn spawn_http_front_with_headers(
 #[tokio::test]
 async fn hgy_identity_login_strips_at_once_validates_inputs_and_handles_approve_refuse()
 -> TestResult {
-    let dir = temp_dir("manual");
+    let dir = files::temp_dir("id-login-manual").expect("temp dir");
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
     let keystore = dir.join("keystore.json");
     let pass_file = dir.join("pass.txt");
     let passphrase = b"identity-login-test-pass";
-    write_mode_0600(&pass_file, passphrase);
+    files::write_mode(&pass_file, passphrase, 0o600).expect("write pass");
 
     let init_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
         .args(["init"])
@@ -913,13 +845,13 @@ async fn hgy_identity_login_strips_at_once_validates_inputs_and_handles_approve_
 #[tokio::test]
 async fn hgy_identity_login_wait_streams_link_to_stderr_and_recovers_after_transient_503()
 -> TestResult {
-    let dir = temp_dir("wait");
+    let dir = files::temp_dir("id-login-wait").expect("temp dir");
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
     let keystore = dir.join("keystore.json");
     let pass_file = dir.join("pass.txt");
     let passphrase = b"identity-login-wait-pass";
-    write_mode_0600(&pass_file, passphrase);
+    files::write_mode(&pass_file, passphrase, 0o600).expect("write pass");
 
     let init_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
         .args(["init"])
@@ -1133,13 +1065,13 @@ async fn hgy_identity_login_wait_streams_link_to_stderr_and_recovers_after_trans
 #[tokio::test]
 async fn hgy_identity_login_approve_and_refuse_fail_closed_when_provider_unconfigured() -> TestResult
 {
-    let dir = temp_dir("unconfigured");
+    let dir = files::temp_dir("id-login-unconfigured").expect("temp dir");
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
     let keystore = dir.join("keystore.json");
     let pass_file = dir.join("pass.txt");
     let passphrase = b"identity-login-off-pass";
-    write_mode_0600(&pass_file, passphrase);
+    files::write_mode(&pass_file, passphrase, 0o600).expect("write pass");
 
     let init_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
         .args(["init"])
@@ -1378,12 +1310,14 @@ async fn hgy_identity_login_wait_refuses_wrong_confirmed_handle_before_hook_or_a
             "#!/bin/sh\nwhile IFS= read -r line || [ -n \"$line\" ]; do\n  printf '%s\\n' \"$line\" >> \"{}\"\ndone\nprintf '{{\"allow\":true}}\\n'\n",
             log.display()
         );
-        write_mode_0700(&script, body.as_bytes());
+        files::write_mode(&script, body.as_bytes(), 0o700).expect("write script");
         let cfg = h.dir.join("hooks.toml");
-        write_mode_0600(
+        files::write_mode(
             &cfg,
             format!("[pre_send]\ncommand = [\"{}\"]\n", script.display()).as_bytes(),
-        );
+            0o600,
+        )
+        .expect("write hooks");
         (Some(cfg), Some(log))
     };
     #[cfg(not(unix))]
@@ -1668,13 +1602,13 @@ async fn hgy_identity_login_wait_requires_exact_subject_id_on_approved_recovery_
 #[tokio::test]
 async fn hgy_identity_login_wait_honors_server_date_expiry_and_bounded_keystore_lock() -> TestResult
 {
-    let dir = temp_dir("server-clock-expiry");
+    let dir = files::temp_dir("id-login-server-clock-expiry").expect("temp dir");
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
     let keystore = dir.join("keystore.json");
     let pass_file = dir.join("pass.txt");
     let passphrase = b"identity-login-clock-pass";
-    write_mode_0600(&pass_file, passphrase);
+    files::write_mode(&pass_file, passphrase, 0o600).expect("write pass");
 
     let init_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
         .args(["init"])
@@ -1691,7 +1625,7 @@ async fn hgy_identity_login_wait_honors_server_date_expiry_and_bounded_keystore_
     // 300ms after server `Date` and `retry_after_ms` asks for 3,000ms.
     let now = now_unix_ms();
     let server_sec_ms = ((now + 3_600_000) / 1_000) * 1_000;
-    let server_date = format_imf_fixdate_ms(server_sec_ms);
+    let server_date = format_imf_fixdate(server_sec_ms);
     let short_exp_ms = server_sec_ms + 300;
     let attempt_hex = "12121212121212121212121212121212";
     let link_hex = "34343434343434343434343434343434";
@@ -1881,13 +1815,13 @@ async fn hgy_identity_login_wait_honors_server_date_expiry_and_bounded_keystore_
 #[tokio::test]
 async fn hgy_identity_answer_recovers_uncertain_refuse_stale_re_sign_and_expired_settlement()
 -> TestResult {
-    let dir = temp_dir("answer-recovery");
+    let dir = files::temp_dir("id-login-answer-recovery").expect("temp dir");
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
     let keystore = dir.join("keystore.json");
     let pass_file = dir.join("pass.txt");
     let passphrase = b"identity-answer-recovery-pass";
-    write_mode_0600(&pass_file, passphrase);
+    files::write_mode(&pass_file, passphrase, 0o600).expect("write pass");
 
     let init_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
         .args(["init"])
@@ -2022,7 +1956,7 @@ async fn hgy_identity_answer_recovers_uncertain_refuse_stale_re_sign_and_expired
                     retry_after_ms: 50,
                 },
                 // Emit `Date == expires_at_ms` so the expired-boundary read budget is exercised.
-                vec![("Date", format_imf_fixdate_ms(sec_ms + 3_000))],
+                vec![("Date", format_imf_fixdate(sec_ms + 3_000))],
             ),
             // Case C2: `--wait` POST 503 -> Expired when /identities holds another subject_id (9999).
             (
@@ -2366,7 +2300,7 @@ async fn hgy_identity_answer_recovers_uncertain_refuse_stale_re_sign_and_expired
     let mut start_queue: VecDeque<(Vec<(&'static str, String)>, u64)> = VecDeque::from([
         // C1 tests server Date reaching exact expires_at_ms right on the post-503 Expired response!
         (
-            vec![("Date", format_imf_fixdate_ms(sec_ms))],
+            vec![("Date", format_imf_fixdate(sec_ms))],
             sec_ms + 3_000,
         ),
         (Vec::new(), now + 900_000),
@@ -2705,13 +2639,13 @@ async fn hgy_identity_answer_recovers_uncertain_refuse_stale_re_sign_and_expired
 #[tokio::test]
 async fn hgy_identity_login_reports_renewal_vs_replacement_and_guards_account_inputs() -> TestResult
 {
-    let dir = temp_dir("outcomes-ux");
+    let dir = files::temp_dir("id-login-outcomes-ux").expect("temp dir");
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
     let keystore = dir.join("keystore.json");
     let pass_file = dir.join("pass.txt");
     let passphrase = b"identity-outcomes-ux-pass";
-    write_mode_0600(&pass_file, passphrase);
+    files::write_mode(&pass_file, passphrase, 0o600).expect("write pass");
 
     let init_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
         .args(["init"])
@@ -3120,13 +3054,13 @@ async fn hgy_identity_login_reports_renewal_vs_replacement_and_guards_account_in
 
 #[tokio::test]
 async fn hgy_identity_refuse_timeout_and_waiting_never_advise_approve() -> TestResult {
-    let dir = temp_dir("refuse-hints");
+    let dir = files::temp_dir("id-login-refuse-hints").expect("temp dir");
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
     let keystore = dir.join("keystore.json");
     let pass_file = dir.join("pass.txt");
     let passphrase = b"identity-refuse-hints-pass";
-    write_mode_0600(&pass_file, passphrase);
+    files::write_mode(&pass_file, passphrase, 0o600).expect("write pass");
 
     let init_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
         .args(["init"])
@@ -3372,13 +3306,13 @@ struct DelayedMockReply {
 #[tokio::test]
 async fn hgy_identity_login_enforces_aggregate_deadline_and_flushes_link_before_identities()
 -> TestResult {
-    let dir = temp_dir("deadline-order");
+    let dir = files::temp_dir("id-login-deadline-order").expect("temp dir");
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
     let keystore = dir.join("keystore.json");
     let pass_file = dir.join("pass.txt");
     let passphrase = b"identity-deadline-order-pass";
-    write_mode_0600(&pass_file, passphrase);
+    files::write_mode(&pass_file, passphrase, 0o600).expect("write pass");
 
     let init_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
         .args(["init"])
@@ -3395,7 +3329,7 @@ async fn hgy_identity_login_enforces_aggregate_deadline_and_flushes_link_before_
     let link_hex = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2";
     let now = now_unix_ms();
     let sec_ms = (now / 1_000) * 1_000;
-    let date_sec = format_imf_fixdate_ms(sec_ms);
+    let date_sec = format_imf_fixdate(sec_ms);
     let acct = IdentityLoginAccountDto {
         kind: "x".into(),
         subject_id: "8812".into(),
@@ -3608,7 +3542,7 @@ async fn hgy_identity_login_enforces_aggregate_deadline_and_flushes_link_before_
             header_delay: Duration::ZERO,
             body_delay: Duration::ZERO,
             status: StatusCode::OK,
-            headers: vec![("Date", format_imf_fixdate_ms(sec_ms + 1_000))],
+            headers: vec![("Date", format_imf_fixdate(sec_ms + 1_000))],
             body: serde_json::to_vec(&IdentityLoginStatusResponseDto {
                 state: IdentityLoginState::Expired,
                 account: None,
@@ -4180,13 +4114,13 @@ async fn hgy_identity_login_enforces_aggregate_deadline_and_flushes_link_before_
 #[tokio::test]
 async fn hgy_identity_answer_backs_off_on_repeated_classifier_unavailable_and_recovers()
 -> TestResult {
-    let dir = temp_dir("classifier-503");
+    let dir = files::temp_dir("id-login-classifier-503").expect("temp dir");
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
     let keystore = dir.join("keystore.json");
     let pass_file = dir.join("pass.txt");
     let passphrase = b"identity-classifier-503-pass";
-    write_mode_0600(&pass_file, passphrase);
+    files::write_mode(&pass_file, passphrase, 0o600).expect("write pass");
 
     let init_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
         .args(["init"])

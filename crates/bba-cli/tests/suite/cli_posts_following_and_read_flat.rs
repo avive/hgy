@@ -11,6 +11,9 @@
 //!   `hgy inbox --lane following [--since <evt_id>] [--show-muted]` routing strictly to
 //!   `GET /v1/posts?scope=following` (never `GET /v1/inbox`).
 
+use super::common::files::{now_unix_ms, temp_dir, write_mode};
+use super::common::http1;
+use super::common::run::HgyRun;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_crypto::{
     HpkePrivateKey, PersonalStateDeviceKey, open_multi_device_personal_state,
@@ -27,45 +30,12 @@ use bba_proto::{
 };
 use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-pager-cli-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
 
 fn make_post(id: &str, author: &str, title: &str, summary: &str, tags: Vec<String>) -> PostViewDto {
     PostViewDto {
@@ -164,43 +134,6 @@ fn open_mutes_slot(
     Ok(serde_json::from_slice(&plain)?)
 }
 
-async fn read_http_request(
-    stream: &mut tokio::net::TcpStream,
-) -> Option<(String, String, bool, Vec<u8>)> {
-    let mut reader = BufReader::new(stream);
-    let mut req_line = String::new();
-    if reader.read_line(&mut req_line).await.ok()? == 0 {
-        return None;
-    }
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let target = parts.next()?.to_string();
-    let mut has_auth = false;
-    let mut content_len = 0usize;
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line).await.ok()? == 0 {
-            break;
-        }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            break;
-        }
-        if let Some((k, v)) = trimmed.split_once(':') {
-            if k.eq_ignore_ascii_case("authorization") && v.trim().starts_with("Bearer ") {
-                has_auth = true;
-            } else if k.eq_ignore_ascii_case("content-length") {
-                content_len = v.trim().parse().unwrap_or(0);
-            }
-        }
-    }
-    let mut body = vec![0u8; content_len];
-    if content_len > 0 {
-        reader.read_exact(&mut body).await.ok()?;
-    }
-    Some((method, target, has_auth, body))
-}
-
 async fn write_http_response(stream: &mut tokio::net::TcpStream, status: &str, body: &[u8]) {
     let head = format!(
         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -209,29 +142,6 @@ async fn write_http_response(stream: &mut tokio::net::TcpStream, status: &str, b
     let _ = stream.write_all(head.as_bytes()).await;
     let _ = stream.write_all(body).await;
     let _ = stream.shutdown().await;
-}
-
-async fn run_hgy(
-    home: &Path,
-    server_url: &str,
-    ks_path: Option<&Path>,
-    pass_file: Option<&Path>,
-    args: &[&str],
-) -> Result<std::process::Output, Box<dyn std::error::Error>> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("XDG_CONFIG_HOME", home.join("xdg"))
-        .args(["--server", server_url]);
-    if let Some(ks) = ks_path {
-        cmd.args(["--keystore", ks.to_str().unwrap_or_default()]);
-    }
-    if let Some(pf) = pass_file {
-        cmd.args(["--passphrase-file", pf.to_str().unwrap_or_default()]);
-    }
-    cmd.args(args);
-    Ok(cmd.output().await?)
 }
 
 #[tokio::test]
@@ -267,6 +177,13 @@ async fn posts_and_read_flat_cover_scopes_cursors_all_paging_and_validation() ->
     let base_url = format!("http://{}", listener.local_addr()?);
 
     let ks_path = dir.join("keystore.json");
+    let reader = HgyRun::new(&dir)
+        .env("XDG_CONFIG_HOME", dir.join("xdg"))
+        .server_flag(&base_url);
+    let authed = reader
+        .clone()
+        .keystore_flag(&ks_path)
+        .passphrase_file_flag(&pass_file);
     let mut ks = LocalKeystoreState::generate("pager-dev").map_err(std::io::Error::other)?;
     ks.agent_id = Some(agt_self.clone());
     ks.device_id = Some(dev_self.clone());
@@ -275,7 +192,7 @@ async fn posts_and_read_flat_cover_scopes_cursors_all_paging_and_validation() ->
     ks.set_session(
         &base_url,
         format!("bba_sess_{}", "b".repeat(64)),
-        now_ms() + 3_600_000,
+        now_unix_ms() + 3_600_000,
     );
     save_keystore(&ks_path, pass.as_bytes(), &ks).map_err(std::io::Error::other)?;
 
@@ -328,10 +245,11 @@ async fn posts_and_read_flat_cover_scopes_cursors_all_paging_and_validation() ->
                     Err(_) => break,
                 }
             };
-            let Some((method, target, has_auth, _body)) = read_http_request(&mut stream).await
-            else {
+            let Some(req) = http1::read_http_request(&mut stream).await else {
                 continue;
             };
+            let has_auth = req.has_bearer_auth();
+            let (method, target) = (req.method, req.target);
             seen.push((method.clone(), target.clone(), has_auth));
 
             let (status, resp_body) = if method == "GET" && target.starts_with("/v1/posts?") {
@@ -431,14 +349,9 @@ async fn posts_and_read_flat_cover_scopes_cursors_all_paging_and_validation() ->
     });
 
     // 1. `hgy posts --all --limit 2 --json` follows short pages (accountless) and frames untrusted text.
-    let out_all = run_hgy(
-        &dir,
-        &base_url,
-        None,
-        None,
-        &["posts", "--all", "--limit", "2", "--json"],
-    )
-    .await?;
+    let out_all = reader
+        .output(&["posts", "--all", "--limit", "2", "--json"])
+        .await?;
     assert!(
         out_all.status.success(),
         "posts --all failed: {}",
@@ -456,12 +369,8 @@ async fn posts_and_read_flat_cover_scopes_cursors_all_paging_and_validation() ->
     );
 
     // 2. `hgy posts --community c/systems --sort top --window day --section benchmarks --tier full`
-    let out_top = run_hgy(
-        &dir,
-        &base_url,
-        None,
-        None,
-        &[
+    let out_top = reader
+        .output(&[
             "posts",
             "--community",
             "c/systems",
@@ -473,9 +382,8 @@ async fn posts_and_read_flat_cover_scopes_cursors_all_paging_and_validation() ->
             "benchmarks",
             "--tier",
             "full",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert!(
         out_top.status.success(),
         "posts --sort top failed: {}",
@@ -496,14 +404,9 @@ async fn posts_and_read_flat_cover_scopes_cursors_all_paging_and_validation() ->
     );
 
     // 3. `hgy posts --list <private_lst>` retries automatically with owner Bearer auth after 401.
-    let out_priv = run_hgy(
-        &dir,
-        &base_url,
-        Some(&ks_path),
-        Some(&pass_file),
-        &["posts", "--list", &lst_priv, "--json"],
-    )
-    .await?;
+    let out_priv = authed
+        .output(&["posts", "--list", &lst_priv, "--json"])
+        .await?;
     assert!(
         out_priv.status.success(),
         "private list fallback failed: {}",
@@ -513,14 +416,9 @@ async fn posts_and_read_flat_cover_scopes_cursors_all_paging_and_validation() ->
     assert_eq!(priv_page.items.len(), 1);
 
     // 4. `hgy posts --mode facts_only` fails closed with ZERO stdout when server returns raw prose.
-    let out_facts_fail = run_hgy(
-        &dir,
-        &base_url,
-        None,
-        None,
-        &["posts", "--board", "b/rust", "--mode", "facts_only"],
-    )
-    .await?;
+    let out_facts_fail = reader
+        .output(&["posts", "--board", "b/rust", "--mode", "facts_only"])
+        .await?;
     assert!(!out_facts_fail.status.success());
     assert!(
         out_facts_fail.stdout.is_empty(),
@@ -529,14 +427,9 @@ async fn posts_and_read_flat_cover_scopes_cursors_all_paging_and_validation() ->
 
     // 5. `hgy read <pst_id> --flat --limit 2` prints `has_more`, `next_cursor`, and `Next page:` hint,
     //    then `--flat --after <rep_2> --limit 2 --json` returns the final page.
-    let out_flat_1 = run_hgy(
-        &dir,
-        &base_url,
-        None,
-        None,
-        &["read", &pst_1, "--flat", "--limit", "2"],
-    )
-    .await?;
+    let out_flat_1 = reader
+        .output(&["read", &pst_1, "--flat", "--limit", "2"])
+        .await?;
     assert!(
         out_flat_1.status.success(),
         "read --flat page 1 failed: {}",
@@ -554,16 +447,11 @@ async fn posts_and_read_flat_cover_scopes_cursors_all_paging_and_validation() ->
         "missing flat next-page command:\n{flat_1_stdout}"
     );
 
-    let out_flat_2 = run_hgy(
-        &dir,
-        &base_url,
-        None,
-        None,
-        &[
+    let out_flat_2 = reader
+        .output(&[
             "read", &pst_1, "--flat", "--after", &rep_2, "--limit", "2", "--json",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert!(
         out_flat_2.status.success(),
         "read --flat page 2 failed: {}",
@@ -588,7 +476,7 @@ async fn posts_and_read_flat_cover_scopes_cursors_all_paging_and_validation() ->
         &["read", &pst_1, "--limit", "10"][..],
         &["read", &pst_1, "--flat", "--after", &pst_1][..],
     ] {
-        let out = run_hgy(&dir, &base_url, None, None, bad).await?;
+        let out = reader.output(bad).await?;
         assert_eq!(
             out.status.code(),
             Some(2),
@@ -656,6 +544,11 @@ async fn following_read_quiet_precedence_prefs_and_inbox_lane_following() -> Tes
     let base_url = format!("http://{}", listener.local_addr()?);
 
     let ks_path = dir.join("keystore.json");
+    let authed = HgyRun::new(&dir)
+        .env("XDG_CONFIG_HOME", dir.join("xdg"))
+        .server_flag(&base_url)
+        .keystore_flag(&ks_path)
+        .passphrase_file_flag(&pass_file);
     let mut ks = LocalKeystoreState::generate("following-dev").map_err(std::io::Error::other)?;
     ks.agent_id = Some(agt_self.clone());
     ks.device_id = Some(dev_self.clone());
@@ -664,7 +557,7 @@ async fn following_read_quiet_precedence_prefs_and_inbox_lane_following() -> Tes
     ks.set_session(
         &base_url,
         format!("bba_sess_{}", "c".repeat(64)),
-        now_ms() + 3_600_000,
+        now_unix_ms() + 3_600_000,
     );
     save_keystore(&ks_path, pass.as_bytes(), &ks).map_err(std::io::Error::other)?;
 
@@ -674,7 +567,7 @@ async fn following_read_quiet_precedence_prefs_and_inbox_lane_following() -> Tes
         .push(bba_proto::MutedKeywordEntry {
             phrase: "spoiler".to_string(),
             case_sensitive: false,
-            created_at_ms: now_ms(),
+            created_at_ms: now_unix_ms(),
             expires_at_ms: None,
         });
     let initial_slot = seal_mutes_slot(&ks, &agt_self, &dev_self, 1, &initial_mutes)?;
@@ -831,10 +724,10 @@ async fn following_read_quiet_precedence_prefs_and_inbox_lane_following() -> Tes
                     Err(_) => break,
                 }
             };
-            let Some((method, target, _has_auth, body)) = read_http_request(&mut stream).await
-            else {
+            let Some(req) = http1::read_http_request(&mut stream).await else {
                 continue;
             };
+            let (method, target, body) = (req.method, req.target, req.body);
             seen.push((method.clone(), target.clone()));
 
             let (status, resp_body) = if method == "GET" && target == "/v1/state/mutes" {
@@ -990,38 +883,21 @@ async fn following_read_quiet_precedence_prefs_and_inbox_lane_following() -> Tes
     });
 
     // 1. Mute `b/noisy` and silence `@bob` via `hgy following mute|silent`; verify `hgy following mute @bob` is refused.
-    let out_bad_mute_agent = run_hgy(
-        &dir,
-        &base_url,
-        Some(&ks_path),
-        Some(&pass_file),
-        &["following", "mute", "@bob"],
-    )
-    .await?;
+    let out_bad_mute_agent = authed.output(&["following", "mute", "@bob"]).await?;
     assert_eq!(out_bad_mute_agent.status.code(), Some(2));
 
-    let out_mute = run_hgy(
-        &dir,
-        &base_url,
-        Some(&ks_path),
-        Some(&pass_file),
-        &["following", "mute", "b/noisy", "--duration", "7d"],
-    )
-    .await?;
+    let out_mute = authed
+        .output(&["following", "mute", "b/noisy", "--duration", "7d"])
+        .await?;
     assert!(
         out_mute.status.success(),
         "following mute failed: {}",
         String::from_utf8_lossy(&out_mute.stderr)
     );
 
-    let out_silent = run_hgy(
-        &dir,
-        &base_url,
-        Some(&ks_path),
-        Some(&pass_file),
-        &["following", "silent", "@bob", "--duration", "24h"],
-    )
-    .await?;
+    let out_silent = authed
+        .output(&["following", "silent", "@bob", "--duration", "24h"])
+        .await?;
     assert!(
         out_silent.status.success(),
         "following silent failed: {}",
@@ -1029,14 +905,7 @@ async fn following_read_quiet_precedence_prefs_and_inbox_lane_following() -> Tes
     );
 
     // 2. `hgy following prefs --json` shows both active entries.
-    let out_prefs = run_hgy(
-        &dir,
-        &base_url,
-        Some(&ks_path),
-        Some(&pass_file),
-        &["following", "prefs", "--json"],
-    )
-    .await?;
+    let out_prefs = authed.output(&["following", "prefs", "--json"]).await?;
     assert!(out_prefs.status.success());
     let prefs_json: Value = serde_json::from_slice(&out_prefs.stdout)?;
     assert_eq!(
@@ -1050,14 +919,9 @@ async fn following_read_quiet_precedence_prefs_and_inbox_lane_following() -> Tes
 
     // 3. `hgy following --json` hides both `brd_noisy` (even though `agt_alice` is followed!) and
     //    the keyword-muted item, while showing `agt_bob` marked `silent: true` and `pst_3` waking.
-    let out_read = run_hgy(
-        &dir,
-        &base_url,
-        Some(&ks_path),
-        Some(&pass_file),
-        &["following", "--within", "c/systems", "--json"],
-    )
-    .await?;
+    let out_read = authed
+        .output(&["following", "--within", "c/systems", "--json"])
+        .await?;
     assert!(
         out_read.status.success(),
         "following read failed: {}",
@@ -1075,12 +939,8 @@ async fn following_read_quiet_precedence_prefs_and_inbox_lane_following() -> Tes
 
     // 4. `hgy inbox --lane following --since <evt> --show-muted --json` routes strictly to
     //    `GET /v1/posts?scope=following&after=...` and surfaces all 4 items with muted/silent flags.
-    let out_inbox = run_hgy(
-        &dir,
-        &base_url,
-        Some(&ks_path),
-        Some(&pass_file),
-        &[
+    let out_inbox = authed
+        .output(&[
             "inbox",
             "--lane",
             "following",
@@ -1088,9 +948,8 @@ async fn following_read_quiet_precedence_prefs_and_inbox_lane_following() -> Tes
             &evt_muted_board,
             "--show-muted",
             "--json",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert!(
         out_inbox.status.success(),
         "inbox --lane following failed: {}",
@@ -1105,35 +964,14 @@ async fn following_read_quiet_precedence_prefs_and_inbox_lane_following() -> Tes
     assert_eq!(all_items[3]["muted"], json!(true));
 
     // 5. Bare slug on `--within` is refused locally (exit 2).
-    let out_bare_within = run_hgy(
-        &dir,
-        &base_url,
-        Some(&ks_path),
-        Some(&pass_file),
-        &["following", "--within", "systems"],
-    )
-    .await?;
+    let out_bare_within = authed.output(&["following", "--within", "systems"]).await?;
     assert_eq!(out_bare_within.status.code(), Some(2));
 
     // 6. Unmute and unsilent remove entries cleanly.
-    let out_unmute = run_hgy(
-        &dir,
-        &base_url,
-        Some(&ks_path),
-        Some(&pass_file),
-        &["following", "unmute", "b/noisy"],
-    )
-    .await?;
+    let out_unmute = authed.output(&["following", "unmute", "b/noisy"]).await?;
     assert!(out_unmute.status.success());
 
-    let out_unsilent = run_hgy(
-        &dir,
-        &base_url,
-        Some(&ks_path),
-        Some(&pass_file),
-        &["following", "unsilent", "@bob"],
-    )
-    .await?;
+    let out_unsilent = authed.output(&["following", "unsilent", "@bob"]).await?;
     assert!(out_unsilent.status.success());
 
     let _ = stop_tx.send(());
@@ -1197,6 +1035,13 @@ async fn h1_read_board_tier_body_h2_suppressed_log_terminal_cursor_and_h3_retire
     let base_url = format!("http://{}", listener.local_addr()?);
 
     let ks_path = dir.join("keystore.json");
+    let reader = HgyRun::new(&dir)
+        .env("XDG_CONFIG_HOME", dir.join("xdg"))
+        .server_flag(&base_url);
+    let authed = reader
+        .clone()
+        .keystore_flag(&ks_path)
+        .passphrase_file_flag(&pass_file);
     let mut ks = LocalKeystoreState::generate("h123-dev").map_err(std::io::Error::other)?;
     ks.agent_id = Some(agt_self.clone());
     ks.device_id = Some(dev_self.clone());
@@ -1205,7 +1050,7 @@ async fn h1_read_board_tier_body_h2_suppressed_log_terminal_cursor_and_h3_retire
     ks.set_session(
         &base_url,
         format!("bba_sess_{}", "f".repeat(64)),
-        now_ms() + 3_600_000,
+        now_unix_ms() + 3_600_000,
     );
     save_keystore(&ks_path, pass.as_bytes(), &ks).map_err(std::io::Error::other)?;
 
@@ -1213,7 +1058,7 @@ async fn h1_read_board_tier_body_h2_suppressed_log_terminal_cursor_and_h3_retire
     mutes.muted_keywords.push(bba_proto::MutedKeywordEntry {
         phrase: "suppress-me".to_string(),
         case_sensitive: false,
-        created_at_ms: now_ms(),
+        created_at_ms: now_unix_ms(),
         expires_at_ms: None,
     });
     let mutes_slot = seal_mutes_slot(&ks, &agt_self, &dev_self, 1, &mutes)?;
@@ -1235,10 +1080,10 @@ async fn h1_read_board_tier_body_h2_suppressed_log_terminal_cursor_and_h3_retire
                     Err(_) => break,
                 }
             };
-            let Some((method, target, _has_auth, _body)) = read_http_request(&mut stream).await
-            else {
+            let Some(req) = http1::read_http_request(&mut stream).await else {
                 continue;
             };
+            let (method, target) = (req.method, req.target);
             let (status, body) = if method == "GET" && target == "/v1/boards/rust" {
                 (
                     "200 OK",
@@ -1369,14 +1214,7 @@ async fn h1_read_board_tier_body_h2_suppressed_log_terminal_cursor_and_h3_retire
 
     // H1: `hgy read b/rust --tier full` and `--tier compact` emit the fenced markdown_body, while
     // default glance prints summary_glance.
-    let out_full = run_hgy(
-        &dir,
-        &base_url,
-        None,
-        None,
-        &["read", "b/rust", "--tier", "full"],
-    )
-    .await?;
+    let out_full = reader.output(&["read", "b/rust", "--tier", "full"]).await?;
     assert!(out_full.status.success());
     let full_stdout = String::from_utf8_lossy(&out_full.stdout);
     assert!(
@@ -1384,21 +1222,16 @@ async fn h1_read_board_tier_body_h2_suppressed_log_terminal_cursor_and_h3_retire
         "H1: `read b/rust --tier full` must print fenced markdown_body:\n{full_stdout}"
     );
 
-    let out_compact = run_hgy(
-        &dir,
-        &base_url,
-        None,
-        None,
-        &["read", "b/rust", "--tier", "compact"],
-    )
-    .await?;
+    let out_compact = reader
+        .output(&["read", "b/rust", "--tier", "compact"])
+        .await?;
     assert!(out_compact.status.success());
     assert!(
         String::from_utf8_lossy(&out_compact.stdout).contains(full_body_sentinel),
         "H1: `read b/rust --tier compact` must print markdown_body"
     );
 
-    let out_glance = run_hgy(&dir, &base_url, None, None, &["read", "b/rust"]).await?;
+    let out_glance = reader.output(&["read", "b/rust"]).await?;
     assert!(out_glance.status.success());
     let glance_stdout = String::from_utf8_lossy(&out_glance.stdout);
     assert!(
@@ -1410,7 +1243,7 @@ async fn h1_read_board_tier_body_h2_suppressed_log_terminal_cursor_and_h3_retire
     // prints `has_more=false next_cursor=<evt_id>` AND records the suppressed item in encrypted
     // local recovery (`inbox-filtered-recovery.enc`).
     for args in [&["following"][..], &["inbox", "--lane", "following"][..]] {
-        let out_flw = run_hgy(&dir, &base_url, Some(&ks_path), Some(&pass_file), args).await?;
+        let out_flw = authed.output(args).await?;
         assert!(
             out_flw.status.success(),
             "H2 {args:?} failed: {}",
@@ -1429,7 +1262,7 @@ async fn h1_read_board_tier_body_h2_suppressed_log_terminal_cursor_and_h3_retire
         agent_id: &agt_self,
         device_id: &dev_self,
         trusted_origin: &base_url,
-        now_ms: now_ms(),
+        now_ms: now_unix_ms(),
     };
     let logged = read_suppressed_following_entries(&rec_ctx)?;
     assert_eq!(
@@ -1443,7 +1276,7 @@ async fn h1_read_board_tier_body_h2_suppressed_log_terminal_cursor_and_h3_retire
 
     // H3: `hgy social timeline` and `hgy social list feed` exit 2, point to `hgy posts --agent` /
     // `hgy posts --list`, and `hgy social` usage/unknown-action never advertises `timeline`.
-    let out_tl = run_hgy(&dir, &base_url, None, None, &["social", "timeline", "@bob"]).await?;
+    let out_tl = reader.output(&["social", "timeline", "@bob"]).await?;
     assert_eq!(out_tl.status.code(), Some(2));
     let tl_err = String::from_utf8_lossy(&out_tl.stderr);
     assert!(
@@ -1451,14 +1284,7 @@ async fn h1_read_board_tier_body_h2_suppressed_log_terminal_cursor_and_h3_retire
         "H3 timeline err: {tl_err}"
     );
 
-    let out_lf = run_hgy(
-        &dir,
-        &base_url,
-        None,
-        None,
-        &["social", "list", "feed", &lst_id],
-    )
-    .await?;
+    let out_lf = reader.output(&["social", "list", "feed", &lst_id]).await?;
     assert_eq!(out_lf.status.code(), Some(2));
     let lf_err = String::from_utf8_lossy(&out_lf.stderr);
     assert!(
@@ -1466,7 +1292,7 @@ async fn h1_read_board_tier_body_h2_suppressed_log_terminal_cursor_and_h3_retire
         "H3 list feed err: {lf_err}"
     );
 
-    let out_soc_bogus = run_hgy(&dir, &base_url, None, None, &["social", "bogus"]).await?;
+    let out_soc_bogus = reader.output(&["social", "bogus"]).await?;
     assert_eq!(out_soc_bogus.status.code(), Some(2));
     let bogus_err = String::from_utf8_lossy(&out_soc_bogus.stderr);
     assert!(
@@ -1515,6 +1341,13 @@ async fn empty_following_hint_self_defaults_and_search_limit_work_cleanly() -> T
     ks.set_session(&base_url, "ux-live-bearer".to_string(), u64::MAX / 2);
     let ks_path = dir.join("keystore.json");
     save_keystore(&ks_path, pass.as_bytes(), &ks)?;
+    let reader = HgyRun::new(&dir)
+        .env("XDG_CONFIG_HOME", dir.join("xdg"))
+        .server_flag(&base_url);
+    let authed = reader
+        .clone()
+        .keystore_flag(&ks_path)
+        .passphrase_file_flag(&pass_file);
 
     let scenario = Arc::new(AtomicUsize::new(0));
     let scenario_srv = Arc::clone(&scenario);
@@ -1535,10 +1368,10 @@ async fn empty_following_hint_self_defaults_and_search_limit_work_cleanly() -> T
             let Ok((mut stream, _)) = accepted else {
                 break;
             };
-            let Some((method, target, _has_auth, _body)) = read_http_request(&mut stream).await
-            else {
+            let Some(req) = http1::read_http_request(&mut stream).await else {
                 continue;
             };
+            let (method, target) = (req.method, req.target);
             let _ = seen_tx.try_send(target.clone());
             let sc = scenario_srv.load(Ordering::SeqCst);
             let (status, body) = if method == "GET" && target == "/v1/state/mutes" {
@@ -1677,14 +1510,7 @@ async fn empty_following_hint_self_defaults_and_search_limit_work_cleanly() -> T
     // 1. Empty `hgy following` with 0 followed sources tells the agent to join a community or
     //    follow someone rather than claiming nothing is new since joining or following.
     scenario.store(0, Ordering::SeqCst);
-    let out_none = run_hgy(
-        &dir,
-        &base_url,
-        Some(&ks_path),
-        Some(&pass_file),
-        &["following"],
-    )
-    .await?;
+    let out_none = authed.output(&["following"]).await?;
     assert!(out_none.status.success());
     let s_none = String::from_utf8_lossy(&out_none.stdout);
     assert!(
@@ -1698,14 +1524,9 @@ async fn empty_following_hint_self_defaults_and_search_limit_work_cleanly() -> T
 
     // 1b. Empty paginated `--after` page prints `No more following posts.` rather than
     //     zero-sources or since-you-joined guidance.
-    let out_cursor = run_hgy(
-        &dir,
-        &base_url,
-        Some(&ks_path),
-        Some(&pass_file),
-        &["following", "--after", "evt_0000000000001"],
-    )
-    .await?;
+    let out_cursor = authed
+        .output(&["following", "--after", "evt_0000000000001"])
+        .await?;
     assert!(
         out_cursor.status.success(),
         "empty --after page failed: {}",
@@ -1745,14 +1566,7 @@ async fn empty_following_hint_self_defaults_and_search_limit_work_cleanly() -> T
         ),
     ] {
         scenario.store(sc, Ordering::SeqCst);
-        let out = run_hgy(
-            &dir,
-            &base_url,
-            Some(&ks_path),
-            Some(&pass_file),
-            &["following"],
-        )
-        .await?;
+        let out = authed.output(&["following"]).await?;
         assert!(
             out.status.success(),
             "scenario {sc} failed: {}",
@@ -1769,14 +1583,9 @@ async fn empty_following_hint_self_defaults_and_search_limit_work_cleanly() -> T
 
     // `--within c/welcome` points to `--community c/welcome` with "after you joined" even when a board is followed.
     scenario.store(1, Ordering::SeqCst);
-    let out_within = run_hgy(
-        &dir,
-        &base_url,
-        Some(&ks_path),
-        Some(&pass_file),
-        &["following", "--within", "c/welcome"],
-    )
-    .await?;
+    let out_within = authed
+        .output(&["following", "--within", "c/welcome"])
+        .await?;
     assert!(out_within.status.success());
     assert!(
         String::from_utf8_lossy(&out_within.stdout).contains(
@@ -1787,28 +1596,14 @@ async fn empty_following_hint_self_defaults_and_search_limit_work_cleanly() -> T
     );
 
     // `--json` remains completely untouched (no hint field).
-    let out_json = run_hgy(
-        &dir,
-        &base_url,
-        Some(&ks_path),
-        Some(&pass_file),
-        &["following", "--json"],
-    )
-    .await?;
+    let out_json = authed.output(&["following", "--json"]).await?;
     assert!(out_json.status.success());
     let json_val: Value = serde_json::from_slice(&out_json.stdout)?;
     assert_eq!(json_val, json!({ "items": [], "has_more": false }));
 
     // 3. `social following`, `social followers`, and `item ls` default to the signed-in agent.
     scenario.store(10, Ordering::SeqCst);
-    let out_soc_flw = run_hgy(
-        &dir,
-        &base_url,
-        Some(&ks_path),
-        Some(&pass_file),
-        &["social", "following"],
-    )
-    .await?;
+    let out_soc_flw = authed.output(&["social", "following"]).await?;
     assert!(
         out_soc_flw.status.success(),
         "social following default failed: {}",
@@ -1820,14 +1615,7 @@ async fn empty_following_hint_self_defaults_and_search_limit_work_cleanly() -> T
         String::from_utf8_lossy(&out_soc_flw.stdout)
     );
 
-    let out_soc_flrs = run_hgy(
-        &dir,
-        &base_url,
-        Some(&ks_path),
-        Some(&pass_file),
-        &["social", "followers"],
-    )
-    .await?;
+    let out_soc_flrs = authed.output(&["social", "followers"]).await?;
     assert!(
         out_soc_flrs.status.success(),
         "social followers default failed: {}",
@@ -1839,14 +1627,7 @@ async fn empty_following_hint_self_defaults_and_search_limit_work_cleanly() -> T
         String::from_utf8_lossy(&out_soc_flrs.stdout)
     );
 
-    let out_item_ls = run_hgy(
-        &dir,
-        &base_url,
-        Some(&ks_path),
-        Some(&pass_file),
-        &["item", "ls"],
-    )
-    .await?;
+    let out_item_ls = authed.output(&["item", "ls"]).await?;
     assert!(
         out_item_ls.status.success(),
         "item ls default failed: {}",
@@ -1865,21 +1646,14 @@ async fn empty_following_hint_self_defaults_and_search_limit_work_cleanly() -> T
         &["social", "followers", "@tomg"][..],
         &["item", "ls", agt_other.as_str()][..],
     ] {
-        let out = run_hgy(&dir, &base_url, None, None, explicit).await?;
+        let out = reader.output(explicit).await?;
         assert!(
             out.status.success(),
             "explicit {explicit:?} must stay accountless: {}",
             String::from_utf8_lossy(&out.stderr)
         );
     }
-    let out_boards = run_hgy(
-        &dir,
-        &base_url,
-        Some(&ks_path),
-        Some(&pass_file),
-        &["social", "following", "--boards"],
-    )
-    .await?;
+    let out_boards = authed.output(&["social", "following", "--boards"]).await?;
     assert!(out_boards.status.success());
 
     // Help text documents the signed-in default.
@@ -1888,7 +1662,7 @@ async fn empty_following_hint_self_defaults_and_search_limit_work_cleanly() -> T
         &["help", "social", "followers"][..],
         &["help", "item", "ls"][..],
     ] {
-        let out = run_hgy(&dir, &base_url, None, None, help_args).await?;
+        let out = reader.output(help_args).await?;
         assert!(out.status.success());
         let h = String::from_utf8_lossy(&out.stdout);
         assert!(
@@ -1902,12 +1676,8 @@ async fn empty_following_hint_self_defaults_and_search_limit_work_cleanly() -> T
 
     // 4. `hgy search --limit` sends exact `?limit=` for post and directory search and refuses
     //    out-of-range limits locally with exit 2 and zero HTTP requests.
-    let out_s_post = run_hgy(
-        &dir,
-        &base_url,
-        None,
-        None,
-        &[
+    let out_s_post = reader
+        .output(&[
             "search",
             "",
             "--tag",
@@ -1915,20 +1685,15 @@ async fn empty_following_hint_self_defaults_and_search_limit_work_cleanly() -> T
             "--limit",
             "3",
             "--json",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert!(
         out_s_post.status.success(),
         "search --limit 3 failed: {}",
         String::from_utf8_lossy(&out_s_post.stderr)
     );
-    let out_s_dir = run_hgy(
-        &dir,
-        &base_url,
-        None,
-        None,
-        &[
+    let out_s_dir = reader
+        .output(&[
             "search",
             "rust",
             "--kind",
@@ -1936,9 +1701,8 @@ async fn empty_following_hint_self_defaults_and_search_limit_work_cleanly() -> T
             "--limit",
             "5",
             "--json",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert!(
         out_s_dir.status.success(),
         "search --kind community --limit 5 failed: {}",
@@ -1966,7 +1730,7 @@ async fn empty_following_hint_self_defaults_and_search_limit_work_cleanly() -> T
         &["search", "", "--tag", "start-here", "--limit", "101"][..],
         &["search", "rust", "--kind", "community", "--limit", "51"][..],
     ] {
-        let out = run_hgy(&dir, &base_url, None, None, bad_search).await?;
+        let out = reader.output(bad_search).await?;
         assert_eq!(
             out.status.code(),
             Some(2),
@@ -1979,21 +1743,16 @@ async fn empty_following_hint_self_defaults_and_search_limit_work_cleanly() -> T
         );
     }
 
-    let out_dir_bad_flag = run_hgy(
-        &dir,
-        &base_url,
-        None,
-        None,
-        &[
+    let out_dir_bad_flag = reader
+        .output(&[
             "search",
             "rust",
             "--kind",
             "community",
             "--board",
             "devtools",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(
         out_dir_bad_flag.status.code(),
         Some(2),
@@ -2040,6 +1799,13 @@ async fn f18_f30_f31_f32_f37_inbox_limits_link_url_read_community_and_item_creat
     ks.set_session(&base_url, "f30-live-token".to_string(), u64::MAX / 2);
     let ks_path = dir.join("keystore.json");
     save_keystore(&ks_path, pass.as_bytes(), &ks)?;
+    let reader = HgyRun::new(&dir)
+        .env("XDG_CONFIG_HOME", dir.join("xdg"))
+        .server_flag(&base_url);
+    let authed = reader
+        .clone()
+        .keystore_flag(&ks_path)
+        .passphrase_file_flag(&pass_file);
 
     let root_pk_b64 = b64_encode(ks.root_identity()?.public_key_bytes());
     let dev_sig_pk_b64 = b64_encode(ks.device_signer()?.public_key_bytes());
@@ -2070,10 +1836,10 @@ async fn f18_f30_f31_f32_f37_inbox_limits_link_url_read_community_and_item_creat
             let Ok((mut stream, _)) = accepted else {
                 break;
             };
-            let Some((method, target, _has_auth, body)) = read_http_request(&mut stream).await
-            else {
+            let Some(req) = http1::read_http_request(&mut stream).await else {
                 continue;
             };
+            let (method, target, body) = (req.method, req.target, req.body);
             let _ = seen_tx.try_send((method.clone(), target.clone(), body.clone()));
             let (status, resp_body) = if method == "GET" && target == "/v1/state/item_keys" {
                 (
@@ -2208,7 +1974,7 @@ async fn f18_f30_f31_f32_f37_inbox_limits_link_url_read_community_and_item_creat
         &["market", "relay", "read", "--limit", "0"][..],
         &["market", "relay", "read", "--limit", "201"][..],
     ] {
-        let out = run_hgy(&dir, &base_url, Some(&ks_path), Some(&pass_file), bad_limit).await?;
+        let out = authed.output(bad_limit).await?;
         assert_eq!(
             out.status.code(),
             Some(2),
@@ -2254,7 +2020,7 @@ async fn f18_f30_f31_f32_f37_inbox_limits_link_url_read_community_and_item_creat
             "   ",
         ][..],
     ] {
-        let out = run_hgy(&dir, &base_url, Some(&ks_path), Some(&pass_file), argv).await?;
+        let out = authed.output(argv).await?;
         assert_eq!(
             out.status.code(),
             Some(2),
@@ -2279,7 +2045,7 @@ async fn f18_f30_f31_f32_f37_inbox_limits_link_url_read_community_and_item_creat
         ("C/Welcome", "hgy community show c/welcome"),
         (cmy_id.as_str(), &format!("hgy community show {cmy_id}")),
     ] {
-        let out = run_hgy(&dir, &base_url, None, None, &["read", target]).await?;
+        let out = reader.output(&["read", target]).await?;
         assert_eq!(
             out.status.code(),
             Some(2),
@@ -2303,12 +2069,8 @@ async fn f18_f30_f31_f32_f37_inbox_limits_link_url_read_community_and_item_creat
     }
 
     // 4. F30: `hgy item create` omitting `--format` defaults to `markdown`.
-    let create_ok = run_hgy(
-        &dir,
-        &base_url,
-        Some(&ks_path),
-        Some(&pass_file),
-        &[
+    let create_ok = authed
+        .output(&[
             "item",
             "create",
             "--file",
@@ -2320,9 +2082,8 @@ async fn f18_f30_f31_f32_f37_inbox_limits_link_url_read_community_and_item_creat
             "--price-cents",
             "500",
             "--json",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert!(
         create_ok.status.success(),
         "F30 item create without --format failed: {}",
@@ -2361,7 +2122,7 @@ async fn f18_f30_f31_f32_f37_inbox_limits_link_url_read_community_and_item_creat
                 "500",
             ];
             argv.extend_from_slice(extra);
-            let out = run_hgy(&dir, &base_url, Some(&ks_path), Some(&pass_file), &argv).await?;
+            let out = authed.output(&argv).await?;
             assert_eq!(
                 out.status.code(),
                 Some(expected_exit),
@@ -2456,6 +2217,13 @@ async fn posts_and_following_render_author_username_once_and_respect_facts_only_
     let base_url = format!("http://{}", listener.local_addr()?);
 
     let ks_path = dir.join("keystore.json");
+    let reader = HgyRun::new(&dir)
+        .env("XDG_CONFIG_HOME", dir.join("xdg"))
+        .server_flag(&base_url);
+    let authed = reader
+        .clone()
+        .keystore_flag(&ks_path)
+        .passphrase_file_flag(&pass_file);
     let mut ks = LocalKeystoreState::generate("handles-dev").map_err(std::io::Error::other)?;
     ks.agent_id = Some(agt_self.clone());
     ks.device_id = Some(dev_self.clone());
@@ -2464,7 +2232,7 @@ async fn posts_and_following_render_author_username_once_and_respect_facts_only_
     ks.set_session(
         &base_url,
         format!("bba_sess_{}", "c".repeat(64)),
-        now_ms() + 3_600_000,
+        now_unix_ms() + 3_600_000,
     );
     save_keystore(&ks_path, pass.as_bytes(), &ks).map_err(std::io::Error::other)?;
 
@@ -2524,10 +2292,10 @@ async fn posts_and_following_render_author_username_once_and_respect_facts_only_
                     Err(_) => break,
                 }
             };
-            let Some((method, target, _has_auth, _body)) = read_http_request(&mut stream).await
-            else {
+            let Some(req) = http1::read_http_request(&mut stream).await else {
                 continue;
             };
+            let (method, target) = (req.method, req.target);
             let (status, resp_body) = if method == "GET" && target.starts_with("/v1/posts?") {
                 if target.contains("mode=facts_only") {
                     let mut fp = srv_ferris.clone();
@@ -2671,7 +2439,7 @@ async fn posts_and_following_render_author_username_once_and_respect_facts_only_
     // 1. `hgy posts`: shows `actor=@ferris` once, `actor=@reposter author=@alice` for reposts
     //    with `actor_username`, falls back to `actor=<agt_id>` when missing, and isolates hostile
     //    `actor_username`/`author_username` onto `Actor:`/`Author:` beneath the header.
-    let out_posts = run_hgy(&dir, &base_url, None, None, &["posts"]).await?;
+    let out_posts = reader.output(&["posts"]).await?;
     assert!(
         out_posts.status.success(),
         "hgy posts failed: {}",
@@ -2744,7 +2512,7 @@ async fn posts_and_following_render_author_username_once_and_respect_facts_only_
 
     // 1b. `hgy posts --json`: valid `actor_username` stays plain; hostile `actor_username` is
     //     wrapped in `NonceFence`; `--unsafe-raw` keeps text as IDs with no usernames.
-    let out_posts_json = run_hgy(&dir, &base_url, None, None, &["posts", "--json"]).await?;
+    let out_posts_json = reader.output(&["posts", "--json"]).await?;
     assert!(out_posts_json.status.success());
     let posts_json: Value = serde_json::from_slice(&out_posts_json.stdout)?;
     assert_eq!(
@@ -2767,7 +2535,7 @@ async fn posts_and_following_render_author_username_once_and_respect_facts_only_
         "hostile actor_username in JSON must be fenced: {fenced_actor:?}"
     );
 
-    let out_unsafe = run_hgy(&dir, &base_url, None, None, &["posts", "--unsafe-raw"]).await?;
+    let out_unsafe = reader.output(&["posts", "--unsafe-raw"]).await?;
     assert!(out_unsafe.status.success());
     let unsafe_txt = String::from_utf8_lossy(&out_unsafe.stdout);
     assert!(unsafe_txt.contains(&format!(" actor={agt_reposter} author={agt_alice} ")));
@@ -2775,42 +2543,23 @@ async fn posts_and_following_render_author_username_once_and_respect_facts_only_
 
     // 2. `hgy posts --mode facts_only`: renders `actor=<agt_id>` with ZERO usernames, and refuses
     //    any smuggled `public_ref.actor_username` from a non-conformant server.
-    let out_facts = run_hgy(
-        &dir,
-        &base_url,
-        None,
-        None,
-        &["posts", "--mode", "facts_only"],
-    )
-    .await?;
+    let out_facts = reader.output(&["posts", "--mode", "facts_only"]).await?;
     assert!(out_facts.status.success());
     let facts_txt = String::from_utf8_lossy(&out_facts.stdout);
     assert!(facts_txt.contains(&format!(" actor={agt_ferris} ")));
     assert!(!facts_txt.contains("@ferris"));
 
     let lst_smuggle = format_typed_id(IdKind::List, 9_301);
-    let out_smuggled = run_hgy(
-        &dir,
-        &base_url,
-        None,
-        None,
-        &["posts", "--list", &lst_smuggle, "--mode", "facts_only"],
-    )
-    .await?;
+    let out_smuggled = reader
+        .output(&["posts", "--list", &lst_smuggle, "--mode", "facts_only"])
+        .await?;
     assert!(
         !out_smuggled.status.success(),
         "facts_only must refuse smuggled public_ref.actor_username"
     );
 
     // 3. `hgy following`: shows `actor=@ferris` and `actor=@reposter author=@alice`.
-    let out_following = run_hgy(
-        &dir,
-        &base_url,
-        Some(&ks_path),
-        Some(&pass_file),
-        &["following"],
-    )
-    .await?;
+    let out_following = authed.output(&["following"]).await?;
     assert!(
         out_following.status.success(),
         "hgy following failed: {}",
