@@ -290,10 +290,10 @@ impl MlsSession {
     /// Replace the group on this device, if there is one, by an External Commit: steps 4 to 7 of a
     /// rejoin. `marks` are the documents captured in step 3.
     ///
-    /// The outer error is this device's own: it had no room for a staged message, or it couldn't load
-    /// the group. It doesn't prove that nothing was sent, because step 7 can refuse too, after hg
-    /// accepted the rejoin. The inner error is the join's, its save included, and untouched, because
-    /// callers read its status, its hint and its payment fields. A failure of the last save is ignored.
+    /// The outer error is this device's own: it had no room for a staged message. It doesn't prove
+    /// that nothing was sent, because step 7 can refuse too, after hg accepted the rejoin. The inner
+    /// error is the join's, its save included, and untouched, because callers read its status, its
+    /// hint and its payment fields. A failure of the last save is ignored.
     #[allow(
         clippy::too_many_arguments,
         reason = "the session's usual request arguments, the documents and the join"
@@ -308,7 +308,9 @@ impl MlsSession {
         marks: &[(String, bool)],
         join: ExternalJoin<'_>,
     ) -> Result<Result<MlsGroup, CliError>, CliError> {
-        if let Some(old) = self.load_channel_group(channel_id)?
+        // A group whose file is missing or damaged can't be loaded. It has no keys to decrypt anything
+        // with, and the join repairs it, so go on.
+        if let Ok(Some(old)) = self.load_channel_group(channel_id)
             && old.is_active()
         {
             let _ = self.materialize_staged_burned_for_group(channel_id, &old, passphrase)?;
