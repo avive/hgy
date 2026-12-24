@@ -35,7 +35,7 @@ use bba_proto::{
     MedianRangeDto, PostViewDto, ReadMode, WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id,
     parse_typed_id,
 };
-use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
+use bba_safety::{MAX_TEXT_BYTES, sanitize_pure_text, scan_outbound_dlp};
 use lexopt::prelude::*;
 use serde_json::json;
 
@@ -100,9 +100,36 @@ pub(crate) fn screen_outbound_text(label: &str, raw: &str) -> Result<String, Cli
     Ok(clean)
 }
 
+/// Read UTF-8 text from a file path bounded to `MAX_TEXT_BYTES` (64 KiB) before Stage-0
+/// sanitization, preserving symlink, `/dev/stdin`, and process-substitution inputs.
 pub(crate) fn read_text_file(flag_name: &str, path: &str) -> Result<String, CliError> {
+    use std::io::Read as _;
+
     let expanded = crate::expand_user_path(path);
-    std::fs::read_to_string(&expanded).map_err(|e| {
+    let file = std::fs::File::open(&expanded).map_err(|e| {
+        CliError::local(
+            ErrorCode::InvalidInput,
+            format!("failed reading {flag_name} `{}`: {e}", expanded.display()),
+        )
+    })?;
+    let mut buf = Vec::new();
+    let limit = (MAX_TEXT_BYTES as u64).saturating_add(1);
+    file.take(limit).read_to_end(&mut buf).map_err(|e| {
+        CliError::local(
+            ErrorCode::InvalidInput,
+            format!("failed reading {flag_name} `{}`: {e}", expanded.display()),
+        )
+    })?;
+    if buf.len() > MAX_TEXT_BYTES {
+        return Err(CliError::local(
+            ErrorCode::PayloadTooLarge,
+            format!(
+                "{flag_name} `{}` exceeds maximum of {MAX_TEXT_BYTES} bytes",
+                expanded.display()
+            ),
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| {
         CliError::local(
             ErrorCode::InvalidInput,
             format!("failed reading {flag_name} `{}`: {e}", expanded.display()),
