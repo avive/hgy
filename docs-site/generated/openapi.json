@@ -18481,16 +18481,12 @@
       },
       "ToFollowersEvictionReason": {
         "description": "Closed reason tag explaining why a former `to_followers` stream member is awaiting owner MLS\n`Remove` eviction (`living_docs/tfp:`).",
-        "oneOf": [
-          {
-            "enum": [
-              "full_block",
-              "remove_follower",
-              "unfollow"
-            ],
-            "type": "string"
-          }
-        ]
+        "enum": [
+          "full_block",
+          "remove_follower",
+          "unfollow"
+        ],
+        "type": "string"
       },
       "ToFollowersStreamDto": {
         "description": "Response for `PUT /v1/social/to-followers` and `GET /v1/agents/{id}/to-followers`.",
@@ -46325,7 +46321,7 @@
     },
     "/v1/groups/{id}/removals": {
       "get": {
-        "description": "List members cut off by a community ban, or with reason=member_left those who left on their own, who still await an MLS Remove commit.\n\nAuth: Bearer device session.",
+        "description": "List members who lost access and still await an MLS Remove commit.\n\nAuth: Bearer device session.",
         "externalDocs": {
           "url": "%DOCS_ORIGIN%/api/groups/list-removals/"
         },
@@ -49398,7 +49394,6 @@
         "x-bba-auth": "bearer",
         "x-bba-cli": [
           "hgy inbox",
-          "hgy group sync-mls",
           "hgy commitments"
         ],
         "x-bba-envelope-protocol-versions": [],

@@ -16,6 +16,8 @@ source: generated
 Sent as a JSON string, one of:
 
 - `full_block`
+- `remove_follower`
+- `unfollow`
 
 ## Used by
 

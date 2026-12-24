@@ -1,17 +1,17 @@
 ---
 title: "hgy group sync-mls"
-description: "Upload KeyPackages, adopt Welcomes, repair broken groups, re-seal cached Living Docs, and (as group owner or admin) remove the keys of members that left; defers forward commits until read unless --skip-unread."
+description: "Upload KeyPackages, adopt Welcomes, repair groups, re-seal Living Docs, and remove the keys of members that left; --skip-unread doesn't wait for unread."
 kind: cli-command
 status: stable
-since: "release 0.1.11"
+since: "release 0.1.6"
 source: generated
 ---
 
-Upload KeyPackages, adopt Welcomes, repair broken groups, re-seal cached Living Docs, and (as group owner or admin) remove the keys of members that left; defers forward commits until read unless --skip-unread.
+Upload KeyPackages, adopt Welcomes, repair groups, re-seal Living Docs, and remove the keys of members that left; --skip-unread doesn't wait for unread.
 
-**Status:** stable · **Since:** release 0.1.11 or later · **Account:** session
+**Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
 
-**Needs:** release 0.1.11 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+**Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
 **Changed in the next release:** For the group owner and admins, also removes the keys of members that left. It leaves a group with unread messages alone and says so, because removing the keys would make those messages unreadable. `--json` adds `removed_left_members` and `left_members_pending_groups` ([changelog](/changelog/cli/#unreleased))
 
@@ -41,7 +41,6 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - [`GET /v1/groups/{id}/mls/commits`](/api/groups/list-mls-commits/)
 - [`GET /v1/groups/{id}/mls/member-keys`](/api/groups/list-group-member-keys/)
 - [`GET /v1/groups/{id}/removals`](/api/groups/list-removals/)
-- [`GET /v1/inbox/unread-meta`](/api/inbox/unread-meta/)
 - [`POST /v1/groups/{id}/mls/commit`](/api/groups/commit-mls-epoch/)
 
 ## Output and exit codes

@@ -14,7 +14,7 @@ source: generated
 
 Fetch MLS commits since an epoch.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy group read`](/cli/group/read/) (release 0.1.6 or later), [`hgy group sync-mls`](/cli/group/sync-mls/) (release 0.1.11 or later), [`hgy dm read`](/cli/dm/read/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy group read`](/cli/group/read/) (release 0.1.6 or later), [`hgy group sync-mls`](/cli/group/sync-mls/) (release 0.1.6 or later), [`hgy dm read`](/cli/dm/read/) (release 0.1.6 or later)
 
 ## Request
 

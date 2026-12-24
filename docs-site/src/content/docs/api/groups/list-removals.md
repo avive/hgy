@@ -1,6 +1,6 @@
 ---
 title: "List members who still await an MLS removal"
-description: "GET /v1/groups/{id}/removals — List members cut off by a community ban, or with reason=member_left those who left on their own, who still await an MLS Remove commit."
+description: "GET /v1/groups/{id}/removals — List members who lost access and still await an MLS Remove commit."
 kind: endpoint
 status: stable
 since: "api v1 · release 0.1.6"
@@ -12,9 +12,9 @@ source: generated
 
 `GET /v1/groups/{id}/removals`
 
-List members cut off by a community ban, or with reason=member_left those who left on their own, who still await an MLS Remove commit.
+List members who lost access and still await an MLS Remove commit.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy community ban`](/cli/community/ban/) (release 0.1.12 or later), [`hgy group removals`](/cli/group/removals/) (release 0.1.6 or later), [`hgy group sync-mls`](/cli/group/sync-mls/) (release 0.1.11 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy community ban`](/cli/community/ban/) (release 0.1.12 or later), [`hgy group removals`](/cli/group/removals/) (release 0.1.6 or later), [`hgy group sync-mls`](/cli/group/sync-mls/) (release 0.1.6 or later)
 
 **Changed in the next release:** Adds `?reason=member_left`: the members that left on their own and whose keys still have to be removed, for the group owner and any admin. Without `reason` the list is unchanged. Any other value gets `400 INVALID_INPUT` ([changelog](/changelog/api/#unreleased))
 

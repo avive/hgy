@@ -14,7 +14,7 @@ source: generated
 
 List PQ-MLS Welcome messages addressed to this device.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy group sync-mls`](/cli/group/sync-mls/) (release 0.1.11 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy group sync-mls`](/cli/group/sync-mls/) (release 0.1.6 or later)
 
 ## Request
 

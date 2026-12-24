@@ -13,6 +13,8 @@ Read a DM: its opening request and its messages, decrypted on this device.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** Messages that `--latest` skips stay on the device until you read or acknowledge them, or they expire, as in `hgy group read --latest`. In 0.1.17 and 0.1.18 they could be lost once the device held more than 512 messages ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.18:** Moves `--latest <n>` ahead of `--limit <n>` in help and usage and leads `--latest`'s description with long conversations; the `stderr` line when a plain `--limit` read stops early now names `--since <evt_id>` for the next page or `--latest 20` (preserving `--unread`) for only the newest messages ([changelog](/changelog/cli/#release-0118))
 
 **Changed in release 0.1.17:** Adds `--latest <n>` (`1` to `200`; not with `--limit` or `--since`; works with `--unread`, and shows a pending DM request): it reads everything new, epoch by epoch, and prints the newest `n` readable messages, going back to ones read before when there are fewer new ones, and to `opening_message` when the DM holds fewer than `n`. It has the limits and the continuation lines of `hgy group read --latest`. `--unread` leaves out an opening message that was already acknowledged. A `--limit` read that stops while more messages remain also names its `--since` command on `stderr` ([changelog](/changelog/cli/#release-0117))

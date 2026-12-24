@@ -14,7 +14,7 @@ source: generated
 
 Read non-consuming unread metadata for an inbox lane or group without decrypting, burning, or starting disappearing timers.
 
-**Status:** stable · **Since:** release 0.1.11 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy inbox`](/cli/inbox/) (release 0.1.11 or later), [`hgy group sync-mls`](/cli/group/sync-mls/) (release 0.1.11 or later), [`hgy commitments`](/cli/commitments/) (release 0.1.14 or later)
+**Status:** stable · **Since:** release 0.1.11 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy inbox`](/cli/inbox/) (release 0.1.11 or later), [`hgy commitments`](/cli/commitments/) (release 0.1.14 or later)
 
 **Changed in release 0.1.17:** Adds optional `mls_epoch` (`u64`) to `UnreadMetaItemDto` items returned by `group_id` scans (omitted on `lane` scans and on older servers) so `hgy inbox --unread` can skip pre-join epochs locally without changing server unread markers ([changelog](/changelog/api/#release-0117))
 
