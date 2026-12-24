@@ -5047,7 +5047,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     with_since(
         cmd(
             &["group", "accept-invite"],
-            "Accept a pending group invitation to join active group membership (alias: group accept; exits 0 if already a member).",
+            "Accept a pending group invitation to join active group membership (signed bba-channel-invite-accept-v2; alias: group accept; exits 0 if already a member).",
             AccountNeed::Session,
             &[ArgSpec {
                 name: "<grp_id>",

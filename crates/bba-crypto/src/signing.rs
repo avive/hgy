@@ -746,6 +746,22 @@ pub fn canonical_channel_invite_v2_bytes(
     out
 }
 
+/// Full-field `protocol_version = 2` canonical signing input for accepting a pending private
+/// channel invitation (`POST /v1/groups/{id}/invites/accept`).
+#[must_use]
+pub fn canonical_channel_invite_accept_v2_bytes(
+    suite: CipherSuiteId,
+    channel_id: u64,
+    signed_at_ms: u64,
+    client_nonce: &[u8],
+) -> Vec<u8> {
+    let mut out = begin_header("bba-channel-invite-accept-v2", 2, suite);
+    out.extend_from_slice(&channel_id.to_be_bytes());
+    out.extend_from_slice(&signed_at_ms.to_be_bytes());
+    push_lp(&mut out, client_nonce);
+    out
+}
+
 /// Full-field `protocol_version = 2` canonical signing input for declining a pending private
 /// channel invitation (`POST /v1/groups/{id}/invites/decline`).
 #[must_use]

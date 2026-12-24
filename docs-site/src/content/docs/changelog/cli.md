@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-24 — `hgy group accept-invite` signs under `bba-channel-invite-accept-v2`
+
+- **Changed:** [`hgy group accept-invite`](/cli/group/accept-invite/) (and its alias `hgy group accept`) now signs its request to [`POST /v1/groups/{id}/invites/accept`](/api/groups/accept-group-invite/) with your device key under `bba-channel-invite-accept-v2`. A server from `0.1.18` or earlier ignores the signature and accepts the request as before.
+
 ### 2026-12-24 — Bounded `503 Retry-After` retries during install and `hgy upgrade`
 
 - **Changed:** `install.sh` and [`hgy upgrade`](/cli/upgrade/) now honor retryable HTTP `503` `Retry-After` responses on release downloads (`SHA384SUMS`, `SHA384SUMS.mldsa87.sig`, and `.tar.gz`) for up to 3 attempts within the download timeout before failing and advising the caller to try again later. Non-`503` errors and failed verifications still abort immediately and keep any existing installation intact.

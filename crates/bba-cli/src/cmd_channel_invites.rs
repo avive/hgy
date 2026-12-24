@@ -20,12 +20,13 @@ use crate::{
     parse_arg_err, require_passphrase,
 };
 use bba_crypto::{
-    canonical_channel_invite_decline_v2_bytes, canonical_channel_invite_v2_bytes, random_bytes,
+    canonical_channel_invite_accept_v2_bytes, canonical_channel_invite_decline_v2_bytes,
+    canonical_channel_invite_v2_bytes, random_bytes,
 };
 use bba_proto::{
-    CipherSuiteId, CreateGroupInviteDto, DeclineGroupInviteDto, DeclineGroupInviteResponseDto,
-    ErrorCode, GroupDto, GroupInviteResponseDto, IdKind, PendingGroupInvitesResponseDto,
-    WIRE_PROTOCOL_VERSION_V2, b64_encode,
+    AcceptGroupInviteDto, CipherSuiteId, CreateGroupInviteDto, DeclineGroupInviteDto,
+    DeclineGroupInviteResponseDto, ErrorCode, GroupDto, GroupInviteResponseDto, IdKind,
+    PendingGroupInvitesResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_encode,
 };
 use lexopt::prelude::*;
 use serde_json::json;
@@ -345,7 +346,7 @@ pub(crate) async fn cmd_channel_accept_invite(
     let channel = channel.ok_or_else(|| {
         bad_input("usage: hgy group accept-invite <grp_id> (or --group <grp_id>)")
     })?;
-    crate::parse_cli_typed_id(IdKind::Channel, &channel)
+    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
     let target_path = format!("/v1/groups/{}/invites/accept", percent_encode(&channel));
@@ -359,19 +360,33 @@ pub(crate) async fn cmd_channel_accept_invite(
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let dev_signer = ks.device_signer().map_err(keystore_err)?;
     let client = BbaHttpClient::from_opts(opts);
     let _ = client
         .ensure_session_token(&mut ks, &opts.keystore_path, pass)
         .await?;
 
+    let signed_at_ms = now_unix_ms();
+    let nonce = fresh_v2_nonce()?;
+    let sign_bytes = canonical_channel_invite_accept_v2_bytes(
+        CipherSuiteId::MlDsa87,
+        channel_raw,
+        signed_at_ms,
+        &nonce,
+    );
+    let sig = dev_signer
+        .sign_bytes(&sign_bytes)
+        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let req = AcceptGroupInviteDto {
+        protocol_version: WIRE_PROTOCOL_VERSION_V2,
+        signature_suite: CipherSuiteId::MlDsa87,
+        signed_at_ms: Some(signed_at_ms),
+        client_nonce_b64: Some(b64_encode(&nonce)),
+        author_signature_b64: b64_encode(&sig),
+    };
+
     let accept_res = client
-        .authed_post_json::<_, GroupDto>(
-            &target_path,
-            &json!({}),
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+        .authed_post_json::<_, GroupDto>(&target_path, &req, &mut ks, &opts.keystore_path, pass)
         .await;
     let (resp, already_member) = match accept_res {
         Ok(resp) => (resp, false),

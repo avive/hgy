@@ -59,6 +59,18 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Route("groups.accept_group_invite"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "Adds an optional signed `protocol_version: 2` request body (`AcceptGroupInviteDto`, label `bba-channel-invite-accept-v2`) with `signed_at_ms` and single-use `client_nonce_b64` replay protection; empty, non-JSON, and envelope-free bodies remain accepted for older clients, while any envelope field sent requires a valid version 2 signature.",
+    },
+    Change {
+        item: Item::Command("group accept-invite"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "Signs `POST /v1/groups/{id}/invites/accept` with your device key under `bba-channel-invite-accept-v2` (and `group accept` does the same).",
+    },
+    Change {
         item: Item::Route("meta.hgy_release_file"),
         version: "0.1.19",
         release: "0.1.19",

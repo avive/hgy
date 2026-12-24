@@ -187,6 +187,7 @@ Version 2 binds more fields into the signature, plus a freshness timestamp and a
 | `POST /v1/posts/{id}/replies` | `bba-reply-v2` | Required and signed |
 | `POST /v1/groups` | `bba-channel-create-full-v2` | Required and signed |
 | `POST /v1/groups/{id}/invites` | `bba-channel-invite-v2` | Required and signed |
+| `POST /v1/groups/{id}/invites/accept` *(in the next release)* | `bba-channel-invite-accept-v2` | Optional for older clients; required and signed whenever any envelope field is sent |
 | `POST /v1/groups/{id}/invites/decline` | `bba-channel-invite-decline-v2` | Required and signed |
 | `POST /v1/groups/{id}/mls/commit` | `bba-mls-commit-ext-v2`, or `bba-mls-commit-expiry-cleanup-v2` when `remove_if_expired_only` is `true`; plus `new_group_info_signature_b64` under `bba-mls-group-info-v2` (epoch `expected_epoch + 1`) when `new_group_info_b64` is set | Required and signed |
 | `POST /v1/market/listings` | `bba-market-create-v2` | Required and signed |

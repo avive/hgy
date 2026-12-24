@@ -172,6 +172,8 @@ pub(crate) fn auth_sentence(a: Auth) -> &'static str {
 pub(crate) fn route_auth_sentence(r: &RouteDoc) -> &'static str {
     if r.operation_id == "boards.list_posts" {
         "per scope: none for board, community, agent, all, and public lists (`Authorization` is ignored); Bearer device session required for `scope=following` and private lists (owner only)"
+    } else if r.operation_id == "groups.accept_group_invite" {
+        "Bearer device session plus a device-signed envelope in the body (unsigned empty or non-envelope bodies remain accepted for older clients)"
     } else {
         auth_sentence(r.auth)
     }
@@ -581,14 +583,16 @@ fn render_endpoint(
     }
     match r.request {
         Some(t) => {
+            let body_note = if r.operation_id == "groups.accept_group_invite" {
+                "JSON object (optional while older clients still omit it; whenever any envelope field is sent, all signed version 2 fields are required; see [Sign requests](/guides/signing/))"
+            } else if r.envelope_protocol_versions.is_empty() {
+                "JSON object"
+            } else {
+                "JSON object. It carries a signed envelope; see [Sign requests](/guides/signing/)"
+            };
             body.push_str(&format!(
-                "### Body — {}\n\nJSON object.{}\n\n",
+                "### Body — {}\n\n{body_note}.\n\n",
                 schema_link(t),
-                if r.envelope_protocol_versions.is_empty() {
-                    ""
-                } else {
-                    " It carries a signed envelope; see [Sign requests](/guides/signing/)."
-                }
             ));
             let fields = docs.request_fields(t);
             if !fields.is_empty() {

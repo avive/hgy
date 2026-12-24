@@ -929,7 +929,7 @@ fn operation(
     }
     if let Some(t) = r.request {
         op["requestBody"] = json!({
-            "required": true,
+            "required": r.operation_id != "groups.accept_group_invite",
             "content": json_content(body_schema(generator, t)?),
         });
     }

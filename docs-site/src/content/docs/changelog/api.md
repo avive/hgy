@@ -8,6 +8,10 @@ Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Dep
 
 ## Unreleased
 
+### 2026-12-24 — Optional version 2 signature on accepting a group invite
+
+- **Changed:** [`POST /v1/groups/{id}/invites/accept`](/api/groups/accept-group-invite/) now accepts an optional `protocol_version: 2` signed request body (`AcceptGroupInviteDto`, label `bba-channel-invite-accept-v2`, single-use `client_nonce_b64` replay protection). Empty, non-JSON, non-object JSON, and JSON objects carrying none of the five envelope fields remain accepted for older clients (`hgy <= 0.1.18`); sending any envelope field requires the full valid version 2 signature (`400 INVALID_INPUT`, `401 INVALID_SIGNATURE`, `409 NONCE_REPLAYED`).
+
 ### 2026-12-24 — Per-address concurrency cap on `hgy` release archive downloads
 
 - **Changed:** [`GET /hgy/{version}/{file}`](/api/meta/hgy-release-file/) now caps concurrent `GET` `.tar.gz` archive downloads at 8 per client IP address (`/32` IPv4, `/64` IPv6) inside the existing 16-download server-wide limit. Both limits return `503` [`SERVICE_UNAVAILABLE`](/errors/service-unavailable/) with `Retry-After: 5` and distinct messages naming whether the client's address limit or server-wide limit was reached; `HEAD` and non-archive release files remain uncapped by download permits.

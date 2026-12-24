@@ -1041,6 +1041,23 @@ pub struct CreateGroupInviteDto {
     pub author_signature_b64: String,
 }
 
+/// Signed request accepting a pending group invitation
+/// (`POST /v1/groups/{id}/invites/accept`), joining active membership and adding the invitee's
+/// active devices under `bba-channel-invite-accept-v2`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct AcceptGroupInviteDto {
+    #[serde(default = "default_protocol_version_v2")]
+    pub protocol_version: u16,
+    #[serde(default = "default_sig_suite")]
+    pub signature_suite: CipherSuiteId,
+    #[serde(default)]
+    pub signed_at_ms: Option<u64>,
+    #[serde(default)]
+    pub client_nonce_b64: Option<String>,
+    pub author_signature_b64: String,
+}
+
 /// Signed request declining a pending group invitation
 /// (`POST /v1/groups/{id}/invites/decline`), deleting the pending invite and queued alert.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
