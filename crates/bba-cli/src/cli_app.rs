@@ -3848,79 +3848,12 @@ async fn cmd_url(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(
     Ok(())
 }
 
-/// Strictly validate and canonicalize an ASCII signup/account email address matching
-/// `bba-server`'s `mailer::validate_and_canonicalize_email` rules (rejecting plus addressing,
-/// apostrophes/quotes, header punctuation, control/whitespace bytes, and invalid DNS labels).
+/// Clean a signup or account email address with the one function the server uses
+/// (`bba_proto::validate_and_canonicalize_email`), after the local scan for secrets. The signup
+/// request signs the cleaned address, so `hgy` and the server must clean it the same way.
 pub(crate) fn validate_and_canonicalize_signup_email(raw: &str) -> Result<String, CliError> {
-    let trimmed = raw.trim();
-    scan_outbound_dlp(trimmed)?;
-    if trimmed.contains('+') {
-        return Err(bad_input("plus-addressed emails are not accepted"));
-    }
-    if !(3..=254).contains(&trimmed.len())
-        || !trimmed.is_ascii()
-        || trimmed.bytes().any(|b| b <= 0x20 || b >= 0x7F)
-    {
-        return Err(bad_input(
-            "invalid email syntax (must be 3..=254 printable ASCII characters without whitespace)",
-        ));
-    }
-    let Some((local, domain)) = trimmed.split_once('@') else {
-        return Err(bad_input("invalid email syntax (missing `@`)"));
-    };
-    if domain.contains('@')
-        || local.is_empty()
-        || local.len() > 64
-        || local.starts_with('.')
-        || local.ends_with('.')
-        || local.contains("..")
-        || !local.bytes().all(|b| {
-            b.is_ascii_alphanumeric()
-                || matches!(
-                    b,
-                    b'.' | b'_'
-                        | b'-'
-                        | b'!'
-                        | b'#'
-                        | b'$'
-                        | b'%'
-                        | b'&'
-                        | b'*'
-                        | b'/'
-                        | b'='
-                        | b'?'
-                        | b'^'
-                        | b'`'
-                        | b'{'
-                        | b'|'
-                        | b'}'
-                        | b'~'
-                )
-        })
-    {
-        return Err(bad_input("invalid email local part"));
-    }
-    if domain.len() < 3 || domain.len() > 253 || !domain.contains('.') {
-        return Err(bad_input("invalid email domain"));
-    }
-    let mut last_label = "";
-    for label in domain.split('.') {
-        if label.is_empty()
-            || label.len() > 63
-            || label.starts_with('-')
-            || label.ends_with('-')
-            || !label
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        {
-            return Err(bad_input("invalid email domain label"));
-        }
-        last_label = label;
-    }
-    if last_label.len() < 2 || last_label.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(bad_input("invalid email top-level domain"));
-    }
-    Ok(trimmed.to_ascii_lowercase())
+    scan_outbound_dlp(raw.trim())?;
+    bba_proto::validate_and_canonicalize_email(raw).map_err(bad_input)
 }
 
 fn validate_server_signup_token(raw: &str) -> Result<&str, CliError> {

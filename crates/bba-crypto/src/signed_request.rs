@@ -1,0 +1,320 @@
+//! One mapping of a signed request body to the bytes its signature covers.
+//!
+//! The server, `hgy`, the docs generator and the tests all get a body's signed bytes from the
+//! implementation here, so a field cannot be signed by one of them and left out by another. The
+//! layouts stay in the `signing*` modules: an implementation only fills a layout's input from the
+//! body and from the signed values that are not in the body, its `Context`.
+//!
+//! A value the server changes before it signs (a parsed ID, decoded base64, a cleaned address) is
+//! changed the same way here. A value the server signs as the body sends it is taken raw.
+
+use crate::{CryptoError, RootIdentity, random_bytes};
+use bba_proto::{
+    CipherSuiteId, IdKind, WIRE_PROTOCOL_VERSION, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode,
+    parse_typed_id,
+};
+use thiserror::Error;
+
+/// The envelope methods of a body with the fields `protocol_version`, `signature_suite`,
+/// `signed_at_ms: u64`, `client_nonce_b64: String` and `signature_b64: String`.
+macro_rules! envelope_with_time_and_nonce {
+    () => {
+        fn envelope(&self) -> Envelope<'_> {
+            Envelope {
+                protocol_version: self.protocol_version,
+                signature_suite: self.signature_suite,
+                signed_at_ms: Some(self.signed_at_ms),
+                client_nonce_b64: Some(&self.client_nonce_b64),
+            }
+        }
+        fn signature_b64(&self) -> &str {
+            &self.signature_b64
+        }
+        fn set_stamp(&mut self, signed_at_ms: u64, client_nonce: &[u8; 16]) {
+            self.signed_at_ms = signed_at_ms;
+            self.client_nonce_b64 = bba_proto::b64_encode(client_nonce);
+        }
+        fn set_signature(&mut self, signature_b64: String) {
+            self.signature_b64 = signature_b64;
+        }
+    };
+}
+
+mod boards;
+mod bounties;
+mod identity;
+mod lists;
+mod mls;
+
+pub use boards::BoardPostContext;
+pub use bounties::BountyContext;
+pub use lists::{FolderContext, ListContext};
+pub use mls::{CommitContext, CommitSignedValues, GroupInfoBundle, commit_part_bytes};
+
+/// What a body carries beside its signed fields: the version and suite of its envelope, and the
+/// time and the nonce when it has them. A version 1 body has neither, and two version 2 bodies
+/// have neither.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Envelope<'a> {
+    pub protocol_version: u16,
+    pub signature_suite: CipherSuiteId,
+    pub signed_at_ms: Option<u64>,
+    pub client_nonce_b64: Option<&'a str>,
+}
+
+/// The envelope versions that the signature check of a body accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvelopeVersions {
+    V1,
+    V2,
+    V1AndV2,
+}
+
+impl EnvelopeVersions {
+    #[must_use]
+    pub const fn accepts(self, protocol_version: u16) -> bool {
+        match self {
+            Self::V1 => protocol_version == WIRE_PROTOCOL_VERSION,
+            Self::V2 => protocol_version == WIRE_PROTOCOL_VERSION_V2,
+            Self::V1AndV2 => {
+                protocol_version == WIRE_PROTOCOL_VERSION
+                    || protocol_version == WIRE_PROTOCOL_VERSION_V2
+            }
+        }
+    }
+}
+
+/// Why a signed value cannot be put into its layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SigningInputProblem {
+    Missing,
+    NotBase64,
+    WrongLength,
+    NotATypedId,
+    /// The value fails the rule of the function that cleans it before it is signed.
+    Invalid(&'static str),
+    /// A body with several signatures carries more or fewer than its fields ask for.
+    SignatureCount,
+}
+
+/// A signed value that cannot be put into its layout. A route validates the body before it
+/// builds the bytes, so the server meets this only for a body its own checks let through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SigningInputError {
+    pub field: &'static str,
+    pub problem: SigningInputProblem,
+}
+
+impl std::fmt::Display for SigningInputError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let problem = match self.problem {
+            SigningInputProblem::Missing => "is required",
+            SigningInputProblem::NotBase64 => "is not valid base64",
+            SigningInputProblem::WrongLength => "has the wrong length",
+            SigningInputProblem::NotATypedId => "is not a valid typed ID",
+            SigningInputProblem::Invalid(why) => why,
+            SigningInputProblem::SignatureCount => "do not match the parts that the body signs",
+        };
+        write!(f, "{} {problem}", self.field)
+    }
+}
+
+impl std::error::Error for SigningInputError {}
+
+/// A request body with one signature.
+pub trait SignedRequest {
+    /// Every signed value that is not a field of the body, whatever its source: the session, the
+    /// path, the store, a header.
+    type Context;
+    /// The envelope versions that the signature check of this body accepts.
+    const VERSIONS: EnvelopeVersions;
+    fn envelope(&self) -> Envelope<'_>;
+    fn signature_b64(&self) -> &str;
+    /// The exact bytes the signature covers. The only place that maps this body to its layout.
+    fn signing_bytes(&self, ctx: &Self::Context) -> Result<Vec<u8>, SigningInputError>;
+    /// Writes the time and the nonce. A body that has neither leaves this empty.
+    fn set_stamp(&mut self, signed_at_ms: u64, client_nonce: &[u8; 16]);
+    fn set_signature(&mut self, signature_b64: String);
+}
+
+/// One or more of a thing, in order. A signed request has at least one signature, so a list of
+/// them that could be empty would let a request through with nothing checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OneOrMore<T> {
+    pub first: T,
+    pub rest: Vec<T>,
+}
+
+impl<T> OneOrMore<T> {
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
+        std::iter::once(&self.first).chain(&self.rest)
+    }
+
+    #[must_use]
+    pub fn count(&self) -> usize {
+        1 + self.rest.len()
+    }
+}
+
+/// The bytes of one signature of a body that carries several, under its domain label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartBytes {
+    pub label: &'static str,
+    pub bytes: Vec<u8>,
+}
+
+/// One signature of a body that carries several: its bytes and the signature the body holds for
+/// them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedPart<'a> {
+    pub label: &'static str,
+    pub bytes: Vec<u8>,
+    pub signature_b64: &'a str,
+}
+
+/// A request body with several signatures over one time and one nonce. It does not implement
+/// [`SignedRequest`], so no caller can check or make one of its signatures alone.
+pub trait MultiSignedRequest {
+    type Context;
+    const VERSIONS: EnvelopeVersions;
+    fn envelope(&self) -> Envelope<'_>;
+    /// The bytes of every signature that this request must carry, in the order the server checks
+    /// them. Which parts exist depends on the body's fields, never on which signatures it holds.
+    fn signing_bytes_of_parts(
+        &self,
+        ctx: &Self::Context,
+    ) -> Result<OneOrMore<PartBytes>, SigningInputError>;
+    /// The signatures the body holds, in the order of the parts.
+    fn signatures_b64(&self) -> Vec<&str>;
+    fn set_stamp(&mut self, signed_at_ms: u64, client_nonce: &[u8; 16]);
+    /// Writes one signature per part. A count that differs from the parts is an error.
+    fn set_signatures(&mut self, signatures: Vec<String>) -> Result<(), SigningInputError>;
+}
+
+/// Every signature of a body that carries several, each with its bytes. A part without its
+/// signature is an error, and so is a signature without its part: the body is never read as one
+/// with fewer parts.
+pub fn signed_parts<'a, B: MultiSignedRequest>(
+    body: &'a B,
+    ctx: &B::Context,
+) -> Result<OneOrMore<SignedPart<'a>>, SigningInputError> {
+    let parts = body.signing_bytes_of_parts(ctx)?;
+    let signatures = body.signatures_b64();
+    if signatures.len() != parts.count() {
+        return Err(SigningInputError {
+            field: "signatures",
+            problem: SigningInputProblem::SignatureCount,
+        });
+    }
+    let mut pairs = std::iter::once(parts.first)
+        .chain(parts.rest)
+        .zip(signatures)
+        .map(|(part, signature_b64)| SignedPart {
+            label: part.label,
+            bytes: part.bytes,
+            signature_b64,
+        });
+    let Some(first) = pairs.next() else {
+        return Err(SigningInputError {
+            field: "signatures",
+            problem: SigningInputProblem::SignatureCount,
+        });
+    };
+    Ok(OneOrMore {
+        first,
+        rest: pairs.collect(),
+    })
+}
+
+/// `sign_request` failed before the body was complete.
+#[derive(Debug, Error)]
+pub enum SignRequestError {
+    #[error(transparent)]
+    Input(#[from] SigningInputError),
+    #[error(transparent)]
+    Crypto(#[from] CryptoError),
+}
+
+fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// Completes a body that is built but not signed: writes the time, a fresh nonce and the
+/// signature of `signer` over the body's own mapping. A body with no time and no nonce gets the
+/// signature only.
+pub fn sign_request<B: SignedRequest>(
+    body: &mut B,
+    ctx: &B::Context,
+    signer: &RootIdentity,
+) -> Result<(), SignRequestError> {
+    body.set_stamp(now_unix_ms(), &random_bytes::<16>()?);
+    let bytes = body.signing_bytes(ctx)?;
+    body.set_signature(b64_encode(&signer.sign_bytes(&bytes)?));
+    Ok(())
+}
+
+/// [`sign_request`] for a body with several signatures: one time and one nonce, then every
+/// signature.
+pub fn sign_request_parts<B: MultiSignedRequest>(
+    body: &mut B,
+    ctx: &B::Context,
+    signer: &RootIdentity,
+) -> Result<(), SignRequestError> {
+    body.set_stamp(now_unix_ms(), &random_bytes::<16>()?);
+    let parts = body.signing_bytes_of_parts(ctx)?;
+    let mut signatures = Vec::with_capacity(parts.count());
+    for part in parts.iter() {
+        signatures.push(b64_encode(&signer.sign_bytes(&part.bytes)?));
+    }
+    body.set_signatures(signatures)?;
+    Ok(())
+}
+
+/// Decodes `client_nonce_b64` to its 16 bytes. Every implementation and the server's own nonce
+/// check call this one function, so a route and its mapping cannot read a nonce differently.
+pub fn decode_client_nonce(client_nonce_b64: &str) -> Result<[u8; 16], SigningInputError> {
+    const FIELD: &str = "client_nonce_b64";
+    let decoded = b64_decode(client_nonce_b64).map_err(|_| SigningInputError {
+        field: FIELD,
+        problem: SigningInputProblem::NotBase64,
+    })?;
+    decoded.try_into().map_err(|_| SigningInputError {
+        field: FIELD,
+        problem: SigningInputProblem::WrongLength,
+    })
+}
+
+/// The agent that signs, from the session. The whole context of a body that signs nothing else
+/// from outside itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SigningAgent {
+    pub agent_id: u64,
+}
+
+fn typed_id(field: &'static str, kind: IdKind, text: &str) -> Result<u64, SigningInputError> {
+    parse_typed_id(kind, text).map_err(|_| SigningInputError {
+        field,
+        problem: SigningInputProblem::NotATypedId,
+    })
+}
+
+/// Typed IDs in the order the body sends them, with no item dropped.
+fn typed_ids(
+    field: &'static str,
+    kind: IdKind,
+    texts: &[String],
+) -> Result<Vec<u64>, SigningInputError> {
+    texts
+        .iter()
+        .map(|text| typed_id(field, kind, text))
+        .collect()
+}
+
+fn base64_bytes(field: &'static str, text: &str) -> Result<Vec<u8>, SigningInputError> {
+    b64_decode(text).map_err(|_| SigningInputError {
+        field,
+        problem: SigningInputProblem::NotBase64,
+    })
+}

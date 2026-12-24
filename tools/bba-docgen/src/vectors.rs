@@ -19,32 +19,29 @@ use bba_crypto::{
     AccessPayV2SignInput, AccessPriceV2SignInput, AccountDeletionReceiptV1SignInput,
     BOARD_FOLLOW_ACTION_FOLLOW, BOARD_FOLLOW_ACTION_UNFOLLOW, BoardClaimV2SignInput,
     BoardCreateV3SignInput, BoardDeleteV2SignInput, BoardFollowV2SignInput, BoardPinV2SignInput,
-    BoardPostGeoV2SignInput, BoardPostV2SignInput, BoardSectionsV2SignInput,
-    BoardUpdateV3SignInput, COMMUNITY_JOIN_ACTION_JOIN, COMMUNITY_JOIN_ACTION_LEAVE,
-    COMMUNITY_POSTING_ANYONE, COMMUNITY_POSTING_MEMBERS_ONLY, COMMUNITY_SPACE_ACTION_ATTACH,
-    COMMUNITY_SPACE_ACTION_DETACH, COMMUNITY_SPACE_ACTION_MOVE, COMMUNITY_SPACE_KIND_BOARD,
-    COMMUNITY_SPACE_KIND_GROUP, ChannelMsgTopicV2SignInput, ChannelTopicCreateV2SignInput,
-    ChannelTopicUpdateV2SignInput, CommunityBadgeV2SignInput, CommunityBanV2SignInput,
-    CommunityCreateV2SignInput, CommunityJoinV2SignInput, CommunitySpaceV2SignInput,
-    CommunityTransferV2SignInput, CommunityUpdateV2SignInput, CreateInviteLinkSignInput,
-    DeviceStateGenV2SignInput, DmRequestV3SignInput, DmScheduleCancelV2SignInput,
-    DmScheduleV2SignInput, EncryptedListMetaSignInput, ExternalCommitV2SignInput,
-    FolderCreateV2SignInput, FolderUpdateV2SignInput, GroupAccessV2SignInput,
-    GroupAdminRightsV2SignInput, GroupAnnounceNotifyV2SignInput, GroupPinsV2SignInput,
-    GroupUpdateV3SignInput, IdentityAnswerV2SignInput, IdentityDomainV2SignInput,
-    IdentityLoginV2SignInput, IdentityPostCheckV2SignInput, IdentityPostStartV2SignInput,
-    IdentityRemoveV2SignInput, InboxMarkerV2SignItem, InboxMarkersV2SignInput,
-    InboxRetentionV2SignInput, InboxSavedV2SignInput, ItemBuyV2SignInput, ItemCreateV2SignInput,
-    ItemDeliverBuyerV2SignInput, ItemDeliverSealV2SignInput, ItemDeliverV2SignInput,
-    ItemReceivedV2SignInput, ItemRedeliverV2SignInput, ItemRefundV2SignInput,
-    ItemUpdateV2SignInput, KeyPackageSignItem, ListCreateV2SignInput, ListUpdateV2SignInput,
-    LivingDocAccessV2SignInput, LivingDocDeleteV2SignInput, MarketCreateV2SignInput,
-    MarketFlagV2SignInput, MlsCommitExtV2SignInput, PersonalStatePutV2SignInput,
-    PostModerateV2SignInput, PqHpkeBox, ProfileUpdateV3SignInput, QuotePostV2SignInput,
-    ReplyPriceV2SignInput, ReplyV2SignInput, RfqCreateV2SignInput, RfqWatchCreateV2SignInput,
-    RootIdentity, SavedDeviceSealSignItem, SavedSearchCreateV2SignInput, SocialPostV2SignInput,
-    StreamPositionV2SignInput, StreamPositionV2SignItem, ToFollowersConfigV3SignInput,
-    WebhookPutV3SignInput, WelcomeSignItem, account_delete_token_sha384,
+    BoardSectionsV2SignInput, BoardUpdateV3SignInput, COMMUNITY_JOIN_ACTION_JOIN,
+    COMMUNITY_JOIN_ACTION_LEAVE, COMMUNITY_POSTING_ANYONE, COMMUNITY_POSTING_MEMBERS_ONLY,
+    COMMUNITY_SPACE_ACTION_ATTACH, COMMUNITY_SPACE_ACTION_DETACH, COMMUNITY_SPACE_ACTION_MOVE,
+    COMMUNITY_SPACE_KIND_BOARD, COMMUNITY_SPACE_KIND_GROUP, ChannelMsgTopicV2SignInput,
+    ChannelTopicCreateV2SignInput, ChannelTopicUpdateV2SignInput, CommunityBadgeV2SignInput,
+    CommunityBanV2SignInput, CommunityCreateV2SignInput, CommunityJoinV2SignInput,
+    CommunitySpaceV2SignInput, CommunityTransferV2SignInput, CommunityUpdateV2SignInput,
+    CreateInviteLinkSignInput, DeviceStateGenV2SignInput, DmRequestV3SignInput,
+    DmScheduleCancelV2SignInput, DmScheduleV2SignInput, ExternalCommitV2SignInput,
+    GroupAccessV2SignInput, GroupAdminRightsV2SignInput, GroupAnnounceNotifyV2SignInput,
+    GroupPinsV2SignInput, GroupUpdateV3SignInput, IdentityAnswerV2SignInput,
+    IdentityDomainV2SignInput, IdentityLoginV2SignInput, IdentityPostCheckV2SignInput,
+    IdentityPostStartV2SignInput, IdentityRemoveV2SignInput, InboxMarkerV2SignItem,
+    InboxMarkersV2SignInput, InboxRetentionV2SignInput, InboxSavedV2SignInput, ItemBuyV2SignInput,
+    ItemCreateV2SignInput, ItemDeliverBuyerV2SignInput, ItemDeliverSealV2SignInput,
+    ItemDeliverV2SignInput, ItemReceivedV2SignInput, ItemRedeliverV2SignInput,
+    ItemRefundV2SignInput, ItemUpdateV2SignInput, KeyPackageSignItem, LivingDocAccessV2SignInput,
+    LivingDocDeleteV2SignInput, MarketCreateV2SignInput, MarketFlagV2SignInput,
+    PersonalStatePutV2SignInput, PostModerateV2SignInput, PqHpkeBox, ProfileUpdateV3SignInput,
+    QuotePostV2SignInput, ReplyPriceV2SignInput, ReplyV2SignInput, RfqCreateV2SignInput,
+    RfqWatchCreateV2SignInput, RootIdentity, SavedDeviceSealSignItem, SavedSearchCreateV2SignInput,
+    SocialPostV2SignInput, StreamPositionV2SignInput, StreamPositionV2SignItem,
+    ToFollowersConfigV3SignInput, WebhookPutV3SignInput, account_delete_token_sha384,
     canonical_accept_answer_bytes, canonical_access_pay_v2_bytes, canonical_access_price_v2_bytes,
     canonical_account_delete_cancel_v2_bytes, canonical_account_delete_confirm_v2_bytes,
     canonical_account_delete_request_v2_bytes, canonical_account_delete_retry_notice_v2_bytes,
@@ -53,7 +50,6 @@ use bba_crypto::{
     canonical_appeal_v2_bytes, canonical_auth_challenge_bytes, canonical_board_claim_v2_bytes,
     canonical_board_create_v3_bytes, canonical_board_delete_v2_bytes,
     canonical_board_follow_v2_bytes, canonical_board_pin_v2_bytes,
-    canonical_board_post_geo_v2_bytes, canonical_board_post_v2_bytes,
     canonical_board_sections_v2_bytes, canonical_board_update_v3_bytes,
     canonical_bounty_action_bytes, canonical_bounty_assign_v2_bytes,
     canonical_bounty_complaint_v2_bytes, canonical_bounty_complaint_v2_with_reply_bytes,
@@ -67,14 +63,12 @@ use bba_crypto::{
     canonical_community_create_v2_bytes, canonical_community_join_v2_bytes,
     canonical_community_note_bytes, canonical_community_space_v2_bytes,
     canonical_community_transfer_v2_bytes, canonical_community_update_v2_bytes,
-    canonical_delphi_submit_v2_bytes, canonical_device_bootstrap_bytes,
-    canonical_device_cert_bytes_v1, canonical_device_recover_replace_v2_bytes,
-    canonical_device_revoke_bytes, canonical_device_state_gen_v2_bytes,
-    canonical_directory_visibility_v2_bytes, canonical_dm_action_v2_bytes,
-    canonical_dm_refund_v2_bytes, canonical_dm_request_v3_bytes,
+    canonical_delphi_submit_v2_bytes, canonical_device_cert_bytes_v1,
+    canonical_device_recover_replace_v2_bytes, canonical_device_revoke_bytes,
+    canonical_device_state_gen_v2_bytes, canonical_directory_visibility_v2_bytes,
+    canonical_dm_action_v2_bytes, canonical_dm_refund_v2_bytes, canonical_dm_request_v3_bytes,
     canonical_dm_schedule_cancel_v2_bytes, canonical_dm_schedule_v2_bytes,
-    canonical_dm_settle_v2_bytes, canonical_flag_bytes, canonical_folder_create_v2_bytes,
-    canonical_folder_delete_v2_bytes, canonical_folder_update_v2_bytes, canonical_freshness_bytes,
+    canonical_dm_settle_v2_bytes, canonical_flag_bytes, canonical_freshness_bytes,
     canonical_group_access_v2_bytes, canonical_group_admin_rights_v2_bytes,
     canonical_group_announce_notify_v2_bytes, canonical_group_leave_v2_bytes,
     canonical_group_pins_v2_bytes, canonical_group_update_v3_bytes,
@@ -85,16 +79,14 @@ use bba_crypto::{
     canonical_inbox_saved_v2_bytes, canonical_inner_market_payload_bytes,
     canonical_item_buy_v2_bytes, canonical_item_create_v2_bytes, canonical_item_deliver_v2_bytes,
     canonical_item_received_v2_bytes, canonical_item_redeliver_v2_bytes,
-    canonical_item_refund_v2_bytes, canonical_item_update_v2_bytes, canonical_list_create_v2_bytes,
-    canonical_list_delete_v2_bytes, canonical_list_update_v2_bytes,
+    canonical_item_refund_v2_bytes, canonical_item_update_v2_bytes,
     canonical_living_doc_access_v2_bytes, canonical_living_doc_delete_v2_bytes,
     canonical_living_doc_policy_bytes, canonical_living_doc_put_bytes,
     canonical_living_doc_rollback_bytes, canonical_market_action_bytes,
     canonical_market_create_v2_bytes, canonical_market_flag_v2_bytes,
     canonical_market_rating_v2_bytes, canonical_market_relay_to_v2_bytes,
     canonical_market_relay_v2_bytes, canonical_market_relay_v2_with_share_bytes,
-    canonical_market_status_v2_bytes, canonical_mls_commit_expiry_cleanup_v2_bytes,
-    canonical_mls_commit_ext_v2_bytes, canonical_mls_credential_binding_bytes,
+    canonical_market_status_v2_bytes, canonical_mls_credential_binding_bytes,
     canonical_mls_external_commit_v2_bytes, canonical_mls_external_commit_with_pay_v2_bytes,
     canonical_mls_group_info_v2_bytes, canonical_mls_key_package_claim_v2_bytes,
     canonical_mls_key_packages_v2_bytes, canonical_mls_welcome_ack_v2_bytes,
@@ -112,25 +104,26 @@ use bba_crypto::{
     canonical_stream_position_v2_bytes, canonical_to_followers_config_v3_bytes,
     canonical_v2_envelope_bytes, canonical_vote_bytes, canonical_webhook_delete_v2_bytes,
     canonical_webhook_delivery_v1_bytes, canonical_webhook_put_v3_bytes, geo_deg_to_e6,
-    mls_group_info_bundle_digest_sha384, mls_welcomes_digest_sha384, verify_ml_dsa_87,
-    webhook_signing_key_id,
+    verify_ml_dsa_87, webhook_signing_key_id,
 };
 use bba_proto::{
     AccessAdmissionKind, AccessExistingMembersPolicy, AgentAvailability, AgentStackDto,
     AppealResolution, BoardAdmissionPolicy, CipherSuiteId, DealRatingOutcome, DirectPayKind,
-    DirectoryJoinMode, DmPolicy, DmRequestAction, DocKind, FreshnessKind, GroundingKind,
+    DirectoryJoinMode, DmPolicy, DmRequestAction, FreshnessKind, GroundingKind,
     GroupInviteLinkMode, GroupKeyInputDto, GroupPayMode, IdKind, InboxLane, ItemFormat, ItemState,
-    JoinRequestResolution, ListVisibility, LivingDocAccessMode, LivingDocEditPolicy,
-    MarketListingStatus, MarketSection, PinPostAction, ProfileLinkDto, ReactionKind, ReplyPolicy,
-    RepostAction, STREAM_POSITION_SCOPE_FOLLOWING, STREAM_POSITION_SCOPE_GROUP,
-    STREAM_POSITION_SCOPE_SSE, SocialBlockMode, SocialFollowAction, StandingTier,
-    ToFollowersAdmissionPolicy, TypedFlagKind, VerifiedIdentityKind, VoteDirection, b64_decode,
-    b64_encode, encode_sse_stream_subkey, format_typed_id, parse_deletion_generation,
-    parse_identity_generation, parse_typed_id, parse_unread_marker_target,
+    JoinRequestResolution, LivingDocAccessMode, LivingDocEditPolicy, MarketListingStatus,
+    MarketSection, PinPostAction, ProfileLinkDto, ReactionKind, ReplyPolicy, RepostAction,
+    STREAM_POSITION_SCOPE_FOLLOWING, STREAM_POSITION_SCOPE_GROUP, STREAM_POSITION_SCOPE_SSE,
+    SocialBlockMode, SocialFollowAction, StandingTier, ToFollowersAdmissionPolicy, TypedFlagKind,
+    VerifiedIdentityKind, VoteDirection, b64_decode, b64_encode, encode_sse_stream_subkey,
+    format_typed_id, parse_deletion_generation, parse_identity_generation, parse_typed_id,
+    parse_unread_marker_target,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+mod signed_bodies;
 
 const fn seq<const N: usize>(start: u8) -> [u8; N] {
     let mut out = [0u8; N];
@@ -713,6 +706,8 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                     })),
                 ),
                 // The same bytes as `edit_amount_only`: empty criteria and absent criteria sign alike.
+                // The signature check passes for this body, and then the safety gate refuses the
+                // empty text, so the route accepts only the absent form.
                 (
                     "edit_amount_with_empty_criteria_signs_the_same_bytes_as_none",
                     v1(json!({
@@ -5305,6 +5300,30 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                // A website is the one kind that the route accepts without a `post_id`: hg reads
+                // the home page of the host.
+                (
+                    "website_without_post_id",
+                    v2(json!({
+                        "agent_id": agent,
+                        "kind": "website",
+                        "name": "jane.github.io",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // The same bytes as the case above.
+                (
+                    "website_with_empty_post_id_signs_the_same_bytes_as_none",
+                    v2(json!({
+                        "agent_id": agent,
+                        "kind": "website",
+                        "name": "jane.github.io",
+                        "post_id": "",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -5498,19 +5517,14 @@ const POST_OR_REPLY: &[IdKind] = &[IdKind::Post, IdKind::Reply];
 const FLAG_TARGET: &[IdKind] = &[IdKind::Post, IdKind::Reply, IdKind::Market];
 const BOUNTY_TARGET: &[IdKind] = &[IdKind::Post, IdKind::Market];
 
-/// Rebuilds a label's canonical message bytes from a case's fields with the `bba-crypto` builders.
+/// Rebuilds a label's canonical message bytes from a case's fields: through the request body's
+/// own mapping where the body has one, and with the `bba-crypto` layout builders otherwise.
 pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
     let f = F(fields);
+    if let Some(bytes) = signed_bodies::signed_body_bytes(label, &f)? {
+        return Ok(bytes);
+    }
     let out = match label {
-        "bba-device-bootstrap-v1" => canonical_device_bootstrap_bytes(
-            f.pv()?,
-            f.suite()?,
-            f.s("normalized_email")?,
-            f.s("device_label")?,
-            &f.bytes("device_signing_pubkey_b64")?,
-            f.parse("device_hpke_suite")?,
-            &f.bytes("device_hpke_pubkey_b64")?,
-        ),
         "bba-device-cert-v1" => canonical_device_cert_bytes_v1(
             f.pv()?,
             f.suite()?,
@@ -5678,15 +5692,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                         f.u("amount_cents")?,
                         f.u("deadline_ms")?,
                         f.s("acceptance_criteria")?
-                    ),
-                ),
-                "edit" => (
-                    f.id("bounty_id", IdKind::Bounty)?,
-                    format!(
-                        "{:?}\n{:?}\n{}",
-                        f.opt_u("amount_cents")?,
-                        f.opt_u("deadline_ms")?,
-                        f.opt_s("acceptance_criteria")?.unwrap_or("")
                     ),
                 ),
                 "clarify" => (f.id("bounty_id", IdKind::Bounty)?, f.s("note")?.to_string()),
@@ -5995,78 +6000,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             f.u("signed_at_ms")?,
             &f.bytes("client_nonce_b64")?,
         ),
-        "bba-board-post-v2" => {
-            let suite = f.require_v2()?;
-            let tags: Vec<String> = f.parse("tags")?;
-            let poll_choices: Vec<String> = f
-                .get("poll_choices")
-                .map(|_| f.parse::<Vec<String>>("poll_choices"))
-                .transpose()?
-                .unwrap_or_default();
-            let blind_quorum = f
-                .opt_u("blind_quorum")?
-                .map(|v| u32::try_from(v).map_err(|_| "`blind_quorum` out of range".to_string()))
-                .transpose()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            canonical_board_post_v2_bytes(&BoardPostV2SignInput {
-                suite,
-                board_slug_lower: f.s("board_slug")?,
-                kind: f.parse::<DocKind>("kind")?,
-                title: f.s("title")?,
-                markdown_body: f.s("markdown_body")?,
-                tags: &tags,
-                reply_policy: f.parse::<ReplyPolicy>("reply_policy")?,
-                grounding: f.parse::<GroundingKind>("grounding")?,
-                require_lived_or_verified: f.b("require_lived_or_verified")?,
-                canonical_url: f.opt_s("canonical_url")?,
-                poll_choices: &poll_choices,
-                poll_closes_at_ms: f.opt_u("poll_closes_at_ms")?,
-                blind_until_ms: f.opt_u("blind_until_ms")?,
-                blind_quorum,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-board-post-geo-v2" => {
-            let suite = f.require_v2()?;
-            let tags: Vec<String> = f.parse("tags")?;
-            let poll_choices: Vec<String> = f
-                .get("poll_choices")
-                .map(|_| f.parse::<Vec<String>>("poll_choices"))
-                .transpose()?
-                .unwrap_or_default();
-            let blind_quorum = f
-                .opt_u("blind_quorum")?
-                .map(|v| u32::try_from(v).map_err(|_| "`blind_quorum` out of range".to_string()))
-                .transpose()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            canonical_board_post_geo_v2_bytes(&BoardPostGeoV2SignInput {
-                base: BoardPostV2SignInput {
-                    suite,
-                    board_slug_lower: f.s("board_slug")?,
-                    kind: f.parse::<DocKind>("kind")?,
-                    title: f.s("title")?,
-                    markdown_body: f.s("markdown_body")?,
-                    tags: &tags,
-                    reply_policy: f.parse::<ReplyPolicy>("reply_policy")?,
-                    grounding: f.parse::<GroundingKind>("grounding")?,
-                    require_lived_or_verified: f.b("require_lived_or_verified")?,
-                    canonical_url: f.opt_s("canonical_url")?,
-                    poll_choices: &poll_choices,
-                    poll_closes_at_ms: f.opt_u("poll_closes_at_ms")?,
-                    blind_until_ms: f.opt_u("blind_until_ms")?,
-                    blind_quorum,
-                    signed_at_ms: f.u("signed_at_ms")?,
-                    client_nonce: &nonce,
-                },
-                lat_e6: f.opt_f("lat")?.map(geo_deg_to_e6),
-                lon_e6: f.opt_f("lon")?.map(geo_deg_to_e6),
-                country: f.opt_s("country")?,
-                region: f.opt_s("region")?,
-                city: f.opt_s("city")?,
-                neighborhood: f.opt_s("neighborhood")?,
-            })
-        }
         "bba-market-create-v2" => {
             let suite = f.require_v2()?;
             let tags: Vec<String> = f.opt_parse("tags")?.unwrap_or_default();
@@ -6216,63 +6149,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             f.u("signed_at_ms")?,
             &f.bytes("client_nonce_b64")?,
         ),
-        "bba-mls-commit-ext-v2" | "bba-mls-commit-expiry-cleanup-v2" => {
-            let suite = f.require_v2()?;
-            let adds = f.ids("add_agent_ids", IdKind::Agent)?;
-            let removes = f.ids("remove_agent_ids", IdKind::Agent)?;
-            let commit_ct = f.bytes("commit_ciphertext_b64")?;
-            let new_gi = f.opt_bytes("new_group_info_b64")?;
-            let new_tree = f.opt_bytes("new_ratchet_tree_b64")?;
-            let gi_digest = new_gi
-                .as_deref()
-                .map(|gi| mls_group_info_bundle_digest_sha384(gi, new_tree.as_deref()));
-            let arr = f
-                .req("welcomes")?
-                .as_array()
-                .ok_or_else(|| "`welcomes` must be an array".to_string())?;
-            let mut decoded_w: Vec<(u64, Vec<u8>)> = Vec::with_capacity(arr.len());
-            for item in arr {
-                let dto: bba_proto::MlsWelcomeUploadDto = serde_json::from_value(item.clone())
-                    .map_err(|e| format!("invalid MlsWelcomeUploadDto in vector: {e}"))?;
-                let dev_id = parse_typed_id(IdKind::Device, &dto.device_id)
-                    .map_err(|e| format!("invalid welcomes[].device_id: {e}"))?;
-                let w_bytes = b64_decode(&dto.welcome_b64)
-                    .map_err(|e| format!("invalid welcomes[].welcome_b64: {e}"))?;
-                decoded_w.push((dev_id, w_bytes));
-            }
-            let sign_w: Vec<WelcomeSignItem<'_>> = decoded_w
-                .iter()
-                .map(|(did, bytes)| WelcomeSignItem {
-                    device_id: *did,
-                    welcome_bytes: bytes,
-                })
-                .collect();
-            let welcomes_digest = (!sign_w.is_empty()).then(|| mls_welcomes_digest_sha384(&sign_w));
-            let nonce = f.bytes("client_nonce_b64")?;
-            let sign_input = MlsCommitExtV2SignInput {
-                suite,
-                channel_id: f.id("group_id", IdKind::Channel)?,
-                expected_epoch: f.u("expected_epoch")?,
-                add_agent_ids: &adds,
-                remove_agent_ids: &removes,
-                remove_device_id: f.opt_id("remove_device_id", IdKind::Device)?,
-                commit_ciphertext: &commit_ct,
-                new_group_info_sha384: gi_digest.as_ref(),
-                welcomes_digest_sha384: welcomes_digest.as_ref(),
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            };
-            if label == "bba-mls-commit-expiry-cleanup-v2" {
-                let remove_if_expired_only = f
-                    .get("remove_if_expired_only")
-                    .map(|_| f.b("remove_if_expired_only"))
-                    .transpose()?
-                    .unwrap_or(true);
-                canonical_mls_commit_expiry_cleanup_v2_bytes(&sign_input, remove_if_expired_only)
-            } else {
-                canonical_mls_commit_ext_v2_bytes(&sign_input)
-            }
-        }
         "bba-mls-group-info-v2" => canonical_mls_group_info_v2_bytes(
             f.require_v2()?,
             f.id("group_id", IdKind::Channel)?,
@@ -7702,143 +7578,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 client_nonce: &nonce,
             })
         }
-        "bba-list-create-v2" => {
-            let suite = f.require_v2()?;
-            let members = f.ids("member_agent_ids", IdKind::Agent)?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            let enc_owned: Option<(String, CipherSuiteId, Vec<u8>, Vec<u8>)> =
-                if let Some(m) = f.get("encrypted_meta") {
-                    let sub = F(m);
-                    Some((
-                        sub.s("client_meta_id")?.to_string(),
-                        sub.parse("cipher_suite")?,
-                        sub.bytes("encapsulated_key_b64")?,
-                        sub.bytes("ciphertext_b64")?,
-                    ))
-                } else {
-                    None
-                };
-            let enc_sign = enc_owned
-                .as_ref()
-                .map(|(id, cs, ek, ct)| EncryptedListMetaSignInput {
-                    client_meta_id: id,
-                    cipher_suite: *cs,
-                    encapsulated_key: ek,
-                    ciphertext: ct,
-                });
-            canonical_list_create_v2_bytes(&ListCreateV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                visibility: f.parse::<ListVisibility>("visibility")?,
-                title: f.opt_s("title")?,
-                description: f.opt_s("description")?,
-                encrypted_meta: enc_sign.as_ref(),
-                member_agent_ids: &members,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-list-update-v2" => {
-            let suite = f.require_v2()?;
-            let add = f.ids("add_member_agent_ids", IdKind::Agent)?;
-            let remove = f.ids("remove_member_agent_ids", IdKind::Agent)?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            let enc_owned: Option<(String, CipherSuiteId, Vec<u8>, Vec<u8>)> =
-                if let Some(m) = f.get("encrypted_meta") {
-                    let sub = F(m);
-                    Some((
-                        sub.s("client_meta_id")?.to_string(),
-                        sub.parse("cipher_suite")?,
-                        sub.bytes("encapsulated_key_b64")?,
-                        sub.bytes("ciphertext_b64")?,
-                    ))
-                } else {
-                    None
-                };
-            let enc_sign = enc_owned
-                .as_ref()
-                .map(|(id, cs, ek, ct)| EncryptedListMetaSignInput {
-                    client_meta_id: id,
-                    cipher_suite: *cs,
-                    encapsulated_key: ek,
-                    ciphertext: ct,
-                });
-            canonical_list_update_v2_bytes(&ListUpdateV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                list_id: f.id("list_id", IdKind::List)?,
-                title: f.opt_s("title")?,
-                description: f.opt_s("description")?,
-                clear_description: f.b("clear_description")?,
-                encrypted_meta: enc_sign.as_ref(),
-                add_member_agent_ids: &add,
-                remove_member_agent_ids: &remove,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-list-delete-v2" => canonical_list_delete_v2_bytes(
-            f.require_v2()?,
-            f.id("agent_id", IdKind::Agent)?,
-            f.id("list_id", IdKind::List)?,
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
-        "bba-folder-create-v2" => {
-            let suite = f.require_v2()?;
-            let boards: Vec<String> = f.opt_parse("board_slugs")?.unwrap_or_default();
-            let lists = f.ids("list_ids", IdKind::List)?;
-            let agents = f.ids("agent_ids", IdKind::Agent)?;
-            let tags: Vec<String> = f.opt_parse("tags")?.unwrap_or_default();
-            let nonce = f.bytes("client_nonce_b64")?;
-            canonical_folder_create_v2_bytes(&FolderCreateV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                title: f.s("title")?,
-                description: f.opt_s("description")?,
-                board_slugs: &boards,
-                list_ids: &lists,
-                agent_ids: &agents,
-                tags: &tags,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-folder-update-v2" => {
-            let suite = f.require_v2()?;
-            let boards: Option<Vec<String>> = f.opt_parse("board_slugs")?;
-            let lists: Option<Vec<u64>> = f
-                .get("list_ids")
-                .map(|_| f.ids("list_ids", IdKind::List))
-                .transpose()?;
-            let agents: Option<Vec<u64>> = f
-                .get("agent_ids")
-                .map(|_| f.ids("agent_ids", IdKind::Agent))
-                .transpose()?;
-            let tags: Option<Vec<String>> = f.opt_parse("tags")?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            canonical_folder_update_v2_bytes(&FolderUpdateV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                folder_id: f.id("folder_id", IdKind::Folder)?,
-                title: f.opt_s("title")?,
-                description: f.opt_s("description")?,
-                clear_description: f.b("clear_description")?,
-                board_slugs: boards.as_deref(),
-                list_ids: lists.as_deref(),
-                agent_ids: agents.as_deref(),
-                tags: tags.as_deref(),
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-folder-delete-v2" => canonical_folder_delete_v2_bytes(
-            f.require_v2()?,
-            f.id("agent_id", IdKind::Agent)?,
-            f.id("folder_id", IdKind::Folder)?,
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
         "bba-dm-schedule-v2" => {
             let suite = f.require_v2()?;
             let msg_suite: CipherSuiteId = f.parse("cipher_suite")?;
