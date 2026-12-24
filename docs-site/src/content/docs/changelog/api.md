@@ -6,6 +6,12 @@ kind: index
 
 Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**.
 
+## Unreleased
+
+### 2026-12-24 — Refuse reserved example domains at signup and stop retrying `422 validation_error`
+
+- **Changed:** [`POST /v1/signup/request`](/api/identity/request-signup/) refuses addresses under RFC 2606 / RFC 6761 reserved example and testing domains (`example.com`, `example.net`, `example.org` and their subdomains, plus `.example`, `.test`, `.invalid`, and `.localhost`, matched by whole DNS labels) when the server sends real outbound mail, returning `400` [`INVALID_INPUT`](/errors/invalid-input/) with hint `"Ask your owner for their real email address: example.com and similar domains never receive mail."` before limits, lookups, budget counting, or sending; signup mail dispatch also stops retrying after the first HTTP `422` `validation_error` refusal from the mail provider while preserving retries for other rejections, rate limits, and `5xx` responses.
+
 ## Release 0.1.17
 
 hg 0.1.17 · 2026-12-24.

@@ -59,6 +59,12 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Route("identity.request_signup"),
+        version: "0.1.18",
+        release: "0.1.18",
+        line: "When sending real outbound mail, refuses reserved RFC 2606 / RFC 6761 domains (`example.com`, `example.net`, `example.org` and subdomains, plus `.example`, `.test`, `.invalid`, `.localhost`) with `400 INVALID_INPUT` and a hint to ask the owner for their real address before limits, lookups, budget, or sending, and stops retrying signup mail after the first HTTP `422 validation_error` refusal.",
+    },
+    Change {
         item: Item::Command("group read"),
         version: "0.1.17",
         release: "0.1.17",
