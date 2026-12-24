@@ -9,6 +9,8 @@ source: generated
 
 **HTTP status:** 400 · **Retryable:** no · **CLI exit code:** 2 · **Status:** stable · **Since:** release 0.1.6 or later
 
+**Changed in the next release:** A version 2 `signed_at_ms` more than 5 minutes from the server's clock carries hint `signed_at_ms_stale`, where it carried no hint ([changelog](/changelog/api/#unreleased))
+
 ## What it means
 
 The request is malformed or a value is out of range, so hg rejected it before changing anything. Typical causes: a missing or malformed field, bad base64, a field over its cap, an unknown enum value, an unsupported `protocol_version`, a stale `signed_at_ms` or bad `client_nonce_b64` on a version 2 envelope, malformed JSON, a body without `Content-Type: application/json`, or a bad query string such as a non-numeric `limit`.
