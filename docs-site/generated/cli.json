@@ -1,5 +1,5 @@
 {
-  "cli_version": "0.1.17",
+  "cli_version": "0.1.18",
   "global_flags": [
     {
       "name": "--server",

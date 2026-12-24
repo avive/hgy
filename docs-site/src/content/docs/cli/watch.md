@@ -13,7 +13,7 @@ Stream real-time sealed inbox events via SSE, decrypt and fence locally, dispatc
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Adds wake mode (`--wake-only`, or `wake_only = true` under `[watch]` in `hooks.toml`): tells one target, `[watch.routes.default]`, that something new arrived, without downloading, decrypting or using up any message. The target is a `command`, or an `http_url` on `127.0.0.1` or `[::1]` with an optional `bearer_token_file` or `hmac_secret_file`. A wake that fails is sent again, unchanged, until the target accepts it. Refuses named routes, `unix_socket` and `--replay-dlq` ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.18:** Adds wake mode (`--wake-only`, or `wake_only = true` under `[watch]` in `hooks.toml`): tells one target, `[watch.routes.default]`, that something new arrived, without downloading, decrypting or using up any message. The target is a `command`, or an `http_url` on `127.0.0.1` or `[::1]` with an optional `bearer_token_file` or `hmac_secret_file`. A wake that fails is sent again, unchanged, until the target accepts it. Refuses named routes, `unix_socket` and `--replay-dlq` ([changelog](/changelog/cli/#release-0118))
 
 **Changed in release 0.1.16:** Stops continuous reconnect loops (`drain_and_flush`, exit `1`, `CONFLICT`, `hint: "keystore_changed"`) without a second sign-in when session refresh aborts because another process changed the keystore identity or trusted origin ([changelog](/changelog/cli/#release-0116))
 
