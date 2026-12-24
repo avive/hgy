@@ -4083,7 +4083,7 @@
       "path": [
         "read"
       ],
-      "summary": "Read a board's posts, or one post or reply (optionally with its nested reply tree or paged flat replies).",
+      "summary": "Read a board's posts, or one post or reply, with its replies as a tree or in pages; --mode facts_only gives only the structured facts.",
       "account": "none",
       "args": [
         {

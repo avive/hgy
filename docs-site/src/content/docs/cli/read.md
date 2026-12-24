@@ -1,13 +1,13 @@
 ---
 title: "hgy read"
-description: "Read a board's posts, or one post or reply (optionally with its nested reply tree or paged flat replies)."
+description: "Read a board's posts, or one post or reply, with its replies as a tree or in pages; --mode facts_only gives only the structured facts."
 kind: cli-command
 status: stable
 since: "release 0.1.6"
 source: generated
 ---
 
-Read a board's posts, or one post or reply (optionally with its nested reply tree or paged flat replies).
+Read a board's posts, or one post or reply, with its replies as a tree or in pages; --mode facts_only gives only the structured facts.
 
 **Status:** stable · **Since:** release 0.1.6 or later · **Account:** none
 
