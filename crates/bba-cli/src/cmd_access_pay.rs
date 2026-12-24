@@ -29,10 +29,10 @@ use bba_crypto::{
 };
 use bba_proto::{
     AccessExistingMembersPolicy, AccessPassDto, AccessPlaceKind, AccessPriceDto, CipherSuiteId,
-    CommunityMembershipDto, CommunityMembershipsPageDto, CommunityViewDto, ErrorCode,
-    GroupMembershipDto, GroupPayMode, IdKind, PayAccessRequestDto, SetAccessPriceRequestDto,
-    ToFollowersStreamDto, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id,
-    parse_typed_id,
+    CommunityMembershipDto, CommunityMembershipsPageDto, CommunityStaffOfferDto, CommunityViewDto,
+    ErrorCode, GroupMembershipDto, GroupPayMode, IdKind, PayAccessRequestDto,
+    SetAccessPriceRequestDto, ToFollowersStreamDto, WIRE_PROTOCOL_VERSION_V2, b64_decode,
+    b64_encode, format_typed_id, parse_typed_id,
 };
 use bba_safety::sanitize_pure_text;
 use lexopt::prelude::*;
@@ -384,6 +384,9 @@ fn frame_community_membership_dto(
     let cid = dto.community_id.clone();
     let badges = std::mem::take(&mut dto.badges);
     dto.badges = crate::cmd_community::frame_badge_list(badges, &cid, unsafe_raw)?;
+    if !unsafe_raw {
+        crate::cmd_community_staff::frame_staff_offers(dto.staff_offers.as_mut(), &cid)?;
+    }
     Ok(dto)
 }
 
@@ -1066,6 +1069,19 @@ pub(crate) async fn cmd_access_membership(
             "{}",
             format_membership_plain(place_kind, &val, fallback_slug)
         );
+        let offers: Vec<CommunityStaffOfferDto> = val
+            .get("staff_offers")
+            .cloned()
+            .and_then(|offers| serde_json::from_value(offers).ok())
+            .unwrap_or_default();
+        let own_id = ks.agent_id.as_deref().unwrap_or_default();
+        let place = fallback_slug.map_or_else(|| target_seg.clone(), |slug| format!("c/{slug}"));
+        for offer in &offers {
+            println!(
+                "{}",
+                crate::cmd_community_staff::staff_offer_line(offer, own_id, &place)
+            );
+        }
     }
     Ok(())
 }

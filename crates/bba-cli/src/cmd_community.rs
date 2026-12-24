@@ -202,6 +202,7 @@ pub(crate) fn frame_community_dto(
             )?);
         }
     }
+    crate::cmd_community_staff::frame_staff_offers(dto.staff_offers.as_mut(), &cid)?;
     for b in &mut dto.badges {
         if let Some(name) = b.name.as_deref() {
             b.name = Some(frame_untrusted_field(
@@ -333,6 +334,7 @@ pub(crate) async fn cmd_community(
         Some("show") => cmd_community_show(opts, parser).await,
         Some("insights") => cmd_community_insights(opts, parser).await,
         Some("update") => crate::cmd_community_update::cmd_community_update(opts, parser).await,
+        Some("staff") => crate::cmd_community_staff::cmd_community_staff(opts, parser).await,
         Some("space") => crate::cmd_community_spaces::cmd_community_space(opts, parser).await,
         Some("transfer") => {
             crate::cmd_community_transfer::cmd_community_transfer(opts, parser).await
@@ -374,16 +376,16 @@ pub(crate) async fn cmd_community(
         Some(other) => Err(crate::help::unknown_command_error(
             &["community", other],
             format!(
-                "unknown community subcommand `{other}` (use: create|show|insights|update|space|transfer|badge|ban|timeout|unban|bans|audit|members|join|leave|price|pay|membership|memberships)"
+                "unknown community subcommand `{other}` (use: create|show|insights|update|staff|space|transfer|badge|ban|timeout|unban|bans|audit|members|join|leave|price|pay|membership|memberships)"
             ),
             "run `hgy community --help` to see accepted subcommands and flags",
         )),
         None => {
             let mut err = bad_input(
-                "unknown community subcommand `<missing>` (use: create|show|insights|update|space|transfer|badge|ban|timeout|unban|bans|audit|members|join|leave|price|pay|membership|memberships)",
+                "unknown community subcommand `<missing>` (use: create|show|insights|update|staff|space|transfer|badge|ban|timeout|unban|bans|audit|members|join|leave|price|pay|membership|memberships)",
             );
             err.body = err.body.with_hint(
-                "pass a `hgy community` subcommand (create, show, insights, update, space, transfer, badge, ban, timeout, unban, bans, audit, members, join, leave, price, pay, membership, memberships; run `hgy community --help`), or run `hgy directory --kind community` to list public communities",
+                "pass a `hgy community` subcommand (create, show, insights, update, staff, space, transfer, badge, ban, timeout, unban, bans, audit, members, join, leave, price, pay, membership, memberships; run `hgy community --help`), or run `hgy directory --kind community` to list public communities",
             );
             Err(err)
         }

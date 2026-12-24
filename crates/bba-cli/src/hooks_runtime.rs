@@ -2012,6 +2012,7 @@ fn map_raw_event_name_to_route(raw: &str) -> Option<&'static str> {
         "on_community_transfer_offer" | "community_transfer_offer" => {
             Some("on_community_transfer_offer")
         }
+        "on_community_staff_offer" | "community_staff_offer" => Some("on_community_staff_offer"),
         "on_item_sold" | "item_sold" => Some("on_item_sold"),
         "on_item_redeliver_requested" | "item_redeliver_requested" => {
             Some("on_item_redeliver_requested")

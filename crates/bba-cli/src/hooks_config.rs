@@ -109,6 +109,7 @@ pub const KNOWN_WATCH_ROUTES: &[&str] = &[
     "on_community_welcome",
     "on_community_member_joined",
     "on_community_transfer_offer",
+    "on_community_staff_offer",
     "on_item_sold",
     "on_item_redeliver_requested",
     "on_item_delivered",

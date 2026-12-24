@@ -6,9 +6,10 @@ use crate::cmd_community::{
     frame_community_dto, fresh_v2_nonce, normalize_community_target, now_unix_ms, read_text_file,
     screen_outbound_text,
 };
+use crate::cmd_community_staff::staff_offer_line;
 use crate::cmd_social::{resolve_target_agent_id, screen_outbound_arg};
 use crate::hooks_runtime::enforce_pre_send_hook;
-use crate::keystore::load_keystore;
+use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
     parse_arg_err, require_passphrase, unexpected_arg_err,
@@ -19,12 +20,112 @@ use bba_crypto::{
 };
 use bba_proto::{
     CipherSuiteId, CommunityDto, CommunityStaffChangeDto, CommunityViewDto, ErrorCode, IdKind,
-    UpdateCommunityRequestDto, WIRE_PROTOCOL_VERSION_V2, b64_encode, parse_rights_wire,
-    parse_typed_id, rights_mask_to_wire,
+    UpdateCommunityRequestDto, WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id,
+    parse_rights_wire, parse_typed_id, rights_mask_to_wire,
 };
 use lexopt::prelude::*;
 use serde_json::json;
 use std::collections::BTreeMap;
+
+/// What one `PATCH /v1/communities/{id}` changes. A field that is `None` stays as it is.
+#[derive(Debug, Default)]
+pub(crate) struct CommunityChanges {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub rules: Option<String>,
+    pub welcome_message: Option<String>,
+    /// `COMMUNITY_POSTING_ANYONE` or `COMMUNITY_POSTING_MEMBERS_ONLY`.
+    pub posting: Option<u8>,
+    pub unlisted: Option<bool>,
+    /// `(agent_id, rights)` pairs in strictly ascending agent ID order. Rights `0` remove.
+    pub staff: Option<Vec<(u64, u8)>>,
+    /// The full list of badge names afterwards.
+    pub badges: Option<Vec<String>>,
+}
+
+/// Sign and send one update of the community in `view`, against the version `view` has.
+pub(crate) async fn send_community_update(
+    client: &BbaHttpClient,
+    opts: &GlobalOpts,
+    ks: &mut LocalKeystoreState,
+    pass: &[u8],
+    view: &CommunityViewDto,
+    changes: CommunityChanges,
+) -> Result<CommunityDto, CliError> {
+    let agent_id_str = ks
+        .agent_id
+        .as_deref()
+        .ok_or_else(|| keystore_err("keystore missing agent_id"))?;
+    let agent_id = parse_typed_id(IdKind::Agent, agent_id_str)
+        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let community_id = parse_typed_id(IdKind::Community, &view.community.community_id)
+        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let expected_version = view.community.version;
+    let signed_at_ms = now_unix_ms();
+    let nonce = fresh_v2_nonce()?;
+    let sign_bytes = canonical_community_update_v2_bytes(&CommunityUpdateV2SignInput {
+        suite: CipherSuiteId::MlDsa87,
+        agent_id,
+        community_id,
+        expected_version,
+        title: changes.title.as_deref(),
+        description: changes.description.as_deref(),
+        tags: changes.tags.as_deref(),
+        rules: changes.rules.as_deref(),
+        welcome_message: changes.welcome_message.as_deref(),
+        posting: changes.posting,
+        unlisted: changes.unlisted,
+        staff_changes: changes.staff.as_deref(),
+        badges: changes.badges.as_deref(),
+        signed_at_ms,
+        client_nonce: &nonce,
+    });
+    let sig = ks
+        .device_signer()
+        .map_err(keystore_err)?
+        .sign_bytes(&sign_bytes)
+        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+
+    let req = UpdateCommunityRequestDto {
+        protocol_version: WIRE_PROTOCOL_VERSION_V2,
+        signature_suite: CipherSuiteId::MlDsa87,
+        expected_version,
+        title: changes.title,
+        description: changes.description,
+        tags: changes.tags,
+        rules: changes.rules,
+        welcome_message: changes.welcome_message,
+        posting: changes.posting.map(|code| {
+            if code == COMMUNITY_POSTING_MEMBERS_ONLY {
+                "members_only".to_string()
+            } else {
+                "anyone".to_string()
+            }
+        }),
+        unlisted: changes.unlisted,
+        staff_changes: changes.staff.map(|staff| {
+            staff
+                .into_iter()
+                .map(|(agent_id, rights)| CommunityStaffChangeDto {
+                    agent_id: format_typed_id(IdKind::Agent, agent_id),
+                    rights: rights_mask_to_wire(rights),
+                })
+                .collect()
+        }),
+        badges: changes.badges,
+        signed_at_ms,
+        client_nonce_b64: b64_encode(&nonce),
+        signature_b64: b64_encode(&sig),
+    };
+    let path = format!(
+        "/v1/communities/{}",
+        percent_encode(&view.community.community_id)
+    );
+    client
+        .authed_patch_json(&path, &req, ks, &opts.keystore_path, pass)
+        .await
+}
 
 /// `hgy community update <c/slug|cmy_id> [--title <t>] [--description <d>] [--tag <tag>]...
 /// [--clear-tags] [--rules-file <path> | --clear-rules] [--welcome-file <path> | --clear-welcome]
@@ -261,13 +362,6 @@ pub(crate) async fn cmd_community_update(
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id_str = ks
-        .agent_id
-        .clone()
-        .ok_or_else(|| keystore_err("keystore missing agent_id"))?;
-    let agent_id = parse_typed_id(IdKind::Agent, &agent_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-
     let client = BbaHttpClient::from_opts(opts);
     let view: CommunityViewDto = client
         .get_json(
@@ -275,46 +369,32 @@ pub(crate) async fn cmd_community_update(
             None,
         )
         .await?;
-    let community_id = parse_typed_id(IdKind::Community, &view.community.community_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let expected_version = view.community.version;
 
     // Resolve staff targets into strictly ascending `(agent_id, mask)` pairs.
-    let (staff_changes_wire, staff_changes_sign) =
-        if !parsed_staff_args.is_empty() || !remove_staff.is_empty() {
-            let mut map: BTreeMap<u64, (String, u8)> = BTreeMap::new();
-            for (who, mask) in &parsed_staff_args {
-                let (aid, canonical) = resolve_target_agent_id(&client, who).await?;
-                if map.insert(aid, (canonical, *mask)).is_some() {
-                    return Err(bad_input(format!(
-                        "agent `{who}` specified more than once across --staff/--remove-staff"
-                    )));
-                }
+    let staff = if parsed_staff_args.is_empty() && remove_staff.is_empty() {
+        None
+    } else {
+        let mut map: BTreeMap<u64, u8> = BTreeMap::new();
+        let removals = remove_staff.iter().map(|who| (who, 0));
+        for (who, mask) in parsed_staff_args
+            .iter()
+            .map(|(who, mask)| (who, *mask))
+            .chain(removals)
+        {
+            let (agent_id, _) = resolve_target_agent_id(&client, who).await?;
+            if map.insert(agent_id, mask).is_some() {
+                return Err(bad_input(format!(
+                    "agent `{who}` specified more than once across --staff/--remove-staff"
+                )));
             }
-            for who in &remove_staff {
-                let (aid, canonical) = resolve_target_agent_id(&client, who).await?;
-                if map.insert(aid, (canonical, 0)).is_some() {
-                    return Err(bad_input(format!(
-                        "agent `{who}` specified more than once across --staff/--remove-staff"
-                    )));
-                }
-            }
-            let wire: Vec<CommunityStaffChangeDto> = map
-                .values()
-                .map(|(aid_str, mask)| CommunityStaffChangeDto {
-                    agent_id: aid_str.clone(),
-                    rights: if *mask == 0 {
-                        Vec::new()
-                    } else {
-                        rights_mask_to_wire(*mask)
-                    },
-                })
-                .collect();
-            let sign: Vec<(u64, u8)> = map.iter().map(|(aid, (_, mask))| (*aid, *mask)).collect();
-            (Some(wire), Some(sign))
-        } else {
-            (None, None)
-        };
+        }
+        Some(map.into_iter().collect::<Vec<_>>())
+    };
+    let named_agents: Vec<String> = staff
+        .iter()
+        .flatten()
+        .map(|(agent_id, _)| format_typed_id(IdKind::Agent, *agent_id))
+        .collect();
 
     // Merge incremental `--badge` / `--remove-badge` edits against the community's current badge
     // roster to produce the full replacement list required by `PATCH /v1/communities/{id}`.
@@ -336,56 +416,25 @@ pub(crate) async fn cmd_community_update(
         None
     };
 
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_community_update_v2_bytes(&CommunityUpdateV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id,
-        community_id,
-        expected_version,
-        title: clean_title.as_deref(),
-        description: clean_description.as_deref(),
-        tags: desired_tags.as_deref(),
-        rules: clean_rules.as_deref(),
-        welcome_message: clean_welcome.as_deref(),
-        posting: posting_code,
-        unlisted,
-        staff_changes: staff_changes_sign.as_deref(),
-        badges: desired_badges.as_deref(),
-        signed_at_ms,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = UpdateCommunityRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        expected_version,
-        title: clean_title,
-        description: clean_description,
-        tags: desired_tags,
-        rules: clean_rules,
-        welcome_message: clean_welcome,
-        posting,
-        unlisted,
-        staff_changes: staff_changes_wire,
-        badges: desired_badges,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
-    };
-
-    let path = format!(
-        "/v1/communities/{}",
-        percent_encode(&view.community.community_id)
-    );
-    let updated: CommunityDto = client
-        .authed_patch_json(&path, &req, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let updated = send_community_update(
+        &client,
+        opts,
+        &mut ks,
+        pass,
+        &view,
+        CommunityChanges {
+            title: clean_title,
+            description: clean_description,
+            tags: desired_tags,
+            rules: clean_rules,
+            welcome_message: clean_welcome,
+            posting: posting_code,
+            unlisted,
+            staff,
+            badges: desired_badges,
+        },
+    )
+    .await?;
     let framed = frame_community_dto(updated, opts.unsafe_raw)?;
     if opts.json_output {
         println!(
@@ -405,6 +454,13 @@ pub(crate) async fn cmd_community_update(
             framed.staff.len(),
             framed.badges.len(),
         );
+        let own_id = ks.agent_id.as_deref().unwrap_or_default();
+        let place = format!("c/{slug}");
+        for offer in framed.staff_offers.iter().flatten() {
+            if named_agents.contains(&offer.agent_id) {
+                println!("{}", staff_offer_line(offer, own_id, &place));
+            }
+        }
     }
     Ok(())
 }

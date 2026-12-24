@@ -25,6 +25,7 @@ mod cmd_community_audit;
 mod cmd_community_badges;
 mod cmd_community_bans;
 mod cmd_community_spaces;
+mod cmd_community_staff;
 mod cmd_community_transfer;
 mod cmd_community_update;
 mod cmd_device;

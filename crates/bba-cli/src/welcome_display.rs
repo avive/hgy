@@ -304,7 +304,8 @@ pub(crate) fn parse_signup_welcome_inbox_event(
 }
 
 /// Render grammar-validated server-generated community inbox events (`on_community_welcome`,
-/// `on_community_member_joined`, `on_community_transfer_offer`, `on_community_ban`) as
+/// `on_community_member_joined`, `on_community_transfer_offer`, `on_community_staff_offer`,
+/// `on_community_ban`) as
 /// `(event_name, summary)` in plain words for `hgy inbox` text output so callers can emit them
 /// under the uniform `[<event>] event=<evt_id> ts=<ts> — <summary>` header instead of raw JSON.
 ///
@@ -319,6 +320,8 @@ pub(crate) fn parse_signup_welcome_inbox_event(
 /// - Per-event server lane invariants:
 ///   - `on_community_transfer_offer` -> strictly `lane == "admin"`
 ///     (`crates/bba-store/src/fjall_hubs/transfer.rs:564`, `routes_hubs/transfer.rs:236`)
+///   - `on_community_staff_offer` -> strictly `lane == "admin"`
+///     (`crates/bba-store/src/fjall_hubs/staff_offers.rs`, `routes_hubs/staff_offers.rs`)
 ///   - `on_community_ban` -> strictly `lane == "admin"`
 ///     (`crates/bba-store/src/fjall_hubs/bans.rs:571,637,686`, `routes_hubs/bans.rs:280`)
 ///   - `on_community_welcome` -> strictly `lane == "social"`
@@ -402,6 +405,29 @@ pub(crate) fn render_community_inbox_event_text(
                 "on_community_transfer_offer",
                 format!(
                     "Ownership transfer offer for c/{community_slug} ({community_id}) from {from_agent_id} (offer version {offer_version}, expires {expires_iso}) — accept with `hgy community transfer accept c/{community_slug}`"
+                ),
+            ))
+        }
+        "on_community_staff_offer" => {
+            if lane != "admin" {
+                return None;
+            }
+            let community_id = map.get("community_id").and_then(Value::as_str)?;
+            let community_slug = map.get("community_slug").and_then(Value::as_str)?;
+            let expires_at_ms = map.get("expires_at_ms").and_then(Value::as_u64)?;
+            let names: Vec<String> = serde_json::from_value(map.get("rights")?.clone()).ok()?;
+            let rights = bba_proto::parse_rights_wire(&names, true, false).ok()?;
+            if !is_canonical_typed_id(IdKind::Community, community_id)
+                || !is_valid_slug(community_slug)
+            {
+                return None;
+            }
+            let rights = bba_proto::rights_mask_to_wire(rights).join(", ");
+            let expires_iso = crate::http_date::format_iso8601_utc_ms(expires_at_ms);
+            Some((
+                "on_community_staff_offer",
+                format!(
+                    "Staff offer from c/{community_slug} ({community_id}) with {rights} (expires {expires_iso}) — accept with `hgy community staff accept c/{community_slug}`, or decline with `hgy community staff decline c/{community_slug}`"
                 ),
             ))
         }

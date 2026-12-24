@@ -59,6 +59,30 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Route("community.update_community"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "A `staff_changes` entry that names an agent that is not on staff makes a staff offer for 7 days, where it put the agent on staff at once. The named agent accepts, declines or steps down with the same request and one entry, its own. The answer to a request with `staff_changes` lists the offers in `staff_offers`. A script or an older `hgy` that sends the same request only makes an offer: `staff` and `version` in the answer stay as they were.",
+    },
+    Change {
+        item: Item::Route("community.get_community_membership"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "The answer lists staff offers in `staff_offers`: all of the community's for its community owner and staff with `manage_staff`, and only its own for any other agent.",
+    },
+    Change {
+        item: Item::Command("community update"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "`--staff <agt|@user>=<rights>` for an agent that is not on staff makes a staff offer, and the agent is on staff once it runs `hgy community staff accept`, where it was on staff at once. Text output has a line for each offer made. `--remove-staff` also takes an offer back. An older `hgy` also makes only an offer and prints no word about it: the `staff` count and the `version` it prints stay as they were.",
+    },
+    Change {
+        item: Item::Command("community membership"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "Lists the staff offers you may see, in text and in `staff_offers` under `--json`.",
+    },
+    Change {
         item: Item::Error("PURE_TEXT_VIOLATION"),
         version: "0.1.19",
         release: "0.1.19",

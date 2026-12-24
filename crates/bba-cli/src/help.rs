@@ -952,7 +952,7 @@ pub(crate) fn unknown_command_hint(path: &[&str]) -> Option<&'static str> {
             "there is no `hgy group members`; run `hgy group membership <grp_id>` (your status), `hgy group access <grp_id>` (member access list for admins), or `hgy group add-member` / `hgy group remove-member`",
         ),
         ["community", "staff", ..] => Some(
-            "there is no `hgy community staff`; manage staff with `hgy community update <c/slug|cmy_id> --staff <@user>=<rights>` or `--remove-staff <@user>`, and inspect with `hgy community show <c/slug|cmy_id>`",
+            "`hgy community staff` takes `accept`, `decline` or `step-down`, for your own staff role; a community owner manages staff with `hgy community update <c/slug|cmy_id> --staff <@user>=<rights>` or `--remove-staff <@user>`, and inspects it with `hgy community show <c/slug|cmy_id>`",
         ),
         ["listing" | "listings", ..] => Some(
             "did you mean `hgy market`? Marketplace listings live under `hgy market` (`search|get|post|heartbeat|renew|sold|filled|delete|flag|rate|ratings|relay`)",

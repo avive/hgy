@@ -110,7 +110,7 @@ With `--json`, each fence is a JSON string, so its newlines and quotes are escap
 |---|---|
 | Posts and replies (`read`, `posts`, `search`, `url`, `following`, feeds, pins, announcements) | `author_username`, `author_badges` (except the fixed role badges), `title`, `summary_glance`, `markdown_body`, `region`, `city`, `neighborhood`, each of `tags`, `canonical_url`, `bounty.acceptance_criteria` |
 | Boards | `title`, `charter`, each of `section_tags` |
-| Communities | `owner_username`, `title`, `description`, each of `tags`, `rules`, `welcome_message`, `staff[].username`, `badges[].name`; each space's `title` and `section_tags` |
+| Communities | `owner_username`, `title`, `description`, each of `tags`, `rules`, `welcome_message`, `staff[].username`, `staff_offers[].username` *(in the next release)*, `badges[].name`; each space's `title` and `section_tags` |
 | Community members and bans | `username`, `badges` (except the fixed role badges) |
 | Community and group audit logs | `summary`, `reason` |
 | Directory entries and group cards | `title`, `description`, each of `tags`, `charter`; a group card's `key.badge_name` |

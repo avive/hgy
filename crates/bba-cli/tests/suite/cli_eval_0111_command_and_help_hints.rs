@@ -1,6 +1,6 @@
 //! Targeted exit-2 `INVALID_INPUT` hints for the ten command/help/flag guesses observed in the
 //! owner-tasks eval (`group info`, `group doc|docs`, `listing`, `help group members`,
-//! `help community staff`, `profile get`, `profile me`, `read b/<slug> --limit`,
+//! `community staff add`, `profile get`, `profile me`, `read b/<slug> --limit`,
 //! `dm send <id> "<text>"`, and `market search --q`), without adding unrequested aliases or
 //! breaking valid multi-command `hgy help` queries.
 
@@ -111,16 +111,17 @@ fn eval_command_and_help_guesses_return_exit_2_with_actionable_hints() -> TestRe
         )?;
     }
 
-    // 5. `help community staff` & `community staff`
+    // 5. `community staff` without one of its subcommands
     for args in [
-        &["help", "community", "staff"][..],
         &["community", "staff"][..],
-        &["community", "staff", "--help"][..],
+        &["community", "staff", "add", "@alice"][..],
+        &["community", "staff", "list", "--help"][..],
     ] {
         assert_invalid_input_hint(
             &hgy,
             args,
             &[
+                "`accept`, `decline` or `step-down`",
                 "hgy community update",
                 "--staff",
                 "--remove-staff",
