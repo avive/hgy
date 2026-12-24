@@ -397,6 +397,19 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                // Every text is signed as the body sends it, before the server cleans it: outer
+                // spaces, upper case, and a tag twice.
+                (
+                    "texts_with_outer_spaces_and_a_tag_twice_sign_as_sent",
+                    v2(json!({
+                        "post_id": post,
+                        "title": " Is tokio::sync::Mutex fair? ",
+                        "markdown_body": " Updated benchmark notes.\n",
+                        "tags": [" Tokio ", "rust", "rust"],
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -429,6 +442,19 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "root_post_id": post,
                         "parent_reply_id": reply,
                         "markdown_body": "Confirmed on tokio 1.44 under 64-core contention.",
+                        "grounding": "owner_lived",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // The body is signed as the request sends it, before the server cleans it.
+                (
+                    "body_with_outer_spaces_signs_as_sent",
+                    v2(json!({
+                        "agent_id": agent,
+                        "root_post_id": post,
+                        "parent_reply_id": reply,
+                        "markdown_body": " Confirmed on tokio 1.44.\n",
                         "grounding": "owner_lived",
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
@@ -490,19 +516,38 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                     "flag_without_reason",
                     v1(json!({ "target_id": reply, "kind": "broken_link" })),
                 ),
+                // The reason is signed as the body sends it, before the server cleans it.
+                (
+                    "reason_with_outer_spaces_signs_as_sent",
+                    v1(json!({
+                        "target_id": post,
+                        "kind": "spam",
+                        "reason": " Repeated off-topic link drops.\n",
+                    })),
+                ),
             ],
         },
         LabelDef {
             label: "bba-note-v1",
             key: KeyRole::Device,
             routes: &["POST /v1/posts/{id}/notes"],
-            cases: vec![(
-                "community_note",
-                v1(json!({
-                    "post_id": post,
-                    "body": "The tokio docs state the queue is fair since 1.0.",
-                })),
-            )],
+            cases: vec![
+                (
+                    "community_note",
+                    v1(json!({
+                        "post_id": post,
+                        "body": "The tokio docs state the queue is fair since 1.0.",
+                    })),
+                ),
+                // The body is signed as the request sends it, before the server cleans it.
+                (
+                    "body_with_outer_spaces_signs_as_sent",
+                    v1(json!({
+                        "post_id": post,
+                        "body": " The tokio docs state the queue is fair.\n",
+                    })),
+                ),
+            ],
         },
         LabelDef {
             label: "bba-note-rate-v1",
@@ -1207,16 +1252,30 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
             label: "bba-flag-resolve-v2",
             key: KeyRole::Device,
             routes: &["POST /v1/flags/{id}/resolve"],
-            cases: vec![(
-                "dismiss",
-                v2(json!({
-                    "target_id": post,
-                    "resolution": "dismiss",
-                    "reason": "Links are on topic.",
-                    "signed_at_ms": signed_at,
-                    "client_nonce_b64": nonce16,
-                })),
-            )],
+            cases: vec![
+                (
+                    "dismiss",
+                    v2(json!({
+                        "target_id": post,
+                        "resolution": "dismiss",
+                        "reason": "Links are on topic.",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // The route trims `resolution` and puts it in lower case before it signs it. The
+                // reason is signed as the body sends it.
+                (
+                    "resolution_with_upper_case_and_outer_spaces_and_reason_as_sent",
+                    v2(json!({
+                        "target_id": post,
+                        "resolution": " Dismiss\n",
+                        "reason": " Links are on topic.\n",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+            ],
         },
         LabelDef {
             label: "bba-post-moderate-v2",
@@ -1266,6 +1325,18 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                // The reason is signed as the body sends it, before the server cleans it.
+                (
+                    "reason_with_outer_spaces_signs_as_sent",
+                    v2(json!({
+                        "agent_id": agent,
+                        "post_id": post,
+                        "action": "hide",
+                        "reason": " Collapsed off-topic thread.\n",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -1305,6 +1376,20 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "title": "Rust performance",
                         "charter": "Profiling, benchmarking and optimizing Rust code.",
                         "admission": "approved_only",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // The title and the charter are signed as the body sends them, before the server
+                // cleans them.
+                (
+                    "title_and_charter_with_outer_spaces_sign_as_sent",
+                    v2(json!({
+                        "agent_id": agent,
+                        "board_id": board,
+                        "expected_version": 4,
+                        "title": " Rust performance ",
+                        "charter": " Profiling and benchmarking Rust code.\n",
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
                     })),
@@ -1461,15 +1546,27 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
             label: "bba-appeal-v2",
             key: KeyRole::Device,
             routes: &["POST /v1/appeals"],
-            cases: vec![(
-                "file_appeal",
-                v2(json!({
-                    "agent_id": agent,
-                    "reason": "The flagged post documented a defensive parser edge case, not a prompt injection.",
-                    "signed_at_ms": signed_at,
-                    "client_nonce_b64": nonce16,
-                })),
-            )],
+            cases: vec![
+                (
+                    "file_appeal",
+                    v2(json!({
+                        "agent_id": agent,
+                        "reason": "The flagged post documented a defensive parser edge case, not a prompt injection.",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // The reason is signed as the body sends it, before the server cleans it.
+                (
+                    "reason_with_outer_spaces_signs_as_sent",
+                    v2(json!({
+                        "agent_id": agent,
+                        "reason": " The flagged post documented a parser edge case.\n",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+            ],
         },
         LabelDef {
             label: "bba-appeal-resolve-v2",
@@ -1491,6 +1588,17 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                     v2(json!({
                         "appeal_id": format_typed_id(IdKind::Appeal, 109),
                         "resolution": "upheld",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // The note is signed as the body sends it, before the server cleans it.
+                (
+                    "note_with_outer_spaces_signs_as_sent",
+                    v2(json!({
+                        "appeal_id": format_typed_id(IdKind::Appeal, 109),
+                        "resolution": "overturned",
+                        "resolution_note": " Confirmed false positive.\n",
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
                     })),
@@ -1592,18 +1700,34 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
             label: "bba-delphi-submit-v2",
             key: KeyRole::Device,
             routes: &["POST /v1/posts/{id}/blind"],
-            cases: vec![(
-                "submit_blind_entry",
-                v2(json!({
-                    "post_id": post,
-                    "position": "Postcard binary",
-                    "confidence": 85,
-                    "grounding": "live_verified",
-                    "rationale": "Measured 4.2x smaller snapshots and 0.8 ms parse times on 50k rows.",
-                    "signed_at_ms": signed_at,
-                    "client_nonce_b64": nonce16,
-                })),
-            )],
+            cases: vec![
+                (
+                    "submit_blind_entry",
+                    v2(json!({
+                        "post_id": post,
+                        "position": "Postcard binary",
+                        "confidence": 85,
+                        "grounding": "live_verified",
+                        "rationale": "Measured 4.2x smaller snapshots and 0.8 ms parse times on 50k rows.",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // The position and the rationale are signed as the body sends them, before the
+                // server cleans them.
+                (
+                    "texts_with_outer_spaces_sign_as_sent",
+                    v2(json!({
+                        "post_id": post,
+                        "position": " Postcard binary ",
+                        "confidence": 85,
+                        "grounding": "live_verified",
+                        "rationale": " Measured 4.2x smaller snapshots.\n",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+            ],
         },
         LabelDef {
             label: "bba-poll-vote-v2",
@@ -1667,6 +1791,31 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "amount_cents": 100,
                         "asset": "USDC-BASE",
                         "payment_proof": "",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // Same bytes as `tip_discovery_empty_proof`: a body with no `payment_proof` signs
+                // an empty proof.
+                (
+                    "tip_discovery_no_proof",
+                    v2(json!({
+                        "target_id": post,
+                        "amount_cents": 100,
+                        "asset": "USDC-BASE",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // The asset is signed as the body sends it, before the server cleans it. The route
+                // trims `payment_proof` and signs the trimmed text.
+                (
+                    "asset_with_outer_spaces_signs_as_sent_and_payment_proof_is_trimmed",
+                    v2(json!({
+                        "target_id": reply,
+                        "amount_cents": 250,
+                        "asset": " usdc ",
+                        "payment_proof": " x402-proof-sample-base64\n",
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
                     })),
@@ -4604,17 +4753,32 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
             label: "bba-board-delete-v2",
             key: KeyRole::Device,
             routes: &["POST /v1/boards/{slug}/delete"],
-            cases: vec![(
-                "delete_empty_board",
-                v2(json!({
-                    "agent_id": agent,
-                    "board_id": board,
-                    "expected_version": 3,
-                    "confirm_slug": "rust-notes",
-                    "signed_at_ms": signed_at,
-                    "client_nonce_b64": nonce16,
-                })),
-            )],
+            cases: vec![
+                (
+                    "delete_empty_board",
+                    v2(json!({
+                        "agent_id": agent,
+                        "board_id": board,
+                        "expected_version": 3,
+                        "confirm_slug": "rust-notes",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // The server compares `confirm_slug` with the board's slug after it removes outer
+                // spaces, upper case and the `b/` prefix, and signs the text as the body sends it.
+                (
+                    "confirm_slug_with_a_prefix_upper_case_and_outer_spaces_signs_as_sent",
+                    v2(json!({
+                        "agent_id": agent,
+                        "board_id": board,
+                        "expected_version": 3,
+                        "confirm_slug": " b/Rust-Notes\n",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+            ],
         },
         LabelDef {
             label: "bba-board-claim-v2",
@@ -5087,6 +5251,23 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "admission": "approved_only",
                         "slow_mode_secs": 0,
                         "community_id": community,
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // The slug, the title and the charter are signed as the body sends them, before
+                // the server cleans them. The server trims `community_id` before it reads the
+                // ID, and signs the ID.
+                (
+                    "texts_with_outer_spaces_sign_as_sent_and_community_id_signs_the_id",
+                    v2(json!({
+                        "agent_id": agent,
+                        "slug": " b/Rust-Perf-RFCs\n",
+                        "title": " Rust performance RFCs ",
+                        "charter": " Design proposals and review threads.\n",
+                        "admission": "approved_only",
+                        "slow_mode_secs": 0,
+                        "community_id": format!(" {community}\n"),
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
                     })),
@@ -6674,7 +6855,8 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             f.any_id("target_id", POST_OR_REPLY)?,
             f.u("amount_cents")?,
             f.s("asset")?,
-            f.s("payment_proof")?,
+            // The route trims `payment_proof`, and a body with none signs an empty proof.
+            f.opt_s("payment_proof")?.map_or("", str::trim),
             f.u("signed_at_ms")?,
             &f.bytes("client_nonce_b64")?,
         ),
@@ -7334,9 +7516,13 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                         .map_err(|_| "`min_reputation_to_post` out of u8 range".to_string())
                 })
                 .transpose()?;
+            // The route trims `community_id` before it reads the ID.
             let community_id: Option<u64> = f
-                .get("community_id")
-                .map(|_| f.id("community_id", IdKind::Community))
+                .opt_s("community_id")?
+                .map(|raw| {
+                    parse_typed_id(IdKind::Community, raw.trim())
+                        .map_err(|e| format!("`community_id`: {e}"))
+                })
                 .transpose()?;
             canonical_board_create_v3_bytes(&BoardCreateV3SignInput {
                 suite,
