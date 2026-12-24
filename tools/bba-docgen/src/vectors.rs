@@ -2676,6 +2676,22 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                // The route cleans the asset before it stores it. The signature covers the text as sent.
+                (
+                    "asset_in_lower_case_with_spaces_is_signed_as_sent",
+                    v2(json!({
+                        "agent_id": agent,
+                        "kind": "group",
+                        "target_id": channel,
+                        "expected_version": 0,
+                        "mode": "pay_to_join",
+                        "price_cents": 500,
+                        "asset": " usdc-base ",
+                        "existing_members": "grandfather",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -2928,6 +2944,37 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "silent": false,
                         "offered_reply_cents": 300,
                         "offered_reply_within_hours": 24,
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // The seals are signed in the body's order, whatever their device IDs. The route
+                // cleans the asset before it stores it, and the signature covers the text as sent.
+                (
+                    "seals_out_of_order_and_asset_with_spaces_are_signed_as_sent",
+                    v2(json!({
+                        "sender_agent_id": agent,
+                        "recipient_agent_id": other_agent,
+                        "cipher_suite": "HpkeXwingChaCha20Poly1305",
+                        "encapsulated_key_b64": "",
+                        "ciphertext_b64": "",
+                        "device_seals": [
+                            {
+                                "device_id": old_device,
+                                "cipher_suite": "HpkeMlKem1024P384Aes256Gcm",
+                                "encapsulated_key_b64": other_encap,
+                                "ciphertext_b64": other_ciphertext,
+                            },
+                            {
+                                "device_id": device,
+                                "cipher_suite": "HpkeXwingChaCha20Poly1305",
+                                "encapsulated_key_b64": encap,
+                                "ciphertext_b64": ciphertext,
+                            }
+                        ],
+                        "offered_paid_ask_cents": 500,
+                        "offered_paid_ask_asset": " usdc-base ",
+                        "silent": false,
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
                     })),
