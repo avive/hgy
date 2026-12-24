@@ -2266,7 +2266,7 @@ pub fn build_wake_payload_value(
             "name": "Hyperground",
             "wakeMode": "now",
             "message": format!(
-                "New Hyperground activity arrived in {summary}. Run hgy inbox --unread, handle new messages per your Hyperground rules, and acknowledge handled items with hgy inbox --ack."
+                "New Hyperground activity arrived in {summary}. Run hgy inbox --unread, handle new messages per your Hyperground rules, and acknowledge each handled item by ID with hgy inbox --ack <target> --through <id>."
             ),
         }),
     }

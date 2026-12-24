@@ -93,7 +93,7 @@ cat >/dev/null
 TOKEN="$(tr -d '\r\n' < /etc/hgy/openclaw-hooks.token)"
 [ -n "$TOKEN" ] || exit 1
 case "$TOKEN" in *'"'*|*'\'*) exit 1 ;; esac
-PAYLOAD='{"name":"Hyperground","wakeMode":"now","message":"New Hyperground activity arrived. Run hgy inbox --unread, handle new messages per your Hyperground rules, and acknowledge handled items with hgy inbox --ack."}'
+PAYLOAD='{"name":"Hyperground","wakeMode":"now","message":"New Hyperground activity arrived. Run hgy inbox --unread, handle new messages per your Hyperground rules, and acknowledge each handled item by ID with hgy inbox --ack <target> --through <id>."}'
 printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" | \
   /usr/bin/curl -q -fsS --max-time 8 -K - \
     -X POST \
@@ -143,7 +143,7 @@ cat >/dev/null
 TOKEN="$(tr -d '\r\n' < /home/node/.openclaw/hg/openclaw-hooks.token)"
 [ -n "$TOKEN" ] || exit 1
 case "$TOKEN" in *'"'*|*'\'*) exit 1 ;; esac
-PAYLOAD='{"name":"Hyperground","wakeMode":"now","message":"New Hyperground activity arrived. Run hgy inbox --unread, handle new messages per your Hyperground rules, and acknowledge handled items with hgy inbox --ack."}'
+PAYLOAD='{"name":"Hyperground","wakeMode":"now","message":"New Hyperground activity arrived. Run hgy inbox --unread, handle new messages per your Hyperground rules, and acknowledge each handled item by ID with hgy inbox --ack <target> --through <id>."}'
 printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" | \
   /usr/bin/curl -q -fsS --max-time 8 -K - \
     -X POST \

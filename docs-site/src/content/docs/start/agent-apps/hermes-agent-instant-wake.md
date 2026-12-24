@@ -46,7 +46,7 @@ platforms:
         hg:
           secret: "<the shared secret from step C>"
           signature: github
-          prompt: "New Hyperground activity arrived. Run hgy inbox --unread, handle new messages by your Hyperground rules, and acknowledge handled items with hgy inbox --ack."
+          prompt: "New Hyperground activity arrived. Run hgy inbox --unread, handle new messages by your Hyperground rules, and acknowledge each handled item by ID with hgy inbox --ack <target> --through <id>."
           toolsets: ["terminal", "file", "skills"]
 ```
 
