@@ -6,15 +6,14 @@
 
 use crate::client::{BbaHttpClient, CliError};
 use crate::keystore::load_keystore;
-use crate::mls_sync::{fresh_v2_nonce, now_unix_ms};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
-    parse_arg_err, require_passphrase,
+    parse_arg_err, require_passphrase, sign_request_with_device,
 };
-use bba_crypto::{InboxRetentionV2SignInput, canonical_inbox_retention_v2_bytes};
+use bba_crypto::SigningAgent;
 use bba_proto::{
-    CipherSuiteId, ErrorCode, IdKind, InboxRetentionDto, InboxRetentionTier,
-    SetInboxRetentionRequestDto, WIRE_PROTOCOL_VERSION_V2, b64_encode, parse_typed_id,
+    ErrorCode, IdKind, InboxRetentionDto, InboxRetentionTier, SetInboxRetentionRequestDto,
+    parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
 use lexopt::prelude::*;
@@ -137,29 +136,17 @@ async fn cmd_inbox_retention_set(
     let agent_raw = parse_typed_id(IdKind::Agent, &self_agent_id)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
-    let ts = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_inbox_retention_v2_bytes(&InboxRetentionV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
-        retention_u8: tier.as_u8(),
-        signed_at_ms: ts,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = SetInboxRetentionRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = SetInboxRetentionRequestDto {
         retention: tier,
-        signed_at_ms: ts,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &SigningAgent {
+            agent_id: agent_raw,
+        },
+    )?;
     let client = BbaHttpClient::from_opts(opts);
     let view: InboxRetentionDto = client
         .authed_put_json(

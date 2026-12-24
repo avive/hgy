@@ -10,31 +10,17 @@ use crate::cmd_social::screen_outbound_arg;
 use crate::keystore::load_keystore;
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
-    parse_arg_err, require_passphrase,
+    parse_arg_err, require_passphrase, sign_request_with_device,
 };
-use bba_crypto::{
-    WebhookPutV3SignInput, canonical_webhook_delete_v2_bytes, canonical_webhook_put_v3_bytes,
-    random_bytes, sha384,
-};
+use bba_crypto::{SigningAgent, sha384};
 use bba_proto::{
-    CipherSuiteId, DeleteWebhookRequestDto, DeleteWebhookResponseDto, ErrorCode, IdKind, InboxLane,
-    PutWebhookRequestDto, WEBHOOK_HINT_FOLLOWING, WIRE_PROTOCOL_VERSION_V2, WebhookConfigViewDto,
-    WebhookSigningKeysResponseDto, b64_decode, b64_encode, parse_typed_id,
+    DeleteWebhookRequestDto, DeleteWebhookResponseDto, ErrorCode, IdKind, InboxLane,
+    PutWebhookRequestDto, WebhookConfigViewDto, WebhookSigningKeysResponseDto, b64_decode,
+    parse_typed_id,
 };
 use bba_safety::validate_webhook_url;
 use lexopt::prelude::*;
 use std::collections::HashSet;
-
-fn now_unix_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
-    random_bytes::<16>().map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
-}
 
 pub async fn cmd_webhook(
     opts: &mut GlobalOpts,
@@ -64,7 +50,6 @@ async fn cmd_webhook_set(
     let mut lanes: Vec<InboxLane> = Vec::new();
     let mut seen_lanes: HashSet<InboxLane> = HashSet::new();
     let mut hints_wire: Vec<String> = Vec::new();
-    let mut hints_mask: u8 = 0;
     let mut enabled = true;
     let mut suppress_silent = true;
 
@@ -97,10 +82,9 @@ async fn cmd_webhook_set(
                         "unknown --hint `{raw}` (expected following)"
                     )));
                 }
-                if hints_mask & WEBHOOK_HINT_FOLLOWING != 0 {
+                if hints_wire.contains(&name) {
                     return Err(bad_input("duplicate --hint `following`"));
                 }
-                hints_mask |= WEBHOOK_HINT_FOLLOWING;
                 hints_wire.push(name);
             }
             Long("disabled") => enabled = false,
@@ -153,36 +137,21 @@ async fn cmd_webhook_set(
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
         .map_err(|_| bad_input("invalid agent_id in keystore"))?;
 
-    let ts = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_webhook_put_v3_bytes(&WebhookPutV3SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
-        url: &validated.url,
-        lanes: &lanes,
-        enabled,
-        suppress_silent,
-        hints: hints_mask,
-        signed_at_ms: ts,
-        client_nonce: &nonce,
-    });
-    let dev = ks.device_signer().map_err(keystore_err)?;
-    let sig = dev
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = PutWebhookRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = PutWebhookRequestDto {
         url: validated.url,
         lanes: lanes.iter().map(|l| l.as_name().to_string()).collect(),
         enabled,
         suppress_silent,
         hints: hints_wire,
-        signed_at_ms: ts,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &SigningAgent {
+            agent_id: agent_raw,
+        },
+    )?;
 
     let client = BbaHttpClient::from_opts(opts);
     let resp: WebhookConfigViewDto = client
@@ -306,22 +275,14 @@ async fn cmd_webhook_delete(
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
         .map_err(|_| bad_input("invalid agent_id in keystore"))?;
 
-    let ts = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes =
-        canonical_webhook_delete_v2_bytes(CipherSuiteId::MlDsa87, agent_raw, ts, &nonce);
-    let dev = ks.device_signer().map_err(keystore_err)?;
-    let sig = dev
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = DeleteWebhookRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        signed_at_ms: ts,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
-    };
+    let mut req = DeleteWebhookRequestDto::default();
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &SigningAgent {
+            agent_id: agent_raw,
+        },
+    )?;
 
     let client = BbaHttpClient::from_opts(opts);
     let resp: DeleteWebhookResponseDto = client
