@@ -818,23 +818,21 @@ pub(crate) async fn join_channel_mls_group(
                     "hgy mls: {channel_id} requires External Commit resync ({reason}); rejoining at latest epoch"
                 );
                 let g = session
-                    .join_via_external_commit(
+                    .replace_group_by_external_commit(
                         client,
                         ks,
                         opts,
                         pass,
                         channel_id,
+                        &staged_doc_marks,
                         ExternalJoin {
                             invite_token,
                             explicit_join: true,
                             ..ExternalJoin::default()
                         },
                     )
-                    .await
+                    .await?
                     .map_err(|rejoin_err| format_channel_join_failure(rejoin_err, channel_id))?;
-                if session.apply_staged_doc_pending_marks(channel_id, &staged_doc_marks) {
-                    let _ = session.save(pass);
-                }
                 (g, "external_commit")
             }
             Err(err)
@@ -851,23 +849,21 @@ pub(crate) async fn join_channel_mls_group(
                     .capture_docs_before_external_commit(client, ks, opts, pass, channel_id)
                     .await?;
                 let g = session
-                    .join_via_external_commit(
+                    .replace_group_by_external_commit(
                         client,
                         ks,
                         opts,
                         pass,
                         channel_id,
+                        &staged_doc_marks,
                         ExternalJoin {
                             invite_token,
                             explicit_join: true,
                             ..ExternalJoin::default()
                         },
                     )
-                    .await
+                    .await?
                     .map_err(|rejoin_err| format_channel_join_failure(rejoin_err, channel_id))?;
-                if session.apply_staged_doc_pending_marks(channel_id, &staged_doc_marks) {
-                    let _ = session.save(pass);
-                }
                 (g, "external_commit")
             }
             Err(err) => return Err(err),

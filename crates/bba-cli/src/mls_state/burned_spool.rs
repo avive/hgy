@@ -1643,9 +1643,9 @@ pub(crate) fn import_live_burned_inbox_recovery_for_epoch_within_caps(
 }
 
 /// The refusal to end an epoch of `group_id` while messages that hg has already deleted wait on this
-/// device and have no room among the messages it keeps. The command in the hint prints the waiting
-/// messages, which frees the room. It doesn't show what `hgy watch` kept: that room is free again when
-/// the messages expire.
+/// device and have no room among the messages it keeps. The commands in the hint free the room: the
+/// inbox prints what `hgy inbox` fetched, and the replay hands over what `hgy watch` kept, which the
+/// inbox never shows.
 pub(crate) fn no_room_for_waiting_messages(group_id: &str) -> MlsStateError {
     MlsStateError::new(
         ErrorCode::ServiceUnavailable,
@@ -1654,7 +1654,7 @@ pub(crate) fn no_room_for_waiting_messages(group_id: &str) -> MlsStateError {
         ),
     )
     .with_hint(
-        "run `hgy inbox --include-filtered`, then run this command again; the waiting messages expire within 15 minutes, and then it works without that",
+        "run `hgy inbox --include-filtered`, and `hgy watch --replay-dlq` if you use `hgy watch`, then run this command again; the waiting messages expire within 15 minutes, and then it works without that",
     )
     .with_retryable(false)
 }

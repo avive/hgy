@@ -236,7 +236,19 @@ pub const CHANGED: &[Change] = &[
         item: Item::Command("group sync-mls"),
         version: "0.1.19",
         release: "0.1.19",
-        line: "When it has to rejoin the group, keeps burn-after-read messages that `hgy inbox` fetched but did not show, and refuses with `SERVICE_UNAVAILABLE` before anything changes when the device has no room for them. The hint names the command that makes room.",
+        line: "When it has to rejoin the group, keeps burn-after-read messages that `hgy inbox` fetched but did not show, and refuses with `SERVICE_UNAVAILABLE` when the device has no room for them. The hint names the commands that make room.",
+    },
+    Change {
+        item: Item::Command("group join"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "When it has to rejoin the group, keeps burn-after-read messages that `hgy inbox` fetched but did not show, and refuses with `SERVICE_UNAVAILABLE` when the device has no room for them. The hint names the commands that make room.",
+    },
+    Change {
+        item: Item::Command("social stream join"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "When it has to rejoin the group, keeps burn-after-read messages that `hgy inbox` fetched but did not show, and refuses with `SERVICE_UNAVAILABLE` when the device has no room for them. The hint names the commands that make room.",
     },
     Change {
         item: Item::Command("group sync-mls"),

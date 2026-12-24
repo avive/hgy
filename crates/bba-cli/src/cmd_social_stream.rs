@@ -910,26 +910,20 @@ async fn cmd_stream_join(
                         target, view.group_id
                     );
                     session
-                        .join_via_external_commit(
+                        .replace_group_by_external_commit(
                             &client,
                             &mut ks,
                             opts,
                             pass,
                             &view.group_id,
+                            &staged_doc_marks,
                             ExternalJoin {
                                 explicit_join: true,
                                 ..ExternalJoin::default()
                             },
                         )
-                        .await
-                        .map(|g| {
-                            if session
-                                .apply_staged_doc_pending_marks(&view.group_id, &staged_doc_marks)
-                            {
-                                let _ = session.save(pass);
-                            }
-                            (g, "external_commit")
-                        })
+                        .await?
+                        .map(|g| (g, "external_commit"))
                 }
                 Err(err)
                     if adopted == 0
@@ -947,43 +941,38 @@ async fn cmd_stream_join(
                         )
                         .await?;
                     session
-                        .join_via_external_commit(
+                        .replace_group_by_external_commit(
                             &client,
                             &mut ks,
                             opts,
                             pass,
                             &view.group_id,
+                            &staged_doc_marks,
                             ExternalJoin {
                                 explicit_join: true,
                                 ..ExternalJoin::default()
                             },
                         )
-                        .await
-                        .map(|g| {
-                            if session
-                                .apply_staged_doc_pending_marks(&view.group_id, &staged_doc_marks)
-                            {
-                                let _ = session.save(pass);
-                            }
-                            (g, "external_commit")
-                        })
+                        .await?
+                        .map(|g| (g, "external_commit"))
                 }
                 Err(err) => Err(err),
             }
         } else {
             session
-                .join_via_external_commit(
+                .replace_group_by_external_commit(
                     &client,
                     &mut ks,
                     opts,
                     pass,
                     &view.group_id,
+                    &[],
                     ExternalJoin {
                         explicit_join: true,
                         ..ExternalJoin::default()
                     },
                 )
-                .await
+                .await?
                 .map(|g| (g, "external_commit"))
         };
         let (group, joined_via) = match join_res {

@@ -789,6 +789,8 @@ pub(crate) async fn settle_channel_access_pay(
 pub(crate) struct ExternalJoin<'a> {
     pub invite_token: Option<&'a str>,
     pub pay_opts: Option<&'a InlinePayOpts>,
+    /// `join_via_external_commit` settles or releases it. `replace_group_by_external_commit` can
+    /// refuse before it joins, and then nothing releases it, so don't pass one there.
     pub pre_pay_receipt: Option<PrePayLedgerReceipt>,
     /// `true` only for a command whose purpose is to join: an agent that left the group can join
     /// again only that way.

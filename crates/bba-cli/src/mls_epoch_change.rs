@@ -313,9 +313,12 @@ impl MlsSession {
         {
             let _ = self.materialize_staged_burned_for_group(channel_id, &old, passphrase)?;
         }
-        let group = match self
-            .join_via_external_commit(client, ks, opts, passphrase, channel_id, join)
-            .await
+        // Boxed: the future of the join is large, and `group join` and `social stream join` would hold
+        // it inside their own.
+        let group = match Box::pin(
+            self.join_via_external_commit(client, ks, opts, passphrase, channel_id, join),
+        )
+        .await
         {
             Ok(group) => group,
             Err(err) => return Ok(Err(err)),

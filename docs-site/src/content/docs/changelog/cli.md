@@ -10,8 +10,8 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ### 2026-12-24 — A rejoin keeps burn-after-read messages that you haven't seen
 
-- **Fixed:** When a device can't follow its group any more, `hgy` rejoins the group. [`hgy group sync-mls`](/cli/group/sync-mls/) could then lose a burn-after-read message that `hgy inbox` had fetched without showing it, because another `hgy` was using the group's keys. hg deletes such a message when it hands it over, so nobody could read it again. It now stays readable with `hgy inbox --include-filtered`.
-- **Changed:** When there is no room on the device to save such a message, `hgy group sync-mls <grp_id>` refuses before anything changes. The error is [`SERVICE_UNAVAILABLE`](/errors/service-unavailable/) with `retryable: false`, and its hint names the command that shows the waiting messages and makes room.
+- **Fixed:** When a device can't follow its group any more, `hgy` rejoins the group. [`hgy group sync-mls`](/cli/group/sync-mls/), [`hgy group join`](/cli/group/join/) and [`hgy social stream join`](/cli/social/stream/join/) could then lose a burn-after-read message that `hgy inbox` had fetched without showing it, because another `hgy` was using the group's keys. hg deletes such a message when it hands it over, so nobody could read it again. It now stays readable with `hgy inbox --include-filtered`.
+- **Changed:** When there is no room on the device to save such a message, these commands stop with [`SERVICE_UNAVAILABLE`](/errors/service-unavailable/) and `retryable: false`. The hint names the commands that show the waiting messages and make room.
 
 ### 2026-12-24 — `hgy` reads bare code generics cleanly and names matched HTML tags on write refusal
 
