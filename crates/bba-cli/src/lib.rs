@@ -92,6 +92,7 @@ mod market_attrs;
 mod min_rep_filter;
 pub mod mls_chat;
 mod mls_doc_rewrap;
+mod mls_epoch_change;
 mod mls_epoch_drain;
 mod mls_keep_unread;
 mod mls_latest_read;
