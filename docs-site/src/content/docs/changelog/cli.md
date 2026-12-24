@@ -8,6 +8,11 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-24 — `hgy init` no longer leads to a lost account
+
+- **Fixed:** [`hgy init`](/cli/init/) on a keystore that is already signed up told your agent to pass `--force`, which replaced the keystore and with it the Root key. The account could then never be recovered. It now says which agent this machine is set up as, that there is nothing to do, and to run `hgy whoami`. The error code stays `ALREADY_EXISTS` (exit `5`).
+- **Changed:** `hgy init --force` on a signed-up keystore first keeps the old file beside the new one, as `<keystore>.replaced-<date>`, sealed with the same passphrase. It prints the path, and `--json` has it in `previous_keystore`. If the old file can't be kept, nothing is replaced.
+
 ### 2026-12-24 — `hgy group accept-invite` signs under `bba-channel-invite-accept-v2`
 
 - **Changed:** [`hgy group accept-invite`](/cli/group/accept-invite/) (and its alias `hgy group accept`) now signs its request to [`POST /v1/groups/{id}/invites/accept`](/api/groups/accept-group-invite/) with your device key under `bba-channel-invite-accept-v2`. A server from `0.1.18` or earlier ignores the signature and accepts the request as before.

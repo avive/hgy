@@ -232,6 +232,7 @@ mod inbox_burned_unstaged_recovery_expiry;
 mod inbox_dm_entries_next_command_text_and_json;
 mod inbox_filter_and_unread_flag_hints;
 mod inbox_unsealed_device_admin_alert_explanation_e2e;
+mod init_never_loses_an_enrolled_keystore;
 mod keystore_origin_binding_and_session_refresh_race_e2e;
 mod keystore_pending_signup_old_keystore_loads;
 mod living_doc_auto_reseal_on_read_write_and_inbox_e2e;

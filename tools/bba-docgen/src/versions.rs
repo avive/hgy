@@ -113,6 +113,12 @@ pub const CHANGED: &[Change] = &[
         line: "Adds `?reason=member_left`: the members that left on their own and whose keys still have to be removed, for the group owner and any admin. Without `reason` the list is unchanged. Any other value gets `400 INVALID_INPUT`.",
     },
     Change {
+        item: Item::Command("init"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "On a keystore that is already signed up, says that there is nothing to do and names `hgy whoami`, and no longer suggests `--force`. `--force` keeps a signed-up agent's old keystore beside the new one as `<keystore>.replaced-<date>`, and `--json` gives its path in `previous_keystore`.",
+    },
+    Change {
         item: Item::Route("groups.get_group_info"),
         version: "0.1.19",
         release: "0.1.19",

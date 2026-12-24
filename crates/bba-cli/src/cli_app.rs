@@ -22,7 +22,7 @@ use crate::keychain::{
 };
 use crate::keystore::{
     CreateKeystoreError, LocalKeystoreState, PendingSignup, PendingVerifyMode,
-    create_keystore_new_and_save_keychain, load_keystore, normalize_server_origin,
+    create_keystore_new_and_save_keychain, init_refusal, load_keystore, normalize_server_origin,
     read_key_hex_file, read_passphrase_fd, read_passphrase_file,
     replace_keystore_force_and_save_keychain, try_default_keystore_path, update_keystore,
     update_keystore_if_changed, verify_existing_keystore_for_force_replace,
@@ -2180,6 +2180,17 @@ fn cmd_init(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), Cl
         })?;
         validate_keychain_passphrase(s).map_err(|e| bad_input(e.to_string()))?;
     }
+    let already_exists = || {
+        let (globals, _) = format_signup_next_command_globals(opts);
+        CliError::local(
+            ErrorCode::AlreadyExists,
+            init_refusal(
+                &opts.keystore_path,
+                pass,
+                format!("hgy {globals}").trim_end(),
+            ),
+        )
+    };
     if force {
         // Refuse overwriting any existing non-keystore file (such as `spend-ledger.json`,
         // `watch-dlq.jsonl`, `hooks.toml`, or `mls-state.enc`) BEFORE generating a new identity or
@@ -2201,13 +2212,7 @@ fn cmd_init(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), Cl
                         opts.keystore_path.display()
                     )));
                 }
-                return Err(CliError::local(
-                    ErrorCode::AlreadyExists,
-                    format!(
-                        "keystore already exists at {} (refusing to overwrite existing Root identity; pass --force to replace)",
-                        opts.keystore_path.display()
-                    ),
-                ));
+                return Err(already_exists());
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
@@ -2229,17 +2234,18 @@ fn cmd_init(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), Cl
     if device_only {
         state.root_seed = None;
     }
-    let keychain_save_res = if force {
-        replace_keystore_force_and_save_keychain(
+    let (previous_keystore, keychain_save_res) = if force {
+        let replaced = replace_keystore_force_and_save_keychain(
             &opts.keystore_path,
             pass,
             &state,
             save_keychain,
             &OsKeychainBackend,
         )
-        .map_err(keystore_err)?
+        .map_err(keystore_err)?;
+        (replaced.previous_keystore, replaced.keychain)
     } else {
-        create_keystore_new_and_save_keychain(
+        let keychain = create_keystore_new_and_save_keychain(
             &opts.keystore_path,
             pass,
             &state,
@@ -2247,12 +2253,17 @@ fn cmd_init(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), Cl
             &OsKeychainBackend,
         )
         .map_err(|e| match e {
-            CreateKeystoreError::AlreadyExists(msg) => {
-                CliError::local(ErrorCode::AlreadyExists, msg)
-            }
+            CreateKeystoreError::AlreadyExists(_) => already_exists(),
             CreateKeystoreError::Other(msg) => keystore_err(msg),
-        })?
+        })?;
+        (None, keychain)
     };
+    if let Some(ref previous) = previous_keystore {
+        crate::cli_eprintln!(
+            "warning: the keystore that was here belongs to a signed-up agent. It is kept at {}, sealed with its passphrase. Keep it safe: hg can't replace the keys in it.",
+            previous.display()
+        );
+    }
     keychain_save_res.map_err(|e| {
         bad_input(format!(
             "keystore initialized at {}, but saving passphrase to OS keychain failed: {e}",
@@ -2293,6 +2304,7 @@ fn cmd_init(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), Cl
                 "device_only": device_only,
                 "saved_to_keychain": save_keychain,
                 "root_backup_file": root_backup_file.as_ref().map(|p| p.display().to_string()),
+                "previous_keystore": previous_keystore.as_ref().map(|p| p.display().to_string()),
                 "root_fingerprint_prefix": hex,
                 "root_pubkey_bytes": root.public_key_bytes().len(),
                 "device_signing_pubkey_b64": dev_sig_pk_b64,

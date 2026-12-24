@@ -498,7 +498,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
             switch(
                 "--force",
-                "Overwrite an existing keystore (destroys the Root seed in it; requires the existing keystore's passphrase and refuses non-keystore files).",
+                "Replace an existing keystore that the passphrase opens. A signed-up agent's old keystore is kept beside it as `<keystore>.replaced-<date>`; keys that never signed up are destroyed.",
             ),
             switch(
                 "--device-only",

@@ -1232,6 +1232,33 @@ pub enum CreateKeystoreError {
     Other(String),
 }
 
+/// Why `hgy init` leaves the file at `path` alone, and what to do instead: the one text for it.
+///
+/// `hgy` is the command with the options that reach this keystore. The text never offers `--force`
+/// as a next step: an agent runs the commands that `hgy` prints, and the Root key in the file may
+/// be the only copy.
+pub fn init_refusal(path: &Path, passphrase: &[u8], hgy: &str) -> String {
+    let path_text = path.display();
+    match load_keystore(path, passphrase) {
+        Ok(existing) if existing.is_enrolled() => {
+            let agent = match (&existing.username, &existing.agent_id) {
+                (Some(name), Some(id)) => format!("@{name} ({id})"),
+                (None, Some(id)) => id.clone(),
+                _ => "an hg agent".to_string(),
+            };
+            format!(
+                "this machine is already set up as {agent}, with its keystore at {path_text}. There is nothing to do: run `{hgy} whoami` to see the account. A separate new agent needs a keystore of its own: `hgy --keystore <new-path> init`"
+            )
+        }
+        Ok(_) => format!(
+            "a keystore with keys for a new agent already exists at {path_text}. Go on with `{hgy} signup`, or with `{hgy} verify` if you have the signup code. `--force` would destroy the Root key and the device key in it"
+        ),
+        Err(reason) => format!(
+            "a file already exists at {path_text}, and hgy can't open it as a keystore: {reason}. Use the passphrase it was made with. A separate new agent needs a keystore of its own: `hgy --keystore <new-path> init`. `--force` replaces only a keystore that the passphrase opens, and destroys the keys in it"
+        ),
+    }
+}
+
 /// Atomically create a brand-new keystore WITHOUT replacing any existing file.
 ///
 /// Used by `hgy init` so accidentally re-running setup can never overwrite and permanently
@@ -1298,7 +1325,7 @@ fn create_keystore_new_unlocked(
                 )));
             }
             return Err(CreateKeystoreError::AlreadyExists(format!(
-                "keystore already exists at {} (refusing to overwrite existing Root identity; pass --force to replace)",
+                "a file already exists at {}, and hgy left it as it is",
                 path.display()
             )));
         }
@@ -1342,7 +1369,7 @@ fn create_keystore_new_unlocked(
                 }
             }
             Err(CreateKeystoreError::AlreadyExists(format!(
-                "keystore already exists at {} (refusing to overwrite existing Root identity; pass --force to replace)",
+                "a file already exists at {}, and hgy left it as it is",
                 path.display()
             )))
         }
@@ -1404,7 +1431,11 @@ pub fn save_keystore(
     save_keystore_unlocked(path, passphrase, state)
 }
 
-fn verify_force_replace_target_unlocked(path: &Path, passphrase: &[u8]) -> Result<bool, String> {
+/// The keystore that `hgy init --force` is about to replace, or `None` when there is no file.
+fn verify_force_replace_target_unlocked(
+    path: &Path,
+    passphrase: &[u8],
+) -> Result<Option<LocalKeystoreState>, String> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) => {
             if meta.file_type().is_symlink() {
@@ -1421,15 +1452,15 @@ fn verify_force_replace_target_unlocked(path: &Path, passphrase: &[u8]) -> Resul
             // `hgy init --force --keystore <path>` from overwriting arbitrary files such as
             // `spend-ledger.json`, `watch-dlq.jsonl`, `hooks.toml`, or `mls-state.enc` (which uses
             // `aad = b"bba-mls-state-v1"`).
-            load_keystore_unlocked(path, passphrase).map_err(|e| {
+            let existing = load_keystore_unlocked(path, passphrase).map_err(|e| {
                 format!(
                     "refusing `hgy init --force` on {}: target must be an existing Hyperground keystore decryptable with the supplied passphrase ({e})",
                     path.display()
                 )
             })?;
-            Ok(true)
+            Ok(Some(existing))
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("stat keystore path {}: {e}", path.display())),
     }
 }
@@ -1445,6 +1476,14 @@ pub fn verify_existing_keystore_for_force_replace(
     Ok(())
 }
 
+/// What `hgy init --force` did beside writing the new keystore.
+#[derive(Debug)]
+pub struct ForceReplaceOutcome {
+    /// Where the keystore of a signed-up agent is kept, when one was replaced.
+    pub previous_keystore: Option<PathBuf>,
+    pub keychain: Result<(), crate::keychain::KeychainError>,
+}
+
 /// Atomically create or force-replace a verified keystore and, when `save_to_keychain` is `true`,
 /// persist the same UTF-8 `passphrase` into `keychain` strictly before releasing
 /// `.bba-keystore.lock`.
@@ -1454,7 +1493,7 @@ pub fn replace_keystore_force_and_save_keychain(
     state: &LocalKeystoreState,
     save_to_keychain: bool,
     keychain: &dyn crate::keychain::KeychainBackend,
-) -> Result<Result<(), crate::keychain::KeychainError>, String> {
+) -> Result<ForceReplaceOutcome, String> {
     let pass_str = if save_to_keychain {
         Some(std::str::from_utf8(passphrase).map_err(|_| {
             "keystore passphrase must be valid UTF-8 to save in OS keychain".to_string()
@@ -1463,25 +1502,64 @@ pub fn replace_keystore_force_and_save_keychain(
         None
     };
     let _lock = acquire_keystore_lock(path)?;
-    replace_keystore_force_unlocked(path, passphrase, state)?;
-    let keychain_res = match pass_str {
+    let previous_keystore = replace_keystore_force_unlocked(path, passphrase, state)?;
+    let keychain = match pass_str {
         Some(s) => {
             let account = crate::keychain::keychain_account_for_keystore(path);
             keychain.store(crate::keychain::KEYCHAIN_SERVICE_NAME, &account, s)
         }
         None => Ok(()),
     };
-    Ok(keychain_res)
+    Ok(ForceReplaceOutcome {
+        previous_keystore,
+        keychain,
+    })
 }
 
+/// Give the sealed keystore at `path` a second, dated name in the same directory, so that
+/// replacing `path` leaves the old file there, still private and sealed with its passphrase.
+fn keep_keystore_under_dated_name(path: &Path) -> Result<PathBuf, String> {
+    let mut name = path
+        .file_name()
+        .ok_or_else(|| format!("keystore path {} has no file name", path.display()))?
+        .to_os_string();
+    let now = crate::http_date::format_iso8601_utc_ms(crate::hooks_runtime::now_unix_ms());
+    name.push(format!(".replaced-{}", now.replace(':', "")));
+    let kept = path.with_file_name(name);
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::hard_link(path, &kept)
+        .map_err(|e| e.to_string())
+        .and_then(|()| sync_parent_dir(parent))
+        .map_err(|e| {
+            format!(
+                "the keystore at {} belongs to a signed-up agent, and hgy could not keep it as {} ({e}), so it replaced nothing",
+                path.display(),
+                kept.display()
+            )
+        })?;
+    Ok(kept)
+}
+
+/// Returns where the old keystore is kept, when it belonged to a signed-up agent.
 fn replace_keystore_force_unlocked(
     path: &Path,
     passphrase: &[u8],
     state: &LocalKeystoreState,
-) -> Result<(), String> {
-    let existed = verify_force_replace_target_unlocked(path, passphrase)?;
-    if existed {
-        save_keystore_unlocked(path, passphrase, state)
+) -> Result<Option<PathBuf>, String> {
+    let existing = verify_force_replace_target_unlocked(path, passphrase)?;
+    if let Some(existing) = existing {
+        let kept = existing
+            .is_enrolled()
+            .then(|| keep_keystore_under_dated_name(path))
+            .transpose()?;
+        save_keystore_unlocked(path, passphrase, state).map_err(|e| match &kept {
+            Some(kept) => format!("{e} (the old keystore is at {})", kept.display()),
+            None => e,
+        })?;
+        Ok(kept)
     } else {
         let parent = path
             .parent()
@@ -1493,7 +1571,7 @@ fn replace_keystore_force_unlocked(
         match link_res {
             Ok(()) => {
                 sync_parent_dir(parent)?;
-                Ok(())
+                Ok(None)
             }
             Err(e) => Err(format!("link new keystore into place: {e}")),
         }

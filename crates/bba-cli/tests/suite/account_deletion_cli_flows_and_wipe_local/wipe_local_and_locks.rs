@@ -1010,7 +1010,7 @@ async fn wipe_keystore_and_keychain_serializes_with_concurrent_init_and_keychain
         assert_eq!(kc.entered_delete.load(Ordering::Acquire), 0);
         kc.release.store(1, Ordering::Release);
 
-        let init_kc = init_handle.await?.map_err(|e| e.to_string())?;
+        let init_kc = init_handle.await?.map_err(|e| e.to_string())?.keychain;
         assert!(!kc.release_timed_out.load(Ordering::Acquire));
         assert!(init_kc.is_ok());
         let (wipe_file, wipe_kc) = wipe_handle.await?.map_err(|e| e.to_string())?;
