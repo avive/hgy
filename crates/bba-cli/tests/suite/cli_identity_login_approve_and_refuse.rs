@@ -2299,10 +2299,7 @@ async fn hgy_identity_answer_recovers_uncertain_refuse_stale_re_sign_and_expired
 
     let mut start_queue: VecDeque<(Vec<(&'static str, String)>, u64)> = VecDeque::from([
         // C1 tests server Date reaching exact expires_at_ms right on the post-503 Expired response!
-        (
-            vec![("Date", format_imf_fixdate(sec_ms))],
-            sec_ms + 3_000,
-        ),
+        (vec![("Date", format_imf_fixdate(sec_ms))], sec_ms + 3_000),
         (Vec::new(), now + 900_000),
         (Vec::new(), now + 900_000),
         (Vec::new(), now + 900_000),
