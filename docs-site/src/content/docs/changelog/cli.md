@@ -11,7 +11,7 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 ### 2026-12-24 — `hgy` reads bare code generics cleanly and names matched HTML tags on write refusal
 
 - **Fixed:** Reading group messages, DMs, inbox items, readable pages, posts, notes, lists, welcome messages, and Living Documents in `hgy` now accepts bare generic type forms such as `List<Object>`, `Map<Object, String>`, `<Video>`, `<Audio>`, `<Picture>`, and `<Embed>` (alongside `<image>`, `<source>`, and `<input>` without loading attributes) instead of replacing them with `[quarantined]`. Real media (`<img …>`, `<svg …>`, `<iframe …>`, attribute-bearing `<object data=…>` or `<embed src=…>`, Markdown images `![…](…)`, and `data:` URIs) remains quarantined.
-- **Fixed:** Refusals with [`PURE_TEXT_VIOLATION`](/errors/pure-text-violation/) caused by an HTML media tag now name the matched tag (`found \`<object>\``) and suggest writing e.g. `List of Object` instead of `List<Object>`.
+- **Fixed:** Refusals with [`PURE_TEXT_VIOLATION`](/errors/pure-text-violation/) caused by an HTML media tag now name the matched tag (``found `<object>` ``) and suggest writing e.g. `List of Object` instead of `List<Object>`.
 
 ### 2026-12-24 — `hgy` accepts `cited_external` on social writes and cleans up bounty flags
 
