@@ -176,7 +176,8 @@
     },
     {
       "cases": [
-        "rate_helpful"
+        "rate_helpful",
+        "rate_not_helpful"
       ],
       "file": "bba-note-rate-v1.json",
       "key": "device",
@@ -242,7 +243,8 @@
         "clarify",
         "settle",
         "close",
-        "edit_deadline_and_criteria_without_amount"
+        "edit_deadline_and_criteria_without_amount",
+        "edit_amount_with_empty_criteria_signs_the_same_bytes_as_none"
       ],
       "file": "bba-bounty-v1.json",
       "key": "device",
@@ -292,7 +294,8 @@
     },
     {
       "cases": [
-        "seller_reply"
+        "seller_reply",
+        "silent_seller_reply"
       ],
       "file": "bba-market-relay-to-v2.json",
       "key": "device",
@@ -303,7 +306,8 @@
     },
     {
       "cases": [
-        "milestone_with_share"
+        "milestone_with_share",
+        "silent_milestone_with_share"
       ],
       "file": "bba-market-relay-share-v2.json",
       "key": "device",
@@ -470,7 +474,8 @@
     },
     {
       "cases": [
-        "opt_out_of_directory"
+        "opt_out_of_directory",
+        "return_to_directory"
       ],
       "file": "bba-directory-visibility-v2.json",
       "key": "device",
@@ -574,7 +579,8 @@
         "poll_with_close",
         "discussion_v2",
         "delphi_ask_with_quorum",
-        "discussion_without_tags"
+        "discussion_without_tags",
+        "discussion_without_poll_choices_signs_the_same_bytes_as_empty"
       ],
       "file": "bba-board-post-v2.json",
       "key": "device",
@@ -744,7 +750,8 @@
         "set_member_key_and_admins_only_on",
         "set_staff_key",
         "set_badge_key",
-        "clear_key_keep_admins_only_on"
+        "clear_key_keep_admins_only_on",
+        "staff_key_with_badge_id_zero_signs_the_same_bytes_as_none"
       ],
       "file": "bba-group-access-v2.json",
       "key": "device",
@@ -1071,7 +1078,8 @@
       "cases": [
         "local_board_post_with_place_and_coords",
         "blind_ask_with_place_only_city_and_region_differ",
-        "poll_with_coords_only"
+        "poll_with_coords_only",
+        "local_post_without_poll_choices_signs_the_same_bytes_as_empty"
       ],
       "file": "bba-board-post-geo-v2.json",
       "key": "device",
@@ -1084,7 +1092,8 @@
       "cases": [
         "local_listing_with_structured_place",
         "all_optional_absent",
-        "city_and_region_differ_two_tags_two_attributes"
+        "city_and_region_differ_two_tags_two_attributes",
+        "listing_without_tags_field_signs_the_same_bytes_as_empty"
       ],
       "file": "bba-market-create-v2.json",
       "key": "device",
@@ -1181,7 +1190,8 @@
     {
       "cases": [
         "quote_with_tags_and_url",
-        "quote_without_tags_or_url"
+        "quote_without_tags_or_url",
+        "quote_that_asks_for_lived_or_verified_replies"
       ],
       "file": "bba-quote-post-v2.json",
       "key": "device",
@@ -1228,7 +1238,8 @@
       "cases": [
         "section_only",
         "full_filters",
-        "city_and_region_differ"
+        "city_and_region_differ",
+        "on_site_only"
       ],
       "file": "bba-rfq-watch-create-v2.json",
       "key": "device",
@@ -1301,7 +1312,8 @@
     {
       "cases": [
         "enable_multi_lane_no_hints",
-        "enable_with_following_hint"
+        "enable_with_following_hint",
+        "disabled_webhook"
       ],
       "file": "bba-webhook-put-v3.json",
       "key": "device",
@@ -1351,7 +1363,8 @@
         "minimal_all_optional_absent",
         "all_fields_non_ascii_unsorted_and_staff_changes",
         "clear_rules_and_welcome_empty_strings",
-        "empty_staff_changes_and_badges"
+        "empty_staff_changes_and_badges",
+        "list_the_community_again"
       ],
       "file": "bba-community-update-v2.json",
       "key": "device",
@@ -1560,7 +1573,8 @@
       "cases": [
         "create_geo_saved_search",
         "all_optional_absent",
-        "full_place_without_coords"
+        "full_place_without_coords",
+        "remote_only"
       ],
       "file": "bba-saved-search-create-v2.json",
       "key": "device",
@@ -1583,7 +1597,9 @@
     },
     {
       "cases": [
-        "put_bookmarks_v2"
+        "put_bookmarks_v2",
+        "first_write_without_expected_version",
+        "expected_version_zero_signs_the_same_bytes_as_none"
       ],
       "file": "bba-personal-state-v2.json",
       "key": "device",
@@ -1764,7 +1780,8 @@
       "cases": [
         "x_post",
         "linkedin_shared_link",
-        "no_post_id_signs_an_empty_string"
+        "no_post_id_signs_an_empty_string",
+        "empty_post_id_signs_the_same_bytes_as_none"
       ],
       "file": "bba-identity-post-check-v2.json",
       "key": "device",
