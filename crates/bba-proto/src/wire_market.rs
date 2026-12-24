@@ -124,6 +124,16 @@ pub struct SignedActionDto {
     pub signature_b64: String,
 }
 
+impl Default for SignedActionDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version(),
+            signature_suite: default_sig_suite(),
+            signature_b64: String::new(),
+        }
+    }
+}
+
 // --- Marketplace Listings, Heartbeats, Renew, Status & Masked Relays ---
 
 /// Raw bytes accepted for a Marketplace listing title before NFKC and trimming.
@@ -612,6 +622,19 @@ pub struct SubmitRfqQuoteDto {
     pub author_signature_b64: String,
 }
 
+impl Default for SubmitRfqQuoteDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version(),
+            signature_suite: default_sig_suite(),
+            cipher_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
+            encapsulated_key_b64: String::new(),
+            ciphertext_b64: String::new(),
+            author_signature_b64: String::new(),
+        }
+    }
+}
+
 /// Signed request for `POST /v1/rfqs/{id}/close` (mandatory `protocol_version: 2`,
 /// signed under `bba-rfq-close-v2`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -626,6 +649,18 @@ pub struct CloseRfqDto {
     #[serde(default)]
     pub client_nonce_b64: Option<String>,
     pub signature_b64: String,
+}
+
+impl Default for CloseRfqDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version_v2(),
+            signature_suite: default_sig_suite(),
+            signed_at_ms: None,
+            client_nonce_b64: None,
+            signature_b64: String::new(),
+        }
+    }
 }
 
 // --- Standing Saved Searches ---
