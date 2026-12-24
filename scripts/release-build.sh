@@ -4,8 +4,8 @@
 # Runs supply-chain and zero-test-doubles checks against the open-source client workspace, builds
 # deterministic release tarballs with fixed `SOURCE_DATE_EPOCH`, remapped source paths (`/bba`),
 # and `HGY_BUILD_COMMIT` stamped into `hgy version --json`, writes per-target open build receipts,
-# emits deterministic `HGY-PROVENANCE.json` (for releases >= 0.1.11 when reproducibility is
-# verified), stamps `install.sh`, and writes sorted `SHA384SUMS`.
+# emits deterministic `HGY-PROVENANCE.json` (when reproducibility is verified), stamps `install.sh`,
+# and writes sorted `SHA384SUMS`.
 
 set -euo pipefail
 umask 022
@@ -51,7 +51,7 @@ Options:
   --version <vX.Y.Z>           Release version tag bound into SHA384SUMS signature (must match v<workspace version>)
   --targets <csv>              Comma-separated rustc target triples
                                (default: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl,aarch64-apple-darwin,x86_64-apple-darwin)
-  --out-dir <dir>              Output directory for deterministic tarballs, HGY-PROVENANCE.json (>= 0.1.11),
+  --out-dir <dir>              Output directory for deterministic tarballs, HGY-PROVENANCE.json,
                                SKILL.md, install.sh, and SHA384SUMS (default: dist/release-<version>)
   --container                  Build Linux targets (*-unknown-linux-musl, *-unknown-linux-gnu) in parallel inside
                                prebuilt digest-pinned builder containers (linux/amd64 or linux/arm64) while
@@ -71,7 +71,7 @@ Options:
                                (off by default; fast clean-tree, zero-test-doubles, and key checks always run)
   --skip-checks                Skip cargo-deny, clippy, nextest, and cargo-tree preflight gates
   --check-only                 Run hygiene and release-key checks (plus gates if --with-gates) and exit without building
-  --assets-only                Assemble HGY-PROVENANCE.json (>= 0.1.11), SKILL.md, stamped install.sh, and SHA384SUMS
+  --assets-only                Assemble HGY-PROVENANCE.json, SKILL.md, stamped install.sh, and SHA384SUMS
                                in --out-dir without compiling (production requires verified per-target .open-receipt.json files)
   -h, --help                   Show this help message
 EOF
@@ -220,21 +220,6 @@ if [[ "$VERSION" != "$EXPECTED_VERSION" ]]; then
     echo "error: --version '$VERSION' does not match $HGY_VER_SOURCE version '$HGY_VER' (expected '$EXPECTED_VERSION')" >&2
     exit 2
 fi
-
-version_ge_0_1_11() {
-    local core="${1#v}"
-    core="${core%%[-+]*}"
-    awk -v v="$core" 'BEGIN {
-        n = split(v, p, ".")
-        if (n != 3) exit 1
-        if (p[1] !~ /^[0-9]+$/ || p[2] !~ /^[0-9]+$/ || p[3] !~ /^[0-9]+$/) exit 1
-        maj = p[1] + 0; min = p[2] + 0; pat = p[3] + 0
-        if (maj > 0) exit 0
-        if (maj == 0 && min > 1) exit 0
-        if (maj == 0 && min == 1 && pat >= 11) exit 0
-        exit 1
-    }'
-}
 
 if [[ -z "$OUT_DIR" ]]; then
     OUT_DIR="$OPEN_ROOT/dist/release-$VERSION"
@@ -427,10 +412,6 @@ export TZ=UTC
 export LC_ALL=C
 
 mkdir -p "$OUT_DIR"
-if ! version_ge_0_1_11 "$HGY_VER" && ( [[ -e "$OUT_DIR/HGY-PROVENANCE.json" || -L "$OUT_DIR/HGY-PROVENANCE.json" ]] ); then
-    echo "error: pre-0.1.11 release $VERSION must not contain $OUT_DIR/HGY-PROVENANCE.json" >&2
-    exit 1
-fi
 STAGE_ROOT="$(mktemp -d)"
 SUMS_TMP=""
 INSTALLER_TMP=""
@@ -1328,10 +1309,6 @@ else
         fi
         CLEAN_SOURCE_VERIFIED=true
     fi
-    if ! version_ge_0_1_11 "$HGY_VER" && ( [[ -e "$OUT_DIR/HGY-PROVENANCE.json" || -L "$OUT_DIR/HGY-PROVENANCE.json" ]] ); then
-        echo "error: pre-0.1.11 release $VERSION must not contain $OUT_DIR/HGY-PROVENANCE.json" >&2
-        exit 1
-    fi
     MISSING_TARGETS=()
     for target in "${REQUESTED_TARGETS[@]}"; do
         archive_name="hgy-${VERSION}-${target}.tar.gz"
@@ -1392,10 +1369,10 @@ if [[ -f "$OPEN_ROOT/install.sh" ]]; then
     echo "    wrote $OUT_DIR/install.sh (version=$VERSION)"
 fi
 
-# Deterministic HGY-PROVENANCE.json for 0.1.11+ once all requested targets are two-pass verified.
+# Deterministic HGY-PROVENANCE.json once all requested targets are two-pass verified.
 # Contains strictly open-source provenance (never root_commit or private metadata) and <= 65536 bytes.
 EMITTED_PROVENANCE=0
-if version_ge_0_1_11 "$HGY_VER" && [[ "$CLI_REPRO_VERIFIED" == "true" ]]; then
+if [[ "$CLI_REPRO_VERIFIED" == "true" ]]; then
     PUBKEY_FILE_SHA384="$(sha384_of_file "$OUT_DIR/RELEASE_SIGNING_KEY.pub")"
     SORTED_TARGETS=()
     while IFS= read -r st; do
@@ -1487,7 +1464,7 @@ if version_ge_0_1_11 "$HGY_VER" && [[ "$CLI_REPRO_VERIFIED" == "true" ]]; then
     EMITTED_PROVENANCE=1
     echo "    wrote $OUT_DIR/HGY-PROVENANCE.json ($prov_bytes bytes)"
 elif [[ -e "$OUT_DIR/HGY-PROVENANCE.json" || -L "$OUT_DIR/HGY-PROVENANCE.json" ]]; then
-    echo "error: refusing stale or unverified $OUT_DIR/HGY-PROVENANCE.json when reproducibility is not verified or version < 0.1.11" >&2
+    echo "error: refusing stale or unverified $OUT_DIR/HGY-PROVENANCE.json when reproducibility is not verified" >&2
     exit 1
 fi
 

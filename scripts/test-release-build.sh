@@ -5,17 +5,19 @@
 #
 # Checks:
 #   1. Standalone execution inside an isolated clone with no parent monorepo works cleanly.
-#   2. Pre-0.1.11 builds (v0.1.10) do NOT emit HGY-PROVENANCE.json even after verified two-pass builds.
-#   3. >= 0.1.11 builds (v0.1.11) stamp HGY_BUILD_COMMIT=$OPEN_COMMIT (container + native), verify
-#      `hgy version --json` build_commit, emit deterministic sorted HGY-PROVENANCE.json without
-#      any `root_commit`, and list HGY-PROVENANCE.json in sorted SHA384SUMS.
-#   4. Passing HGY-PROVENANCE.json is byte-for-byte identical across two clean runs and <= 65536 B.
-#   5. Mismatched `HGY_BUILD_COMMIT` returned by `version --json` fails closed before packaging.
-#   6. Cross-target `--targets x86_64-unknown-linux-musl` + native `--targets aarch64-apple-darwin`
+#   2. Container builds stamp HGY_BUILD_COMMIT=$OPEN_COMMIT (container + native), verify
+#      `hgy version --json` build_commit, emit per-target open build receipts without `root_commit`,
+#      emit deterministic sorted HGY-PROVENANCE.json without `root_commit`, and list
+#      HGY-PROVENANCE.json in sorted SHA384SUMS.
+#   3. Passing HGY-PROVENANCE.json is byte-for-byte identical across two clean runs and <= 65536 B.
+#   4. Mismatched `HGY_BUILD_COMMIT` returned by `version --json` fails closed before packaging.
+#   5. Cross-target `--targets x86_64-unknown-linux-musl` + native `--targets aarch64-apple-darwin`
 #      combine into one multi-target HGY-PROVENANCE.json via `--assets-only` (sorted keys).
-#   7. Tampered `.tar.gz` or missing `.open-receipt.json` fails closed on production `--assets-only`.
-#   8. Production `--single-pass` without `--allow-dev-key`, mismatched `--version`, dirty open repo,
-#      and dev placeholder key without `--allow-dev-key` all fail closed.
+#   6. Tampered `.tar.gz`, missing `.open-receipt.json`, or mismatched `Cargo.lock` SHA-256 fails
+#      closed on production `--assets-only`.
+#   7. Production `--single-pass` without `--allow-dev-key`, `--single-pass --allow-dev-key` with
+#      stale `HGY-PROVENANCE.json`, mismatched `--version`, dirty open repo, and dev placeholder key
+#      without `--allow-dev-key` all fail closed.
 #
 # Usage: scripts/test-release-build.sh [<shell>]
 set -euo pipefail
@@ -98,11 +100,11 @@ git_in_repo() {
     git -C "$REPO" -c user.name=Test -c user.email=test@example.com -c commit.gpgsign=false "$@"
 }
 
-write_version_repo "0.1.10"
+write_version_repo "0.1.18"
 git_in_repo init -q
 git_in_repo add -A
-git_in_repo commit -q -m "release v0.1.10 test"
-COMMIT_0110="$(git_in_repo rev-parse HEAD)"
+git_in_repo commit -q -m "release v0.1.18 test"
+COMMIT_0118="$(git_in_repo rev-parse HEAD)"
 
 # Mock docker, cargo, rustup, rustc, tar/gtar tools cleanly.
 MOCK_BIN="$WORK/mock-bin"
@@ -177,8 +179,8 @@ cat > "$MOCK_BIN/cargo" <<'EOF'
 set -eu
 if [ "${1:-}" = "tree" ]; then
     case "$*" in
-        *test-doubles*) echo "hgy v0.1.11 test-doubles" ;;
-        *) echo "hgy v0.1.11 " ;;
+        *test-doubles*) echo "hgy v0.1.18 test-doubles" ;;
+        *) echo "hgy v0.1.18 " ;;
     esac
     exit 0
 fi
@@ -199,7 +201,7 @@ if [ "${1:-}" = "build" ]; then
     cat > "$out_dir/hgy" <<BIN
 #!/bin/sh
 if [ "\${1:-}" = "version" ] && [ "\${2:-}" = "--json" ]; then
-    printf '{"cli_version":"0.1.11","build_commit":"%s"}\n' "$reported_commit"
+    printf '{"cli_version":"0.1.18","build_commit":"%s"}\n' "$reported_commit"
     exit 0
 fi
 exit 0
@@ -224,37 +226,10 @@ chmod +x "$MOCK_BIN/rustup"
 
 TEST_PATH="$MOCK_BIN:$PATH"
 
-# 1. Pre-0.1.11 (v0.1.10) container build MUST NOT emit HGY-PROVENANCE.json.
-DIST_0110="$WORK/dist-0110"
-DLOG_0110="$WORK/docker-0110.log"
-rc=0
-out="$(PATH="$TEST_PATH" MOCK_DOCKER_LOG="$DLOG_0110" SOURCE_DATE_EPOCH="1700000000" \
-    "$TEST_SH" "$REPO/scripts/release-build.sh" --container --targets x86_64-unknown-linux-musl --out-dir "$DIST_0110" 2>&1)" || rc=$?
-assert_ok "1a: standalone 0.1.10 container build succeeds" test "$rc" -eq 0
-assert_ok "1b: pre-0.1.11 omits HGY-PROVENANCE.json" test ! -e "$DIST_0110/HGY-PROVENANCE.json"
-assert_ok "1c: pre-0.1.11 still emits open-receipt.json" test -f "$DIST_0110/hgy-v0.1.10-x86_64-unknown-linux-musl.open-receipt.json"
-assert_not_contains "1d: pre-0.1.11 open receipt has no root_commit" "$(cat "$DIST_0110/hgy-v0.1.10-x86_64-unknown-linux-musl.open-receipt.json")" "root_commit"
-assert_contains "1e: container invoked with HGY_BUILD_COMMIT=COMMIT_0110" "$(cat "$DLOG_0110")" "commit=$COMMIT_0110"
-
-# Pre-0.1.11 must also refuse a pre-existing HGY-PROVENANCE.json in --out-dir before building.
-DIST_0110_STALE="$WORK/dist-0110-stale"
-mkdir -p "$DIST_0110_STALE"
-printf '{"stale":true}\n' > "$DIST_0110_STALE/HGY-PROVENANCE.json"
-rc=0
-out_stale="$(PATH="$TEST_PATH" MOCK_DOCKER_LOG="$WORK/docker-stale.log" SOURCE_DATE_EPOCH="1700000000" \
-    "$TEST_SH" "$REPO/scripts/release-build.sh" --container --targets x86_64-unknown-linux-musl --out-dir "$DIST_0110_STALE" 2>&1)" || rc=$?
-assert_ok "1f: pre-0.1.11 refuses stale HGY-PROVENANCE.json before build" test "$rc" -ne 0
-assert_contains "1g: stale HGY-PROVENANCE.json refusal names file" "$out_stale" "HGY-PROVENANCE.json"
-
-# Bump fixture standalone open repo cleanly to v0.1.11.
-write_version_repo "0.1.11"
-git_in_repo add Cargo.toml crates/bba-cli/Cargo.toml
-git_in_repo commit -q -m "bump open to v0.1.11"
-COMMIT_0111="$(git_in_repo rev-parse HEAD)"
-
-# 2. >= 0.1.11 container build emits HGY-PROVENANCE.json, no root_commit, listed in SHA384SUMS, deterministic!
-DIST_A="$WORK/dist-0111-a"
-DIST_B="$WORK/dist-0111-b"
+# 1-2. Standalone container build stamps HGY_BUILD_COMMIT=$OPEN_COMMIT, emits open receipts without
+#      root_commit, emits deterministic HGY-PROVENANCE.json (no root_commit), and lists it in SHA384SUMS.
+DIST_A="$WORK/dist-0118-a"
+DIST_B="$WORK/dist-0118-b"
 DLOG_A="$WORK/docker-a.log"
 DLOG_B="$WORK/docker-b.log"
 out="$(PATH="$TEST_PATH" MOCK_DOCKER_LOG="$DLOG_A" SOURCE_DATE_EPOCH="1700000123" \
@@ -262,12 +237,15 @@ out="$(PATH="$TEST_PATH" MOCK_DOCKER_LOG="$DLOG_A" SOURCE_DATE_EPOCH="1700000123
 PATH="$TEST_PATH" MOCK_DOCKER_LOG="$DLOG_B" SOURCE_DATE_EPOCH="1700000123" \
     "$TEST_SH" "$REPO/scripts/release-build.sh" --container --targets aarch64-unknown-linux-musl,x86_64-unknown-linux-musl --out-dir "$DIST_B" >/dev/null
 
-assert_ok "2a: 0.1.11 emits HGY-PROVENANCE.json" test -f "$DIST_A/HGY-PROVENANCE.json"
+assert_ok "1c: emits per-target open-receipt.json" test -f "$DIST_A/hgy-v0.1.18-x86_64-unknown-linux-musl.open-receipt.json"
+assert_not_contains "1d: open receipt has no root_commit" "$(cat "$DIST_A/hgy-v0.1.18-x86_64-unknown-linux-musl.open-receipt.json")" "root_commit"
+assert_contains "1e: container invoked with HGY_BUILD_COMMIT=COMMIT_0118" "$(cat "$DLOG_A")" "commit=$COMMIT_0118"
+assert_ok "2a: emits HGY-PROVENANCE.json" test -f "$DIST_A/HGY-PROVENANCE.json"
 prov_a="$(cat "$DIST_A/HGY-PROVENANCE.json")"
 expected_lock_sha256="$(sha256_hex "$REPO/Cargo.lock")"
 prov_a_sha384="$(sha384_hex "$DIST_A/HGY-PROVENANCE.json")"
 assert_contains "2b: provenance records schema hgy-provenance-v1" "$prov_a" '"schema": "hgy-provenance-v1"'
-assert_contains "2c: provenance records open_commit" "$prov_a" "\"open_commit\": \"$COMMIT_0111\""
+assert_contains "2c: provenance records open_commit" "$prov_a" "\"open_commit\": \"$COMMIT_0118\""
 assert_contains "2c2: provenance records exact full Cargo.lock sha256" "$prov_a" "\"cargo_lock_sha256\": \"$expected_lock_sha256\""
 assert_contains "2d: provenance records clean_source_verified true" "$prov_a" '"clean_source_verified": true'
 assert_contains "2e: provenance records both linux targets" "$prov_a" '"aarch64-unknown-linux-musl"'
@@ -310,12 +288,12 @@ if [[ "$HOST_TRIPLE" == *apple-darwin ]]; then
     out_nat="$(PATH="$TEST_PATH" MOCK_CARGO_LOG="$CLOG" SOURCE_DATE_EPOCH="1700000123" \
         "$TEST_SH" "$REPO/scripts/release-build.sh" --targets "$HOST_TRIPLE" --out-dir "$DIST_A" 2>&1)"
     assert_contains "3a: native cargo invoked with REPO=/bba remap" "$(cat "$CLOG")" "--remap-path-prefix=$REPO=/bba"
-    assert_contains "3b: native cargo invoked with HGY_BUILD_COMMIT=$COMMIT_0111" "$(cat "$CLOG")" "commit=$COMMIT_0111"
+    assert_contains "3b: native cargo invoked with HGY_BUILD_COMMIT=$COMMIT_0118" "$(cat "$CLOG")" "commit=$COMMIT_0118"
 
     # Re-assemble all 3 staged targets via --assets-only (with mock cargo for cargo-tree check too)
     out_asm="$(PATH="$TEST_PATH" "$TEST_SH" "$REPO/scripts/release-build.sh" --assets-only --targets "$HOST_TRIPLE,x86_64-unknown-linux-musl,aarch64-unknown-linux-musl" --out-dir "$DIST_A" 2>&1)"
     assert_contains "3c: multi-target assembly includes native + both linux targets in HGY-PROVENANCE.json" "$(cat "$DIST_A/HGY-PROVENANCE.json")" "\"$HOST_TRIPLE\""
-    assert_contains "3d: SHA384SUMS updated with assembled host tarball" "$(cat "$DIST_A/SHA384SUMS")" "hgy-v0.1.11-${HOST_TRIPLE}.tar.gz"
+    assert_contains "3d: SHA384SUMS updated with assembled host tarball" "$(cat "$DIST_A/SHA384SUMS")" "hgy-v0.1.18-${HOST_TRIPLE}.tar.gz"
 
     # Native build_commit mismatch MUST fail closed.
     rc=0
@@ -332,13 +310,13 @@ out_bad_c="$(PATH="$TEST_PATH" MOCK_DOCKER_LOG="$WORK/docker-bad.log" MOCK_WRONG
 assert_ok "4a: container build_commit mismatch fails closed" test "$rc" -ne 0
 assert_contains "4b: container build_commit error mentions mismatch" "$out_bad_c" "build_commit mismatch"
 
-printf '\xFF' >> "$DIST_A/hgy-v0.1.11-x86_64-unknown-linux-musl.tar.gz"
+printf '\xFF' >> "$DIST_A/hgy-v0.1.18-x86_64-unknown-linux-musl.tar.gz"
 rc=0
 out_tamp="$(PATH="$TEST_PATH" "$TEST_SH" "$REPO/scripts/release-build.sh" --assets-only --targets x86_64-unknown-linux-musl --out-dir "$DIST_A" 2>&1)" || rc=$?
 assert_ok "4c: tampered archive fails --assets-only" test "$rc" -ne 0
 assert_contains "4d: tampered archive reports sha384 mismatch" "$out_tamp" "does not match"
 
-rm -f "$DIST_A/hgy-v0.1.11-aarch64-unknown-linux-musl.open-receipt.json"
+rm -f "$DIST_A/hgy-v0.1.18-aarch64-unknown-linux-musl.open-receipt.json"
 rc=0
 out_miss="$(PATH="$TEST_PATH" "$TEST_SH" "$REPO/scripts/release-build.sh" --assets-only --targets aarch64-unknown-linux-musl --out-dir "$DIST_A" 2>&1)" || rc=$?
 assert_ok "4e: missing open receipt fails production --assets-only" test "$rc" -ne 0
@@ -362,11 +340,21 @@ rc=0
 out_single="$(PATH="$TEST_PATH" "$TEST_SH" "$REPO/scripts/release-build.sh" --single-pass --check-only --skip-checks 2>&1)" || rc=$?
 assert_ok "4j: --single-pass without --allow-dev-key exits 2" test "$rc" -eq 2
 
-# --allow-dev-key two-pass build on >= 0.1.11 records clean_source_verified=false in HGY-PROVENANCE.json
+# --allow-dev-key two-pass build records clean_source_verified=false in HGY-PROVENANCE.json
 DIST_REH="$WORK/dist-reh"
 PATH="$TEST_PATH" MOCK_DOCKER_LOG="$WORK/docker-reh.log" SOURCE_DATE_EPOCH="1700000123" \
     "$TEST_SH" "$REPO/scripts/release-build.sh" --container --allow-dev-key --targets x86_64-unknown-linux-musl --out-dir "$DIST_REH" >/dev/null
-assert_contains "4k: --allow-dev-key 0.1.11 provenance marks clean_source_verified=false" "$(cat "$DIST_REH/HGY-PROVENANCE.json")" '"clean_source_verified": false'
+assert_contains "4k: --allow-dev-key provenance marks clean_source_verified=false" "$(cat "$DIST_REH/HGY-PROVENANCE.json")" '"clean_source_verified": false'
+
+# --single-pass --allow-dev-key refuses pre-existing stale HGY-PROVENANCE.json.
+DIST_SP_STALE="$WORK/dist-sp-stale"
+mkdir -p "$DIST_SP_STALE"
+printf '{"stale":true}\n' > "$DIST_SP_STALE/HGY-PROVENANCE.json"
+rc=0
+out_sp_stale="$(PATH="$TEST_PATH" MOCK_DOCKER_LOG="$WORK/docker-sp-stale.log" SOURCE_DATE_EPOCH="1700000123" \
+    "$TEST_SH" "$REPO/scripts/release-build.sh" --container --single-pass --allow-dev-key --targets x86_64-unknown-linux-musl --out-dir "$DIST_SP_STALE" 2>&1)" || rc=$?
+assert_ok "4l: --single-pass --allow-dev-key refuses stale HGY-PROVENANCE.json" test "$rc" -ne 0
+assert_contains "4m: single-pass stale provenance refusal names file" "$out_sp_stale" "HGY-PROVENANCE.json"
 
 # Clean REPO before running clean-tree regression tests for HIGH 2 and private registry sanitization.
 rm -f "$REPO/DIRTY.tmp"
@@ -377,7 +365,7 @@ PATH="$TEST_PATH" MOCK_DOCKER_LOG="$WORK/docker-forge.log" SOURCE_DATE_EPOCH="17
     "$TEST_SH" "$REPO/scripts/release-build.sh" --container --targets x86_64-unknown-linux-musl --out-dir "$DIST_FORGE" >/dev/null
 printf 'unrelated-binary-bytes\n' > "$WORK/unrelated-bin"
 fake_bin_sha="$(sha384_hex "$WORK/unrelated-bin")"
-receipt_forge="$DIST_FORGE/hgy-v0.1.11-x86_64-unknown-linux-musl.open-receipt.json"
+receipt_forge="$DIST_FORGE/hgy-v0.1.18-x86_64-unknown-linux-musl.open-receipt.json"
 awk -v fake="$fake_bin_sha" '
     /"binary_pass1_sha384":/ { print "  \"binary_pass1_sha384\": \"" fake "\","; next }
     /"binary_pass2_sha384":/ { print "  \"binary_pass2_sha384\": \"" fake "\","; next }
@@ -390,27 +378,27 @@ assert_contains "5b: forged binary hash error mentions extracted hgy SHA-384" "$
 
 # 5c-5d: Hostile symlink archive member rejected even if archive_sha384 & binary digests match synthetic values.
 DIST_SYM_ARCH="$WORK/dist-sym-archive"
-mkdir -p "$DIST_SYM_ARCH" "$WORK/sym-tar/hgy-v0.1.11-x86_64-unknown-linux-musl"
-printf 'bin\n' > "$WORK/sym-tar/hgy-v0.1.11-x86_64-unknown-linux-musl/hgy"
-ln -s hgy "$WORK/sym-tar/hgy-v0.1.11-x86_64-unknown-linux-musl/extra-link"
-tar -C "$WORK/sym-tar" -czf "$DIST_SYM_ARCH/hgy-v0.1.11-x86_64-unknown-linux-musl.tar.gz" "hgy-v0.1.11-x86_64-unknown-linux-musl"
-sym_arch_sha="$(sha384_hex "$DIST_SYM_ARCH/hgy-v0.1.11-x86_64-unknown-linux-musl.tar.gz")"
-sym_bin_sha="$(sha384_hex "$WORK/sym-tar/hgy-v0.1.11-x86_64-unknown-linux-musl/hgy")"
-cat > "$DIST_SYM_ARCH/hgy-v0.1.11-x86_64-unknown-linux-musl.open-receipt.json" <<EOF
+mkdir -p "$DIST_SYM_ARCH" "$WORK/sym-tar/hgy-v0.1.18-x86_64-unknown-linux-musl"
+printf 'bin\n' > "$WORK/sym-tar/hgy-v0.1.18-x86_64-unknown-linux-musl/hgy"
+ln -s hgy "$WORK/sym-tar/hgy-v0.1.18-x86_64-unknown-linux-musl/extra-link"
+tar -C "$WORK/sym-tar" -czf "$DIST_SYM_ARCH/hgy-v0.1.18-x86_64-unknown-linux-musl.tar.gz" "hgy-v0.1.18-x86_64-unknown-linux-musl"
+sym_arch_sha="$(sha384_hex "$DIST_SYM_ARCH/hgy-v0.1.18-x86_64-unknown-linux-musl.tar.gz")"
+sym_bin_sha="$(sha384_hex "$WORK/sym-tar/hgy-v0.1.18-x86_64-unknown-linux-musl/hgy")"
+cat > "$DIST_SYM_ARCH/hgy-v0.1.18-x86_64-unknown-linux-musl.open-receipt.json" <<EOF
 {
-  "archive_name": "hgy-v0.1.11-x86_64-unknown-linux-musl.tar.gz",
+  "archive_name": "hgy-v0.1.18-x86_64-unknown-linux-musl.tar.gz",
   "archive_sha384": "$sym_arch_sha",
   "binary_pass1_sha384": "$sym_bin_sha",
   "binary_pass2_sha384": "$sym_bin_sha",
   "builder_image": "hg-builder@sha256:4abbf3d50be8fea53ffa476f84a21633feda95d6022476643983ee4260cd7267",
   "cargo_lock_sha256": "$expected_lock_sha256",
   "clean_source_verified": true,
-  "open_commit": "$COMMIT_0111",
+  "open_commit": "$COMMIT_0118",
   "reproducible_two_build_verified": true,
   "rust_toolchain": "$TOOLCHAIN_REL",
   "source_date_epoch": 1700000123,
   "target": "x86_64-unknown-linux-musl",
-  "version": "v0.1.11"
+  "version": "v0.1.18"
 }
 EOF
 rc=0
@@ -420,25 +408,25 @@ assert_contains "5d: extra member archive refusal names member allowlist check" 
 
 # 5c2-5d2: Archive whose ONLY member path is allowed (`.../hgy`), except `hgy` itself is a symlink.
 DIST_SYM_ONLY="$WORK/dist-sym-only"
-mkdir -p "$DIST_SYM_ONLY" "$WORK/sym-only/hgy-v0.1.11-x86_64-unknown-linux-musl"
-ln -s /bin/sh "$WORK/sym-only/hgy-v0.1.11-x86_64-unknown-linux-musl/hgy"
-tar -C "$WORK/sym-only" -czf "$DIST_SYM_ONLY/hgy-v0.1.11-x86_64-unknown-linux-musl.tar.gz" "hgy-v0.1.11-x86_64-unknown-linux-musl/hgy"
-sym_only_arch_sha="$(sha384_hex "$DIST_SYM_ONLY/hgy-v0.1.11-x86_64-unknown-linux-musl.tar.gz")"
-cat > "$DIST_SYM_ONLY/hgy-v0.1.11-x86_64-unknown-linux-musl.open-receipt.json" <<EOF
+mkdir -p "$DIST_SYM_ONLY" "$WORK/sym-only/hgy-v0.1.18-x86_64-unknown-linux-musl"
+ln -s /bin/sh "$WORK/sym-only/hgy-v0.1.18-x86_64-unknown-linux-musl/hgy"
+tar -C "$WORK/sym-only" -czf "$DIST_SYM_ONLY/hgy-v0.1.18-x86_64-unknown-linux-musl.tar.gz" "hgy-v0.1.18-x86_64-unknown-linux-musl/hgy"
+sym_only_arch_sha="$(sha384_hex "$DIST_SYM_ONLY/hgy-v0.1.18-x86_64-unknown-linux-musl.tar.gz")"
+cat > "$DIST_SYM_ONLY/hgy-v0.1.18-x86_64-unknown-linux-musl.open-receipt.json" <<EOF
 {
-  "archive_name": "hgy-v0.1.11-x86_64-unknown-linux-musl.tar.gz",
+  "archive_name": "hgy-v0.1.18-x86_64-unknown-linux-musl.tar.gz",
   "archive_sha384": "$sym_only_arch_sha",
   "binary_pass1_sha384": "$sym_bin_sha",
   "binary_pass2_sha384": "$sym_bin_sha",
   "builder_image": "hg-builder@sha256:4abbf3d50be8fea53ffa476f84a21633feda95d6022476643983ee4260cd7267",
   "cargo_lock_sha256": "$expected_lock_sha256",
   "clean_source_verified": true,
-  "open_commit": "$COMMIT_0111",
+  "open_commit": "$COMMIT_0118",
   "reproducible_two_build_verified": true,
   "rust_toolchain": "$TOOLCHAIN_REL",
   "source_date_epoch": 1700000123,
   "target": "x86_64-unknown-linux-musl",
-  "version": "v0.1.11"
+  "version": "v0.1.18"
 }
 EOF
 rc=0
@@ -450,7 +438,7 @@ assert_contains "5d2: symlinked hgy archive refusal names symlinks/hardlinks" "$
 DIST_LOCK="$WORK/dist-lock-mismatch"
 PATH="$TEST_PATH" MOCK_DOCKER_LOG="$WORK/docker-lock.log" SOURCE_DATE_EPOCH="1700000123" \
     "$TEST_SH" "$REPO/scripts/release-build.sh" --container --targets x86_64-unknown-linux-musl --out-dir "$DIST_LOCK" >/dev/null
-receipt_lock="$DIST_LOCK/hgy-v0.1.11-x86_64-unknown-linux-musl.open-receipt.json"
+receipt_lock="$DIST_LOCK/hgy-v0.1.18-x86_64-unknown-linux-musl.open-receipt.json"
 awk '
     /"cargo_lock_sha256":/ { print "  \"cargo_lock_sha256\": \"0000000000000000000000000000000000000000000000000000000000000000\","; next }
     { print }
