@@ -247,7 +247,8 @@
         "edit_amount_with_empty_criteria_signs_the_same_bytes_as_none",
         "create_criteria_with_spaces_is_signed_as_sent",
         "clarify_note_with_spaces_is_signed_as_sent",
-        "settle_payment_proof_with_spaces_is_signed_as_sent"
+        "settle_payment_proof_with_spaces_is_signed_as_sent",
+        "settle_uppercase_recipient_agent_id_signed_as_sent"
       ],
       "file": "bba-bounty-v1.json",
       "key": "device",
@@ -339,7 +340,8 @@
         "complaint_with_disclosure",
         "complaint_without_disclosure",
         "summary_and_trimmed_salt_with_spaces",
-        "empty_disclosure_salt_signs_the_same_bytes_as_none"
+        "empty_disclosure_salt_signs_the_same_bytes_as_none",
+        "blank_reply_id_signs_the_same_bytes_as_none"
       ],
       "file": "bba-bounty-complaint-v2.json",
       "key": "device",
@@ -1519,7 +1521,9 @@
       "cases": [
         "discovery_without_proof",
         "submit_with_proof",
-        "hex_digests_with_spaces_are_trimmed"
+        "hex_digests_with_spaces_are_trimmed",
+        "absent_proof_signs_the_same_bytes_as_empty",
+        "payment_proof_with_spaces_is_trimmed"
       ],
       "file": "bba-item-buy-v2.json",
       "key": "device",
@@ -1566,7 +1570,9 @@
     {
       "cases": [
         "refund_quote_without_proof",
-        "refund_with_proof"
+        "refund_with_proof",
+        "absent_proof_signs_the_same_bytes_as_empty",
+        "payment_proof_with_spaces_is_trimmed"
       ],
       "file": "bba-item-refund-v2.json",
       "key": "device",
