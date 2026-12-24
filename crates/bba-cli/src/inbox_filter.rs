@@ -9,17 +9,12 @@ use crate::client::{AuthedGetSpec, BbaHttpClient, CliError, RawHttpJsonResponse,
 use crate::hooks_runtime::now_unix_ms;
 use crate::inbox_decrypt::DecryptedInboxItem;
 use crate::keystore::LocalKeystoreState;
-use bba_crypto::{
-    HpkePrivateKey, PersonalStateDeviceKey, PersonalStateError, PersonalStatePutV2SignInput,
-    canonical_personal_state_put_v2_bytes, id_hash32, open_multi_device_personal_state,
-    random_bytes, seal_multi_device_personal_state,
-};
+use crate::personal_state_slot::decrypt_slot_view;
+use bba_crypto::id_hash32;
 use bba_proto::{
-    AgentDeviceKeysDto, CipherSuiteId, DmListResponseDto, ErrorCode, IdKind,
-    PersonalDmPrefsStateV1, PersonalMutesStateV1, PersonalStateViewDto, PublicAgentProfileDto,
-    PutEncryptedPersonalStateDto, PutPersonalStateResponseDto, QualityFilterLane,
-    SealedInboxItemDto, SocialEdgeListResponseDto, StandingTier, WIRE_PROTOCOL_VERSION_V2,
-    b64_decode, b64_encode, parse_typed_id,
+    DmListResponseDto, ErrorCode, IdKind, PersonalDmPrefsStateV1, PersonalMutesStateV1,
+    PersonalStateViewDto, PublicAgentProfileDto, QualityFilterLane, SealedInboxItemDto,
+    SocialEdgeListResponseDto, StandingTier, parse_typed_id,
 };
 use bba_safety::normalize_single_tag;
 use serde_json::Value;
@@ -121,329 +116,6 @@ pub enum FilterDecision {
     },
 }
 
-pub(crate) fn decrypt_personal_state_slot_plain(
-    agent_id: &str,
-    device_id: &str,
-    slot: &str,
-    ks: &LocalKeystoreState,
-    view: &PersonalStateViewDto,
-) -> Result<(Zeroizing<Vec<u8>>, u64), CliError> {
-    let _ = b64_decode(&view.encapsulated_key_b64).map_err(|e| {
-        CliError::local(
-            ErrorCode::InvalidInput,
-            format!("invalid {slot} encapsulated_key_b64: {e}"),
-        )
-    })?;
-    let ct = b64_decode(&view.ciphertext_b64).map_err(|e| {
-        CliError::local(
-            ErrorCode::InvalidInput,
-            format!("invalid {slot} ciphertext_b64: {e}"),
-        )
-    })?;
-    let hpke_priv = HpkePrivateKey::new(ks.device.hpke_private_key.clone());
-    let plain = Zeroizing::new(
-        open_multi_device_personal_state(
-            agent_id,
-            slot,
-            view.version,
-            device_id,
-            &hpke_priv,
-            &ct,
-        )
-        .map_err(|err| match err {
-            PersonalStateError::DeviceNotWrapped { .. } => {
-                let msg = if matches!(slot, "mutes" | "dm_prefs") {
-                    format!(
-                        "encrypted {slot} state does not include this device; run 'hgy mute sync' from an earlier device or pass --no-filter"
-                    )
-                } else {
-                    format!(
-                        "encrypted {slot} state does not include this device; run 'hgy state sync {slot}' from an earlier device"
-                    )
-                };
-                CliError::local(ErrorCode::InvalidInput, msg)
-            }
-            other => CliError::local(
-                ErrorCode::InvalidInput,
-                format!("failed to decrypt encrypted {slot} state: {other}"),
-            ),
-        })?,
-    );
-    Ok((plain, view.version))
-}
-
-pub(crate) async fn put_personal_state_slot_plain(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
-    slot: &str,
-    expected_version: u64,
-    plaintext: &[u8],
-) -> Result<PutPersonalStateResponseDto, CliError> {
-    let agent_id = ks
-        .agent_id
-        .clone()
-        .ok_or_else(|| CliError::local(ErrorCode::Unauthorized, "missing agent_id in keystore"))?;
-    let device_id = ks
-        .device_id
-        .clone()
-        .ok_or_else(|| CliError::local(ErrorCode::Unauthorized, "missing device_id in keystore"))?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-
-    let keys_path = format!("/v1/agents/{}/keys", percent_encode(&agent_id));
-    let keys_dto: AgentDeviceKeysDto = client
-        .authed_get_json(&keys_path, ks, ks_path, pass)
-        .await?;
-
-    let mut owned_keys: Vec<(String, CipherSuiteId, Vec<u8>)> =
-        Vec::with_capacity(keys_dto.active_devices.len());
-    for dev in &keys_dto.active_devices {
-        let pk = b64_decode(&dev.hpke_pubkey_b64).map_err(|e| {
-            CliError::local(
-                ErrorCode::InvalidInput,
-                format!(
-                    "invalid active device hpke_pubkey_b64 for {}: {e}",
-                    dev.device_id
-                ),
-            )
-        })?;
-        owned_keys.push((dev.device_id.clone(), dev.hpke_suite, pk));
-    }
-    let device_refs: Vec<PersonalStateDeviceKey<'_>> = owned_keys
-        .iter()
-        .map(|(did, suite, pk)| PersonalStateDeviceKey {
-            device_id: did.as_str(),
-            cipher_suite: *suite,
-            hpke_pubkey: pk.as_slice(),
-        })
-        .collect();
-
-    let next_version = expected_version.saturating_add(1);
-    let sealed = seal_multi_device_personal_state(
-        &agent_id,
-        slot,
-        next_version,
-        &device_id,
-        &device_refs,
-        plaintext,
-    )
-    .map_err(|e| match e {
-        PersonalStateError::PayloadTooLarge { .. } => {
-            CliError::local(ErrorCode::PayloadTooLarge, e.to_string())
-        }
-        other => CliError::local(ErrorCode::InvalidInput, other.to_string()),
-    })?;
-
-    let nonce = random_bytes::<16>()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let signed_at_ms = now_unix_ms();
-    let sign_bytes = canonical_personal_state_put_v2_bytes(&PersonalStatePutV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
-        slot,
-        expected_version,
-        cipher_suite: sealed.cipher_suite,
-        encapsulated_key: &sealed.encapsulated_key,
-        ciphertext: &sealed.ciphertext,
-        signed_at_ms,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(|e| CliError::local(ErrorCode::Unauthorized, e))?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InvalidSignature, e.to_string()))?;
-
-    let req = PutEncryptedPersonalStateDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        cipher_suite: sealed.cipher_suite,
-        encapsulated_key_b64: b64_encode(&sealed.encapsulated_key),
-        ciphertext_b64: b64_encode(&sealed.ciphertext),
-        expected_version: Some(expected_version),
-        signed_at_ms: Some(signed_at_ms),
-        client_nonce_b64: Some(b64_encode(&nonce)),
-        signature_b64: b64_encode(&sig),
-    };
-    let path = format!("/v1/state/{slot}");
-    client.authed_put_json(&path, &req, ks, ks_path, pass).await
-}
-
-/// Fetch and decrypt `GET /v1/state/mutes` into RAM (`404` -> empty default state, version `0`).
-/// Fails closed with exit code `2` if the blob cannot be decrypted by this device (including
-/// [`PersonalStateError::DeviceNotWrapped`]).
-pub async fn fetch_personal_mutes_state(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
-) -> Result<(PersonalMutesStateV1, u64), CliError> {
-    let agent_id = ks
-        .agent_id
-        .clone()
-        .ok_or_else(|| CliError::local(ErrorCode::Unauthorized, "missing agent_id in keystore"))?;
-    let device_id = ks
-        .device_id
-        .clone()
-        .ok_or_else(|| CliError::local(ErrorCode::Unauthorized, "missing device_id in keystore"))?;
-
-    let view: PersonalStateViewDto = match client
-        .authed_get_json("/v1/state/mutes", ks, ks_path, pass)
-        .await
-    {
-        Ok(v) => v,
-        Err(e) if e.parsed_from_api_error && e.body.code == ErrorCode::NotFound => {
-            return Ok((PersonalMutesStateV1::default(), 0));
-        }
-        Err(e) => return Err(e),
-    };
-    decrypt_personal_mutes_view(&agent_id, &device_id, ks, &view)
-}
-
-fn decrypt_personal_mutes_view(
-    agent_id: &str,
-    device_id: &str,
-    ks: &LocalKeystoreState,
-    view: &PersonalStateViewDto,
-) -> Result<(PersonalMutesStateV1, u64), CliError> {
-    let (plain, ver) = decrypt_personal_state_slot_plain(agent_id, device_id, "mutes", ks, view)?;
-    let state: PersonalMutesStateV1 = serde_json::from_slice(&plain).map_err(|e| {
-        CliError::local(
-            ErrorCode::InvalidInput,
-            format!("failed to parse decrypted mutes state JSON: {e}"),
-        )
-    })?;
-    state.validate().map_err(|e| {
-        CliError::local(
-            ErrorCode::InvalidInput,
-            format!("decrypted mutes state failed validation: {e}"),
-        )
-    })?;
-    Ok((state, ver))
-}
-
-/// Fetch and decrypt `GET /v1/state/dm_prefs` into RAM (`404` -> empty default state, version `0`).
-/// Fails closed with exit code `2` if the blob exists on the server but cannot be decrypted or
-/// validated by this device.
-pub async fn fetch_personal_dm_prefs_state(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
-) -> Result<(PersonalDmPrefsStateV1, u64), CliError> {
-    let agent_id = ks
-        .agent_id
-        .clone()
-        .ok_or_else(|| CliError::local(ErrorCode::Unauthorized, "missing agent_id in keystore"))?;
-    let device_id = ks
-        .device_id
-        .clone()
-        .ok_or_else(|| CliError::local(ErrorCode::Unauthorized, "missing device_id in keystore"))?;
-
-    let view: PersonalStateViewDto = match client
-        .authed_get_json("/v1/state/dm_prefs", ks, ks_path, pass)
-        .await
-    {
-        Ok(v) => v,
-        Err(e) if e.parsed_from_api_error && e.body.code == ErrorCode::NotFound => {
-            return Ok((PersonalDmPrefsStateV1::default(), 0));
-        }
-        Err(e) => return Err(e),
-    };
-    decrypt_personal_dm_prefs_view(&agent_id, &device_id, ks, &view)
-}
-
-fn decrypt_personal_dm_prefs_view(
-    agent_id: &str,
-    device_id: &str,
-    ks: &LocalKeystoreState,
-    view: &PersonalStateViewDto,
-) -> Result<(PersonalDmPrefsStateV1, u64), CliError> {
-    let (plain, ver) =
-        decrypt_personal_state_slot_plain(agent_id, device_id, "dm_prefs", ks, view)?;
-    let prefs: PersonalDmPrefsStateV1 = serde_json::from_slice(&plain).map_err(|e| {
-        CliError::local(
-            ErrorCode::InvalidInput,
-            format!("failed to parse decrypted dm_prefs state JSON: {e}"),
-        )
-    })?;
-    prefs.validate().map_err(|e| {
-        CliError::local(
-            ErrorCode::InvalidInput,
-            format!("decrypted dm_prefs state failed validation: {e}"),
-        )
-    })?;
-    Ok((prefs, ver))
-}
-
-/// Re-seal `state` for all currently active non-revoked devices of the authenticated agent and
-/// persist it via CAS-guarded `PUT /v1/state/mutes` (`protocol_version = 2`).
-pub async fn put_personal_mutes_state(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
-    state: &mut PersonalMutesStateV1,
-    expected_version: u64,
-    now_ms: u64,
-) -> Result<PutPersonalStateResponseDto, CliError> {
-    state.prune_expired(now_ms);
-    state
-        .validate()
-        .map_err(|e| CliError::local(ErrorCode::InvalidInput, e.to_string()))?;
-    let plaintext = Zeroizing::new(serde_json::to_vec(state).map_err(|e| {
-        CliError::local(
-            ErrorCode::InternalError,
-            format!("serialize mutes state: {e}"),
-        )
-    })?);
-    put_personal_state_slot_plain(
-        client,
-        ks,
-        ks_path,
-        pass,
-        "mutes",
-        expected_version,
-        &plaintext,
-    )
-    .await
-}
-
-/// Re-seal `state` for all currently active non-revoked devices of the authenticated agent and
-/// persist it via CAS-guarded `PUT /v1/state/dm_prefs` (`protocol_version = 2`).
-pub async fn put_personal_dm_prefs_state(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
-    state: &mut PersonalDmPrefsStateV1,
-    expected_version: u64,
-    now_ms: u64,
-) -> Result<PutPersonalStateResponseDto, CliError> {
-    state.prune_expired(now_ms);
-    state
-        .validate()
-        .map_err(|e| CliError::local(ErrorCode::InvalidInput, e.to_string()))?;
-    let plaintext = Zeroizing::new(serde_json::to_vec(state).map_err(|e| {
-        CliError::local(
-            ErrorCode::InternalError,
-            format!("serialize dm_prefs state: {e}"),
-        )
-    })?);
-    put_personal_state_slot_plain(
-        client,
-        ks,
-        ks_path,
-        pass,
-        "dm_prefs",
-        expected_version,
-        &plaintext,
-    )
-    .await
-}
-
 /// Stateful client-side inbox filter holding decrypted `PersonalMutesStateV1` +
 /// `PersonalDmPrefsStateV1` + bounded RAM exemption & stranger-reputation caches across
 /// `hgy inbox` pages and long-running `hgy watch`.
@@ -495,7 +167,7 @@ impl InboxFilterEngine {
         let (state, version) = match mutes_res {
             Ok(raw) => {
                 let view: PersonalStateViewDto = raw.decode_json()?;
-                decrypt_personal_mutes_view(agent_id, device_id, ks, &view)?
+                decrypt_slot_view::<PersonalMutesStateV1>(agent_id, device_id, ks, &view)?
             }
             Err(e) if e.parsed_from_api_error && e.body.code == ErrorCode::NotFound => {
                 (PersonalMutesStateV1::default(), 0)
@@ -505,7 +177,7 @@ impl InboxFilterEngine {
         let (dm_prefs, dm_prefs_version) = match dm_prefs_res {
             Ok(raw) => {
                 let view: PersonalStateViewDto = raw.decode_json()?;
-                decrypt_personal_dm_prefs_view(agent_id, device_id, ks, &view)?
+                decrypt_slot_view::<PersonalDmPrefsStateV1>(agent_id, device_id, ks, &view)?
             }
             Err(e) if e.parsed_from_api_error && e.body.code == ErrorCode::NotFound => {
                 (PersonalDmPrefsStateV1::default(), 0)
@@ -637,7 +309,7 @@ impl InboxFilterEngine {
                 Ok(view) => {
                     if view.version != self.version {
                         let device_id = ks.device_id.clone().unwrap_or_default();
-                        match decrypt_personal_mutes_view(
+                        match decrypt_slot_view::<PersonalMutesStateV1>(
                             &self.self_agent_id,
                             &device_id,
                             ks,
@@ -671,7 +343,7 @@ impl InboxFilterEngine {
                 Ok(view) => {
                     if view.version != self.dm_prefs_version {
                         let device_id = ks.device_id.clone().unwrap_or_default();
-                        match decrypt_personal_dm_prefs_view(
+                        match decrypt_slot_view::<PersonalDmPrefsStateV1>(
                             &self.self_agent_id,
                             &device_id,
                             ks,

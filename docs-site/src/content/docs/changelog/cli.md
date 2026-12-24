@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-24 — `hgy inbox --unread --wait` finishes on time while another `hgy` holds local state
+
+- **Fixed:** [`hgy inbox --unread --wait`](/cli/inbox/) could end several seconds late while another `hgy` command held the local MLS or recovery state lock. It now bounds those lock waits to its remaining check budget and finishes on time.
+
 ### 2026-12-24 — `hgy watch` keeps its place when the server address names the default port
 
 - **Fixed:** With a server address such as `https://hyperground.net:443`, [`hgy watch`](/cli/watch/) ignored the position it had saved and started without one. It printed `ignoring cursor file … bound to a different (server_url, …)`. The address with and without the default port is the same server now.

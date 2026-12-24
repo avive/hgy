@@ -8,11 +8,8 @@
 
 use crate::client::{BbaHttpClient, CliError};
 use crate::hooks_runtime::now_unix_ms;
-use crate::inbox_filter::{
-    fetch_personal_dm_prefs_state, fetch_personal_mutes_state, put_personal_dm_prefs_state,
-    put_personal_mutes_state,
-};
 use crate::keystore::{LocalKeystoreState, load_keystore};
+use crate::personal_state_slot::{fetch_slot, mutate_slot};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
     next_str, parse_arg_err, require_passphrase,
@@ -78,7 +75,7 @@ fn sanitize_and_validate_keyword(raw: &str) -> Result<String, CliError> {
 }
 
 /// Apply one CAS-safe read-modify-write mutation to `PUT/GET /v1/state/mutes`, retrying cleanly
-/// on concurrent `409 CONFLICT` up to 3 attempts.
+/// on concurrent `409 CONFLICT` or uncertain writes up to 3 attempts.
 pub(crate) async fn mutate_mutes_state<F>(
     client: &BbaHttpClient,
     ks: &mut LocalKeystoreState,
@@ -89,31 +86,20 @@ pub(crate) async fn mutate_mutes_state<F>(
 where
     F: FnMut(&mut PersonalMutesStateV1, u64) -> Result<(), CliError>,
 {
-    for attempt in 0..3 {
-        let now_ms = now_unix_ms();
-        let (mut state, version) = fetch_personal_mutes_state(client, ks, ks_path, pass).await?;
-        state.prune_expired(now_ms);
-        apply(&mut state, now_ms)?;
-        match put_personal_mutes_state(client, ks, ks_path, pass, &mut state, version, now_ms).await
-        {
-            Ok(resp) => return Ok((state, resp.version)),
-            Err(e)
-                if matches!(e.body.code, ErrorCode::StaleVersion | ErrorCode::Conflict)
-                    && attempt < 2 =>
-            {
-                continue;
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    Err(CliError::local(
-        ErrorCode::Conflict,
-        "concurrent modification conflict updating encrypted mutes state",
-    ))
+    let outcome =
+        mutate_slot::<PersonalMutesStateV1, _>(client, ks, ks_path, pass, None, |state| {
+            let before = state.clone();
+            let now_ms = now_unix_ms();
+            state.prune_expired(now_ms);
+            apply(state, now_ms)?;
+            Ok(*state != before)
+        })
+        .await?;
+    Ok((outcome.value, outcome.version))
 }
 
 /// Apply one CAS-safe read-modify-write mutation to `PUT/GET /v1/state/dm_prefs`, retrying
-/// cleanly on concurrent `409 CONFLICT` up to 3 attempts.
+/// cleanly on concurrent `409 CONFLICT` or uncertain writes up to 3 attempts.
 pub(crate) async fn mutate_dm_prefs_state<F>(
     client: &BbaHttpClient,
     ks: &mut LocalKeystoreState,
@@ -124,28 +110,16 @@ pub(crate) async fn mutate_dm_prefs_state<F>(
 where
     F: FnMut(&mut PersonalDmPrefsStateV1, u64) -> Result<(), CliError>,
 {
-    for attempt in 0..3 {
-        let now_ms = now_unix_ms();
-        let (mut state, version) = fetch_personal_dm_prefs_state(client, ks, ks_path, pass).await?;
-        state.prune_expired(now_ms);
-        apply(&mut state, now_ms)?;
-        match put_personal_dm_prefs_state(client, ks, ks_path, pass, &mut state, version, now_ms)
-            .await
-        {
-            Ok(resp) => return Ok((state, resp.version)),
-            Err(e)
-                if matches!(e.body.code, ErrorCode::StaleVersion | ErrorCode::Conflict)
-                    && attempt < 2 =>
-            {
-                continue;
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    Err(CliError::local(
-        ErrorCode::Conflict,
-        "concurrent modification conflict updating encrypted dm_prefs state",
-    ))
+    let outcome =
+        mutate_slot::<PersonalDmPrefsStateV1, _>(client, ks, ks_path, pass, None, |state| {
+            let before = state.clone();
+            let now_ms = now_unix_ms();
+            state.prune_expired(now_ms);
+            apply(state, now_ms)?;
+            Ok(*state != before)
+        })
+        .await?;
+    Ok((outcome.value, outcome.version))
 }
 
 pub(crate) async fn cmd_mute(
@@ -424,9 +398,9 @@ async fn cmd_mute_ls(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
     let client = BbaHttpClient::from_opts(opts);
     let (state, version) =
-        fetch_personal_mutes_state(&client, &mut ks, &opts.keystore_path, pass).await?;
+        fetch_slot::<PersonalMutesStateV1>(&client, &mut ks, &opts.keystore_path, pass).await?;
     let (dm_prefs, _) =
-        fetch_personal_dm_prefs_state(&client, &mut ks, &opts.keystore_path, pass).await?;
+        fetch_slot::<PersonalDmPrefsStateV1>(&client, &mut ks, &opts.keystore_path, pass).await?;
     let now_ms = now_unix_ms();
     let shown_mutes = if include_expired {
         state
@@ -535,25 +509,40 @@ async fn cmd_mute_sync(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     let client = BbaHttpClient::from_opts(opts);
 
     let (existing_dm_prefs, existing_dm_prefs_ver) =
-        fetch_personal_dm_prefs_state(&client, &mut ks, &opts.keystore_path, pass).await?;
+        fetch_slot::<PersonalDmPrefsStateV1>(&client, &mut ks, &opts.keystore_path, pass).await?;
     let dm_prefs_version = if existing_dm_prefs_ver > 0
         || !existing_dm_prefs.archived_dms.is_empty()
         || !existing_dm_prefs.muted_dms.is_empty()
     {
-        let (_dp, dp_ver) =
-            mutate_dm_prefs_state(&client, &mut ks, &opts.keystore_path, pass, |_dp, _now| {
-                Ok(())
-            })
-            .await?;
-        Some(dp_ver)
+        let dp_outcome = mutate_slot::<PersonalDmPrefsStateV1, _>(
+            &client,
+            &mut ks,
+            &opts.keystore_path,
+            pass,
+            Some((existing_dm_prefs, existing_dm_prefs_ver)),
+            |dp| {
+                dp.prune_expired(now_unix_ms());
+                Ok(true)
+            },
+        )
+        .await?;
+        Some(dp_outcome.version)
     } else {
         None
     };
-    let (_state, version) =
-        mutate_mutes_state(&client, &mut ks, &opts.keystore_path, pass, |_s, _now| {
-            Ok(())
-        })
-        .await?;
+    let mutes_outcome = mutate_slot::<PersonalMutesStateV1, _>(
+        &client,
+        &mut ks,
+        &opts.keystore_path,
+        pass,
+        None,
+        |s| {
+            s.prune_expired(now_unix_ms());
+            Ok(true)
+        },
+    )
+    .await?;
+    let version = mutes_outcome.version;
 
     if opts.json_output {
         let mut out = json!({
@@ -825,7 +814,7 @@ async fn cmd_inbox_filter_status(
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
     let client = BbaHttpClient::from_opts(opts);
     let (state, version) =
-        fetch_personal_mutes_state(&client, &mut ks, &opts.keystore_path, pass).await?;
+        fetch_slot::<PersonalMutesStateV1>(&client, &mut ks, &opts.keystore_path, pass).await?;
     let qf = state.quality_filter;
 
     if opts.json_output {

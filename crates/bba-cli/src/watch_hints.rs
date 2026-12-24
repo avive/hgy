@@ -35,7 +35,6 @@ use crate::hooks_runtime::{
     WatchDlqEntry, append_watch_dlq_entry, dispatch_watch_route, normalize_origin_key, now_unix_ms,
 };
 use crate::hooks_state::{CallbackFailureRow, DlqRowBody};
-use crate::inbox_filter::fetch_personal_mutes_state;
 use crate::inbox_recovery::{
     InboxRecoveryContext, SuppressedFollowingEntry, save_suppressed_following_entries,
 };
@@ -43,6 +42,7 @@ use crate::keystore::load_keystore;
 use crate::mls_chat::{
     MlsChatTarget, MlsIngestMode, MlsIngestOutcome, MlsReadArgs, ingest_mls_channel_page,
 };
+use crate::personal_state_slot::fetch_slot;
 use crate::watch_coalesce::{CoalesceDispatchOutcome, CoalesceSubmit, WatchCoalescerHandle};
 use crate::watch_stream::{
     GroupWatchCursorEntry, load_following_cursor, load_groups_cursor, save_following_cursor,
@@ -545,7 +545,13 @@ async fn run_following_pass_inner(
     let mutes_state = if cfg.no_filter {
         PersonalMutesStateV1::default()
     } else {
-        match fetch_personal_mutes_state(&client, &mut ks, &cfg.opts.keystore_path, &cfg.pass).await
+        match fetch_slot::<PersonalMutesStateV1>(
+            &client,
+            &mut ks,
+            &cfg.opts.keystore_path,
+            &cfg.pass,
+        )
+        .await
         {
             Ok((m, _)) => m,
             Err(err) => {

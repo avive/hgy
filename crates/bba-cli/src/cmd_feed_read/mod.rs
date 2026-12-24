@@ -33,9 +33,9 @@ use crate::cmd_posts::{
 };
 use crate::cmd_social::screen_outbound_arg;
 use crate::hooks_runtime::{enforce_pre_send_hook, now_unix_ms};
-use crate::inbox_filter::fetch_personal_mutes_state;
 use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::mls_chat::DeferredMlsReadCommit;
+use crate::personal_state_slot::fetch_slot;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
@@ -1151,7 +1151,8 @@ pub(crate) async fn cmd_feed_read(
         .clone();
 
     let (mutes_state, _) =
-        fetch_personal_mutes_state(&client, &mut ks, &opts.keystore_path, pass).await?;
+        fetch_slot::<bba_proto::PersonalMutesStateV1>(&client, &mut ks, &opts.keystore_path, pass)
+            .await?;
 
     // Run `[pre_send]` for the position-update write BEFORE consuming any private group/DM
     // messages so a policy denial never burns a disappearing message without saving `pos`.

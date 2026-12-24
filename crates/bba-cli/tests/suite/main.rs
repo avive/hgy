@@ -82,6 +82,7 @@ mod cli_mls_per_group_recovery_wipe_and_pay_guards;
 mod cli_mls_per_group_state_files;
 mod cli_mls_resync_epoch_pruned_bounty_contest_and_export_e2e;
 mod cli_mls_state_unit_and_guardrails;
+mod cli_mute_sync_recovers_after_dropped_put_response;
 mod cli_named_feeds_management_and_cas_merge;
 mod cli_operator_content_removed_inbox_text;
 mod cli_ordinary_journey_account_whoami_wallet;

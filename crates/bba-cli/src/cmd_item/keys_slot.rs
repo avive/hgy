@@ -8,17 +8,19 @@ use crate::cmd_item::staging::{
     fresh_item_nonce, hex_decode_exact, hex_encode_lower, load_items_staging, save_items_staging,
 };
 use crate::hooks_runtime::now_unix_ms;
-use crate::inbox_filter::{decrypt_personal_state_slot_plain, put_personal_state_slot_plain};
 use crate::keystore::LocalKeystoreState;
 use crate::mls_state::resolve_mls_state_path;
+use crate::personal_state_slot::{
+    PersonalStateSlot, fetch_slot, json_decode_location, mutate_slot, put_slot,
+};
 use crate::{GlobalOpts, keystore_err};
 use bba_crypto::{
     ITEM_KEY_BYTES, ItemReceivedV2SignInput, canonical_item_received_v2_bytes, item_key_commitment,
 };
 use bba_proto::{
     CipherSuiteId, ErrorCode, IdKind, ItemDto, ItemListResponseDto, ItemReceivedRequestDto,
-    ItemReceivedResponseDto, ItemState, OwedDeliveriesResponseDto, PersonalStateViewDto,
-    WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, parse_typed_id,
+    ItemReceivedResponseDto, ItemState, OwedDeliveriesResponseDto, WIRE_PROTOCOL_VERSION_V2,
+    b64_decode, b64_encode, parse_typed_id,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -48,6 +50,44 @@ pub(crate) struct ItemKeySlotEntry {
 
 pub(crate) type ItemKeysSlotMap = BTreeMap<String, ItemKeySlotEntry>;
 
+impl PersonalStateSlot for ItemKeysSlotMap {
+    const SLOT: &'static str = ITEM_KEYS_SLOT;
+    const MAX_CAS_ATTEMPTS: usize = MAX_ITEM_KEYS_CAS_ATTEMPTS;
+
+    fn empty() -> Self {
+        BTreeMap::new()
+    }
+
+    fn decode(plain: &[u8]) -> Result<Self, CliError> {
+        serde_json::from_slice(plain).map_err(|e| {
+            CliError::local(
+                ErrorCode::Conflict,
+                format!(
+                    "encrypted `item_keys` slot is not a valid item-keys JSON map ({})",
+                    json_decode_location(&e)
+                ),
+            )
+        })
+    }
+
+    fn encode(&self) -> Result<Zeroizing<Vec<u8>>, CliError> {
+        let bytes = serde_json::to_vec(self).map_err(|e| {
+            CliError::local(
+                ErrorCode::InternalError,
+                format!("encode item_keys slot JSON: {e}"),
+            )
+        })?;
+        Ok(Zeroizing::new(bytes))
+    }
+
+    fn conflict_exhausted_error() -> CliError {
+        CliError::local(
+            ErrorCode::Conflict,
+            "failed updating `item_keys` slot after 3 CAS attempts",
+        )
+    }
+}
+
 /// Fetch and decrypt `GET /v1/state/item_keys`, returning an empty map and version `0` on `404`.
 pub(crate) async fn fetch_item_keys_slot(
     client: &BbaHttpClient,
@@ -55,39 +95,7 @@ pub(crate) async fn fetch_item_keys_slot(
     ks_path: &Path,
     pass: &[u8],
 ) -> Result<(ItemKeysSlotMap, u64), CliError> {
-    let agent_id = ks
-        .agent_id
-        .clone()
-        .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let device_id = ks
-        .device_id
-        .clone()
-        .ok_or_else(|| keystore_err("missing device_id in keystore"))?;
-    match client
-        .authed_get_json::<PersonalStateViewDto>("/v1/state/item_keys", ks, ks_path, pass)
-        .await
-    {
-        Ok(view) => {
-            let (plain, version) = decrypt_personal_state_slot_plain(
-                &agent_id,
-                &device_id,
-                ITEM_KEYS_SLOT,
-                ks,
-                &view,
-            )?;
-            let map: ItemKeysSlotMap = serde_json::from_slice(&plain).map_err(|e| {
-                CliError::local(
-                    ErrorCode::Conflict,
-                    format!("encrypted `item_keys` slot is not a valid item-keys JSON map: {e}"),
-                )
-            })?;
-            Ok((map, version))
-        }
-        Err(err) if err.parsed_from_api_error && err.body.code == ErrorCode::NotFound => {
-            Ok((BTreeMap::new(), 0))
-        }
-        Err(err) => Err(err),
-    }
+    fetch_slot::<ItemKeysSlotMap>(client, ks, ks_path, pass).await
 }
 
 /// Apply a deterministic mutation closure to the encrypted `item_keys` personal-state slot with
@@ -103,49 +111,10 @@ pub(crate) async fn commit_item_keys_mutation<F>(
 where
     F: FnMut(&mut ItemKeysSlotMap) -> bool,
 {
-    let mut last_err: Option<CliError> = None;
-    for attempt in 0..MAX_ITEM_KEYS_CAS_ATTEMPTS {
-        let (mut map, version) = fetch_item_keys_slot(client, ks, ks_path, pass).await?;
-        let changed = mutate(&mut map);
-        if !changed {
-            return Ok((false, version, map));
-        }
-        let plain = Zeroizing::new(serde_json::to_vec(&map).map_err(|e| {
-            CliError::local(
-                ErrorCode::InternalError,
-                format!("encode item_keys slot JSON: {e}"),
-            )
-        })?);
-        match put_personal_state_slot_plain(
-            client,
-            ks,
-            ks_path,
-            pass,
-            ITEM_KEYS_SLOT,
-            version,
-            &plain,
-        )
-        .await
-        {
-            Ok(resp) => return Ok((true, resp.version, map)),
-            Err(err) => {
-                let retryable = (err.parsed_from_api_error
-                    && matches!(err.body.code, ErrorCode::StaleVersion | ErrorCode::Conflict))
-                    || is_ambiguous_write_error(&err);
-                if retryable && attempt + 1 < MAX_ITEM_KEYS_CAS_ATTEMPTS {
-                    last_err = Some(err);
-                    continue;
-                }
-                return Err(err);
-            }
-        }
-    }
-    Err(last_err.unwrap_or_else(|| {
-        CliError::local(
-            ErrorCode::Conflict,
-            "failed updating `item_keys` slot after 3 CAS attempts",
-        )
-    }))
+    let outcome =
+        mutate_slot::<ItemKeysSlotMap, _>(client, ks, ks_path, pass, None, |map| Ok(mutate(map)))
+            .await?;
+    Ok((outcome.wrote, outcome.version, outcome.value))
 }
 
 /// Decode `K_item` (32 bytes) from an [`ItemKeySlotEntry`] and verify its SHA-384 key commitment
@@ -419,27 +388,10 @@ pub(crate) async fn prune_item_keys_slot(
             return Ok(0);
         }
 
-        let plain = Zeroizing::new(serde_json::to_vec(&map).map_err(|e| {
-            CliError::local(
-                ErrorCode::InternalError,
-                format!("encode item_keys slot JSON: {e}"),
-            )
-        })?);
-        match put_personal_state_slot_plain(
-            client,
-            ks,
-            &opts.keystore_path,
-            pass,
-            ITEM_KEYS_SLOT,
-            version,
-            &plain,
-        )
-        .await
-        {
+        match put_slot(client, ks, &opts.keystore_path, pass, &map, version).await {
             Ok(_) => return Ok(removed_count),
             Err(err) => {
-                let retryable = (err.parsed_from_api_error
-                    && matches!(err.body.code, ErrorCode::StaleVersion | ErrorCode::Conflict))
+                let retryable = ItemKeysSlotMap::is_retryable_cas_conflict(&err)
                     || is_ambiguous_write_error(&err);
                 if retryable && attempt + 1 < MAX_ITEM_KEYS_CAS_ATTEMPTS {
                     last_err = Some(err);

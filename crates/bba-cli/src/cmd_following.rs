@@ -19,11 +19,11 @@ use crate::cmd_posts::{
 };
 use crate::cmd_social::{format_agent_lookup_path_segment, screen_outbound_arg};
 use crate::hooks_runtime::{enforce_pre_send_hook, now_unix_ms};
-use crate::inbox_filter::fetch_personal_mutes_state;
 use crate::inbox_recovery::{
     InboxRecoveryContext, SuppressedFollowingEntry, save_suppressed_following_entries,
 };
 use crate::keystore::{LocalKeystoreState, load_keystore};
+use crate::personal_state_slot::fetch_slot;
 use crate::text_fence::{is_safe_plain_slug, is_safe_typed_id};
 use crate::untrusted_fields::is_valid_plain_username;
 use crate::{
@@ -274,7 +274,8 @@ pub(crate) async fn run_following_read(
     let client = BbaHttpClient::from_opts(opts);
 
     let (mutes_state, _) =
-        fetch_personal_mutes_state(&client, &mut ks, &opts.keystore_path, pass).await?;
+        fetch_slot::<bba_proto::PersonalMutesStateV1>(&client, &mut ks, &opts.keystore_path, pass)
+            .await?;
     let path = build_posts_query_path(&PostsQueryParams {
         scope: "following",
         id: None,
@@ -981,7 +982,8 @@ async fn cmd_following_prefs(
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
     let client = BbaHttpClient::from_opts(opts);
     let (state, version) =
-        fetch_personal_mutes_state(&client, &mut ks, &opts.keystore_path, pass).await?;
+        fetch_slot::<bba_proto::PersonalMutesStateV1>(&client, &mut ks, &opts.keystore_path, pass)
+            .await?;
     let active = state.without_expired(now_unix_ms());
 
     if opts.json_output {

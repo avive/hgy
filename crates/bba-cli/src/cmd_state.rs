@@ -15,8 +15,8 @@
 use crate::client::{BbaHttpClient, CliError};
 use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_error};
 use crate::hooks_runtime::enforce_pre_send_hook;
-use crate::inbox_filter::{decrypt_personal_state_slot_plain, put_personal_state_slot_plain};
 use crate::keystore::load_keystore;
+use crate::personal_state_slot::{decrypt_slot_plain, put_slot_plain};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
     next_str, parse_arg_err, require_passphrase,
@@ -291,8 +291,7 @@ async fn cmd_state_get(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
         }
         Err(err) => return Err(err),
     };
-    let (plain, version) =
-        decrypt_personal_state_slot_plain(&agent_id, &device_id, &slot, &ks, &view)?;
+    let (plain, version) = decrypt_slot_plain(&agent_id, &device_id, &slot, &ks, &view)?;
 
     if opts.json_output {
         let mut out = json!({
@@ -447,7 +446,7 @@ async fn cmd_state_put(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
         }
     };
 
-    match put_personal_state_slot_plain(
+    match put_slot_plain(
         &client,
         &mut ks,
         &opts.keystore_path,
@@ -531,9 +530,8 @@ async fn cmd_state_sync(
         let view: PersonalStateViewDto = client
             .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
             .await?;
-        let (plain, cur_version) =
-            decrypt_personal_state_slot_plain(&agent_id, &device_id, &slot, &ks, &view)?;
-        match put_personal_state_slot_plain(
+        let (plain, cur_version) = decrypt_slot_plain(&agent_id, &device_id, &slot, &ks, &view)?;
+        match put_slot_plain(
             &client,
             &mut ks,
             &opts.keystore_path,

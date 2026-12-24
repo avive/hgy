@@ -5,23 +5,23 @@
 //! Shared between `cmd_feed` (management commands and `mark-read`) and future `hgy feed read`.
 
 use crate::client::{BbaHttpClient, CliError, percent_encode};
-use crate::cmd_board_actions::is_ambiguous_write_error;
 use crate::cmd_social::screen_outbound_arg;
 use crate::hooks_runtime::enforce_pre_send_hook;
-use crate::inbox_filter::{decrypt_personal_state_slot_plain, put_personal_state_slot_plain};
 use crate::keystore::LocalKeystoreState;
 use crate::mls_state::LocalMlsStateV2;
-use crate::{bad_input, is_valid_board_slug, keystore_err};
+use crate::personal_state_slot::{PersonalStateSlot, fetch_slot, mutate_slot};
+use crate::{bad_input, is_valid_board_slug};
 use bba_crypto::random_bytes;
 use bba_proto::{
     BoardSummaryDto, CommunityViewDto, DmListResponseDto, ErrorCode, FeedMutationOp,
     FeedSourceKind, GroupAccessDto, IdKind, NamedFeedV1, NamedFeedsDocV1, NamedFeedsError,
-    NamedListViewDto, PersonalStateViewDto, PublicAgentProfileDto, ShareableFolderViewDto,
-    format_feed_hex_id, format_typed_id, is_valid_feed_name, parse_typed_id,
+    NamedListViewDto, PublicAgentProfileDto, ShareableFolderViewDto, format_feed_hex_id,
+    format_typed_id, is_valid_feed_name, parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp, validate_username_lookup_syntax};
 use serde_json::Value;
 use std::path::Path;
+use zeroize::Zeroizing;
 
 pub(crate) const FEEDS_SLOT: &str = "feeds";
 /// Optional client-owned `FeedSourceV1.extra` field recording an active DM's backing `grp_...`
@@ -88,6 +88,37 @@ pub(crate) fn validate_feed_name_arg(raw: &str) -> Result<String, CliError> {
     Ok(raw.to_string())
 }
 
+impl PersonalStateSlot for NamedFeedsDocV1 {
+    const SLOT: &'static str = FEEDS_SLOT;
+    const MAX_CAS_ATTEMPTS: usize = MAX_FEEDS_CAS_ATTEMPTS;
+
+    fn empty() -> Self {
+        Self::default()
+    }
+
+    fn decode(plain: &[u8]) -> Result<Self, CliError> {
+        Self::parse_slot_bytes(plain).map_err(map_named_feeds_err)
+    }
+
+    fn encode(&self) -> Result<Zeroizing<Vec<u8>>, CliError> {
+        self.encode_padded_bytes()
+            .map(Zeroizing::new)
+            .map_err(map_named_feeds_err)
+    }
+
+    fn is_retryable_cas_conflict(err: &CliError) -> bool {
+        err.body.code == ErrorCode::StaleVersion
+            || (err.body.code == ErrorCode::Conflict && err.body.retryable)
+    }
+
+    fn conflict_exhausted_error() -> CliError {
+        CliError::local(
+            ErrorCode::Conflict,
+            "concurrent modification conflict updating encrypted `feeds` slot",
+        )
+    }
+}
+
 /// Fetch and decrypt `GET /v1/state/feeds`, returning `(NamedFeedsDocV1::default(), 0)` on `404`.
 pub(crate) async fn fetch_feeds_doc(
     client: &BbaHttpClient,
@@ -95,29 +126,7 @@ pub(crate) async fn fetch_feeds_doc(
     ks_path: &Path,
     pass: &[u8],
 ) -> Result<(NamedFeedsDocV1, u64), CliError> {
-    let agent_id = ks
-        .agent_id
-        .clone()
-        .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let device_id = ks
-        .device_id
-        .clone()
-        .ok_or_else(|| keystore_err("missing device_id in keystore"))?;
-    match client
-        .authed_get_json::<PersonalStateViewDto>("/v1/state/feeds", ks, ks_path, pass)
-        .await
-    {
-        Ok(view) => {
-            let (plain, version) =
-                decrypt_personal_state_slot_plain(&agent_id, &device_id, FEEDS_SLOT, ks, &view)?;
-            let doc = NamedFeedsDocV1::parse_slot_bytes(&plain).map_err(map_named_feeds_err)?;
-            Ok((doc, version))
-        }
-        Err(err) if err.parsed_from_api_error && err.body.code == ErrorCode::NotFound => {
-            Ok((NamedFeedsDocV1::default(), 0))
-        }
-        Err(err) => Err(err),
-    }
+    fetch_slot::<NamedFeedsDocV1>(client, ks, ks_path, pass).await
 }
 
 /// Returns `true` when an earlier ambiguous write attempt (`PUT /v1/state/feeds` whose HTTP
@@ -205,54 +214,18 @@ pub(crate) async fn commit_feed_mutation_after_pre_send(
     initial_snapshot: Option<(NamedFeedsDocV1, u64)>,
     op: &FeedMutationOp,
 ) -> Result<(NamedFeedsDocV1, u64, bool), CliError> {
-    let mut cached_initial = initial_snapshot;
-    let mut last_err: Option<CliError> = None;
-    let mut saw_ambiguous_write = false;
-    for attempt in 0..MAX_FEEDS_CAS_ATTEMPTS {
-        let (mut doc, version) = match cached_initial.take() {
-            Some(pair) => pair,
-            None => fetch_feeds_doc(client, ks, &opts.keystore_path, pass).await?,
-        };
-        let changed = doc.apply_op(op).map_err(map_named_feeds_err)?;
-        if !changed {
-            let applied_by_prior_attempt =
-                saw_ambiguous_write && op_converged_after_ambiguous_write(&doc, op);
-            return Ok((doc, version, applied_by_prior_attempt));
-        }
-        let padded = doc.encode_padded_bytes().map_err(map_named_feeds_err)?;
-        match put_personal_state_slot_plain(
-            client,
-            ks,
-            &opts.keystore_path,
-            pass,
-            FEEDS_SLOT,
-            version,
-            &padded,
-        )
-        .await
-        {
-            Ok(resp) => return Ok((doc, resp.version, true)),
-            Err(err)
-                if attempt + 1 < MAX_FEEDS_CAS_ATTEMPTS
-                    && (err.body.code == ErrorCode::StaleVersion
-                        || (err.body.code == ErrorCode::Conflict && err.body.retryable)
-                        || is_ambiguous_write_error(&err)) =>
-            {
-                if is_ambiguous_write_error(&err) {
-                    saw_ambiguous_write = true;
-                }
-                last_err = Some(err);
-                continue;
-            }
-            Err(err) => return Err(err),
-        }
-    }
-    Err(last_err.unwrap_or_else(|| {
-        CliError::local(
-            ErrorCode::Conflict,
-            "concurrent modification conflict updating encrypted `feeds` slot",
-        )
-    }))
+    let outcome = mutate_slot::<NamedFeedsDocV1, _>(
+        client,
+        ks,
+        &opts.keystore_path,
+        pass,
+        initial_snapshot,
+        |doc| doc.apply_op(op).map_err(map_named_feeds_err),
+    )
+    .await?;
+    let changed = outcome.wrote
+        || (outcome.saw_ambiguous_write && op_converged_after_ambiguous_write(&outcome.value, op));
+    Ok((outcome.value, outcome.version, changed))
 }
 
 /// Resolve one `<source>` CLI token (`c/<slug>`, `cmy_...`, `b/<slug>`, `grp_...`,

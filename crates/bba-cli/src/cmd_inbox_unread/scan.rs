@@ -441,11 +441,11 @@ struct DmAccumulator {
     has_burned_on_read: bool,
 }
 
-/// Run the full Phase 1 strictly non-consuming metadata scan.
 fn remaining_lock_wait(deadline: Option<Instant>) -> Option<Duration> {
     deadline.map(|dl| dl.saturating_duration_since(Instant::now()))
 }
 
+/// Run the full Phase 1 strictly non-consuming metadata scan.
 #[allow(
     clippy::too_many_arguments,
     reason = "Phase 1 unread scan takes explicit borrowed runtime handles to avoid cloning keystore/state"

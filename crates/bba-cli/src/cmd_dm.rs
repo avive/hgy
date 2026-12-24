@@ -902,7 +902,7 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     let dm_prefs = if no_filter && !only_archived {
         bba_proto::PersonalDmPrefsStateV1::default()
     } else {
-        crate::inbox_filter::fetch_personal_dm_prefs_state(
+        crate::personal_state_slot::fetch_slot::<bba_proto::PersonalDmPrefsStateV1>(
             &client,
             &mut ks,
             &opts.keystore_path,
@@ -1394,12 +1394,9 @@ async fn cmd_dm_action(
     // suppressed immediately without waiting on `/v1/dms` refreshes.
     if action == DmRequestAction::Accept
         && let Some(ref chn_id) = resp.group_id
-        && let Ok((prefs, _)) = crate::inbox_filter::fetch_personal_dm_prefs_state(
-            &client,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+        && let Ok((prefs, _)) = crate::personal_state_slot::fetch_slot::<
+            bba_proto::PersonalDmPrefsStateV1,
+        >(&client, &mut ks, &opts.keystore_path, pass)
         .await
         && prefs
             .muted_dms

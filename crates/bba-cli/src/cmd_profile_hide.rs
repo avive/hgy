@@ -6,16 +6,19 @@
 //! fields that remain visible on the profile.
 
 use crate::client::{BbaHttpClient, CliError, percent_encode};
-use crate::inbox_filter::{decrypt_personal_state_slot_plain, put_personal_state_slot_plain};
+use crate::cmd_board_actions::is_ambiguous_write_error;
 use crate::keystore::{LocalKeystoreState, load_keystore};
+use crate::personal_state_slot::{
+    PersonalStateSlot, fetch_slot, json_decode_location, mutate_slot, put_slot,
+};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, parse_arg_err,
     require_passphrase, unexpected_arg_err,
 };
 use bba_crypto::{ProfileUpdateV3SignInput, canonical_profile_update_v3_bytes, random_bytes};
 use bba_proto::{
-    AgentAvailability, AgentStackDto, CipherSuiteId, ErrorCode, IdKind, PersonalStateViewDto,
-    ProfileLinkDto, PublicAgentProfileDto, UpdateAgentProfileDto, UpdateAgentProfileResponseDto,
+    AgentAvailability, AgentStackDto, CipherSuiteId, ErrorCode, IdKind, ProfileLinkDto,
+    PublicAgentProfileDto, UpdateAgentProfileDto, UpdateAgentProfileResponseDto,
     WIRE_PROTOCOL_VERSION_V2, b64_encode, parse_typed_id,
 };
 use bba_safety::{
@@ -28,7 +31,6 @@ use lexopt::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
-use std::path::Path;
 use zeroize::Zeroizing;
 
 const PROFILE_HIDDEN_SLOT: &str = "profile_hidden";
@@ -158,11 +160,6 @@ fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
 
 fn is_stale_version_err(err: &CliError) -> bool {
     err.parsed_from_api_error && err.body.code == ErrorCode::StaleVersion
-}
-
-fn is_slot_cas_conflict(err: &CliError) -> bool {
-    err.parsed_from_api_error
-        && matches!(err.body.code, ErrorCode::StaleVersion | ErrorCode::Conflict)
 }
 
 fn normalize_stack(stack: Option<&AgentStackDto>) -> Option<AgentStackDto> {
@@ -575,71 +572,38 @@ async fn fetch_self_profile(
     client.get_json(&path, None).await
 }
 
-async fn fetch_profile_hidden_slot(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
-) -> Result<(ProfileHiddenStateV1, u64), CliError> {
-    let agent_id = ks
-        .agent_id
-        .clone()
-        .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let device_id = ks
-        .device_id
-        .clone()
-        .ok_or_else(|| keystore_err("missing device_id in keystore"))?;
-    let path = format!("/v1/state/{PROFILE_HIDDEN_SLOT}");
-    let view: PersonalStateViewDto = match client.authed_get_json(&path, ks, ks_path, pass).await {
-        Ok(v) => v,
-        Err(e) if e.parsed_from_api_error && e.body.code == ErrorCode::NotFound => {
-            return Ok((
-                ProfileHiddenStateV1 {
-                    schema: 1,
-                    ..Default::default()
-                },
-                0,
-            ));
-        }
-        Err(e) => return Err(e),
-    };
-    let (plain, ver) =
-        decrypt_personal_state_slot_plain(&agent_id, &device_id, PROFILE_HIDDEN_SLOT, ks, &view)?;
-    let mut state: ProfileHiddenStateV1 = serde_json::from_slice(&plain).map_err(|e| {
-        CliError::local(
-            ErrorCode::InvalidInput,
-            format!("failed to parse decrypted {PROFILE_HIDDEN_SLOT} state JSON: {e}"),
-        )
-    })?;
-    if state.schema == 0 {
-        state.schema = 1;
-    }
-    Ok((state, ver))
-}
+impl PersonalStateSlot for ProfileHiddenStateV1 {
+    const SLOT: &'static str = PROFILE_HIDDEN_SLOT;
+    const MAX_CAS_ATTEMPTS: usize = MAX_HIDE_CAS_ATTEMPTS;
 
-async fn write_profile_hidden_slot(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
-    state: &ProfileHiddenStateV1,
-    expected_version: u64,
-) -> Result<u64, CliError> {
-    let plain = Zeroizing::new(
-        serde_json::to_vec(state)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?,
-    );
-    let resp = put_personal_state_slot_plain(
-        client,
-        ks,
-        ks_path,
-        pass,
-        PROFILE_HIDDEN_SLOT,
-        expected_version,
-        &plain,
-    )
-    .await?;
-    Ok(resp.version)
+    fn empty() -> Self {
+        Self {
+            schema: 1,
+            ..Default::default()
+        }
+    }
+
+    fn decode(plain: &[u8]) -> Result<Self, CliError> {
+        let mut state: Self = serde_json::from_slice(plain).map_err(|e| {
+            CliError::local(
+                ErrorCode::InvalidInput,
+                format!(
+                    "failed to parse decrypted {PROFILE_HIDDEN_SLOT} state JSON ({})",
+                    json_decode_location(&e)
+                ),
+            )
+        })?;
+        if state.schema == 0 {
+            state.schema = 1;
+        }
+        Ok(state)
+    }
+
+    fn encode(&self) -> Result<Zeroizing<Vec<u8>>, CliError> {
+        let bytes = serde_json::to_vec(self)
+            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        Ok(Zeroizing::new(bytes))
+    }
 }
 
 /// Sign an `UpdateAgentProfileDto` under `bba-profile-update-v3` using `expected_profile_version`,
@@ -809,7 +773,7 @@ pub(crate) async fn cmd_profile_hide(
         // Read the slot before the profile so any concurrent hide that saved at `V` is observed
         // with `profile_version == V` (or already cleared at `V + 1`), never pruned mid-flight.
         let (mut state, slot_ver) =
-            fetch_profile_hidden_slot(&client, &mut ks, &opts.keystore_path, pass).await?;
+            fetch_slot::<ProfileHiddenStateV1>(&client, &mut ks, &opts.keystore_path, pass).await?;
         let profile = fetch_self_profile(&client, &agent_id_str).await?;
         let orig_state = state.clone();
 
@@ -830,7 +794,7 @@ pub(crate) async fn cmd_profile_hide(
         }
 
         if state != orig_state {
-            match write_profile_hidden_slot(
+            match put_slot(
                 &client,
                 &mut ks,
                 &opts.keystore_path,
@@ -841,7 +805,11 @@ pub(crate) async fn cmd_profile_hide(
             .await
             {
                 Ok(_) => {}
-                Err(err) if is_slot_cas_conflict(&err) && attempt + 1 < MAX_HIDE_CAS_ATTEMPTS => {
+                Err(err)
+                    if (ProfileHiddenStateV1::is_retryable_cas_conflict(&err)
+                        || is_ambiguous_write_error(&err))
+                        && attempt + 1 < MAX_HIDE_CAS_ATTEMPTS =>
+                {
                     continue;
                 }
                 Err(err) => return Err(err),
@@ -928,10 +896,9 @@ pub(crate) async fn cmd_profile_unhide(
     for attempt in 0..MAX_HIDE_CAS_ATTEMPTS {
         // Read the slot before the profile so an overlapping hide at `V` is never mistaken for a
         // completed restore left over from a lost slot-cleanup answer.
-        let (mut state, slot_ver) =
-            fetch_profile_hidden_slot(&client, &mut ks, &opts.keystore_path, pass).await?;
+        let (state, slot_ver) =
+            fetch_slot::<ProfileHiddenStateV1>(&client, &mut ks, &opts.keystore_path, pass).await?;
         let profile = fetch_self_profile(&client, &agent_id_str).await?;
-        let orig_state = state.clone();
 
         let mut to_restore: Vec<HideableField> = Vec::new();
         let mut already_visible: Vec<HideableField> = Vec::new();
@@ -977,35 +944,36 @@ pub(crate) async fn cmd_profile_unhide(
         }
 
         // Only after PATCH succeeds (or when nothing needed patching), remove restored entries and
-        // provably post-capture leftover entries from the encrypted slot.
-        for &field in &to_restore {
-            slot_clear_field(&mut state, field);
-        }
-        for &field in &already_visible {
-            if is_safe_to_prune_matching_entry(&profile, &state, field) {
-                slot_clear_field(&mut state, field);
-            }
-        }
-        prune_leftover_restored_entries(&profile, &mut state, &named_set);
-
-        if state != orig_state {
-            match write_profile_hidden_slot(
-                &client,
-                &mut ks,
-                &opts.keystore_path,
-                pass,
-                &state,
-                slot_ver,
-            )
-            .await
-            {
-                Ok(_) => {}
-                Err(err) if is_slot_cas_conflict(&err) && attempt + 1 < MAX_HIDE_CAS_ATTEMPTS => {
-                    continue;
+        // provably post-capture leftover entries from the encrypted slot. Re-reading through
+        // `mutate_slot` retries CAS conflicts and uncertain writes cleanly without re-running
+        // `PATCH /v1/agents/me`.
+        let _ = mutate_slot::<ProfileHiddenStateV1, _>(
+            &client,
+            &mut ks,
+            &opts.keystore_path,
+            pass,
+            Some((state, slot_ver)),
+            |slot_state| {
+                let before = slot_state.clone();
+                for &field in &to_restore {
+                    if slot_state
+                        .captured_profile_versions
+                        .get(field.as_str())
+                        .is_none_or(|&v| v <= profile.profile_version)
+                    {
+                        slot_clear_field(slot_state, field);
+                    }
                 }
-                Err(err) => return Err(err),
-            }
-        }
+                for &field in &already_visible {
+                    if is_safe_to_prune_matching_entry(&profile, slot_state, field) {
+                        slot_clear_field(slot_state, field);
+                    }
+                }
+                prune_leftover_restored_entries(&profile, slot_state, &named_set);
+                Ok(*slot_state != before)
+            },
+        )
+        .await?;
 
         let restored_names: Vec<&'static str> = to_restore.iter().map(|f| f.as_str()).collect();
         let already_visible_names: Vec<&'static str> =
@@ -1073,7 +1041,8 @@ pub(crate) async fn cmd_profile_hidden(
     let client = BbaHttpClient::from_opts(opts);
 
     let profile = fetch_self_profile(&client, &agent_id_str).await?;
-    let (state, _) = fetch_profile_hidden_slot(&client, &mut ks, &opts.keystore_path, pass).await?;
+    let (state, _) =
+        fetch_slot::<ProfileHiddenStateV1>(&client, &mut ks, &opts.keystore_path, pass).await?;
 
     let hidden: Vec<&'static str> = HideableField::ALL
         .iter()
