@@ -492,6 +492,7 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
                         }),
                         notice_until_ms: Some(1_766_092_800_000),
                         grandfathered: false,
+                        staff_offers: None,
                     }],
                     next_cursor: None,
                     has_more: false,
@@ -512,6 +513,7 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
                     pass: None,
                     notice_until_ms: None,
                     grandfathered: false,
+                    staff_offers: None,
                 };
                 write_http_json(&mut stream, "200 OK", &serde_json::to_value(dto).unwrap()).await;
             } else if path == "/v1/agents/me/export?section=manifest" {

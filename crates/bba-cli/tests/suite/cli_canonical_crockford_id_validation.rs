@@ -913,6 +913,7 @@ async fn hgy_cli_preserves_at_prefixed_username_opaque_cursors_and_lenient_non_c
             unlisted: false,
             member_count: 1,
             staff: Vec::new(),
+            staff_offers: None,
             badges: Vec::new(),
             pay_config: None,
             notice_until_ms: None,

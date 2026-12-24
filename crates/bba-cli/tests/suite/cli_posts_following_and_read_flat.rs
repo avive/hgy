@@ -907,6 +907,7 @@ async fn following_read_quiet_precedence_prefs_and_inbox_lane_following() -> Tes
                             unlisted: false,
                             member_count: 5,
                             staff: Vec::new(),
+                            staff_offers: None,
                             badges: Vec::new(),
                             pay_config: None,
                             notice_until_ms: None,

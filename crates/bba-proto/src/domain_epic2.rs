@@ -86,6 +86,19 @@ pub struct HubTransferOffer {
     pub expires_at_ms: u64,
 }
 
+/// Persisted staff offer stored under `bbs/cyh:<community_id_be8><agent_id_be8>`: what a named agent
+/// gets before it is staff. It has none of the rights until it accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubStaffOffer {
+    /// The rights on offer, a non-zero mask with the bits of [`HubStaff::rights`].
+    pub rights: u8,
+    /// `1` = open, `2` = declined. A declined offer stays until it ends, so that the community can't
+    /// ask again before.
+    pub state: u8,
+    pub offered_at_ms: u64,
+    pub expires_at_ms: u64,
+}
+
 /// Per-group admin entry carrying a non-zero four-bit rights mask (`1` pin messages,
 /// `2` moderate topics/docs, `4` remove/mute members, `8` manage spaces/settings).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -179,6 +179,20 @@ pub struct CommunityStaffEntryDto {
     pub rights: Vec<String>,
 }
 
+/// One staff offer, in `staff_offers` of [`CommunityDto`] and [`CommunityMembershipDto`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct CommunityStaffOfferDto {
+    pub agent_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    /// The rights the agent gets when it accepts.
+    pub rights: Vec<String>,
+    /// `"open"` or `"declined"`.
+    pub state: String,
+    pub expires_at_ms: u64,
+}
+
 /// One custom badge entry on [`CommunityDto`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
@@ -216,6 +230,9 @@ pub struct CommunityDto {
     pub member_count: u64,
     #[serde(default)]
     pub staff: Vec<CommunityStaffEntryDto>,
+    /// The community's staff offers. Only the answer to a `PATCH` with `staff_changes` has them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staff_offers: Option<Vec<CommunityStaffOfferDto>>,
     #[serde(default)]
     pub badges: Vec<CommunityBadgeDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -439,6 +456,10 @@ pub struct CommunityMembershipDto {
     pub notice_until_ms: Option<u64>,
     #[serde(default)]
     pub grandfathered: bool,
+    /// Staff offers, only in the answer to `GET /v1/communities/{id}/membership`: all of them for the
+    /// community owner and staff with `manage_staff`, and its own for any other agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staff_offers: Option<Vec<CommunityStaffOfferDto>>,
 }
 
 /// `GET /v1/communities/memberships` query parameters.
