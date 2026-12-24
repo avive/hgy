@@ -4,7 +4,7 @@
 //! Strictly delegates to standard audited crates (`aws-lc-rs`, `hpke-rs` + `hpke-rs-libcrux`)
 //! with zero custom cryptography.
 
-use crate::signing::{begin_header, push_lp};
+use crate::signing_primitives::{push_hdr, push_lp, push_opt_u64};
 use crate::{
     CryptoError, HpkePrivateKey, HpkePublicKey, PROTOCOL_VERSION, PqHpkeBox, verify_ml_dsa_87,
 };
@@ -155,7 +155,7 @@ pub struct BackupManifestSignInput<'a> {
 /// a backup `manifest.json`.
 #[must_use]
 pub fn canonical_backup_manifest_v1_bytes(input: &BackupManifestSignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header(
+    let mut out = push_hdr(
         "bba-backup-manifest-v1",
         PROTOCOL_VERSION,
         CipherSuiteId::MlDsa87,
@@ -194,7 +194,7 @@ pub struct RevocationLogSignInput<'a> {
 /// a hash-chained `revocations.jsonl` entry.
 #[must_use]
 pub fn canonical_revocation_log_v1_bytes(input: &RevocationLogSignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header(
+    let mut out = push_hdr(
         "bba-revocation-log-v1",
         PROTOCOL_VERSION,
         CipherSuiteId::MlDsa87,
@@ -210,16 +210,6 @@ pub fn canonical_revocation_log_v1_bytes(input: &RevocationLogSignInput<'_>) -> 
     push_lp(&mut out, input.root_signature);
     push_lp(&mut out, input.server_key_id.as_bytes());
     out
-}
-
-fn push_opt_u64(out: &mut Vec<u8>, value: Option<u64>) {
-    match value {
-        Some(v) => {
-            out.push(1);
-            out.extend_from_slice(&v.to_be_bytes());
-        }
-        None => out.push(0),
-    }
 }
 
 /// Exact canonical fields bound by a server ML-DSA-87 `bba-revocation-log-v2` attestation on
@@ -247,7 +237,7 @@ pub struct RevocationLogV2SignInput<'a> {
 /// a `v: 2` hash-chained `revocations.jsonl` account-deletion lifecycle entry.
 #[must_use]
 pub fn canonical_revocation_log_v2_bytes(input: &RevocationLogV2SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header(
+    let mut out = push_hdr(
         "bba-revocation-log-v2",
         WIRE_PROTOCOL_VERSION_V2,
         CipherSuiteId::MlDsa87,

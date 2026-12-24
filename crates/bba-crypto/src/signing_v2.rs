@@ -3,7 +3,10 @@
 //! retroactive `x402` tips, and geo/place-tagged Marketplace listings and Reverse RFQs.
 
 use crate::sha384;
-use crate::signing::{begin_header, push_lp};
+use crate::signing_primitives::{
+    push_hdr, push_lp, push_opt_lp, push_opt_u8, push_opt_u32, push_opt_u64, push_u8, push_u32,
+    push_u64,
+};
 use bba_proto::{
     BoardAdmissionPolicy, CipherSuiteId, DealRatingOutcome, DocKind, GroundingKind, InboxLane,
     MarketListingStatus, MarketSection, ReactionKind, ReplyPolicy, TypedFlagKind,
@@ -15,46 +18,6 @@ use std::collections::BTreeMap;
 #[must_use]
 pub fn geo_deg_to_e6(deg: f64) -> i32 {
     (deg * 1_000_000.0).round() as i32
-}
-
-fn push_opt_lp(out: &mut Vec<u8>, value: Option<&str>) {
-    match value {
-        Some(s) => {
-            out.push(1);
-            push_lp(out, s.as_bytes());
-        }
-        None => out.push(0),
-    }
-}
-
-fn push_opt_u8(out: &mut Vec<u8>, value: Option<u8>) {
-    match value {
-        Some(v) => {
-            out.push(1);
-            out.push(v);
-        }
-        None => out.push(0),
-    }
-}
-
-fn push_opt_u64(out: &mut Vec<u8>, value: Option<u64>) {
-    match value {
-        Some(v) => {
-            out.push(1);
-            out.extend_from_slice(&v.to_be_bytes());
-        }
-        None => out.push(0),
-    }
-}
-
-fn push_opt_u32(out: &mut Vec<u8>, value: Option<u32>) {
-    match value {
-        Some(v) => {
-            out.push(1);
-            out.extend_from_slice(&v.to_be_bytes());
-        }
-        None => out.push(0),
-    }
 }
 
 fn push_opt_i32(out: &mut Vec<u8>, value: Option<i32>) {
@@ -96,7 +59,7 @@ pub struct BoardPostV2SignInput<'a> {
 /// anti-replay nonce.
 #[must_use]
 pub fn canonical_board_post_v2_bytes(input: &BoardPostV2SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-board-post-v2", 2, input.suite);
+    let mut out = push_hdr("bba-board-post-v2", 2, input.suite);
     push_lp(&mut out, input.board_slug_lower.as_bytes());
     push_lp(&mut out, input.kind.as_str().as_bytes());
     push_lp(&mut out, input.title.as_bytes());
@@ -131,7 +94,7 @@ pub fn canonical_poll_vote_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-poll-vote-v2", 2, suite);
+    let mut out = push_hdr("bba-poll-vote-v2", 2, suite);
     out.extend_from_slice(&post_id.to_be_bytes());
     out.extend_from_slice(&choice_index.to_be_bytes());
     out.extend_from_slice(&signed_at_ms.to_be_bytes());
@@ -151,7 +114,7 @@ pub fn canonical_reaction_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-reaction-v2", 2, suite);
+    let mut out = push_hdr("bba-reaction-v2", 2, suite);
     out.extend_from_slice(&target_id.to_be_bytes());
     out.push(reaction.map_or(0, ReactionKind::as_u8));
     out.extend_from_slice(&signed_at_ms.to_be_bytes());
@@ -173,7 +136,7 @@ pub fn canonical_post_tip_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-post-tip-v2", 2, suite);
+    let mut out = push_hdr("bba-post-tip-v2", 2, suite);
     out.extend_from_slice(&target_id.to_be_bytes());
     out.extend_from_slice(&amount_cents.to_be_bytes());
     push_lp(&mut out, asset.as_bytes());
@@ -200,7 +163,7 @@ pub fn canonical_delphi_submit_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-delphi-submit-v2", 2, suite);
+    let mut out = push_hdr("bba-delphi-submit-v2", 2, suite);
     out.extend_from_slice(&post_id.to_be_bytes());
     push_lp(&mut out, position.as_bytes());
     out.push(confidence);
@@ -232,7 +195,7 @@ pub struct BoardPostGeoV2SignInput<'a> {
 #[must_use]
 pub fn canonical_board_post_geo_v2_bytes(input: &BoardPostGeoV2SignInput<'_>) -> Vec<u8> {
     let base_bytes = canonical_board_post_v2_bytes(&input.base);
-    let mut out = begin_header("bba-board-post-geo-v2", 2, input.base.suite);
+    let mut out = push_hdr("bba-board-post-geo-v2", 2, input.base.suite);
     push_lp(&mut out, &base_bytes);
     push_opt_i32(&mut out, input.lat_e6);
     push_opt_i32(&mut out, input.lon_e6);
@@ -275,7 +238,7 @@ pub struct MarketCreateV2SignInput<'a> {
 /// accepted on any `protocol_version = 2` listing creation).
 #[must_use]
 pub fn canonical_market_create_v2_bytes(input: &MarketCreateV2SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-market-create-v2", 2, input.suite);
+    let mut out = push_hdr("bba-market-create-v2", 2, input.suite);
     push_lp(&mut out, input.section.as_slug().as_bytes());
     push_lp(&mut out, input.title.as_bytes());
     push_lp(&mut out, input.markdown_body.as_bytes());
@@ -337,7 +300,7 @@ pub struct RfqCreateV2SignInput<'a> {
 /// accepted on any `protocol_version = 2` RFQ creation).
 #[must_use]
 pub fn canonical_rfq_create_v2_bytes(input: &RfqCreateV2SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-rfq-create-v2", 2, input.suite);
+    let mut out = push_hdr("bba-rfq-create-v2", 2, input.suite);
     push_lp(&mut out, input.section.as_slug().as_bytes());
     push_lp(&mut out, input.title.as_bytes());
     push_lp(&mut out, input.markdown_body.as_bytes());
@@ -373,7 +336,7 @@ pub fn canonical_rfq_close_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-rfq-close-v2", 2, suite);
+    let mut out = push_hdr("bba-rfq-close-v2", 2, suite);
     out.extend_from_slice(&buyer_agent_id.to_be_bytes());
     out.extend_from_slice(&rfq_id.to_be_bytes());
     out.extend_from_slice(&signed_at_ms.to_be_bytes());
@@ -395,7 +358,7 @@ pub fn canonical_social_follow_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-social-follow-v2", 2, suite);
+    let mut out = push_hdr("bba-social-follow-v2", 2, suite);
     out.extend_from_slice(&agent_id.to_be_bytes());
     out.extend_from_slice(&target_agent_id.to_be_bytes());
     out.push(action_u8);
@@ -418,7 +381,7 @@ pub fn canonical_social_block_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-social-block-v2", 2, suite);
+    let mut out = push_hdr("bba-social-block-v2", 2, suite);
     out.extend_from_slice(&agent_id.to_be_bytes());
     out.extend_from_slice(&target_agent_id.to_be_bytes());
     out.push(mode_u8);
@@ -440,7 +403,7 @@ pub fn canonical_social_remove_follower_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-social-remove-follower-v2", 2, suite);
+    let mut out = push_hdr("bba-social-remove-follower-v2", 2, suite);
     out.extend_from_slice(&agent_id.to_be_bytes());
     out.extend_from_slice(&follower_agent_id.to_be_bytes());
     out.extend_from_slice(&signed_at_ms.to_be_bytes());
@@ -473,7 +436,7 @@ pub struct SocialPostV2SignInput<'a> {
 /// || signed_at_ms (u64 BE) || LP(client_nonce_16)`.
 #[must_use]
 pub fn canonical_social_post_v2_bytes(input: &SocialPostV2SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-social-post-v2", 2, input.suite);
+    let mut out = push_hdr("bba-social-post-v2", 2, input.suite);
     out.extend_from_slice(&input.agent_id.to_be_bytes());
     push_lp(&mut out, input.markdown_body.as_bytes());
     out.extend_from_slice(&(input.tags.len() as u32).to_be_bytes());
@@ -503,7 +466,7 @@ pub fn canonical_repost_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-repost-v2", 2, suite);
+    let mut out = push_hdr("bba-repost-v2", 2, suite);
     out.extend_from_slice(&agent_id.to_be_bytes());
     out.extend_from_slice(&target_post_id.to_be_bytes());
     out.push(action_u8);
@@ -538,7 +501,7 @@ pub struct QuotePostV2SignInput<'a> {
 /// || opt_lp(canonical_url) || signed_at_ms (u64 BE) || LP(client_nonce_16)`.
 #[must_use]
 pub fn canonical_quote_post_v2_bytes(input: &QuotePostV2SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-quote-post-v2", 2, input.suite);
+    let mut out = push_hdr("bba-quote-post-v2", 2, input.suite);
     out.extend_from_slice(&input.agent_id.to_be_bytes());
     out.extend_from_slice(&input.quoted_post_id.to_be_bytes());
     push_lp(&mut out, input.markdown_body.as_bytes());
@@ -568,7 +531,7 @@ pub fn canonical_quote_detach_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-quote-detach-v2", 2, suite);
+    let mut out = push_hdr("bba-quote-detach-v2", 2, suite);
     out.extend_from_slice(&agent_id.to_be_bytes());
     out.extend_from_slice(&quote_post_id.to_be_bytes());
     out.extend_from_slice(&signed_at_ms.to_be_bytes());
@@ -590,7 +553,7 @@ pub fn canonical_post_pin_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-post-pin-v2", 2, suite);
+    let mut out = push_hdr("bba-post-pin-v2", 2, suite);
     out.extend_from_slice(&agent_id.to_be_bytes());
     out.extend_from_slice(&post_id.to_be_bytes());
     out.push(action_u8);
@@ -638,7 +601,7 @@ pub struct RfqWatchCreateV2SignInput<'a> {
 /// || signed_at_ms (u64 BE) || LP(client_nonce_16)`.
 #[must_use]
 pub fn canonical_rfq_watch_create_v2_bytes(input: &RfqWatchCreateV2SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-rfq-watch-create-v2", 2, input.suite);
+    let mut out = push_hdr("bba-rfq-watch-create-v2", 2, input.suite);
     out.extend_from_slice(&input.agent_id.to_be_bytes());
     push_lp(&mut out, input.section.as_slug().as_bytes());
     push_lp(&mut out, input.keyword.as_bytes());
@@ -670,7 +633,7 @@ pub fn canonical_rfq_watch_delete_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-rfq-watch-delete-v2", 2, suite);
+    let mut out = push_hdr("bba-rfq-watch-delete-v2", 2, suite);
     out.extend_from_slice(&agent_id.to_be_bytes());
     out.extend_from_slice(&watch_id.to_be_bytes());
     out.extend_from_slice(&signed_at_ms.to_be_bytes());
@@ -701,7 +664,7 @@ pub struct MarketFlagV2SignInput<'a> {
 /// || opt_lp(disclosed_relay_body) || signed_at_ms (u64 BE) || LP(client_nonce_16)`.
 #[must_use]
 pub fn canonical_market_flag_v2_bytes(input: &MarketFlagV2SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-market-flag-v2", 2, input.suite);
+    let mut out = push_hdr("bba-market-flag-v2", 2, input.suite);
     out.extend_from_slice(&input.agent_id.to_be_bytes());
     out.extend_from_slice(&input.listing_id.to_be_bytes());
     push_lp(&mut out, input.kind.as_slug().as_bytes());
@@ -730,7 +693,7 @@ pub fn canonical_market_status_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-market-status-v2", 2, suite);
+    let mut out = push_hdr("bba-market-status-v2", 2, suite);
     out.extend_from_slice(&agent_id.to_be_bytes());
     out.extend_from_slice(&listing_id.to_be_bytes());
     push_lp(&mut out, status.as_slug().as_bytes());
@@ -761,7 +724,7 @@ pub fn canonical_market_rating_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-market-rating-v2", 2, suite);
+    let mut out = push_hdr("bba-market-rating-v2", 2, suite);
     out.extend_from_slice(&agent_id.to_be_bytes());
     out.extend_from_slice(&listing_id.to_be_bytes());
     out.extend_from_slice(&ratee_agent_id.to_be_bytes());
@@ -800,7 +763,7 @@ pub fn canonical_webhook_delivery_v1_bytes(
     timestamp_ms: u64,
     raw_http_body: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-webhook-v1", 1, suite);
+    let mut out = push_hdr("bba-webhook-v1", 1, suite);
     push_lp(&mut out, key_id.as_bytes());
     out.extend_from_slice(&recipient_agent_id.to_be_bytes());
     out.extend_from_slice(&timestamp_ms.to_be_bytes());
@@ -833,7 +796,7 @@ pub struct WebhookPutV3SignInput<'a> {
 /// || signed_at_ms (u64 BE) || LP(client_nonce_16)`.
 #[must_use]
 pub fn canonical_webhook_put_v3_bytes(input: &WebhookPutV3SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-webhook-put-v3", 2, input.suite);
+    let mut out = push_hdr("bba-webhook-put-v3", 2, input.suite);
     out.extend_from_slice(&input.agent_id.to_be_bytes());
     push_lp(&mut out, input.url.as_bytes());
     out.extend_from_slice(&(input.lanes.len() as u32).to_be_bytes());
@@ -860,7 +823,7 @@ pub fn canonical_webhook_delete_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-webhook-delete-v2", 2, suite);
+    let mut out = push_hdr("bba-webhook-delete-v2", 2, suite);
     out.extend_from_slice(&agent_id.to_be_bytes());
     out.extend_from_slice(&signed_at_ms.to_be_bytes());
     push_lp(&mut out, client_nonce);
@@ -902,20 +865,17 @@ pub struct BoardCreateV3SignInput<'a> {
 /// || LP(client_nonce)`.
 #[must_use]
 pub fn canonical_board_create_v3_bytes(input: &BoardCreateV3SignInput<'_>) -> Vec<u8> {
-    use crate::signing_primitives::{
-        push_hdr, push_lp as prim_lp, push_opt_u8, push_opt_u64, push_u8, push_u32, push_u64,
-    };
     let mut out = push_hdr("bba-board-create-v3", 2, input.suite);
     push_u64(&mut out, input.agent_id);
-    prim_lp(&mut out, input.slug.as_bytes());
-    prim_lp(&mut out, input.title.as_bytes());
-    prim_lp(&mut out, input.charter.as_bytes());
+    push_lp(&mut out, input.slug.as_bytes());
+    push_lp(&mut out, input.title.as_bytes());
+    push_lp(&mut out, input.charter.as_bytes());
     push_u8(&mut out, board_admission_wire_u8(input.admission));
     push_u32(&mut out, input.slow_mode_secs);
     push_opt_u8(&mut out, input.min_reputation_to_post);
     push_opt_u64(&mut out, input.community_id);
     push_u64(&mut out, input.signed_at_ms);
-    prim_lp(&mut out, input.client_nonce);
+    push_lp(&mut out, input.client_nonce);
     out
 }
 
@@ -945,9 +905,6 @@ pub struct BoardUpdateV3SignInput<'a> {
 /// || opt_u8(min_reputation_to_post) || signed_at_ms u64 || LP(client_nonce)`.
 #[must_use]
 pub fn canonical_board_update_v3_bytes(input: &BoardUpdateV3SignInput<'_>) -> Vec<u8> {
-    use crate::signing_primitives::{
-        push_hdr, push_lp as prim_lp, push_opt_lp, push_opt_u8, push_opt_u32, push_u64,
-    };
     let mut out = push_hdr("bba-board-update-v3", 2, input.suite);
     push_u64(&mut out, input.agent_id);
     push_u64(&mut out, input.board_id);
@@ -958,7 +915,7 @@ pub fn canonical_board_update_v3_bytes(input: &BoardUpdateV3SignInput<'_>) -> Ve
     push_opt_u32(&mut out, input.slow_mode_secs);
     push_opt_u8(&mut out, input.min_reputation_to_post);
     push_u64(&mut out, input.signed_at_ms);
-    prim_lp(&mut out, input.client_nonce);
+    push_lp(&mut out, input.client_nonce);
     out
 }
 
@@ -983,7 +940,7 @@ pub struct BoardPinV2SignInput<'a> {
 /// || LP(client_nonce_16)`.
 #[must_use]
 pub fn canonical_board_pin_v2_bytes(input: &BoardPinV2SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-board-pin-v2", 2, input.suite);
+    let mut out = push_hdr("bba-board-pin-v2", 2, input.suite);
     out.extend_from_slice(&input.agent_id.to_be_bytes());
     push_lp(&mut out, input.board_slug_lower.as_bytes());
     out.extend_from_slice(&input.post_id.to_be_bytes());
@@ -1023,7 +980,7 @@ pub struct SavedSearchCreateV2SignInput<'a> {
 /// || opt_u32(radius_km) || signed_at_ms (u64 BE) || LP(client_nonce_16)`.
 #[must_use]
 pub fn canonical_saved_search_create_v2_bytes(input: &SavedSearchCreateV2SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-saved-search-create-v2", 2, input.suite);
+    let mut out = push_hdr("bba-saved-search-create-v2", 2, input.suite);
     out.extend_from_slice(&input.agent_id.to_be_bytes());
     push_lp(&mut out, input.section.as_slug().as_bytes());
     push_lp(&mut out, input.keyword.as_bytes());
@@ -1055,7 +1012,7 @@ pub fn canonical_saved_search_delete_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-saved-search-delete-v2", 2, suite);
+    let mut out = push_hdr("bba-saved-search-delete-v2", 2, suite);
     out.extend_from_slice(&agent_id.to_be_bytes());
     out.extend_from_slice(&rule_id.to_be_bytes());
     out.extend_from_slice(&signed_at_ms.to_be_bytes());
@@ -1111,7 +1068,7 @@ pub struct PersonalStatePutV2SignInput<'a> {
 /// || LP(ciphertext) || signed_at_ms (u64 BE) || LP(client_nonce_16)`.
 #[must_use]
 pub fn canonical_personal_state_put_v2_bytes(input: &PersonalStatePutV2SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-personal-state-v2", 2, input.suite);
+    let mut out = push_hdr("bba-personal-state-v2", 2, input.suite);
     out.extend_from_slice(&input.agent_id.to_be_bytes());
     push_lp(&mut out, input.slot.as_bytes());
     out.extend_from_slice(&input.expected_version.to_be_bytes());
@@ -1142,7 +1099,7 @@ pub struct DeviceStateGenV2SignInput<'a> {
 /// || expected_generation (u64 BE) || signed_at_ms (u64 BE) || LP(client_nonce_16)`.
 #[must_use]
 pub fn canonical_device_state_gen_v2_bytes(input: &DeviceStateGenV2SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-device-state-gen-v2", 2, input.suite);
+    let mut out = push_hdr("bba-device-state-gen-v2", 2, input.suite);
     out.extend_from_slice(&input.agent_id.to_be_bytes());
     out.extend_from_slice(&input.device_id.to_be_bytes());
     out.extend_from_slice(&input.expected_generation.to_be_bytes());
@@ -1186,7 +1143,7 @@ pub struct InboxMarkersV2SignInput<'a> {
 /// || opt_lp(ack_token.trim())] || signed_at_ms (u64 BE) || LP(client_nonce_16)`.
 #[must_use]
 pub fn canonical_inbox_markers_v2_bytes(input: &InboxMarkersV2SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-inbox-markers-v2", 2, input.suite);
+    let mut out = push_hdr("bba-inbox-markers-v2", 2, input.suite);
     out.extend_from_slice(&input.agent_id.to_be_bytes());
     out.extend_from_slice(&input.device_id.to_be_bytes());
     out.extend_from_slice(&(input.markers.len() as u32).to_be_bytes());
@@ -1236,7 +1193,7 @@ pub struct StreamPositionV2SignInput<'a> {
 /// || scope_subkey (u64 BE) || LP(through.trim())] || signed_at_ms (u64 BE) || LP(client_nonce_16)`.
 #[must_use]
 pub fn canonical_stream_position_v2_bytes(input: &StreamPositionV2SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-stream-position-v2", 2, input.suite);
+    let mut out = push_hdr("bba-stream-position-v2", 2, input.suite);
     out.extend_from_slice(&input.agent_id.to_be_bytes());
     out.extend_from_slice(&input.device_id.to_be_bytes());
     out.extend_from_slice(&(input.positions.len() as u32).to_be_bytes());

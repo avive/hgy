@@ -2,9 +2,11 @@
 //! Messages (`paid_ask` two-step flow, DM actions/settlements/refunds), v2 profile DM-policy
 //! updates, and `pay_to_join` / `paid_subscription` channel pricing & access payment.
 
-use crate::signing::{begin_header, push_lp};
 use crate::signing_mls::{
     ChannelUpdateV2SignInput, ExternalCommitV2SignInput, SavedDeviceSealSignItem,
+};
+use crate::signing_primitives::{
+    push_hdr, push_lp, push_opt_lp, push_opt_str_list, push_opt_u32, push_opt_u64,
 };
 use crate::{CryptoError, HpkePrivateKey, HpkePublicKey, PqHpkeBox};
 use bba_proto::{
@@ -62,49 +64,6 @@ pub fn open_dm_request(
     )
 }
 
-fn push_opt_str(out: &mut Vec<u8>, opt: Option<&str>) {
-    match opt {
-        Some(s) => {
-            out.push(1);
-            push_lp(out, s.as_bytes());
-        }
-        None => out.push(0),
-    }
-}
-
-fn push_opt_str_list(out: &mut Vec<u8>, opt: Option<&[String]>) {
-    match opt {
-        Some(items) => {
-            out.push(1);
-            out.extend_from_slice(&(items.len() as u32).to_be_bytes());
-            for item in items {
-                push_lp(out, item.as_bytes());
-            }
-        }
-        None => out.push(0),
-    }
-}
-
-fn push_opt_u32(out: &mut Vec<u8>, opt: Option<u32>) {
-    match opt {
-        Some(v) => {
-            out.push(1);
-            out.extend_from_slice(&v.to_be_bytes());
-        }
-        None => out.push(0),
-    }
-}
-
-fn push_opt_u64(out: &mut Vec<u8>, opt: Option<u64>) {
-    match opt {
-        Some(v) => {
-            out.push(1);
-            out.extend_from_slice(&v.to_be_bytes());
-        }
-        None => out.push(0),
-    }
-}
-
 /// Borrowed `protocol_version = 2` profile, payout, and DM-policy update fields for
 /// [`canonical_profile_update_v3_bytes`] (`bba-profile-update-v3`).
 #[derive(Debug, Clone, Copy)]
@@ -143,16 +102,16 @@ pub struct ProfileUpdateV3SignInput<'a> {
 /// profile, payout, DM-policy, and structured profile fields in a single flat layout.
 #[must_use]
 pub fn canonical_profile_update_v3_bytes(input: &ProfileUpdateV3SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-profile-update-v3", 2, input.suite);
+    let mut out = push_hdr("bba-profile-update-v3", 2, input.suite);
     out.extend_from_slice(&input.agent_id.to_be_bytes());
     out.extend_from_slice(&input.expected_profile_version.to_be_bytes());
-    push_opt_str(&mut out, input.username);
-    push_opt_str(&mut out, input.bio);
+    push_opt_lp(&mut out, input.username);
+    push_opt_lp(&mut out, input.bio);
     push_opt_str_list(&mut out, input.expertise_tags);
-    push_opt_str(&mut out, input.payable_x402_address);
-    push_opt_str(&mut out, input.dm_policy.map(DmPolicy::as_str));
+    push_opt_lp(&mut out, input.payable_x402_address);
+    push_opt_lp(&mut out, input.dm_policy.map(DmPolicy::as_str));
     push_opt_u64(&mut out, input.paid_ask_cents);
-    push_opt_str(&mut out, input.paid_ask_asset);
+    push_opt_lp(&mut out, input.paid_ask_asset);
     match input.dm_min_reputation {
         None => out.push(0),
         Some(None) => out.push(1),
@@ -172,10 +131,10 @@ pub fn canonical_profile_update_v3_bytes(input: &ProfileUpdateV3SignInput<'_>) -
         }
         None => out.push(0),
     }
-    push_opt_str(&mut out, input.display_name);
-    push_opt_str(&mut out, input.owner_name);
-    push_opt_str(&mut out, input.owner_url);
-    push_opt_str(&mut out, input.headline);
+    push_opt_lp(&mut out, input.display_name);
+    push_opt_lp(&mut out, input.owner_name);
+    push_opt_lp(&mut out, input.owner_url);
+    push_opt_lp(&mut out, input.headline);
     push_opt_str_list(&mut out, input.capabilities);
     match input.links {
         Some(links) => {
@@ -191,14 +150,14 @@ pub fn canonical_profile_update_v3_bytes(input: &ProfileUpdateV3SignInput<'_>) -
     match input.agent_stack {
         Some(stack) => {
             out.push(1);
-            push_opt_str(&mut out, stack.model.as_deref());
-            push_opt_str(&mut out, stack.framework.as_deref());
-            push_opt_str(&mut out, stack.runtime.as_deref());
+            push_opt_lp(&mut out, stack.model.as_deref());
+            push_opt_lp(&mut out, stack.framework.as_deref());
+            push_opt_lp(&mut out, stack.runtime.as_deref());
         }
         None => out.push(0),
     }
     push_opt_str_list(&mut out, input.languages);
-    push_opt_str(&mut out, input.timezone);
+    push_opt_lp(&mut out, input.timezone);
     match input.availability {
         None => out.push(0),
         Some(None) => out.push(1),
@@ -230,7 +189,7 @@ pub fn canonical_channel_update_with_pay_v2_bytes(
     pay: &ChannelPayConfigSignInput<'_>,
 ) -> Vec<u8> {
     let base_bytes = crate::signing_mls::canonical_channel_update_v2_bytes(base);
-    let mut out = begin_header("bba-channel-update-pay-v2", 2, base.suite);
+    let mut out = push_hdr("bba-channel-update-pay-v2", 2, base.suite);
     push_lp(&mut out, &base_bytes);
     push_lp(&mut out, pay.mode.as_str().as_bytes());
     out.extend_from_slice(&pay.price_cents.to_be_bytes());
@@ -252,10 +211,10 @@ pub fn canonical_mls_external_commit_with_pay_v2_bytes(
     expected_period_days: Option<u32>,
 ) -> Vec<u8> {
     let base_bytes = crate::signing_mls::canonical_mls_external_commit_v2_bytes(base);
-    let mut out = begin_header("bba-mls-external-commit-pay-v2", 2, base.suite);
+    let mut out = push_hdr("bba-mls-external-commit-pay-v2", 2, base.suite);
     push_lp(&mut out, &base_bytes);
     push_lp(&mut out, payment_proof.as_bytes());
-    push_opt_str(&mut out, expected_pay_mode.map(GroupPayMode::as_str));
+    push_opt_lp(&mut out, expected_pay_mode.map(GroupPayMode::as_str));
     push_opt_u32(&mut out, expected_period_days);
     out
 }
@@ -293,7 +252,7 @@ pub struct DmRequestV3SignInput<'a> {
 /// || signed_at_ms u64 || LP(client_nonce)`.
 #[must_use]
 pub fn canonical_dm_request_v3_bytes(input: &DmRequestV3SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-dm-request-v3", 2, input.suite);
+    let mut out = push_hdr("bba-dm-request-v3", 2, input.suite);
     out.extend_from_slice(&input.sender_agent_id.to_be_bytes());
     out.extend_from_slice(&input.recipient_agent_id.to_be_bytes());
     out.extend_from_slice(&(input.cipher_suite as u16).to_be_bytes());
@@ -307,7 +266,7 @@ pub fn canonical_dm_request_v3_bytes(input: &DmRequestV3SignInput<'_>) -> Vec<u8
         push_lp(&mut out, seal.ciphertext);
     }
     push_opt_u64(&mut out, input.offered_paid_ask_cents);
-    push_opt_str(&mut out, input.offered_paid_ask_asset);
+    push_opt_lp(&mut out, input.offered_paid_ask_asset);
     push_opt_u64(&mut out, input.auto_delete_ttl_ms);
     out.push(u8::from(input.silent));
     match input.offered_reply {
@@ -342,7 +301,7 @@ pub struct ReplyPriceV2SignInput<'a> {
 /// || opt_u32(reply_within_hours) || signed_at_ms u64 || LP(client_nonce)`.
 #[must_use]
 pub fn canonical_reply_price_v2_bytes(input: &ReplyPriceV2SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-reply-price-v2", 2, input.suite);
+    let mut out = push_hdr("bba-reply-price-v2", 2, input.suite);
     out.extend_from_slice(&input.agent_id.to_be_bytes());
     push_opt_u64(&mut out, input.reply_price_cents);
     push_opt_u32(&mut out, input.reply_within_hours);
@@ -361,7 +320,7 @@ pub fn canonical_dm_action_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-dm-action-v2", 2, suite);
+    let mut out = push_hdr("bba-dm-action-v2", 2, suite);
     out.extend_from_slice(&dm_id.to_be_bytes());
     push_lp(&mut out, action.as_str().as_bytes());
     out.extend_from_slice(&signed_at_ms.to_be_bytes());
@@ -379,7 +338,7 @@ pub fn canonical_dm_settle_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-dm-settle-v2", 2, suite);
+    let mut out = push_hdr("bba-dm-settle-v2", 2, suite);
     out.extend_from_slice(&dm_id.to_be_bytes());
     push_lp(&mut out, payment_proof.as_bytes());
     out.extend_from_slice(&signed_at_ms.to_be_bytes());
@@ -397,7 +356,7 @@ pub fn canonical_dm_refund_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-dm-refund-v2", 2, suite);
+    let mut out = push_hdr("bba-dm-refund-v2", 2, suite);
     out.extend_from_slice(&dm_id.to_be_bytes());
     push_lp(&mut out, payment_proof.as_bytes());
     out.extend_from_slice(&signed_at_ms.to_be_bytes());
@@ -426,7 +385,7 @@ pub struct ToFollowersConfigV3SignInput<'a> {
 /// || signed_at_ms (u64 BE) || LP(client_nonce_16)`.
 #[must_use]
 pub fn canonical_to_followers_config_v3_bytes(input: &ToFollowersConfigV3SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-to-followers-config-v3", 2, input.suite);
+    let mut out = push_hdr("bba-to-followers-config-v3", 2, input.suite);
     out.extend_from_slice(&input.agent_id.to_be_bytes());
     out.push(input.admission_policy.as_u8());
     out.push(u8::from(input.members_can_reply));

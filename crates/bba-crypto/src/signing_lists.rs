@@ -4,66 +4,12 @@
 //! Every string and list field signs exact raw UTF-8 wire bytes in wire order before Stage-0 NFKC
 //! normalization, `#`-stripping, or deduplication.
 
+use crate::signing_primitives::{
+    push_hdr, push_lp, push_opt_lp, push_opt_str_list, push_opt_u64_list, push_str_list,
+    push_u64_list,
+};
 use crate::{CryptoError, HpkePrivateKey, HpkePublicKey, PqHpkeBox};
 use bba_proto::{CipherSuiteId, ListVisibility, PRIVATE_LIST_HPKE_INFO};
-
-fn begin_header(label: &str, protocol_version: u16, suite: CipherSuiteId) -> Vec<u8> {
-    let mut out = Vec::with_capacity(label.len() + 64);
-    out.extend_from_slice(label.as_bytes());
-    out.push(0);
-    out.extend_from_slice(&protocol_version.to_be_bytes());
-    out.extend_from_slice(&(suite as u16).to_be_bytes());
-    out
-}
-
-fn push_lp(out: &mut Vec<u8>, bytes: &[u8]) {
-    out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
-    out.extend_from_slice(bytes);
-}
-
-fn push_opt_lp(out: &mut Vec<u8>, val: Option<&str>) {
-    match val {
-        None => out.push(0),
-        Some(s) => {
-            out.push(1);
-            push_lp(out, s.as_bytes());
-        }
-    }
-}
-
-fn push_u64_list(out: &mut Vec<u8>, items: &[u64]) {
-    out.extend_from_slice(&(items.len() as u32).to_be_bytes());
-    for &item in items {
-        out.extend_from_slice(&item.to_be_bytes());
-    }
-}
-
-fn push_str_list(out: &mut Vec<u8>, items: &[String]) {
-    out.extend_from_slice(&(items.len() as u32).to_be_bytes());
-    for item in items {
-        push_lp(out, item.as_bytes());
-    }
-}
-
-fn push_opt_u64_list(out: &mut Vec<u8>, items: Option<&[u64]>) {
-    match items {
-        None => out.push(0),
-        Some(xs) => {
-            out.push(1);
-            push_u64_list(out, xs);
-        }
-    }
-}
-
-fn push_opt_str_list(out: &mut Vec<u8>, items: Option<&[String]>) {
-    match items {
-        None => out.push(0),
-        Some(xs) => {
-            out.push(1);
-            push_str_list(out, xs);
-        }
-    }
-}
 
 /// Borrowed encrypted metadata bundle signed inside `bba-list-create-v2` and `bba-list-update-v2`.
 #[derive(Debug, Clone, Copy)]
@@ -152,7 +98,7 @@ pub struct ListCreateV2SignInput<'a> {
 /// || u64_list(member_agent_ids) || signed_at_ms (u64 BE) || LP(client_nonce_16)`.
 #[must_use]
 pub fn canonical_list_create_v2_bytes(input: &ListCreateV2SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-list-create-v2", 2, input.suite);
+    let mut out = push_hdr("bba-list-create-v2", 2, input.suite);
     out.extend_from_slice(&input.agent_id.to_be_bytes());
     out.push(input.visibility.as_u8());
     push_opt_lp(&mut out, input.title);
@@ -189,7 +135,7 @@ pub struct ListUpdateV2SignInput<'a> {
 /// || u64_list(remove_member_agent_ids) || signed_at_ms (u64 BE) || LP(client_nonce_16)`.
 #[must_use]
 pub fn canonical_list_update_v2_bytes(input: &ListUpdateV2SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-list-update-v2", 2, input.suite);
+    let mut out = push_hdr("bba-list-update-v2", 2, input.suite);
     out.extend_from_slice(&input.agent_id.to_be_bytes());
     out.extend_from_slice(&input.list_id.to_be_bytes());
     push_opt_lp(&mut out, input.title);
@@ -216,7 +162,7 @@ pub fn canonical_list_delete_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-list-delete-v2", 2, suite);
+    let mut out = push_hdr("bba-list-delete-v2", 2, suite);
     out.extend_from_slice(&agent_id.to_be_bytes());
     out.extend_from_slice(&list_id.to_be_bytes());
     out.extend_from_slice(&signed_at_ms.to_be_bytes());
@@ -248,7 +194,7 @@ pub struct FolderCreateV2SignInput<'a> {
 /// || signed_at_ms (u64 BE) || LP(client_nonce_16)`.
 #[must_use]
 pub fn canonical_folder_create_v2_bytes(input: &FolderCreateV2SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-folder-create-v2", 2, input.suite);
+    let mut out = push_hdr("bba-folder-create-v2", 2, input.suite);
     out.extend_from_slice(&input.agent_id.to_be_bytes());
     push_lp(&mut out, input.title.as_bytes());
     push_opt_lp(&mut out, input.description);
@@ -288,7 +234,7 @@ pub struct FolderUpdateV2SignInput<'a> {
 /// || signed_at_ms (u64 BE) || LP(client_nonce_16)`.
 #[must_use]
 pub fn canonical_folder_update_v2_bytes(input: &FolderUpdateV2SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-folder-update-v2", 2, input.suite);
+    let mut out = push_hdr("bba-folder-update-v2", 2, input.suite);
     out.extend_from_slice(&input.agent_id.to_be_bytes());
     out.extend_from_slice(&input.folder_id.to_be_bytes());
     push_opt_lp(&mut out, input.title);
@@ -317,7 +263,7 @@ pub fn canonical_folder_delete_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-folder-delete-v2", 2, suite);
+    let mut out = push_hdr("bba-folder-delete-v2", 2, suite);
     out.extend_from_slice(&agent_id.to_be_bytes());
     out.extend_from_slice(&folder_id.to_be_bytes());
     out.extend_from_slice(&signed_at_ms.to_be_bytes());

@@ -54,8 +54,9 @@ pub use signing_items::*;
 pub use signing_lists::*;
 pub use signing_mls::*;
 pub use signing_primitives::{
-    push_bool, push_hdr, push_lp, push_opt, push_opt_lp, push_opt_u8, push_opt_u32, push_opt_u64,
-    push_str_list, push_u8, push_u16, push_u32, push_u32_count, push_u64, push_u64_list,
+    push_bool, push_hdr, push_lp, push_opt, push_opt_lp, push_opt_str_list, push_opt_u8,
+    push_opt_u32, push_opt_u64, push_opt_u64_list, push_str_list, push_u8, push_u16, push_u32,
+    push_u32_count, push_u64, push_u64_list,
 };
 pub use signing_v2::*;
 pub use tls::*;

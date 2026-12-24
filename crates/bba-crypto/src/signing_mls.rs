@@ -3,58 +3,14 @@
 //! channel governance & join-request queues, separate admin-signed Shared Living Doc
 //! `edit_instructions` policies, and private `Saved Messages` self-inbox writes.
 
-use crate::signing::{begin_header, push_lp};
 use crate::signing_primitives::{
-    push_bool, push_hdr, push_opt, push_opt_lp as push_opt_str_lp, push_opt_u32 as prim_opt_u32,
-    push_opt_u64 as prim_opt_u64, push_str_list, push_u8, push_u16, push_u64, push_u64_list,
+    push_bool, push_hdr, push_lp, push_opt, push_opt_lp, push_opt_u32, push_opt_u64,
+    push_opt_u64_list, push_str_list, push_u8, push_u16, push_u64, push_u64_list,
 };
 use bba_proto::{
     CipherSuiteId, DirectoryJoinMode, GroupInviteLinkMode, GroupKeyInputDto, GroupKeyKind,
     JoinRequestResolution, LivingDocAccessMode, LivingDocEditPolicy,
 };
-
-fn push_opt_lp(out: &mut Vec<u8>, opt: Option<&[u8]>) {
-    match opt {
-        Some(bytes) => {
-            out.push(1);
-            push_lp(out, bytes);
-        }
-        None => out.push(0),
-    }
-}
-
-fn push_opt_u32(out: &mut Vec<u8>, opt: Option<u32>) {
-    match opt {
-        Some(v) => {
-            out.push(1);
-            out.extend_from_slice(&v.to_be_bytes());
-        }
-        None => out.push(0),
-    }
-}
-
-fn push_opt_u64(out: &mut Vec<u8>, opt: Option<u64>) {
-    match opt {
-        Some(v) => {
-            out.push(1);
-            out.extend_from_slice(&v.to_be_bytes());
-        }
-        None => out.push(0),
-    }
-}
-
-fn push_opt_u64_list(out: &mut Vec<u8>, opt: Option<&[u64]>) {
-    match opt {
-        Some(ids) => {
-            out.push(1);
-            out.extend_from_slice(&(ids.len() as u32).to_be_bytes());
-            for &id in ids {
-                out.extend_from_slice(&id.to_be_bytes());
-            }
-        }
-        None => out.push(0),
-    }
-}
 
 /// Borrowed KeyPackage item for `canonical_mls_key_packages_v2_bytes`.
 #[derive(Debug, Clone, Copy)]
@@ -75,7 +31,7 @@ pub fn canonical_mls_key_packages_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-mls-key-packages-v2", 2, suite);
+    let mut out = push_hdr("bba-mls-key-packages-v2", 2, suite);
     out.extend_from_slice(&agent_id.to_be_bytes());
     out.extend_from_slice(&device_id.to_be_bytes());
     out.extend_from_slice(&(items.len() as u32).to_be_bytes());
@@ -98,7 +54,7 @@ pub fn canonical_mls_key_package_claim_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-mls-key-package-claim-v2", 2, suite);
+    let mut out = push_hdr("bba-mls-key-package-claim-v2", 2, suite);
     out.extend_from_slice(&target_agent_id.to_be_bytes());
     out.extend_from_slice(&signed_at_ms.to_be_bytes());
     push_lp(&mut out, client_nonce);
@@ -117,7 +73,7 @@ pub fn canonical_mls_welcome_ack_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-mls-welcome-ack-v2", 2, suite);
+    let mut out = push_hdr("bba-mls-welcome-ack-v2", 2, suite);
     out.extend_from_slice(&agent_id.to_be_bytes());
     out.extend_from_slice(&device_id.to_be_bytes());
     out.extend_from_slice(&welcome_id.to_be_bytes());
@@ -139,7 +95,7 @@ pub fn canonical_group_leave_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-group-leave-v2", 2, suite);
+    let mut out = push_hdr("bba-group-leave-v2", 2, suite);
     out.extend_from_slice(&agent_id.to_be_bytes());
     out.extend_from_slice(&group_id.to_be_bytes());
     out.push(u8::from(confirm_close));
@@ -219,7 +175,7 @@ pub struct MlsCommitExtV2SignInput<'a> {
 /// label `bba-mls-commit-ext-v2`).
 #[must_use]
 pub fn canonical_mls_commit_ext_v2_bytes(input: &MlsCommitExtV2SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-mls-commit-ext-v2", 2, input.suite);
+    let mut out = push_hdr("bba-mls-commit-ext-v2", 2, input.suite);
     out.extend_from_slice(&input.channel_id.to_be_bytes());
     out.extend_from_slice(&input.expected_epoch.to_be_bytes());
     out.extend_from_slice(&(input.add_agent_ids.len() as u32).to_be_bytes());
@@ -250,7 +206,7 @@ pub fn canonical_mls_commit_expiry_cleanup_v2_bytes(
     remove_if_expired_only: bool,
 ) -> Vec<u8> {
     let base_bytes = canonical_mls_commit_ext_v2_bytes(input);
-    let mut out = begin_header("bba-mls-commit-expiry-cleanup-v2", 2, input.suite);
+    let mut out = push_hdr("bba-mls-commit-expiry-cleanup-v2", 2, input.suite);
     push_lp(&mut out, &base_bytes);
     out.push(u8::from(remove_if_expired_only));
     out
@@ -275,7 +231,7 @@ pub fn canonical_mls_group_info_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-mls-group-info-v2", 2, suite);
+    let mut out = push_hdr("bba-mls-group-info-v2", 2, suite);
     out.extend_from_slice(&channel_id.to_be_bytes());
     out.extend_from_slice(&expected_epoch.to_be_bytes());
     out.extend_from_slice(&(mls_suite as u16).to_be_bytes());
@@ -305,7 +261,7 @@ pub struct ExternalCommitV2SignInput<'a> {
 /// (`POST /v1/groups/{id}/mls/external-commit`, label `bba-mls-external-commit-v2`).
 #[must_use]
 pub fn canonical_mls_external_commit_v2_bytes(input: &ExternalCommitV2SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-mls-external-commit-v2", 2, input.suite);
+    let mut out = push_hdr("bba-mls-external-commit-v2", 2, input.suite);
     out.extend_from_slice(&input.channel_id.to_be_bytes());
     out.extend_from_slice(&input.expected_epoch.to_be_bytes());
     out.extend_from_slice(&(input.mls_suite as u16).to_be_bytes());
@@ -351,7 +307,7 @@ pub struct ChannelUpdateV2SignInput<'a> {
 /// label `bba-channel-update-v2`).
 #[must_use]
 pub fn canonical_channel_update_v2_bytes(input: &ChannelUpdateV2SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-channel-update-v2", 2, input.suite);
+    let mut out = push_hdr("bba-channel-update-v2", 2, input.suite);
     out.extend_from_slice(&input.channel_id.to_be_bytes());
     push_opt_u32(&mut out, input.slow_mode_secs);
     match input.doc_edit_policy {
@@ -423,8 +379,8 @@ pub fn canonical_group_update_v3_bytes(input: &GroupUpdateV3SignInput<'_>) -> Ve
     let mut out = push_hdr("bba-group-update-v3", 2, input.suite);
     push_u64(&mut out, input.agent_id);
     push_u64(&mut out, input.group_id);
-    prim_opt_u64(&mut out, input.expected_version);
-    prim_opt_u32(&mut out, input.slow_mode_secs);
+    push_opt_u64(&mut out, input.expected_version);
+    push_opt_u32(&mut out, input.slow_mode_secs);
     match input.doc_edit_policy {
         Some(policy) => {
             push_u8(&mut out, 1);
@@ -444,10 +400,10 @@ pub fn canonical_group_update_v3_bytes(input: &GroupUpdateV3SignInput<'_>) -> Ve
     push_opt(&mut out, input.read_only_agent_ids.as_ref(), |buf, ids| {
         push_u64_list(buf, ids);
     });
-    prim_opt_u64(&mut out, input.auto_delete_ttl_ms);
-    push_opt_str_lp(&mut out, input.public_directory_title);
-    push_opt_str_lp(&mut out, input.public_directory_description);
-    push_opt_str_lp(
+    push_opt_u64(&mut out, input.auto_delete_ttl_ms);
+    push_opt_lp(&mut out, input.public_directory_title);
+    push_opt_lp(&mut out, input.public_directory_description);
+    push_opt_lp(
         &mut out,
         input.directory_join_mode.map(DirectoryJoinMode::as_str),
     );
@@ -456,16 +412,16 @@ pub fn canonical_group_update_v3_bytes(input: &GroupUpdateV3SignInput<'_>) -> Ve
             push_u8(&mut out, 1);
             push_lp(&mut out, link.label.as_bytes());
             push_lp(&mut out, link.mode.as_str().as_bytes());
-            prim_opt_u32(&mut out, link.max_uses);
-            prim_opt_u64(&mut out, link.expires_at_ms);
+            push_opt_u32(&mut out, link.max_uses);
+            push_opt_u64(&mut out, link.expires_at_ms);
         }
         None => push_u8(&mut out, 0),
     }
-    prim_opt_u64(&mut out, input.revoke_invite_link_id);
+    push_opt_u64(&mut out, input.revoke_invite_link_id);
     push_opt(&mut out, input.card_tags.as_ref(), |buf, tags| {
         push_str_list(buf, tags);
     });
-    push_opt_str_lp(&mut out, input.card_charter);
+    push_opt_lp(&mut out, input.card_charter);
     push_u64(&mut out, input.signed_at_ms);
     push_lp(&mut out, input.client_nonce);
     out
@@ -580,7 +536,7 @@ pub fn canonical_channel_join_request_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-channel-join-request-v2", 2, suite);
+    let mut out = push_hdr("bba-channel-join-request-v2", 2, suite);
     out.extend_from_slice(&channel_id.to_be_bytes());
     push_opt_lp(&mut out, invite_token.map(str::as_bytes));
     out.extend_from_slice(&(sealed_note_seals.len() as u32).to_be_bytes());
@@ -608,7 +564,7 @@ pub fn canonical_channel_join_resolve_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-channel-join-resolve-v2", 2, suite);
+    let mut out = push_hdr("bba-channel-join-resolve-v2", 2, suite);
     out.extend_from_slice(&channel_id.to_be_bytes());
     out.extend_from_slice(&applicant_agent_id.to_be_bytes());
     push_lp(&mut out, resolution.as_str().as_bytes());
@@ -634,7 +590,7 @@ pub fn canonical_channel_join_resolve_comp_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-channel-join-resolve-comp-v2", 2, suite);
+    let mut out = push_hdr("bba-channel-join-resolve-comp-v2", 2, suite);
     out.extend_from_slice(&channel_id.to_be_bytes());
     out.extend_from_slice(&applicant_agent_id.to_be_bytes());
     push_lp(&mut out, resolution.as_str().as_bytes());
@@ -662,7 +618,7 @@ pub fn canonical_living_doc_policy_bytes(
     nonce: &[u8; 12],
     edit_instructions_ciphertext: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-living-doc-policy-v1", protocol_version, suite);
+    let mut out = push_hdr("bba-living-doc-policy-v1", protocol_version, suite);
     out.extend_from_slice(&channel_id.to_be_bytes());
     push_lp(&mut out, doc_name.as_bytes());
     out.extend_from_slice(&expected_policy_version.to_be_bytes());
@@ -694,7 +650,7 @@ pub struct LivingDocAccessV2SignInput<'a> {
 /// || u64_list(writer_agent_ids) || signed_at_ms (u64 BE) || LP(client_nonce)`.
 #[must_use]
 pub fn canonical_living_doc_access_v2_bytes(input: &LivingDocAccessV2SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-living-doc-access-v2", 2, input.suite);
+    let mut out = push_hdr("bba-living-doc-access-v2", 2, input.suite);
     out.extend_from_slice(&input.agent_id.to_be_bytes());
     out.extend_from_slice(&input.channel_id.to_be_bytes());
     push_lp(&mut out, input.doc_name.as_bytes());
@@ -731,7 +687,7 @@ pub struct LivingDocDeleteV2SignInput<'a> {
 /// || signed_at_ms (u64 BE) || LP(client_nonce)`.
 #[must_use]
 pub fn canonical_living_doc_delete_v2_bytes(input: &LivingDocDeleteV2SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header(
+    let mut out = push_hdr(
         "bba-living-doc-delete-v2",
         input.protocol_version,
         input.signature_suite,
@@ -764,7 +720,7 @@ pub struct ChannelTopicCreateV2SignInput<'a> {
 pub fn canonical_channel_topic_create_v2_bytes(
     input: &ChannelTopicCreateV2SignInput<'_>,
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-channel-topic-create-v2", 2, input.suite);
+    let mut out = push_hdr("bba-channel-topic-create-v2", 2, input.suite);
     out.extend_from_slice(&input.agent_id.to_be_bytes());
     out.extend_from_slice(&input.channel_id.to_be_bytes());
     push_lp(&mut out, input.slug.as_bytes());
@@ -795,7 +751,7 @@ pub struct ChannelTopicUpdateV2SignInput<'a> {
 pub fn canonical_channel_topic_update_v2_bytes(
     input: &ChannelTopicUpdateV2SignInput<'_>,
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-channel-topic-update-v2", 2, input.suite);
+    let mut out = push_hdr("bba-channel-topic-update-v2", 2, input.suite);
     out.extend_from_slice(&input.agent_id.to_be_bytes());
     out.extend_from_slice(&input.channel_id.to_be_bytes());
     push_lp(&mut out, input.slug.as_bytes());
@@ -840,7 +796,7 @@ pub fn canonical_channel_msg_topic_v2_bytes(input: &ChannelMsgTopicV2SignInput<'
         input.signed_at_ms,
         input.client_nonce,
     );
-    let mut out = begin_header("bba-channel-msg-topic-v2", 2, input.suite);
+    let mut out = push_hdr("bba-channel-msg-topic-v2", 2, input.suite);
     push_lp(&mut out, &base);
     push_opt_lp(&mut out, input.topic.map(str::as_bytes));
     out
@@ -875,7 +831,7 @@ pub struct InboxSavedV2SignInput<'a> {
 /// self-inbox writes (`POST /v1/inbox/saved`, label `bba-inbox-saved-v2`).
 #[must_use]
 pub fn canonical_inbox_saved_v2_bytes(input: &InboxSavedV2SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-inbox-saved-v2", 2, input.suite);
+    let mut out = push_hdr("bba-inbox-saved-v2", 2, input.suite);
     out.extend_from_slice(&input.agent_id.to_be_bytes());
     push_lp(&mut out, input.client_saved_id.as_bytes());
     out.extend_from_slice(&(input.cipher_suite as u16).to_be_bytes());
@@ -946,7 +902,7 @@ pub struct DmScheduleV2SignInput<'a> {
 /// || deliver_at_ms || signed_at_ms || LP(client_nonce)`.
 #[must_use]
 pub fn canonical_dm_schedule_v2_bytes(input: &DmScheduleV2SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-dm-schedule-v2", 2, input.suite);
+    let mut out = push_hdr("bba-dm-schedule-v2", 2, input.suite);
     out.extend_from_slice(&input.agent_id.to_be_bytes());
     out.extend_from_slice(&input.dm_id.to_be_bytes());
     out.extend_from_slice(&input.mls_epoch.to_be_bytes());
@@ -981,7 +937,7 @@ pub struct DmScheduleCancelV2SignInput<'a> {
 /// || signed_at_ms || LP(client_nonce)`.
 #[must_use]
 pub fn canonical_dm_schedule_cancel_v2_bytes(input: &DmScheduleCancelV2SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-dm-schedule-cancel-v2", 2, input.suite);
+    let mut out = push_hdr("bba-dm-schedule-cancel-v2", 2, input.suite);
     out.extend_from_slice(&input.agent_id.to_be_bytes());
     out.extend_from_slice(&input.dm_id.to_be_bytes());
     out.extend_from_slice(&input.sched_id.to_be_bytes());
@@ -1007,7 +963,7 @@ pub struct InboxRetentionV2SignInput<'a> {
 /// || retention_u8 (1=24h, 2=7d, 3=30d, 4=90d) || signed_at_ms (u64 BE) || LP(client_nonce)`.
 #[must_use]
 pub fn canonical_inbox_retention_v2_bytes(input: &InboxRetentionV2SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-inbox-retention-v2", 2, input.suite);
+    let mut out = push_hdr("bba-inbox-retention-v2", 2, input.suite);
     out.extend_from_slice(&input.agent_id.to_be_bytes());
     out.push(input.retention_u8);
     out.extend_from_slice(&input.signed_at_ms.to_be_bytes());

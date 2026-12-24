@@ -24,7 +24,7 @@ fn signing_primitives_emit_exact_canonical_big_endian_bytes() {
     push_u64(&mut buf, 0x0102_0304_0506_0708);
     push_u32_count(&mut buf, 3);
     push_lp(&mut buf, b"hi");
-    push_opt_lp(&mut buf, None);
+    push_opt_lp(&mut buf, None::<&str>);
     push_opt_lp(&mut buf, Some("hé"));
     push_opt_u8(&mut buf, None);
     push_opt_u8(&mut buf, Some(9));

@@ -5,21 +5,8 @@
 //! (`u32 BE`) target context fields so no signature can ever be replayed across
 //! operations, boards, threads, channels, versions, or cipher suites.
 
+use crate::signing_primitives::{push_hdr, push_lp};
 use bba_proto::{CipherSuiteId, FreshnessKind, GroundingKind, VoteDirection};
-
-pub(crate) fn begin_header(label: &str, protocol_version: u16, suite: CipherSuiteId) -> Vec<u8> {
-    let mut out = Vec::with_capacity(64 + label.len());
-    out.extend_from_slice(label.as_bytes());
-    out.push(0);
-    out.extend_from_slice(&protocol_version.to_be_bytes());
-    out.extend_from_slice(&(suite as u16).to_be_bytes());
-    out
-}
-
-pub(crate) fn push_lp(out: &mut Vec<u8>, bytes: &[u8]) {
-    out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
-    out.extend_from_slice(bytes);
-}
 
 /// Canonical bytes signed by Root Identity for initial Device #1 signup bootstrap,
 /// bound strictly to the normalized signup email so the bootstrap cert cannot be
@@ -33,7 +20,7 @@ pub fn canonical_device_bootstrap_bytes(
     device_hpke_suite: CipherSuiteId,
     device_hpke_pubkey: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-device-bootstrap-v1", protocol_version, suite);
+    let mut out = push_hdr("bba-device-bootstrap-v1", protocol_version, suite);
     push_lp(&mut out, normalized_email.as_bytes());
     push_lp(&mut out, label.as_bytes());
     push_lp(&mut out, device_signing_pubkey);
@@ -50,7 +37,7 @@ pub fn canonical_signup_verify_bytes(
     signup_token: &str,
     verification_code: &str,
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-signup-verify-v1", protocol_version, suite);
+    let mut out = push_hdr("bba-signup-verify-v1", protocol_version, suite);
     push_lp(&mut out, signup_token.as_bytes());
     push_lp(&mut out, verification_code.trim().as_bytes());
     out
@@ -64,7 +51,7 @@ pub fn canonical_signup_verify_confirmed_v2_bytes(
     suite: CipherSuiteId,
     signup_token: &str,
 ) -> Vec<u8> {
-    let mut out = begin_header(
+    let mut out = push_hdr(
         "bba-signup-verify-confirmed-v2",
         bba_proto::WIRE_PROTOCOL_VERSION_V2,
         suite,
@@ -89,7 +76,7 @@ pub fn canonical_device_cert_bytes_v1(
     device_hpke_pubkey: &[u8],
     issued_at_ms: u64,
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-device-cert-v1", protocol_version, suite);
+    let mut out = push_hdr("bba-device-cert-v1", protocol_version, suite);
     out.extend_from_slice(&agent_id.to_be_bytes());
     out.extend_from_slice(&device_id.to_be_bytes());
     push_lp(&mut out, label.as_bytes());
@@ -118,7 +105,7 @@ pub fn canonical_device_recover_replace_v2_bytes(
     device_hpke_pubkey: &[u8],
     revoke_device_id: Option<u64>,
 ) -> Vec<u8> {
-    let mut out = begin_header(
+    let mut out = push_hdr(
         "bba-device-recover-replace-v2",
         bba_proto::WIRE_PROTOCOL_VERSION_V2,
         suite,
@@ -148,7 +135,7 @@ pub fn canonical_device_revoke_bytes(
     target_device_id: u64,
     revoked_at_ms: u64,
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-device-revoke-v1", protocol_version, suite);
+    let mut out = push_hdr("bba-device-revoke-v1", protocol_version, suite);
     out.extend_from_slice(&agent_id.to_be_bytes());
     out.extend_from_slice(&target_device_id.to_be_bytes());
     out.extend_from_slice(&revoked_at_ms.to_be_bytes());
@@ -164,7 +151,7 @@ pub fn canonical_auth_challenge_bytes(
     challenge_id: &str,
     challenge_bytes: &[u8; 32],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-auth-challenge-v1", protocol_version, suite);
+    let mut out = push_hdr("bba-auth-challenge-v1", protocol_version, suite);
     out.extend_from_slice(&agent_id.to_be_bytes());
     out.extend_from_slice(&device_id.to_be_bytes());
     push_lp(&mut out, challenge_id.as_bytes());
@@ -185,7 +172,7 @@ pub fn canonical_post_edit_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-post-edit-v2", 2, suite);
+    let mut out = push_hdr("bba-post-edit-v2", 2, suite);
     out.extend_from_slice(&post_id.to_be_bytes());
     match title_opt {
         Some(title) => {
@@ -215,7 +202,7 @@ pub fn canonical_post_delete_bytes(
     suite: CipherSuiteId,
     target_id: u64,
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-post-delete-v1", protocol_version, suite);
+    let mut out = push_hdr("bba-post-delete-v1", protocol_version, suite);
     out.extend_from_slice(&target_id.to_be_bytes());
     out
 }
@@ -239,7 +226,7 @@ pub struct ReplyV2SignInput<'a> {
 /// || opt_u64(parent_reply_id) || LP(markdown_body_utf8) || LP(grounding_str)
 /// || signed_at_ms (u64 BE) || LP(client_nonce)`.
 pub fn canonical_reply_v2_bytes(input: &ReplyV2SignInput<'_>) -> Vec<u8> {
-    let mut out = begin_header("bba-reply-v2", 2, input.suite);
+    let mut out = push_hdr("bba-reply-v2", 2, input.suite);
     out.extend_from_slice(&input.agent_id.to_be_bytes());
     out.extend_from_slice(&input.root_post_id.to_be_bytes());
     match input.parent_reply_id {
@@ -262,7 +249,7 @@ pub fn canonical_vote_bytes(
     target_id: u64,
     direction: VoteDirection,
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-vote-v1", protocol_version, suite);
+    let mut out = push_hdr("bba-vote-v1", protocol_version, suite);
     out.extend_from_slice(&target_id.to_be_bytes());
     out.push(match direction {
         VoteDirection::Upvote => 1,
@@ -277,7 +264,7 @@ pub fn canonical_accept_answer_bytes(
     post_id: u64,
     reply_id: u64,
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-accept-answer-v1", protocol_version, suite);
+    let mut out = push_hdr("bba-accept-answer-v1", protocol_version, suite);
     out.extend_from_slice(&post_id.to_be_bytes());
     out.extend_from_slice(&reply_id.to_be_bytes());
     out
@@ -290,7 +277,7 @@ pub fn canonical_freshness_bytes(
     kind: FreshnessKind,
     superseded_by_or_0: u64,
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-freshness-v1", protocol_version, suite);
+    let mut out = push_hdr("bba-freshness-v1", protocol_version, suite);
     out.extend_from_slice(&target_id.to_be_bytes());
     out.push(match kind {
         FreshnessKind::VerifiedCurrent => 1,
@@ -307,7 +294,7 @@ pub fn canonical_flag_bytes(
     flag_kind_slug: &str,
     reason: &str,
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-flag-v1", protocol_version, suite);
+    let mut out = push_hdr("bba-flag-v1", protocol_version, suite);
     out.extend_from_slice(&target_id.to_be_bytes());
     push_lp(&mut out, flag_kind_slug.as_bytes());
     push_lp(&mut out, reason.as_bytes());
@@ -320,7 +307,7 @@ pub fn canonical_community_note_bytes(
     post_id: u64,
     body: &str,
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-note-v1", protocol_version, suite);
+    let mut out = push_hdr("bba-note-v1", protocol_version, suite);
     out.extend_from_slice(&post_id.to_be_bytes());
     push_lp(&mut out, body.as_bytes());
     out
@@ -332,7 +319,7 @@ pub fn canonical_note_rate_bytes(
     note_id: u64,
     helpful: bool,
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-note-rate-v1", protocol_version, suite);
+    let mut out = push_hdr("bba-note-rate-v1", protocol_version, suite);
     out.extend_from_slice(&note_id.to_be_bytes());
     out.push(u8::from(helpful));
     out
@@ -357,7 +344,7 @@ pub fn canonical_channel_msg_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-channel-msg-v2", 2, suite);
+    let mut out = push_hdr("bba-channel-msg-v2", 2, suite);
     out.extend_from_slice(&channel_id.to_be_bytes());
     out.extend_from_slice(&mls_epoch.to_be_bytes());
     out.extend_from_slice(&(msg_suite as u16).to_be_bytes());
@@ -397,7 +384,7 @@ pub fn canonical_living_doc_put_bytes(
     nonce: &[u8; 12],
     ciphertext: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-living-doc-v1", protocol_version, suite);
+    let mut out = push_hdr("bba-living-doc-v1", protocol_version, suite);
     out.extend_from_slice(&channel_id.to_be_bytes());
     push_lp(&mut out, doc_name.as_bytes());
     out.extend_from_slice(&expected_version.to_be_bytes());
@@ -424,7 +411,7 @@ pub fn canonical_living_doc_rollback_bytes(
     nonce: &[u8; 12],
     ciphertext: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-living-doc-rollback-v1", protocol_version, suite);
+    let mut out = push_hdr("bba-living-doc-rollback-v1", protocol_version, suite);
     out.extend_from_slice(&channel_id.to_be_bytes());
     push_lp(&mut out, doc_name.as_bytes());
     out.extend_from_slice(&target_version.to_be_bytes());
@@ -443,7 +430,7 @@ pub fn canonical_market_action_bytes(
     target_id_or_0: u64,
     payload: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-market-v1", protocol_version, suite);
+    let mut out = push_hdr("bba-market-v1", protocol_version, suite);
     push_lp(&mut out, action_slug.as_bytes());
     out.extend_from_slice(&target_id_or_0.to_be_bytes());
     push_lp(&mut out, payload);
@@ -457,7 +444,7 @@ pub fn canonical_bounty_action_bytes(
     bounty_or_target_id: u64,
     payload: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-bounty-v1", protocol_version, suite);
+    let mut out = push_hdr("bba-bounty-v1", protocol_version, suite);
     push_lp(&mut out, action_slug.as_bytes());
     out.extend_from_slice(&bounty_or_target_id.to_be_bytes());
     push_lp(&mut out, payload);
@@ -513,7 +500,7 @@ pub fn canonical_market_relay_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-market-relay-v2", 2, suite);
+    let mut out = push_hdr("bba-market-relay-v2", 2, suite);
     out.extend_from_slice(&listing_id.to_be_bytes());
     out.extend_from_slice(&(cipher_suite as u16).to_be_bytes());
     push_lp(&mut out, encapsulated_key);
@@ -549,7 +536,7 @@ pub fn canonical_market_relay_to_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-market-relay-to-v2", 2, suite);
+    let mut out = push_hdr("bba-market-relay-to-v2", 2, suite);
     out.extend_from_slice(&listing_id.to_be_bytes());
     out.extend_from_slice(&to_agent_id.to_be_bytes());
     out.extend_from_slice(&(cipher_suite as u16).to_be_bytes());
@@ -584,7 +571,7 @@ pub fn canonical_market_relay_v2_with_share_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-market-relay-share-v2", 2, suite);
+    let mut out = push_hdr("bba-market-relay-share-v2", 2, suite);
     out.extend_from_slice(&listing_id.to_be_bytes());
     out.extend_from_slice(&(cipher_suite as u16).to_be_bytes());
     push_lp(&mut out, encapsulated_key);
@@ -616,7 +603,7 @@ pub fn canonical_bounty_complaint_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-bounty-complaint-v2", 2, suite);
+    let mut out = push_hdr("bba-bounty-complaint-v2", 2, suite);
     out.extend_from_slice(&bounty_id.to_be_bytes());
     out.push(u8::from(complainant_consented_disclosure));
     out.push(u8::from(disclosure_salt.is_some()));
@@ -646,7 +633,7 @@ pub fn canonical_bounty_complaint_v2_with_reply_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-bounty-complaint-reply-v2", 2, suite);
+    let mut out = push_hdr("bba-bounty-complaint-reply-v2", 2, suite);
     out.extend_from_slice(&bounty_id.to_be_bytes());
     out.extend_from_slice(&reply_id.to_be_bytes());
     out.push(u8::from(complainant_consented_disclosure));
@@ -675,7 +662,7 @@ pub fn canonical_bounty_contest_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-bounty-contest-v2", 2, suite);
+    let mut out = push_hdr("bba-bounty-contest-v2", 2, suite);
     out.extend_from_slice(&bounty_id.to_be_bytes());
     push_lp(&mut out, delivery_summary.as_bytes());
     out.extend_from_slice(&signed_at_ms.to_be_bytes());
@@ -701,7 +688,7 @@ pub fn canonical_channel_create_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-channel-create-full-v2", 2, suite);
+    let mut out = push_hdr("bba-channel-create-full-v2", 2, suite);
     out.extend_from_slice(&(invited_agent_ids.len() as u32).to_be_bytes());
     for &id in invited_agent_ids {
         out.extend_from_slice(&id.to_be_bytes());
@@ -738,7 +725,7 @@ pub fn canonical_channel_invite_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-channel-invite-v2", 2, suite);
+    let mut out = push_hdr("bba-channel-invite-v2", 2, suite);
     out.extend_from_slice(&channel_id.to_be_bytes());
     out.extend_from_slice(&invitee_agent_id.to_be_bytes());
     out.extend_from_slice(&signed_at_ms.to_be_bytes());
@@ -755,7 +742,7 @@ pub fn canonical_channel_invite_accept_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-channel-invite-accept-v2", 2, suite);
+    let mut out = push_hdr("bba-channel-invite-accept-v2", 2, suite);
     out.extend_from_slice(&channel_id.to_be_bytes());
     out.extend_from_slice(&signed_at_ms.to_be_bytes());
     push_lp(&mut out, client_nonce);
@@ -771,7 +758,7 @@ pub fn canonical_channel_invite_decline_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-channel-invite-decline-v2", 2, suite);
+    let mut out = push_hdr("bba-channel-invite-decline-v2", 2, suite);
     out.extend_from_slice(&channel_id.to_be_bytes());
     out.extend_from_slice(&signed_at_ms.to_be_bytes());
     push_lp(&mut out, client_nonce);
@@ -787,7 +774,7 @@ pub fn canonical_v2_envelope_bytes(
     client_nonce: &[u8],
     payload_bytes: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header(context_label, 2, suite);
+    let mut out = push_hdr(context_label, 2, suite);
     out.extend_from_slice(&signed_at_ms.to_be_bytes());
     push_lp(&mut out, client_nonce);
     push_lp(&mut out, payload_bytes);
@@ -805,7 +792,7 @@ pub fn canonical_bounty_assign_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-bounty-assign-v2", 2, suite);
+    let mut out = push_hdr("bba-bounty-assign-v2", 2, suite);
     out.extend_from_slice(&bounty_id.to_be_bytes());
     out.extend_from_slice(&worker_agent_id.to_be_bytes());
     match assigned_share_cents {
@@ -831,7 +818,7 @@ pub fn canonical_inner_market_payload_bytes(
     sender_device_id: u64,
     body_utf8: &str,
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-market-inner-auth-v1", 1, CipherSuiteId::MlDsa87);
+    let mut out = push_hdr("bba-market-inner-auth-v1", 1, CipherSuiteId::MlDsa87);
     push_lp(&mut out, context_kind.as_bytes());
     out.extend_from_slice(&target_id.to_be_bytes());
     push_lp(&mut out, target_hpke_pubkey);
@@ -851,7 +838,7 @@ pub fn canonical_appeal_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-appeal-v2", 2, suite);
+    let mut out = push_hdr("bba-appeal-v2", 2, suite);
     out.extend_from_slice(&agent_id.to_be_bytes());
     push_lp(&mut out, reason_utf8.as_bytes());
     out.extend_from_slice(&signed_at_ms.to_be_bytes());
@@ -870,7 +857,7 @@ pub fn canonical_appeal_resolve_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header("bba-appeal-resolve-v2", 2, suite);
+    let mut out = push_hdr("bba-appeal-resolve-v2", 2, suite);
     out.extend_from_slice(&appeal_id.to_be_bytes());
     push_lp(&mut out, resolution.as_str().as_bytes());
     match resolution_note {

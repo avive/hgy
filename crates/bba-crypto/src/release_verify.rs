@@ -5,7 +5,7 @@
 //! completely offline with zero network calls and zero home-brew cryptography.
 
 use crate::backup_ops::Sha384Hasher;
-use crate::signing::{begin_header, push_lp};
+use crate::signing_primitives::{push_hdr, push_lp};
 use crate::{
     CryptoError, ML_DSA_87_PUBLIC_KEY_BYTES, ML_DSA_87_SIGNATURE_BYTES, PROTOCOL_VERSION,
     RootIdentity, ct_eq, verify_ml_dsa_87,
@@ -88,7 +88,7 @@ pub fn validate_release_version_tag(version_tag: &str) -> Result<(), ReleaseVeri
 /// ```
 #[must_use]
 pub fn canonical_release_checksums_v1_bytes(version_tag: &str, sha384sums_bytes: &[u8]) -> Vec<u8> {
-    let mut out = begin_header(
+    let mut out = push_hdr(
         RELEASE_CHECKSUMS_DOMAIN,
         PROTOCOL_VERSION,
         CipherSuiteId::MlDsa87,

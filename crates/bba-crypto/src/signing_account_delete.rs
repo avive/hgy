@@ -5,7 +5,7 @@
 //! (`u16 BE`), cipher suite (`u16 BE`), and fixed-width or `u32 BE` length-prefixed context
 //! fields so proofs can never be replayed across operations or accounts.
 
-use crate::signing::{begin_header, push_lp};
+use crate::signing_primitives::{push_hdr, push_lp};
 use crate::{CryptoError, PROTOCOL_VERSION, sha384, verify_ml_dsa_87};
 use bba_proto::{
     ACCOUNT_DELETION_MAX_GRACE_DAYS, ACCOUNT_DELETION_MIN_GRACE_DAYS, CipherSuiteId,
@@ -87,7 +87,7 @@ pub fn canonical_account_delete_request_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header(
+    let mut out = push_hdr(
         ACCOUNT_DELETE_REQUEST_V2_DOMAIN,
         WIRE_PROTOCOL_VERSION_V2,
         suite,
@@ -112,7 +112,7 @@ pub fn canonical_account_delete_confirm_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header(
+    let mut out = push_hdr(
         ACCOUNT_DELETE_CONFIRM_V2_DOMAIN,
         WIRE_PROTOCOL_VERSION_V2,
         suite,
@@ -136,7 +136,7 @@ pub fn canonical_account_delete_retry_notice_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header(
+    let mut out = push_hdr(
         ACCOUNT_DELETE_RETRY_NOTICE_V2_DOMAIN,
         WIRE_PROTOCOL_VERSION_V2,
         suite,
@@ -159,7 +159,7 @@ pub fn canonical_account_delete_cancel_v2_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header(
+    let mut out = push_hdr(
         ACCOUNT_DELETE_CANCEL_V2_DOMAIN,
         WIRE_PROTOCOL_VERSION_V2,
         suite,
@@ -180,7 +180,7 @@ pub fn canonical_account_deletion_receipt_request_v1_bytes(
     signed_at_ms: u64,
     client_nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = begin_header(
+    let mut out = push_hdr(
         ACCOUNT_DELETION_RECEIPT_REQUEST_V1_DOMAIN,
         PROTOCOL_VERSION,
         suite,
@@ -210,7 +210,7 @@ pub struct AccountDeletionReceiptV1SignInput<'a> {
 pub fn canonical_account_deletion_receipt_v1_bytes(
     input: &AccountDeletionReceiptV1SignInput<'_>,
 ) -> Vec<u8> {
-    let mut out = begin_header(
+    let mut out = push_hdr(
         ACCOUNT_DELETION_RECEIPT_V1_DOMAIN,
         PROTOCOL_VERSION,
         input.suite,
@@ -257,7 +257,7 @@ pub struct OperatorAccountDeleteScheduleV2Input {
 pub fn canonical_account_delete_scheduled_operator_v2_bytes(
     input: &OperatorAccountDeleteScheduleV2Input,
 ) -> Vec<u8> {
-    let mut out = begin_header(
+    let mut out = push_hdr(
         ACCOUNT_DELETE_SCHEDULED_OPERATOR_V2_DOMAIN,
         WIRE_PROTOCOL_VERSION_V2,
         CipherSuiteId::MlDsa87,
@@ -281,7 +281,7 @@ pub fn canonical_account_delete_operator_v1_bytes(
     deletion_generation: u64,
     deleted_at_ms: u64,
 ) -> Vec<u8> {
-    let mut out = begin_header(
+    let mut out = push_hdr(
         ACCOUNT_DELETE_OPERATOR_V1_DOMAIN,
         PROTOCOL_VERSION,
         CipherSuiteId::MlDsa87,
@@ -301,7 +301,7 @@ pub fn canonical_account_delete_cancel_operator_v1_bytes(
     cancelled_at_ms: u64,
     abort_reason_tag: u8,
 ) -> Vec<u8> {
-    let mut out = begin_header(
+    let mut out = push_hdr(
         ACCOUNT_DELETE_CANCEL_OPERATOR_V1_DOMAIN,
         PROTOCOL_VERSION,
         CipherSuiteId::MlDsa87,

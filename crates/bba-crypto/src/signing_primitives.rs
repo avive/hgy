@@ -9,6 +9,8 @@
 //! - `opt_lp(s) = 0x00 | (0x01 || LP(s))`
 //! - `u64_list(xs) = count u32 BE || (x u64 BE)*`
 //! - `str_list(xs) = count u32 BE || LP(s)*`
+//! - `opt_u64_list(xs) = 0x00 | (0x01 || u64_list(xs))`
+//! - `opt_str_list(xs) = 0x00 | (0x01 || str_list(xs))`
 //! - `opt(f) = 0x00 | (0x01 || f)`
 //! - `bool = 0x00 | 0x01`
 //! - every list/element count is `u32 BE` (never `u16`).
@@ -39,13 +41,13 @@ pub fn push_lp(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(bytes);
 }
 
-/// Append an optional length-prefixed UTF-8 string (`0x00` or `0x01 || LP(s)`).
-pub fn push_opt_lp(out: &mut Vec<u8>, val: Option<&str>) {
+/// Append an optional length-prefixed text or byte string (`0x00` or `0x01 || LP(s)`).
+pub fn push_opt_lp<B: AsRef<[u8]> + ?Sized>(out: &mut Vec<u8>, val: Option<&B>) {
     match val {
         None => out.push(0),
         Some(s) => {
             out.push(1);
-            push_lp(out, s.as_bytes());
+            push_lp(out, s.as_ref());
         }
     }
 }
@@ -122,6 +124,16 @@ pub fn push_str_list<S: AsRef<str>>(out: &mut Vec<u8>, items: &[S]) {
     for item in items {
         push_lp(out, item.as_ref().as_bytes());
     }
+}
+
+/// Append an optional `u64` list (`0x00` or `0x01 || u64_list(items)`).
+pub fn push_opt_u64_list(out: &mut Vec<u8>, items: Option<&[u64]>) {
+    push_opt(out, items, push_u64_list);
+}
+
+/// Append an optional string list in exact wire order (`0x00` or `0x01 || str_list(items)`).
+pub fn push_opt_str_list<S: AsRef<str>>(out: &mut Vec<u8>, items: Option<&[S]>) {
+    push_opt(out, items, |buf, xs| push_str_list(buf, xs));
 }
 
 /// Append an arbitrary optional payload (`0x00` or `0x01 || encode(val)`).
