@@ -107,6 +107,7 @@ mod mls_sync_commits;
 mod off_platform_notice;
 pub mod pay_quotes;
 pub mod payment_commitment_cli;
+mod private_file;
 pub(crate) mod quarantine_retire;
 pub mod screened_message;
 pub mod secret_file;

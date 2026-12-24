@@ -25,13 +25,16 @@ use crate::mls_state::{
     PersistedPendingUndecryptedMessage, SERVER_MAX_MESSAGES_PAGE_BYTES, TOPIC_READ_RESERVED_BYTES,
     TOPIC_READ_RESERVED_SLOTS, WORST_CASE_PENDING_MSG_JSON_BYTES,
 };
+use crate::private_file::{replace, temp_path, write_new};
+#[cfg(unix)]
+use crate::secret_file::apply_safe_secret_open_flags;
 use bba_crypto::random_bytes;
 use bba_proto::ErrorCode;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -251,12 +254,6 @@ struct BudgetLock {
     _file: File,
 }
 
-#[cfg(unix)]
-fn apply_safe_open_flags(opts: &mut OpenOptions) {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-}
-
 fn ensure_parent_dir(parent: &Path) -> Result<(), CliError> {
     #[cfg(unix)]
     {
@@ -281,27 +278,6 @@ fn ensure_parent_dir(parent: &Path) -> Result<(), CliError> {
             format!("create budget dir {}: {e}", parent.display()),
         )
     })?;
-    Ok(())
-}
-
-fn sync_dir(parent: &Path) -> Result<(), CliError> {
-    #[cfg(unix)]
-    {
-        let dir = File::open(parent).map_err(|e| {
-            CliError::local(
-                ErrorCode::InternalError,
-                format!("open directory {} for fsync: {e}", parent.display()),
-            )
-        })?;
-        dir.sync_all().map_err(|e| {
-            CliError::local(
-                ErrorCode::InternalError,
-                format!("fsync directory {}: {e}", parent.display()),
-            )
-        })?;
-    }
-    #[cfg(not(unix))]
-    let _ = parent;
     Ok(())
 }
 
@@ -340,7 +316,7 @@ fn acquire_budget_lock(lock_path: &Path) -> Result<BudgetLock, CliError> {
     {
         use std::os::unix::fs::OpenOptionsExt as _;
         opts.mode(0o600);
-        apply_safe_open_flags(&mut opts);
+        apply_safe_secret_open_flags(&mut opts);
     }
     let file = opts.open(lock_path).map_err(|e| {
         CliError::local(
@@ -445,43 +421,21 @@ pub fn probe_budget_dir_writable_and_space(
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     ensure_parent_dir(parent)?;
-    let rnd = random_bytes::<8>()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let mut suffix = String::with_capacity(16);
-    for b in rnd {
-        use std::fmt::Write as _;
-        let _ = write!(&mut suffix, "{b:02x}");
-    }
-    let probe_path = parent.join(format!(".bba-budget-probe-{suffix}.tmp"));
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.mode(0o600);
-        apply_safe_open_flags(&mut opts);
-    }
-    let mut file = opts.open(&probe_path).map_err(|e| {
-        CliError::local(
-            ErrorCode::InternalError,
-            format!(
-                "local MLS directory {} is not writable: {e}",
-                parent.display()
-            ),
-        )
-    })?;
-    let write_res = file.write_all(b"ok").and_then(|()| file.sync_all());
-    drop(file);
-    let _ = std::fs::remove_file(&probe_path);
-    write_res.map_err(|e| {
-        CliError::local(
-            ErrorCode::InternalError,
-            format!(
-                "local MLS directory {} write probe failed: {e}",
-                parent.display()
-            ),
-        )
-    })?;
+    temp_path(parent, ".bba-budget-probe-")
+        .and_then(|probe| {
+            write_new(&probe, b"ok")?;
+            let _ = std::fs::remove_file(&probe);
+            Ok(())
+        })
+        .map_err(|e| {
+            CliError::local(
+                ErrorCode::InternalError,
+                format!(
+                    "local MLS directory {} is not writable: {e}",
+                    parent.display()
+                ),
+            )
+        })?;
     Ok(true)
 }
 
@@ -496,7 +450,7 @@ fn load_ledger_locked(ledger_path: &Path, _lock: &BudgetLock) -> Option<BudgetLe
     let mut opts = OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
-    apply_safe_open_flags(&mut opts);
+    apply_safe_secret_open_flags(&mut opts);
     let mut file = opts.open(ledger_path).ok()?;
     let fmeta = file.metadata().ok()?;
     if !fmeta.file_type().is_file() || fmeta.len() > MAX_BUDGET_LEDGER_BYTES {
@@ -532,59 +486,8 @@ fn save_ledger_locked(
             format!("serialize budget ledger: {e}"),
         )
     })?;
-    let rnd = random_bytes::<8>()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let mut suffix = String::with_capacity(16);
-    for b in rnd {
-        use std::fmt::Write as _;
-        let _ = write!(&mut suffix, "{b:02x}");
-    }
-    let tmp_path = parent.join(format!(".bba-budget-{suffix}.tmp"));
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.mode(0o600);
-        apply_safe_open_flags(&mut opts);
-    }
-    let write_res = (|| -> Result<(), CliError> {
-        let mut f = opts.open(&tmp_path).map_err(|e| {
-            CliError::local(
-                ErrorCode::InternalError,
-                format!("create budget temp {}: {e}", tmp_path.display()),
-            )
-        })?;
-        f.write_all(&encoded).map_err(|e| {
-            CliError::local(
-                ErrorCode::InternalError,
-                format!("write budget temp {}: {e}", tmp_path.display()),
-            )
-        })?;
-        f.sync_all().map_err(|e| {
-            CliError::local(
-                ErrorCode::InternalError,
-                format!("fsync budget temp {}: {e}", tmp_path.display()),
-            )
-        })?;
-        drop(f);
-        std::fs::rename(&tmp_path, ledger_path).map_err(|e| {
-            CliError::local(
-                ErrorCode::InternalError,
-                format!(
-                    "rename budget temp {} -> {}: {e}",
-                    tmp_path.display(),
-                    ledger_path.display()
-                ),
-            )
-        })?;
-        sync_dir(parent)?;
-        Ok(())
-    })();
-    if write_res.is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
-    }
-    write_res
+    replace(ledger_path, ".bba-budget-", &encoded)
+        .map_err(|e| CliError::local(ErrorCode::InternalError, format!("save budget ledger: {e}")))
 }
 
 fn new_reservation_id(pid: u32, now_ms: u64) -> Result<String, CliError> {
