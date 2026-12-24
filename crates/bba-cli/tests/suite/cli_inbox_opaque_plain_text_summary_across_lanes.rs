@@ -1393,7 +1393,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
         "[opaque_market] context={market_id} event={evt_market} ts={ts_iso} — inspect with `hgy inbox --lane market --json`"
     );
     let expected_relay_verified = format!(
-        "[listing_relay] listing={market_id} event={evt_market_relay_verified} sender={peer_agent_id} verified=true ts={ts_iso} — reply with `hgy market relay reply --event {evt_market_relay_verified} --body ...`"
+        "[listing_relay] listing={market_id} event={evt_market_relay_verified} sender={peer_agent_id} verified=true ts={ts_iso} — reply with `hgy market relay reply --event {evt_market_relay_verified} --body <text>`"
     );
     let expected_relay_unverified = format!(
         "[listing_relay] listing={market_id} event={evt_market_relay_unverified} sender=unverified verified=false ts={ts_iso}"
@@ -1435,10 +1435,19 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
         mkt_json[0]["ciphertext_b64"].as_str(),
         Some(non_mls_ct_b64.as_str())
     );
+    assert!(mkt_json[0].get("next_command").is_none());
     assert_eq!(mkt_json[1]["sender_verified"], json!(true));
     assert_eq!(mkt_json[1]["sender_agent_id"], json!(peer_agent_id));
+    assert_eq!(
+        mkt_json[1]["next_command"],
+        json!(format!(
+            "hgy market relay reply --event {evt_market_relay_verified} --body <text>"
+        ))
+    );
     assert_eq!(mkt_json[2]["sender_verified"], json!(false));
+    assert!(mkt_json[2].get("next_command").is_none());
     assert_eq!(mkt_json[3]["sender_verified"], json!(true));
+    assert!(mkt_json[3].get("next_command").is_none());
 
     // 4. `hgy group pay` plain-text vs `--json` (preserving `payment_response` + `membership`).
     let mock_proof = json!({

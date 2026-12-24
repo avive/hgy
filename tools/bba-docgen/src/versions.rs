@@ -59,6 +59,12 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("inbox"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "With `--json`, verified `listing_relay` items now include `next_command` (`hgy market relay reply --event <evt_id> --body <text>`), omitted when unverified; plain-text headers on verified `listing_relay` items show `--body <text>` instead of `--body ...`.",
+    },
+    Change {
         item: Item::Route("groups.list_removals"),
         version: "0.1.19",
         release: "0.1.19",

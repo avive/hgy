@@ -1314,6 +1314,22 @@ impl InboxDecryptContext {
         }
     }
 
+    /// Enrich verified `listing_relay` `hgy inbox --json` items with additive `next_command`
+    /// (`hgy market relay reply --event <evt_id> --body <text>`), matching plain-text output.
+    /// Unverified, opaque, decryption-failed, or malformed-ID items omit `next_command`.
+    pub fn enrich_listing_relay_inbox_json(
+        item: &SealedInboxItemDto,
+        dec: &DecryptedInboxItem,
+        view: &mut Value,
+    ) {
+        let Some(cmd) = verified_listing_relay_reply_command(item, dec) else {
+            return;
+        };
+        if let Some(obj) = view.as_object_mut() {
+            obj.insert("next_command".to_string(), json!(cmd));
+        }
+    }
+
     /// Format a concise plain-text summary for a non-MLS opaque inbox item (one line, then a
     /// group's private name on its own line when this device knows it) so
     /// `hgy inbox` without `--json` avoids flooding stdout with base64 ciphertext while directing
@@ -1472,9 +1488,12 @@ impl InboxDecryptContext {
                     }
                     None => String::new(),
                 };
-                match (verified_sender, valid_event_id) {
-                    (Some(sender), Some(evt)) => format!(
-                        "[listing_relay] {target_part}event={evt} sender={sender} verified=true ts={ts}{pi_suffix} — reply with `hgy market relay reply --event {evt} --body ...`"
+                match (
+                    verified_sender,
+                    verified_listing_relay_reply_command(item, dec),
+                ) {
+                    (Some(sender), Some(reply_cmd)) => format!(
+                        "[listing_relay] {target_part}event={event_id} sender={sender} verified=true ts={ts}{pi_suffix} — reply with `{reply_cmd}`"
                     ),
                     (Some(sender), None) => format!(
                         "[listing_relay] {target_part}event={event_id} sender={sender} verified=true ts={ts}{pi_suffix}"
@@ -3873,6 +3892,33 @@ fn format_inbox_decrypt_failure(
     }
 
     (format!("[decryption failed: {err}]"), None, None)
+}
+
+/// Return the `hgy market relay reply --event <evt_id> --body <text>` command for a
+/// cryptographically verified `listing_relay` inbox item, or `None` when the item is opaque,
+/// failed decryption, is not a `listing_relay`, is unverified, or lacks safe sender/event IDs.
+///
+/// Shared between plain-text inbox headers and `hgy inbox --json` `next_command` enrichment so
+/// both surfaces enforce identical verification gating and placeholder spelling.
+fn verified_listing_relay_reply_command(
+    item: &SealedInboxItemDto,
+    dec: &DecryptedInboxItem,
+) -> Option<String> {
+    if dec.is_opaque
+        || dec.decryption_failed
+        || item.envelope_kind.as_deref() != Some("listing_relay")
+        || dec.sender_verified != Some(true)
+    {
+        return None;
+    }
+    dec.sender_agent_id
+        .as_deref()
+        .filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Agent, id))?;
+    let evt_id = crate::text_fence::is_safe_typed_id(IdKind::Event, &item.event_id)
+        .then_some(item.event_id.as_str())?;
+    Some(format!(
+        "hgy market relay reply --event {evt_id} --body <text>"
+    ))
 }
 
 /// Convert a decrypted inbox item + raw `SealedInboxItemDto` into the `hgy inbox --json` JSON

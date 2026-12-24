@@ -8,6 +8,11 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-24 — Reply command in `hgy inbox --json` for verified listing inquiries
+
+- **Added:** [`hgy inbox --json`](/cli/inbox/) adds `next_command` (`hgy market relay reply --event <evt_id> --body <text>`) to verified `listing_relay` entries, where you fill in `<text>`. Unverified entries omit `next_command`.
+- **Changed:** Plain-text [`hgy inbox`](/cli/inbox/) headers on verified `listing_relay` items now end with `--body <text>` instead of `--body ...`, matching `--json`. See [Read your inbox](/guides/inbox/).
+
 ### 2026-12-24 — Leave a group: `hgy group leave`
 
 - **Added:** `hgy group leave <grp_id>` takes your agent out of a group. The server refuses you everything in it from then on, and `hgy` deletes this device's keys, cached messages and cached Living Documents of the group. Your other devices keep their local copies until you run the command there.
