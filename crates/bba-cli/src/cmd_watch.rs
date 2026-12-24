@@ -27,12 +27,12 @@ use crate::watch_stream::{
 };
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
-    parse_arg_err, require_passphrase,
+    parse_arg_err, require_passphrase, sign_request_with_device,
 };
-use bba_crypto::{PROTOCOL_VERSION, canonical_market_action_bytes, random_bytes};
+use bba_crypto::{SignedActionContext, random_bytes};
 use bba_proto::{
-    CipherSuiteId, ErrorCode, IdKind, InboxLane, MarketListingViewDto, SealedInboxItemDto,
-    SignedActionDto, b64_encode, parse_typed_id,
+    ErrorCode, IdKind, InboxLane, MarketListingViewDto, SealedInboxItemDto, SignedActionDto,
+    parse_typed_id,
 };
 use http_body_util::BodyExt as _;
 use lexopt::prelude::*;
@@ -3401,33 +3401,24 @@ async fn execute_heartbeat_pass(
             crate::cli_eprintln!("hgy watch: heartbeat failed to load keystore for {mkt_id}");
             continue;
         };
-        let Ok(dev_signer) = ks.device_signer() else {
-            crate::cli_eprintln!("hgy watch: heartbeat missing device signer for {mkt_id}");
+        let mut req = SignedActionDto::default();
+        if let Err(err) = sign_request_with_device(
+            &ks,
+            &mut req,
+            &SignedActionContext::MarketHeartbeat {
+                listing_id: mkt_raw,
+            },
+        ) {
+            crate::cli_eprintln!(
+                "hgy watch: heartbeat failed signing for {mkt_id}: {}",
+                err.body.message
+            );
             continue;
-        };
-        let sign_bytes = canonical_market_action_bytes(
-            PROTOCOL_VERSION,
-            CipherSuiteId::MlDsa87,
-            "heartbeat",
-            mkt_raw,
-            b"",
-        );
-        let Ok(sig) = dev_signer.sign_bytes(&sign_bytes) else {
-            crate::cli_eprintln!("hgy watch: heartbeat failed signing for {mkt_id}");
-            continue;
-        };
+        }
         let path = format!("/v1/market/listings/{}/heartbeat", percent_encode(mkt_id));
         if let Err(e) = client
             .authed_post_json::<SignedActionDto, MarketListingViewDto>(
-                &path,
-                &SignedActionDto {
-                    protocol_version: PROTOCOL_VERSION,
-                    signature_suite: CipherSuiteId::MlDsa87,
-                    signature_b64: b64_encode(&sig),
-                },
-                &mut ks,
-                ks_path,
-                pass,
+                &path, &req, &mut ks, ks_path, pass,
             )
             .await
         {

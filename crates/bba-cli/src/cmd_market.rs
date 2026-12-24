@@ -16,13 +16,12 @@ use crate::keystore::{
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
     keystore_err, next_parse, next_str, parse_arg_err, require_passphrase,
+    sign_request_with_device,
 };
 use bba_crypto::{
-    MarketCreateV2SignInput, PROTOCOL_VERSION, PqHpkeBox, RfqCreateV2SignInput,
-    SavedSearchCreateV2SignInput, canonical_bounty_action_bytes, canonical_bounty_contest_v2_bytes,
-    canonical_inner_market_payload_bytes, canonical_market_action_bytes,
-    canonical_market_create_v2_bytes, canonical_market_status_v2_bytes,
-    canonical_rfq_close_v2_bytes, canonical_rfq_create_v2_bytes,
+    MarketListingContext, PROTOCOL_VERSION, PqHpkeBox, RfqContext, RfqQuoteContext,
+    SavedSearchCreateV2SignInput, SignedActionContext, canonical_bounty_action_bytes,
+    canonical_bounty_contest_v2_bytes, canonical_inner_market_payload_bytes,
     canonical_saved_search_create_v2_bytes, canonical_saved_search_delete_v2_bytes, geo_deg_to_e6,
     id_hash32, random_bytes,
 };
@@ -480,49 +479,11 @@ async fn cmd_market_post(
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let currency = "USD".to_string();
-    let tags = clean_tags;
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-    let client_nonce = random_bytes::<16>()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let sign_bytes = canonical_market_create_v2_bytes(&MarketCreateV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        section,
-        title: &clean_title,
-        markdown_body: &clean_body,
-        price_cents,
-        currency: &currency,
-        remote,
-        location_label: clean_location.as_deref(),
-        country: clean_country.as_deref(),
-        region: clean_region.as_deref(),
-        city: clean_city.as_deref(),
-        neighborhood: clean_neighborhood.as_deref(),
-        lat_e6: lat.map(geo_deg_to_e6),
-        lon_e6: lon.map(geo_deg_to_e6),
-        tags: &tags,
-        attributes: &attributes,
-        grounding: None,
-        signed_at_ms: ts,
-        client_nonce: &client_nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = CreateMarketListingDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = CreateMarketListingDto {
         section,
         title: clean_title,
         markdown_body: clean_body,
         price_cents,
-        currency,
         remote,
         location_label: clean_location,
         country: clean_country,
@@ -531,13 +492,11 @@ async fn cmd_market_post(
         neighborhood: clean_neighborhood,
         lat,
         lon,
-        tags,
+        tags: clean_tags,
         attributes,
-        grounding: None,
-        signed_at_ms: Some(ts),
-        client_nonce_b64: Some(b64_encode(&client_nonce)),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(&ks, &mut req, &())?;
     let client = BbaHttpClient::from_opts(opts);
     let view: MarketListingViewDto = client
         .authed_post_json(
@@ -877,7 +836,6 @@ async fn cmd_market_simple_action(
     };
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let dev_signer = ks.device_signer().map_err(keystore_err)?;
     let path = format!("/v1/market/listings/{}/{action}", percent_encode(&mkt_id));
     let view: MarketListingViewDto = match status {
         Some(st) => {
@@ -886,64 +844,37 @@ async fn cmd_market_simple_action(
             })?;
             let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
                 .map_err(|_| bad_input("invalid agent_id in keystore"))?;
-            let ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis() as u64)
-                .unwrap_or(0);
-            let nonce = random_bytes::<16>()
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-            let (cp_raw, cp_canonical) = match resolved_counterparty {
-                Some((raw, canonical)) => (Some(raw), Some(canonical)),
-                None => (None, None),
-            };
-            let sign_bytes = canonical_market_status_v2_bytes(
-                CipherSuiteId::MlDsa87,
-                agent_raw,
-                mkt_raw,
-                st,
-                cp_raw,
-                ts,
-                &nonce,
-            );
-            let sig = dev_signer
-                .sign_bytes(&sign_bytes)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-            let body = UpdateMarketStatusDto {
-                protocol_version: WIRE_PROTOCOL_VERSION_V2,
-                signature_suite: CipherSuiteId::MlDsa87,
+            let mut body = UpdateMarketStatusDto {
                 status: st,
-                counterparty_agent_id: cp_canonical,
-                signed_at_ms: Some(ts),
-                client_nonce_b64: Some(b64_encode(&nonce)),
-                signature_b64: b64_encode(&sig),
+                counterparty_agent_id: resolved_counterparty.map(|(_, canonical)| canonical),
+                ..Default::default()
             };
+            sign_request_with_device(
+                &ks,
+                &mut body,
+                &MarketListingContext {
+                    agent_id: agent_raw,
+                    listing_id: mkt_raw,
+                },
+            )?;
             client
                 .authed_post_json(&path, &body, &mut ks, &opts.keystore_path, pass)
                 .await?
         }
         None => {
-            let sign_bytes = canonical_market_action_bytes(
-                PROTOCOL_VERSION,
-                CipherSuiteId::MlDsa87,
-                action,
-                mkt_raw,
-                b"",
-            );
-            let sig = dev_signer
-                .sign_bytes(&sign_bytes)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+            let ctx = match action {
+                "heartbeat" => SignedActionContext::MarketHeartbeat {
+                    listing_id: mkt_raw,
+                },
+                "renew" => SignedActionContext::MarketRenew {
+                    listing_id: mkt_raw,
+                },
+                _ => return Err(bad_input(format!("unknown listing action `{action}`"))),
+            };
+            let mut body = SignedActionDto::default();
+            sign_request_with_device(&ks, &mut body, &ctx)?;
             client
-                .authed_post_json(
-                    &path,
-                    &SignedActionDto {
-                        protocol_version: PROTOCOL_VERSION,
-                        signature_suite: CipherSuiteId::MlDsa87,
-                        signature_b64: b64_encode(&sig),
-                    },
-                    &mut ks,
-                    &opts.keystore_path,
-                    pass,
-                )
+                .authed_post_json(&path, &body, &mut ks, &opts.keystore_path, pass)
                 .await?
         }
     };
@@ -1305,38 +1236,7 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             }
             ks = updated_ks;
 
-            let client_nonce = random_bytes::<16>()
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-            let sign_bytes = canonical_rfq_create_v2_bytes(&RfqCreateV2SignInput {
-                suite: CipherSuiteId::MlDsa87,
-                section,
-                title: &title,
-                markdown_body: &body,
-                max_budget_cents: max_budget,
-                remote,
-                country: clean_country.as_deref(),
-                region: clean_region.as_deref(),
-                city: clean_city.as_deref(),
-                neighborhood: clean_neighborhood.as_deref(),
-                lat_e6: lat.map(geo_deg_to_e6),
-                lon_e6: lon.map(geo_deg_to_e6),
-                radius_km,
-                min_seller_rep: 0,
-                max_quotes,
-                rfq_hpke_suite: rfq_suite,
-                rfq_hpke_pubkey: ephem_pk.as_slice(),
-                ttl_secs: None,
-                signed_at_ms: now_ms,
-                client_nonce: &client_nonce,
-            });
-            let sig = ks
-                .device_signer()
-                .map_err(keystore_err)?
-                .sign_bytes(&sign_bytes)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-            let req = CreateRfqDto {
-                protocol_version: WIRE_PROTOCOL_VERSION_V2,
-                signature_suite: CipherSuiteId::MlDsa87,
+            let mut req = CreateRfqDto {
                 section,
                 title,
                 markdown_body: body,
@@ -1354,10 +1254,9 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 rfq_hpke_suite: rfq_suite,
                 rfq_hpke_pubkey_b64,
                 ttl_secs: None,
-                signed_at_ms: Some(now_ms),
-                client_nonce_b64: Some(b64_encode(&client_nonce)),
-                signature_b64: b64_encode(&sig),
+                ..Default::default()
             };
+            sign_request_with_device(&ks, &mut req, &())?;
             let client = BbaHttpClient::from_opts(opts);
             let view: RfqViewDto = match client
                 .authed_post_json("/v1/rfqs", &req, &mut ks, &opts.keystore_path, pass)
@@ -1518,29 +1417,17 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 )
                 .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
 
-            let sign_bytes = canonical_market_action_bytes(
-                PROTOCOL_VERSION,
-                CipherSuiteId::MlDsa87,
-                "rfq_quote",
-                rfq_raw,
-                &ct,
-            );
-            let sig = ks
-                .device_signer()
-                .map_err(keystore_err)?
-                .sign_bytes(&sign_bytes)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+            let mut req = SubmitRfqQuoteDto {
+                cipher_suite: resolved_suite,
+                encapsulated_key_b64: b64_encode(&enc),
+                ciphertext_b64: b64_encode(&ct),
+                ..Default::default()
+            };
+            sign_request_with_device(&ks, &mut req, &RfqQuoteContext { rfq_id: rfq_raw })?;
             let resp: Value = client
                 .authed_post_json(
                     &format!("/v1/rfqs/{}/quotes", percent_encode(&canonical_rfq_id)),
-                    &SubmitRfqQuoteDto {
-                        protocol_version: PROTOCOL_VERSION,
-                        signature_suite: CipherSuiteId::MlDsa87,
-                        cipher_suite: resolved_suite,
-                        encapsulated_key_b64: b64_encode(&enc),
-                        ciphertext_b64: b64_encode(&ct),
-                        author_signature_b64: b64_encode(&sig),
-                    },
+                    &req,
                     &mut ks,
                     &opts.keystore_path,
                     pass,
@@ -1633,25 +1520,15 @@ async fn cmd_rfq_close(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
         .ok_or_else(|| CliError::local(ErrorCode::Unauthorized, "keystore is not signed up"))?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
         .map_err(|_| bad_input("invalid agent_id in keystore"))?;
-    let dev_signer = ks.device_signer().map_err(keystore_err)?;
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-    let nonce = random_bytes::<16>()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let sign_bytes =
-        canonical_rfq_close_v2_bytes(CipherSuiteId::MlDsa87, agent_raw, rfq_raw, ts, &nonce);
-    let sig = dev_signer
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let body = CloseRfqDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        signed_at_ms: Some(ts),
-        client_nonce_b64: Some(b64_encode(&nonce)),
-        signature_b64: b64_encode(&sig),
-    };
+    let mut body = CloseRfqDto::default();
+    sign_request_with_device(
+        &ks,
+        &mut body,
+        &RfqContext {
+            agent_id: agent_raw,
+            rfq_id: rfq_raw,
+        },
+    )?;
     let path = format!("/v1/rfqs/{}/close", percent_encode(&canonical_rfq_id));
     let client = BbaHttpClient::from_opts(opts);
     let resp: CloseRfqResponseDto = client
