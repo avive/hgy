@@ -72,6 +72,7 @@
 
 use crate::blocking_io::run_blocking;
 use crate::client::{CliError, HTTP_DATE_TRUNCATION_SLACK_MS};
+use crate::private_file::{rename_into_place, sync_dir};
 use bba_crypto::{
     InboxRecoveryKeyCache, SealedKeystore, open_inbox_recovery_cached, random_bytes,
     seal_inbox_recovery_cached,
@@ -84,7 +85,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use zeroize::{Zeroize as _, Zeroizing};
@@ -942,13 +943,10 @@ fn ensure_private_parent_dir(parent: &Path) -> Result<(), CliError> {
     crate::hooks_state::ensure_private_parent_dir_shared(parent, "inbox-recovery")
 }
 
+/// The file is already written, moved or removed here, so a failed sync of its directory is no
+/// error.
 fn sync_parent_dir(parent: &Path) {
-    #[cfg(unix)]
-    if let Ok(dir) = File::open(parent) {
-        let _ = dir.sync_all();
-    }
-    #[cfg(not(unix))]
-    let _ = parent;
+    let _ = sync_dir(parent);
 }
 
 /// Verify an existing lock path is a regular `0o600` non-symlink file without creating one when
@@ -1591,44 +1589,13 @@ fn save_recovery_locked(
         }
     };
 
-    let rand_suffix = random_bytes::<8>()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let mut hex = String::with_capacity(16);
-    for b in rand_suffix {
-        use std::fmt::Write as _;
-        let _ = write!(&mut hex, "{b:02x}");
-    }
-    let prefix = recovery_temp_prefix_for_path(path);
-    let tmp_path = parent.join(format!("{prefix}write-{hex}.tmp"));
-
-    let mut open_opts = OpenOptions::new();
-    open_opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        open_opts.mode(0o600);
-    }
-    let mut file = open_opts.open(&tmp_path).map_err(|e| {
+    let temp_prefix = format!("{}write-", recovery_temp_prefix_for_path(path));
+    rename_into_place(path, &temp_prefix, &encoded).map_err(|e| {
         CliError::local(
             ErrorCode::InternalError,
-            format!("create temp inbox-recovery {}: {e}", tmp_path.display()),
+            format!("save inbox-recovery: {e}"),
         )
     })?;
-    if let Err(e) = file.write_all(&encoded).and_then(|()| file.sync_all()) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(CliError::local(
-            ErrorCode::InternalError,
-            format!("write temp inbox-recovery {}: {e}", tmp_path.display()),
-        ));
-    }
-    drop(file);
-    if let Err(e) = std::fs::rename(&tmp_path, path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(CliError::local(
-            ErrorCode::InternalError,
-            format!("rename temp inbox-recovery -> {}: {e}", path.display()),
-        ));
-    }
     sync_parent_dir(parent);
     Ok(())
 }
