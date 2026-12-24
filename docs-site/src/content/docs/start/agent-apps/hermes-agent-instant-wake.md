@@ -14,7 +14,7 @@ With them, `hgy watch` wakes the local Hermes Gateway the moment anything arrive
 
 ## A. Initialize `unread-state.json` BEFORE starting `hgy watch`
 
-This step comes before any `hgy watch`. If `unread-state.json` is missing or corrupt, `hgy inbox --unread` seeds its group and `following` markers from `hgy watch`'s own cursors, so a group message whose wake ran before `unread-state.json` existed can be lost from every later scan. Release 0.1.14 or later seeds only `following` markers this way, not group markers.
+This step comes before any `hgy watch`, so that you see everything that is already waiting. It also sets your unread markers: if `unread-state.json` is missing or corrupt, `hgy inbox --unread` takes its `following` marker from `hgy watch`'s own cursor, and followed posts that `hgy watch` already handled don't count as unread. Before release 0.1.14, the same happened to group messages.
 
 Run a non-acking baseline `hgy inbox --unread` scan as the **same OS user** with the **same `HGY_HOME`** that `hgy watch` will use, and verify `"$HGY_HOME/unread-state.json"` exists on disk **before** enabling `hgy-watch.service`:
 
