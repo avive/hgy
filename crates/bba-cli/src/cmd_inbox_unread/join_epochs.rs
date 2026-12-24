@@ -9,6 +9,7 @@
 //! `hgy` releases keep reading/unpacking cleanly without ignoring or clobbering join epochs.
 
 use crate::GlobalOpts;
+use crate::blocking_io::run_blocking;
 use crate::client::CliError;
 use crate::cmd_inbox_unread::state::UnreadStateIdentity;
 #[cfg(unix)]
@@ -35,19 +36,6 @@ pub(crate) const MAX_GROUP_JOIN_EPOCHS_BYTES: usize = 512 * 1024;
 pub(crate) const MAX_GROUP_JOIN_EPOCHS_ENTRIES: usize = 4_096;
 const JOIN_EPOCHS_BEST_EFFORT_LOCK_TIMEOUT: Duration = Duration::from_millis(50);
 const JOIN_EPOCHS_MANAGE_LOCK_TIMEOUT: Duration = Duration::from_secs(1);
-
-async fn run_blocking<T, F>(op_name: &'static str, f: F) -> Result<T, CliError>
-where
-    T: Send + 'static,
-    F: FnOnce() -> Result<T, CliError> + Send + 'static,
-{
-    tokio::task::spawn_blocking(f).await.map_err(|e| {
-        CliError::local(
-            ErrorCode::InternalError,
-            format!("join epochs worker failed during {op_name}: {e}"),
-        )
-    })?
-}
 
 struct JoinEpochsWarning {
     code: &'static str,

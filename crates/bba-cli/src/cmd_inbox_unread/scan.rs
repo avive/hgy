@@ -14,11 +14,11 @@ use crate::cmd_inbox_unread::state::{
     UnreadStateFile, UnreadStateIdentity, compute_active_mute_snapshot, event_id_raw,
     pick_higher_event_id,
 };
-use crate::group_name::{CachedNameHookGate, GroupNameStatus, cached_status};
+use crate::group_name::{CachedNameHookGate, GroupNameStatus};
 use crate::hooks_runtime::now_unix_ms;
 use crate::inbox_filter::InboxFilterEngine;
 use crate::keystore::LocalKeystoreState;
-use crate::mls_sync::MlsSession;
+use crate::mls_sync::ReadOnlyMlsSnapshot;
 use crate::stderr_out::{StderrLevel, emit_structured};
 use bba_proto::{
     AgentExportPageDto, DmListResponseDto, DmStatus, DmViewDto, EncryptedGroupMessageViewDto,
@@ -28,6 +28,7 @@ use bba_proto::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::time::{Duration, Instant};
 
 pub(crate) const DEFAULT_MAX_UNREAD_GROUPS: usize = 32;
 pub(crate) const MIN_MAX_UNREAD_GROUPS: usize = 1;
@@ -441,6 +442,10 @@ struct DmAccumulator {
 }
 
 /// Run the full Phase 1 strictly non-consuming metadata scan.
+fn remaining_lock_wait(deadline: Option<Instant>) -> Option<Duration> {
+    deadline.map(|dl| dl.saturating_duration_since(Instant::now()))
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "Phase 1 unread scan takes explicit borrowed runtime handles to avoid cloning keystore/state"
@@ -456,6 +461,7 @@ pub(crate) async fn run_unread_scan(
     include_filtered: bool,
     no_filter: bool,
     include_silent: bool,
+    deadline: Option<Instant>,
 ) -> Result<(UnreadReport, UnreadScanRuntime), CliError> {
     // Fetch page 1 of personal mute filters (when active), DM inventory, group memberships, and
     // pending group invites in one bounded concurrent wave before sequentially draining any
@@ -1845,22 +1851,30 @@ pub(crate) async fn run_unread_scan(
         report.ack_plan.pending.live_dm_request_ids = Some(live_pending_dm_ids);
     }
 
-    // Open any existing local `mls-state.enc` strictly read-only without advancing receive
-    // ratchets; distinguish absence (`Ok(None)`) from lock/decrypt errors (`Err`) so an
-    // unreadable local MLS store blocks contiguous advances and compaction just like recovery
-    // load failures instead of looking like zero kept items.
-    let (readonly_mls_session, mls_state_load_failed) = match MlsSession::open_if_exists(
-        opts, ks, pass,
-    ) {
-        Ok(sess) => (sess, false),
-        Err(err) => {
-            crate::cli_eprintln!(
-                "warning: could not read local MLS state ({}); keeping contiguous unread markers anchored behind uninspected gaps",
-                err.body.message
-            );
-            (None, true)
-        }
-    };
+    // Open any existing local `mls-state.enc` strictly read-only in a blocking worker without
+    // advancing receive ratchets, releasing `.bba-mls-state.lock` immediately before returning;
+    // distinguish absence (`Ok(None)`) from lock/decrypt errors (`Err`) so an unreadable local MLS
+    // store blocks contiguous advances and compaction just like recovery load failures instead of
+    // looking like zero kept items.
+    let (readonly_mls_snapshot, mls_state_load_failed) =
+        match ReadOnlyMlsSnapshot::open_if_exists_for_groups_async(
+            opts,
+            ks,
+            pass,
+            BTreeSet::new(),
+            remaining_lock_wait(deadline),
+        )
+        .await
+        {
+            Ok(snap) => (snap, false),
+            Err(err) => {
+                crate::cli_eprintln!(
+                    "warning: could not read local MLS state ({}); keeping contiguous unread markers anchored behind uninspected gaps",
+                    err.body.message
+                );
+                (None, true)
+            }
+        };
 
     // Build DM summaries and per-DM exact ack plans.
     for (dm_id, acc) in dm_acc {
@@ -1996,25 +2010,29 @@ pub(crate) async fn run_unread_scan(
         .trusted_origin_str()
         .map(str::to_string)
         .unwrap_or_else(|| crate::keystore::normalize_server_origin(&opts.server_url));
-    let mut mls_rec_key_cache = bba_crypto::InboxRecoveryKeyCache::default();
+    let mls_rec_key_cache = bba_crypto::InboxRecoveryKeyCache::default();
     let mut recovered_mls_by_group: BTreeMap<
         String,
         Vec<crate::inbox_recovery::RecoveredSuppressedMlsMessage>,
     > = BTreeMap::new();
     let mut recovery_load_failed = false;
     if mls_rec_path.exists() {
-        let rec_ctx = crate::inbox_recovery::InboxRecoveryContext {
-            keystore_path: &opts.keystore_path,
-            passphrase: pass,
-            agent_id: &identity.agent_id,
-            device_id: &identity.device_id,
-            trusted_origin: &mls_rec_origin,
+        let rec_ctx = crate::inbox_recovery::OwnedInboxRecoveryContext {
+            keystore_path: opts.keystore_path.clone(),
+            passphrase: zeroize::Zeroizing::new(pass.to_vec()),
+            agent_id: identity.agent_id.clone(),
+            device_id: identity.device_id.clone(),
+            trusted_origin: mls_rec_origin.clone(),
             now_ms,
         };
-        match crate::inbox_recovery::load_all_recovered_mls_entries_read_only(
-            &rec_ctx,
-            Some(&mut mls_rec_key_cache),
-        ) {
+        let load_res = crate::inbox_recovery::load_all_recovered_mls_entries_read_only_async(
+            rec_ctx,
+            Some(mls_rec_key_cache),
+            remaining_lock_wait(deadline),
+        )
+        .await
+        .and_then(|(res, _cache)| res);
+        match load_res {
             Ok(all_rec) => {
                 for rec in all_rec {
                     recovered_mls_by_group
@@ -2078,8 +2096,8 @@ pub(crate) async fn run_unread_scan(
     let mut local_silent_boost_max_id_by_group: BTreeMap<String, String> = BTreeMap::new();
     if include_silent {
         let mut eligible_max_raw_by_group: BTreeMap<String, (u64, String)> = BTreeMap::new();
-        if let Some(ref sess) = readonly_mls_session {
-            for (chn, entries) in &sess.state.pending_undecrypted_messages {
+        if let Some(ref snap) = readonly_mls_snapshot {
+            for (chn, entries) in &snap.state().pending_undecrypted_messages {
                 if !active_group_ids.contains(chn) {
                     continue;
                 }
@@ -2342,10 +2360,10 @@ pub(crate) async fn run_unread_scan(
         // without ever relaxing expiry. Items whose surface/content is hidden in the current scan
         // mode still enter as `hidden_barrier = true` so `read_event_id` never jumps over live
         // local-only gaps while hidden rows never increment counts or extend proof.
-        if let Some(ref sess) = readonly_mls_session {
-            for (dto, plain, _dev, hook_deferred) in
-                sess.state
-                    .kept_decrypted_messages_for_channel(grp_id, now_ms, grp_server_now_ms)
+        if let Some(ref snap) = readonly_mls_snapshot {
+            for (dto, plain, _dev, hook_deferred) in snap
+                .state()
+                .kept_decrypted_messages_for_channel(grp_id, now_ms, grp_server_now_ms)
             {
                 if crate::mls_chat::is_staged_burned_kept_wire(&dto) {
                     continue;
@@ -2398,11 +2416,11 @@ pub(crate) async fn run_unread_scan(
                     );
                 }
             }
-            for dto in sess
-                .state
+            for dto in snap
+                .state()
                 .pending_undecrypted_for_channel_at_server_time(grp_id, now_ms, grp_server_now_ms)
                 .into_iter()
-                .chain(sess.state.kept_past_gen_unreadable_messages_for_channel(
+                .chain(snap.state().kept_past_gen_unreadable_messages_for_channel(
                     grp_id,
                     now_ms,
                     grp_server_now_ms,
@@ -2814,8 +2832,8 @@ pub(crate) async fn run_unread_scan(
         }
 
         if unread_count > 0 {
-            let name_raw = readonly_mls_session.as_ref().and_then(|sess| {
-                match name_gate.screen(grp_id, cached_status(sess, grp_id)) {
+            let name_raw = readonly_mls_snapshot.as_ref().and_then(|snap| {
+                match name_gate.screen(grp_id, snap.group_name(grp_id)) {
                     GroupNameStatus::Set(n) => Some(n),
                     _ => None,
                 }

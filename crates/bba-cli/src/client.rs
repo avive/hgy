@@ -2578,16 +2578,16 @@ impl BbaHttpClient {
         let expected_origin = normalize_server_origin(&canonical_origin);
         let token_for_save = sess.session_token.clone();
         let exp = sess.expires_at_ms;
+        let ks_path_owned = ks_path.to_path_buf();
+        let pass_owned = zeroize::Zeroizing::new(passphrase.to_vec());
+        let expected_agent_id = agent_id_str;
+        let expected_device_id = device_id_str;
         let updated = if let Some(dl) = deadline {
             let rem = dl.saturating_duration_since(Instant::now());
             if rem.is_zero() {
                 return Err(Self::client_deadline_timeout_error());
             }
-            let ks_path_owned = ks_path.to_path_buf();
-            let pass_owned = zeroize::Zeroizing::new(passphrase.to_vec());
-            let expected_agent_id = agent_id_str;
-            let expected_device_id = device_id_str;
-            let save_fut = tokio::task::spawn_blocking(move || {
+            let save_fut = crate::blocking_io::run_blocking("keystore session save", move || {
                 try_update_keystore_if_changed_within(
                     &ks_path_owned,
                     &pass_owned,
@@ -2604,34 +2604,33 @@ impl BbaHttpClient {
                         )
                     },
                 )
+                .map_err(crate::keystore_err)
             });
             match tokio::time::timeout_at(tokio::time::Instant::from_std(dl), save_fut).await {
-                Ok(Ok(Ok(Some((state, None))))) => state,
-                Ok(Ok(Ok(Some((_, Some(conflict_msg)))))) => {
+                Ok(Ok(Some((state, None)))) => state,
+                Ok(Ok(Some((_, Some(conflict_msg))))) => {
                     return Err(keystore_changed_conflict_err(conflict_msg));
                 }
-                Ok(Ok(Ok(None))) | Err(_) => return Err(Self::client_deadline_timeout_error()),
-                Ok(Ok(Err(e))) => return Err(crate::keystore_err(e)),
-                Ok(Err(join_err)) => {
-                    return Err(CliError::local(
-                        ErrorCode::InternalError,
-                        format!("keystore session save task failed: {join_err}"),
-                    ));
-                }
+                Ok(Ok(None)) | Err(_) => return Err(Self::client_deadline_timeout_error()),
+                Ok(Err(err)) => return Err(err),
             }
         } else {
-            let (state, conflict_msg) = update_keystore_if_changed(ks_path, passphrase, |latest| {
-                verify_and_set_session(
-                    latest,
-                    &expected_origin,
-                    &agent_id_str,
-                    &device_id_str,
-                    &expected_signing_pubkey,
-                    token_for_save,
-                    exp,
-                )
-            })
-            .map_err(crate::keystore_err)?;
+            let (state, conflict_msg) =
+                crate::blocking_io::run_blocking("keystore session save", move || {
+                    update_keystore_if_changed(&ks_path_owned, &pass_owned, move |latest| {
+                        verify_and_set_session(
+                            latest,
+                            &expected_origin,
+                            &expected_agent_id,
+                            &expected_device_id,
+                            &expected_signing_pubkey,
+                            token_for_save,
+                            exp,
+                        )
+                    })
+                    .map_err(crate::keystore_err)
+                })
+                .await?;
             if let Some(msg) = conflict_msg {
                 return Err(keystore_changed_conflict_err(msg));
             }
@@ -2656,6 +2655,19 @@ impl BbaHttpClient {
         passphrase: &[u8],
     ) -> Result<String, CliError> {
         self.ensure_session(ks, ks_path, passphrase).await
+    }
+
+    /// Deadline-bounded variant of [`Self::ensure_session_token`] so `--wait` never stalls on a
+    /// contended `.bba-keystore.lock` past its remaining wait budget.
+    pub(crate) async fn ensure_session_token_with_deadline(
+        &self,
+        ks: &mut LocalKeystoreState,
+        ks_path: &Path,
+        passphrase: &[u8],
+        deadline: Instant,
+    ) -> Result<String, CliError> {
+        self.ensure_session_with_deadline(ks, ks_path, passphrase, Some(deadline))
+            .await
     }
 
     /// Open a streaming Server-Sent Events (`text/event-stream`) connection over the configured

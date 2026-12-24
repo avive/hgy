@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 /// Resolve the default `~/.hgy/mls-state.enc` path using precedence:
@@ -145,6 +145,15 @@ pub(crate) fn decode_mls_state_sealed_bytes_for_bundle(
 /// Acquire the exclusive advisory OS lock on sibling `.bba-mls-state.lock`, refusing symlinks,
 /// non-regular files, and group/world-accessible modes, with a 10-second bounded wait.
 pub fn acquire_mls_state_lock(mls_state_path: &Path) -> Result<MlsStateLock, MlsStateError> {
+    acquire_mls_state_lock_within(mls_state_path, MLS_STATE_LOCK_TIMEOUT)
+}
+
+/// Bounded variant of [`acquire_mls_state_lock`], capping `max_wait` at
+/// [`MLS_STATE_LOCK_TIMEOUT`].
+pub fn acquire_mls_state_lock_within(
+    mls_state_path: &Path,
+    max_wait: Duration,
+) -> Result<MlsStateLock, MlsStateError> {
     let parent = mls_state_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -221,22 +230,30 @@ pub fn acquire_mls_state_lock(mls_state_path: &Path) -> Result<MlsStateLock, Mls
             ));
         }
     }
-    let deadline = Instant::now() + MLS_STATE_LOCK_TIMEOUT;
+    let wait = max_wait.min(MLS_STATE_LOCK_TIMEOUT);
+    let deadline = Instant::now() + wait;
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(MlsStateLock { _file: file }),
             Err(std::fs::TryLockError::WouldBlock) => {
-                if Instant::now() >= deadline {
-                    return Err(MlsStateError::new(
-                        ErrorCode::Conflict,
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    let msg = if wait == MLS_STATE_LOCK_TIMEOUT {
                         format!(
                             "timed out after {}s waiting for mls-state lock {}",
                             MLS_STATE_LOCK_TIMEOUT.as_secs(),
                             lock_path.display()
-                        ),
-                    ));
+                        )
+                    } else {
+                        format!(
+                            "timed out after {}ms waiting for mls-state lock {}",
+                            wait.as_millis(),
+                            lock_path.display()
+                        )
+                    };
+                    return Err(MlsStateError::new(ErrorCode::Conflict, msg));
                 }
-                std::thread::park_timeout(std::time::Duration::from_millis(5));
+                std::thread::park_timeout(Duration::from_millis(5).min(remaining));
             }
             Err(std::fs::TryLockError::Error(e)) => {
                 return Err(MlsStateError::new(

@@ -75,9 +75,9 @@ pub use group_store::{
 pub(crate) use io::is_mls_state_of_other_device_or_origin;
 pub use io::{
     LoadedMlsState, MlsStateLock, MlsStateWipeReport, acquire_mls_state_lock,
-    bundle_unpack_journal_path, check_bundle_unpack_not_in_progress, load_or_init_mls_state,
-    resolve_mls_state_path, rotate_mls_state_for_device_recovery, save_mls_state_locked,
-    wipe_mls_state_if_owned,
+    acquire_mls_state_lock_within, bundle_unpack_journal_path, check_bundle_unpack_not_in_progress,
+    load_or_init_mls_state, resolve_mls_state_path, rotate_mls_state_for_device_recovery,
+    save_mls_state_locked, wipe_mls_state_if_owned,
 };
 pub use types::{
     BUNDLE_CLAIM_SCHEMA_VERSION, BUNDLE_COMPRESSION_RAW, BUNDLE_FORMAT_VERSION_V1,

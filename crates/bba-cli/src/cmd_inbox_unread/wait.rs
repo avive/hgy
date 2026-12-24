@@ -147,7 +147,7 @@ pub(crate) async fn run_unread_wait(
 
         let bearer = tokio::time::timeout(
             remaining,
-            client.ensure_session_token(ks, &opts.keystore_path, pass),
+            client.ensure_session_token_with_deadline(ks, &opts.keystore_path, pass, hard_deadline),
         )
         .await
         .map_err(|_| {
@@ -363,6 +363,7 @@ pub(crate) async fn run_unread_wait(
             // cleanly with zero skipped gaps and zero duplicated counts.
             let rem = hard_deadline.saturating_duration_since(Instant::now());
             let scan_timeout = rem.max(Duration::from_millis(250));
+            let scan_deadline = Instant::now() + scan_timeout;
             let rescan = tokio::time::timeout(
                 scan_timeout,
                 run_unread_scan(
@@ -376,6 +377,7 @@ pub(crate) async fn run_unread_wait(
                     runtime.include_filtered,
                     runtime.no_filter,
                     runtime.include_silent,
+                    Some(scan_deadline),
                 ),
             )
             .await;
@@ -422,6 +424,7 @@ pub(crate) async fn run_unread_wait(
     // example under `following_degraded`, pending-invite/request updates, or right at the edge
     // between Phase 1 and SSE registration) are never missed on timeout.
     if !report.has_new && !wait_interrupted && connected_once {
+        let scan_deadline = Instant::now() + FINAL_DEADLINE_RESCAN_TIMEOUT;
         let final_scan = tokio::time::timeout(
             FINAL_DEADLINE_RESCAN_TIMEOUT,
             run_unread_scan(
@@ -435,6 +438,7 @@ pub(crate) async fn run_unread_wait(
                 runtime.include_filtered,
                 runtime.no_filter,
                 runtime.include_silent,
+                Some(scan_deadline),
             ),
         )
         .await;

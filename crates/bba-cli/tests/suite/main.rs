@@ -64,6 +64,7 @@ mod cli_inbox_recovery_expiry_drain_and_stdout_hardening;
 mod cli_inbox_recovery_key_cache_and_http_date_skew;
 mod cli_inbox_recovery_quarantine_and_deadline_tightening;
 mod cli_inbox_staging_error_precedence;
+mod cli_inbox_unread_wait_respects_deadline_under_mls_lock;
 mod cli_item_large_history_pagination;
 mod cli_json_stderr_lines_contract;
 mod cli_key_package_pending_retry_and_outage_bounds_e2e;

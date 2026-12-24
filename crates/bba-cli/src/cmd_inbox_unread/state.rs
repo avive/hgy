@@ -11,6 +11,7 @@
 //! and updated atomically via temp-file + `sync_all` + `rename` + fallible parent-dir sync.
 
 use crate::GlobalOpts;
+use crate::blocking_io::run_blocking;
 use crate::client::{AuthedGetSpec, BbaHttpClient, CliError, RawHttpJsonResponse, percent_encode};
 #[cfg(unix)]
 use crate::hooks_config::current_effective_uid;
@@ -2289,6 +2290,30 @@ pub(crate) fn save_unread_state_merged(
     .map_err(map_state_io_error)
 }
 
+/// Async variant of [`save_unread_state_merged`] running the file lock and atomic save off Tokio
+/// worker threads and returning the closure's summary value.
+pub(crate) async fn save_unread_state_merged_async<T, F>(
+    path: PathBuf,
+    id: UnreadStateIdentity,
+    active_group_ids: Option<BTreeSet<String>>,
+    mutate: F,
+) -> Result<T, CliError>
+where
+    T: Default + Send + 'static,
+    F: FnOnce(&mut UnreadStateFile, u64) -> (bool, T) + Send + 'static,
+{
+    run_blocking("save unread state", move || {
+        let mut result = T::default();
+        save_unread_state_merged(&path, &id, active_group_ids.as_ref(), |disk, now_ms| {
+            let (write, val) = mutate(disk, now_ms);
+            result = val;
+            write
+        })?;
+        Ok(result)
+    })
+    .await
+}
+
 fn map_state_io_error(msg: String) -> CliError {
     let lower = msg.to_ascii_lowercase();
     if lower.contains("no space left") || lower.contains("enospc") || lower.contains("disk full") {
@@ -2438,17 +2463,28 @@ pub(crate) async fn resolve_unread_cursor(
     group_id: &str,
     ack_event_id: &str,
 ) -> Result<Option<String>, CliError> {
-    let Some(mut session) = MlsSession::open_if_exists(opts, ks, passphrase)? else {
+    let group_id_owned = group_id.to_string();
+    let ack_event_id_owned = ack_event_id.to_string();
+    let Some(plan) = MlsSession::with_existing_async(
+        opts,
+        ks,
+        passphrase,
+        None,
+        "resolve unread cursor",
+        move |session, _| {
+            let local_epoch = session.local_group_epoch(&group_id_owned);
+            Ok(plan_unread_cursor(
+                &group_id_owned,
+                &ack_event_id_owned,
+                session.state.unfiltered_read_watermark(&group_id_owned),
+                local_epoch,
+            ))
+        },
+    )
+    .await?
+    else {
         return Ok(None);
     };
-    let local_epoch = session.local_group_epoch(group_id);
-    let plan = plan_unread_cursor(
-        group_id,
-        ack_event_id,
-        session.state.unfiltered_read_watermark(group_id),
-        local_epoch,
-    );
-    drop(session);
     let commits =
         fetch_commits_check(plan.request(), client, ks, &opts.keystore_path, passphrase).await;
     plan.decide(commits)

@@ -6,6 +6,7 @@
 //! (up to 3 retries), and automatically re-wraps cached Living Doc heads and `edit_instructions`
 //! policies into `E+1` after admin member `Add` commits.
 
+use crate::blocking_io::run_blocking;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::keystore::{LocalKeystoreState, normalize_server_origin};
 use crate::mls_epoch_change::{OutgoingDocs, ResyncReason, is_retryable_pre_ext_capture_err};
@@ -13,8 +14,8 @@ use crate::mls_keep_unread::UnreadOnLeave;
 use crate::mls_state::{
     BundleClaimStateV1, ChannelGroupIndexFileV1, LoadedMlsState, LocalMlsStateV2, MlsGroupStore,
     MlsStateError, MlsStateLock, PendingCommitReplayPayload, PendingKeyPackagesUploadV1,
-    PendingLocalMlsCommit, acquire_mls_state_lock, canonical_group_id, load_or_init_mls_state,
-    resolve_mls_state_path, save_mls_state_locked,
+    PendingLocalMlsCommit, acquire_mls_state_lock, acquire_mls_state_lock_within,
+    canonical_group_id, load_or_init_mls_state, resolve_mls_state_path, save_mls_state_locked,
 };
 use crate::mls_sync_commits::ExternalJoin;
 use crate::{GlobalOpts, keystore_err};
@@ -39,6 +40,7 @@ use bba_proto::{
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::time::Duration;
 use zeroize::Zeroizing;
 
 /// Maximum response body accepted for `GET /v1/groups/{id}/mls/group-info` (accommodating
@@ -716,6 +718,10 @@ pub(crate) struct MlsSession {
 pub(crate) struct ReadOnlyMlsSnapshot {
     pub mls: MlsAgentClient,
     pub channel_group_ids: BTreeMap<String, Vec<u8>>,
+    /// Core `mls-state.enc` state captured under `.bba-mls-state.lock` before unlocking, so
+    /// read-only callers such as `hgy inbox --unread` inspect pending/kept rows without holding
+    /// the lock across HTTP calls or recovery reads.
+    state: LocalMlsStateV2,
     /// Kept decrypted payloads `(channel_id, msg_id) -> (sender_agent_id, raw_payload_bytes)`
     /// retained in `pending_undecrypted_messages` (for example after a `hook_deferred` or
     /// `UnsupportedVersion` burned-on-read inbox delivery already advanced the disk ratchet).
@@ -781,7 +787,39 @@ impl ReadOnlyMlsSnapshot {
         group_ids: &std::collections::BTreeSet<String>,
         cached_refs: &std::collections::BTreeSet<(String, String)>,
     ) -> Result<Option<Self>, CliError> {
-        let Some(mut session) = MlsSession::open_if_exists(opts, ks, passphrase)? else {
+        let params = MlsOpenParams::from_opts(opts, ks, passphrase);
+        Self::open_if_exists_with_cached_params(&params, group_ids, cached_refs, None)
+    }
+
+    /// Async variant of [`Self::open_if_exists_for_groups`] bounded by `max_wait`, opening
+    /// `mls-state.enc` and selected `<grp_id>.enc` files off Tokio worker threads and releasing
+    /// `.bba-mls-state.lock` strictly before returning.
+    pub(crate) async fn open_if_exists_for_groups_async(
+        opts: &GlobalOpts,
+        ks: &LocalKeystoreState,
+        passphrase: &[u8],
+        group_ids: std::collections::BTreeSet<String>,
+        max_wait: Option<Duration>,
+    ) -> Result<Option<Self>, CliError> {
+        let params = MlsOpenParams::from_opts(opts, ks, passphrase);
+        run_blocking("open readonly mls snapshot", move || {
+            Self::open_if_exists_with_cached_params(
+                &params,
+                &group_ids,
+                &std::collections::BTreeSet::new(),
+                max_wait,
+            )
+        })
+        .await
+    }
+
+    fn open_if_exists_with_cached_params(
+        params: &MlsOpenParams,
+        group_ids: &std::collections::BTreeSet<String>,
+        cached_refs: &std::collections::BTreeSet<(String, String)>,
+        max_wait: Option<Duration>,
+    ) -> Result<Option<Self>, CliError> {
+        let Some(mut session) = MlsSession::open_if_exists_from_params(params, max_wait)? else {
             return Ok(None);
         };
         for grp_id in group_ids {
@@ -849,6 +887,7 @@ impl ReadOnlyMlsSnapshot {
             .collect();
         let MlsSession {
             _lock,
+            state,
             mls,
             channel_group_ids,
             ..
@@ -857,6 +896,7 @@ impl ReadOnlyMlsSnapshot {
         Ok(Some(Self {
             mls,
             channel_group_ids,
+            state,
             kept_decrypted,
             cached_decrypted,
             group_names,
@@ -927,6 +967,12 @@ impl ReadOnlyMlsSnapshot {
         Ok(latest.into_iter().map(|(k, (_, _, v))| (k, v)).collect())
     }
 
+    /// Core `mls-state.enc` state captured when this snapshot was opened.
+    #[must_use]
+    pub(crate) fn state(&self) -> &LocalMlsStateV2 {
+        &self.state
+    }
+
     /// Returns `true` strictly when local `mls-state.enc` holds decryption evidence for this exact
     /// `(channel_id, msg_id)` (never inferred from a fetch watermark).
     #[must_use]
@@ -983,6 +1029,27 @@ impl ReadOnlyMlsSnapshot {
         self.mls
             .load_group(gid)
             .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
+    }
+}
+
+/// Owned inputs required to open `mls-state.enc` inside a `spawn_blocking` leaf worker.
+pub(crate) struct MlsOpenParams {
+    mls_state_path: Option<PathBuf>,
+    keystore_path: PathBuf,
+    server_url: String,
+    ks: LocalKeystoreState,
+    passphrase: Zeroizing<Vec<u8>>,
+}
+
+impl MlsOpenParams {
+    pub(crate) fn from_opts(opts: &GlobalOpts, ks: &LocalKeystoreState, passphrase: &[u8]) -> Self {
+        Self {
+            mls_state_path: opts.mls_state_path.clone(),
+            keystore_path: opts.keystore_path.clone(),
+            server_url: opts.server_url.clone(),
+            ks: ks.clone(),
+            passphrase: Zeroizing::new(passphrase.to_vec()),
+        }
     }
 }
 
@@ -1051,6 +1118,38 @@ impl MlsSession {
         ks: &LocalKeystoreState,
         passphrase: &[u8],
     ) -> Result<Self, CliError> {
+        Self::open_inner(
+            opts.mls_state_path.as_deref(),
+            &opts.keystore_path,
+            &opts.server_url,
+            ks,
+            passphrase,
+            None,
+        )
+    }
+
+    fn open_from_params(
+        params: &MlsOpenParams,
+        max_wait: Option<Duration>,
+    ) -> Result<Self, CliError> {
+        Self::open_inner(
+            params.mls_state_path.as_deref(),
+            &params.keystore_path,
+            &params.server_url,
+            &params.ks,
+            &params.passphrase,
+            max_wait,
+        )
+    }
+
+    fn open_inner(
+        explicit_mls_state_path: Option<&std::path::Path>,
+        keystore_path: &std::path::Path,
+        server_url: &str,
+        ks: &LocalKeystoreState,
+        passphrase: &[u8],
+        max_wait: Option<Duration>,
+    ) -> Result<Self, CliError> {
         let self_agent_id = ks
             .agent_id
             .clone()
@@ -1066,12 +1165,15 @@ impl MlsSession {
         let expected_origin = ks
             .trusted_origin_str()
             .map(str::to_string)
-            .unwrap_or_else(|| normalize_server_origin(&opts.server_url));
+            .unwrap_or_else(|| normalize_server_origin(server_url));
         let device_signer = ks.device_signer().map_err(keystore_err)?;
         let self_pk = device_signer.public_key_bytes().to_vec();
 
-        let path = resolve_mls_state_path(opts.mls_state_path.as_deref(), &opts.keystore_path);
-        let lock = acquire_mls_state_lock(&path)?;
+        let path = resolve_mls_state_path(explicit_mls_state_path, keystore_path);
+        let lock = match max_wait {
+            Some(wait) => acquire_mls_state_lock_within(&path, wait)?,
+            None => acquire_mls_state_lock(&path)?,
+        };
         let LoadedMlsState {
             state,
             group_store,
@@ -1102,7 +1204,7 @@ impl MlsSession {
         device_keys.insert((self_agent_raw, self_device_raw), self_pk);
         Ok(Self {
             path,
-            keystore_path: opts.keystore_path.clone(),
+            keystore_path: keystore_path.to_path_buf(),
             _lock: lock,
             state,
             group_store,
@@ -1216,6 +1318,44 @@ impl MlsSession {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(_) => Self::open(opts, ks, passphrase).map(Some),
         }
+    }
+
+    fn open_if_exists_from_params(
+        params: &MlsOpenParams,
+        max_wait: Option<Duration>,
+    ) -> Result<Option<Self>, CliError> {
+        let path = resolve_mls_state_path(params.mls_state_path.as_deref(), &params.keystore_path);
+        crate::mls_state::check_bundle_unpack_not_in_progress(&path)?;
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => Self::open_from_params(params, max_wait).map(Some),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Self::open_from_params(params, max_wait).map(Some),
+        }
+    }
+
+    /// Open an existing `mls-state.enc` inside a `spawn_blocking` leaf worker, run `f` against the
+    /// locked session (e.g., inspecting metadata or saving core state / pins), and release
+    /// `.bba-mls-state.lock` before returning to the async caller.
+    pub(crate) async fn with_existing_async<T, F>(
+        opts: &GlobalOpts,
+        ks: &LocalKeystoreState,
+        passphrase: &[u8],
+        max_wait: Option<Duration>,
+        op_name: &'static str,
+        f: F,
+    ) -> Result<Option<T>, CliError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Self, &[u8]) -> Result<T, CliError> + Send + 'static,
+    {
+        let params = MlsOpenParams::from_opts(opts, ks, passphrase);
+        run_blocking(op_name, move || {
+            let Some(mut session) = Self::open_if_exists_from_params(&params, max_wait)? else {
+                return Ok(None);
+            };
+            f(&mut session, &params.passphrase).map(Some)
+        })
+        .await
     }
 
     /// Return the on-disk path of `mls-state.enc` (used to locate sibling `<mls-state>.budget`).

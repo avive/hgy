@@ -70,6 +70,7 @@
 //!   receive-ratchet advancement prevents re-decrypting wire ciphertext under forward secrecy.
 //!   Unmuted `delete_after_read_ms = 0` messages on direct reads remain strictly uncached.
 
+use crate::blocking_io::run_blocking;
 use crate::client::{CliError, HTTP_DATE_TRUNCATION_SLACK_MS};
 use bba_crypto::{
     InboxRecoveryKeyCache, SealedKeystore, open_inbox_recovery_cached, random_bytes,
@@ -1165,6 +1166,13 @@ fn prune_orphan_recovery_temps(parent: &Path, recovery_path: &Path, _lock: &Reco
 }
 
 fn acquire_recovery_lock(lock_path: &Path) -> Result<RecoveryLock, CliError> {
+    acquire_recovery_lock_within(lock_path, INBOX_RECOVERY_LOCK_TIMEOUT)
+}
+
+fn acquire_recovery_lock_within(
+    lock_path: &Path,
+    max_wait: Duration,
+) -> Result<RecoveryLock, CliError> {
     let parent = lock_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -1236,7 +1244,8 @@ fn acquire_recovery_lock(lock_path: &Path) -> Result<RecoveryLock, CliError> {
         meta.uid()
     };
 
-    let deadline = Instant::now() + INBOX_RECOVERY_LOCK_TIMEOUT;
+    let wait = max_wait.min(INBOX_RECOVERY_LOCK_TIMEOUT);
+    let deadline = Instant::now() + wait;
     loop {
         match file.try_lock() {
             Ok(()) => {
@@ -1247,17 +1256,24 @@ fn acquire_recovery_lock(lock_path: &Path) -> Result<RecoveryLock, CliError> {
                 });
             }
             Err(std::fs::TryLockError::WouldBlock) => {
-                if Instant::now() >= deadline {
-                    return Err(CliError::local(
-                        ErrorCode::Conflict,
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    let msg = if wait == INBOX_RECOVERY_LOCK_TIMEOUT {
                         format!(
                             "timed out after {}s waiting for inbox-recovery lock {}",
                             INBOX_RECOVERY_LOCK_TIMEOUT.as_secs(),
                             lock_path.display()
-                        ),
-                    ));
+                        )
+                    } else {
+                        format!(
+                            "timed out after {}ms waiting for inbox-recovery lock {}",
+                            wait.as_millis(),
+                            lock_path.display()
+                        )
+                    };
+                    return Err(CliError::local(ErrorCode::Conflict, msg));
                 }
-                std::thread::park_timeout(Duration::from_millis(5));
+                std::thread::park_timeout(Duration::from_millis(5).min(remaining));
             }
             Err(std::fs::TryLockError::Error(e)) => {
                 return Err(CliError::local(
@@ -3544,6 +3560,49 @@ pub(crate) fn load_live_burned_mls_entries_read_only(
         .collect()
 }
 
+/// Owned variant of [`InboxRecoveryContext`] for moving into blocking worker threads.
+pub(crate) struct OwnedInboxRecoveryContext {
+    pub(crate) keystore_path: PathBuf,
+    pub(crate) passphrase: Zeroizing<Vec<u8>>,
+    pub(crate) agent_id: String,
+    pub(crate) device_id: String,
+    pub(crate) trusted_origin: String,
+    pub(crate) now_ms: u64,
+}
+
+impl OwnedInboxRecoveryContext {
+    pub(crate) fn as_ctx(&self) -> InboxRecoveryContext<'_> {
+        InboxRecoveryContext {
+            keystore_path: &self.keystore_path,
+            passphrase: &self.passphrase,
+            agent_id: &self.agent_id,
+            device_id: &self.device_id,
+            trusted_origin: &self.trusted_origin,
+            now_ms: self.now_ms,
+        }
+    }
+}
+
+/// Async variant of [`drain_recovered_mls_messages_cached`] running file I/O and Argon2id off
+/// Tokio worker threads while preserving the caller's single [`InboxRecoveryKeyCache`].
+pub(crate) async fn drain_recovered_mls_messages_cached_async(
+    ctx: OwnedInboxRecoveryContext,
+    msg_ids: Vec<String>,
+    current_server_now_ms: Option<u64>,
+    mut key_cache: Option<InboxRecoveryKeyCache>,
+) -> Result<(Result<usize, CliError>, Option<InboxRecoveryKeyCache>), CliError> {
+    run_blocking("drain recovered mls messages", move || {
+        let res = drain_recovered_mls_messages_cached(
+            &ctx.as_ctx(),
+            &msg_ids,
+            current_server_now_ms,
+            key_cache.as_mut(),
+        );
+        Ok((res, key_cache))
+    })
+    .await
+}
+
 /// Read-only, ownership-verified loader returning all recovered suppressed MLS group/DM entries
 /// retained in `inbox-filtered-recovery.enc` without modifying or removing the file on disk.
 ///
@@ -3553,6 +3612,14 @@ pub(crate) fn load_live_burned_mls_entries_read_only(
 pub(crate) fn load_all_recovered_mls_entries_read_only(
     ctx: &InboxRecoveryContext<'_>,
     key_cache: Option<&mut InboxRecoveryKeyCache>,
+) -> Result<Vec<RecoveredSuppressedMlsMessage>, CliError> {
+    load_all_recovered_mls_entries_read_only_within(ctx, key_cache, INBOX_RECOVERY_LOCK_TIMEOUT)
+}
+
+fn load_all_recovered_mls_entries_read_only_within(
+    ctx: &InboxRecoveryContext<'_>,
+    key_cache: Option<&mut InboxRecoveryKeyCache>,
+    max_wait: Duration,
 ) -> Result<Vec<RecoveredSuppressedMlsMessage>, CliError> {
     let (path, lock_path) = resolve_inbox_recovery_paths(ctx.keystore_path);
     match std::fs::symlink_metadata(&path) {
@@ -3574,11 +3641,37 @@ pub(crate) fn load_all_recovered_mls_entries_read_only(
             ));
         }
     }
-    let lock = acquire_recovery_lock(&lock_path)?;
+    let lock = acquire_recovery_lock_within(&lock_path, max_wait)?;
     let Some(state) = load_recovery_locked(&path, ctx, &lock, None, key_cache)? else {
         return Ok(Vec::new());
     };
     Ok(state.mls_entries)
+}
+
+/// Async variant of [`load_all_recovered_mls_entries_read_only`] bounded by `max_wait` (capped at
+/// [`INBOX_RECOVERY_LOCK_TIMEOUT`]), running off Tokio worker threads while preserving the single
+/// [`InboxRecoveryKeyCache`].
+pub(crate) async fn load_all_recovered_mls_entries_read_only_async(
+    ctx: OwnedInboxRecoveryContext,
+    mut key_cache: Option<InboxRecoveryKeyCache>,
+    max_wait: Option<Duration>,
+) -> Result<
+    (
+        Result<Vec<RecoveredSuppressedMlsMessage>, CliError>,
+        Option<InboxRecoveryKeyCache>,
+    ),
+    CliError,
+> {
+    let wait = max_wait.unwrap_or(INBOX_RECOVERY_LOCK_TIMEOUT);
+    run_blocking("load recovered mls entries", move || {
+        let res = load_all_recovered_mls_entries_read_only_within(
+            &ctx.as_ctx(),
+            key_cache.as_mut(),
+            wait,
+        );
+        Ok((res, key_cache))
+    })
+    .await
 }
 
 /// Rotate or remove a prior device's encrypted inbox recovery file during in-place
