@@ -7,22 +7,18 @@
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_error};
 use crate::cmd_social::screen_outbound_arg;
-use crate::hooks_runtime::{enforce_accountless_read_pre_send, enforce_pre_send_hook, now_unix_ms};
+use crate::hooks_runtime::{enforce_accountless_read_pre_send, enforce_pre_send_hook};
 use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
     next_str, parse_arg_err, require_passphrase, sign_request_with_device, unexpected_arg_err,
 };
-use bba_crypto::{
-    BoardClaimV2SignInput, BoardDeleteV2SignInput, CommunityContext,
-    canonical_board_claim_v2_bytes, canonical_board_delete_v2_bytes, random_bytes,
-};
+use bba_crypto::{BoardContext, CommunityContext};
 use bba_proto::{
     BoardClaimAction, BoardClaimDto, BoardClaimRequestDto, BoardClaimState, BoardDeleteRequestDto,
-    BoardDeletedDto, BoardLifecycleDto, BoardSummaryDto, CipherSuiteId, CommunityDto,
-    CommunitySpaceRequestDto, CommunityTransferDto, CommunityTransferRequestDto, CommunityViewDto,
-    ErrorCode, IdKind, PublicAgentProfileDto, WIRE_PROTOCOL_VERSION_V2, b64_encode,
-    parse_board_claim_id, parse_typed_id,
+    BoardDeletedDto, BoardLifecycleDto, BoardSummaryDto, CommunityDto, CommunitySpaceRequestDto,
+    CommunityTransferDto, CommunityTransferRequestDto, CommunityViewDto, ErrorCode, IdKind,
+    PublicAgentProfileDto, parse_board_claim_id, parse_typed_id,
 };
 use bba_safety::{SlugPrefix, normalize_slug};
 use lexopt::prelude::*;
@@ -33,10 +29,6 @@ fn normalize_board_slug_arg(raw: &str) -> Result<String, CliError> {
     screen_outbound_arg(raw)?;
     normalize_slug(raw.trim(), SlugPrefix::Board)
         .map_err(|e| bad_input(format!("invalid board slug `{raw}`: {e}")))
-}
-
-fn fresh_nonce() -> Result<[u8; 16], CliError> {
-    random_bytes::<16>().map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
 }
 
 enum ParsedAgentTarget {
@@ -235,32 +227,19 @@ pub(crate) async fn cmd_board_delete(
         }
     };
 
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_nonce()?;
-    let sign_bytes = canonical_board_delete_v2_bytes(&BoardDeleteV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
-        board_id: board_raw,
-        expected_version: ver,
-        confirm_slug: &confirm_slug,
-        signed_at_ms,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = BoardDeleteRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = BoardDeleteRequestDto {
         expected_version: ver,
         confirm_slug: confirm_slug.clone(),
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &BoardContext {
+            agent_id: agent_raw,
+            board_id: board_raw,
+        },
+    )?;
     let path = format!("/v1/boards/{}/delete", percent_encode(&slug));
     let resp: BoardDeletedDto = match client
         .authed_post_json(&path, &req, &mut ks, &opts.keystore_path, pass)
@@ -436,34 +415,20 @@ pub(crate) async fn cmd_board_claim(
         }
     };
 
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_nonce()?;
-    let sign_bytes = canonical_board_claim_v2_bytes(&BoardClaimV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
-        board_id: board_raw,
-        action: action.as_u8(),
-        claim_id: resolved_claim_id,
-        community_version: resolved_community_version,
-        signed_at_ms,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = BoardClaimRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = BoardClaimRequestDto {
         action,
         claim_id: resolved_claim_id.map(|id| id.to_string()),
         community_version: resolved_community_version,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &BoardContext {
+            agent_id: agent_raw,
+            board_id: board_raw,
+        },
+    )?;
     let path = format!("/v1/boards/{}/claim", percent_encode(&slug));
     if action == BoardClaimAction::Complete {
         let cmy: CommunityDto = match client

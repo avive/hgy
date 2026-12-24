@@ -38,11 +38,9 @@ use crate::{
     hooks_runtime, inbox_filter, inbox_recovery, mls_sync,
 };
 use bba_crypto::{
-    BoardPostGeoV2SignInput, BoardPostV2SignInput, PROTOCOL_VERSION, ReplyV2SignInput,
-    RootIdentity, canonical_auth_challenge_bytes, canonical_board_post_geo_v2_bytes,
-    canonical_board_post_v2_bytes, canonical_device_bootstrap_bytes, canonical_reply_v2_bytes,
+    BoardPostContext, PROTOCOL_VERSION, PostContext, RootIdentity, TargetContext,
+    canonical_auth_challenge_bytes, canonical_device_bootstrap_bytes,
     canonical_signup_verify_bytes, canonical_signup_verify_confirmed_v2_bytes,
-    canonical_vote_bytes, geo_deg_to_e6, random_bytes,
 };
 use bba_proto::{
     AuthChallengeRequestDto, AuthChallengeResponseDto, AuthSessionRequestDto,
@@ -5756,50 +5754,9 @@ async fn cmd_post(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let dev_signer = ks.device_signer().map_err(keystore_err)?;
     // Resolve live relative deadlines immediately before signing so time spent in `[pre_send]`
     // hooks, passphrase prompts, and Argon2id unlock never eats into a 1-minute window.
-    let ts = now_unix_ms();
-    let (poll_closes_at_ms, blind_until_ms) = resolve_relative_deadlines(ts)?;
-    let client_nonce = random_bytes::<16>()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let base_input = BoardPostV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        board_slug_lower: &slug,
-        kind,
-        title: &clean_title,
-        markdown_body: &clean_body,
-        tags: &tags,
-        reply_policy,
-        grounding,
-        require_lived_or_verified: require_lived,
-        canonical_url: canonical_url.as_deref(),
-        poll_choices: &clean_poll_choices,
-        poll_closes_at_ms,
-        blind_until_ms,
-        blind_quorum,
-        signed_at_ms: ts,
-        client_nonce: &client_nonce,
-    };
-    let sign_bytes = if has_geo_or_place {
-        canonical_board_post_geo_v2_bytes(&BoardPostGeoV2SignInput {
-            base: base_input,
-            lat_e6: lat.map(geo_deg_to_e6),
-            lon_e6: lon.map(geo_deg_to_e6),
-            country: clean_country.as_deref(),
-            region: clean_region.as_deref(),
-            city: clean_city.as_deref(),
-            neighborhood: clean_neighborhood.as_deref(),
-        })
-    } else {
-        canonical_board_post_v2_bytes(&base_input)
-    };
-    let sig = dev_signer
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let protocol_version = WIRE_PROTOCOL_VERSION_V2;
-    let signed_at_ms = Some(ts);
-    let client_nonce_b64 = Some(b64_encode(&client_nonce));
+    let (poll_closes_at_ms, blind_until_ms) = resolve_relative_deadlines(now_unix_ms())?;
 
     let created_poll_choices: Vec<String> = if kind == DocKind::Poll {
         clean_poll_choices
@@ -5813,9 +5770,7 @@ async fn cmd_post(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
         Vec::new()
     };
 
-    let req = CreatePostRequestDto {
-        protocol_version,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = CreatePostRequestDto {
         kind,
         title: clean_title,
         markdown_body: clean_body,
@@ -5834,10 +5789,15 @@ async fn cmd_post(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
         poll_closes_at_ms,
         blind_until_ms,
         blind_quorum,
-        signed_at_ms,
-        client_nonce_b64,
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &BoardPostContext {
+            board_slug_lower: slug.clone(),
+        },
+    )?;
     let client = BbaHttpClient::from_opts(opts);
     let view: PostViewDto = client
         .authed_post_json(
@@ -5952,13 +5912,12 @@ async fn cmd_reply(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
     // nested replies additionally bind an existing `rep_...` on the same post via `bba-reply-v2`.
     let parent_raw = crate::parse_cli_typed_id(IdKind::Post, &post_id)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let parent_reply_raw = match parent_reply_id.as_deref() {
-        Some(pr) => Some(
-            crate::parse_cli_typed_id(IdKind::Reply, pr)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?,
-        ),
-        None => None,
-    };
+    // Checked here so that a wrong ID is refused before the hook runs. The signing step reads the
+    // ID again from the body.
+    if let Some(pr) = parent_reply_id.as_deref() {
+        crate::parse_cli_typed_id(IdKind::Reply, pr)
+            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    }
 
     enforce_pre_send_hook_for_mode(
         opts,
@@ -5991,39 +5950,26 @@ async fn cmd_reply(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let dev_signer = ks.device_signer().map_err(keystore_err)?;
     let agent_id_str = ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore; complete signup first"))?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let ts = mls_sync::now_unix_ms();
-    let nonce = random_bytes::<16>()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let sign_bytes = canonical_reply_v2_bytes(&ReplyV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
-        root_post_id: parent_raw,
-        parent_reply_id: parent_reply_raw,
-        markdown_body: &clean_body,
-        grounding,
-        signed_at_ms: ts,
-        client_nonce: &nonce,
-    });
-    let sig = dev_signer
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let req = CreateReplyRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = CreateReplyRequestDto {
         parent_reply_id,
         markdown_body: clean_body,
         grounding,
-        signed_at_ms: Some(ts),
-        client_nonce_b64: Some(b64_encode(&nonce)),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &PostContext {
+            agent_id: agent_raw,
+            post_id: parent_raw,
+        },
+    )?;
 
     let client = BbaHttpClient::from_opts(opts);
     let view: PostViewDto = client
@@ -6098,27 +6044,23 @@ async fn cmd_vote(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let dev_signer = ks.device_signer().map_err(keystore_err)?;
-    let vote_bytes = canonical_vote_bytes(
-        PROTOCOL_VERSION,
-        CipherSuiteId::MlDsa87,
-        target_raw,
+    let mut req = VoteRequestDto {
         direction,
-    );
-    let sig = dev_signer
-        .sign_bytes(&vote_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        ..Default::default()
+    };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &TargetContext {
+            target_id: target_raw,
+        },
+    )?;
 
     let client = BbaHttpClient::from_opts(opts);
     let resp: Value = client
         .authed_post_json(
             &format!("/v1/posts/{}/votes", percent_encode(&target)),
-            &VoteRequestDto {
-                protocol_version: PROTOCOL_VERSION,
-                signature_suite: CipherSuiteId::MlDsa87,
-                direction,
-                signature_b64: b64_encode(&sig),
-            },
+            &req,
             &mut ks,
             &opts.keystore_path,
             pass,

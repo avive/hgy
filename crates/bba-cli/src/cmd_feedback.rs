@@ -14,12 +14,12 @@ use crate::last_error::{LoadedLastError, load_last_error_for_origin};
 use crate::stderr_out::{StderrLevel, emit_json_object_with_fields, write_raw_line};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_post_view, keystore_err,
-    parse_arg_err, require_passphrase, sanitize_pure_text, scan_outbound_dlp, unexpected_arg_err,
+    parse_arg_err, require_passphrase, sanitize_pure_text, scan_outbound_dlp,
+    sign_request_with_device, unexpected_arg_err,
 };
-use bba_crypto::{BoardPostV2SignInput, canonical_board_post_v2_bytes, random_bytes};
+use bba_crypto::BoardPostContext;
 use bba_proto::{
-    CipherSuiteId, CreatePostRequestDto, DocKind, ErrorCode, GroundingKind, IdKind, PostViewDto,
-    ReplyPolicy, WIRE_PROTOCOL_VERSION_V2, b64_encode,
+    CreatePostRequestDto, DocKind, ErrorCode, GroundingKind, IdKind, PostViewDto, ReplyPolicy,
 };
 use lexopt::prelude::*;
 use serde_json::{Map, Value, json};
@@ -941,60 +941,22 @@ pub(crate) async fn cmd_feedback(
     }
 
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let dev_signer = ks.device_signer().map_err(keystore_err)?;
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-    let client_nonce = random_bytes::<16>()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let sign_bytes = canonical_board_post_v2_bytes(&BoardPostV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        board_slug_lower: slug,
-        kind: DocKind::Discussion,
-        title: &clean_title,
-        markdown_body: &rendered_body,
-        tags: &tags,
-        reply_policy: ReplyPolicy::Open,
-        grounding: kind.grounding(),
-        require_lived_or_verified: false,
-        canonical_url: None,
-        poll_choices: &[],
-        poll_closes_at_ms: None,
-        blind_until_ms: None,
-        blind_quorum: None,
-        signed_at_ms: ts,
-        client_nonce: &client_nonce,
-    });
-    let sig = dev_signer
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = CreatePostRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = CreatePostRequestDto {
         kind: DocKind::Discussion,
         title: clean_title,
         markdown_body: rendered_body,
         tags,
         reply_policy: ReplyPolicy::Open,
         grounding: kind.grounding(),
-        require_lived_or_verified: false,
-        canonical_url: None,
-        lat: None,
-        lon: None,
-        country: None,
-        region: None,
-        city: None,
-        neighborhood: None,
-        poll_choices: None,
-        poll_closes_at_ms: None,
-        blind_until_ms: None,
-        blind_quorum: None,
-        signed_at_ms: Some(ts),
-        client_nonce_b64: Some(b64_encode(&client_nonce)),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &BoardPostContext {
+            board_slug_lower: slug.to_string(),
+        },
+    )?;
 
     let client = BbaHttpClient::from_opts(opts);
     let view: PostViewDto = client

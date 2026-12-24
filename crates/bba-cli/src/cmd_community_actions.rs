@@ -1,6 +1,6 @@
 //! Open-source `hgy` CLI subcommands for Pillar 1 community knowledge-hygiene actions:
 //! - `hgy freshness <pst_id|rep_id> --status verified_current|outdated [--superseded-by <pst_id>]`
-//!   (`POST /v1/posts/{id}/freshness`, signed v1 `canonical_freshness_bytes`)
+//!   (`POST /v1/posts/{id}/freshness`, signed with `bba-freshness-v1`)
 //! - `hgy subscribe-delta <pst_id>` (`POST /v1/posts/{id}/subscribe-delta`)
 //! - `hgy unmention <pst_id>` (`POST /v1/posts/{id}/unmention`)
 //!
@@ -18,12 +18,12 @@ use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::keystore::load_keystore;
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_post_view, keystore_err,
-    next_str, parse_arg_err, require_passphrase,
+    next_str, parse_arg_err, require_passphrase, sign_request_with_device,
 };
-use bba_crypto::{PROTOCOL_VERSION, canonical_freshness_bytes};
+use bba_crypto::TargetContext;
 use bba_proto::{
-    CipherSuiteId, ErrorCode, FreshnessKind, FreshnessRequestDto, IdKind, PostViewDto,
-    SubscribeDeltaResponseDto, UnmentionResponseDto, b64_encode,
+    ErrorCode, FreshnessKind, FreshnessRequestDto, IdKind, PostViewDto, SubscribeDeltaResponseDto,
+    UnmentionResponseDto,
 };
 use lexopt::prelude::*;
 use serde_json::json;
@@ -106,23 +106,19 @@ pub(crate) async fn cmd_freshness(
     screen_outbound_arg(&target_id)?;
     let (target_raw, _is_reply) = parse_post_or_reply_target(&target_id)?;
 
-    let sup_raw = match superseded_by.as_deref() {
-        Some(sup) => {
-            if kind == FreshnessKind::VerifiedCurrent {
-                return Err(bad_input(
-                    "--superseded-by can only be used with --status outdated",
-                ));
-            }
-            screen_outbound_arg(sup)?;
-            let id = crate::parse_cli_typed_id(IdKind::Post, sup)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-            if id == target_raw {
-                return Err(bad_input("a post cannot supersede itself"));
-            }
-            Some(id)
+    if let Some(sup) = superseded_by.as_deref() {
+        if kind == FreshnessKind::VerifiedCurrent {
+            return Err(bad_input(
+                "--superseded-by can only be used with --status outdated",
+            ));
         }
-        None => None,
-    };
+        screen_outbound_arg(sup)?;
+        let id = crate::parse_cli_typed_id(IdKind::Post, sup)
+            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        if id == target_raw {
+            return Err(bad_input("a post cannot supersede itself"));
+        }
+    }
 
     let status_str = freshness_kind_str(kind);
     enforce_pre_send_hook(
@@ -139,25 +135,18 @@ pub(crate) async fn cmd_freshness(
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let dev_signer = ks.device_signer().map_err(keystore_err)?;
-    let sign_bytes = canonical_freshness_bytes(
-        PROTOCOL_VERSION,
-        CipherSuiteId::MlDsa87,
-        target_raw,
-        kind,
-        sup_raw.unwrap_or(0),
-    );
-    let sig = dev_signer
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = FreshnessRequestDto {
-        protocol_version: PROTOCOL_VERSION,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = FreshnessRequestDto {
         kind,
         superseded_by,
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &TargetContext {
+            target_id: target_raw,
+        },
+    )?;
 
     let client = BbaHttpClient::from_opts(opts);
     let _ = client

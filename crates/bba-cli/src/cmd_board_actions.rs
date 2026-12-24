@@ -14,11 +14,10 @@ use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::keystore::load_keystore;
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_post_view, keystore_err,
-    next_str, parse_arg_err, require_passphrase,
+    next_str, parse_arg_err, require_passphrase, sign_request_with_device,
 };
 use bba_crypto::{
-    PROTOCOL_VERSION, canonical_accept_answer_bytes, canonical_flag_bytes,
-    canonical_post_delete_bytes, canonical_post_edit_v2_bytes, canonical_v2_envelope_bytes,
+    PROTOCOL_VERSION, TargetContext, canonical_flag_bytes, canonical_v2_envelope_bytes,
     random_bytes,
 };
 use bba_proto::{
@@ -270,7 +269,9 @@ pub(crate) async fn cmd_accept(
     screen_outbound_arg(&reply_id)?;
     let post_raw = crate::parse_cli_typed_id(IdKind::Post, &post_id)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let reply_raw = crate::parse_cli_typed_id(IdKind::Reply, &reply_id)
+    // Checked here so that a wrong ID is refused before the hook runs. The signing step reads the
+    // ID again from the body.
+    crate::parse_cli_typed_id(IdKind::Reply, &reply_id)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
     enforce_pre_send_hook(
@@ -286,23 +287,17 @@ pub(crate) async fn cmd_accept(
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let dev_signer = ks.device_signer().map_err(keystore_err)?;
-    let sign_bytes = canonical_accept_answer_bytes(
-        PROTOCOL_VERSION,
-        CipherSuiteId::MlDsa87,
-        post_raw,
-        reply_raw,
-    );
-    let sig = dev_signer
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = AcceptAnswerRequestDto {
-        protocol_version: PROTOCOL_VERSION,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = AcceptAnswerRequestDto {
         reply_id: reply_id.clone(),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &TargetContext {
+            target_id: post_raw,
+        },
+    )?;
 
     let client = BbaHttpClient::from_opts(opts);
     // Ensure a valid session before transmitting so auth/origin errors fail before any write.
@@ -443,33 +438,13 @@ pub(crate) async fn cmd_edit(
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let dev_signer = ks.device_signer().map_err(keystore_err)?;
-
-    let ts = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_post_edit_v2_bytes(
-        CipherSuiteId::MlDsa87,
-        raw_id,
-        clean_title.as_deref(),
-        &clean_body,
-        edit_tags.as_deref(),
-        ts,
-        &nonce,
-    );
-    let sig = dev_signer
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = EditPostRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = EditPostRequestDto {
         title: clean_title.clone(),
         markdown_body: clean_body.clone(),
         tags: edit_tags.clone(),
-        signed_at_ms: Some(ts),
-        client_nonce_b64: Some(b64_encode(&nonce)),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(&ks, &mut req, &TargetContext { target_id: raw_id })?;
 
     let client = BbaHttpClient::from_opts(opts);
     let _ = client
@@ -552,17 +527,8 @@ pub(crate) async fn cmd_delete(
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let dev_signer = ks.device_signer().map_err(keystore_err)?;
-    let sign_bytes = canonical_post_delete_bytes(PROTOCOL_VERSION, CipherSuiteId::MlDsa87, raw_id);
-    let sig = dev_signer
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = DeletePostRequestDto {
-        protocol_version: PROTOCOL_VERSION,
-        signature_suite: CipherSuiteId::MlDsa87,
-        signature_b64: b64_encode(&sig),
-    };
+    let mut req = DeletePostRequestDto::default();
+    sign_request_with_device(&ks, &mut req, &TargetContext { target_id: raw_id })?;
 
     let client = BbaHttpClient::from_opts(opts);
     let _ = client

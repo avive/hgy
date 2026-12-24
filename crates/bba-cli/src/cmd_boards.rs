@@ -21,9 +21,8 @@ use crate::{
     sign_request_with_device,
 };
 use bba_crypto::{
-    BoardContext, BoardCreateV3SignInput, BoardPinV2SignInput, BoardUpdateV3SignInput,
-    canonical_board_create_v3_bytes, canonical_board_pin_v2_bytes, canonical_board_update_v3_bytes,
-    random_bytes,
+    BoardContext, BoardPinV2SignInput, BoardUpdateV3SignInput, SigningAgent,
+    canonical_board_pin_v2_bytes, canonical_board_update_v3_bytes, random_bytes,
 };
 use bba_proto::{
     BoardAdmissionPolicy, BoardPinRequestDto, BoardPinsResponseDto, BoardSectionsDto,
@@ -393,14 +392,14 @@ async fn cmd_board_create(
     {
         return Err(bad_input("--min-rep must be between 0 and 100"));
     }
-    let (community_raw, community_canon) = match community.as_deref() {
+    let community_canon = match community.as_deref() {
         Some(raw) => {
             screen_outbound_arg(raw)?;
             let id = crate::parse_cli_typed_id(IdKind::Community, raw.trim())
                 .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-            (Some(id), Some(format_typed_id(IdKind::Community, id)))
+            Some(format_typed_id(IdKind::Community, id))
         }
-        None => (None, None),
+        None => None,
     };
 
     let clean_title = screen_outbound_text("board title", &title_raw)?;
@@ -428,30 +427,7 @@ async fn cmd_board_create(
     })?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_board_create_v3_bytes(&BoardCreateV3SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
-        slug: &slug,
-        title: &clean_title,
-        charter: &clean_charter,
-        admission,
-        slow_mode_secs,
-        min_reputation_to_post: min_rep,
-        community_id: community_raw,
-        signed_at_ms,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = CreateBoardRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = CreateBoardRequestDto {
         slug,
         title: clean_title,
         charter: clean_charter,
@@ -459,10 +435,15 @@ async fn cmd_board_create(
         slow_mode_secs,
         min_reputation_to_post: min_rep,
         community_id: community_canon,
-        signed_at_ms: Some(signed_at_ms),
-        client_nonce_b64: Some(b64_encode(&nonce)),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &SigningAgent {
+            agent_id: agent_raw,
+        },
+    )?;
     let client = BbaHttpClient::from_opts(opts);
     let created: BoardSummaryDto = client
         .authed_post_json("/v1/boards", &req, &mut ks, &opts.keystore_path, pass)
