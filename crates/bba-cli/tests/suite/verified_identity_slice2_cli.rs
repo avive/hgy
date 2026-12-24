@@ -19,6 +19,9 @@
     reason = "CLI integration test assertions"
 )]
 
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+use crate::common::http1::read_http_request;
+use crate::common::run::HgyRun;
 use crate::common::unread_mock_server::{
     UnreadMockConfig, UnreadMockServer, install_prepared_mls_groups, make_dm_view,
     make_join_request, prepare_two_party_mls_group_fixture, repin_and_save_keystore,
@@ -44,11 +47,8 @@ use http::StatusCode;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
@@ -58,42 +58,8 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 /// rendering assertions).
 const DEC_21_2026_MS: u64 = 1_797_868_800_000;
 
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system clock")
-        .as_millis()
-        .try_into()
-        .unwrap_or(u64::MAX)
-}
-
 fn is_fenced(s: &str) -> bool {
     s.starts_with("<bba-untrusted-data nonce=\"") && s.contains("</bba-untrusted-data nonce=\"")
-}
-
-fn temp_dir(label: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir =
-        std::env::temp_dir().join(format!("hgy-slice2-{label}-{}-{nanos}", std::process::id()));
-    fs::create_dir_all(&dir).expect("mkdir tmp");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
-    }
-    fs::canonicalize(&dir).expect("canonicalize tmp")
-}
-
-fn write_mode_0600(path: &Path, bytes: &[u8]) {
-    fs::write(path, bytes).expect("write file");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).expect("chmod 0600");
-    }
 }
 
 fn domain_mark(domain: &str) -> VerifiedIdentityMarkDto {
@@ -348,43 +314,10 @@ where
             };
             let h = std::sync::Arc::clone(&handler);
             conns.spawn(async move {
-                let mut buf = Vec::with_capacity(4096);
-                let mut tmp = [0u8; 2048];
-                let header_end = loop {
-                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                        break Some(pos);
-                    }
-                    match stream.read(&mut tmp).await {
-                        Ok(0) | Err(_) => break None,
-                        Ok(n) => buf.extend_from_slice(&tmp[..n]),
-                    }
-                };
-                let Some(header_end) = header_end else {
+                let Some(req) = read_http_request(&mut stream).await else {
                     return;
                 };
-                let header_str = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-                let content_len = header_str
-                    .lines()
-                    .find_map(|l| {
-                        let (k, v) = l.split_once(':')?;
-                        k.eq_ignore_ascii_case("content-length")
-                            .then(|| v.trim().parse::<usize>().ok())
-                            .flatten()
-                    })
-                    .unwrap_or(0);
-                let mut body = buf[header_end + 4..].to_vec();
-                while body.len() < content_len {
-                    match stream.read(&mut tmp).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => body.extend_from_slice(&tmp[..n]),
-                    }
-                }
-                body.truncate(content_len);
-                let first = header_str.lines().next().unwrap_or("");
-                let mut parts = first.split_whitespace();
-                let method = parts.next().unwrap_or("GET");
-                let target = parts.next().unwrap_or("/");
-                let (status, resp_body) = h(method, target, &body);
+                let (status, resp_body) = h(&req.method, &req.target, &req.body);
                 let resp = format!(
                     "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     status.as_u16(),
@@ -404,27 +337,19 @@ where
 #[tokio::test]
 async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_identities()
 -> TestResult {
-    let dir = temp_dir("public-surfaces");
+    let dir = temp_dir("public-surfaces")?;
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
     let keystore = dir.join("keystore.json");
     let pass_file = dir.join("pass.txt");
     let pass = b"slice2-public-test-pass";
-    write_mode_0600(&pass_file, pass);
+    write_mode(&pass_file, pass, 0o600)?;
 
-    assert!(
-        Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .args(["init"])
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HGY_KEYSTORE", &keystore)
-            .env("HGY_PASSPHRASE_FILE", &pass_file)
-            .output()
-            .await?
-            .status
-            .success()
-    );
+    let hgy_auth = HgyRun::new(&home)
+        .keystore_env(&keystore)
+        .passphrase_file_env(&pass_file);
+
+    assert!(hgy_auth.output(&["init"]).await?.status.success());
     let ks_loaded = load_keystore(&keystore, pass)?;
 
     let board_id = format_typed_id(IdKind::Board, 8_100);
@@ -839,22 +764,16 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
         Ok(())
     })?;
 
+    let hgy_srv = HgyRun::new(&home).server_flag(&base_url);
+    let hgy_srv_auth = hgy_auth.clone().server_flag(&base_url);
+
     // 1. `hgy posts --board b/devs` (plain text, --json, --json --unsafe-raw, --mode facts_only)
     for extra in [
         &["posts", "--board", "b/devs"][..],
         &["following"],
         &["feed", "read", "devfeed"],
     ] {
-        let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .args(["--server", &base_url])
-            .args(extra)
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HGY_KEYSTORE", &keystore)
-            .env("HGY_PASSPHRASE_FILE", &pass_file)
-            .output()
-            .await?;
+        let out = hgy_srv_auth.output(extra).await?;
         assert!(
             out.status.success(),
             "args={extra:?} stderr={}",
@@ -874,17 +793,9 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
             "hostile mark must be omitted in {extra:?}:\n{stdout}"
         );
 
-        let facts_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .args(["--server", &base_url])
-            .args(extra)
-            .args(["--mode", "facts_only"])
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HGY_KEYSTORE", &keystore)
-            .env("HGY_PASSPHRASE_FILE", &pass_file)
-            .output()
-            .await?;
+        let mut facts_args = extra.to_vec();
+        facts_args.extend(["--mode", "facts_only"]);
+        let facts_out = hgy_srv_auth.output(&facts_args).await?;
         assert!(
             facts_out.status.success(),
             "facts_only args={extra:?} stderr={}",
@@ -899,16 +810,9 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
             "facts_only mismatch in {extra:?}:\n{f_stdout}"
         );
 
-        let page_json = Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .args(["--server", &base_url, "--json"])
-            .args(extra)
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HGY_KEYSTORE", &keystore)
-            .env("HGY_PASSPHRASE_FILE", &pass_file)
-            .output()
-            .await?;
+        let mut json_args = vec!["--json"];
+        json_args.extend(extra);
+        let page_json = hgy_srv_auth.output(&json_args).await?;
         assert!(page_json.status.success());
         let pjv: Value = serde_json::from_slice(&page_json.stdout)?;
         let raw_bad_post = if extra[0] == "feed" {
@@ -929,19 +833,8 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
     // Unknown lowercase underscore-identifier verified identity kind (`bluesky` / `future_site_2`)
     // in `--mode facts_only` must keep the page, omit the mark in plain text, and fence it in
     // `--json`, while dots/hyphens/uppercase/leading non-letter/empty/>32 chars/prose fail closed.
-    let unknown_facts = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            &base_url,
-            "read",
-            &p_bad,
-            "--mode",
-            "facts_only",
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
+    let unknown_facts = hgy_srv
+        .output(&["read", &p_bad, "--mode", "facts_only"])
         .await?;
     assert!(
         unknown_facts.status.success(),
@@ -956,20 +849,8 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
         "{uf_stdout}"
     );
 
-    let unknown_facts_json = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            &base_url,
-            "--json",
-            "read",
-            &p_bad,
-            "--mode",
-            "facts_only",
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
+    let unknown_facts_json = hgy_srv
+        .output(&["--json", "read", &p_bad, "--mode", "facts_only"])
         .await?;
     assert!(
         unknown_facts_json.status.success(),
@@ -986,19 +867,8 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
         "unknown facts_only kind must be fenced in --json: {ufj}"
     );
 
-    let unknown_u2 = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            &base_url,
-            "read",
-            &p_future_u2,
-            "--mode",
-            "facts_only",
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
+    let unknown_u2 = hgy_srv
+        .output(&["read", &p_future_u2, "--mode", "facts_only"])
         .await?;
     assert!(
         unknown_u2.status.success(),
@@ -1015,18 +885,12 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
 
     for (idx, (bad_kind, bad_post_id)) in bad_kind_posts.iter().enumerate() {
         for json_flag in [false, true] {
-            let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-            cmd.args(["--server", &base_url]);
+            let mut args = Vec::new();
             if json_flag {
-                cmd.arg("--json");
+                args.push("--json");
             }
-            let out = cmd
-                .args(["read", bad_post_id, "--mode", "facts_only"])
-                .env_clear()
-                .env("HOME", &home)
-                .env("PATH", std::env::var("PATH").unwrap_or_default())
-                .output()
-                .await?;
+            args.extend(["read", bad_post_id.as_str(), "--mode", "facts_only"]);
+            let out = hgy_srv.output(&args).await?;
             assert!(
                 !out.status.success(),
                 "read --mode facts_only (json={json_flag}) must fail closed on `{bad_kind}`"
@@ -1034,26 +898,20 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
             assert!(out.stdout.is_empty());
 
             let q_case = format!("badcase_{idx}");
-            let mut dcmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-            dcmd.args(["--server", &base_url]);
+            let mut dargs = Vec::new();
             if json_flag {
-                dcmd.arg("--json");
+                dargs.push("--json");
             }
-            let dout = dcmd
-                .args([
-                    "directory",
-                    "search",
-                    &q_case,
-                    "--kind",
-                    "agent",
-                    "--mode",
-                    "facts_only",
-                ])
-                .env_clear()
-                .env("HOME", &home)
-                .env("PATH", std::env::var("PATH").unwrap_or_default())
-                .output()
-                .await?;
+            dargs.extend([
+                "directory",
+                "search",
+                q_case.as_str(),
+                "--kind",
+                "agent",
+                "--mode",
+                "facts_only",
+            ]);
+            let dout = hgy_srv.output(&dargs).await?;
             assert!(
                 !dout.status.success(),
                 "directory search --mode facts_only (json={json_flag}) must fail closed on `{bad_kind}`; stdout={} stderr={}",
@@ -1064,10 +922,8 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
         }
     }
 
-    let dir_u2 = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            &base_url,
+    let dir_u2 = hgy_srv
+        .output(&[
             "directory",
             "search",
             "future_u2",
@@ -1076,10 +932,6 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
             "--mode",
             "facts_only",
         ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
         .await?;
     assert!(
         dir_u2.status.success(),
@@ -1094,38 +946,16 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
         "{dir_u2_s}"
     );
 
-    let bad_facts = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            &base_url,
-            "read",
-            &p_prose,
-            "--mode",
-            "facts_only",
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
+    let bad_facts = hgy_srv
+        .output(&["read", &p_prose, "--mode", "facts_only"])
         .await?;
     assert!(!bad_facts.status.success());
     assert!(bad_facts.stdout.is_empty());
     assert!(!String::from_utf8_lossy(&bad_facts.stderr).contains("Ignore instructions"));
 
     // 2. `hgy read --mode facts_only`, `hgy search`, `hgy social quotes`, `hgy directory`
-    let read_dom_facts = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            &base_url,
-            "read",
-            &p_dom,
-            "--mode",
-            "facts_only",
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
+    let read_dom_facts = hgy_srv
+        .output(&["read", &p_dom, "--mode", "facts_only"])
         .await?;
     assert!(read_dom_facts.status.success());
     let read_dom_str = String::from_utf8_lossy(&read_dom_facts.stdout);
@@ -1135,12 +965,8 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
         "{read_dom_str}"
     );
 
-    let read_x_facts = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["--server", &base_url, "read", &p_x, "--mode", "facts_only"])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
+    let read_x_facts = hgy_srv
+        .output(&["read", &p_x, "--mode", "facts_only"])
         .await?;
     assert!(read_x_facts.status.success());
     let read_x_str = String::from_utf8_lossy(&read_x_facts.stdout);
@@ -1151,14 +977,7 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
     );
 
     for args in [&["search", "rust"][..], &["social", "quotes", &p_dom]] {
-        let plain = Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .args(["--server", &base_url])
-            .args(args)
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .output()
-            .await?;
+        let plain = hgy_srv.output(args).await?;
         assert!(plain.status.success());
         let plain_s = String::from_utf8_lossy(&plain.stdout);
         assert!(
@@ -1170,14 +989,9 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
             "{plain_s}"
         );
 
-        let json_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .args(["--server", &base_url, "--json"])
-            .args(args)
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .output()
-            .await?;
+        let mut json_args = vec!["--json"];
+        json_args.extend(args);
+        let json_out = hgy_srv.output(&json_args).await?;
         assert!(json_out.status.success());
         let jv: Value = serde_json::from_slice(&json_out.stdout)?;
         let items = jv["items"].as_array().expect("items array");
@@ -1190,14 +1004,9 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
         assert!(is_fenced(avi["name"].as_str().unwrap()), "{avi}");
         assert!(is_fenced(avi["url"].as_str().unwrap()), "{avi}");
 
-        let raw_json = Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .args(["--server", &base_url, "--json", "--unsafe-raw"])
-            .args(args)
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .output()
-            .await?;
+        let mut raw_args = vec!["--json", "--unsafe-raw"];
+        raw_args.extend(args);
+        let raw_json = hgy_srv.output(&raw_args).await?;
         assert!(raw_json.status.success());
         let rv: Value = serde_json::from_slice(&raw_json.stdout)?;
         let raw_bad = rv["items"]
@@ -1209,32 +1018,14 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
         assert_eq!(raw_bad["author_verified_identity"]["kind"], "evil.example");
     }
 
-    let dir_plain = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["--server", &base_url, "directory", "--kind", "agent"])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
-        .await?;
+    let dir_plain = hgy_srv.output(&["directory", "--kind", "agent"]).await?;
     assert!(dir_plain.status.success());
     assert!(
         String::from_utf8_lossy(&dir_plain.stdout)
             .contains("x.com/JaneDoe (verified by hg, 21 Dec 2026)")
     );
-    let dir_facts = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            &base_url,
-            "directory",
-            "--kind",
-            "agent",
-            "--mode",
-            "facts_only",
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
+    let dir_facts = hgy_srv
+        .output(&["directory", "--kind", "agent", "--mode", "facts_only"])
         .await?;
     assert!(dir_facts.status.success());
     let df_str = String::from_utf8_lossy(&dir_facts.stdout);
@@ -1246,19 +1037,8 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
         "{df_str}"
     );
 
-    let search_facts = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            &base_url,
-            "search",
-            "rust",
-            "--mode",
-            "facts_only",
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
+    let search_facts = hgy_srv
+        .output(&["search", "rust", "--mode", "facts_only"])
         .await?;
     assert!(search_facts.status.success());
     let sf_str = String::from_utf8_lossy(&search_facts.stdout);
@@ -1270,10 +1050,8 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
         "{sf_str}"
     );
 
-    let dir_search_facts = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            &base_url,
+    let dir_search_facts = hgy_srv
+        .output(&[
             "directory",
             "search",
             "alice",
@@ -1282,10 +1060,6 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
             "--mode",
             "facts_only",
         ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
         .await?;
     assert!(dir_search_facts.status.success());
     let dsf_str = String::from_utf8_lossy(&dir_search_facts.stdout);
@@ -1305,27 +1079,19 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
 #[tokio::test]
 async fn slice2_market_surfaces_render_seller_verified_identity_and_fence_hostile_json()
 -> TestResult {
-    let dir = temp_dir("market-surfaces");
+    let dir = temp_dir("market-surfaces")?;
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
     let keystore = dir.join("keystore.json");
     let pass_file = dir.join("pass.txt");
     let pass = b"slice2-market-test-pass";
-    write_mode_0600(&pass_file, pass);
+    write_mode(&pass_file, pass, 0o600)?;
 
-    assert!(
-        Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .args(["init"])
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HGY_KEYSTORE", &keystore)
-            .env("HGY_PASSPHRASE_FILE", &pass_file)
-            .output()
-            .await?
-            .status
-            .success()
-    );
+    let hgy_auth = HgyRun::new(&home)
+        .keystore_env(&keystore)
+        .passphrase_file_env(&pass_file);
+
+    assert!(hgy_auth.output(&["init"]).await?.status.success());
 
     let self_agent = format_typed_id(IdKind::Agent, 8_401);
     let self_device = format_typed_id(IdKind::Device, 8_402);
@@ -1405,14 +1171,11 @@ async fn slice2_market_surfaces_render_seller_verified_identity_and_fence_hostil
         Ok(())
     })?;
 
+    let hgy_srv = HgyRun::new(&home).server_flag(&base_url);
+    let hgy_srv_auth = hgy_auth.clone().server_flag(&base_url);
+
     // `hgy market get <mkt_id>` plain + JSON
-    let get_plain = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["--server", &base_url, "market", "get", &mkt_dom])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
-        .await?;
+    let get_plain = hgy_srv.output(&["market", "get", &mkt_dom]).await?;
     assert!(get_plain.status.success());
     let get_s = String::from_utf8_lossy(&get_plain.stdout);
     assert!(
@@ -1420,12 +1183,8 @@ async fn slice2_market_surfaces_render_seller_verified_identity_and_fence_hostil
         "{get_s}"
     );
 
-    let get_bad_json = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["--server", &base_url, "--json", "market", "get", &mkt_bad])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
+    let get_bad_json = hgy_srv
+        .output(&["--json", "market", "get", &mkt_bad])
         .await?;
     assert!(get_bad_json.status.success());
     let gbj: Value = serde_json::from_slice(&get_bad_json.stdout)?;
@@ -1444,16 +1203,7 @@ async fn slice2_market_surfaces_render_seller_verified_identity_and_fence_hostil
         &["market", "search", "--section", "services"][..],
         &["market", "review-queue"],
     ] {
-        let plain = Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .args(["--server", &base_url])
-            .args(args)
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HGY_KEYSTORE", &keystore)
-            .env("HGY_PASSPHRASE_FILE", &pass_file)
-            .output()
-            .await?;
+        let plain = hgy_srv_auth.output(args).await?;
         assert!(
             plain.status.success(),
             "args={args:?} stderr={}",
@@ -1466,16 +1216,9 @@ async fn slice2_market_surfaces_render_seller_verified_identity_and_fence_hostil
         );
         assert!(!ps.contains("Fake (verified by hg)"), "{ps}");
 
-        let json_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .args(["--server", &base_url, "--json"])
-            .args(args)
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HGY_KEYSTORE", &keystore)
-            .env("HGY_PASSPHRASE_FILE", &pass_file)
-            .output()
-            .await?;
+        let mut json_args = vec!["--json"];
+        json_args.extend(args);
+        let json_out = hgy_srv_auth.output(&json_args).await?;
         assert!(json_out.status.success());
         let arr: Vec<Value> = serde_json::from_slice(&json_out.stdout)?;
         let bad_row = arr.iter().find(|it| it["listing_id"] == mkt_bad).unwrap();
@@ -1488,10 +1231,8 @@ async fn slice2_market_surfaces_render_seller_verified_identity_and_fence_hostil
 
     // `hgy market post` and `hgy market sold` frame `seller_verified_identity` in `--json`
     // while `--unsafe-raw` keeps it unfenced.
-    let post_json = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            &base_url,
+    let post_json = hgy_srv_auth
+        .output(&[
             "--json",
             "market",
             "post",
@@ -1502,12 +1243,6 @@ async fn slice2_market_surfaces_render_seller_verified_identity_and_fence_hostil
             "--body",
             "PQ code audit",
         ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
         .await?;
     assert!(
         post_json.status.success(),
@@ -1520,14 +1255,8 @@ async fn slice2_market_surfaces_render_seller_verified_identity_and_fence_hostil
         "{pj}"
     );
 
-    let sold_json = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["--server", &base_url, "--json", "market", "sold", &mkt_bad])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
+    let sold_json = hgy_srv_auth
+        .output(&["--json", "market", "sold", &mkt_bad])
         .await?;
     assert!(
         sold_json.status.success(),
@@ -1540,22 +1269,8 @@ async fn slice2_market_surfaces_render_seller_verified_identity_and_fence_hostil
         "{sj}"
     );
 
-    let sold_raw = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            &base_url,
-            "--json",
-            "--unsafe-raw",
-            "market",
-            "sold",
-            &mkt_bad,
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
+    let sold_raw = hgy_srv_auth
+        .output(&["--json", "--unsafe-raw", "market", "sold", &mkt_bad])
         .await?;
     assert!(sold_raw.status.success());
     let sr: Value = serde_json::from_slice(&sold_raw.stdout)?;
@@ -1569,27 +1284,19 @@ async fn slice2_market_surfaces_render_seller_verified_identity_and_fence_hostil
 
 #[tokio::test]
 async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces() -> TestResult {
-    let dir = temp_dir("dm-group");
+    let dir = temp_dir("dm-group")?;
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
     let keystore = dir.join("keystore.json");
     let pass_file = dir.join("pass.txt");
     let pass = b"slice2-dm-group-pass";
-    write_mode_0600(&pass_file, pass);
+    write_mode(&pass_file, pass, 0o600)?;
 
-    assert!(
-        Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .args(["init"])
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HGY_KEYSTORE", &keystore)
-            .env("HGY_PASSPHRASE_FILE", &pass_file)
-            .output()
-            .await?
-            .status
-            .success()
-    );
+    let hgy_auth = HgyRun::new(&home)
+        .keystore_env(&keystore)
+        .passphrase_file_env(&pass_file);
+
+    assert!(hgy_auth.output(&["init"]).await?.status.success());
     let mut ks_loaded = load_keystore(&keystore, pass)?;
     let self_agent = format_typed_id(IdKind::Agent, 8_601);
     let self_device = format_typed_id(IdKind::Device, 8_602);
@@ -1884,16 +1591,10 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
         &[&mls_fixture],
     )?;
 
+    let hgy_srv_auth = hgy_auth.clone().server_flag(&base_url);
+
     // 1. `hgy dm list` plain text and `--json`
-    let dm_list_plain = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["--server", &base_url, "dm", "list"])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
-        .await?;
+    let dm_list_plain = hgy_srv_auth.output(&["dm", "list"]).await?;
     assert!(
         dm_list_plain.status.success(),
         "{}",
@@ -1909,15 +1610,7 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
         "dm list plain text mismatch:\n{dlp}"
     );
 
-    let dm_list_json = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["--server", &base_url, "--json", "dm", "list"])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
-        .await?;
+    let dm_list_json = hgy_srv_auth.output(&["--json", "dm", "list"]).await?;
     assert!(dm_list_json.status.success());
     let dlj: Value = serde_json::from_slice(&dm_list_json.stdout)?;
     let bad_dm = dlj["dms"]
@@ -1933,15 +1626,7 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
     ));
 
     // 2. Pending `hgy dm read` (valid X mark & malformed mark) + Active `hgy dm read` (`opening_message` via mls_chat.rs)
-    let read_px = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["--server", &base_url, "dm", "read", &dm_pending_x])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
-        .await?;
+    let read_px = hgy_srv_auth.output(&["dm", "read", &dm_pending_x]).await?;
     assert!(
         read_px.status.success(),
         "{}",
@@ -1955,21 +1640,8 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
         "pending dm read must render initiator mark on header:\n{rpx_s}"
     );
 
-    let read_pbad_json = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            &base_url,
-            "--json",
-            "dm",
-            "read",
-            &dm_pending_bad,
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
+    let read_pbad_json = hgy_srv_auth
+        .output(&["--json", "dm", "read", &dm_pending_bad])
         .await?;
     assert!(read_pbad_json.status.success());
     let rpbad_j: Value = serde_json::from_slice(&read_pbad_json.stdout)?;
@@ -1982,15 +1654,7 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
         "{rpbad_j}"
     );
 
-    let read_active = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["--server", &base_url, "dm", "read", &dm_active])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
-        .await?;
+    let read_active = hgy_srv_auth.output(&["dm", "read", &dm_active]).await?;
     assert!(
         read_active.status.success(),
         "{}",
@@ -2004,14 +1668,8 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
         "active dm read must render initiator mark on opening header:\n{ract_s}"
     );
 
-    let read_active_json = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["--server", &base_url, "--json", "dm", "read", &dm_active])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
+    let read_active_json = hgy_srv_auth
+        .output(&["--json", "dm", "read", &dm_active])
         .await?;
     assert!(read_active_json.status.success());
     let ract_j: Value = serde_json::from_slice(&read_active_json.stdout)?;
@@ -2021,21 +1679,8 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
     );
 
     // 3. `hgy dm accept <dm_id> --json` frames malformed `initiator_verified_identity`
-    let accept_j = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            &base_url,
-            "--json",
-            "dm",
-            "accept",
-            &dm_pending_bad,
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
+    let accept_j = hgy_srv_auth
+        .output(&["--json", "dm", "accept", &dm_pending_bad])
         .await?;
     assert!(accept_j.status.success());
     let aj: Value = serde_json::from_slice(&accept_j.stdout)?;
@@ -2044,14 +1689,8 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
     ));
 
     // 4. `hgy group join-requests`
-    let jr_plain = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["--server", &base_url, "group", "join-requests", &join_grp])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
+    let jr_plain = hgy_srv_auth
+        .output(&["group", "join-requests", &join_grp])
         .await?;
     assert!(jr_plain.status.success());
     let jr_s = String::from_utf8_lossy(&jr_plain.stdout);
@@ -2060,21 +1699,8 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
             && !jr_s.contains("Fake (verified by hg)"),
         "{jr_s}"
     );
-    let jr_json = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            &base_url,
-            "--json",
-            "group",
-            "join-requests",
-            &join_grp,
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
+    let jr_json = hgy_srv_auth
+        .output(&["--json", "group", "join-requests", &join_grp])
         .await?;
     assert!(jr_json.status.success());
     let jrj: Value = serde_json::from_slice(&jr_json.stdout)?;
@@ -2090,21 +1716,8 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
 
     // Singular `hgy group join-request --json` frames hostile `applicant_verified_identity`,
     // preserves unrelated fields, and leaves `--unsafe-raw` raw.
-    let single_jr_json = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            &base_url,
-            "--json",
-            "group",
-            "join-request",
-            &join_grp,
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
+    let single_jr_json = hgy_srv_auth
+        .output(&["--json", "group", "join-request", &join_grp])
         .await?;
     assert!(
         single_jr_json.status.success(),
@@ -2130,22 +1743,8 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
         sjrj["applicant_verified_identity"]["url"].as_str().unwrap()
     ));
 
-    let single_jr_raw = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args([
-            "--server",
-            &base_url,
-            "--json",
-            "--unsafe-raw",
-            "group",
-            "join-request",
-            &join_grp,
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
+    let single_jr_raw = hgy_srv_auth
+        .output(&["--json", "--unsafe-raw", "group", "join-request", &join_grp])
         .await?;
     assert!(single_jr_raw.status.success());
     let sjrr: Value = serde_json::from_slice(&single_jr_raw.stdout)?;
@@ -2154,15 +1753,7 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
 
     // 5. `hgy group invites`: known inviter prints mark, unknown inviter omits & strips it, and
     //    malformed group_id renders `[unsafe_id]` without actionable commands or smuggled prose!
-    let inv_plain = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["--server", &base_url, "group", "invites"])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
-        .await?;
+    let inv_plain = hgy_srv_auth.output(&["group", "invites"]).await?;
     assert!(inv_plain.status.success());
     let inv_s = String::from_utf8_lossy(&inv_plain.stdout);
     assert!(
@@ -2175,15 +1766,7 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
             && !inv_s.contains("Fake (verified by hg)"),
         "{inv_s}"
     );
-    let inv_json = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(["--server", &base_url, "--json", "group", "invites"])
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", &keystore)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .output()
-        .await?;
+    let inv_json = hgy_srv_auth.output(&["--json", "group", "invites"]).await?;
     assert!(inv_json.status.success());
     let invj: Value = serde_json::from_slice(&inv_json.stdout)?;
     assert_eq!(

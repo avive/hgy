@@ -12,6 +12,9 @@
 //! - Resending the identical commitment in a different input format (`typed_data` vs `x402` v2 vs
 //!   direct `payment_commitment`) counts ONCE in `spend-ledger.json`.
 
+use crate::common::files::{now_unix_ms as now_ms, temp_dir, write_mode};
+use crate::common::http1::read_http_request;
+use crate::common::run::{HgyRun, hgy_bin};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_proto::{
     ApiErrorBody, BASE_MAINNET_CAIP2_NETWORK, BASE_MAINNET_USDC_ADDRESS,
@@ -21,12 +24,11 @@ use bba_proto::{
 };
 use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Output, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
@@ -49,44 +51,6 @@ const MODE_201: u8 = 0;
 const MODE_402: u8 = 1;
 const MODE_503: u8 = 2;
 const MODE_404_KEYS: u8 = 3;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-pc-prepay-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-    }
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
 
 fn nonce_hex(fill: u8) -> String {
     let mut s = String::from("0x");
@@ -168,62 +132,20 @@ async fn run_hgy(
     hooks_cfg: &Path,
     args: &[&str],
 ) -> std::io::Result<Output> {
-    let hgy_home = home.join(".hgy");
-    Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", home)
-        .env("HGY_HOME", &hgy_home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", server_url)
-        .env("HGY_KEYSTORE", ks_path)
-        .env("HGY_PASSPHRASE_FILE", pass_file)
-        .env("HGY_HOOKS_CONFIG", hooks_cfg)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .args(args)
-        .output()
+    HgyRun::new(home)
+        .env("HGY_HOME", home.join(".hgy"))
+        .server_env(server_url)
+        .keystore_env(ks_path)
+        .passphrase_file_env(pass_file)
+        .hooks_config_env(hooks_cfg)
+        .stdin_null()
+        .output(args)
         .await
 }
 
 async fn read_http_req(stream: &mut tokio::net::TcpStream) -> Option<(String, String)> {
-    let mut buf = Vec::with_capacity(4096);
-    let mut tmp = [0u8; 4096];
-    let mut header_end = None;
-    while header_end.is_none() {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            header_end = Some(pos + 4);
-        }
-    }
-    let hdr_end = header_end?;
-    let head = String::from_utf8_lossy(&buf[..hdr_end]);
-    let mut lines = head.lines();
-    let req_line = lines.next()?;
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let target = parts.next()?.to_string();
-    let mut content_len = 0usize;
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':')
-            && k.eq_ignore_ascii_case("content-length")
-        {
-            content_len = v.trim().parse().unwrap_or(0);
-        }
-    }
-    let mut body = buf[hdr_end..].to_vec();
-    while body.len() < content_len {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            break;
-        }
-        body.extend_from_slice(&tmp[..n]);
-    }
-    Some((method, target))
+    let req = read_http_request(stream).await?;
+    Some((req.method, req.target))
 }
 
 fn ledger_stats(ledger_path: &Path) -> Result<(u64, usize, usize), Box<dyn std::error::Error>> {
@@ -808,7 +730,7 @@ async fn payment_commitment_pre_pay_caps_release_hold_epipe_and_multiformat_dedu
         0o600,
     )?;
     let hgy_home = home.join(".hgy");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hgy"))
+    let mut child = Command::new(hgy_bin())
         .env_clear()
         .env("HOME", &home)
         .env("HGY_HOME", &hgy_home)
@@ -1090,21 +1012,15 @@ async fn payment_commitment_active_dm_save_fail_after_send_keeps_confirmed_spend
         0o600,
     )?;
 
-    let hgy_home = home.join(".hgy");
-    let fail_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &home)
-        .env("HGY_HOME", &hgy_home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", &server_url)
-        .env("HGY_KEYSTORE", &ks_path)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .env("HGY_HOOKS_CONFIG", &hooks_cfg)
+    let fail_out = HgyRun::new(&home)
+        .env("HGY_HOME", home.join(".hgy"))
+        .server_env(&server_url)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file)
+        .hooks_config_env(&hooks_cfg)
         .env("HGY_TEST_FAIL_SAVE_AFTER_SEND", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .args([
+        .stdin_null()
+        .output(&[
             "--json",
             "dm",
             "send",
@@ -1114,7 +1030,6 @@ async fn payment_commitment_active_dm_save_fail_after_send_keeps_confirmed_spend
             "--payment-commitment",
             pc_file.to_str().unwrap_or_default(),
         ])
-        .output()
         .await?;
 
     assert!(

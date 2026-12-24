@@ -3,33 +3,15 @@
 //! plainly that a confirmation email may have been mailed and to run `hgy signup` again, press
 //! Confirm in the newest email, and run `hgy verify --wait` (or use only the newest fallback code).
 
+use crate::common::files::{now_unix_ms, temp_dir as isolated_home};
+use crate::common::http1::error_body;
+use crate::common::run::HgyRun;
 use bba_cli::keystore::{PendingSignup, load_keystore, save_keystore};
-use serde_json::Value;
-use std::path::PathBuf;
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn isolated_home(tag: &str) -> std::io::Result<PathBuf> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-signup-timeout-{tag}-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(dir)
-}
 
 async fn spawn_silent_server() -> std::io::Result<(String, JoinSet<()>)> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -60,15 +42,11 @@ async fn signup_timed_out_request_stores_no_pending_entry_and_warns_code_may_be_
     let pass = "signup-timeout-test-passphrase";
     let (server, _tasks) = spawn_silent_server().await?;
 
-    let init = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_PASSPHRASE", pass)
-        .env("HGY_KEYSTORE", &ks_path)
-        .args(["init"])
-        .output()
-        .await?;
+    let hgy = HgyRun::new(&home)
+        .passphrase_env(pass)
+        .keystore_env(&ks_path);
+
+    let init = hgy.output(&["init"]).await?;
     assert_eq!(
         init.status.code(),
         Some(0),
@@ -76,23 +54,17 @@ async fn signup_timed_out_request_stores_no_pending_entry_and_warns_code_may_be_
         String::from_utf8_lossy(&init.stderr)
     );
 
-    let signup = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_PASSPHRASE", pass)
-        .env("HGY_KEYSTORE", &ks_path)
-        .env("HGY_CONNECT_RETRIES", "0")
-        .args([
-            "--server",
-            &server,
+    let signup = hgy
+        .clone()
+        .no_connect_retries()
+        .server_flag(&server)
+        .output(&[
             "signup",
             "--email",
             "timeout@example.com",
             "--username",
             "timeout_bot",
         ])
-        .output()
         .await?;
 
     assert_eq!(
@@ -101,12 +73,7 @@ async fn signup_timed_out_request_stores_no_pending_entry_and_warns_code_may_be_
         "timed-out signup should exit 1, stderr={}",
         String::from_utf8_lossy(&signup.stderr)
     );
-    let stderr = String::from_utf8_lossy(&signup.stderr);
-    let line = stderr
-        .lines()
-        .find(|l| l.trim_start().starts_with('{'))
-        .ok_or_else(|| format!("expected JSON error on stderr: {stderr}"))?;
-    let err: Value = serde_json::from_str(line)?;
+    let err = error_body(&signup)?;
     assert_eq!(err["code"], "SERVICE_UNAVAILABLE", "{err}");
     let combined = format!(
         "{} {}",
@@ -149,15 +116,11 @@ async fn signup_resend_timed_out_request_recommends_repeating_resend() -> TestRe
     let pass = "signup-timeout-resend-passphrase";
     let (server, _tasks) = spawn_silent_server().await?;
 
-    let init = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_PASSPHRASE", pass)
-        .env("HGY_KEYSTORE", &ks_path)
-        .args(["init"])
-        .output()
-        .await?;
+    let hgy = HgyRun::new(&home)
+        .passphrase_env(pass)
+        .keystore_env(&ks_path);
+
+    let init = hgy.output(&["init"]).await?;
     assert_eq!(
         init.status.code(),
         Some(0),
@@ -167,10 +130,7 @@ async fn signup_resend_timed_out_request_recommends_repeating_resend() -> TestRe
 
     // Seed an active prior pending signup so plain `hgy signup` would refuse with `signup_pending`,
     // matching the real resend-timeout scenario where the prior token may now be obsolete.
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64;
+    let now_ms = now_unix_ms();
     let mut ks = load_keystore(&ks_path, pass.as_bytes()).map_err(|e| format!("load ks: {e}"))?;
     ks.bind_initial_signup_origin(&server)
         .map_err(|e| format!("bind origin: {e}"))?;
@@ -185,16 +145,11 @@ async fn signup_resend_timed_out_request_recommends_repeating_resend() -> TestRe
     });
     save_keystore(&ks_path, pass.as_bytes(), &ks).map_err(|e| format!("save ks: {e}"))?;
 
-    let resend = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_PASSPHRASE", pass)
-        .env("HGY_KEYSTORE", &ks_path)
-        .env("HGY_CONNECT_RETRIES", "0")
-        .args([
-            "--server",
-            &server,
+    let resend = hgy
+        .clone()
+        .no_connect_retries()
+        .server_flag(&server)
+        .output(&[
             "signup",
             "--resend",
             "--email",
@@ -202,7 +157,6 @@ async fn signup_resend_timed_out_request_recommends_repeating_resend() -> TestRe
             "--username",
             "timeout_resend_bot",
         ])
-        .output()
         .await?;
 
     assert_eq!(
@@ -211,12 +165,7 @@ async fn signup_resend_timed_out_request_recommends_repeating_resend() -> TestRe
         "timed-out signup --resend should exit 1, stderr={}",
         String::from_utf8_lossy(&resend.stderr)
     );
-    let stderr = String::from_utf8_lossy(&resend.stderr);
-    let line = stderr
-        .lines()
-        .find(|l| l.trim_start().starts_with('{'))
-        .ok_or_else(|| format!("expected JSON error on stderr: {stderr}"))?;
-    let err: Value = serde_json::from_str(line)?;
+    let err = error_body(&resend)?;
     assert_eq!(err["code"], "SERVICE_UNAVAILABLE", "{err}");
     let hint = err["hint"].as_str().unwrap_or_default();
     let resend_wait_pos = hint.find("hgy verify --wait");

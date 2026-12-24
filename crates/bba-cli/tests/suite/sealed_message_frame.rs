@@ -11,6 +11,9 @@
 //!    refused with `PureTextViolation` (exit 4), and encoded size > 64 KiB fails cleanly with
 //!    `message_too_large`.
 
+use crate::common::files::{now_unix_ms as now_ms, temp_dir, write_mode};
+use crate::common::http1::read_http_request;
+use crate::common::run::HgyRun;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_payload_codec::{
     InboundRenderOptions, MALFORMED_FRAMED_MESSAGE_NOTICE, OutboundMlsMessageInput,
@@ -28,13 +31,11 @@ use bba_proto::{
 };
 use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
+use std::path::Path;
+use std::process::Output;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
@@ -49,39 +50,6 @@ const VALID_SIG: &str = concat!(
     "fedcba0987654321fedcba0987654321fedcba0987654321fedcba0987654321",
     "1b"
 );
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-sealed-frame-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
 
 fn sample_commitment(valid_before: u64) -> PaymentCommitment {
     PaymentCommitment {
@@ -105,43 +73,14 @@ async fn run_hgy(
     pass_file: &Path,
     args: &[&str],
 ) -> std::io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(args)
-        .env_clear()
-        .env("HOME", home)
+    HgyRun::new(home)
         .env("HGY_HOME", home.join(".hgy"))
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", server_url)
-        .env("HGY_KEYSTORE", keystore)
-        .env("HGY_PASSPHRASE_FILE", pass_file)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
+        .server_env(server_url)
+        .keystore_env(keystore)
+        .passphrase_file_env(pass_file)
+        .stdin_null()
+        .output(args)
         .await
-}
-
-async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Option<(String, String)> {
-    let mut buf = Vec::with_capacity(4096);
-    let mut tmp = [0u8; 4096];
-    let header_end;
-    loop {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            header_end = pos + 4;
-            break;
-        }
-    }
-    let head = String::from_utf8_lossy(&buf[..header_end]);
-    let req_line = head.lines().next()?;
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let target = parts.next()?.to_string();
-    Some((method, target))
 }
 
 fn assert_single_outer_fence(stdout: &str, label: &str) {
@@ -503,9 +442,10 @@ async fn sealed_message_frame_decode_plain_json_broken_and_outbound_nul_guards()
                 r = listener.accept() => r,
             };
             let Ok((mut stream, _)) = accepted else { break };
-            let Some((method, target)) = read_http_request(&mut stream).await else {
+            let Some(req) = read_http_request(&mut stream).await else {
                 continue;
             };
+            let (method, target) = (req.method, req.target);
             let path = target.split('?').next().unwrap_or(&target);
             let (status, body) = match (method.as_str(), path) {
                 ("GET", "/v1/dms") => {

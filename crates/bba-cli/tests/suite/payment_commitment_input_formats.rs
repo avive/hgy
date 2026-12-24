@@ -3,6 +3,9 @@
 //! field name refusal, secret scanning (exit 4), size caps (> 16 KiB), depth/number checks, and
 //! `--delete-after-read-ms` / offer-flag incompatibilities.
 
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+use crate::common::http1::read_http_request;
+use crate::common::run::HgyRun;
 use bba_cli::payment_commitment_cli::{
     MAX_PAYMENT_COMMITMENT_FILE_BYTES, StdinSourceTracker, load_payment_commitment_arg,
     parse_and_screen_fields_arg,
@@ -14,14 +17,12 @@ use bba_proto::{
 };
 use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
+use std::path::Path;
+use std::process::Output;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
@@ -40,65 +41,19 @@ const VALID_VALUE: &str = "10000000";
 const VALID_AFTER: u64 = 0;
 const VALID_BEFORE: u64 = 1_898_000_000;
 
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-pc-formats-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-    }
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
 async fn run_hgy_raw(
     home: &Path,
     args: &[&str],
     stdin_bytes: Option<&[u8]>,
 ) -> std::io::Result<Output> {
-    let hgy_home = home.join(".hgy");
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.env_clear()
-        .env("HOME", home)
-        .env("HGY_HOME", &hgy_home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", "http://127.0.0.1:1")
-        .stdin(if stdin_bytes.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .args(args);
-    let mut child = cmd.spawn()?;
-    if let Some(bytes) = stdin_bytes
-        && let Some(mut stdin) = child.stdin.take()
-    {
-        stdin.write_all(bytes).await?;
-        stdin.shutdown().await?;
-    }
-    child.wait_with_output().await
+    let mut run = HgyRun::new(home)
+        .env("HGY_HOME", home.join(".hgy"))
+        .server_env("http://127.0.0.1:1");
+    run = match stdin_bytes {
+        Some(bytes) => run.stdin_bytes(bytes.to_vec()),
+        None => run.stdin_null(),
+    };
+    run.output(args).await
 }
 
 fn typed_data_json() -> Value {
@@ -638,18 +593,10 @@ async fn payment_commitment_three_formats_inconsistencies_stdin_and_fields_guard
             };
             let Ok((mut stream, _)) = accepted else { break };
             http_hits_srv.fetch_add(1, Ordering::SeqCst);
-            let mut reader = BufReader::new(&mut stream);
-            let mut req_line = String::new();
-            if reader.read_line(&mut req_line).await.unwrap_or(0) == 0 {
+            let Some(req) = read_http_request(&mut stream).await else {
                 continue;
-            }
-            let target = req_line.split_whitespace().nth(1).unwrap_or("");
-            loop {
-                let mut hdr = String::new();
-                if reader.read_line(&mut hdr).await.unwrap_or(0) == 0 || hdr == "\r\n" {
-                    break;
-                }
-            }
+            };
+            let target = req.target.as_str();
             let path = target.split('?').next().unwrap_or(target);
             let (status, body) = if path == agent_profile_path {
                 ("200 OK", profile_body.as_slice())
@@ -759,10 +706,7 @@ async fn payment_commitment_three_formats_inconsistencies_stdin_and_fields_guard
         "must fail BEFORE any [pre_send] hook call"
     );
 
-    let now_secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+    let now_secs = now_unix_ms() / 1_000;
     let mut td_short = typed_data_json();
     td_short["typed_data"]["message"]["validBefore"] = json!(now_secs + 3_600);
     let f_td_short = dir.join("fmt-typed-data-short.json");

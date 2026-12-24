@@ -6,6 +6,12 @@
 //!    keeping `HGY_HOME` for agent state.
 
 #[cfg(feature = "test-doubles")]
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+#[cfg(feature = "test-doubles")]
+use crate::common::http1::read_http_request;
+#[cfg(feature = "test-doubles")]
+use crate::common::run::HgyRun;
+#[cfg(feature = "test-doubles")]
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 #[cfg(feature = "test-doubles")]
 use bba_proto::versions::{HGY_LATEST, HGY_MIN_COMPATIBLE};
@@ -20,9 +26,7 @@ use std::os::unix::fs::PermissionsExt as _;
 #[cfg(feature = "test-doubles")]
 use std::path::{Path, PathBuf};
 #[cfg(feature = "test-doubles")]
-use std::time::{SystemTime, UNIX_EPOCH};
-#[cfg(feature = "test-doubles")]
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 #[cfg(feature = "test-doubles")]
 use tokio::net::TcpListener;
 #[cfg(feature = "test-doubles")]
@@ -39,18 +43,7 @@ struct TempDirGuard(PathBuf);
 #[cfg(feature = "test-doubles")]
 impl TempDirGuard {
     fn new(label: &str) -> std::io::Result<Self> {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "hgy-home-35-{label}-{}-{nanos}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir)?;
-        #[cfg(unix)]
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-        Ok(Self(fs::canonicalize(&dir)?))
+        Ok(Self(temp_dir(&format!("hgy-home-35-{label}"))?))
     }
 
     fn path(&self) -> &Path {
@@ -63,27 +56,6 @@ impl Drop for TempDirGuard {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
-}
-
-#[cfg(feature = "test-doubles")]
-fn write_mode(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, bytes)?;
-    #[cfg(unix)]
-    fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    #[cfg(not(unix))]
-    let _ = mode;
-    Ok(())
-}
-
-#[cfg(feature = "test-doubles")]
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 #[cfg(feature = "test-doubles")]
@@ -131,11 +103,9 @@ async fn hgy_home_owner_floor_refuses_widening_and_enforces_passwd_floor() -> Te
                     Err(_) => break,
                 },
             };
-            let mut buf = [0u8; 8192];
-            let n = sock.read(&mut buf).await.unwrap_or(0);
-            if n == 0 {
+            let Some(_req) = read_http_request(&mut sock).await else {
                 continue;
-            }
+            };
             let body = serde_json::to_string(&DeviceSummaryDto {
                 device_id: format_typed_id(IdKind::Device, 35_099),
                 label: "extra-dev".to_string(),
@@ -156,6 +126,11 @@ async fn hgy_home_owner_floor_refuses_widening_and_enforces_passwd_floor() -> Te
     });
 
     let pw_str = passwd_home.to_str().ok_or("utf8")?;
+    let hgy_base = HgyRun::new(&home)
+        .env("BBA_TEST_PASSWD_HOME", pw_str)
+        .env("HGY_HOME", &hgy_home)
+        .passphrase_file_env(&pass_file)
+        .env("PATH", "/usr/bin:/bin");
     let widen_devices = dir.path().join("widen-devices.toml");
     write_mode(&widen_devices, b"[devices]\nallow = [\"add\"]\n", 0o600)?;
     let widen_account = dir.path().join("widen-account.toml");
@@ -165,14 +140,8 @@ async fn hgy_home_owner_floor_refuses_widening_and_enforces_passwd_floor() -> Te
     //    must fail closed exit 2 `INVALID_INPUT`.
     for bad_cfg in [&widen_devices, &widen_account] {
         let cfg_str = bad_cfg.to_string_lossy().into_owned();
-        let out_flag = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .env_clear()
-            .env("HOME", &home)
-            .env("BBA_TEST_PASSWD_HOME", pw_str)
-            .env("HGY_HOME", &hgy_home)
-            .env("HGY_PASSPHRASE_FILE", &pass_file)
-            .env("PATH", "/usr/bin:/bin")
-            .args([
+        let out_flag = hgy_base
+            .output(&[
                 "--json",
                 "--server",
                 &server_url,
@@ -187,22 +156,15 @@ async fn hgy_home_owner_floor_refuses_widening_and_enforces_passwd_floor() -> Te
                 "--out-passphrase-file",
                 dir.path().join("out1.pass").to_str().ok_or("utf8")?,
             ])
-            .output()
             .await?;
         assert_eq!(out_flag.status.code(), Some(2));
         let err_flag: Value = serde_json::from_slice(&out_flag.stderr)?;
         assert_eq!(err_flag["code"].as_str(), Some("INVALID_INPUT"));
 
-        let out_env = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .env_clear()
-            .env("HOME", &home)
-            .env("BBA_TEST_PASSWD_HOME", pw_str)
-            .env("HGY_HOME", &hgy_home)
-            .env("HGY_HOOKS_CONFIG", &cfg_str)
-            .env("HGY_PASSPHRASE_FILE", &pass_file)
-            .env("PATH", "/usr/bin:/bin")
-            .args(["--json", "--server", &server_url, "posts"])
-            .output()
+        let out_env = hgy_base
+            .clone()
+            .hooks_config_env(&cfg_str)
+            .output(&["--json", "--server", &server_url, "posts"])
             .await?;
         assert_eq!(out_env.status.code(), Some(2));
         let err_env: Value = serde_json::from_slice(&out_env.stderr)?;
@@ -222,14 +184,8 @@ async fn hgy_home_owner_floor_refuses_widening_and_enforces_passwd_floor() -> Te
     )?;
     for bad_with_floor in [&widen_revoke, &widen_account] {
         let cfg_str = bad_with_floor.to_string_lossy().into_owned();
-        let out_bad = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .env_clear()
-            .env("HOME", &home)
-            .env("BBA_TEST_PASSWD_HOME", pw_str)
-            .env("HGY_HOME", &hgy_home)
-            .env("HGY_PASSPHRASE_FILE", &pass_file)
-            .env("PATH", "/usr/bin:/bin")
-            .args([
+        let out_bad = hgy_base
+            .output(&[
                 "--json",
                 "--server",
                 &server_url,
@@ -237,7 +193,6 @@ async fn hgy_home_owner_floor_refuses_widening_and_enforces_passwd_floor() -> Te
                 &cfg_str,
                 "posts",
             ])
-            .output()
             .await?;
         assert_eq!(out_bad.status.code(), Some(2));
         let err: Value = serde_json::from_slice(&out_bad.stderr)?;
@@ -257,14 +212,8 @@ async fn hgy_home_owner_floor_refuses_widening_and_enforces_passwd_floor() -> Te
     let out_pass = dir.path().join("added-dev.pass");
     write_mode(&out_pass, b"added-dev-distinct-pass-35\n", 0o600)?;
 
-    let out_add = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &home)
-        .env("BBA_TEST_PASSWD_HOME", pw_str)
-        .env("HGY_HOME", &hgy_home)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .env("PATH", "/usr/bin:/bin")
-        .args([
+    let out_add = hgy_base
+        .output(&[
             "--server",
             &server_url,
             "--hooks-config",
@@ -278,7 +227,6 @@ async fn hgy_home_owner_floor_refuses_widening_and_enforces_passwd_floor() -> Te
             "--out-passphrase-file",
             out_pass.to_str().ok_or("utf8")?,
         ])
-        .output()
         .await?;
     assert!(
         out_add.status.success(),
@@ -288,14 +236,8 @@ async fn hgy_home_owner_floor_refuses_widening_and_enforces_passwd_floor() -> Te
     assert!(out_ks.is_file());
 
     let rev_dev_id = format_typed_id(IdKind::Device, 35_099);
-    let out_revoke = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &home)
-        .env("BBA_TEST_PASSWD_HOME", pw_str)
-        .env("HGY_HOME", &hgy_home)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .env("PATH", "/usr/bin:/bin")
-        .args([
+    let out_revoke = hgy_base
+        .output(&[
             "--json",
             "--server",
             &server_url,
@@ -305,7 +247,6 @@ async fn hgy_home_owner_floor_refuses_widening_and_enforces_passwd_floor() -> Te
             "revoke",
             &rev_dev_id,
         ])
-        .output()
         .await?;
     assert_eq!(out_revoke.status.code(), Some(4));
     let err_rev: Value = serde_json::from_slice(&out_revoke.stderr)?;

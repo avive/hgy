@@ -19,6 +19,9 @@ mod flows_and_validation;
 mod tty_and_interactive;
 mod wipe_local_and_locks;
 
+pub(super) use crate::common::files::{temp_dir, write_mode};
+use crate::common::http1::read_http_request;
+use crate::common::run::HgyRun;
 use bba_crypto::{
     AccountDeletionReceiptV1SignInput, RootIdentity, account_delete_token_sha384,
     canonical_account_delete_cancel_v2_bytes, canonical_account_delete_confirm_v2_bytes,
@@ -36,42 +39,13 @@ use bba_proto::{
     RetryAccountDeletionNoticeRequestDto, WebhookPublicKeyDto, WebhookSigningKeysResponseDto,
     b64_decode, b64_encode, parse_deletion_generation,
 };
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
+use std::path::Path;
+use std::process::Output;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::task::JoinSet;
-
-pub(super) fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "bba-acct-cli-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
-pub(super) fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
 
 pub(super) async fn run_hgy_with_stdin(
     home: &Path,
@@ -82,81 +56,28 @@ pub(super) async fn run_hgy_with_stdin(
     args: &[&str],
     stdin_bytes: Option<&[u8]>,
 ) -> std::io::Result<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", server_url)
-        .stdin(if stdin_bytes.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let mut run = HgyRun::new(home).server_env(server_url);
     if let Some(ks) = keystore {
-        cmd.env("HGY_KEYSTORE", ks);
+        run = run.keystore_env(ks);
     }
     if let Some(pf) = pass_file {
-        cmd.env("HGY_PASSPHRASE_FILE", pf);
+        run = run.passphrase_file_env(pf);
     }
     for &(k, v) in extra_env {
-        cmd.env(k, v);
+        run = run.env(k, v);
     }
-    let mut child = cmd.spawn()?;
-    if let Some(bytes) = stdin_bytes
-        && let Some(mut stdin) = child.stdin.take()
-    {
-        stdin.write_all(bytes).await?;
-        drop(stdin);
-    }
-    child.wait_with_output().await
+    run = match stdin_bytes {
+        Some(bytes) => run.stdin_bytes(bytes.to_vec()),
+        None => run.stdin_null(),
+    };
+    run.output(args).await
 }
 
 pub(super) async fn read_full_http_request(
     stream: &mut tokio::net::TcpStream,
 ) -> Option<(String, String, Vec<u8>)> {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
-    let header_end;
-    loop {
-        let n = stream.read(&mut chunk).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            header_end = pos + 4;
-            break;
-        }
-        if buf.len() > 128 * 1024 {
-            return None;
-        }
-    }
-    let head_str = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-    let mut lines = head_str.lines();
-    let req_line = lines.next()?;
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let path = parts.next()?.to_string();
-    let mut content_len = 0usize;
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':')
-            && k.eq_ignore_ascii_case("content-length")
-        {
-            content_len = v.trim().parse().unwrap_or(0);
-        }
-    }
-    while buf.len() < header_end + content_len {
-        let n = stream.read(&mut chunk).await.ok()?;
-        if n == 0 {
-            break;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-    }
-    let body = buf[header_end..(header_end + content_len).min(buf.len())].to_vec();
-    Some((method, path, body))
+    let req = read_http_request(stream).await?;
+    Some((req.method, req.target, req.body))
 }
 
 #[derive(Clone)]

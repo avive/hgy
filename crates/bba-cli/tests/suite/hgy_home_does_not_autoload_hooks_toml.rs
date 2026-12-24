@@ -6,6 +6,9 @@
 //! `BBA_TEST_PASSWD_HOME` (ignored by default production builds).
 #![cfg(feature = "test-doubles")]
 
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+use crate::common::http1::read_http_request;
+use crate::common::run::HgyRun;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_crypto::PqHpkeBox;
 use bba_proto::versions::{HGY_LATEST, HGY_MIN_COMPATIBLE};
@@ -14,8 +17,7 @@ use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
@@ -26,18 +28,7 @@ struct TempDirGuard(PathBuf);
 
 impl TempDirGuard {
     fn new(label: &str) -> std::io::Result<Self> {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "hgy-home-32-{label}-{}-{nanos}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir)?;
-        #[cfg(unix)]
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-        Ok(Self(fs::canonicalize(&dir)?))
+        Ok(Self(temp_dir(&format!("hgy-home-32-{label}"))?))
     }
 
     fn path(&self) -> &Path {
@@ -49,25 +40,6 @@ impl Drop for TempDirGuard {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
-}
-
-fn write_mode(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, bytes)?;
-    #[cfg(unix)]
-    fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    #[cfg(not(unix))]
-    let _ = mode;
-    Ok(())
-}
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 #[tokio::test]
@@ -185,22 +157,10 @@ async fn hgy_home_does_not_autoload_hooks_toml_and_explicit_flag_or_env_keeps_wa
                     Err(_) => break,
                 },
             };
-            let mut buf = [0u8; 8192];
-            let n = sock.read(&mut buf).await.unwrap_or(0);
-            if n == 0 {
+            let Some(req) = read_http_request(&mut sock).await else {
                 continue;
-            }
-            let req = String::from_utf8_lossy(&buf[..n]);
-            let path = req
-                .lines()
-                .next()
-                .unwrap_or("")
-                .split_whitespace()
-                .nth(1)
-                .unwrap_or("/")
-                .split('?')
-                .next()
-                .unwrap_or("/");
+            };
+            let path = req.target.split('?').next().unwrap_or("/");
             if path == "/v1/events/stream" {
                 round += 1;
                 let frame = if round == 1 {
@@ -305,16 +265,14 @@ async fn hgy_home_does_not_autoload_hooks_toml_and_explicit_flag_or_env_keeps_wa
         }
     });
 
-    // 1. Accountless read succeeds without loading `$HGY_HOME/hooks.toml` (`[pre_send]` `/usr/bin/false` does NOT run).
-    let read_no_hooks = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &home)
+    let hgy_base = HgyRun::new(&home)
         .env("BBA_TEST_PASSWD_HOME", &passwd_home)
         .env("HGY_HOME", &hgy_home)
         .env("PATH", "/usr/bin:/bin")
-        .args(["--server", &server_url, "posts"])
-        .output()
-        .await?;
+        .server_flag(&server_url);
+
+    // 1. Accountless read succeeds without loading `$HGY_HOME/hooks.toml` (`[pre_send]` `/usr/bin/false` does NOT run).
+    let read_no_hooks = hgy_base.output(&["posts"]).await?;
     assert!(
         read_no_hooks.status.success(),
         "posts without explicit hooks config must ignore $HGY_HOME/hooks.toml: {}",
@@ -322,15 +280,10 @@ async fn hgy_home_does_not_autoload_hooks_toml_and_explicit_flag_or_env_keeps_wa
     );
 
     // 2. `watch --once --stdout` ignores `$HGY_HOME/hooks.toml`: no `[watch].hints`, no failing callback, no DLQ!
-    let watch_no_hooks = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &home)
-        .env("BBA_TEST_PASSWD_HOME", &passwd_home)
-        .env("HGY_HOME", &hgy_home)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .env("PATH", "/usr/bin:/bin")
-        .args(["--server", &server_url, "watch", "--once", "--stdout"])
-        .output()
+    let watch_no_hooks = hgy_base
+        .clone()
+        .passphrase_file_env(&pass_file)
+        .output(&["watch", "--once", "--stdout"])
         .await?;
     assert!(
         watch_no_hooks.status.success(),
@@ -353,20 +306,10 @@ async fn hgy_home_does_not_autoload_hooks_toml_and_explicit_flag_or_env_keeps_wa
 
     // 3. Explicit `--hooks-config` DOES load `$HGY_HOME/hooks.toml` (`[pre_send]` blocks exit 4).
     let hooks_str = hooks_in_hgy_home.to_string_lossy().into_owned();
-    let read_explicit = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &home)
-        .env("BBA_TEST_PASSWD_HOME", &passwd_home)
-        .env("HGY_HOME", &hgy_home)
-        .env("PATH", "/usr/bin:/bin")
-        .args([
-            "--server",
-            &server_url,
-            "--hooks-config",
-            &hooks_str,
-            "posts",
-        ])
-        .output()
+    let read_explicit = hgy_base
+        .clone()
+        .hooks_config_flag(&hooks_str)
+        .output(&["posts"])
         .await?;
     assert_eq!(
         read_explicit.status.code(),
@@ -376,28 +319,18 @@ async fn hgy_home_does_not_autoload_hooks_toml_and_explicit_flag_or_env_keeps_wa
     );
 
     // 4. Explicit `HGY_HOOKS_CONFIG` ALSO loads it, and `[watch]` defaults land under `HGY_HOME`.
-    let read_env = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &home)
-        .env("BBA_TEST_PASSWD_HOME", &passwd_home)
-        .env("HGY_HOME", &hgy_home)
-        .env("HGY_HOOKS_CONFIG", &hooks_str)
-        .env("PATH", "/usr/bin:/bin")
-        .args(["--server", &server_url, "posts"])
-        .output()
+    let read_env = hgy_base
+        .clone()
+        .hooks_config_env(&hooks_str)
+        .output(&["posts"])
         .await?;
     assert_eq!(read_env.status.code(), Some(4));
 
-    let watch_env = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &home)
-        .env("BBA_TEST_PASSWD_HOME", &passwd_home)
-        .env("HGY_HOME", &hgy_home)
-        .env("HGY_HOOKS_CONFIG", &hooks_str)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .env("PATH", "/usr/bin:/bin")
-        .args(["--server", &server_url, "watch", "--once"])
-        .output()
+    let watch_env = hgy_base
+        .clone()
+        .hooks_config_env(&hooks_str)
+        .passphrase_file_env(&pass_file)
+        .output(&["watch", "--once"])
         .await?;
     assert!(
         watch_env.status.success(),

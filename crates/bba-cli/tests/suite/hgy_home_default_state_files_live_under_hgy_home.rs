@@ -13,6 +13,9 @@
 //! `BBA_TEST_PASSWD_HOME` (ignored by default production builds).
 #![cfg(feature = "test-doubles")]
 
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+use crate::common::http1::read_http_request;
+use crate::common::run::HgyRun;
 use bba_crypto::{
     HpkePublicKey, MlsAgentClient, MlsCommitExtV2SignInput, PqHpkeBox, RootIdentity,
     canonical_mls_commit_ext_v2_bytes, mls_group_info_bundle_digest_sha384, random_bytes, sha384,
@@ -35,8 +38,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Output;
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
@@ -47,18 +49,7 @@ struct TempDirGuard(PathBuf);
 
 impl TempDirGuard {
     fn new(label: &str) -> std::io::Result<Self> {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "hgy-home-31-{label}-{}-{nanos}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir)?;
-        #[cfg(unix)]
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-        Ok(Self(fs::canonicalize(&dir)?))
+        Ok(Self(temp_dir(&format!("hgy-home-31-{label}"))?))
     }
 
     fn path(&self) -> &Path {
@@ -72,13 +63,6 @@ impl Drop for TempDirGuard {
     }
 }
 
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
 fn sha384_hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(96);
     for b in sha384(bytes) {
@@ -88,18 +72,6 @@ fn sha384_hex(bytes: &[u8]) -> String {
     out
 }
 
-fn write_mode(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, bytes)?;
-    #[cfg(unix)]
-    fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    #[cfg(not(unix))]
-    let _ = mode;
-    Ok(())
-}
-
 async fn run_hgy(
     home: &Path,
     passwd_home: &Path,
@@ -107,15 +79,12 @@ async fn run_hgy(
     pass_file: &Path,
     args: &[&str],
 ) -> std::io::Result<Output> {
-    tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", home)
+    HgyRun::new(home)
         .env("BBA_TEST_PASSWD_HOME", passwd_home)
         .env("HGY_HOME", hgy_home)
-        .env("HGY_PASSPHRASE_FILE", pass_file)
+        .passphrase_file_env(pass_file)
         .env("PATH", "/usr/bin:/bin")
-        .args(args)
-        .output()
+        .output(args)
         .await
 }
 
@@ -249,44 +218,13 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
                     Err(_) => break,
                 },
             };
-            let mut raw_buf = Vec::with_capacity(64 * 1024);
-            let mut tmp = [0u8; 4096];
-            let mut header_end = None;
-            let mut content_len = 0usize;
-            loop {
-                let n = sock.read(&mut tmp).await.unwrap_or(0);
-                if n == 0 {
-                    break;
-                }
-                raw_buf.extend_from_slice(&tmp[..n]);
-                if header_end.is_none()
-                    && let Some(pos) = raw_buf.windows(4).position(|w| w == b"\r\n\r\n")
-                {
-                    header_end = Some(pos + 4);
-                    let hdr = String::from_utf8_lossy(&raw_buf[..pos]);
-                    for line in hdr.lines() {
-                        if let Some((k, v)) = line.split_once(':')
-                            && k.trim().eq_ignore_ascii_case("content-length")
-                        {
-                            content_len = v.trim().parse::<usize>().unwrap_or(0);
-                        }
-                    }
-                }
-                if let Some(h_end) = header_end
-                    && raw_buf.len() >= h_end + content_len
-                {
-                    break;
-                }
-            }
-            let Some(h_end) = header_end else {
+            let Some(req) = read_http_request(&mut sock).await else {
                 continue;
             };
-            let hdr_str = String::from_utf8_lossy(&raw_buf[..h_end]);
-            let mut req_line = hdr_str.lines().next().unwrap_or("").split_whitespace();
-            let method = req_line.next().unwrap_or("");
-            let target = req_line.next().unwrap_or("/");
+            let method = req.method.as_str();
+            let target = req.target.as_str();
             let (path, query) = target.split_once('?').unwrap_or((target, ""));
-            let body_bytes = &raw_buf[h_end..raw_buf.len().min(h_end + content_len)];
+            let body_bytes = req.body.as_slice();
 
             let now_ms = now_unix_ms();
 
@@ -935,21 +873,18 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
         String::from_utf8_lossy(&out_inbox.stderr)
     );
 
-    let out_fail = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", &home)
+    let out_fail = HgyRun::new(&home)
         .env("BBA_TEST_PASSWD_HOME", &passwd_home)
         .env("HGY_HOME", &hgy_home)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .env("HGY_CONNECT_RETRIES", "0")
+        .passphrase_file_env(&pass_file)
+        .no_connect_retries()
         .env("PATH", "/usr/bin:/bin")
-        .args([
+        .output(&[
             "--server",
             "http://127.0.0.1:1",
             "read",
             "pst_6h8k1ev8w0000",
         ])
-        .output()
         .await?;
     assert!(!out_fail.status.success(), "closed port read must fail");
 
