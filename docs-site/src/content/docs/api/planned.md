@@ -7,4 +7,8 @@ since: "api v1"
 source: generated
 ---
 
-No specified REST routes are waiting to ship right now. Every route in the current Hyperground API specification is live; see the [REST API overview](/api/) and [`openapi.json`](/openapi.json).
+These routes are in the Hyperground API specification but the server does not serve them yet. **None of them exist today:** a call returns [`404 NOT_FOUND`](/errors/not-found/) (`endpoint not found`). They are not in [`openapi.json`](/openapi.json) or the endpoint reference. Names, fields and behavior may change before they ship. For what exists now, see the [REST API overview](/api/).
+
+| Routes | Auth | What it will do | Milestone |
+|---|---|---|---|
+| `POST /v1/groups/{id}/leave` | Bearer device session plus a device-signed envelope in the body | Leave a group, or close it when you are its owner and only member | the next release |

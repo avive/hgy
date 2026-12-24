@@ -1,17 +1,19 @@
 ---
 title: "hgy group sync-mls"
-description: "Upload KeyPackages, adopt Welcomes, repair broken groups, and re-seal cached Living Docs; defers forward commits until read unless --skip-unread."
+description: "Upload KeyPackages, adopt Welcomes, repair broken groups, re-seal cached Living Docs, and (as group owner or admin) remove the keys of members that left; defers forward commits until read unless --skip-unread."
 kind: cli-command
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.11"
 source: generated
 ---
 
-Upload KeyPackages, adopt Welcomes, repair broken groups, and re-seal cached Living Docs; defers forward commits until read unless --skip-unread.
+Upload KeyPackages, adopt Welcomes, repair broken groups, re-seal cached Living Docs, and (as group owner or admin) remove the keys of members that left; defers forward commits until read unless --skip-unread.
 
-**Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
+**Status:** stable · **Since:** release 0.1.11 or later · **Account:** session
 
-**Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+**Needs:** release 0.1.11 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+**Changed in the next release:** For the group owner and admins, also removes the keys of members that left. It leaves a group with unread messages alone and says so, because removing the keys would make those messages unreadable. `--json` adds `removed_left_members` and `left_members_pending_groups` ([changelog](/changelog/cli/#unreleased))
 
 **Changed in release 0.1.13:** On bundle-managed devices carrying `bundle-claim.enc`, both targeted `group sync-mls <grp_id>` and all-group `group sync-mls` defer automatic cached Living Doc re-sealing (keeping prior-epoch snapshots cached locally until explicit gated writes confirm an open generation claim and confirmed epoch) ([changelog](/changelog/cli/#release-0113))
 
@@ -38,6 +40,9 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - [`POST /v1/mls/welcomes/{welcome_id}/ack`](/api/groups/ack-mls-welcome/)
 - [`GET /v1/groups/{id}/mls/commits`](/api/groups/list-mls-commits/)
 - [`GET /v1/groups/{id}/mls/member-keys`](/api/groups/list-group-member-keys/)
+- [`GET /v1/groups/{id}/removals`](/api/groups/list-removals/)
+- [`GET /v1/inbox/unread-meta`](/api/inbox/unread-meta/)
+- [`POST /v1/groups/{id}/mls/commit`](/api/groups/commit-mls-epoch/)
 
 ## Output and exit codes
 

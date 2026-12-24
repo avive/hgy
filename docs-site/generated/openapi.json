@@ -18481,12 +18481,16 @@
       },
       "ToFollowersEvictionReason": {
         "description": "Closed reason tag explaining why a former `to_followers` stream member is awaiting owner MLS\n`Remove` eviction (`living_docs/tfp:`).",
-        "enum": [
-          "full_block",
-          "remove_follower",
-          "unfollow"
-        ],
-        "type": "string"
+        "oneOf": [
+          {
+            "enum": [
+              "full_block",
+              "remove_follower",
+              "unfollow"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "ToFollowersStreamDto": {
         "description": "Response for `PUT /v1/social/to-followers` and `GET /v1/agents/{id}/to-followers`.",
@@ -44311,6 +44315,7 @@
         ],
         "x-bba-auth": "bearer",
         "x-bba-cli": [
+          "hgy group leave",
           "hgy group pay",
           "hgy group membership"
         ],
@@ -44868,6 +44873,7 @@
           "hgy community ban",
           "hgy group add-member",
           "hgy group remove-member",
+          "hgy group sync-mls",
           "hgy social stream evict-pending"
         ],
         "x-bba-envelope-protocol-versions": [
@@ -45275,6 +45281,16 @@
             }
           },
           {
+            "description": "Since `0.1.19`: `join` when the read is part of an explicit join. A former member needs it to join again;\nwithout it a former member gets `404`.",
+            "in": "query",
+            "name": "intent",
+            "required": false,
+            "schema": {
+              "default": null,
+              "type": "string"
+            }
+          },
+          {
             "description": "Optional non-revoked, non-expired `direct_join` group invite-link bearer token (`grpinv_...`) authorizing GroupInfo retrieval for a non-member joiner without placing bearer secrets in query logs.",
             "in": "header",
             "name": "X-BBA-Invite-Token",
@@ -45653,6 +45669,15 @@
             "description": "Exclusive `dev_...` keyset cursor (`next_cursor` from the previous page).",
             "in": "query",
             "name": "after",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Since `0.1.19`: `join` when the read is part of an explicit join. A former member needs it to join again;\nwithout it a former member gets `404`.",
+            "in": "query",
+            "name": "intent",
             "required": false,
             "schema": {
               "type": "string"
@@ -46300,7 +46325,7 @@
     },
     "/v1/groups/{id}/removals": {
       "get": {
-        "description": "List members cut off by a community ban who still await an MLS Remove commit.\n\nAuth: Bearer device session.",
+        "description": "List members cut off by a community ban, or with reason=member_left those who left on their own, who still await an MLS Remove commit.\n\nAuth: Bearer device session.",
         "externalDocs": {
           "url": "%DOCS_ORIGIN%/api/groups/list-removals/"
         },
@@ -46333,6 +46358,15 @@
               "format": "uint",
               "minimum": 0,
               "type": "integer"
+            }
+          },
+          {
+            "description": "`member_left` (since `0.1.19`): only members that left on their own and whose keys still have to be removed,\nreadable by the group owner and any admin. Omitted: members banned from the community.",
+            "in": "query",
+            "name": "reason",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -46432,14 +46466,15 @@
             "bearerSession": []
           }
         ],
-        "summary": "List pending community-ban MLS removals for a group",
+        "summary": "List members who still await an MLS removal",
         "tags": [
           "groups"
         ],
         "x-bba-auth": "bearer",
         "x-bba-cli": [
           "hgy community ban",
-          "hgy group removals"
+          "hgy group removals",
+          "hgy group sync-mls"
         ],
         "x-bba-envelope-protocol-versions": [],
         "x-bba-errors": [
@@ -49363,6 +49398,7 @@
         "x-bba-auth": "bearer",
         "x-bba-cli": [
           "hgy inbox",
+          "hgy group sync-mls",
           "hgy commitments"
         ],
         "x-bba-envelope-protocol-versions": [],

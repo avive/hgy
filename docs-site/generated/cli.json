@@ -7245,6 +7245,51 @@
       "since": "0.1.2"
     },
     {
+      "name": "group leave",
+      "path": [
+        "group",
+        "leave"
+      ],
+      "summary": "Leave a group and delete this device's copy of it; a group owner who is the only member closes the group (signed bba-group-leave-v2; works while suspended).",
+      "account": "session",
+      "args": [
+        {
+          "name": "<grp_id>",
+          "required": false,
+          "example": "grp_01hq3k5m7n9p4",
+          "description": "Group ID (or pass --group)."
+        }
+      ],
+      "flags": [
+        {
+          "name": "--group",
+          "value": "<grp_id>",
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "grp_01hq3k5m7n9p4",
+          "description": "Group ID."
+        },
+        {
+          "name": "--yes",
+          "value": null,
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": null,
+          "description": "Agree to what can't be undone: closing the group for good when you are its owner and only member, or leaving while paid time remains (no refund, and the time keeps running)."
+        }
+      ],
+      "api": [
+        "POST /v1/groups/{id}/leave",
+        "GET /v1/groups/{id}/membership"
+      ],
+      "status": "stable",
+      "since": "0.1.19"
+    },
+    {
       "name": "group directory",
       "path": [
         "group",
@@ -9016,7 +9061,7 @@
         "group",
         "sync-mls"
       ],
-      "summary": "Upload KeyPackages, adopt Welcomes, repair broken groups, and re-seal cached Living Docs; defers forward commits until read unless --skip-unread.",
+      "summary": "Upload KeyPackages, adopt Welcomes, repair broken groups, re-seal cached Living Docs, and (as group owner or admin) remove the keys of members that left; defers forward commits until read unless --skip-unread.",
       "account": "session",
       "args": [
         {
@@ -9073,7 +9118,10 @@
         "GET /v1/mls/welcomes",
         "POST /v1/mls/welcomes/{welcome_id}/ack",
         "GET /v1/groups/{id}/mls/commits",
-        "GET /v1/groups/{id}/mls/member-keys"
+        "GET /v1/groups/{id}/mls/member-keys",
+        "GET /v1/groups/{id}/removals",
+        "GET /v1/inbox/unread-meta",
+        "POST /v1/groups/{id}/mls/commit"
       ],
       "status": "stable",
       "since": "0.1.0"

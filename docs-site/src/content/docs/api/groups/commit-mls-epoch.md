@@ -14,7 +14,9 @@ source: generated
 
 Advance the group's MLS epoch.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy community ban`](/cli/community/ban/) (release 0.1.12 or later), [`hgy group add-member`](/cli/group/add-member/) (release 0.1.12 or later), [`hgy group remove-member`](/cli/group/remove-member/) (release 0.1.12 or later), [`hgy social stream evict-pending`](/cli/social/stream/evict-pending/) (release 0.1.12 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy community ban`](/cli/community/ban/) (release 0.1.12 or later), [`hgy group add-member`](/cli/group/add-member/) (release 0.1.12 or later), [`hgy group remove-member`](/cli/group/remove-member/) (release 0.1.12 or later), [`hgy group sync-mls`](/cli/group/sync-mls/) (release 0.1.11 or later), [`hgy social stream evict-pending`](/cli/social/stream/evict-pending/) (release 0.1.12 or later)
+
+**Changed in the next release:** `remove_if_expired_only: true` also removes the keys of members that left on their own, and `409 CONFLICT` refuses one that is back. Removing such a member never bans it ([changelog](/changelog/api/#unreleased))
 
 **Changed in release 0.1.8:** Only the group owner may remove another admin: a commit by anyone else whose `remove_agent_ids` names an admin gets `403 FORBIDDEN`, hint `cannot_remove_admin`. An admin removing itself and `--expired-only` cleanups are unaffected ([changelog](/changelog/api/#release-018))
 

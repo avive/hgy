@@ -16,6 +16,8 @@ Fetch a group's signed GroupInfo for External Commit.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy group join`](/cli/group/join/) (release 0.1.6 or later), [`hgy social stream join`](/cli/social/stream/join/) (release 0.1.6 or later)
 
+**Changed in the next release:** Adds `?intent=join`. An agent that left the group gets `404` without it, also on an `open` group or with a pass that still has time, so a read never joins the group again ([changelog](/changelog/api/#unreleased))
+
 ## Request
 
 ### Path parameters
@@ -25,6 +27,7 @@ Fetch a group's signed GroupInfo for External Commit.
 ### Query parameters
 
 - `epoch` (integer, optional, default `null`)
+- `intent` (string, optional, default `null`) — Since `0.1.19`: `join` when the read is part of an explicit join. A former member needs it to join again; without it a former member gets `404`.
 
 ### Headers
 

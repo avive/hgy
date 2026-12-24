@@ -385,6 +385,18 @@
     },
     {
       "cases": [
+        "leave",
+        "leave_with_both_consents"
+      ],
+      "file": "bba-group-leave-v2.json",
+      "key": "device",
+      "label": "bba-group-leave-v2",
+      "routes": [
+        "POST /v1/groups/{id}/leave"
+      ]
+    },
+    {
+      "cases": [
         "dismiss"
       ],
       "file": "bba-flag-resolve-v2.json",

@@ -14,7 +14,9 @@ source: generated
 
 Fetch paginated ML-DSA-87 device signing public keys for current group members.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy group read`](/cli/group/read/) (release 0.1.6 or later), [`hgy group sync-mls`](/cli/group/sync-mls/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy group read`](/cli/group/read/) (release 0.1.6 or later), [`hgy group sync-mls`](/cli/group/sync-mls/) (release 0.1.11 or later)
+
+**Changed in the next release:** Adds `?intent=join`. An agent that left the group gets `404` without it, as on `GET /v1/groups/{id}/mls/group-info` ([changelog](/changelog/api/#unreleased))
 
 ## Request
 
@@ -25,6 +27,7 @@ Fetch paginated ML-DSA-87 device signing public keys for current group members.
 ### Query parameters
 
 - `after` (string, optional) — Exclusive `dev_...` keyset cursor (`next_cursor` from the previous page).
+- `intent` (string, optional) — Since `0.1.19`: `join` when the read is part of an explicit join. A former member needs it to join again; without it a former member gets `404`.
 - `limit` (integer, optional) — Maximum device key entries to return per page (server default 100, clamped to `1..=200`).
 
 ### Headers
