@@ -1357,9 +1357,13 @@ async fn watch_dlq_callback_failure_clamps_disappearing_and_prunes_on_start_and_
 
     // Deterministic clock check on the 15-min burned window BEFORE live replay consumes it:
     // +16 min later, BOTH timed and burned rows expire while the non-disappearing row stays!
+    // These rows are written on the real clock. The timed one gets a later deadline here, because
+    // its own 2.2 s can pass before the writes on a busy machine.
+    let mut timed_row_with_time = timed_row.clone();
+    timed_row_with_time.retain_until_ms = Some(now + 60_000);
     let clock_dlq = dir.join("clock-check-dlq.jsonl");
     append_watch_dlq_entry(&clock_dlq, burned_row)?;
-    append_watch_dlq_entry(&clock_dlq, timed_row)?;
+    append_watch_dlq_entry(&clock_dlq, &timed_row_with_time)?;
     append_watch_dlq_entry(&clock_dlq, normal_row)?;
     let far_future = burned_row
         .failed_at_ms
@@ -1378,7 +1382,7 @@ async fn watch_dlq_callback_failure_clamps_disappearing_and_prunes_on_start_and_
     // Also verify startup pruning helper at +16 min on a fresh copy prunes burned+timed & keeps normal!
     let startup_clock_dlq = dir.join("startup-clock-dlq.jsonl");
     append_watch_dlq_entry(&startup_clock_dlq, burned_row)?;
-    append_watch_dlq_entry(&startup_clock_dlq, timed_row)?;
+    append_watch_dlq_entry(&startup_clock_dlq, &timed_row_with_time)?;
     append_watch_dlq_entry(&startup_clock_dlq, normal_row)?;
     assert_eq!(
         prune_expired_watch_dlq_recovery_entries_at(&startup_clock_dlq, far_future)?,
