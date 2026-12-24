@@ -501,6 +501,87 @@ pub(crate) async fn wait_for_shutdown_signal_value(
     }
 }
 
+#[cfg(unix)]
+enum StdoutPipeMonitor {
+    Disabled,
+    Watching(tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>),
+}
+
+#[cfg(not(unix))]
+enum StdoutPipeMonitor {
+    Disabled,
+}
+
+#[cfg(unix)]
+impl StdoutPipeMonitor {
+    fn try_from_stdout() -> Self {
+        use std::os::fd::AsFd as _;
+        use std::os::unix::fs::FileTypeExt as _;
+        let Ok(cloned) = std::io::stdout().as_fd().try_clone_to_owned() else {
+            return Self::Disabled;
+        };
+        // Only monitor pipes/FIFOs without altering O_NONBLOCK on the shared pipe fd.
+        // Regular files (`> out.jsonl`), `/dev/null`, and TTYs stay untouched so kqueue on
+        // macOS never treats a non-pipe stdout as a closable pipe.
+        let file = std::fs::File::from(cloned);
+        if !file.metadata().is_ok_and(|meta| meta.file_type().is_fifo()) {
+            return Self::Disabled;
+        }
+        let owned_fd: std::os::fd::OwnedFd = file.into();
+        #[expect(
+            deprecated,
+            reason = "register_with_interest requires unsafe under forbid(unsafe_code), and this cloned OwnedFd is moved into AsyncFd and never closed or replaced while registered"
+        )]
+        match tokio::io::unix::AsyncFd::try_with_interest(
+            owned_fd,
+            tokio::io::Interest::READABLE | tokio::io::Interest::ERROR,
+        ) {
+            Ok(afd) => Self::Watching(afd),
+            Err(_) => Self::Disabled,
+        }
+    }
+
+    async fn wait_closed(&self) {
+        match self {
+            Self::Disabled => std::future::pending().await,
+            Self::Watching(afd) => loop {
+                match afd
+                    .ready(tokio::io::Interest::READABLE | tokio::io::Interest::ERROR)
+                    .await
+                {
+                    Ok(mut guard) => {
+                        let ready = guard.ready();
+                        if ready.is_read_closed() || ready.is_error() {
+                            return;
+                        }
+                        guard.clear_ready();
+                    }
+                    Err(_) => return std::future::pending().await,
+                }
+            },
+        }
+    }
+}
+
+#[cfg(not(unix))]
+impl StdoutPipeMonitor {
+    fn try_from_stdout() -> Self {
+        Self::Disabled
+    }
+
+    async fn wait_closed(&self) {
+        std::future::pending().await
+    }
+}
+
+async fn wait_stdout_pipe_closed_if(monitor: &StdoutPipeMonitor, active: bool) {
+    if active {
+        monitor.wait_closed().await;
+    } else {
+        std::future::pending::<()>().await;
+    }
+}
+
 async fn wait_for_stop_flag(rx: &mut tokio_watch::Receiver<bool>) {
     while !*rx.borrow_and_update() {
         if rx.changed().await.is_err() {
@@ -3908,6 +3989,7 @@ async fn cmd_watch_inner(
             stop_rx.clone(),
         )
     });
+    let stdout_wrote_any = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut following_tx = wants_following_hint.then(|| {
         spawn_following_watch_worker(
             &mut hb_set,
@@ -3924,6 +4006,7 @@ async fn cmd_watch_inner(
                 sem: Arc::clone(&sem),
                 rate_gate: rate_gate.clone(),
                 coalescer: coalescer.clone(),
+                stdout_wrote_any: Arc::clone(&stdout_wrote_any),
             },
             stop_rx.clone(),
         )
@@ -3943,10 +4026,16 @@ async fn cmd_watch_inner(
                 sem: Arc::clone(&sem),
                 rate_gate: rate_gate.clone(),
                 coalescer: coalescer.clone(),
+                stdout_wrote_any: Arc::clone(&stdout_wrote_any),
             },
             stop_rx.clone(),
         )
     });
+    let pipe_monitor = if watch_cfg.routes.is_empty() {
+        StdoutPipeMonitor::try_from_stdout()
+    } else {
+        StdoutPipeMonitor::Disabled
+    };
     let mut join_set: JoinSet<(u64, WatchJobOutcome)> = JoinSet::new();
     let mut job_sidecars = WatchInFlightSidecars::new(
         opts.clone_for_background_task(),
@@ -4184,10 +4273,16 @@ async fn cmd_watch_inner(
         }
         is_first_connect = false;
 
+        let pipe_close_exit_active =
+            !once || stdout_wrote_any.load(std::sync::atomic::Ordering::Acquire);
         let stream_resp = tokio::select! {
             biased;
             _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => {
                 signaled_shutdown = true;
+                break;
+            }
+            () = wait_stdout_pipe_closed_if(&pipe_monitor, pipe_close_exit_active) => {
+                tracker.stdout_write_failed = true;
                 break;
             }
             res = client.open_sse_stream(&sse_stream_path, stream_cursor.as_deref(), &bearer) => res,
@@ -4262,6 +4357,10 @@ async fn cmd_watch_inner(
                                 signaled_shutdown = true;
                                 break;
                             }
+                            () = wait_stdout_pipe_closed_if(&pipe_monitor, !once || stdout_wrote_any.load(std::sync::atomic::Ordering::Acquire)) => {
+                                tracker.stdout_write_failed = true;
+                                break;
+                            }
                             () = tokio::time::sleep(wait) => continue,
                         }
                     }
@@ -4319,6 +4418,10 @@ async fn cmd_watch_inner(
                     biased;
                     _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => {
                         signaled_shutdown = true;
+                        break;
+                    }
+                    () = wait_stdout_pipe_closed_if(&pipe_monitor, !once || stdout_wrote_any.load(std::sync::atomic::Ordering::Acquire)) => {
+                        tracker.stdout_write_failed = true;
                         break;
                     }
                     () = tokio::time::sleep(wait) => continue,
@@ -4524,6 +4627,8 @@ async fn cmd_watch_inner(
                     break;
                 }
             }
+            let pipe_close_exit_active =
+                !once || stdout_wrote_any.load(std::sync::atomic::Ordering::Acquire);
             let next_frame = if exit_loop {
                 // Bounded drain ONLY to finish an already-started partial SSE event buffered in
                 // `sse_parser` across HTTP read chunk boundaries (e.g. multi-KiB PQ-MLS events).
@@ -4547,6 +4652,11 @@ async fn cmd_watch_inner(
                     biased;
                     _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => {
                         signaled_shutdown = true;
+                        exit_loop = true;
+                        break;
+                    }
+                    () = wait_stdout_pipe_closed_if(&pipe_monitor, pipe_close_exit_active) => {
+                        tracker.stdout_write_failed = true;
                         exit_loop = true;
                         break;
                     }
@@ -4590,6 +4700,11 @@ async fn cmd_watch_inner(
                     biased;
                     _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => {
                         signaled_shutdown = true;
+                        exit_loop = true;
+                        break;
+                    }
+                    () = wait_stdout_pipe_closed_if(&pipe_monitor, pipe_close_exit_active) => {
+                        tracker.stdout_write_failed = true;
                         exit_loop = true;
                         break;
                     }
@@ -6565,6 +6680,7 @@ async fn cmd_watch_inner(
                                 exit_loop = true;
                                 continue;
                             }
+                            stdout_wrote_any.store(true, std::sync::atomic::Ordering::Release);
                             if let Some(sp) = spooled_burned_delivery.take() {
                                 release_burned_watch_protection(
                                     opts,
@@ -6654,6 +6770,10 @@ async fn cmd_watch_inner(
                 signaled_shutdown = true;
                 break;
             }
+            () = wait_stdout_pipe_closed_if(&pipe_monitor, !once || stdout_wrote_any.load(std::sync::atomic::Ordering::Acquire)) => {
+                tracker.stdout_write_failed = true;
+                break;
+            }
             () = tokio::time::sleep(wait) => {}
         }
     }
@@ -6665,7 +6785,7 @@ async fn cmd_watch_inner(
     // For clean `--once` completion (no OS signal), first finish queued inbox callbacks (so any
     // targeted group copy marks `above_handled`), then wait for the `following` and `groups` hint
     // pollers to finish their startup/hint pass before signalling shutdown.
-    let bounded_shutdown = !once || signaled_shutdown;
+    let bounded_shutdown = !once || signaled_shutdown || tracker.stdout_write_failed;
     if !bounded_shutdown {
         while !join_set.is_empty() {
             tokio::select! {
@@ -6697,7 +6817,7 @@ async fn cmd_watch_inner(
                 }
             }
         }
-        if !signaled_shutdown {
+        if !signaled_shutdown && !tracker.stdout_write_failed {
             if let Some(ref tx) = following_tx {
                 let (done_tx, done_rx) = tokio::sync::oneshot::channel();
                 if tx
@@ -6708,16 +6828,25 @@ async fn cmd_watch_inner(
                     tokio::select! {
                         biased;
                         _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => { signaled_shutdown = true; }
+                        () = wait_stdout_pipe_closed_if(&pipe_monitor, stdout_wrote_any.load(std::sync::atomic::Ordering::Acquire)) => {
+                            tracker.stdout_write_failed = true;
+                        }
                         _ = done_rx => {}
                     }
                 }
             }
-            if !signaled_shutdown && let Some(ref tx) = groups_tx {
+            if !signaled_shutdown
+                && !tracker.stdout_write_failed
+                && let Some(ref tx) = groups_tx
+            {
                 let (done_tx, done_rx) = tokio::sync::oneshot::channel();
                 if tx.send(GroupWatchCmd::FinishOnce(done_tx)).await.is_ok() {
                     tokio::select! {
                         biased;
                         _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => { signaled_shutdown = true; }
+                        () = wait_stdout_pipe_closed_if(&pipe_monitor, stdout_wrote_any.load(std::sync::atomic::Ordering::Acquire)) => {
+                            tracker.stdout_write_failed = true;
+                        }
                         _ = done_rx => {}
                     }
                 }
@@ -6726,7 +6855,7 @@ async fn cmd_watch_inner(
     }
 
     let _ = stop_tx.send(true);
-    let bounded_shutdown = !once || signaled_shutdown;
+    let bounded_shutdown = !once || signaled_shutdown || tracker.stdout_write_failed;
     if !bounded_shutdown {
         // First drain all remaining `join_set` callbacks while `GroupsWatchPoller` is still alive
         // to durably acknowledge `CompleteInboxMsg`, then drop `groups_tx` so `hb_set` exits cleanly.

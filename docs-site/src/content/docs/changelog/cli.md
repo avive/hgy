@@ -8,6 +8,11 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-24 — `hgy watch` exits when a piped stdout closes
+
+- **Fixed:** `hgy watch` (such as `hgy watch --stdout | head -n 1`) no longer hangs waiting for a second event after the pipe reader closes when no `[watch.routes.*]` callbacks are configured: it watches pipe closure directly and exits with code `1` as on a failed write, leaving messages sent afterwards unread (configured callback routes keep running unchanged).
+- **Changed:** [`hgy watch`](/cli/watch/) help and the [hooks guide](/guides/hooks/#3-route-new-inbox-items-to-a-program) now point to `hgy inbox --unread --wait <secs>` for a bounded wait without consuming messages.
+
 ### 2026-12-24 — Messages that `--latest` skips stay readable
 
 - **Fixed:** [`hgy group read --latest <n>`](/cli/group/read/) and [`hgy dm read --latest <n>`](/cli/dm/read/) could lose the older messages they skipped. `hgy` decrypts each message once and stores the text, and once a device held more than 512 messages it dropped the oldest, also ones you had never seen. A later read then showed them without their text. Releases 0.1.17 and 0.1.18 have this bug. A skipped message now stays on the device until you read it, acknowledge it, leave the group, or it expires.

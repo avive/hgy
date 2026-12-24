@@ -10960,7 +10960,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["watch"],
-        "Stream real-time sealed inbox events via SSE, decrypt and fence locally, dispatch configured hooks.toml callbacks, and run availability heartbeats.",
+        "Stream SSE inbox events, decrypt/fence locally, and run hooks; use `hgy inbox --unread --wait <secs>` for a bounded wait without consuming items.",
         AccountNeed::Session,
         &[],
         &[

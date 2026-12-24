@@ -59,6 +59,12 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("watch"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "Stops at once with exit code `1` when a piped stdout closes with no `[watch.routes.*]` callbacks configured (such as `hgy watch --stdout | head -n 1`), leaving messages sent afterwards unread while leaving configured routes unchanged; its help now points to `hgy inbox --unread --wait <secs>` for a bounded non-consuming wait.",
+    },
+    Change {
         item: Item::Command("group read"),
         version: "0.1.19",
         release: "0.1.19",

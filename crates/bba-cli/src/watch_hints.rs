@@ -348,6 +348,7 @@ pub(crate) struct FollowingWatchConfig {
     pub(crate) sem: Arc<Semaphore>,
     pub(crate) rate_gate: WatchRateGateHandle,
     pub(crate) coalescer: Option<WatchCoalescerHandle>,
+    pub(crate) stdout_wrote_any: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Spawn the single-owner `following` hint poller onto `hb_set`.
@@ -845,6 +846,8 @@ async fn run_following_pass_inner(
                 stopped_early = true;
                 break;
             } else {
+                cfg.stdout_wrote_any
+                    .store(true, std::sync::atomic::Ordering::Release);
                 last_done_id = Some(event_id);
             }
 
@@ -1108,6 +1111,7 @@ pub(crate) struct GroupsWatchConfig {
     pub(crate) sem: Arc<Semaphore>,
     pub(crate) rate_gate: WatchRateGateHandle,
     pub(crate) coalescer: Option<WatchCoalescerHandle>,
+    pub(crate) stdout_wrote_any: Arc<std::sync::atomic::AtomicBool>,
 }
 
 struct DeferredGroupInspect {
@@ -2455,6 +2459,9 @@ async fn process_one_group_attempt_inner(
                 crate::cli_eprintln!("hgy watch: failed writing group msg {mid} to stdout: {e}");
                 stopped_early = true;
                 break;
+            } else {
+                cfg.stdout_wrote_any
+                    .store(true, std::sync::atomic::Ordering::Release);
             }
 
             let hold = hold
