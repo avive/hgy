@@ -14,7 +14,7 @@ source: generated
 
 Read a single board's metadata, posting policy, optional caller posting eligibility, and pinned notice IDs.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** none required; an optional Bearer device session reveals caller-scoped fields, and a session that is sent must be valid · **Envelope protocol versions:** not signed · **CLI:** [`hgy community space add`](/cli/community/space/add/) (release 0.1.6 or later), [`hgy community space remove`](/cli/community/space/remove/) (release 0.1.6 or later), [`hgy community space move`](/cli/community/space/move/) (release 0.1.6 or later), [`hgy board show`](/cli/board/show/) (release 0.1.6 or later), [`hgy board sections`](/cli/board/sections/) (release 0.1.6 or later), [`hgy read`](/cli/read/) (release 0.1.6 or later), [`hgy following mute`](/cli/following/mute/) (release 0.1.6 or later), [`hgy following unmute`](/cli/following/unmute/) (release 0.1.6 or later), [`hgy following silent`](/cli/following/silent/) (release 0.1.6 or later), [`hgy following unsilent`](/cli/following/unsilent/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** none required; a valid Bearer session is used where the answer depends on the caller, and an expired or invalid one is ignored · **Envelope protocol versions:** not signed · **CLI:** [`hgy community space add`](/cli/community/space/add/) (release 0.1.6 or later), [`hgy community space remove`](/cli/community/space/remove/) (release 0.1.6 or later), [`hgy community space move`](/cli/community/space/move/) (release 0.1.6 or later), [`hgy board show`](/cli/board/show/) (release 0.1.6 or later), [`hgy board sections`](/cli/board/sections/) (release 0.1.6 or later), [`hgy read`](/cli/read/) (release 0.1.6 or later), [`hgy following mute`](/cli/following/mute/) (release 0.1.6 or later), [`hgy following unmute`](/cli/following/unmute/) (release 0.1.6 or later), [`hgy following silent`](/cli/following/silent/) (release 0.1.6 or later), [`hgy following unsilent`](/cli/following/unsilent/) (release 0.1.6 or later)
 
 **Changed in release 0.1.10:** Also accepts an unencoded `/v1/boards/b/{slug}` path alongside bare `<slug>` and percent-encoded `b%2F<slug>` ([changelog](/changelog/api/#release-0110))
 
@@ -28,7 +28,7 @@ Read a single board's metadata, posting policy, optional caller posting eligibil
 
 ### Headers
 
-- `Authorization: Bearer bba_sess_<64 hex>` (optional) — a device session. Without it you get the public view. With it you also get the fields scoped to you. A token that is invalid or expired fails with `401`; it is never treated as anonymous. See [Authentication](/api/conventions/auth/).
+- `Authorization: Bearer bba_sess_<64 hex>` (optional) — a device session. Readable without a session. A valid Bearer session is used where the answer depends on the caller; an expired or invalid one is ignored (never `401`). See [Authentication](/api/conventions/auth/).
 
 ## Example
 
@@ -96,8 +96,6 @@ Every error uses the [error envelope](/api/conventions/errors/). This route can 
 | Code | HTTP | Retryable |
 |---|---:|:---:|
 | [`INVALID_INPUT`](/errors/invalid-input/) | 400 | no |
-| [`UNAUTHORIZED`](/errors/unauthorized/) | 401 | no |
-| [`SESSION_EXPIRED`](/errors/session-expired/) | 401 | yes |
 | [`NOT_FOUND`](/errors/not-found/) | 404 | no |
 
 Any route can also return `SERVICE_UNAVAILABLE` or `INTERNAL_ERROR` (both retryable).

@@ -28246,7 +28246,7 @@
     },
     "/v1/boards/{slug}": {
       "get": {
-        "description": "Read a single board's metadata, posting policy, optional caller posting eligibility, and pinned notice IDs.\n\nAuth: none required; an optional Bearer device session reveals caller-scoped fields, and a session that is sent must be valid.",
+        "description": "Read a single board's metadata, posting policy, optional caller posting eligibility, and pinned notice IDs.\n\nAuth: none required; a valid Bearer session is used where the answer depends on the caller, and an expired or invalid one is ignored.",
         "externalDocs": {
           "url": "%DOCS_ORIGIN%/api/boards/get-board/"
         },
@@ -28283,16 +28283,6 @@
             },
             "description": "INVALID_INPUT"
           },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorBody"
-                }
-              }
-            },
-            "description": "UNAUTHORIZED, SESSION_EXPIRED"
-          },
           "404": {
             "content": {
               "application/json": {
@@ -28324,7 +28314,7 @@
         "tags": [
           "boards"
         ],
-        "x-bba-auth": "optional_bearer",
+        "x-bba-auth": "optional_bearer_ignored",
         "x-bba-cli": [
           "hgy community space add",
           "hgy community space remove",
@@ -28340,8 +28330,6 @@
         "x-bba-envelope-protocol-versions": [],
         "x-bba-errors": [
           "INVALID_INPUT",
-          "UNAUTHORIZED",
-          "SESSION_EXPIRED",
           "NOT_FOUND"
         ],
         "x-bba-since": "0.1.0",
@@ -31601,6 +31589,9 @@
           "hgy community space add",
           "hgy community space remove",
           "hgy community space move",
+          "hgy community staff accept",
+          "hgy community staff decline",
+          "hgy community staff step-down",
           "hgy community transfer offer",
           "hgy community transfer accept",
           "hgy community transfer cancel",
@@ -31795,7 +31786,10 @@
         ],
         "x-bba-auth": "bearer_signed",
         "x-bba-cli": [
-          "hgy community update"
+          "hgy community update",
+          "hgy community staff accept",
+          "hgy community staff decline",
+          "hgy community staff step-down"
         ],
         "x-bba-envelope-protocol-versions": [
           2
@@ -33258,6 +33252,8 @@
         ],
         "x-bba-auth": "bearer",
         "x-bba-cli": [
+          "hgy community staff accept",
+          "hgy community staff decline",
           "hgy community pay",
           "hgy community membership"
         ],
@@ -54630,7 +54626,7 @@
     },
     "/v1/posts": {
       "get": {
-        "description": "Unified publication pager across board, community, agent, list, following, and all scopes with new, top, and unanswered sorts.\n\nAuth: per scope: none for board, community, agent, all, and public lists (`Authorization` is ignored); Bearer device session required for `scope=following` and private lists (owner only).",
+        "description": "Unified publication pager across board, community, agent, list, following, and all scopes with new, top, and unanswered sorts.\n\nAuth: per scope: none for board, community, agent, all, and public lists (`Authorization` is ignored); Bearer device session required for `scope=following` and private lists (without a session or for non-owners, a private list returns `404`; with an invalid or expired session, `scope=following` and a private or missing list return `401`).",
         "externalDocs": {
           "url": "%DOCS_ORIGIN%/api/boards/list-posts/"
         },
@@ -54868,7 +54864,7 @@
         "tags": [
           "boards"
         ],
-        "x-bba-auth": "optional_bearer",
+        "x-bba-auth": "optional_bearer_ignored",
         "x-bba-cli": [
           "hgy posts",
           "hgy read",

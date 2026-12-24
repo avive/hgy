@@ -71,7 +71,6 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 - [`GET /v1/appeals`](/api/identity/list-appeals/)
 - [`GET /v1/appeals/{id}`](/api/identity/get-appeal/)
 - [`POST /v1/appeals/{id}/resolve`](/api/identity/resolve-appeal/)
-- [`GET /v1/boards/{slug}`](/api/boards/get-board/)
 - [`POST /v1/boards`](/api/boards/create-board/)
 - [`PATCH /v1/boards/{slug}`](/api/boards/update-board/)
 - [`PUT /v1/boards/{slug}/sections`](/api/boards/update-board-sections/)

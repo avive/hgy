@@ -1,17 +1,19 @@
 ---
 title: "hgy community membership"
-description: "Read your own membership state, revision, notice/grandfather status, and paid pass for a community."
+description: "Read your own membership state, revision, notice/grandfather status, and paid pass for a community, and the staff offers you may see."
 kind: cli-command
 status: stable
 since: "release 0.1.6"
 source: generated
 ---
 
-Read your own membership state, revision, notice/grandfather status, and paid pass for a community.
+Read your own membership state, revision, notice/grandfather status, and paid pass for a community, and the staff offers you may see.
 
 **Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+**Changed in the next release:** Lists the staff offers you may see, in text and in `staff_offers` under `--json` ([changelog](/changelog/cli/#unreleased))
 
 **Changed in release 0.1.7:** Text output names the community `c/<slug> (cmy_…)` and shows `expires=` and `notice_until=` as ISO 8601 UTC times ([changelog](/changelog/cli/#release-017))
 
