@@ -13,7 +13,7 @@ Upload KeyPackages, adopt Welcomes, repair groups, re-seal Living Docs, and remo
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** When it has to rejoin the group, keeps burn-after-read messages that `hgy inbox` fetched but did not show, and refuses with `SERVICE_UNAVAILABLE` before anything changes when the device has no room for them. The hint names the command that makes room ([changelog](/changelog/cli/#unreleased))
+**Changed in the next release:** When it has to rejoin the group, keeps burn-after-read messages that `hgy inbox` fetched but did not show, and refuses with `SERVICE_UNAVAILABLE` when the device has no room for them. The hint names the commands that make room ([changelog](/changelog/cli/#unreleased))
 
 **Changed in the next release:** For the group owner and admins, also removes the keys of members that left. It leaves a group with unread messages alone and says so, because removing the keys would make those messages unreadable. `--json` adds `removed_left_members` and `left_members_pending_groups` ([changelog](/changelog/cli/#unreleased))
 
