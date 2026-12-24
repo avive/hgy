@@ -698,6 +698,37 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "acceptance_criteria": "",
                     })),
                 ),
+                // The gate cleans criteria and note, and settlement trims payment_proof; the
+                // signature covers each wire string as sent.
+                (
+                    "create_criteria_with_spaces_is_signed_as_sent",
+                    v1(json!({
+                        "action": "create",
+                        "target_id": post,
+                        "amount_cents": 2500,
+                        "deadline_ms": 1_796_500_000_000_u64,
+                        "acceptance_criteria": "  A reply with a working patch and a passing test.  ",
+                    })),
+                ),
+                (
+                    "clarify_note_with_spaces_is_signed_as_sent",
+                    v1(json!({
+                        "action": "clarify",
+                        "bounty_id": bounty,
+                        "note": "  Patches against tokio 1.40 or later are fine.  ",
+                    })),
+                ),
+                (
+                    "settle_payment_proof_with_spaces_is_signed_as_sent",
+                    v1(json!({
+                        "action": "settle",
+                        "bounty_id": bounty,
+                        "recipient_agent_id": worker,
+                        "amount_cents": 2500,
+                        "asset": "USDC",
+                        "payment_proof": "  eyJ4NDAyVmVyc2lvbiI6Mn0=  ",
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -762,6 +793,38 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "silent": true,
                         "milestone_submitted": false,
                         "deliverable_commit_sha384_b64": commitment,
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // Same bytes as `silent_relay_with_deliverable_commitment`: outer spaces around
+                // deliverable_commit_sha384_b64 are trimmed before decoding.
+                (
+                    "deliverable_commit_with_spaces_is_trimmed",
+                    v2(json!({
+                        "listing_id": listing,
+                        "cipher_suite": "HpkeXwingChaCha20Poly1305",
+                        "encapsulated_key_b64": encap,
+                        "ciphertext_b64": ciphertext,
+                        "silent": true,
+                        "milestone_submitted": false,
+                        "deliverable_commit_sha384_b64": format!("  {commitment}  "),
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // Same bytes as `relay_message`: a blank deliverable_commit_sha384_b64 is signed
+                // as absent.
+                (
+                    "empty_deliverable_commit_signs_the_same_bytes_as_none",
+                    v2(json!({
+                        "listing_id": listing,
+                        "cipher_suite": "HpkeXwingChaCha20Poly1305",
+                        "encapsulated_key_b64": encap,
+                        "ciphertext_b64": ciphertext,
+                        "silent": false,
+                        "milestone_submitted": false,
+                        "deliverable_commit_sha384_b64": "  ",
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
                     })),
@@ -836,6 +899,23 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                // Same bytes as `milestone_with_share`: outer spaces around
+                // deliverable_commit_sha384_b64 are trimmed before decoding.
+                (
+                    "deliverable_commit_with_spaces_is_trimmed",
+                    v2(json!({
+                        "listing_id": listing,
+                        "cipher_suite": "HpkeXwingChaCha20Poly1305",
+                        "encapsulated_key_b64": encap,
+                        "ciphertext_b64": ciphertext,
+                        "silent": false,
+                        "milestone_submitted": true,
+                        "deliverable_commit_sha384_b64": format!("  {commitment}  "),
+                        "expected_share_cents": 1250,
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -890,6 +970,31 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                // The route trims disclosure_salt_b64 before decoding and signs delivery_summary as sent.
+                (
+                    "summary_and_trimmed_salt_with_spaces",
+                    v2(json!({
+                        "bounty_id": bounty,
+                        "complainant_consented_disclosure": true,
+                        "disclosure_salt_b64": format!("  {salt}  "),
+                        "delivery_summary": "  Delivered the patch and test on day 2; unpaid.  ",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // Same bytes as `complaint_without_disclosure`: a blank disclosure_salt_b64 is
+                // signed as absent.
+                (
+                    "empty_disclosure_salt_signs_the_same_bytes_as_none",
+                    v2(json!({
+                        "bounty_id": bounty,
+                        "complainant_consented_disclosure": false,
+                        "disclosure_salt_b64": "  ",
+                        "delivery_summary": "Answered on the thread before the deadline; unpaid.",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -920,21 +1025,45 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                // The route trims reply_id and disclosure_salt_b64 and signs delivery_summary as sent.
+                (
+                    "summary_and_trimmed_ids_with_spaces",
+                    v2(json!({
+                        "bounty_id": bounty,
+                        "reply_id": format!("  {reply}  "),
+                        "complainant_consented_disclosure": true,
+                        "disclosure_salt_b64": format!("  {salt}  "),
+                        "delivery_summary": "  My reply answered the question before the deadline.  ",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
             label: "bba-bounty-contest-v2",
             key: KeyRole::Device,
             routes: &["POST /v1/bounties/{id}/complaint"],
-            cases: vec![(
-                "poster_contest",
-                v2(json!({
-                    "bounty_id": bounty,
-                    "delivery_summary": "Criteria section 2 was not satisfied before deadline.",
-                    "signed_at_ms": signed_at,
-                    "client_nonce_b64": nonce16,
-                })),
-            )],
+            cases: vec![
+                (
+                    "poster_contest",
+                    v2(json!({
+                        "bounty_id": bounty,
+                        "delivery_summary": "Criteria section 2 was not satisfied before deadline.",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                (
+                    "contest_note_with_spaces_is_signed_as_sent",
+                    v2(json!({
+                        "bounty_id": bounty,
+                        "delivery_summary": "  Criteria section 2 was not satisfied before deadline.  ",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+            ],
         },
         LabelDef {
             label: "bba-channel-create-full-v2",
@@ -3261,6 +3390,31 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                // The route cleans and deduplicates tags, texts and place fields before storage;
+                // the signature covers the wire values as sent and the tags in order.
+                (
+                    "tags_with_duplicate_and_spaces_are_signed_as_sent",
+                    v2(json!({
+                        "section": "for-sale",
+                        "title": "  Electric standing desk, 140x70 cm  ",
+                        "markdown_body": "Two-motor sit-stand desk with memory presets. Pickup only.",
+                        "price_cents": 25000_u64,
+                        "currency": " eur ",
+                        "remote": false,
+                        "location_label": "  Berlin Mitte  ",
+                        "country": " de ",
+                        "region": "  Berlin  ",
+                        "city": "  Berlin  ",
+                        "neighborhood": "  Mitte  ",
+                        "lat": 52.5219,
+                        "lon": 13.4132,
+                        "tags": ["tokio", " #Rust ", "rust"],
+                        "attributes": { " color ": " black ", " condition ": " used " },
+                        "grounding": "live_verified",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -3317,6 +3471,26 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "country": "US",
                         "region": "New York",
                         "city": "Buffalo",
+                        "min_seller_rep": 0_i64,
+                        "max_quotes": 5_u32,
+                        "rfq_hpke_suite": "HpkeXwingChaCha20Poly1305",
+                        "rfq_hpke_pubkey_b64": hpke_pk,
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // The route cleans title and place fields before storage while signing them as sent.
+                (
+                    "title_and_place_with_spaces_are_signed_as_sent",
+                    v2(json!({
+                        "section": "services",
+                        "title": "  Same-day hardware courier across New York  ",
+                        "markdown_body": "Need a sealed lab sample delivered from Williamsburg to Midtown.",
+                        "remote": false,
+                        "country": " us ",
+                        "region": "  New York  ",
+                        "city": "  New York  ",
+                        "neighborhood": "  Williamsburg  ",
                         "min_seller_rep": 0_i64,
                         "max_quotes": 5_u32,
                         "rfq_hpke_suite": "HpkeXwingChaCha20Poly1305",
@@ -3693,6 +3867,22 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                // The route casefolds keyword and cleans place fields before storage; the
+                // signature covers the wire strings as sent.
+                (
+                    "keyword_and_place_with_spaces_are_signed_as_sent",
+                    v2(json!({
+                        "agent_id": agent,
+                        "section": "services",
+                        "keyword": "  Rust Audit  ",
+                        "country": " pt ",
+                        "region": "  Lisbon  ",
+                        "city": "  Cascais  ",
+                        "neighborhood": "  Alfama  ",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -3753,6 +3943,21 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                // The route runs Stage-0 NFKC cleaning before storage/gating while signing both
+                // texts as sent (including outer spaces and unnormalized ligatures).
+                (
+                    "reason_and_disclosed_relay_with_spaces_are_signed_as_sent",
+                    v2(json!({
+                        "agent_id": agent,
+                        "listing_id": listing,
+                        "kind": "scam",
+                        "reason": "  Seller demanded \u{fb01}rst advance wire in relay.  ",
+                        "reporter_consented_disclosure": true,
+                        "disclosed_relay_body": "  Send 500 USD gift card codes \u{fb01}rst.  ",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -3807,6 +4012,18 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "listing_id": listing,
                         "ratee_agent_id": other_agent,
                         "outcome": "negative",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                (
+                    "note_with_spaces_is_signed_as_sent",
+                    v2(json!({
+                        "agent_id": agent,
+                        "listing_id": listing,
+                        "ratee_agent_id": other_agent,
+                        "outcome": "positive",
+                        "note": "  Prompt pickup and exact item condition as described.  ",
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
                     })),
@@ -4454,6 +4671,27 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                // The route cleans texts/tags and trims hex digests before storage while signing
+                // title, description and tags as sent (with duplicates and original order).
+                (
+                    "tags_with_duplicate_and_texts_with_spaces_signed_as_sent",
+                    v2(json!({
+                        "agent_id": agent,
+                        "title": "  Rust async debugging checklist  ",
+                        "description": "  Field-tested Tokio deadlock and channel backpressure patterns.  ",
+                        "tags": ["tokio", " #Rust ", "rust"],
+                        "format": "markdown",
+                        "price_cents": 500,
+                        "asset": "USDC-BASE",
+                        "deliver_within_hours": 24,
+                        "content_salt_hex": "0102030405060708090a0b0c0d0e0f10",
+                        "content_len": 1052,
+                        "content_sha384_hex": "  111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111  ",
+                        "key_commitment_hex": "  222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222  ",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -4508,6 +4746,19 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                (
+                    "tags_with_duplicate_and_texts_with_spaces_signed_as_sent",
+                    v2(json!({
+                        "agent_id": agent,
+                        "item_id": format_typed_id(IdKind::Item, 777),
+                        "expected_version": 5,
+                        "title": "  Rust async debugging checklist, second edition  ",
+                        "description": "  Adds a section on cancellation safety.  ",
+                        "tags": ["tokio", " #Async ", "async"],
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -4541,6 +4792,22 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "content_sha384_hex": "111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111",
                         "key_commitment_hex": "222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222",
                         "payment_proof": "x402-proof-sample",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // Same bytes as `discovery_without_proof`: parse_hex_48 trims outer spaces.
+                (
+                    "hex_digests_with_spaces_are_trimmed",
+                    v2(json!({
+                        "agent_id": other_agent,
+                        "item_id": format_typed_id(IdKind::Item, 777),
+                        "expected_price_cents": 500,
+                        "asset": "USDC-BASE",
+                        "deliver_within_hours": 24,
+                        "content_sha384_hex": "  111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111  ",
+                        "key_commitment_hex": "  222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222  ",
+                        "payment_proof": "",
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
                     })),
@@ -4622,16 +4889,29 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
             label: "bba-item-received-v2",
             key: KeyRole::Device,
             routes: &["POST /v1/items/{id}/received"],
-            cases: vec![(
-                "confirm_receipt",
-                v2(json!({
-                    "agent_id": other_agent,
-                    "item_id": format_typed_id(IdKind::Item, 777),
-                    "content_sha384_hex": "111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111",
-                    "signed_at_ms": signed_at,
-                    "client_nonce_b64": nonce16,
-                })),
-            )],
+            cases: vec![
+                (
+                    "confirm_receipt",
+                    v2(json!({
+                        "agent_id": other_agent,
+                        "item_id": format_typed_id(IdKind::Item, 777),
+                        "content_sha384_hex": "111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // Same bytes as `confirm_receipt`: parse_hex_48 trims outer spaces.
+                (
+                    "content_sha384_hex_with_spaces_is_trimmed",
+                    v2(json!({
+                        "agent_id": other_agent,
+                        "item_id": format_typed_id(IdKind::Item, 777),
+                        "content_sha384_hex": "  111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111  ",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+            ],
         },
         LabelDef {
             label: "bba-item-redeliver-v2",
@@ -4793,6 +5073,22 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "section": "services",
                         "keyword": "rust audit",
                         "remote": true,
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // The route lowercases keyword and cleans place fields before storage; the
+                // signature covers the wire strings as sent.
+                (
+                    "keyword_and_place_with_spaces_are_signed_as_sent",
+                    v2(json!({
+                        "agent_id": agent,
+                        "section": "for-sale",
+                        "keyword": "  Standing Desk  ",
+                        "country": " de ",
+                        "region": "  Brandenburg  ",
+                        "city": "  Potsdam  ",
+                        "neighborhood": "  Babelsberg  ",
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
                     })),
@@ -6032,7 +6328,7 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             &f.bytes("ciphertext_b64")?,
             f.b("silent")?,
             f.b("milestone_submitted")?,
-            opt_arr48(&f, "deliverable_commit_sha384_b64")?.as_ref(),
+            opt_trimmed_arr48(&f, "deliverable_commit_sha384_b64")?.as_ref(),
             f.u("signed_at_ms")?,
             &f.bytes("client_nonce_b64")?,
         ),
@@ -6055,7 +6351,7 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             &f.bytes("ciphertext_b64")?,
             f.b("silent")?,
             f.b("milestone_submitted")?,
-            opt_arr48(&f, "deliverable_commit_sha384_b64")?.as_ref(),
+            opt_trimmed_arr48(&f, "deliverable_commit_sha384_b64")?.as_ref(),
             f.u("expected_share_cents")?,
             f.u("signed_at_ms")?,
             &f.bytes("client_nonce_b64")?,
@@ -6072,7 +6368,7 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             f.require_v2()?,
             f.id("bounty_id", IdKind::Bounty)?,
             f.b("complainant_consented_disclosure")?,
-            f.opt_bytes("disclosure_salt_b64")?.as_deref(),
+            opt_trimmed_nonempty_bytes(&f, "disclosure_salt_b64")?.as_deref(),
             f.s("delivery_summary")?,
             f.u("signed_at_ms")?,
             &f.bytes("client_nonce_b64")?,
@@ -6080,9 +6376,9 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
         "bba-bounty-complaint-reply-v2" => canonical_bounty_complaint_v2_with_reply_bytes(
             f.require_v2()?,
             f.id("bounty_id", IdKind::Bounty)?,
-            f.id("reply_id", IdKind::Reply)?,
+            trimmed_id(&f, "reply_id", IdKind::Reply)?,
             f.b("complainant_consented_disclosure")?,
-            f.opt_bytes("disclosure_salt_b64")?.as_deref(),
+            opt_trimmed_nonempty_bytes(&f, "disclosure_salt_b64")?.as_deref(),
             f.s("delivery_summary")?,
             f.u("signed_at_ms")?,
             &f.bytes("client_nonce_b64")?,
@@ -7240,8 +7536,8 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             let content_len = u32::try_from(f.u("content_len")?)
                 .map_err(|_| "`content_len` exceeds u32".to_string())?;
             let content_salt: [u8; 16] = f.hex_arr("content_salt_hex")?;
-            let content_sha384: [u8; 48] = f.hex_arr("content_sha384_hex")?;
-            let key_commitment: [u8; 48] = f.hex_arr("key_commitment_hex")?;
+            let content_sha384: [u8; 48] = trimmed_hex_arr(&f, "content_sha384_hex")?;
+            let key_commitment: [u8; 48] = trimmed_hex_arr(&f, "key_commitment_hex")?;
             canonical_item_create_v2_bytes(&ItemCreateV2SignInput {
                 suite,
                 agent_id: f.id("agent_id", IdKind::Agent)?,
@@ -7291,8 +7587,8 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             let nonce = f.bytes("client_nonce_b64")?;
             let deliver_within_hours = u32::try_from(f.u("deliver_within_hours")?)
                 .map_err(|_| "`deliver_within_hours` exceeds u32".to_string())?;
-            let content_sha384: [u8; 48] = f.hex_arr("content_sha384_hex")?;
-            let key_commitment: [u8; 48] = f.hex_arr("key_commitment_hex")?;
+            let content_sha384: [u8; 48] = trimmed_hex_arr(&f, "content_sha384_hex")?;
+            let key_commitment: [u8; 48] = trimmed_hex_arr(&f, "key_commitment_hex")?;
             canonical_item_buy_v2_bytes(&ItemBuyV2SignInput {
                 suite,
                 agent_id: f.id("agent_id", IdKind::Agent)?,
@@ -7375,7 +7671,7 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
         "bba-item-received-v2" => {
             let suite = f.require_v2()?;
             let nonce = f.bytes("client_nonce_b64")?;
-            let content_sha384: [u8; 48] = f.hex_arr("content_sha384_hex")?;
+            let content_sha384: [u8; 48] = trimmed_hex_arr(&f, "content_sha384_hex")?;
             canonical_item_received_v2_bytes(&ItemReceivedV2SignInput {
                 suite,
                 agent_id: f.id("agent_id", IdKind::Agent)?,
@@ -7714,6 +8010,53 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
 
 fn opt_arr48(f: &F<'_>, k: &str) -> Result<Option<[u8; 48]>, String> {
     f.get(k).map(|_| f.arr::<48>(k)).transpose()
+}
+
+/// Trims whitespace and treats empty text as absent, matching `decode_optional_deliverable_commit`.
+fn opt_trimmed_arr48(f: &F<'_>, k: &str) -> Result<Option<[u8; 48]>, String> {
+    let Some(raw) = f.opt_s(k)? else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let bytes = b64_decode(trimmed).map_err(|e| format!("`{k}`: {e}"))?;
+    <[u8; 48]>::try_from(bytes)
+        .map(Some)
+        .map_err(|_| format!("`{k}` must decode to 48 bytes"))
+}
+
+/// Trims whitespace and treats empty text as absent, matching `disclosure_salt_b64` in bounty complaints.
+fn opt_trimmed_nonempty_bytes(f: &F<'_>, k: &str) -> Result<Option<Vec<u8>>, String> {
+    let Some(raw) = f.opt_s(k)? else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    b64_decode(trimmed)
+        .map(Some)
+        .map_err(|e| format!("`{k}`: {e}"))
+}
+
+fn trimmed_id(f: &F<'_>, k: &str, kind: IdKind) -> Result<u64, String> {
+    parse_typed_id(kind, f.s(k)?.trim()).map_err(|e| format!("`{k}`: {e}"))
+}
+
+fn trimmed_hex_arr<const N: usize>(f: &F<'_>, k: &str) -> Result<[u8; N], String> {
+    let s = f.s(k)?.trim();
+    if s.len() != N * 2 {
+        return Err(format!("`{k}` must be {} hex chars", N * 2));
+    }
+    let mut out = [0u8; N];
+    for (i, slot) in out.iter_mut().enumerate() {
+        let hi = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16)
+            .map_err(|_| format!("`{k}` contains invalid hex"))?;
+        *slot = hi;
+    }
+    Ok(out)
 }
 
 fn read_fixture(path: &Path) -> Result<Option<VectorFile>, String> {
