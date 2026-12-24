@@ -33,8 +33,8 @@ use super::group_store::{
     classify_recognized_group_store_file, device_groups_dir,
 };
 use super::io::{
-    acquire_mls_state_lock, apply_safe_secret_open_flags, decode_mls_state_sealed_bytes_for_bundle,
-    load_or_init_mls_state, resolve_mls_state_path, save_mls_state_locked, sync_parent_dir,
+    acquire_mls_state_lock, decode_mls_state_sealed_bytes_for_bundle, load_or_init_mls_state,
+    resolve_mls_state_path, save_mls_state_locked, sync_parent_dir,
 };
 use super::types::{
     BUNDLE_CLAIM_SCHEMA_VERSION, BundleClaimStateV1, BundleEntryV1, BundlePayloadV1, BundleSlotV1,
@@ -49,12 +49,11 @@ use crate::client::CliError;
 use crate::hooks_runtime::now_unix_ms;
 use crate::hooks_state::{normalize_origin_key, with_private_file_lock};
 use crate::keystore::{acquire_keystore_lock_guard, load_keystore, load_keystore_locked};
+use crate::private_file::write_new;
 use bba_proto::ErrorCode;
 use lexopt::prelude::*;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::OpenOptions;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 /// Number of initial single-use KeyPackages generated alongside 1 last-resort package by
@@ -841,31 +840,8 @@ fn cmd_bundle_unpack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 }
                 _ => &entry.bytes,
             };
-            let mut open_opts = OpenOptions::new();
-            open_opts.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt as _;
-                open_opts.mode(0o600);
-                apply_safe_secret_open_flags(&mut open_opts);
-            }
-            let mut f = open_opts.open(&staged_path).map_err(|e| {
-                CliError::local(
-                    ErrorCode::InternalError,
-                    format!("create staged entry {}: {e}", staged_path.display()),
-                )
-            })?;
-            f.write_all(data).map_err(|e| {
-                CliError::local(
-                    ErrorCode::InternalError,
-                    format!("write staged entry {}: {e}", staged_path.display()),
-                )
-            })?;
-            f.sync_all().map_err(|e| {
-                CliError::local(
-                    ErrorCode::InternalError,
-                    format!("fsync staged entry {}: {e}", staged_path.display()),
-                )
+            write_new(&staged_path, data).map_err(|e| {
+                CliError::local(ErrorCode::InternalError, format!("stage bundle entry: {e}"))
             })?;
             match &entry.slot {
                 BundleSlotV1::MlsStateCore => staged_core = Some(staged_path),

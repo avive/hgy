@@ -16,7 +16,7 @@ use super::burned_spool::{burned_watch_spool_lock_path, burned_watch_spool_path}
 use super::group_store::{
     RecognizedGroupStoreFile, canonical_device_id, classify_recognized_group_store_file,
 };
-use super::io::{apply_safe_secret_open_flags, sync_parent_dir};
+use super::io::apply_safe_secret_open_flags;
 use super::types::{
     BUNDLE_COMPRESSION_RAW, BUNDLE_FORMAT_VERSION_V1, BundleEntryV1, BundlePayloadV1,
     BundlePublicHeaderV1, BundleSlotV1, MAX_BUNDLE_ENTRIES, MAX_BUNDLE_FILE_BYTES, MlsStateError,
@@ -25,12 +25,13 @@ use crate::cli_app::{GlobalOpts, bad_input};
 use crate::client::CliError;
 use crate::hooks_state::{ensure_private_parent_dir_shared, normalize_origin_key};
 use crate::keystore::LocalKeystoreState;
+use crate::private_file::replace;
 use bba_crypto::{CryptoError, open_state_bundle, random_bytes, seal_state_bundle, sha384};
 use bba_proto::{CipherSuiteId, ErrorCode, IdKind, format_typed_id, parse_typed_id};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -592,53 +593,8 @@ pub(crate) fn atomic_write_0600_file(
             target.display()
         )));
     }
-    let tmp_name = format!(".{tmp_prefix}-{}.tmp", random_hex_16()?);
-    let tmp_path = parent.join(tmp_name);
-    let write_res = (|| -> Result<(), CliError> {
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            opts.mode(0o600);
-            apply_safe_secret_open_flags(&mut opts);
-        }
-        let mut f = opts.open(&tmp_path).map_err(|e| {
-            CliError::local(
-                ErrorCode::InternalError,
-                format!("create temp {label} {}: {e}", tmp_path.display()),
-            )
-        })?;
-        f.write_all(bytes).map_err(|e| {
-            CliError::local(
-                ErrorCode::InternalError,
-                format!("write temp {label} {}: {e}", tmp_path.display()),
-            )
-        })?;
-        f.sync_all().map_err(|e| {
-            CliError::local(
-                ErrorCode::InternalError,
-                format!("fsync temp {label} {}: {e}", tmp_path.display()),
-            )
-        })?;
-        drop(f);
-        std::fs::rename(&tmp_path, target).map_err(|e| {
-            CliError::local(
-                ErrorCode::InternalError,
-                format!(
-                    "rename {label} {} -> {}: {e}",
-                    tmp_path.display(),
-                    target.display()
-                ),
-            )
-        })?;
-        sync_parent_dir(parent)?;
-        Ok(())
-    })();
-    if write_res.is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
-    }
-    write_res
+    replace(target, &format!(".{tmp_prefix}-"), bytes)
+        .map_err(|e| CliError::local(ErrorCode::InternalError, format!("save {label}: {e}")))
 }
 
 pub(crate) fn companion_slot_specs(
