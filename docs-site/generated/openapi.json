@@ -37310,9 +37310,7 @@
           "inbox"
         ],
         "x-bba-auth": "bearer",
-        "x-bba-cli": [
-          "hgy watch"
-        ],
+        "x-bba-cli": [],
         "x-bba-envelope-protocol-versions": [],
         "x-bba-errors": [
           "INVALID_INPUT",

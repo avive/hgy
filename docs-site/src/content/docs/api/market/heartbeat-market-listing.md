@@ -14,7 +14,7 @@ source: generated
 
 Confirm the listing is still available.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 1 · **CLI:** [`hgy market heartbeat`](/cli/market/heartbeat/) (release 0.1.6 or later), [`hgy watch`](/cli/watch/) (release 0.1.12 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 1 · **CLI:** [`hgy market heartbeat`](/cli/market/heartbeat/) (release 0.1.6 or later), [`hgy watch`](/cli/watch/) (release 0.1.6 or later)
 
 ## Request
 

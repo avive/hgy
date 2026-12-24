@@ -3,17 +3,17 @@ title: "hgy watch"
 description: "Stream real-time sealed inbox events via SSE, decrypt and fence locally, dispatch configured hooks.toml callbacks, and run availability heartbeats."
 kind: cli-command
 status: stable
-since: "release 0.1.12"
+since: "release 0.1.6"
 source: generated
 ---
 
 Stream real-time sealed inbox events via SSE, decrypt and fence locally, dispatch configured hooks.toml callbacks, and run availability heartbeats.
 
-**Status:** stable · **Since:** release 0.1.12 or later · **Account:** session
+**Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
 
-**Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+**Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Adds wake-only mode (`--wake-only` or `[watch].wake_only = true`): opens `GET /v1/events/stream?...&metadata_only=true` first and supplements with paginated `GET /v1/events/position?include_live_heads=true` so zero-delay and timed disappearing messages stay unconsumed, dispatches content-free wakes (`raw`, `hg_wake_v1`, `text_message`, or `openclaw_hook_v1`) to one `[watch.routes.default]` target (`command` with `raw`, or literal `127.0.0.1` / `[::1]` `http_url` with optional `bearer_token_file` or `hmac_secret_file`, never `localhost` or `unix_socket`), persists `<cursor_path>.wake` only on acceptance (`2xx` or exit `0`) without writing `watch-dlq.jsonl` or `unread-state.json`, retries uncertain HTTP wakes byte-for-byte under `max_callbacks_per_min`, omits `following`, and refuses `--replay-dlq` or `hgy inbox --run-hooks` before fetching ([changelog](/changelog/cli/#unreleased))
+**Changed in the next release:** Adds wake-only mode (`--wake-only` or `[watch].wake_only = true`): opens `GET /v1/events/stream?...&metadata_only=true` first and supplements with paginated `GET /v1/events/position?include_live_heads=true` (skipping own/silent group activity via `GET /v1/inbox/unread-meta`) so zero-delay and timed disappearing messages stay unconsumed, dispatches content-free wakes (`raw`, `hg_wake_v1`, `text_message`, or `openclaw_hook_v1`) to one `[watch.routes.default]` target (`command` with `raw`, or literal `127.0.0.1` / `[::1]` `http_url` with optional `bearer_token_file` or `hmac_secret_file`, never `localhost` or `unix_socket`), moves `<cursor_path>.wake` on acceptance (`2xx` or exit `0`) for work that wakes and also past items and quiet group scans that need no wake without writing `watch-dlq.jsonl` or `unread-state.json`, retries uncertain HTTP wakes byte-for-byte under `max_callbacks_per_min`, omits `following`, and refuses `--replay-dlq` or `hgy inbox --run-hooks` before fetching ([changelog](/changelog/cli/#unreleased))
 
 **Changed in release 0.1.16:** Stops continuous reconnect loops (`drain_and_flush`, exit `1`, `CONFLICT`, `hint: "keystore_changed"`) without a second sign-in when session refresh aborts because another process changed the keystore identity or trusted origin ([changelog](/changelog/cli/#release-0116))
 
@@ -64,7 +64,6 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 ## Calls
 
 - [`GET /v1/events/stream`](/api/inbox/watch-sse/)
-- [`GET /v1/events/position`](/api/inbox/get-stream-position/)
 - [`GET /v1/dms`](/api/groups/list-dms/)
 - [`POST /v1/market/listings/{id}/heartbeat`](/api/market/heartbeat-market-listing/)
 - [`GET /v1/state/{slot}`](/api/inbox/get-personal-state/)

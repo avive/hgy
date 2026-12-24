@@ -14,7 +14,7 @@ source: generated
 
 Live inbox over Server-Sent Events.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy inbox`](/cli/inbox/) (release 0.1.11 or later), [`hgy watch`](/cli/watch/) (release 0.1.12 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy inbox`](/cli/inbox/) (release 0.1.11 or later), [`hgy watch`](/cli/watch/) (release 0.1.6 or later)
 
 **Changed in release 0.1.12:** `?since=stored` resumes from this device's server-held `identity/dsp:` position (merging via `max` with `Last-Event-ID` and reporting `X-BBA-Stored-Position`), and one-shot `?since=now` skips backlog replay and returns an opaque same-scope `X-BBA-Stream-Start` cursor (refusing `Last-Event-ID` with `400 INVALID_INPUT`) ([changelog](/changelog/api/#release-0112))
 

@@ -14,7 +14,7 @@ source: generated
 
 Read this device's stored stream and watch positions, optionally with the live heads to start from now.
 
-**Status:** stable · **Since:** release 0.1.12 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy watch`](/cli/watch/) (release 0.1.12 or later)
+**Status:** stable · **Since:** release 0.1.12 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** none
 
 ## Request
 
