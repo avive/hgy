@@ -30,6 +30,7 @@ mod sign_request_fills_the_envelope_and_every_signature;
 mod signing_hubs_canonical_bytes;
 mod signing_primitives_canonical_bytes;
 mod signup_verify_confirmed_v2_signing;
+mod the_release_and_backup_layouts_have_fixed_bytes;
 mod tls_ca_file_certificate_count_cap;
 mod tls_ca_file_real_system_bundle_loads_whole;
 mod tls_ca_file_size_cap_at_one_mib;
