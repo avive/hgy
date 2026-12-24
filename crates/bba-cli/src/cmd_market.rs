@@ -20,10 +20,9 @@ use crate::{
 };
 use bba_crypto::{
     MarketListingContext, PROTOCOL_VERSION, PqHpkeBox, RfqContext, RfqQuoteContext,
-    SavedSearchCreateV2SignInput, SignedActionContext, canonical_bounty_action_bytes,
-    canonical_bounty_contest_v2_bytes, canonical_inner_market_payload_bytes,
-    canonical_saved_search_create_v2_bytes, canonical_saved_search_delete_v2_bytes, geo_deg_to_e6,
-    id_hash32, random_bytes,
+    SavedSearchContext, SignedActionContext, SigningAgent, canonical_bounty_action_bytes,
+    canonical_bounty_contest_v2_bytes, canonical_inner_market_payload_bytes, id_hash32,
+    random_bytes,
 };
 use bba_proto::{
     AgentExportPageDto, BountyComplaintDto, BountyComplaintResponseDto, BountySurface,
@@ -2107,39 +2106,8 @@ pub async fn cmd_saved_search(
                 .ok_or_else(|| bad_input("keystore has no registered agent_id"))?;
             let agent_id_raw = parse_typed_id(IdKind::Agent, agent_id_str)
                 .map_err(|e| bad_input(format!("invalid keystore agent_id: {e}")))?;
-            let ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis() as u64)
-                .unwrap_or(0);
-            let client_nonce = random_bytes::<16>()
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-            let sign_bytes =
-                canonical_saved_search_create_v2_bytes(&SavedSearchCreateV2SignInput {
-                    suite: CipherSuiteId::MlDsa87,
-                    agent_id: agent_id_raw,
-                    section,
-                    keyword: &clean_keyword,
-                    max_price_cents,
-                    remote,
-                    country: clean_country.as_deref(),
-                    region: clean_region.as_deref(),
-                    city: clean_city.as_deref(),
-                    neighborhood: clean_neighborhood.as_deref(),
-                    lat_e6: lat.map(geo_deg_to_e6),
-                    lon_e6: lon.map(geo_deg_to_e6),
-                    radius_km,
-                    signed_at_ms: ts,
-                    client_nonce: &client_nonce,
-                });
-            let sig = ks
-                .device_signer()
-                .map_err(keystore_err)?
-                .sign_bytes(&sign_bytes)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
             let client = BbaHttpClient::from_opts(opts);
-            let req = CreateSavedSearchDto {
-                protocol_version: Some(WIRE_PROTOCOL_VERSION_V2),
-                signature_suite: Some(CipherSuiteId::MlDsa87),
+            let mut req = CreateSavedSearchDto {
                 section,
                 keyword: clean_keyword,
                 max_price_cents,
@@ -2151,10 +2119,15 @@ pub async fn cmd_saved_search(
                 lat,
                 lon,
                 radius_km,
-                signed_at_ms: Some(ts),
-                client_nonce_b64: Some(b64_encode(&client_nonce)),
-                signature_b64: Some(b64_encode(&sig)),
+                ..Default::default()
             };
+            sign_request_with_device(
+                &ks,
+                &mut req,
+                &SigningAgent {
+                    agent_id: agent_id_raw,
+                },
+            )?;
             let view: SavedSearchViewDto = client
                 .authed_post_json(
                     "/v1/saved-searches",
@@ -2206,31 +2179,15 @@ pub async fn cmd_saved_search(
                 .ok_or_else(|| bad_input("keystore has no registered agent_id"))?;
             let agent_id_raw = parse_typed_id(IdKind::Agent, agent_id_str)
                 .map_err(|e| bad_input(format!("invalid keystore agent_id: {e}")))?;
-            let ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis() as u64)
-                .unwrap_or(0);
-            let client_nonce = random_bytes::<16>()
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-            let sign_bytes = canonical_saved_search_delete_v2_bytes(
-                CipherSuiteId::MlDsa87,
-                agent_id_raw,
-                rule_id_raw,
-                ts,
-                &client_nonce,
-            );
-            let sig = ks
-                .device_signer()
-                .map_err(keystore_err)?
-                .sign_bytes(&sign_bytes)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-            let req = DeleteSavedSearchRequestDto {
-                protocol_version: WIRE_PROTOCOL_VERSION_V2,
-                signature_suite: CipherSuiteId::MlDsa87,
-                signed_at_ms: ts,
-                client_nonce_b64: b64_encode(&client_nonce),
-                signature_b64: b64_encode(&sig),
-            };
+            let mut req = DeleteSavedSearchRequestDto::default();
+            sign_request_with_device(
+                &ks,
+                &mut req,
+                &SavedSearchContext {
+                    agent_id: agent_id_raw,
+                    rule_id: rule_id_raw,
+                },
+            )?;
             let client = BbaHttpClient::from_opts(opts);
             let resp: Value = client
                 .authed_post_json(

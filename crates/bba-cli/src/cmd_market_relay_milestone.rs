@@ -17,27 +17,20 @@ use crate::cmd_market_relay::{
     post_listing_relay_once, seal_verified_listing_relay_payload, select_recipient_device,
 };
 use crate::cmd_social::screen_outbound_arg;
-use crate::hooks_runtime::{enforce_pre_send_hook, now_unix_ms};
+use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::keystore::load_keystore;
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
-    next_str, parse_arg_err, require_passphrase,
+    next_str, parse_arg_err, require_passphrase, sign_request_with_device,
 };
-use bba_crypto::{
-    canonical_market_relay_v2_with_share_bytes, canonical_milestone_commitment, random_bytes,
-};
+use bba_crypto::{MarketRelayContext, canonical_milestone_commitment, random_bytes};
 use bba_proto::{
-    AgentDeviceKeysDto, BountySurface, BountyViewDto, CipherSuiteId, ErrorCode, IdKind,
-    MarketListingViewDto, MarketRelayMessageDto, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode,
-    format_typed_id, parse_typed_id,
+    AgentDeviceKeysDto, BountySurface, BountyViewDto, ErrorCode, IdKind, MarketListingViewDto,
+    MarketRelayMessageDto, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
 use lexopt::prelude::*;
 use serde_json::{Value, json};
-
-fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
-    random_bytes::<16>().map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
-}
 
 enum CommitmentInput {
     ExplicitSha384([u8; 48]),
@@ -328,30 +321,7 @@ pub(crate) async fn cmd_market_relay_milestone(
         &clean_body,
     )?;
 
-    let signed_at_ms = now_unix_ms();
-    let client_nonce = fresh_v2_nonce()?;
-    let outer_sign = canonical_market_relay_v2_with_share_bytes(
-        CipherSuiteId::MlDsa87,
-        listing_raw,
-        chosen_device.hpke_suite,
-        &enc,
-        &ct,
-        silent,
-        true,
-        Some(&commit_sha384),
-        expected_share,
-        signed_at_ms,
-        &client_nonce,
-    );
-    let outer_sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&outer_sign)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = MarketRelayMessageDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = MarketRelayMessageDto {
         cipher_suite: chosen_device.hpke_suite,
         encapsulated_key_b64: b64_encode(&enc),
         ciphertext_b64: b64_encode(&ct),
@@ -359,11 +329,15 @@ pub(crate) async fn cmd_market_relay_milestone(
         milestone_submitted: true,
         deliverable_commit_sha384_b64: Some(commit_b64.clone()),
         expected_share_cents: Some(expected_share),
-        signed_at_ms: Some(signed_at_ms),
-        client_nonce_b64: Some(b64_encode(&client_nonce)),
-        author_signature_b64: b64_encode(&outer_sig),
         ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &MarketRelayContext {
+            listing_id: listing_raw,
+        },
+    )?;
 
     let resp = match post_listing_relay_once(
         &client,

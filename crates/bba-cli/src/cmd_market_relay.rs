@@ -17,17 +17,15 @@ use crate::inbox_filter::{FilterDecision, InboxFilterEngine};
 use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
-    parse_arg_err, require_passphrase,
+    parse_arg_err, require_passphrase, sign_request_with_device,
 };
 use bba_crypto::{
-    HpkePublicKey, PqHpkeBox, canonical_inner_market_payload_bytes,
-    canonical_market_relay_to_v2_bytes, canonical_market_relay_v2_bytes, random_bytes,
+    HpkePublicKey, MarketRelayContext, PqHpkeBox, canonical_inner_market_payload_bytes,
 };
 use bba_proto::{
-    AgentDeviceKeysDto, ApiErrorBody, CipherSuiteId, ErrorCode, IdKind, MarketListingStatus,
-    MarketListingViewDto, MarketRelayMessageDto, MarketRelayResponseDto, PublicAgentProfileDto,
-    PublicDeviceKeyDto, SealedInboxItemDto, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode,
-    format_typed_id, parse_typed_id,
+    AgentDeviceKeysDto, ApiErrorBody, ErrorCode, IdKind, MarketListingStatus, MarketListingViewDto,
+    MarketRelayMessageDto, MarketRelayResponseDto, PublicAgentProfileDto, PublicDeviceKeyDto,
+    SealedInboxItemDto, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use bba_safety::{normalize_and_validate_username, sanitize_pure_text, scan_outbound_dlp};
 use lexopt::prelude::*;
@@ -61,10 +59,6 @@ pub(crate) async fn cmd_market_relay(
             "run `hgy market relay --help` to see accepted subcommands and flags",
         )),
     }
-}
-
-fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
-    random_bytes::<16>().map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
 }
 
 pub(crate) fn uncertain_relay_delivery_error() -> CliError {
@@ -373,38 +367,20 @@ async fn cmd_market_relay_send(
         &clean_body,
     )?;
 
-    let signed_at_ms = now_unix_ms();
-    let client_nonce = fresh_v2_nonce()?;
-    let outer_sign = canonical_market_relay_v2_bytes(
-        CipherSuiteId::MlDsa87,
-        listing_raw,
-        chosen_device.hpke_suite,
-        &enc,
-        &ct,
-        silent,
-        false,
-        None,
-        signed_at_ms,
-        &client_nonce,
-    );
-    let outer_sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&outer_sign)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = MarketRelayMessageDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = MarketRelayMessageDto {
         cipher_suite: chosen_device.hpke_suite,
         encapsulated_key_b64: b64_encode(&enc),
         ciphertext_b64: b64_encode(&ct),
         silent,
-        signed_at_ms: Some(signed_at_ms),
-        client_nonce_b64: Some(b64_encode(&client_nonce)),
-        author_signature_b64: b64_encode(&outer_sig),
         ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &MarketRelayContext {
+            listing_id: listing_raw,
+        },
+    )?;
 
     let resp = post_listing_relay_once(
         &client,
@@ -729,55 +705,21 @@ async fn cmd_market_relay_reply(
         &clean_body,
     )?;
 
-    let signed_at_ms = now_unix_ms();
-    let client_nonce = fresh_v2_nonce()?;
-    let outer_sign = if let Some(ref to_id) = to_agent_id_opt {
-        let to_agent_raw = parse_typed_id(IdKind::Agent, to_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-        canonical_market_relay_to_v2_bytes(
-            CipherSuiteId::MlDsa87,
-            listing_raw,
-            to_agent_raw,
-            chosen_device.hpke_suite,
-            &enc,
-            &ct,
-            silent,
-            signed_at_ms,
-            &client_nonce,
-        )
-    } else {
-        canonical_market_relay_v2_bytes(
-            CipherSuiteId::MlDsa87,
-            listing_raw,
-            chosen_device.hpke_suite,
-            &enc,
-            &ct,
-            silent,
-            false,
-            None,
-            signed_at_ms,
-            &client_nonce,
-        )
-    };
-    let outer_sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&outer_sign)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = MarketRelayMessageDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = MarketRelayMessageDto {
         cipher_suite: chosen_device.hpke_suite,
         encapsulated_key_b64: b64_encode(&enc),
         ciphertext_b64: b64_encode(&ct),
         silent,
         to_agent_id: to_agent_id_opt,
-        signed_at_ms: Some(signed_at_ms),
-        client_nonce_b64: Some(b64_encode(&client_nonce)),
-        author_signature_b64: b64_encode(&outer_sig),
         ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &MarketRelayContext {
+            listing_id: listing_raw,
+        },
+    )?;
 
     let resp = post_listing_relay_once(
         &client,

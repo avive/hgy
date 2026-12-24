@@ -17,12 +17,9 @@ use crate::cmd_social::{
 use crate::keystore::load_keystore;
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
-    keystore_err, next_str, parse_arg_err, require_passphrase,
+    keystore_err, next_str, parse_arg_err, require_passphrase, sign_request_with_device,
 };
-use bba_crypto::{
-    MarketFlagV2SignInput, canonical_market_flag_v2_bytes, canonical_market_rating_v2_bytes,
-    canonical_v2_envelope_bytes, random_bytes,
-};
+use bba_crypto::{MarketListingContext, canonical_v2_envelope_bytes, random_bytes};
 use bba_proto::{
     AgentRatingsResponseDto, CipherSuiteId, CreateDealRatingRequestDto, DealRatingOutcome,
     DealRatingViewDto, ErrorCode, IdKind, MAX_FLAG_REASON_CLEAN_BYTES, MAX_FLAG_REASON_RAW_BYTES,
@@ -150,35 +147,21 @@ pub(crate) async fn cmd_market_flag(
         .ok_or_else(|| CliError::local(ErrorCode::Unauthorized, "keystore is not signed up"))?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
         .map_err(|_| bad_input("invalid agent_id in keystore"))?;
-    let ts = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_market_flag_v2_bytes(&MarketFlagV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
-        listing_id: listing_raw,
-        kind,
-        reason: clean_reason.as_deref(),
-        reporter_consented_disclosure: consent_disclosure,
-        disclosed_relay_body: clean_relay_body.as_deref(),
-        signed_at_ms: ts,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let body = MarketFlagRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut body = MarketFlagRequestDto {
         kind,
         reason: clean_reason,
         reporter_consented_disclosure: consent_disclosure,
         disclosed_relay_body: clean_relay_body,
-        signed_at_ms: ts,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut body,
+        &MarketListingContext {
+            agent_id: agent_raw,
+            listing_id: listing_raw,
+        },
+    )?;
     let client = BbaHttpClient::from_opts(opts);
     let resp: MarketFlagResponseDto = client
         .authed_post_json(
@@ -294,7 +277,7 @@ pub(crate) async fn cmd_market_rate(
     }
 
     let client = BbaHttpClient::from_opts(opts);
-    let (ratee_raw_id, ratee_canonical) = resolve_target_agent_id(&client, &ratee_raw_arg).await?;
+    let (_, ratee_canonical) = resolve_target_agent_id(&client, &ratee_raw_arg).await?;
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
@@ -304,33 +287,20 @@ pub(crate) async fn cmd_market_rate(
         .ok_or_else(|| CliError::local(ErrorCode::Unauthorized, "keystore is not signed up"))?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
         .map_err(|_| bad_input("invalid agent_id in keystore"))?;
-    let ts = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_market_rating_v2_bytes(
-        CipherSuiteId::MlDsa87,
-        agent_raw,
-        listing_raw,
-        ratee_raw_id,
-        outcome,
-        clean_note.as_deref(),
-        ts,
-        &nonce,
-    );
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let body = CreateDealRatingRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut body = CreateDealRatingRequestDto {
         ratee_agent_id: ratee_canonical,
         outcome,
         note: clean_note,
-        signed_at_ms: ts,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut body,
+        &MarketListingContext {
+            agent_id: agent_raw,
+            listing_id: listing_raw,
+        },
+    )?;
     let view: DealRatingViewDto = client
         .authed_post_json(
             &format!("/v1/market/listings/{}/ratings", percent_encode(&mkt_id)),

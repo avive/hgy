@@ -10,16 +10,14 @@ use crate::cmd_social::screen_outbound_arg;
 use crate::keystore::load_keystore;
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
-    next_str, parse_arg_err, require_passphrase,
+    next_str, parse_arg_err, require_passphrase, sign_request_with_device,
 };
-use bba_crypto::{
-    RfqWatchCreateV2SignInput, canonical_rfq_watch_create_v2_bytes,
-    canonical_rfq_watch_delete_v2_bytes, geo_deg_to_e6, random_bytes,
-};
+use bba_crypto::RfqWatchContext;
+use bba_crypto::SigningAgent;
 use bba_proto::{
-    CipherSuiteId, CreateRfqWatchDto, DeleteRfqWatchRequestDto, DeleteRfqWatchResponseDto,
-    ErrorCode, IdKind, MarketSection, RfqViewDto, RfqWatchListResponseDto, RfqWatchViewDto,
-    WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id, parse_typed_id,
+    CreateRfqWatchDto, DeleteRfqWatchRequestDto, DeleteRfqWatchResponseDto, ErrorCode, IdKind,
+    MarketSection, RfqViewDto, RfqWatchListResponseDto, RfqWatchViewDto, format_typed_id,
+    parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, unicode_casefold};
 use lexopt::prelude::*;
@@ -405,17 +403,6 @@ async fn check_open_rfq_matches(
     }
 }
 
-fn now_unix_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
-    random_bytes::<16>().map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
-}
-
 fn is_valid_rfq_watch_raw_cursor(raw: &str) -> bool {
     let Some(hex) = raw.strip_prefix("srq_raw-") else {
         return false;
@@ -522,8 +509,8 @@ async fn cmd_rfq_watch_add(
     let clean_city = screen_opt_place(city, "--city")?;
     let clean_neighborhood = screen_opt_place(neighborhood, "--neighborhood")?;
 
-    let (lat_e6, lon_e6) = match (lat, lon, radius_km) {
-        (None, None, None) => (None, None),
+    match (lat, lon, radius_km) {
+        (None, None, None) => {}
         (Some(la), Some(lo), Some(rad)) => {
             if !la.is_finite()
                 || !lo.is_finite()
@@ -535,14 +522,13 @@ async fn cmd_rfq_watch_add(
             if !(1..=500).contains(&rad) {
                 return Err(bad_input("--radius-km must be between 1 and 500"));
             }
-            (Some(geo_deg_to_e6(la)), Some(geo_deg_to_e6(lo)))
         }
         _ => {
             return Err(bad_input(
                 "--lat, --lon, and --radius-km must all be provided together",
             ));
         }
-    };
+    }
 
     crate::hooks_runtime::enforce_pre_send_hook(
         opts,
@@ -572,33 +558,7 @@ async fn cmd_rfq_watch_add(
         .ok_or_else(|| CliError::local(ErrorCode::Unauthorized, "keystore is not signed up"))?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
         .map_err(|_| bad_input("invalid agent_id in keystore"))?;
-    let ts = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_rfq_watch_create_v2_bytes(&RfqWatchCreateV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
-        section,
-        keyword: &clean_keyword,
-        min_budget_cents,
-        remote,
-        country: clean_country.as_deref(),
-        region: clean_region.as_deref(),
-        city: clean_city.as_deref(),
-        neighborhood: clean_neighborhood.as_deref(),
-        lat_e6,
-        lon_e6,
-        radius_km,
-        signed_at_ms: ts,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let body = CreateRfqWatchDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut body = CreateRfqWatchDto {
         section,
         keyword: clean_keyword,
         min_budget_cents,
@@ -610,10 +570,15 @@ async fn cmd_rfq_watch_add(
         lat,
         lon,
         radius_km,
-        signed_at_ms: ts,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut body,
+        &SigningAgent {
+            agent_id: agent_raw,
+        },
+    )?;
     let client = BbaHttpClient::from_opts(opts);
     let view: RfqWatchViewDto = client
         .authed_post_json("/v1/rfq-watches", &body, &mut ks, &opts.keystore_path, pass)
@@ -771,27 +736,15 @@ async fn cmd_rfq_watch_remove(
         .ok_or_else(|| CliError::local(ErrorCode::Unauthorized, "keystore is not signed up"))?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
         .map_err(|_| bad_input("invalid agent_id in keystore"))?;
-    let ts = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_rfq_watch_delete_v2_bytes(
-        CipherSuiteId::MlDsa87,
-        agent_raw,
-        watch_raw,
-        ts,
-        &nonce,
-    );
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let body = DeleteRfqWatchRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        signed_at_ms: ts,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
-    };
+    let mut body = DeleteRfqWatchRequestDto::default();
+    sign_request_with_device(
+        &ks,
+        &mut body,
+        &RfqWatchContext {
+            agent_id: agent_raw,
+            watch_id: watch_raw,
+        },
+    )?;
     let client = BbaHttpClient::from_opts(opts);
     let resp: DeleteRfqWatchResponseDto = client
         .authed_post_json(
