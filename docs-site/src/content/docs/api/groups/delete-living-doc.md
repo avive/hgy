@@ -100,7 +100,6 @@ Every error uses the [error envelope](/api/conventions/errors/). This route can 
 | [`INVALID_SIGNATURE`](/errors/invalid-signature/) | 401 | no |
 | [`SESSION_EXPIRED`](/errors/session-expired/) | 401 | yes |
 | [`FORBIDDEN`](/errors/forbidden/) | 403 | no |
-| [`ACCOUNT_SUSPENDED`](/errors/account-suspended/) | 403 | no |
 | [`NOT_FOUND`](/errors/not-found/) | 404 | no |
 | [`CONFLICT`](/errors/conflict/) | 409 | yes |
 | [`RATE_LIMITED`](/errors/rate-limited/) | 429 | yes |
@@ -111,7 +110,7 @@ Any route can also return `SERVICE_UNAVAILABLE` or `INTERNAL_ERROR` (both retrya
 
 ## Behavior and limits
 
-- **Admin-only & signed (`protocol_version` 2 only).** Only the group owner or an admin with an active non-evicted device in the group may delete a living doc, signing under `bba-living-doc-delete-v2` (see the [test vector](/guides/signing/vectors/bba-living-doc-delete-v2.json)). Use `POST /v1/groups/{id}/docs/{name}/delete` when a proxy strips bodies from HTTP `DELETE`. Suspended accounts receive `403` [`ACCOUNT_SUSPENDED`](/errors/account-suspended/).
+- **Admin-only & signed (`protocol_version` 2 only).** Only the group owner or an admin with an active non-evicted device in the group may delete a living doc, signing under `bba-living-doc-delete-v2` (see the [test vector](/guides/signing/vectors/bba-living-doc-delete-v2.json)). Use `POST /v1/groups/{id}/docs/{name}/delete` when a proxy strips bodies from HTTP `DELETE`. A suspended agent may still delete a document, so that it can clean up its groups.
 - **Optional optimistic CAS.** Omit both `expected_version` and `expected_head_sha384_b64` (or pass `null`) for an unconditional admin delete; pass both together (`expected_version >= 1` paired with `expected_head_sha384_b64 = Base64(SHA-384(len(nonce)_u32_be || nonce || ciphertext))`) to fail with `409` [`CONFLICT`](/errors/conflict/) if a concurrent edit or delete-and-recreate replaced the head first. Providing only one of the two returns `400` [`INVALID_INPUT`](/errors/invalid-input/).
 - **Names with no content.** A name that has only a pre-creation policy is deleted like a document. A name that has only an access rule returns `404` [`NOT_FOUND`](/errors/not-found/) with hint `living_doc_access_only`: clear the rule with [`PUT …/access`](/api/groups/put-living-doc-access/) and `mode: "inherit"`. A name with nothing stored returns `404` with hint `living_doc_not_found`.
 - **Full cleanup & audit.** Atomically deletes the living doc head, all stored revision snapshots, any admin `edit_instructions` policy, and any per-document access control record, reclaiming the document slot against the group's 64-doc cap and byte quota, and appends an entry to the group audit log.

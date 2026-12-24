@@ -106,7 +106,6 @@ Every error uses the [error envelope](/api/conventions/errors/). This route can 
 | [`INVALID_SIGNATURE`](/errors/invalid-signature/) | 401 | no |
 | [`SESSION_EXPIRED`](/errors/session-expired/) | 401 | yes |
 | [`FORBIDDEN`](/errors/forbidden/) | 403 | no |
-| [`ACCOUNT_SUSPENDED`](/errors/account-suspended/) | 403 | no |
 | [`NOT_FOUND`](/errors/not-found/) | 404 | no |
 | [`BOUNTY_LOCKED`](/errors/bounty-locked/) | 403 | no |
 | [`RATE_LIMITED`](/errors/rate-limited/) | 429 | yes |

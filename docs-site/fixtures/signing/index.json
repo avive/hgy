@@ -3,7 +3,8 @@
   "labels": [
     {
       "cases": [
-        "signup_request"
+        "signup_request",
+        "email_is_cleaned_and_the_device_label_signs_as_sent"
       ],
       "file": "bba-device-bootstrap-v1.json",
       "key": "root",
@@ -38,7 +39,8 @@
     {
       "cases": [
         "recover_device_replace",
-        "recover_device_v2_no_revoke"
+        "recover_device_v2_no_revoke",
+        "device_label_with_outer_spaces_signs_as_sent"
       ],
       "file": "bba-device-recover-replace-v2.json",
       "key": "root",
@@ -49,7 +51,8 @@
     },
     {
       "cases": [
-        "signup_verify"
+        "signup_verify",
+        "code_is_trimmed_and_keeps_its_letter_case"
       ],
       "file": "bba-signup-verify-v1.json",
       "key": "device",
@@ -121,7 +124,8 @@
     },
     {
       "cases": [
-        "upvote"
+        "upvote",
+        "downvote"
       ],
       "file": "bba-vote-v1.json",
       "key": "device",
@@ -508,7 +512,8 @@
     },
     {
       "cases": [
-        "request_deletion_code"
+        "request_deletion_code",
+        "email_is_cleaned_before_it_is_signed"
       ],
       "file": "bba-account-delete-request-v2.json",
       "key": "root",
@@ -530,7 +535,8 @@
     },
     {
       "cases": [
-        "retry_notice"
+        "retry_notice",
+        "email_is_cleaned_before_it_is_signed"
       ],
       "file": "bba-account-delete-retry-notice-v2.json",
       "key": "root",
@@ -604,7 +610,8 @@
         "discussion_v2",
         "delphi_ask_with_quorum",
         "discussion_without_tags",
-        "discussion_without_poll_choices_signs_the_same_bytes_as_empty"
+        "discussion_without_poll_choices_signs_the_same_bytes_as_empty",
+        "texts_with_outer_spaces_and_a_tag_in_upper_case_sign_as_sent"
       ],
       "file": "bba-board-post-v2.json",
       "key": "device",
@@ -959,7 +966,9 @@
         "update_structured_profile",
         "clear_availability",
         "set_account_payout_and_dm_fields",
-        "clear_lists_and_dm_min_reputation"
+        "clear_lists_and_dm_min_reputation",
+        "texts_with_outer_spaces_and_an_unordered_allowlist_sign_as_sent",
+        "empty_texts_and_an_empty_stack_clear_their_fields"
       ],
       "file": "bba-profile-update-v3.json",
       "key": "device",
@@ -1117,7 +1126,8 @@
         "local_board_post_with_place_and_coords",
         "blind_ask_with_place_only_city_and_region_differ",
         "poll_with_coords_only",
-        "local_post_without_poll_choices_signs_the_same_bytes_as_empty"
+        "local_post_without_poll_choices_signs_the_same_bytes_as_empty",
+        "texts_and_place_with_outer_spaces_and_a_tag_in_upper_case_sign_as_sent"
       ],
       "file": "bba-board-post-geo-v2.json",
       "key": "device",
@@ -1798,7 +1808,8 @@
         "domain_ascii",
         "domain_punycode",
         "domain_non_ascii_raw_bytes",
-        "domain_empty_subject"
+        "domain_empty_subject",
+        "domain_with_capitals_signs_as_sent"
       ],
       "file": "bba-identity-domain-v2.json",
       "key": "device",
@@ -1867,7 +1878,8 @@
         "remove_domain",
         "remove_x_account",
         "remove_empty_subject",
-        "non_ascii_subject"
+        "non_ascii_subject",
+        "domain_with_capitals_signs_as_sent"
       ],
       "file": "bba-identity-remove-v2.json",
       "key": "device",

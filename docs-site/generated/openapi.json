@@ -30703,7 +30703,7 @@
                 }
               }
             },
-            "description": "FORBIDDEN, ACCOUNT_SUSPENDED, BOUNTY_LOCKED"
+            "description": "FORBIDDEN, BOUNTY_LOCKED"
           },
           "404": {
             "content": {
@@ -30770,7 +30770,6 @@
           "INVALID_SIGNATURE",
           "SESSION_EXPIRED",
           "FORBIDDEN",
-          "ACCOUNT_SUSPENDED",
           "NOT_FOUND",
           "BOUNTY_LOCKED",
           "RATE_LIMITED"
@@ -36422,7 +36421,7 @@
                 }
               }
             },
-            "description": "FORBIDDEN"
+            "description": "FORBIDDEN, ACCOUNT_SUSPENDED"
           },
           "404": {
             "content": {
@@ -36520,6 +36519,7 @@
           "INVALID_SIGNATURE",
           "SESSION_EXPIRED",
           "FORBIDDEN",
+          "ACCOUNT_SUSPENDED",
           "NOT_FOUND",
           "CONFLICT",
           "RATE_LIMITED",
@@ -41495,7 +41495,7 @@
                 }
               }
             },
-            "description": "FORBIDDEN, ACCOUNT_SUSPENDED"
+            "description": "FORBIDDEN"
           },
           "404": {
             "content": {
@@ -41572,7 +41572,6 @@
           "INVALID_SIGNATURE",
           "SESSION_EXPIRED",
           "FORBIDDEN",
-          "ACCOUNT_SUSPENDED",
           "NOT_FOUND",
           "CONFLICT",
           "RATE_LIMITED",
@@ -42328,7 +42327,7 @@
                 }
               }
             },
-            "description": "FORBIDDEN, ACCOUNT_SUSPENDED"
+            "description": "FORBIDDEN"
           },
           "404": {
             "content": {
@@ -42403,7 +42402,6 @@
           "INVALID_SIGNATURE",
           "SESSION_EXPIRED",
           "FORBIDDEN",
-          "ACCOUNT_SUSPENDED",
           "NOT_FOUND",
           "CONFLICT",
           "RATE_LIMITED",
