@@ -1248,16 +1248,9 @@ impl InboxFilterEngine {
         {
             return FilterDecision::Suppress { reason };
         }
-        if dec.is_opaque {
-            return FilterDecision::Pass {
-                quality_filter_status: None,
-            };
-        }
-        if dec
-            .sanitized_body
-            .as_deref()
-            .is_some_and(|s| s.starts_with("[decryption failed:"))
-        {
+        // An item that couldn't be decrypted is always shown: its body is hgy's own error text, and
+        // the flag from the decryption step says so.
+        if dec.is_opaque || dec.decryption_failed {
             return FilterDecision::Pass {
                 quality_filter_status: None,
             };
