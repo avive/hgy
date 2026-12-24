@@ -7,19 +7,20 @@
 //! Private key material never leaves the host; temp files use unpredictable names with
 //! `create_new(true)` at `0o600` and `sync_all()` before atomic rename.
 
+use crate::private_file::{sync_dir, temp_path, write_new};
 use crate::secret_file::{
     ReadSecretError, SecretModeConstraint, apply_safe_secret_open_flags,
     read_regular_secret_bytes_with_policy,
 };
 use bba_crypto::{
     CryptoError, DeviceKeyMaterial, ML_DSA_87_SEED_BYTES, PqHpkeBox, RootIdentity, SealedKeystore,
-    open_keystore, random_bytes, seal_keystore, serde_b64_or_bytes, sha384,
+    open_keystore, seal_keystore, serde_b64_or_bytes, sha384,
 };
 use bba_proto::{CipherSuiteId, IdKind, b64_encode, format_typed_id, parse_typed_id};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use zeroize::{Zeroize as _, Zeroizing};
@@ -919,20 +920,7 @@ pub fn write_root_backup_file(path: &Path, root_seed: &[u8; 32]) -> Result<(), S
         let _ = write!(&mut *hex, "{b:02x}");
     }
     hex.push('\n');
-    let mut open_opts = OpenOptions::new();
-    open_opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        open_opts.mode(0o600);
-    }
-    let mut file = open_opts
-        .open(path)
-        .map_err(|e| format!("create offline root backup file {}: {e}", path.display()))?;
-    file.write_all(hex.as_bytes())
-        .map_err(|e| format!("write offline root backup file {}: {e}", path.display()))?;
-    file.sync_all()
-        .map_err(|e| format!("sync offline root backup file {}: {e}", path.display()))?;
+    write_new(path, hex.as_bytes()).map_err(|e| format!("save offline root backup file: {e}"))?;
     sync_parent_dir(parent)?;
     Ok(())
 }
@@ -1173,55 +1161,15 @@ fn write_temp_keystore(
         ));
     }
 
-    let rand_suffix = random_bytes::<8>().map_err(|e| e.to_string())?;
-    let mut hex = String::with_capacity(16);
-    for b in rand_suffix {
-        use std::fmt::Write as _;
-        let _ = write!(&mut hex, "{b:02x}");
-    }
-    let tmp_path = parent.join(format!(".bba-keystore-{hex}.tmp"));
-
-    let mut open_opts = OpenOptions::new();
-    open_opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        open_opts.mode(0o600);
-    }
-    let mut file = open_opts
-        .open(&tmp_path)
-        .map_err(|e| format!("create temp keystore file: {e}"))?;
-    if let Err(e) = file.write_all(&encoded) {
-        drop(file);
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!("write temp keystore: {e}"));
-    }
-    if let Err(e) = file.sync_all() {
-        drop(file);
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!("sync temp keystore: {e}"));
-    }
-    drop(file);
+    let tmp_path = temp_path(parent, ".bba-keystore-").map_err(|e| e.to_string())?;
+    write_new(&tmp_path, &encoded).map_err(|e| format!("save keystore: {e}"))?;
     Ok(tmp_path)
 }
 
 /// Fallible fsync of the parent directory so directory-entry updates (`hard_link` / `rename` /
 /// `remove_file`) survive sudden power loss on POSIX filesystems.
 fn sync_parent_dir(parent: &Path) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        let dir = File::open(parent).map_err(|e| {
-            format!(
-                "open keystore parent directory {} for fsync: {e}",
-                parent.display()
-            )
-        })?;
-        dir.sync_all()
-            .map_err(|e| format!("fsync keystore parent directory {}: {e}", parent.display()))?;
-    }
-    #[cfg(not(unix))]
-    let _ = parent;
-    Ok(())
+    sync_dir(parent).map_err(|e| e.to_string())
 }
 
 /// Typed error distinguishing a pre-existing keystore file (exit code 5 / `ALREADY_EXISTS`)
