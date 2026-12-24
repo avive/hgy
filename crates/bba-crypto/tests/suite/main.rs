@@ -7,6 +7,7 @@ mod directory_visibility_v2_canonical_signing;
 mod inbox_markers_and_stream_position_v2_signing;
 mod living_doc_delete_v2_canonical_signing;
 mod market_relay_to_v2_canonical_signing;
+mod milestone_commitment_has_fixed_bytes;
 mod ml_dsa_87_signatures_device_certs_and_keystore;
 mod mls_app_payload_v1_pq_mls_roundtrip;
 mod mls_refusals_are_typed_errors;

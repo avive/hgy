@@ -1287,7 +1287,8 @@ pub struct StoredMlsCommit {
     pub created_at_ms: u64,
     pub commit_ciphertext: Vec<u8>,
     pub author_signature: SignedEnvelope,
-    /// Post-commit device leaf count signed in v2 outer commit envelopes.
+    /// The device leaf count after the commit, as the committer declared it. No signature covers
+    /// it: the commit layouts leave it out, and the server counts the leaves itself.
     #[serde(default)]
     pub new_active_device_leaves: u32,
     /// Added member agent IDs signed in v2 outer commit envelopes.
