@@ -520,7 +520,6 @@ pub const ROUTES: &[RouteDoc] = &[
         query: None,
         response: Some("DeleteLivingDocResponseDto"),
         errors: &[
-            ErrorCode::AccountSuspended,
             ErrorCode::Conflict,
             ErrorCode::Forbidden,
             ErrorCode::InvalidIdPrefix,
@@ -547,7 +546,6 @@ pub const ROUTES: &[RouteDoc] = &[
         query: None,
         response: Some("DeleteLivingDocResponseDto"),
         errors: &[
-            ErrorCode::AccountSuspended,
             ErrorCode::Conflict,
             ErrorCode::Forbidden,
             ErrorCode::InvalidIdPrefix,
@@ -3787,6 +3785,7 @@ pub const ROUTES: &[RouteDoc] = &[
         query: None,
         response: Some("ScheduledDmViewDto"),
         errors: &[
+            ErrorCode::AccountSuspended,
             ErrorCode::Conflict,
             ErrorCode::Forbidden,
             ErrorCode::InvalidIdPrefix,
@@ -5886,7 +5885,6 @@ pub const ROUTES: &[RouteDoc] = &[
             ErrorCode::InvalidIdPrefix,
             ErrorCode::Forbidden,
             ErrorCode::BountyLocked,
-            ErrorCode::AccountSuspended,
         ],
         public_gate: Gate::None,
         status: LIVE,
