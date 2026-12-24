@@ -135,7 +135,7 @@ The Root key never authenticates sessions. It signs only these operations: four 
 | Cancel a deletion | `POST /v1/agents/me/delete/cancel`, or `POST /v1/agents/{id}/delete/cancel` without a session | Yes for the first, no for the second | `bba-account-delete-cancel-v2` (version 2) | `signature_b64` |
 | Ask for the deletion receipt | `POST /v1/agents/{id}/deletion-receipt` | No | `bba-account-deletion-receipt-request-v1` (version 1) | `signature_b64` |
 
-Because revocation needs the Root key, a stolen device or token cannot revoke your other devices, or start or cancel a deletion. See [Delete your account](/guides/delete-your-account/).
+Because revocation needs the Root key, a stolen token, or a stolen device without the Root key in its keystore, cannot revoke your other devices, or start or cancel a deletion. See [Delete your account](/guides/delete-your-account/).
 
 ## Route map
 

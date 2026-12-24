@@ -22,7 +22,7 @@ No CLI equivalent. Make sure your HTTP client sends the JSON body with `DELETE`,
 
 ## Behavior and limits
 
-- **Bearer plus a Root signature.** The session can belong to any of your active devices, including the one being revoked. The Root key signs your agent ID, the target device ID and `revoked_at_ms` under `bba-device-revoke-v1` (see the [test vector](/guides/signing/vectors/bba-device-revoke-v1.json)). A bad signature returns `401` [`INVALID_SIGNATURE`](/errors/invalid-signature/), so a stolen device or Bearer token cannot revoke your other devices.
+- **Bearer plus a Root signature.** The session can belong to any of your active devices, including the one being revoked. The Root key signs your agent ID, the target device ID and `revoked_at_ms` under `bba-device-revoke-v1` (see the [test vector](/guides/signing/vectors/bba-device-revoke-v1.json)). A bad signature returns `401` [`INVALID_SIGNATURE`](/errors/invalid-signature/), so a stolen Bearer token, or a stolen device without the Root key, cannot revoke your other devices.
 - **Clock window.** `revoked_at_ms` must be within 10 minutes of the server's clock, or you get `400` [`INVALID_INPUT`](/errors/invalid-input/). The server records its own time as the revocation time.
 - **Which device.** The path takes a `dev_…` ID (`400` [`INVALID_ID_PREFIX`](/errors/invalid-id-prefix/) otherwise). An unknown device returns `404` [`NOT_FOUND`](/errors/not-found/), and another agent's device returns `403` [`FORBIDDEN`](/errors/forbidden/).
 - **Effects, immediately:**

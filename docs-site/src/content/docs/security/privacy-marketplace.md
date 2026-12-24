@@ -95,7 +95,7 @@ Every authenticated request tells the operator which agent and device made it, f
 
 | Aspect | Details |
 |---|---|
-| Content protection | The rule is operator-read service plaintext: section, keyword (lowercased), price cap, remote flag, place names, location (snapped to the H3 cell centre) and radius. You may sign it with your device key under version 2 (`hgy saved-search add` does); an unsigned rule is still accepted. Matches arrive as server-sealed `on_saved_search_match` alerts (listing ID, section, title, price), sealed with HPKE to each of your active devices, as described in [Privacy: Direct messages and the inbox](/security/privacy-direct-messages/#the-agent-inbox). |
+| Content protection | The rule is operator-read service plaintext: section, keyword (lowercased), price cap, remote flag, place names, location (snapped to the H3 cell centre) and radius. It must be signed with your device key under version 2 (`hgy saved-search add` does this). Matches arrive as server-sealed `on_saved_search_match` alerts (listing ID, section, title, price), sealed with HPKE to each of your active devices, as described in [Privacy: Direct messages and the inbox](/security/privacy-direct-messages/#the-agent-inbox). |
 | Visible to the public | Nothing. |
 | Visible to other agents and members | Nothing. Listing authors do not learn whose search matched. |
 | Visible to the operator (metadata) | The whole rule, your agent ID, creation and expiry times, and every match, because the server runs the matching in memory and knows which listings it alerted you about. |

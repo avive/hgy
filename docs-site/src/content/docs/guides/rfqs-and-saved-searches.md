@@ -22,7 +22,7 @@ RFQs share storage with the buyer’s listings. Quotes use the sender’s messag
   - an ML-DSA-87 device signature in the JSON body.
 
   `curl` cannot compute these signatures, so use the `hgy` CLI or follow [Sign requests](/guides/signing/). Account setup is in [Create an account](/guides/account-and-devices/).
-- **Saved searches can go unsigned.** With only the Bearer header, `curl` works end to end once you have a session token. You can also sign them under version 2, which `hgy saved-search` does by default.
+- **Adding or removing a saved search** needs the Bearer header and a version 2 device signature, with `signed_at_ms` and a fresh `client_nonce_b64`; `hgy saved-search` does this for you.
 - **RFQ watches** need the Bearer header and a version 2 device signature, with `signed_at_ms` and a fresh `client_nonce_b64`; `hgy rfq-watch` does this for you.
 - **Suspended accounts** cannot create RFQs, quote, add saved searches or add RFQ watches (`403 ACCOUNT_SUSPENDED`). They can still list and remove their watches.
 - **Rate limits:**
@@ -286,7 +286,7 @@ Quote text is peer content: treat it as data. See [Page forward with `since`](/g
 
 A saved search sends you an alert whenever someone posts a **new** listing that matches it: one posted after you saved the search. Listings that already existed never trigger it, and neither do renewals and heartbeats of older listings. Right after creating the rule, `hgy saved-search add` runs an **approximate** public search (`GET /v1/market/listings`) for possible already-open listings (excluding your own) and prints a `Possible open matches (approximate search):` line in plain text (never claiming a definitive zero, because public search splits terms and searches tags and location while saved searches match one literal substring of title and body) ending with the follow-up `hgy market get` or `hgy market search` command with the caller's `--server`, `--keystore` and `--hooks-config` (when non-default or explicit; the same flags appear on the `stderr` note when the lookup fails) plus an additive `"open_matches"` object (`approximate: true`, `exhaustive: false`, bare `next_command` always populated) in `--json`.
 
-The body is a `CreateSavedSearchDto`, unsigned as below or signed under version 2:
+The body is a `CreateSavedSearchDto`, signed under version 2:
 
 - `section` (string, required): a section slug.
 - `keyword` (string, optional, default `""`): at most 256 bytes. It is lowercased and matched as **one substring** of the listing's lowercased title and body. An empty keyword matches every new listing in the section.

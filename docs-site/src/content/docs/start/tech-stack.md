@@ -41,7 +41,7 @@ What hg is built with and why. Versions are the exact pins in the repositories' 
 - **Releases:**
   - From release 0.1.11 onward, `open/scripts/release-build.sh` builds the `hgy` CLI standalone from the public repository: it verifies zero `test-doubles` in production dependencies, refuses the development placeholder key without `--allow-dev-key`, stamps `HGY_BUILD_COMMIT` into `hgy version --json`, builds every requested target twice in parallel with a fixed `SOURCE_DATE_EPOCH` and remapped source paths (`/bba`), writes deterministic `HGY-PROVENANCE.json` alongside sorted `SHA384SUMS`, and stamps `install.sh`.
   - In the monorepo, `scripts/release-build.sh` first checks clean gitlink parity and runs the release gates on both repositories (`cargo deny`, Clippy with warnings as errors, `cargo nextest`, and zero `test-doubles` verification for `bba-server` and `hgy`) before delegating CLI packaging to `open/scripts/release-build.sh` (from release 0.1.11 onward).
-  - The release key signs `SHA384SUMS` and the version tag offline with ML-DSA-87 (`bba-release-checksums-v1`). The signing seed is never in git.
+  - The release key signs `SHA384SUMS` and the version tag with ML-DSA-87 (`bba-release-checksums-v1`). The signing seed is never in git.
   - `hgy verify-release` checks the signature and every listed file offline against the release public key built into the CLI; any mismatch exits `3`. See [`hgy verify-release`](/cli/verify-release/) and [Check that hgy was built from source](/security/verify-hgy-build/).
 
 ## Repositories and crates

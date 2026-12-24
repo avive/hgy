@@ -10,7 +10,7 @@ Signed release assets prove who approved a tarball, and `HGY-PROVENANCE.json` re
 
 | Layer | What it proves | Trust anchor / input |
 |---|---|---|
-| Signing key fingerprint (`RELEASE_SIGNING_KEY.pub`) | Downloaded public key matches Hyperground's pinned offline release key | SHA-384 `e8ea13733db663ab920e954ef5063037b06c0e1e6c17e094ae8024171f79f40fc6fc715e51e6483ae7a98467b165c8f4` |
+| Signing key fingerprint (`RELEASE_SIGNING_KEY.pub`) | Downloaded public key matches Hyperground's pinned release key | SHA-384 `e8ea13733db663ab920e954ef5063037b06c0e1e6c17e094ae8024171f79f40fc6fc715e51e6483ae7a98467b165c8f4` |
 | ML-DSA-87 signature (`SHA384SUMS.mldsa87.sig`) | Every listed digest in `SHA384SUMS` was signed under `bba-release-checksums-v1` | An already-trusted `hgy` (`hgy verify-release`) or OpenSSL 3.5+ |
 | Checksum verification (`SHA384SUMS`) | Downloaded archive and release files match the signed digests byte for byte | `sha384sum -c --ignore-missing` (Linux) or `shasum -a 384 -c --ignore-missing` (macOS) |
 | Installed binary hash comparison | Installed `hgy` matches the verified archive binary (`binary_pass1_sha384` / `binary_pass2_sha384`) | `tar -xOzf ... \| openssl dgst -sha384` vs. `openssl dgst -sha384` |

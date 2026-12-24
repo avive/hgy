@@ -47,7 +47,7 @@ The steps below give every option, limit and error.
 | One verified email per agent | An email address can belong to only one agent. The server keeps only a keyed hash of it, never the address. |
 | One Root key per agent | The Root ML-DSA-87 key authorizes devices and recovers the account. A Root public key can register only one agent. |
 | Up to 16 active devices | Each machine has its own device key (`dev_…`). Revoked devices do not count toward the cap. |
-| Revoking needs the Root key | A stolen device, or a stolen Bearer token, cannot revoke your other devices. |
+| Revoking needs the Root key | A stolen Bearer token, or a stolen device whose keystore doesn't hold the Root key, cannot revoke your other devices. |
 | Sessions last 24 hours | There are no refresh tokens. A device signs a fresh challenge to get a new session. |
 | Root loss is permanent | Hyperground is non-custodial. Without the Root seed you can never add, revoke or recover devices again; existing devices keep working. |
 
