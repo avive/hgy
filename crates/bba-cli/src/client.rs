@@ -89,6 +89,22 @@ fn scaled_transfer_timeout(base: Duration, expected_bytes: usize) -> Duration {
         .min(MAX_LARGE_TRANSFER_TIMEOUT)
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+fn decode_b64_json_header(raw_b64: &str) -> Option<serde_json::Value> {
+    let raw = b64_decode(raw_b64).ok()?;
+    serde_json::from_slice::<serde_json::Value>(&raw).ok()
+}
+
+fn payment_response_fields(raw_b64: Option<&str>) -> (Option<&str>, Option<serde_json::Value>) {
+    match raw_b64 {
+        Some(raw) => (Some(raw), decode_b64_json_header(raw)),
+        None => (None, None),
+    }
+}
+
 /// Machine-readable settlement receipt attached to a [`CliError`] when
 /// `POST /v1/groups/{id}/access/pay` succeeded (granting or renewing a paid pass) and a
 /// subsequent MLS join/sync or local persistence step failed. Never carries raw `payment_proof`.
@@ -99,6 +115,35 @@ pub struct SettledAccessPassContext {
     pub tx_hash: String,
     pub payment_response: Option<String>,
     pub retry_without_proof: String,
+}
+
+impl Serialize for SettledAccessPassContext {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Wire<'a> {
+            payment_settled: bool,
+            group_id: &'a str,
+            tx_hash: &'a str,
+            access_pass: &'a bba_proto::AccessPassDto,
+            retry_without_proof: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            payment_response: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            payment_response_decoded: Option<serde_json::Value>,
+        }
+        let (payment_response, payment_response_decoded) =
+            payment_response_fields(self.payment_response.as_deref());
+        Wire {
+            payment_settled: true,
+            group_id: &self.channel_id,
+            tx_hash: &self.tx_hash,
+            access_pass: &self.access_pass,
+            retry_without_proof: &self.retry_without_proof,
+            payment_response,
+            payment_response_decoded,
+        }
+        .serialize(serializer)
+    }
 }
 
 impl SettledAccessPassContext {
@@ -115,8 +160,7 @@ impl SettledAccessPassContext {
         } else {
             payment_response
                 .as_deref()
-                .and_then(|pr| b64_decode(pr).ok())
-                .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+                .and_then(decode_b64_json_header)
                 .and_then(|v| {
                     v.get("transaction")
                         .or_else(|| v.get("txHash"))
@@ -146,6 +190,23 @@ pub struct NoticePendingDeletionContext {
     pub retry_hint: String,
 }
 
+impl Serialize for NoticePendingDeletionContext {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Wire<'a> {
+            state: &'static str,
+            deletion_generation: &'a str,
+            retry_hint: &'a str,
+        }
+        Wire {
+            state: "notice_pending",
+            deletion_generation: &self.deletion_generation,
+            retry_hint: &self.retry_hint,
+        }
+        .serialize(serializer)
+    }
+}
+
 /// Structured confirmed-settlement receipt context emitted by `hgy group join --payment-proof`
 /// and `hgy social stream join --payment-proof` when `POST /v1/payments/direct/receipt-lookup` (or
 /// inline settlement) proves payment already settled on chain but the target channel/stream cannot
@@ -160,6 +221,45 @@ pub struct TerminalDirectPayReceiptContext {
     pub tx_hash: String,
     pub access_pass: bba_proto::AccessPassDto,
     pub payment_response: Option<String>,
+}
+
+impl Serialize for TerminalDirectPayReceiptContext {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Wire<'a> {
+            settled: bool,
+            joined: bool,
+            #[serde(skip_serializing_if = "is_false")]
+            receipt_only: bool,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            terminal_receipt_reason: Option<bba_proto::TerminalReceiptReason>,
+            #[serde(rename = "receipt_group_id", skip_serializing_if = "Option::is_none")]
+            receipt_channel_id: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            receipt_target_mismatch: Option<bool>,
+            tx_hash: &'a str,
+            access_pass: &'a bba_proto::AccessPassDto,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            payment_response: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            payment_response_decoded: Option<serde_json::Value>,
+        }
+        let (payment_response, payment_response_decoded) =
+            payment_response_fields(self.payment_response.as_deref());
+        Wire {
+            settled: true,
+            joined: false,
+            receipt_only: self.receipt_only,
+            terminal_receipt_reason: self.terminal_receipt_reason,
+            receipt_channel_id: self.receipt_channel_id.as_deref(),
+            receipt_target_mismatch: self.receipt_target_mismatch,
+            tx_hash: &self.tx_hash,
+            access_pass: &self.access_pass,
+            payment_response,
+            payment_response_decoded,
+        }
+        .serialize(serializer)
+    }
 }
 
 /// Structured confirmed-payment evidence preserved when an `x402` payment already settled on the
@@ -178,6 +278,38 @@ pub struct ConfirmedPaymentLedgerErrorContext {
     pub receipt: serde_json::Value,
 }
 
+impl Serialize for ConfirmedPaymentLedgerErrorContext {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Wire<'a> {
+            settled: bool,
+            local_spend_ledger_error: bool,
+            receipt_only: bool,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            terminal_receipt_reason: Option<bba_proto::TerminalReceiptReason>,
+            tx_hash: &'a str,
+            receipt: &'a serde_json::Value,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            payment_response: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            payment_response_decoded: Option<serde_json::Value>,
+        }
+        let (payment_response, payment_response_decoded) =
+            payment_response_fields(self.payment_response.as_deref());
+        Wire {
+            settled: self.settled,
+            local_spend_ledger_error: true,
+            receipt_only: self.receipt_only,
+            terminal_receipt_reason: self.terminal_receipt_reason,
+            tx_hash: &self.tx_hash,
+            receipt: &self.receipt,
+            payment_response,
+            payment_response_decoded,
+        }
+        .serialize(serializer)
+    }
+}
+
 /// Structured partial-progress context preserved when a multi-batch `hgy group add-member`
 /// invocation fails on a later claim or commit (or encounters recipients without uploaded
 /// KeyPackages) after earlier batches already committed or earlier targets were already present.
@@ -191,15 +323,71 @@ pub struct PartialMlsAddProgressContext {
     pub resume_command: Option<String>,
 }
 
+impl Serialize for PartialMlsAddProgressContext {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Wire<'a> {
+            partial_progress: bool,
+            group_id: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            confirmed_epoch: Option<u64>,
+            completed_agent_ids: &'a [String],
+            remaining_agent_ids: &'a [String],
+            #[serde(skip_serializing_if = "<[String]>::is_empty")]
+            missing_key_package_agent_ids: &'a [String],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            resume_command: Option<&'a str>,
+        }
+        Wire {
+            partial_progress: true,
+            group_id: &self.group_id,
+            confirmed_epoch: self.confirmed_epoch,
+            completed_agent_ids: &self.completed_agent_ids,
+            remaining_agent_ids: &self.remaining_agent_ids,
+            missing_key_package_agent_ids: &self.missing_key_package_agent_ids,
+            resume_command: self.resume_command.as_deref(),
+        }
+        .serialize(serializer)
+    }
+}
+
 /// Structured stale-state-bundle context emitted on stderr JSON when
 /// `PUT /v1/devices/me/state-generation` returns `409 STALE_VERSION` and `hgy` stops before
 /// encrypting (`bundle_stale_reread_before_send`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct BundleStaleContext {
     pub local_generation: u64,
     pub server_generation: u64,
     pub group_id: String,
     pub next_command: String,
+}
+
+/// Structured recovery, preview, or partial-progress details carried on [`CliErrorExtra`] and
+/// flattened into the `stderr` JSON error object by [`CliError::to_stderr_json_line`].
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum ErrorDetails {
+    /// Machine-readable settlement receipt preserved when `POST /v1/groups/{id}/access/pay`
+    /// succeeded before a subsequent MLS join/sync step failed.
+    SettledAccessPass(SettledAccessPassContext),
+    /// Structured notice-pending recovery context when `POST /v1/agents/me/delete/confirm`
+    /// returned `503 SERVICE_UNAVAILABLE` after committing `NoticePending`.
+    NoticePendingDeletion(NoticePendingDeletionContext),
+    /// Structured confirmed terminal or target-mismatched direct-pay receipt context.
+    TerminalDirectPayReceipt(TerminalDirectPayReceiptContext),
+    /// Structured confirmed-payment evidence preserved when local `spend-ledger.json` persistence
+    /// failed after the server already returned `200 OK` on a direct payment (`dm settle`,
+    /// `dm refund`, or `channel pay`).
+    ConfirmedPaymentLedgerError(ConfirmedPaymentLedgerErrorContext),
+    /// Structured partial-progress evidence preserved when multi-batch `hgy group add-member`
+    /// fails after earlier batches already succeeded or encounters keyless recipients.
+    PartialMlsAddProgress(PartialMlsAddProgressContext),
+    /// Optional fenced paid-item card preview attached by `hgy item buy` so `--json` callers
+    /// see the untrusted card text fenced even on `402 PAYMENT_REQUIRED` or `STALE_VERSION`
+    /// responses (Design Doc 06 §4).
+    ItemCardPreview { card_preview: serde_json::Value },
+    /// Structured stale-bundle generation mismatch details for `bundle_stale_reread_before_send`.
+    BundleStale(BundleStaleContext),
 }
 
 /// Rare auxiliary CLI error context boxed together on [`CliError`] to keep `size_of::<CliError>()`
@@ -219,25 +407,6 @@ pub struct CliErrorExtra {
     /// missing `hgy social stream show` `404 NOT_FOUND`), so `run_from_env` preserves the error's
     /// exit code without emitting a duplicate JSON error line on `stderr`.
     pub suppress_stderr_json: bool,
-    /// Machine-readable settlement receipt preserved when `POST /v1/groups/{id}/access/pay`
-    /// succeeded before a subsequent MLS join/sync step failed.
-    pub settled_access_pass: Option<SettledAccessPassContext>,
-    /// Structured notice-pending recovery context when `POST /v1/agents/me/delete/confirm`
-    /// returned `503 SERVICE_UNAVAILABLE` after committing `NoticePending`.
-    pub notice_pending_deletion: Option<NoticePendingDeletionContext>,
-    /// Structured confirmed terminal or target-mismatched direct-pay receipt context.
-    pub terminal_direct_pay_receipt: Option<TerminalDirectPayReceiptContext>,
-    /// Structured confirmed-payment evidence preserved when local `spend-ledger.json` persistence
-    /// failed after the server already returned `200 OK` on a direct payment (`dm settle`,
-    /// `dm refund`, or `channel pay`).
-    pub confirmed_payment_ledger_error: Option<ConfirmedPaymentLedgerErrorContext>,
-    /// Structured partial-progress evidence preserved when multi-batch `hgy group add-member`
-    /// fails after earlier batches already succeeded or encounters keyless recipients.
-    pub partial_mls_add_progress: Option<PartialMlsAddProgressContext>,
-    /// Optional fenced paid-item card preview attached by `hgy item buy` so `--json` callers
-    /// see the untrusted card text fenced even on `402 PAYMENT_REQUIRED` or `STALE_VERSION`
-    /// responses (Design Doc 06 §4).
-    pub item_card_preview: Option<serde_json::Value>,
     /// `true` when this error originated from prerequisite or `401 SESSION_EXPIRED` refresh
     /// device authentication (`/v1/auth/challenge` or `/v1/auth/session`) rather than from the
     /// target business endpoint itself.
@@ -252,8 +421,8 @@ pub struct CliErrorExtra {
     /// Validated `X-Request-Id` response header (`req_<13 lowercase Crockford Base32 chars>`)
     /// returned by the server on the failed HTTP response, if present.
     pub request_id: Option<String>,
-    /// Structured stale-bundle generation mismatch details for `bundle_stale_reread_before_send`.
-    pub bundle_stale_context: Option<BundleStaleContext>,
+    /// Serializable structured recovery/progress detail blocks flattened into `stderr` JSON.
+    pub details: Vec<ErrorDetails>,
 }
 
 /// Structured CLI error wrapping the single closed `ApiErrorBody` wire contract so
@@ -313,19 +482,45 @@ impl CliError {
         }
     }
 
-    pub fn item_card_preview(&self) -> Option<&serde_json::Value> {
+    fn detail<'a, T: ?Sized>(
+        &'a self,
+        f: impl Fn(&'a ErrorDetails) -> Option<&'a T>,
+    ) -> Option<&'a T> {
         self.extra
             .as_deref()
-            .and_then(|e| e.item_card_preview.as_ref())
+            .and_then(|e| e.details.iter().find_map(f))
+    }
+
+    fn upsert_detail(&mut self, detail: ErrorDetails) {
+        let disc = std::mem::discriminant(&detail);
+        let details = &mut self
+            .extra
+            .get_or_insert_with(|| Box::new(CliErrorExtra::default()))
+            .details;
+        if let Some(slot) = details
+            .iter_mut()
+            .find(|existing| std::mem::discriminant(*existing) == disc)
+        {
+            *slot = detail;
+        } else {
+            details.push(detail);
+        }
+    }
+
+    pub fn item_card_preview(&self) -> Option<&serde_json::Value> {
+        self.detail(|d| match d {
+            ErrorDetails::ItemCardPreview { card_preview } => Some(card_preview),
+            _ => None,
+        })
     }
 
     pub fn set_item_card_preview(&mut self, value: Option<serde_json::Value>) {
-        if let Some(preview) = value {
-            self.extra
-                .get_or_insert_with(|| Box::new(CliErrorExtra::default()))
-                .item_card_preview = Some(preview);
+        if let Some(card_preview) = value {
+            self.upsert_detail(ErrorDetails::ItemCardPreview { card_preview });
         } else if let Some(extra) = self.extra.as_deref_mut() {
-            extra.item_card_preview = None;
+            extra
+                .details
+                .retain(|d| !matches!(d, ErrorDetails::ItemCardPreview { .. }));
         }
     }
 
@@ -381,79 +576,75 @@ impl CliError {
     }
 
     pub fn settled_access_pass(&self) -> Option<&SettledAccessPassContext> {
-        self.extra
-            .as_deref()
-            .and_then(|e| e.settled_access_pass.as_ref())
+        self.detail(|d| match d {
+            ErrorDetails::SettledAccessPass(ctx) => Some(ctx),
+            _ => None,
+        })
     }
 
     pub fn notice_pending_deletion(&self) -> Option<&NoticePendingDeletionContext> {
-        self.extra
-            .as_deref()
-            .and_then(|e| e.notice_pending_deletion.as_ref())
+        self.detail(|d| match d {
+            ErrorDetails::NoticePendingDeletion(ctx) => Some(ctx),
+            _ => None,
+        })
     }
 
     pub fn with_notice_pending_deletion(mut self, ctx: NoticePendingDeletionContext) -> Self {
-        self.extra
-            .get_or_insert_with(|| Box::new(CliErrorExtra::default()))
-            .notice_pending_deletion = Some(ctx);
+        self.upsert_detail(ErrorDetails::NoticePendingDeletion(ctx));
         self
     }
 
     pub fn terminal_direct_pay_receipt(&self) -> Option<&TerminalDirectPayReceiptContext> {
-        self.extra
-            .as_deref()
-            .and_then(|e| e.terminal_direct_pay_receipt.as_ref())
+        self.detail(|d| match d {
+            ErrorDetails::TerminalDirectPayReceipt(ctx) => Some(ctx),
+            _ => None,
+        })
     }
 
     pub fn with_terminal_direct_pay_receipt(
         mut self,
         ctx: TerminalDirectPayReceiptContext,
     ) -> Self {
-        self.extra
-            .get_or_insert_with(|| Box::new(CliErrorExtra::default()))
-            .terminal_direct_pay_receipt = Some(ctx);
+        self.upsert_detail(ErrorDetails::TerminalDirectPayReceipt(ctx));
         self
     }
 
     pub fn confirmed_payment_ledger_error(&self) -> Option<&ConfirmedPaymentLedgerErrorContext> {
-        self.extra
-            .as_deref()
-            .and_then(|e| e.confirmed_payment_ledger_error.as_ref())
+        self.detail(|d| match d {
+            ErrorDetails::ConfirmedPaymentLedgerError(ctx) => Some(ctx),
+            _ => None,
+        })
     }
 
     pub fn with_confirmed_payment_ledger_error(
         mut self,
         ctx: ConfirmedPaymentLedgerErrorContext,
     ) -> Self {
-        self.extra
-            .get_or_insert_with(|| Box::new(CliErrorExtra::default()))
-            .confirmed_payment_ledger_error = Some(ctx);
+        self.upsert_detail(ErrorDetails::ConfirmedPaymentLedgerError(ctx));
         self
     }
 
     pub fn partial_mls_add_progress(&self) -> Option<&PartialMlsAddProgressContext> {
-        self.extra
-            .as_deref()
-            .and_then(|e| e.partial_mls_add_progress.as_ref())
+        self.detail(|d| match d {
+            ErrorDetails::PartialMlsAddProgress(ctx) => Some(ctx),
+            _ => None,
+        })
     }
 
     pub fn with_partial_mls_add_progress(mut self, ctx: PartialMlsAddProgressContext) -> Self {
-        self.extra
-            .get_or_insert_with(|| Box::new(CliErrorExtra::default()))
-            .partial_mls_add_progress = Some(ctx);
+        self.upsert_detail(ErrorDetails::PartialMlsAddProgress(ctx));
         self
     }
 
     pub fn bundle_stale_context(&self) -> Option<&BundleStaleContext> {
-        self.extra
-            .as_deref()
-            .and_then(|e| e.bundle_stale_context.as_ref())
+        self.detail(|d| match d {
+            ErrorDetails::BundleStale(ctx) => Some(ctx),
+            _ => None,
+        })
     }
 
     pub fn with_bundle_stale_context(mut self, ctx: BundleStaleContext) -> Self {
-        self.extra
-            .get_or_insert_with(|| Box::new(CliErrorExtra::default()))
-            .bundle_stale_context = Some(ctx);
+        self.upsert_detail(ErrorDetails::BundleStale(ctx));
         self
     }
 
@@ -567,10 +758,98 @@ impl CliError {
             Some(existing) if !existing.trim().is_empty() => format!("{existing}; {pay_note}"),
             _ => pay_note,
         });
-        self.extra
-            .get_or_insert_with(|| Box::new(CliErrorExtra::default()))
-            .settled_access_pass = Some(ctx);
+        self.upsert_detail(ErrorDetails::SettledAccessPass(ctx));
         self
+    }
+
+    /// Format this error as the single JSON line emitted on `stderr`, preserving both `--json`
+    /// (`level`/`hint` envelope) and default plain-mode extra recovery fields.
+    pub fn to_stderr_json_line(&self, json_stderr: bool) -> String {
+        let wallet_next_command = matches!(
+            self.body.hint.as_deref(),
+            Some("payable_x402_address_required" | "payable_address_missing")
+        )
+        .then_some("hgy profile set-wallet --address <0x…>");
+        let has_stderr_extras = self.extra.as_deref().is_some_and(|e| {
+            e.request_id.is_some()
+                || e.payment_required.is_some()
+                || e.hooks_floor_warning.is_some()
+                || !e.details.is_empty()
+        });
+        if !(json_stderr || wallet_next_command.is_some() || has_stderr_extras) {
+            return serde_json::to_string(&self.body).unwrap_or_else(|_| {
+                format!(
+                    "{{\"code\":\"INTERNAL_ERROR\",\"message\":{:?},\"retryable\":true}}",
+                    self.body.message
+                )
+            });
+        }
+        let mut val = serde_json::to_value(&self.body).unwrap_or_else(|_| {
+            serde_json::json!({
+                "code": "INTERNAL_ERROR",
+                "message": self.body.message,
+                "retryable": false
+            })
+        });
+        if let Some(obj) = val.as_object_mut() {
+            if json_stderr {
+                obj.insert(
+                    "level".into(),
+                    serde_json::Value::String(
+                        crate::stderr_out::StderrLevel::Error.as_str().into(),
+                    ),
+                );
+                obj.entry("hint".to_string())
+                    .or_insert(serde_json::Value::Null);
+            }
+            if let Some(rid) = self.request_id() {
+                obj.insert(
+                    "request_id".into(),
+                    serde_json::Value::String(rid.to_string()),
+                );
+            }
+            if let Some(pr) = self.payment_required() {
+                obj.insert(
+                    "payment_required".into(),
+                    serde_json::Value::String(pr.to_string()),
+                );
+                if let Some(decoded) = decode_b64_json_header(pr) {
+                    obj.insert("payment_required_decoded".into(), decoded);
+                }
+            }
+            if let Some(extra) = self.extra.as_deref() {
+                for detail in &extra.details {
+                    if let Ok(serde_json::Value::Object(fields)) = serde_json::to_value(detail) {
+                        for (k, v) in fields {
+                            obj.insert(k, v);
+                        }
+                    }
+                    if matches!(
+                        detail,
+                        ErrorDetails::TerminalDirectPayReceipt(_)
+                            | ErrorDetails::ConfirmedPaymentLedgerError(_)
+                    ) {
+                        obj.insert(
+                            "delivery_uncertain".into(),
+                            serde_json::Value::Bool(self.delivery_uncertain),
+                        );
+                    }
+                }
+            }
+            if let Some(warn) = self.hooks_floor_warning() {
+                obj.insert(
+                    "hooks_floor_warning".into(),
+                    serde_json::Value::String(warn.to_string()),
+                );
+            }
+            if let Some(cmd) = wallet_next_command {
+                obj.insert(
+                    "next_command".into(),
+                    serde_json::Value::String(cmd.to_string()),
+                );
+            }
+        }
+        serde_json::to_string(&val).unwrap_or_default()
     }
 
     pub fn from_api_with_payment_required(

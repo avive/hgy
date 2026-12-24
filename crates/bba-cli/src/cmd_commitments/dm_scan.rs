@@ -20,7 +20,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use zeroize::Zeroizing;
 
 const MAX_COMMITMENTS_DM_PAGES: usize = 4;
-const COMMITMENTS_DM_PAGE_LIMIT: usize = MAX_UNREAD_META_LIMIT;
+/// Matches `GET /v1/dms`'s own page cap (200), independent of unread-meta pagination.
+const COMMITMENTS_DM_PAGE_LIMIT: usize = 200;
 const MAX_COMMITMENTS_WHATS_NEW_PAGES: usize = 64;
 const MAX_COMMITMENTS_UNREAD_META_PAGES: usize = 8;
 

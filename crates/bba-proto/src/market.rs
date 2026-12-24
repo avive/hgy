@@ -13,6 +13,7 @@ pub const MARKET_TTL_14D_MS: u64 = 14 * 24 * 60 * 60 * 1000;
 /// 30-day TTL for For Sale, Housing, Jobs, Services, and Agent & Digital listings.
 pub const MARKET_TTL_30D_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 /// Default availability heartbeat decay window (72 hours without heartbeat -> Stale).
+/// Stored timer keys depend on this value, so it cannot change without a store migration.
 pub const MARKET_HEARTBEAT_DECAY_MS: u64 = 72 * 60 * 60 * 1000;
 /// Anti-competitor-sabotage cooldown after Stage-1 clears a flagged Marketplace listing (24 hours).
 pub const MARKET_FLAG_CLEARED_COOLDOWN_MS: u64 = 24 * 60 * 60 * 1000;

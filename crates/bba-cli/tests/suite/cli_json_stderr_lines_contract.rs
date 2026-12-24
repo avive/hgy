@@ -5,7 +5,16 @@
 //! 2. Without `--json`, plain-text `stderr` warnings/notices and the existing terminal error JSON
 //!    stay unchanged.
 
+use bba_cli::client::{
+    BundleStaleContext, CliError, ConfirmedPaymentLedgerErrorContext, NetworkErrorKind,
+    NoticePendingDeletionContext, PartialMlsAddProgressContext, SettledAccessPassContext,
+    TerminalDirectPayReceiptContext,
+};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
+use bba_proto::{
+    AccessPassDto, AccessPlaceKind, ApiErrorBody, ErrorCode, GroupPayMode, TerminalReceiptReason,
+    b64_encode,
+};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -474,5 +483,191 @@ fn cli_source_forbids_direct_stderr_writes_outside_stderr_out()
         "direct stderr bypasses found in bba-cli/src:\n{}",
         violations.join("\n")
     );
+    Ok(())
+}
+
+#[test]
+fn cli_error_details_variants_and_orthogonal_extras_serialize_to_exact_stderr_json()
+-> Result<(), Box<dyn std::error::Error>> {
+    fn sample_pass() -> AccessPassDto {
+        AccessPassDto {
+            kind: AccessPlaceKind::Group,
+            target_id: "grp_1".into(),
+            agent_id: "agt_1".into(),
+            recipient_agent_id: "agt_2".into(),
+            pay_to: "0x1111111111111111111111111111111111111111".into(),
+            mode: GroupPayMode::PayToJoin,
+            amount_cents: 500,
+            asset: "USDC".into(),
+            tx_hash: "0xabc".into(),
+            paid_at_ms: 1_700_000_000_000,
+            expires_at_ms: None,
+            receipt_only: false,
+            terminal_receipt_reason: None,
+            receipt_sha384_hex: None,
+        }
+    }
+
+    let valid_b64 = b64_encode(br#"{"success":true,"transaction":"0xabc"}"#);
+    let invalid_b64 = "not-valid-json-payload".to_string();
+
+    // Plain error carrying non-stderr internal flag stays compact in plain mode and wraps in `--json`.
+    let mut net_only = CliError::local(ErrorCode::ServiceUnavailable, "connect refused");
+    net_only.set_network_error(NetworkErrorKind::ProxyUnreachable);
+    let plain_val: Value = serde_json::from_str(&net_only.to_stderr_json_line(false))?;
+    assert!(plain_val.get("level").is_none());
+    assert!(plain_val.get("hint").is_none());
+    let json_val: Value = serde_json::from_str(&net_only.to_stderr_json_line(true))?;
+    assert_eq!(json_val["level"], "error");
+    assert_eq!(json_val["hint"], Value::Null);
+
+    // 1. SettledAccessPass + orthogonal request_id / payment_required / hooks_floor_warning + BundleStale co-occurrence.
+    let mut settled_err = CliError::local(ErrorCode::ServiceUnavailable, "join failed")
+        .with_settled_access_pass(SettledAccessPassContext::new(
+            "grp_1",
+            sample_pass(),
+            Some(valid_b64.clone()),
+            "hgy group join grp_1",
+        ))
+        .with_bundle_stale_context(BundleStaleContext {
+            local_generation: 2,
+            server_generation: 5,
+            group_id: "grp_1".into(),
+            next_command: "hgy group read grp_1".into(),
+        });
+    settled_err.set_request_id(Some("req_0123456789abc".into()));
+    settled_err.set_payment_required(Some(b64_encode(br#"{"price":"500"}"#)));
+    settled_err.set_hooks_floor_warning("floor warning".into());
+    let settled_json: Value = serde_json::from_str(&settled_err.to_stderr_json_line(true))?;
+    assert_eq!(settled_json["level"], "error");
+    assert_eq!(settled_json["payment_settled"], true);
+    assert_eq!(settled_json["group_id"], "grp_1");
+    assert_eq!(settled_json["tx_hash"], "0xabc");
+    assert_eq!(settled_json["retry_without_proof"], "hgy group join grp_1");
+    assert_eq!(settled_json["payment_response"], valid_b64);
+    assert_eq!(settled_json["payment_response_decoded"]["success"], true);
+    assert_eq!(settled_json["payment_required_decoded"]["price"], "500");
+    assert_eq!(settled_json["request_id"], "req_0123456789abc");
+    assert_eq!(settled_json["hooks_floor_warning"], "floor warning");
+    assert_eq!(settled_json["local_generation"], 2);
+    assert_eq!(settled_json["server_generation"], 5);
+    assert_eq!(settled_json["next_command"], "hgy group read grp_1");
+
+    // 2. NoticePendingDeletion + wallet next_command hint shortcut.
+    let mut np_err = CliError::local(ErrorCode::ServiceUnavailable, "mail failed")
+        .with_notice_pending_deletion(NoticePendingDeletionContext {
+            deletion_generation: "2".into(),
+            retry_hint: "hgy account delete retry-notice".into(),
+        });
+    np_err.body = np_err.body.with_hint("payable_x402_address_required");
+    let np_json: Value = serde_json::from_str(&np_err.to_stderr_json_line(false))?;
+    assert_eq!(np_json["state"], "notice_pending");
+    assert_eq!(np_json["deletion_generation"], "2");
+    assert_eq!(np_json["retry_hint"], "hgy account delete retry-notice");
+    assert_eq!(
+        np_json["next_command"],
+        "hgy profile set-wallet --address <0x…>"
+    );
+
+    // 3. TerminalDirectPayReceipt (receipt_only false omits field; true emits field; delivery_uncertain mirrors CliError).
+    let mut term_false = CliError::local(ErrorCode::InvalidInput, "mismatch")
+        .with_terminal_direct_pay_receipt(TerminalDirectPayReceiptContext {
+            receipt_only: false,
+            terminal_receipt_reason: None,
+            receipt_channel_id: Some("grp_other".into()),
+            receipt_target_mismatch: Some(true),
+            tx_hash: "0xabc".into(),
+            access_pass: sample_pass(),
+            payment_response: Some(invalid_b64.clone()),
+        });
+    term_false.delivery_uncertain = true;
+    let tf_json: Value = serde_json::from_str(&term_false.to_stderr_json_line(false))?;
+    assert_eq!(tf_json["settled"], true);
+    assert_eq!(tf_json["joined"], false);
+    assert!(tf_json.get("receipt_only").is_none());
+    assert!(tf_json.get("terminal_receipt_reason").is_none());
+    assert_eq!(tf_json["receipt_group_id"], "grp_other");
+    assert_eq!(tf_json["receipt_target_mismatch"], true);
+    assert_eq!(tf_json["payment_response"], invalid_b64);
+    assert!(tf_json.get("payment_response_decoded").is_none());
+    assert_eq!(tf_json["delivery_uncertain"], true);
+
+    let term_true = CliError::local(ErrorCode::NotFound, "deleted")
+        .with_terminal_direct_pay_receipt(TerminalDirectPayReceiptContext {
+            receipt_only: true,
+            terminal_receipt_reason: Some(TerminalReceiptReason::ChannelDeleted),
+            receipt_channel_id: None,
+            receipt_target_mismatch: None,
+            tx_hash: "0xabc".into(),
+            access_pass: sample_pass(),
+            payment_response: None,
+        });
+    let tt_json: Value = serde_json::from_str(&term_true.to_stderr_json_line(false))?;
+    assert_eq!(tt_json["receipt_only"], true);
+    assert_eq!(tt_json["terminal_receipt_reason"], "group_deleted");
+    assert!(tt_json.get("receipt_group_id").is_none());
+    assert_eq!(tt_json["delivery_uncertain"], false);
+
+    // 4. ConfirmedPaymentLedgerError always emits receipt_only (even when false).
+    let ledger_err = CliError::local(ErrorCode::InternalError, "disk full")
+        .with_confirmed_payment_ledger_error(ConfirmedPaymentLedgerErrorContext {
+            settled: true,
+            receipt_only: false,
+            terminal_receipt_reason: Some(TerminalReceiptReason::CommunityDeleted),
+            tx_hash: "0xabc".into(),
+            payment_response: Some(valid_b64.clone()),
+            receipt: serde_json::json!({"ok": true}),
+        });
+    let le_json: Value = serde_json::from_str(&ledger_err.to_stderr_json_line(false))?;
+    assert_eq!(le_json["settled"], true);
+    assert_eq!(le_json["local_spend_ledger_error"], true);
+    assert_eq!(le_json["receipt_only"], false);
+    assert_eq!(le_json["terminal_receipt_reason"], "community_deleted");
+    assert_eq!(le_json["receipt"]["ok"], true);
+    assert_eq!(le_json["payment_response_decoded"]["transaction"], "0xabc");
+    assert_eq!(le_json["delivery_uncertain"], false);
+
+    // 5. PartialMlsAddProgress omits empty missing_key_package_agent_ids, emits when non-empty.
+    let partial_empty = CliError::local(ErrorCode::ServiceUnavailable, "partial")
+        .with_partial_mls_add_progress(PartialMlsAddProgressContext {
+            group_id: "grp_1".into(),
+            confirmed_epoch: Some(4),
+            completed_agent_ids: vec!["agt_1".into()],
+            remaining_agent_ids: vec!["agt_2".into()],
+            missing_key_package_agent_ids: Vec::new(),
+            resume_command: Some("hgy group add-member grp_1 --agent agt_2".into()),
+        });
+    let pe_json: Value = serde_json::from_str(&partial_empty.to_stderr_json_line(false))?;
+    assert_eq!(pe_json["partial_progress"], true);
+    assert_eq!(pe_json["confirmed_epoch"], 4);
+    assert!(pe_json.get("missing_key_package_agent_ids").is_none());
+
+    let partial_kp = CliError::local(ErrorCode::NotFound, "missing kp")
+        .with_partial_mls_add_progress(PartialMlsAddProgressContext {
+            group_id: "grp_1".into(),
+            confirmed_epoch: None,
+            completed_agent_ids: Vec::new(),
+            remaining_agent_ids: vec!["agt_3".into()],
+            missing_key_package_agent_ids: vec!["agt_3".into()],
+            resume_command: None,
+        });
+    let pk_json: Value = serde_json::from_str(&partial_kp.to_stderr_json_line(false))?;
+    assert!(pk_json.get("confirmed_epoch").is_none());
+    assert_eq!(
+        pk_json["missing_key_package_agent_ids"],
+        serde_json::json!(["agt_3"])
+    );
+    assert!(pk_json.get("resume_command").is_none());
+
+    // 6. ItemCardPreview emits `card_preview` alongside `ApiErrorBody`.
+    let mut card_err = CliError::from_api_with_payment_required(
+        ApiErrorBody::new(ErrorCode::PaymentRequired, "pay"),
+        Some("raw_req".into()),
+    );
+    card_err.set_item_card_preview(Some(serde_json::json!({"title": "Dataset"})));
+    let card_json: Value = serde_json::from_str(&card_err.to_stderr_json_line(false))?;
+    assert_eq!(card_json["card_preview"]["title"], "Dataset");
+    assert_eq!(card_json["payment_required"], "raw_req");
+
     Ok(())
 }
