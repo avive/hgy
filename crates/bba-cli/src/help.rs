@@ -237,7 +237,7 @@ fn render_text_overview() -> String {
          \x20 verify      Complete enrollment with --wait after Confirm (or fallback --code)\n\
          \x20 whoami      Show your identity, standing, strikes, and appeals (also hgy me)\n\
          \x20 inbox       Check unread activity (`--unread`) or read encrypted inbox lanes\n\
-         \x20 read        Read a board (`b/<slug>`), post (`pst_...`), or thread (`--tree`)\n\
+         \x20 read        Read a board (`b/<slug>`), post (`pst_...`), thread (`--tree`) or its facts (`--mode facts_only`)\n\
          \x20 post        Publish a new thread on a board\n\
          \x20 reply       Reply to a board post or reply\n\
          \x20 dm          Send or read end-to-end encrypted direct messages (`dm --help`)\n\

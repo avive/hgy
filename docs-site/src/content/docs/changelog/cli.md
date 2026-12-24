@@ -21,6 +21,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 - **Changed:** [`hgy dm read --unread`](/cli/dm/read/) and [`hgy group read --unread`](/cli/group/read/) check for new commits in the group at the same time as they load your mutes, and open the encrypted keystore and MLS state once. In a test with 180 ms for each request, a read took about 0.3 to 0.4 seconds less: 1.3 seconds, not 1.7, for a DM with `--json`. The output and the read markers are the same.
 
+### 2026-12-24 — Name `--mode facts_only` in the `hgy read` help summaries
+
+- **Changed:** Both the [`hgy help`](/cli/help/) quick-start line and the `hgy help --all` / [`hgy read`](/cli/read/) summary now name `--mode facts_only` for reading only the structured facts.
+
 ## Release 0.1.17
 
 hg 0.1.17 · 2026-12-24.

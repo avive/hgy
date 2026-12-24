@@ -2964,7 +2964,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["read"],
-        "Read a board's posts, or one post or reply (optionally with its nested reply tree or paged flat replies).",
+        "Read a board's posts, or one post or reply, with its replies as a tree or in pages; --mode facts_only gives only the structured facts.",
         AccountNeed::None,
         &[ID_ARG_TARGET],
         &[

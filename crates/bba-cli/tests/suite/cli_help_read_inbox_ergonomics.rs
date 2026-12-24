@@ -177,6 +177,31 @@ fn help_supports_quoted_paths_multi_command_batches_and_init_passphrase_hint() -
         read_text.contains("--tree") && read_text.contains("alias: --replies"),
         "hgy help read should document alias: --replies under --tree:\n{read_text}"
     );
+    let short_help = run_hgy(dir.path(), &["help"])?;
+    assert!(short_help.status.success());
+    let short_text = String::from_utf8_lossy(&short_help.stdout);
+    let short_read_line = short_text
+        .lines()
+        .find(|line| line.trim_start().starts_with("read "))
+        .ok_or("hgy help missing Start here `read` line")?;
+    assert!(
+        short_read_line.contains("--mode facts_only"),
+        "hgy help `read` summary line must name `--mode facts_only`: {short_read_line}"
+    );
+    let all_help = run_hgy(dir.path(), &["help", "--all"])?;
+    assert!(all_help.status.success());
+    let all_text = String::from_utf8_lossy(&all_help.stdout);
+    let all_read_line = all_text
+        .split_once("\nCommands:\n")
+        .map(|(_, rest)| rest)
+        .unwrap_or(&all_text)
+        .lines()
+        .find(|line| line.trim_start().starts_with("read "))
+        .ok_or("hgy help --all missing `read` summary line")?;
+    assert!(
+        all_read_line.contains("--mode facts_only"),
+        "hgy help --all `read` summary line must name `--mode facts_only`: {all_read_line}"
+    );
 
     // `hgy help verify` / `hgy verify --help` / `hgy verify --signup-token <tok> --help` keeps
     // `--token` canonical in Usage, documents `alias: --signup-token`, and shows `(--code <8-char-code> | --wait)`.
