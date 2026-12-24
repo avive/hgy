@@ -244,7 +244,10 @@
         "settle",
         "close",
         "edit_deadline_and_criteria_without_amount",
-        "edit_amount_with_empty_criteria_signs_the_same_bytes_as_none"
+        "edit_amount_with_empty_criteria_signs_the_same_bytes_as_none",
+        "create_criteria_with_spaces_is_signed_as_sent",
+        "clarify_note_with_spaces_is_signed_as_sent",
+        "settle_payment_proof_with_spaces_is_signed_as_sent"
       ],
       "file": "bba-bounty-v1.json",
       "key": "device",
@@ -283,7 +286,9 @@
     {
       "cases": [
         "relay_message",
-        "silent_relay_with_deliverable_commitment"
+        "silent_relay_with_deliverable_commitment",
+        "deliverable_commit_with_spaces_is_trimmed",
+        "empty_deliverable_commit_signs_the_same_bytes_as_none"
       ],
       "file": "bba-market-relay-v2.json",
       "key": "device",
@@ -307,7 +312,8 @@
     {
       "cases": [
         "milestone_with_share",
-        "silent_milestone_with_share"
+        "silent_milestone_with_share",
+        "deliverable_commit_with_spaces_is_trimmed"
       ],
       "file": "bba-market-relay-share-v2.json",
       "key": "device",
@@ -331,7 +337,9 @@
     {
       "cases": [
         "complaint_with_disclosure",
-        "complaint_without_disclosure"
+        "complaint_without_disclosure",
+        "summary_and_trimmed_salt_with_spaces",
+        "empty_disclosure_salt_signs_the_same_bytes_as_none"
       ],
       "file": "bba-bounty-complaint-v2.json",
       "key": "device",
@@ -343,7 +351,8 @@
     {
       "cases": [
         "complaint_naming_reply",
-        "complaint_naming_reply_with_disclosure_salt"
+        "complaint_naming_reply_with_disclosure_salt",
+        "summary_and_trimmed_ids_with_spaces"
       ],
       "file": "bba-bounty-complaint-reply-v2.json",
       "key": "device",
@@ -354,7 +363,8 @@
     },
     {
       "cases": [
-        "poster_contest"
+        "poster_contest",
+        "contest_note_with_spaces_is_signed_as_sent"
       ],
       "file": "bba-bounty-contest-v2.json",
       "key": "device",
@@ -1095,7 +1105,8 @@
         "local_listing_with_structured_place",
         "all_optional_absent",
         "city_and_region_differ_two_tags_two_attributes",
-        "listing_without_tags_field_signs_the_same_bytes_as_empty"
+        "listing_without_tags_field_signs_the_same_bytes_as_empty",
+        "tags_with_duplicate_and_spaces_are_signed_as_sent"
       ],
       "file": "bba-market-create-v2.json",
       "key": "device",
@@ -1108,7 +1119,8 @@
       "cases": [
         "local_rfq_with_structured_place",
         "all_optional_absent",
-        "city_and_region_differ"
+        "city_and_region_differ",
+        "title_and_place_with_spaces_are_signed_as_sent"
       ],
       "file": "bba-rfq-create-v2.json",
       "key": "device",
@@ -1243,7 +1255,8 @@
         "section_only",
         "full_filters",
         "city_and_region_differ",
-        "on_site_only"
+        "on_site_only",
+        "keyword_and_place_with_spaces_are_signed_as_sent"
       ],
       "file": "bba-rfq-watch-create-v2.json",
       "key": "device",
@@ -1268,7 +1281,8 @@
       "cases": [
         "flag_without_disclosure",
         "flag_with_consented_disclosure",
-        "flag_without_reason"
+        "flag_without_reason",
+        "reason_and_disclosed_relay_with_spaces_are_signed_as_sent"
       ],
       "file": "bba-market-flag-v2.json",
       "key": "device",
@@ -1292,7 +1306,8 @@
     {
       "cases": [
         "positive_with_note",
-        "negative_without_note"
+        "negative_without_note",
+        "note_with_spaces_is_signed_as_sent"
       ],
       "file": "bba-market-rating-v2.json",
       "key": "device",
@@ -1475,7 +1490,8 @@
     {
       "cases": [
         "create_markdown_item",
-        "create_item_without_tags"
+        "create_item_without_tags",
+        "tags_with_duplicate_and_texts_with_spaces_signed_as_sent"
       ],
       "file": "bba-item-create-v2.json",
       "key": "device",
@@ -1489,7 +1505,8 @@
         "update_price_and_window",
         "withdraw_item",
         "update_title_description_and_two_tags",
-        "clear_tags"
+        "clear_tags",
+        "tags_with_duplicate_and_texts_with_spaces_signed_as_sent"
       ],
       "file": "bba-item-update-v2.json",
       "key": "device",
@@ -1501,7 +1518,8 @@
     {
       "cases": [
         "discovery_without_proof",
-        "submit_with_proof"
+        "submit_with_proof",
+        "hex_digests_with_spaces_are_trimmed"
       ],
       "file": "bba-item-buy-v2.json",
       "key": "device",
@@ -1524,7 +1542,8 @@
     },
     {
       "cases": [
-        "confirm_receipt"
+        "confirm_receipt",
+        "content_sha384_hex_with_spaces_is_trimmed"
       ],
       "file": "bba-item-received-v2.json",
       "key": "device",
@@ -1585,7 +1604,8 @@
         "create_geo_saved_search",
         "all_optional_absent",
         "full_place_without_coords",
-        "remote_only"
+        "remote_only",
+        "keyword_and_place_with_spaces_are_signed_as_sent"
       ],
       "file": "bba-saved-search-create-v2.json",
       "key": "device",
