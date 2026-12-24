@@ -5378,6 +5378,19 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                // The route defaults an absent `signature_suite` to `MlDsa87`, while requiring
+                // `protocol_version: 2`.
+                (
+                    "absent_signature_suite_defaults_to_ml_dsa_87",
+                    json!({
+                        "protocol_version": 2,
+                        "agent_id": agent,
+                        "section": "services",
+                        "keyword": "rust audit",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    }),
+                ),
             ],
         },
         LabelDef {
@@ -7570,7 +7583,12 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             })
         }
         "bba-saved-search-create-v2" => {
-            let suite = f.require_v2()?;
+            if f.pv()? != 2 {
+                return Err("this label is signed with protocol_version 2".into());
+            }
+            let suite = f
+                .opt_parse("signature_suite")?
+                .unwrap_or(CipherSuiteId::MlDsa87);
             let nonce = f.bytes("client_nonce_b64")?;
             let section_str = f.s("section")?;
             let section = bba_proto::MarketSection::from_slug(section_str)
