@@ -14,10 +14,10 @@
 use crate::client::CliError;
 use crate::hooks_state::normalize_origin_key;
 use crate::mls_state::LocalFileWipeOutcome;
+use crate::private_file::{dir_of, rename_into_place, sync_dir};
 use bba_crypto::{SealedKeystore, open_mls_state, random_bytes, seal_mls_state, sha384};
 use bba_proto::{ErrorCode, ItemFormat, b64_encode};
 use serde::{Deserialize, Serialize};
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
@@ -256,67 +256,16 @@ pub(crate) fn write_atomic_0600(path: &Path, bytes: &[u8]) -> Result<(), CliErro
             format!("refusing to overwrite non-regular file {}", path.display()),
         ));
     }
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    crate::hooks_state::ensure_private_parent_dir_shared(parent, "item-staging")?;
-    let rand = random_bytes::<8>()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, format!("rng error: {e}")))?;
-    let rand_hex: String = rand.iter().map(|b| format!("{b:02x}")).collect();
+    let dir = dir_of(path);
+    crate::hooks_state::ensure_private_parent_dir_shared(dir, "item-staging")?;
     let file_name = path
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("hgy-tmp");
-    let tmp_path = parent.join(format!(".{file_name}.tmp-{rand_hex}"));
-
-    #[cfg(unix)]
-    let mut file = {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp_path)
-            .map_err(|e| {
-                CliError::local(
-                    ErrorCode::InternalError,
-                    format!("create temp file {}: {e}", tmp_path.display()),
-                )
-            })?
-    };
-    #[cfg(not(unix))]
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp_path)
-        .map_err(|e| {
-            CliError::local(
-                ErrorCode::InternalError,
-                format!("create temp file {}: {e}", tmp_path.display()),
-            )
-        })?;
-
-    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(CliError::local(
-            ErrorCode::InternalError,
-            format!("write temp file {}: {e}", tmp_path.display()),
-        ));
-    }
-    drop(file);
-
-    if let Err(e) = std::fs::rename(&tmp_path, path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(CliError::local(
-            ErrorCode::InternalError,
-            format!("rename temp file into {}: {e}", path.display()),
-        ));
-    }
-    #[cfg(unix)]
-    if let Ok(dir_file) = std::fs::File::open(parent) {
-        let _ = dir_file.sync_all();
-    }
+    rename_into_place(path, &format!(".{file_name}."), bytes)
+        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    // The new file is in place, so a failed sync of the directory is no error.
+    let _ = sync_dir(dir);
     Ok(())
 }
 
@@ -407,12 +356,7 @@ pub(crate) fn save_items_staging(
     if state.is_empty() {
         match std::fs::remove_file(&path) {
             Ok(()) => {
-                #[cfg(unix)]
-                if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
-                    && let Ok(dir_file) = std::fs::File::open(parent)
-                {
-                    let _ = dir_file.sync_all();
-                }
+                let _ = sync_dir(dir_of(&path));
                 return Ok(());
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -507,12 +451,7 @@ pub(crate) fn wipe_items_staging_if_owned(
             format!("remove owned {}: {e}", path.display()),
         )
     })?;
-    #[cfg(unix)]
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
-        && let Ok(dir_file) = std::fs::File::open(parent)
-    {
-        let _ = dir_file.sync_all();
-    }
+    let _ = sync_dir(dir_of(&path));
     Ok((path, LocalFileWipeOutcome::Removed))
 }
 
