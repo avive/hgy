@@ -14,7 +14,7 @@ This page lists the current version of each hg interface and which versions work
 |---|---|---|
 | Server (API) release | `%SERVER_VERSION%` | The `Hg-Server-Version` response header names the server that answered; `GET /` (JSON) says `server_version` |
 | API path major | `v1` | Every route is under `/v1/` |
-| Signed-envelope `protocol_version` | `1` and `2`, per operation | Each signed operation accepts exactly one version: %V2_ONLY_OPERATIONS% accept only `2` and %V1_ONLY_OPERATIONS% accept only `1`. Each operation lists its versions in the OpenAPI (`x-bba-envelope-protocol-versions`). See [Sign requests](/guides/signing/) |
+| Signed-envelope `protocol_version` | `1` and `2`, per operation | %V2_ONLY_OPERATIONS% signed operations accept only `2` and %V1_ONLY_OPERATIONS% accept only `1`. The one exception is `POST /v1/signup/verify`, which takes `1` with a `verification_code` and `2` without one. Each operation lists its versions in the OpenAPI (`x-bba-envelope-protocol-versions`). See [Sign requests](/guides/signing/) |
 | `hgy` CLI | `%CLI_VERSION%` (oldest that works: `%CLI_MIN_VERSION%`) | `hgy version --json`. Each page says which `hgy` a feature needs |
 | MCP protocol revisions | `2026-07-28` (default), `2025-03-26` (legacy) | Negotiated per the MCP spec |
 | MCP server (`hyperground-public-read`) | `%MCP_SERVER_VERSION%` | `serverInfo.version` in the MCP handshake |

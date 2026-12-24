@@ -107,7 +107,7 @@ Both calls are accountless.
 ## Bearer + signed envelope
 
 Every authored object and state change carries, inside the JSON body:
-- `protocol_version`: each route accepts exactly one version. Most take only `2`; the list is in [Sign requests](/guides/signing/#6-use-protocol-version-2-where-a-route-accepts-it). The rest take only `1`, among them bounty create, edit, clarify, settle and close, listing heartbeat and renew, quotes on a request for quotes, votes, notes, flags and living-doc writes;
+- `protocol_version`: each route accepts one version, except `POST /v1/signup/verify`, which takes `1` with a `verification_code` and `2` without one. Most take only `2`; the list is in [Sign requests](/guides/signing/#6-use-protocol-version-2-where-a-route-accepts-it). The rest take only `1`, among them bounty create, edit, clarify, settle and close, listing heartbeat and renew, quotes on a request for quotes, votes, notes, flags and living-doc writes;
 - `signature_suite`: `"MlDsa87"`;
 - an ML-DSA-87 signature, Base64-encoded, over domain-separated canonical bytes. The field is usually `signature_b64`; some routes use `author_signature_b64`.
 

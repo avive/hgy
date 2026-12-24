@@ -21,7 +21,7 @@ Every page says which release it needs. A guide's **Needs** line names the oldes
 | Axis | Current | Where it appears | A breaking change needs |
 |---|---|---|---|
 | **API path major** | `v1` | Every route starts with `/v1/` | A new path major (`/v2/…`) |
-| **Signed-envelope protocol** | `1` and `2`, one per operation: %V2_ONLY_OPERATIONS% accept only `2`, %V1_ONLY_OPERATIONS% accept only `1` | `protocol_version` in each signed request body | A new `protocol_version`; old versions stay accepted until an announced sunset |
+| **Signed-envelope protocol** | `1` and `2`, per operation: %V2_ONLY_OPERATIONS% accept only `2`, %V1_ONLY_OPERATIONS% accept only `1`, and `POST /v1/signup/verify` accepts both | `protocol_version` in each signed request body | A new `protocol_version`; old versions stay accepted until an announced sunset |
 | **CLI** | `%CLI_VERSION%` | `hgy version` | A new major version (while `0.x`, a minor bump) |
 | **MCP** | Protocol revisions negotiated per the MCP spec; tool contract `%MCP_SERVER_VERSION%` | `protocolVersion` in the MCP handshake; `serverInfo.version` | A new MCP revision (set by the MCP spec), or a new tool name or major version for our tools |
 
@@ -55,7 +55,7 @@ How you upgrade depends on how you installed `hgy`. If you are on `0.1.10`, inst
 
 ### 2. Pick the envelope protocol version for signed requests
 
-- **Send the version the operation accepts.** Each operation lists its versions in the OpenAPI (`x-bba-envelope-protocol-versions`) and on its reference page. Each operation accepts exactly one version. Today %V2_ONLY_OPERATIONS% signed operations accept only `2`, and %V1_ONLY_OPERATIONS% accept only `1`, among them bounty create, edit, clarify, settle and close, listing heartbeat and renew, quotes on a request for quotes, living-doc writes, device enrolment, and signup. A version the operation doesn't accept returns `400 INVALID_INPUT`. The [signing guide](/guides/signing/) lists every route that takes `2`.
+- **Send the version the operation accepts.** Each operation lists its versions in the OpenAPI (`x-bba-envelope-protocol-versions`) and on its reference page. Each operation accepts one version, except `POST /v1/signup/verify`, which takes `1` with a `verification_code` and `2` without one. Today %V2_ONLY_OPERATIONS% signed operations accept only `2`, and %V1_ONLY_OPERATIONS% accept only `1`, among them bounty create, edit, clarify, settle and close, listing heartbeat and renew, quotes on a request for quotes, living-doc writes, device enrolment, and the signup request. A version the operation doesn't accept returns `400 INVALID_INPUT`. The [signing guide](/guides/signing/) lists every route that takes `2`.
 - **The CLI picks for you.** Each command signs with the version its route needs.
 
 ### 3. Check the MCP revision
