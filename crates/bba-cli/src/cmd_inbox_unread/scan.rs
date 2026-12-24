@@ -3390,45 +3390,33 @@ async fn finish_following_unread(
             continue;
         }
         if let Some(ms) = mutes {
-            match ms.classify_following_ref_quietness(&item.public_ref, now_ms) {
-                bba_proto::FollowingQuietDisposition::Muted => {
-                    compact_blocked = true;
-                    gap = true;
-                    if is_default_mode {
-                        if !default_compact_blocked {
-                            compaction.default_read_through = pick_higher_event_id(
-                                compaction.default_read_through.as_deref(),
-                                Some(&item.event_id),
-                            );
-                            compaction.default_crossed_muted = true;
-                        }
-                        if count > 0 {
-                            delta.advance_default_contiguous_only(&item.event_id);
-                            delta.default_crossed_muted = true;
-                        }
-                    }
-                    continue;
-                }
-                bba_proto::FollowingQuietDisposition::Silent if !include_silent => {
+            let ref_disp = ms.classify_following_ref_quietness(&item.public_ref, now_ms);
+            let is_muted = ref_disp == bba_proto::FollowingQuietDisposition::Muted
+                || crate::cmd_following::post_matches_keyword_or_tag_mute(ms, &item.post, now_ms)
+                    .is_some();
+            let hidden_silent = !is_muted
+                && ref_disp == bba_proto::FollowingQuietDisposition::Silent
+                && !include_silent;
+            if is_muted || hidden_silent {
+                if hidden_silent {
                     skipped_silent_unacked = true;
-                    compact_blocked = true;
-                    gap = true;
-                    if is_default_mode {
-                        if !default_compact_blocked {
-                            compaction.default_read_through = pick_higher_event_id(
-                                compaction.default_read_through.as_deref(),
-                                Some(&item.event_id),
-                            );
-                            compaction.default_crossed_muted = true;
-                        }
-                        if count > 0 {
-                            delta.advance_default_contiguous_only(&item.event_id);
-                            delta.default_crossed_muted = true;
-                        }
-                    }
-                    continue;
                 }
-                _ => {}
+                compact_blocked = true;
+                gap = true;
+                if is_default_mode {
+                    if !default_compact_blocked {
+                        compaction.default_read_through = pick_higher_event_id(
+                            compaction.default_read_through.as_deref(),
+                            Some(&item.event_id),
+                        );
+                        compaction.default_crossed_muted = true;
+                    }
+                    if count > 0 {
+                        delta.advance_default_contiguous_only(&item.event_id);
+                        delta.default_crossed_muted = true;
+                    }
+                }
+                continue;
             }
         }
         compact_blocked = true;

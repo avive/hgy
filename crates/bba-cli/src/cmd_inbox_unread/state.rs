@@ -99,6 +99,24 @@ pub(crate) fn compute_active_mute_snapshot(
             record_exp(entry.expires_at_ms);
         }
     }
+    for entry in &mutes.muted_tags {
+        if entry.expires_at_ms.is_none_or(|e| e > now_ms) {
+            tokens.push(format!("tag:{}", entry.tag.to_ascii_lowercase()));
+            record_exp(entry.expires_at_ms);
+        }
+    }
+    for entry in &mutes.muted_keywords {
+        if entry.expires_at_ms.is_none_or(|e| e > now_ms) {
+            let cs = if entry.case_sensitive { 1 } else { 0 };
+            let norm = if entry.case_sensitive {
+                entry.phrase.clone()
+            } else {
+                entry.phrase.to_lowercase()
+            };
+            tokens.push(format!("kw:{cs}:{}:{norm}", norm.len()));
+            record_exp(entry.expires_at_ms);
+        }
+    }
     for (dm_id, entry) in &eng.dm_prefs_state().muted_dms {
         if entry.expires_at_ms.is_none_or(|e| e > now_ms) {
             tokens.push(format!("dm:{}", dm_id.to_ascii_lowercase()));

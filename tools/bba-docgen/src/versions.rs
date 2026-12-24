@@ -77,6 +77,12 @@ pub const CHANGED: &[Change] = &[
         line: "Moves `--latest <n>` ahead of `--limit <n>` in help and usage and leads `--latest`'s description with long conversations; the `stderr` line when a plain `--limit` read stops early now names `--since <evt_id>` for the next page or `--latest 20` (preserving `--unread` and non-deferred `--topic`) for only the newest messages.",
     },
     Change {
+        item: Item::Command("inbox"),
+        version: "0.1.18",
+        release: "0.1.18",
+        line: "`hgy inbox --unread` no longer counts posts in `following` that a muted keyword or tag hides, as `hgy following` already did; they are counted again after an unmute.",
+    },
+    Change {
         item: Item::Command("dm read"),
         version: "0.1.18",
         release: "0.1.18",
