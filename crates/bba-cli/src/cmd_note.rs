@@ -339,6 +339,10 @@ async fn cmd_note_pending(
             "note pending cannot combine --post and --board; omit --post to filter the global queue by board",
         ));
     }
+    let clean_board = board
+        .as_deref()
+        .map(crate::cmd_boards::validate_slug_arg)
+        .transpose()?;
     if let Some(ref pid) = post_id {
         crate::parse_cli_typed_id(IdKind::Post, pid)
             .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
@@ -350,7 +354,7 @@ async fn cmd_note_pending(
     let limit = limit.resolve(crate::limit::LIMIT_1_100_CLAMP)?;
 
     let mut params = Vec::new();
-    if let Some(ref b) = board {
+    if let Some(ref b) = clean_board {
         params.push(format!("board={}", percent_encode(b)));
     }
     if unrated_only {

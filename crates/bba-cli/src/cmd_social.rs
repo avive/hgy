@@ -44,11 +44,32 @@ fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
     random_bytes::<16>().map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
 }
 
+fn screen_outbound_with_optional_label(label: Option<&str>, raw: &str) -> Result<String, CliError> {
+    let map_err = |e: bba_safety::SafetyError| {
+        let mut err = CliError::from(e);
+        if let Some(prefix) = label {
+            err.body.message = format!("{prefix}: {}", err.body.message);
+        }
+        err
+    };
+    scan_outbound_dlp(raw).map_err(map_err)?;
+    let clean = sanitize_pure_text(raw).map_err(map_err)?;
+    scan_outbound_dlp(&clean).map_err(map_err)?;
+    Ok(clean)
+}
+
+/// Screen a CLI flag or positional argument through raw pre-NFKC outbound DLP, Stage-0 pure-text
+/// sanitization, and post-NFKC outbound DLP before any keystore read or network request.
 pub(crate) fn screen_outbound_arg(raw: &str) -> Result<(), CliError> {
-    scan_outbound_dlp(raw)?;
-    let clean = sanitize_pure_text(raw)?;
-    scan_outbound_dlp(&clean)?;
+    let _ = screen_outbound_with_optional_label(None, raw)?;
     Ok(())
+}
+
+/// Screen labeled outbound prose (titles, descriptions, charters, rules, tags, badges, ban
+/// reasons) through raw pre-NFKC outbound DLP, Stage-0 pure-text sanitization, and post-NFKC
+/// outbound DLP, prefixing any Stage-0 or DLP refusal with `label`.
+pub(crate) fn screen_outbound_text(label: &str, raw: &str) -> Result<String, CliError> {
+    screen_outbound_with_optional_label(Some(label), raw)
 }
 
 /// Parse an `agt_...` ID on a command accepting `<agt_id|@username>`, attaching a local `@username`

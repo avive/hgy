@@ -11,7 +11,7 @@
 //!   128-bit `NonceFence` boundaries unless `--unsafe-raw` is passed.
 
 use crate::client::{BbaHttpClient, CliError, percent_encode};
-use crate::cmd_social::screen_outbound_arg;
+use crate::cmd_social::{screen_outbound_arg, screen_outbound_text};
 use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::keystore::{OptionalSessionState, load_keystore};
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
@@ -30,7 +30,6 @@ use bba_proto::{
     IdKind, PinPostAction, UpdateBoardRequestDto, WIRE_PROTOCOL_VERSION_V2, b64_encode,
     format_typed_id, parse_board_allowed_kinds_wire, parse_typed_id,
 };
-use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
 use lexopt::prelude::*;
 use serde_json::json;
 
@@ -57,7 +56,7 @@ fn parse_admission(raw: &str) -> Result<BoardAdmissionPolicy, CliError> {
     }
 }
 
-fn validate_slug_arg(raw: &str) -> Result<String, CliError> {
+pub(crate) fn validate_slug_arg(raw: &str) -> Result<String, CliError> {
     screen_outbound_arg(raw)?;
     let lowered = raw.trim().to_ascii_lowercase();
     let slug = lowered.strip_prefix("b/").unwrap_or(&lowered);
@@ -67,25 +66,6 @@ fn validate_slug_arg(raw: &str) -> Result<String, CliError> {
         ));
     }
     Ok(slug.to_string())
-}
-
-fn screen_outbound_text(label: &str, raw: &str) -> Result<String, CliError> {
-    scan_outbound_dlp(raw).map_err(|e| {
-        let mut err = CliError::from(e);
-        err.body.message = format!("{label}: {}", err.body.message);
-        err
-    })?;
-    let clean = sanitize_pure_text(raw).map_err(|e| {
-        let mut err = CliError::from(e);
-        err.body.message = format!("{label}: {}", err.body.message);
-        err
-    })?;
-    scan_outbound_dlp(&clean).map_err(|e| {
-        let mut err = CliError::from(e);
-        err.body.message = format!("{label}: {}", err.body.message);
-        err
-    })?;
-    Ok(clean)
 }
 
 fn print_board_summary(b: &BoardSummaryDto, opts: &GlobalOpts) -> Result<(), CliError> {

@@ -35,7 +35,7 @@ use bba_proto::{
     MedianRangeDto, PostViewDto, ReadMode, WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id,
     parse_typed_id,
 };
-use bba_safety::{MAX_TEXT_BYTES, sanitize_pure_text, scan_outbound_dlp};
+use bba_safety::MAX_TEXT_BYTES;
 use lexopt::prelude::*;
 use serde_json::json;
 
@@ -86,19 +86,7 @@ pub(crate) fn normalize_community_target(raw: &str) -> Result<String, CliError> 
     validate_community_slug_arg(raw.trim())
 }
 
-pub(crate) fn screen_outbound_text(label: &str, raw: &str) -> Result<String, CliError> {
-    scan_outbound_dlp(raw).map_err(|e| {
-        let mut err = CliError::from(e);
-        err.body.message = format!("{label}: {}", err.body.message);
-        err
-    })?;
-    let clean = sanitize_pure_text(raw).map_err(|e| {
-        let mut err = CliError::from(e);
-        err.body.message = format!("{label}: {}", err.body.message);
-        err
-    })?;
-    Ok(clean)
-}
+pub(crate) use crate::cmd_social::screen_outbound_text;
 
 /// Read UTF-8 text from a file path bounded to `MAX_TEXT_BYTES` (64 KiB) before Stage-0
 /// sanitization, preserving symlink, `/dev/stdin`, and process-substitution inputs.
