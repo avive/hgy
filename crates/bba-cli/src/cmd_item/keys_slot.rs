@@ -457,26 +457,20 @@ pub(crate) async fn prune_item_keys_slot(
     }))
 }
 
+/// Whether a refused create must be signed again with a new time, nonce and Idempotency-Key.
+/// hg says so with `NONCE_REPLAYED`, or with hint `signed_at_ms_stale` on `INVALID_INPUT`. A
+/// signature this device made 4 minutes ago or more is signed again on any of the three codes.
 fn is_stale_create_signature_error(err: &CliError, age_since_sign_ms: u64) -> bool {
     if !err.parsed_from_api_error {
         return false;
     }
-    if matches!(
-        err.body.code,
-        ErrorCode::InvalidSignature | ErrorCode::InvalidInput | ErrorCode::NonceReplayed
-    ) {
-        let lower = err.body.message.to_ascii_lowercase();
-        if lower.contains("stale")
-            || lower.contains("expired")
-            || lower.contains("timestamp")
-            || lower.contains("skew")
-            || lower.contains("window")
-            || age_since_sign_ms >= STALE_SIGNATURE_WINDOW_MS
-        {
-            return true;
-        }
+    let old = age_since_sign_ms >= STALE_SIGNATURE_WINDOW_MS;
+    match err.body.code {
+        ErrorCode::NonceReplayed => true,
+        ErrorCode::InvalidInput => old || err.body.hint.as_deref() == Some("signed_at_ms_stale"),
+        ErrorCode::InvalidSignature => old,
+        _ => false,
     }
-    false
 }
 
 /// Sign and submit `POST /v1/items/{id}/received` for one buyer purchase.

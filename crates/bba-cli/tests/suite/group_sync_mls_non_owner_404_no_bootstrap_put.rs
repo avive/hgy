@@ -188,19 +188,24 @@ async fn spawn_mock(
                     let chn_id = p
                         .trim_start_matches("/v1/groups/")
                         .trim_end_matches("/mls/group-info");
-                    let msg = if chn_id == cfg.non_owner_unbootstrapped_grp {
-                        "group_info not found"
+                    // The real server marks a group that has no `GroupInfo` yet with a hint.
+                    let body = if chn_id == cfg.non_owner_unbootstrapped_grp {
+                        json!({
+                            "code": "NOT_FOUND",
+                            "message": "group_info not found",
+                            "hint": "group_info_unattested",
+                            "retryable": false,
+                        })
                     } else {
-                        "group not found"
+                        json!({
+                            "code": "NOT_FOUND",
+                            "message": "group not found",
+                            "retryable": false,
+                        })
                     };
                     (
                         StatusCode::NOT_FOUND,
-                        serde_json::to_vec(&json!({
-                            "code": "NOT_FOUND",
-                            "message": msg,
-                            "retryable": false,
-                        }))
-                        .unwrap_or_default(),
+                        serde_json::to_vec(&body).unwrap_or_default(),
                     )
                 }
                 ("PUT", p) if p.starts_with("/v1/groups/") && p.ends_with("/mls/group-info") => {

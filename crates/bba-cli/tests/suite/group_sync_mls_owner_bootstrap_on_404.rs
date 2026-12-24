@@ -198,6 +198,7 @@ async fn spawn_mock(
                             serde_json::to_vec(&json!({
                                 "code": "NOT_FOUND",
                                 "message": "group_info not found",
+                                "hint": "group_info_unattested",
                                 "retryable": false,
                             }))
                             .unwrap_or_default(),

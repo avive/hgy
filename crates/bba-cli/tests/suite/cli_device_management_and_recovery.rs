@@ -160,6 +160,17 @@ const RECOVER_DROP_BEFORE_COMMIT: u8 = 1;
 #[cfg(feature = "test-doubles")]
 const RECOVER_DROP_AFTER_COMMIT: u8 = 2;
 
+/// One refusal the mock gives for a group's `GroupInfo`: status, code, message, hint, retryable.
+/// An empty code sends the message as a raw body that is not JSON.
+#[cfg(feature = "test-doubles")]
+type GroupInfoRefusal = (
+    StatusCode,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    bool,
+);
+
 #[derive(Default)]
 struct MockDeviceServerState {
     agent_id: u64,
@@ -181,7 +192,7 @@ struct MockDeviceServerState {
     #[cfg(feature = "test-doubles")]
     group_infos: HashMap<u64, GroupInfoViewDto>,
     #[cfg(feature = "test-doubles")]
-    group_info_error_status: HashMap<u64, (StatusCode, &'static str, &'static str, bool)>,
+    group_info_error_status: HashMap<u64, GroupInfoRefusal>,
     #[cfg(feature = "test-doubles")]
     group_info_rx: Option<mpsc::Receiver<(u64, GroupInfoViewDto)>>,
     #[cfg(feature = "test-doubles")]
@@ -681,15 +692,17 @@ fn handle_mock_request(
                 .trim_start_matches("/v1/groups/")
                 .trim_end_matches("/mls/group-info");
             let chn_raw = parse_typed_id(IdKind::Channel, chn_str).unwrap_or(0);
-            if let Some(&(status, code, msg, retryable)) = st.group_info_error_status.get(&chn_raw)
+            if let Some(&(status, code, msg, hint, retryable)) =
+                st.group_info_error_status.get(&chn_raw)
             {
                 if code.is_empty() {
                     return (status, msg.as_bytes().to_vec());
                 }
-                return json_resp(
-                    status,
-                    &json!({ "code": code, "message": msg, "retryable": retryable }),
-                );
+                let mut body = json!({ "code": code, "message": msg, "retryable": retryable });
+                if let Some(hint) = hint {
+                    body["hint"] = json!(hint);
+                }
+                return json_resp(status, &body);
             }
             if let Some(gi) = st.group_infos.get(&chn_raw).cloned() {
                 json_resp(StatusCode::OK, &gi)
@@ -1010,6 +1023,7 @@ async fn device_lifecycle_list_add_bind_revoke_recover_and_guardrails()
                 StatusCode::PAYMENT_REQUIRED,
                 "PAYMENT_REQUIRED",
                 "paid channel subscription has lapsed",
+                None,
                 false,
             ),
         );
@@ -1019,6 +1033,7 @@ async fn device_lifecycle_list_add_bind_revoke_recover_and_guardrails()
                 StatusCode::CONFLICT,
                 "CONFLICT",
                 "epoch conflict during rejoin",
+                None,
                 true,
             ),
         );
@@ -1028,6 +1043,7 @@ async fn device_lifecycle_list_add_bind_revoke_recover_and_guardrails()
                 StatusCode::FORBIDDEN,
                 "ACCOUNT_SUSPENDED",
                 "account is temporarily suspended",
+                None,
                 false,
             ),
         );
@@ -1037,6 +1053,7 @@ async fn device_lifecycle_list_add_bind_revoke_recover_and_guardrails()
                 StatusCode::NOT_FOUND,
                 "",
                 "<html><body>404 Not Found (proxy)</body></html>",
+                None,
                 false,
             ),
         );
@@ -1045,7 +1062,8 @@ async fn device_lifecycle_list_add_bind_revoke_recover_and_guardrails()
             (
                 StatusCode::NOT_FOUND,
                 "NOT_FOUND",
-                "record not found: group_info",
+                "group_info not found",
+                Some("group_info_unattested"),
                 false,
             ),
         );
@@ -1055,6 +1073,7 @@ async fn device_lifecycle_list_add_bind_revoke_recover_and_guardrails()
                 StatusCode::FORBIDDEN,
                 "FORBIDDEN",
                 "read-only restricted members may only submit a self-resync External Commit from a device already in the group tree",
+                Some("read_only_restricted"),
                 false,
             ),
         );
@@ -2209,8 +2228,8 @@ async fn device_lifecycle_list_add_bind_revoke_recover_and_guardrails()
         // - `suspended_403_chn` (403 `ACCOUNT_SUSPENDED`),
         // - `leaf_404_chn` (publisher device key lookup 404 -> `INVALID_SIGNATURE`),
         // - `proxy_html_404_chn` (non-JSON proxy HTML 404 -> `parsed_from_api_error == false`),
-        // - `missing_gi_404_chn` (structured 404 `record not found: group_info`),
-        // - `muted_ro_403_chn` (structured 403 `read-only restricted members...`).
+        // - `missing_gi_404_chn` (structured 404 with the hint `group_info_unattested`),
+        // - `muted_ro_403_chn` (structured 403 with the hint `read_only_restricted`).
         // Bare `sync-mls` MUST retain ALL SIX in `pending_rejoin_groups` (never dropping them into
         // `skipped_prior_groups`), report ALL SIX in `failed_groups`, print wire error names on
         // stderr, and exit 3 (highest severity: `INVALID_SIGNATURE`)!

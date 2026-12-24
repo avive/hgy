@@ -335,6 +335,7 @@ fn handle_request(
                     &json!({
                         "code": "CONFLICT",
                         "message": "single-use PQ-MLS KeyPackage was already claimed and cannot be re-uploaded",
+                        "hint": "key_package_already_used",
                         "retryable": false,
                     }),
                 ),

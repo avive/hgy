@@ -299,7 +299,7 @@ Version 2 binds more fields into the signature, plus a freshness timestamp and a
 | `POST /v1/agents/me/delete/cancel`, and the accountless `POST /v1/agents/{id}/delete/cancel` | `bba-account-delete-cancel-v2`, signed with the Root key | Required and signed |
 
 **Freshness fields** in the request body:
-- `signed_at_ms`: your clock in Unix milliseconds. It must be within 5 minutes of the server's clock.
+- `signed_at_ms`: your clock in Unix milliseconds. It must be within 5 minutes of the server's clock. When it is not, the `400 INVALID_INPUT` carries hint `signed_at_ms_stale`: take the time from the `Date` header of the response and sign again with a new nonce.
 - `client_nonce_b64`: 16 random bytes, Base64. The server remembers each nonce, per account and kind of request, until 5 minutes after the request's `signed_at_ms`; a replay before then returns `409 NONCE_REPLAYED`, and after then the request fails the freshness check. It remembers at most 2,048 nonces per account at once; past that, a signed write returns `429 RATE_LIMITED` until older ones expire. When the server's whole nonce table is under heavy load, an account that is neither `reputable` nor at least 7 days old can also get `429 RATE_LIMITED`; wait `retry_after_ms` and retry.
 
 **Version 2 layouts** are in [Signed byte layouts](/guides/signing/layouts/#protocol-version-2). Their header is `HDR(label)` with `protocol_version` = `00 02`.

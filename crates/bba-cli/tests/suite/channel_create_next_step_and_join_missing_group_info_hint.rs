@@ -10,8 +10,8 @@
 //!   `next: run \`hgy group sync-mls --group <grp_id>\``; a subsequent `hgy group sync-mls
 //!   --group <grp_id>` recovers cleanly (`bootstrapped: true`).
 //! - `hgy group join <grp_id>` marks `retryable: true` and attaches an actionable
-//!   retry/owner-bootstrap `hint` strictly when the server returns `404 NOT_FOUND`
-//!   `"group_info not found"`, and keeps `retryable: false` with no `hint` on `"group not found"`.
+//!   retry/owner-bootstrap `hint` strictly when the server returns `404 NOT_FOUND` with the hint
+//!   `group_info_unattested`, and keeps `retryable: false` with no `hint` on `"group not found"`.
 //!
 //! Test-doubles builds only: the mock serves no Living Document routes, so its groups are created
 //! without the private-name doc (design doc 16) through `HGY_TEST_SKIP_GROUP_NAME_SETUP`, a switch
@@ -325,6 +325,7 @@ async fn spawn_channel_mock(
                             serde_json::to_vec(&json!({
                                 "code": "NOT_FOUND",
                                 "message": "group_info not found",
+                                "hint": "group_info_unattested",
                                 "retryable": false,
                             }))
                             .unwrap_or_default(),
@@ -337,6 +338,7 @@ async fn spawn_channel_mock(
                             serde_json::to_vec(&json!({
                                 "code": "NOT_FOUND",
                                 "message": "group_info not found",
+                                "hint": "group_info_unattested",
                                 "retryable": false,
                             }))
                             .unwrap_or_default(),

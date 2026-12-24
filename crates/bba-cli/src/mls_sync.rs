@@ -3994,14 +3994,12 @@ impl MlsSession {
             }
             Err(err) => {
                 // `POST /v1/mls/key-packages` is idempotent on unconsumed KeyPackage replay and
-                // returns `409 Conflict` ("already claimed" / "already consumed") only when an
+                // returns `409 Conflict` with hint `key_package_already_used` only when an
                 // earlier upload of this exact batch already landed on the server and a peer
                 // claimed a single-use KeyPackage from it before our retry.
-                let msg_lower = err.body.message.to_ascii_lowercase();
                 if err.parsed_from_api_error
                     && err.body.code == ErrorCode::Conflict
-                    && (msg_lower.contains("already claimed")
-                        || msg_lower.contains("already consumed"))
+                    && err.body.hint.as_deref() == Some("key_package_already_used")
                 {
                     self.state.pending_key_packages_upload = None;
                     self.state.key_packages_uploaded = true;
@@ -7359,11 +7357,8 @@ async fn authorize_owner_epoch0_bootstrap(
     let Ok(caller_raw) = parse_typed_id(IdKind::Agent, &caller_agent_str) else {
         return Err(sync_mls_not_member_or_pending_error(gi_err, channel_id));
     };
-    let gi_missing_group_info = gi_err
-        .body
-        .message
-        .to_ascii_lowercase()
-        .contains("group_info");
+    let gi_missing_group_info =
+        gi_err.body.hint.as_deref() == Some(crate::mls_sync_commits::GROUP_INFO_UNATTESTED_HINT);
 
     let group_res: Result<GroupDto, CliError> = client
         .authed_get_json(
@@ -7416,7 +7411,7 @@ async fn authorize_owner_epoch0_bootstrap(
         {
             // `GET /v1/groups/{id}` returns 404 for followers-only streams (`to_followers`) as
             // well as non-members. Only probe the caller's own stream when `GET /mls/group-info`
-            // already confirmed authorization by answering `"group_info not found"`.
+            // already confirmed authorization by answering with the `group_info_unattested` hint.
             if gi_missing_group_info {
                 let stream_res: Result<ToFollowersStreamDto, CliError> = client
                     .authed_get_json(

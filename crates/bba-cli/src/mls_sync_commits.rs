@@ -37,6 +37,10 @@ use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 /// automatically into sequential commits of at most this many devices.
 const MAX_DEVICES_PER_ADD_COMMIT: usize = 64;
 
+/// Hint of the `404` hg sends when a group has no current `GroupInfo` to join from. It clears
+/// once the group owner or an admin publishes one, so a join that meets it can be tried again.
+pub(crate) const GROUP_INFO_UNATTESTED_HINT: &str = "group_info_unattested";
+
 /// Outcome of [`MlsSession::join_via_external_commit_or_adopt_welcome`].
 pub(crate) enum ExternalJoinOutcome {
     /// Joined the group by committing an RFC 9420 External Commit.
@@ -400,7 +404,7 @@ pub(crate) async fn ensure_channel_join_eligible_before_pay(
             if e.parsed_from_api_error
                 && (e.server_http_status == Some(404) || e.body.code == ErrorCode::NotFound) =>
         {
-            if e.body.message.to_ascii_lowercase().contains("group_info") {
+            if e.body.hint.as_deref() == Some(GROUP_INFO_UNATTESTED_HINT) {
                 return Err(e);
             }
             // After an ambiguous `404` on `GroupInfo`, require affirmative self-serve paid

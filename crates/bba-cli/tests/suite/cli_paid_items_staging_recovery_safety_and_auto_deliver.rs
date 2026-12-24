@@ -739,10 +739,14 @@ async fn paid_item_staging_crash_recovery_commitment_idempotency_resign_and_fore
                 let idem = req.headers.get("idempotency-key").cloned();
                 st.seen_posts.push((idem, req.body.clone()));
                 if m == 2 && st.seen_posts.len() == 1 {
-                    return MockResp::err(
+                    // The real server's refusal of a `signed_at_ms` older than 5 minutes.
+                    return MockResp::json(
                         400,
-                        ErrorCode::InvalidSignature,
-                        "signature timestamp stale",
+                        &ApiErrorBody::new(
+                            ErrorCode::InvalidInput,
+                            "signed_at_ms is outside the allowed +-5 minute freshness window",
+                        )
+                        .with_hint("signed_at_ms_stale"),
                     );
                 }
                 let dto = sample_item_dto(

@@ -59,6 +59,18 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Route("groups.upload_mls_key_packages"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "The `409 CONFLICT` for a single-use KeyPackage that was already claimed or consumed carries hint `key_package_already_used`, where it carried no hint.",
+    },
+    Change {
+        item: Item::Error("INVALID_INPUT"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "A version 2 `signed_at_ms` more than 5 minutes from the server's clock carries hint `signed_at_ms_stale`, where it carried no hint.",
+    },
+    Change {
         item: Item::Command("social post"),
         version: "0.1.19",
         release: "0.1.19",

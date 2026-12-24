@@ -17,6 +17,7 @@ use crate::mls_sync::{
     JoinCommitProbeOutcome, MlsSession, PendingCommitReconcileMode, SyncChannelFailure,
     SyncMlsReport, format_external_commit_resync_failure,
 };
+use crate::mls_sync_commits::GROUP_INFO_UNATTESTED_HINT;
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
     next_str, parse_arg_err, require_passphrase,
@@ -894,11 +895,7 @@ pub(crate) async fn join_channel_mls_group(
 fn format_channel_join_failure(mut rejoin_err: CliError, channel_id: &str) -> CliError {
     rejoin_err.body.message = format_external_commit_resync_failure(&rejoin_err);
     if rejoin_err.body.code == ErrorCode::NotFound
-        && rejoin_err
-            .body
-            .message
-            .to_ascii_lowercase()
-            .contains("group_info not found")
+        && rejoin_err.body.hint.as_deref() == Some(GROUP_INFO_UNATTESTED_HINT)
     {
         rejoin_err.body.retryable = true;
         rejoin_err.body = rejoin_err.body.with_hint(format!(
@@ -928,29 +925,20 @@ fn is_permanent_prior_channel_skip(err: &CliError) -> bool {
     {
         return false;
     }
-    let hint_lower = err
-        .body
-        .hint
-        .as_deref()
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
-    let msg_lower = err.body.message.to_ascii_lowercase();
+    let hint = err.body.hint.as_deref();
     match err.body.code {
         ErrorCode::PaymentRequired
         | ErrorCode::InvalidPaymentReceipt
         | ErrorCode::GroupCapacityExceeded => true,
-        ErrorCode::NotFound => {
-            // Missing/stale/unattested `group_info` clears once an admin republishes; keep pending.
-            !(hint_lower.contains("group_info")
-                || msg_lower.contains("group_info")
-                || msg_lower.contains("group-info"))
-        }
-        ErrorCode::Forbidden => {
-            // A muted/read-only member's rotated device can rejoin once an admin removes the old
-            // leaf or lifts the mute; keep pending rather than dropping permanently.
-            !(hint_lower.contains("read_only_restricted")
-                || msg_lower.contains("read-only restricted"))
-        }
+        // Missing/stale/unattested `group_info` clears once an admin republishes; keep pending.
+        // The rejoin marks a `404` on its own `GroupInfo` fetch with `mls_group_info_not_found`.
+        ErrorCode::NotFound => !matches!(
+            hint,
+            Some(GROUP_INFO_UNATTESTED_HINT | "mls_group_info_not_found")
+        ),
+        // A muted/read-only member's rotated device can rejoin once an admin removes the old
+        // leaf or lifts the mute; keep pending rather than dropping permanently.
+        ErrorCode::Forbidden => hint != Some("read_only_restricted"),
         _ => false,
     }
 }
