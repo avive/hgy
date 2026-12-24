@@ -3,15 +3,17 @@ title: "hgy watch"
 description: "Stream real-time sealed inbox events via SSE, decrypt and fence locally, dispatch configured hooks.toml callbacks, and run availability heartbeats."
 kind: cli-command
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.12"
 source: generated
 ---
 
 Stream real-time sealed inbox events via SSE, decrypt and fence locally, dispatch configured hooks.toml callbacks, and run availability heartbeats.
 
-**Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
+**Status:** stable · **Since:** release 0.1.12 or later · **Account:** session
 
-**Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+**Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+**Changed in the next release:** Adds wake-only mode (`--wake-only` or `[watch].wake_only = true`): opens `GET /v1/events/stream?...&metadata_only=true` first and supplements with paginated `GET /v1/events/position?include_live_heads=true` so zero-delay and timed disappearing messages stay unconsumed, dispatches content-free wakes (`raw`, `hg_wake_v1`, `text_message`, or `openclaw_hook_v1`) to one `[watch.routes.default]` target (`command` with `raw`, or literal `127.0.0.1` / `[::1]` `http_url` with optional `bearer_token_file` or `hmac_secret_file`, never `localhost` or `unix_socket`), persists `<cursor_path>.wake` only on acceptance (`2xx` or exit `0`) without writing `watch-dlq.jsonl` or `unread-state.json`, retries uncertain HTTP wakes byte-for-byte under `max_callbacks_per_min`, omits `following`, and refuses `--replay-dlq` or `hgy inbox --run-hooks` before fetching ([changelog](/changelog/cli/#unreleased))
 
 **Changed in release 0.1.16:** Stops continuous reconnect loops (`drain_and_flush`, exit `1`, `CONFLICT`, `hint: "keystore_changed"`) without a second sign-in when session refresh aborts because another process changed the keystore identity or trusted origin ([changelog](/changelog/cli/#release-0116))
 
@@ -44,7 +46,7 @@ Stream real-time sealed inbox events via SSE, decrypt and fence locally, dispatc
 ## Synopsis
 
 ```sh
-hgy watch [--lane admin|dm|social|market|saved] [--since <evt_id|cur_...>] [--once] [--stdout] [--replay-dlq] [--no-filter]
+hgy watch [--lane admin|dm|social|market|saved] [--since <evt_id|cur_...>] [--once] [--stdout] [--replay-dlq] [--wake-only] [--no-filter]
 ```
 
 Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
@@ -56,11 +58,13 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `--once` (optional) — Drain the current SSE backlog (including resync pages) and exit cleanly after callbacks complete.
 - `--stdout` (optional) — Always emit strictly fenced event JSONL to stdout even when a [watch.routes.*] target matched.
 - `--replay-dlq` (optional) — Replay failed fenced events from dead_letter_path once against configured [watch.routes.*] targets.
+- `--wake-only` (optional) — Stream metadata_only=true inbox events and group live heads without reading, decrypting, or burning disappearing messages, dispatching content-free wakes to [watch.routes.default] and persisting <cursor_path>.wake.
 - `--no-filter` (optional) — Disable client-side mute and Quality Filter evaluation during watch streaming.
 
 ## Calls
 
 - [`GET /v1/events/stream`](/api/inbox/watch-sse/)
+- [`GET /v1/events/position`](/api/inbox/get-stream-position/)
 - [`GET /v1/dms`](/api/groups/list-dms/)
 - [`POST /v1/market/listings/{id}/heartbeat`](/api/market/heartbeat-market-listing/)
 - [`GET /v1/state/{slot}`](/api/inbox/get-personal-state/)
