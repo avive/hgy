@@ -88,6 +88,7 @@ macro_rules! envelope_without_time_or_nonce {
 mod access_pay;
 mod boards;
 mod bounties;
+mod decoded_parts;
 mod dms;
 mod hubs;
 mod identity;
@@ -101,6 +102,11 @@ mod social;
 pub use access_pay::{AccessPayContext, AccessPriceContext};
 pub use boards::BoardPostContext;
 pub use bounties::BountyContext;
+pub use decoded_parts::{
+    CommitPart, CommitSignedValues, DecodedParts, ExternalCommitPart, ExternalCommitSignedValues,
+    GroupInfoBundle, GroupInfoPart, GroupInfoSignedValues, SignedJoinPayment, SignedStamp,
+    signed_welcomes_sha384,
+};
 pub use dms::{
     CancelScheduledDmContext, DmActionContext, DmMessageContext, DmPayment, DmPaymentContext,
     ScheduleDmContext,
@@ -111,7 +117,7 @@ pub use market::{
     MarketListingContext, MarketRelayContext, RfqContext, RfqQuoteContext, RfqWatchContext,
     SavedSearchContext, SignedActionContext,
 };
-pub use mls::{CommitContext, CommitSignedValues, GroupInfoBundle, commit_part_bytes};
+pub use mls::{CommitContext, ExternalCommitContext, GroupTargetContext};
 pub use social::PostContext;
 
 /// What a body carries beside its signed fields: the version and suite of its envelope, and the

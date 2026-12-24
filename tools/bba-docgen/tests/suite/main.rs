@@ -11,4 +11,5 @@ mod feeds_schema_publishes_draft_2020_12;
 mod generated_openapi_is_well_formed;
 mod hgy_version_constants_match_cli_crate_and_versions_json;
 mod mcp_server_card_matches_pinned_schema;
+mod mls_request_bodies_sign_the_committed_vectors;
 mod no_since_is_newer_than_the_release_being_built;
