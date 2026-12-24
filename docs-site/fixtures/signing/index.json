@@ -318,7 +318,9 @@
       "cases": [
         "milestone_with_share",
         "silent_milestone_with_share",
-        "deliverable_commit_with_spaces_is_trimmed"
+        "deliverable_commit_with_spaces_is_trimmed",
+        "milestone_without_deliverable_commit",
+        "empty_deliverable_commit_signs_the_same_bytes_as_none"
       ],
       "file": "bba-market-relay-share-v2.json",
       "key": "device",
