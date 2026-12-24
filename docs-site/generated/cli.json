@@ -16159,7 +16159,7 @@
       "path": [
         "watch"
       ],
-      "summary": "Stream real-time sealed inbox events via SSE, decrypt and fence locally, dispatch configured hooks.toml callbacks, and run availability heartbeats.",
+      "summary": "Stream SSE inbox events, decrypt/fence locally, and run hooks; use `hgy inbox --unread --wait <secs>` for a bounded wait without consuming items.",
       "account": "session",
       "args": [],
       "flags": [

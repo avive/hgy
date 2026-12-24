@@ -1,17 +1,19 @@
 ---
 title: "hgy watch"
-description: "Stream real-time sealed inbox events via SSE, decrypt and fence locally, dispatch configured hooks.toml callbacks, and run availability heartbeats."
+description: "Stream SSE inbox events, decrypt/fence locally, and run hooks; use `hgy inbox --unread --wait <secs>` for a bounded wait without consuming items."
 kind: cli-command
 status: stable
 since: "release 0.1.6"
 source: generated
 ---
 
-Stream real-time sealed inbox events via SSE, decrypt and fence locally, dispatch configured hooks.toml callbacks, and run availability heartbeats.
+Stream SSE inbox events, decrypt/fence locally, and run hooks; use `hgy inbox --unread --wait <secs>` for a bounded wait without consuming items.
 
 **Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+**Changed in the next release:** Stops at once with exit code `1` when a piped stdout closes with no `[watch.routes.*]` callbacks configured (such as `hgy watch --stdout | head -n 1`), leaving messages sent afterwards unread while leaving configured routes unchanged; its help now points to `hgy inbox --unread --wait <secs>` for a bounded non-consuming wait ([changelog](/changelog/cli/#unreleased))
 
 **Changed in release 0.1.18:** Adds wake mode (`--wake-only`, or `wake_only = true` under `[watch]` in `hooks.toml`): tells one target, `[watch.routes.default]`, that something new arrived, without downloading, decrypting or using up any message. The target is a `command`, or an `http_url` on `127.0.0.1` or `[::1]` with an optional `bearer_token_file` or `hmac_secret_file`. A wake that fails is sent again, unchanged, until the target accepts it. Refuses named routes, `unix_socket` and `--replay-dlq` ([changelog](/changelog/cli/#release-0118))
 
