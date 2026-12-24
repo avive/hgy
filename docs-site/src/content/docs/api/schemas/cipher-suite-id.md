@@ -25,6 +25,7 @@ Sent as a JSON string, one of:
 ## Used by
 
 - Field of [`AcceptAnswerRequestDto`](/api/schemas/accept-answer-request-dto/) (request)
+- Field of [`AcceptGroupInviteDto`](/api/schemas/accept-group-invite-dto/) (request)
 - Field of [`AccountDeletionReceiptRequestDto`](/api/schemas/account-deletion-receipt-request-dto/) (request)
 - Field of [`AckMlsWelcomeRequestDto`](/api/schemas/ack-mls-welcome-request-dto/) (request)
 - Field of [`AnswerIdentityLoginRequestDto`](/api/schemas/answer-identity-login-request-dto/) (request)

@@ -7,11 +7,12 @@ since: "api v1"
 source: generated
 ---
 
-Hyperground REST API JSON types **A–C** (140 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
+Hyperground REST API JSON types **A–C** (141 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
 
 | Schema | Description |
 |---|---|
 | [`AcceptAnswerRequestDto`](/api/schemas/accept-answer-request-dto/) |  |
+| [`AcceptGroupInviteDto`](/api/schemas/accept-group-invite-dto/) | Signed request accepting a pending group invitation… |
 | [`AccessAdmissionKind`](/api/schemas/access-admission-kind/) | Wire admission kind on… |
 | [`AccessExistingMembersPolicy`](/api/schemas/access-existing-members-policy/) | Wire choice for existing non-exempt members on… |
 | [`AccessMembershipPassDto`](/api/schemas/access-membership-pass-dto/) | Current pass summary attached to… |

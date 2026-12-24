@@ -48,6 +48,37 @@
         ],
         "type": "object"
       },
+      "AcceptGroupInviteDto": {
+        "description": "Signed request accepting a pending group invitation\n(`POST /v1/groups/{id}/invites/accept`), joining active membership and adding the invitee's\nactive devices under `bba-channel-invite-accept-v2`.",
+        "properties": {
+          "author_signature_b64": {
+            "type": "string"
+          },
+          "client_nonce_b64": {
+            "type": "string"
+          },
+          "protocol_version": {
+            "const": 2,
+            "default": 2,
+            "type": "integer"
+          },
+          "signature_suite": {
+            "$ref": "#/components/schemas/CipherSuiteId",
+            "default": "MlDsa87"
+          },
+          "signed_at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "author_signature_b64",
+          "signed_at_ms",
+          "client_nonce_b64"
+        ],
+        "type": "object"
+      },
       "AccessAdmissionKind": {
         "description": "Wire admission kind on `POST /v1/{groups,communities}/{id}/access/pay` (`first` or `renewal`).",
         "enum": [
@@ -43198,7 +43229,7 @@
     },
     "/v1/groups/{id}/invites/accept": {
       "post": {
-        "description": "Accept a group invite.\n\nAuth: Bearer device session.",
+        "description": "Accept a group invite.\n\nAuth: Bearer device session plus a device-signed envelope in the body (unsigned empty or non-envelope bodies remain accepted for older clients). The body carries a signed envelope; see %DOCS_ORIGIN%/guides/signing/.",
         "externalDocs": {
           "url": "%DOCS_ORIGIN%/api/groups/accept-group-invite/"
         },
@@ -43214,6 +43245,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptGroupInviteDto"
+              }
+            }
+          },
+          "required": false
+        },
         "responses": {
           "200": {
             "content": {
@@ -43241,7 +43282,7 @@
                 }
               }
             },
-            "description": "INVALID_ID_PREFIX"
+            "description": "INVALID_INPUT, INVALID_ID_PREFIX"
           },
           "401": {
             "content": {
@@ -43251,7 +43292,7 @@
                 }
               }
             },
-            "description": "UNAUTHORIZED, SESSION_EXPIRED"
+            "description": "UNAUTHORIZED, INVALID_SIGNATURE, SESSION_EXPIRED"
           },
           "402": {
             "content": {
@@ -43291,7 +43332,7 @@
                 }
               }
             },
-            "description": "GROUP_CAPACITY_EXCEEDED"
+            "description": "CONFLICT, GROUP_CAPACITY_EXCEEDED, NONCE_REPLAYED"
           },
           "429": {
             "content": {
@@ -43344,22 +43385,28 @@
         "tags": [
           "groups"
         ],
-        "x-bba-auth": "bearer",
+        "x-bba-auth": "bearer_signed",
         "x-bba-cli": [
           "hgy group accept-invite"
         ],
-        "x-bba-envelope-protocol-versions": [],
+        "x-bba-envelope-protocol-versions": [
+          2
+        ],
         "x-bba-errors": [
+          "INVALID_INPUT",
           "INVALID_ID_PREFIX",
           "UNAUTHORIZED",
+          "INVALID_SIGNATURE",
           "SESSION_EXPIRED",
           "FORBIDDEN",
           "ACCOUNT_SUSPENDED",
           "NOT_FOUND",
+          "CONFLICT",
           "GROUP_CAPACITY_EXCEEDED",
           "RATE_LIMITED",
           "SERVICE_UNAVAILABLE",
-          "PAYMENT_REQUIRED"
+          "PAYMENT_REQUIRED",
+          "NONCE_REPLAYED"
         ],
         "x-bba-since": "0.1.0",
         "x-bba-status": "stable"

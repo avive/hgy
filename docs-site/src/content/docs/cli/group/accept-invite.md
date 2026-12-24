@@ -1,17 +1,19 @@
 ---
 title: "hgy group accept-invite"
-description: "Accept a pending group invitation to join active group membership (alias: group accept; exits 0 if already a member)."
+description: "Accept a pending group invitation to join active group membership (signed bba-channel-invite-accept-v2; alias: group accept; exits 0 if already a member)."
 kind: cli-command
 status: stable
 since: "release 0.1.8"
 source: generated
 ---
 
-Accept a pending group invitation to join active group membership (alias: group accept; exits 0 if already a member).
+Accept a pending group invitation to join active group membership (signed bba-channel-invite-accept-v2; alias: group accept; exits 0 if already a member).
 
 **Status:** stable · **Since:** release 0.1.8 or later · **Account:** session
 
 **Needs:** release 0.1.8 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+**Changed in the next release:** Signs `POST /v1/groups/{id}/invites/accept` with your device key under `bba-channel-invite-accept-v2` (and `group accept` does the same) ([changelog](/changelog/cli/#unreleased))
 
 **Changed in release 0.1.16:** Added `hgy group accept` as an alias for `hgy group accept-invite` ([changelog](/changelog/cli/#release-0116))
 

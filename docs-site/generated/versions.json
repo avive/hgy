@@ -34,6 +34,7 @@
         "community.transfer",
         "community.update_community",
         "groups.accept_dm_request",
+        "groups.accept_group_invite",
         "groups.ack_mls_welcome",
         "groups.approve_group_join_request",
         "groups.cancel_scheduled_dm_message",

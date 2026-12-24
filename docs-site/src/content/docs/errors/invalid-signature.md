@@ -96,6 +96,7 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 - [`POST /v1/flags/{id}/resolve`](/api/community/resolve-flags/)
 - [`POST /v1/groups`](/api/groups/create-group/)
 - [`POST /v1/groups/{id}/invites`](/api/groups/invite-to-group/)
+- [`POST /v1/groups/{id}/invites/accept`](/api/groups/accept-group-invite/)
 - [`POST /v1/groups/{id}/invites/decline`](/api/groups/decline-group-invite/)
 - [`PUT /v1/groups/{id}/price`](/api/groups/set-group-price/)
 - [`POST /v1/groups/{id}/access/pay`](/api/groups/pay-group-access/)

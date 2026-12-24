@@ -1656,6 +1656,10 @@
 						"path": "/api/schemas/accept-answer-request-dto/"
 					},
 					{
+						"label": "AcceptGroupInviteDto",
+						"path": "/api/schemas/accept-group-invite-dto/"
+					},
+					{
 						"label": "AccessAdmissionKind",
 						"path": "/api/schemas/access-admission-kind/"
 					},

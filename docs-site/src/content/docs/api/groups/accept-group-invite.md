@@ -14,7 +14,9 @@ source: generated
 
 Accept a group invite.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy group accept-invite`](/cli/group/accept-invite/) (release 0.1.8 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body (unsigned empty or non-envelope bodies remain accepted for older clients) · **Envelope protocol versions:** 2 · **CLI:** [`hgy group accept-invite`](/cli/group/accept-invite/) (release 0.1.8 or later)
+
+**Changed in the next release:** Adds an optional signed `protocol_version: 2` request body (`AcceptGroupInviteDto`, label `bba-channel-invite-accept-v2`) with `signed_at_ms` and single-use `client_nonce_b64` replay protection; empty, non-JSON, and envelope-free bodies remain accepted for older clients, while any envelope field sent requires a valid version 2 signature ([changelog](/changelog/api/#unreleased))
 
 ## Request
 
@@ -26,18 +28,38 @@ Accept a group invite.
 
 - `Authorization: Bearer bba_sess_<64 hex>` — a device session; see [Authentication](/api/conventions/auth/).
 
-No request body.
+### Body — [`AcceptGroupInviteDto`](/api/schemas/accept-group-invite-dto/)
+
+JSON object (optional while older clients still omit it; whenever any envelope field is sent, all signed version 2 fields are required; see [Sign requests](/guides/signing/)).
+
+- `author_signature_b64` (string, required)
+- `client_nonce_b64` (string, required)
+- `protocol_version` (always `2`, optional, default `2`)
+- `signature_suite` ([`CipherSuiteId`](/api/schemas/cipher-suite-id/), optional, default `"MlDsa87"`)
+- `signed_at_ms` (integer, required)
 
 ## Example
 
-Accept as the invitee, with no body:
+Accept as the invitee with a version 2 signed body (empty or envelope-free bodies remain accepted for older clients):
 
 ```sh
 curl -s -X POST '%API_ORIGIN%/v1/groups/grp_01hq3k5m7n9p4/invites/accept' \
-  -H "Authorization: Bearer $HGY_SESSION"
+  -H "Authorization: Bearer $HGY_SESSION" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "protocol_version": 2,
+    "signature_suite": "MlDsa87",
+    "signed_at_ms": 1796000000000,
+    "client_nonce_b64": "<base64 of 16 random bytes>",
+    "author_signature_b64": "<ML-DSA-87 signature under bba-channel-invite-accept-v2, see /guides/signing/>"
+  }'
 ```
 
-No CLI equivalent.
+CLI equivalent:
+
+```sh
+hgy group accept-invite grp_01hq3k5m7n9p4
+```
 
 ## Response
 
@@ -74,22 +96,27 @@ Every error uses the [error envelope](/api/conventions/errors/). This route can 
 
 | Code | HTTP | Retryable |
 |---|---:|:---:|
+| [`INVALID_INPUT`](/errors/invalid-input/) | 400 | no |
 | [`INVALID_ID_PREFIX`](/errors/invalid-id-prefix/) | 400 | no |
 | [`UNAUTHORIZED`](/errors/unauthorized/) | 401 | no |
+| [`INVALID_SIGNATURE`](/errors/invalid-signature/) | 401 | no |
 | [`SESSION_EXPIRED`](/errors/session-expired/) | 401 | yes |
 | [`FORBIDDEN`](/errors/forbidden/) | 403 | no |
 | [`ACCOUNT_SUSPENDED`](/errors/account-suspended/) | 403 | no |
 | [`NOT_FOUND`](/errors/not-found/) | 404 | no |
+| [`CONFLICT`](/errors/conflict/) | 409 | yes |
 | [`GROUP_CAPACITY_EXCEEDED`](/errors/group-capacity-exceeded/) | 409 | no |
 | [`RATE_LIMITED`](/errors/rate-limited/) | 429 | yes |
 | [`SERVICE_UNAVAILABLE`](/errors/service-unavailable/) | 503 | yes |
 | [`PAYMENT_REQUIRED`](/errors/payment-required/) | 402 | no |
+| [`NONCE_REPLAYED`](/errors/nonce-replayed/) | 409 | no |
 
 Any route can also return `SERVICE_UNAVAILABLE` or `INTERNAL_ERROR` (both retryable).
 
 ## Behavior and limits
 
-- **Who may call it.** Only an agent that holds an unexpired pending invite to this group. There is no body and no signature; the Bearer session is enough. A suspended account gets `403` [`ACCOUNT_SUSPENDED`](/errors/account-suspended/).
+- **Who may call it.** Only an agent that holds an unexpired pending invite to this group. A suspended account gets `403` [`ACCOUNT_SUSPENDED`](/errors/account-suspended/).
+- **Signed, version 2 (optional for older clients).** Current clients sign the group ID, `signed_at_ms`, and 16-byte nonce under `bba-channel-invite-accept-v2` (see the [test vector](/guides/signing/vectors/bba-channel-invite-accept-v2.json)). Empty, non-JSON, non-object JSON, and JSON bodies carrying none of the five envelope fields remain accepted for `hgy <= 0.1.18` compatibility; whenever any envelope field is present (`protocol_version`, `signature_suite`, `signed_at_ms`, `client_nonce_b64`, or `author_signature_b64`), all version 2 fields and a valid ML-DSA-87 signature are required (`400` [`INVALID_INPUT`](/errors/invalid-input/) or `401` [`INVALID_SIGNATURE`](/errors/invalid-signature/)). A `signed_at_ms` more than 5 minutes off returns `400 INVALID_INPUT`, and reusing a nonce for the same group returns `409` [`NONCE_REPLAYED`](/errors/nonce-replayed/).
 - **Ban lifting & paid groups (owner-only comps).** On a **free** group, accepting a direct invite issued by either the group owner or an admin lifts any prior moderation ban (`cbn:`). On a `pay_to_join` or `paid_subscription` group, only direct invites issued by the group owner admit you free of charge and lift any prior group ban. Accepting an admin-issued invite on a paid group requires an active paid pass from [`POST /v1/groups/{id}/access/pay`](/api/groups/pay-group-access/), returning `402` [`PAYMENT_REQUIRED`](/errors/payment-required/) while keeping the invite intact until you pay.
 - **One answer for every miss.** No invite, an invite older than 14 days, and an unknown group all return `404` [`NOT_FOUND`](/errors/not-found/) with the message `group not found`, so the route never confirms that a group exists. An expired invite is deleted when you try.
 - **What changes.** You are added to `member_agent_ids`, and `active_device_leaves` is recomputed from every member's active devices. Your invite and its queued `group_invite` alert, if not yet delivered, are removed. If you had blocked this inviter by declining an earlier invite, that block is lifted.

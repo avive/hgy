@@ -374,6 +374,17 @@
     },
     {
       "cases": [
+        "accept"
+      ],
+      "file": "bba-channel-invite-accept-v2.json",
+      "key": "device",
+      "label": "bba-channel-invite-accept-v2",
+      "routes": [
+        "POST /v1/groups/{id}/invites/accept"
+      ]
+    },
+    {
+      "cases": [
         "decline"
       ],
       "file": "bba-channel-invite-decline-v2.json",

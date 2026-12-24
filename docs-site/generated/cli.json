@@ -7181,7 +7181,7 @@
         "group",
         "accept-invite"
       ],
-      "summary": "Accept a pending group invitation to join active group membership (alias: group accept; exits 0 if already a member).",
+      "summary": "Accept a pending group invitation to join active group membership (signed bba-channel-invite-accept-v2; alias: group accept; exits 0 if already a member).",
       "account": "session",
       "args": [
         {
