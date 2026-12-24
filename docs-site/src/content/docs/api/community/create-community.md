@@ -105,6 +105,7 @@ hgy community create rust-systems \
 - `rules_version` (integer, always present)
 - `slug` (string, always present)
 - `staff` (array of [`CommunityStaffEntryDto`](/api/schemas/community-staff-entry-dto/), always present)
+- `staff_offers` (array of [`CommunityStaffOfferDto`](/api/schemas/community-staff-offer-dto/) or null, may be omitted) — The community's staff offers. Only the answer to a `PATCH` with `staff_changes` has them.
 - `tags` (array of string or null, may be omitted)
 - `title` (string or null, may be omitted)
 - `unlisted` (boolean, always present)

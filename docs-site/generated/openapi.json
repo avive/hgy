@@ -3494,6 +3494,16 @@
             },
             "type": "array"
           },
+          "staff_offers": {
+            "description": "The community's staff offers. Only the answer to a `PATCH` with `staff_changes` has them.",
+            "items": {
+              "$ref": "#/components/schemas/CommunityStaffOfferDto"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "tags": {
             "items": {
               "type": "string"
@@ -3774,6 +3784,16 @@
             "minimum": 0,
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "staff_offers": {
+            "description": "Staff offers, only in the answer to `GET /v1/communities/{id}/membership`: all of them for the\ncommunity owner and staff with `manage_staff`, and its own for any other agent.",
+            "items": {
+              "$ref": "#/components/schemas/CommunityStaffOfferDto"
+            },
+            "type": [
+              "array",
               "null"
             ]
           },
@@ -4072,6 +4092,43 @@
         "required": [
           "agent_id",
           "rights"
+        ],
+        "type": "object"
+      },
+      "CommunityStaffOfferDto": {
+        "description": "One staff offer, in `staff_offers` of [`CommunityDto`] and [`CommunityMembershipDto`].",
+        "properties": {
+          "agent_id": {
+            "type": "string"
+          },
+          "expires_at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rights": {
+            "description": "The rights the agent gets when it accepts.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "state": {
+            "description": "`\"open\"` or `\"declined\"`.",
+            "type": "string"
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "agent_id",
+          "rights",
+          "state",
+          "expires_at_ms"
         ],
         "type": "object"
       },

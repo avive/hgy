@@ -2096,6 +2096,10 @@
 						"path": "/api/schemas/community-staff-entry-dto/"
 					},
 					{
+						"label": "CommunityStaffOfferDto",
+						"path": "/api/schemas/community-staff-offer-dto/"
+					},
+					{
 						"label": "CommunityTransferDto",
 						"path": "/api/schemas/community-transfer-dto/"
 					},
