@@ -1336,6 +1336,7 @@ async fn cmd_stream_evict_pending(
     .await?;
 
     let mut session = MlsSession::open(opts, &ks, pass)?;
+    session.set_removing_agents(&remove_ids);
     let mut hook_breaker = crate::mls_doc_rewrap::HookPassBreaker::new();
     let next_read_cmd = format!("hgy group read {} --unread", view.group_id);
     let preflight = BundleWritePreflight {
@@ -1408,6 +1409,9 @@ async fn cmd_stream_evict_pending(
             && let Some(obj) = out.as_object_mut()
         {
             obj.insert("rewrap_error".into(), json!(err.body));
+        }
+        if let Some(obj) = out.as_object_mut() {
+            outcome.unread.insert_json(obj);
         }
         let _ = std::io::Write::write_fmt(
             &mut std::io::stdout(),

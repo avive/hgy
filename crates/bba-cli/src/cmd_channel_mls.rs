@@ -10,6 +10,7 @@ use crate::mls_chat::{
     MlsChatTarget, MlsReadArgs, MlsReadExecOptions, MlsSendArgs, parse_mls_reaction_arg,
     run_mls_react, run_mls_read_with_options, run_mls_send,
 };
+use crate::mls_keep_unread::UnreadOnLeave;
 use crate::mls_left_members::LeftMemberKeys;
 use crate::mls_sync::{
     BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, InlinePayOpts,
@@ -1038,7 +1039,7 @@ pub(crate) async fn cmd_channel_sync_mls(
     let client = BbaHttpClient::from_opts(opts);
     let mut session = MlsSession::open(opts, &ks, pass)?;
     let catch_up_mode = if skip_unread {
-        CommitCatchUpMode::MergeAll
+        CommitCatchUpMode::MergeAllSkipUnread
     } else {
         CommitCatchUpMode::DeferUnread
     };
@@ -1052,7 +1053,19 @@ pub(crate) async fn cmd_channel_sync_mls(
             0
         };
         let replayed_pending = session
-            .reconcile_pending_commit(&client, &mut ks, opts, pass, chn)
+            .reconcile_pending_commit_with_mode(
+                &client,
+                &mut ks,
+                opts,
+                pass,
+                chn,
+                PendingCommitReconcileMode::ReplayIfUndecided,
+                if skip_unread {
+                    UnreadOnLeave::GiveUp
+                } else {
+                    UnreadOnLeave::Keep
+                },
+            )
             .await?;
         let (_g, mut rep) = if skip_unread {
             let mut skip_breaker =
@@ -1067,7 +1080,7 @@ pub(crate) async fn cmd_channel_sync_mls(
                     None,
                     BootstrapPolicy::OwnerOnly,
                     true,
-                    CommitCatchUpMode::MergeAll,
+                    CommitCatchUpMode::MergeAllSkipUnread,
                     Some(&mut skip_breaker),
                 )
                 .await
@@ -1188,6 +1201,7 @@ pub(crate) async fn cmd_channel_sync_mls(
                         allow_external_commit,
                         Some(&mut skip_breaker),
                         PendingCommitReconcileMode::ReplayIfUndecided,
+                        UnreadOnLeave::GiveUp,
                     )
                     .await;
                 for name in skip_breaker.skipped_capture_docs {
@@ -1636,6 +1650,9 @@ pub(crate) async fn cmd_channel_add_member(
     {
         obj.insert("rewrapped_docs".into(), json!(rewrapped_docs));
     }
+    if let Some(obj) = rendered.json.as_object_mut() {
+        session.unread_outcome().insert_json(obj);
+    }
     if opts.json_output {
         println!(
             "{}",
@@ -1778,6 +1795,7 @@ pub(crate) async fn execute_stateful_channel_remove_member(
     }
     let client = BbaHttpClient::from_opts(opts);
     let mut session = MlsSession::open(opts, &ks, pass)?;
+    session.set_removing_agents(remove_ids);
     let mut hook_breaker = crate::mls_doc_rewrap::HookPassBreaker::new();
     let bundle_managed = session.is_bundle_managed()?;
     if !bundle_managed {
@@ -1876,6 +1894,9 @@ pub(crate) async fn run_stateful_channel_remove_member(
         && let Some(obj) = rendered.json.as_object_mut()
     {
         obj.insert("rewrap_error".into(), json!(err.body));
+    }
+    if let Some(obj) = rendered.json.as_object_mut() {
+        outcome.unread.insert_json(obj);
     }
     if opts.json_output {
         println!(

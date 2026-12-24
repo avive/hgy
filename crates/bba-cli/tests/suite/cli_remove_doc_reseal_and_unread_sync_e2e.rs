@@ -48,8 +48,8 @@ use bba_proto::{
     PublicDeviceKeyDto, PutGroupInfoRequestDto, PutLivingDocPolicyRequestDto,
     PutLivingDocRequestDto, RollbackLivingDocRequestDto, SendEncryptedGroupMsgDto,
     SendGroupMessageResponseDto, ToFollowersAdmissionPolicy, ToFollowersEvictionReason,
-    ToFollowersStreamDto, UploadKeyPackagesRequestDto, UploadKeyPackagesResponseDto, b64_decode,
-    b64_encode, format_typed_id, parse_typed_id,
+    ToFollowersStreamDto, UnreadMetaItemDto, UnreadMetaPageDto, UploadKeyPackagesRequestDto,
+    UploadKeyPackagesResponseDto, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use http::StatusCode;
 use serde_json::{Value, json};
@@ -493,6 +493,62 @@ fn handle_mock_http_inner(
                 return Ok((status, hdrs, serde_json::to_vec(&v).unwrap_or(rbody)));
             }
             return Ok((status, hdrs, rbody));
+        }
+        // Lists messages without delivering them, so nothing is burned.
+        ("GET", "/v1/inbox/unread-meta") => {
+            let (_, did) = caller.ok_or_else(|| "unauthorized".to_string())?;
+            let param = |name: &str| {
+                raw_target
+                    .split_once('?')
+                    .and_then(|(_, q)| q.split('&').find_map(|kv| kv.strip_prefix(name)))
+            };
+            let group_id = param("group_id=").unwrap_or_default();
+            let since_raw = param("since=")
+                .and_then(|s| parse_typed_id(IdKind::Event, s).ok())
+                .unwrap_or(0);
+            let limit = param("limit=")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(50);
+            let ch = parse_typed_id(IdKind::Channel, group_id)
+                .ok()
+                .and_then(|raw| st.channels.get(&raw))
+                .ok_or_else(|| "missing chn".to_string())?;
+            let mut items: Vec<UnreadMetaItemDto> = ch
+                .messages
+                .iter()
+                .filter(|m| {
+                    parse_typed_id(IdKind::Event, &m.msg_id).is_ok_and(|raw| raw > since_raw)
+                        && !ch.burned_msg_ids.contains(&(did, m.msg_id.clone()))
+                })
+                .map(|m| UnreadMetaItemDto {
+                    event_id: m.msg_id.clone(),
+                    lane: None,
+                    silent: m.silent,
+                    created_at_ms: m.created_at_ms,
+                    expires_at_ms: m.expires_at_ms,
+                    envelope_kind: Some("mls_group".to_string()),
+                    context_id: Some(group_id.to_string()),
+                    msg_id: Some(m.msg_id.clone()),
+                    sender_agent_id: Some(m.sender_agent_id.clone()),
+                    topic_slug: m.topic.clone(),
+                    disappearing: (m.delete_after_read_ms.is_some() || m.expires_in_ms.is_some())
+                        .then_some(true),
+                    burn_on_read: (m.delete_after_read_ms == Some(0)).then_some(true),
+                    mls_epoch: Some(m.mls_epoch),
+                })
+                .collect();
+            let has_more = items.len() > limit;
+            items.truncate(limit);
+            json_r(
+                StatusCode::OK,
+                &UnreadMetaPageDto {
+                    next_cursor: has_more
+                        .then(|| items.last().map(|item| item.event_id.clone()))
+                        .flatten(),
+                    items,
+                    has_more,
+                },
+            )
         }
         ("GET", "/v1/state/mutes") => {
             let _ = caller.ok_or_else(|| "unauthorized".to_string())?;

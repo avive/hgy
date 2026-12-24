@@ -736,9 +736,20 @@ pub(crate) async fn cmd_dm_schedule(
                     && is_mls_epoch_conflict(&err)
                     && attempt < MAX_MLS_CONFLICT_RETRIES =>
             {
-                let _ = session
+                if let Err(catch_err) = session
                     .catch_up_commits(&client, &mut ks, opts, pass, &channel_id, Some(peer_raw))
-                    .await?;
+                    .await
+                {
+                    // hg stored nothing: the next try seals the message again, for the epoch the
+                    // DM is in then.
+                    if let Some(ref idem_key) = idempotency_key {
+                        let _ = session
+                            .state
+                            .remove_pending_scheduled_dm_request(&dm_id, idem_key);
+                        let _ = session.save(pass);
+                    }
+                    return Err(catch_err);
+                }
                 group = session.load_channel_group(&channel_id)?.ok_or_else(|| {
                     CliError::local(
                         ErrorCode::InternalError,

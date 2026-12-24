@@ -2078,30 +2078,67 @@ impl LocalMlsStateV2 {
             })
     }
 
-    /// Pin the message `id`, which a `--latest` read just decrypted and is about to cache with
-    /// `len` payload bytes: its key is spent, so until it is printed the cache holds the only
-    /// copy. Returns `false` when the pins are full. The read then has to print it.
-    pub(crate) fn try_pin_for_latest(&mut self, channel_id: &str, id: &str, len: usize) -> bool {
-        let pinned = self.latest_pinned_ids();
-        if !pinned.contains(id) {
-            let (count, bytes) = pinned
-                .iter()
-                .filter_map(|p| self.cached_messages.get(*p))
-                .fold((0usize, 0usize), |(n, total), m| {
-                    (n + 1, total.saturating_add(m.raw_payload_bytes.len()))
-                });
-            if count >= max_cached_mls_messages()
-                || bytes.saturating_add(len) > MAX_CACHED_MLS_MESSAGE_BYTES
-            {
+    /// How many more unread messages fit in the pins, and how many payload bytes.
+    pub(crate) fn unread_pin_room(&self) -> (usize, usize) {
+        let (count, bytes) = self
+            .latest_pinned_ids()
+            .iter()
+            .filter_map(|p| self.cached_messages.get(*p))
+            .fold((0usize, 0usize), |(n, total), m| {
+                (n + 1, total.saturating_add(m.raw_payload_bytes.len()))
+            });
+        (
+            max_cached_mls_messages().saturating_sub(count),
+            MAX_CACHED_MLS_MESSAGE_BYTES.saturating_sub(bytes),
+        )
+    }
+
+    /// Pin the message `id`, which was just decrypted, is not printed yet, and is about to be
+    /// cached with `len` payload bytes: its key is spent, so until it is printed the cache holds
+    /// the only copy. Returns `false` when the pins are full. The caller then has to print it.
+    pub(crate) fn try_pin_unread(&mut self, channel_id: &str, id: &str, len: usize) -> bool {
+        if !self.latest_pinned_ids().contains(id) {
+            let (slots, bytes) = self.unread_pin_room();
+            if slots == 0 || len > bytes {
                 return false;
             }
         }
+        self.pin_unread_past_limit(channel_id, id);
+        true
+    }
+
+    /// [`Self::try_pin_unread`] for a message that nothing prints now and that arrived after the
+    /// last moment to refuse: it is pinned even when the pins are full.
+    pub(crate) fn pin_unread_past_limit(&mut self, channel_id: &str, id: &str) {
         self.latest_pins_dirty |= self
             .feed_cache_pins
             .entry(latest_pin_key(channel_id))
             .or_default()
             .insert(id.to_string());
-        true
+    }
+
+    /// Release the pins of the unread messages that `senders` wrote, in every group and DM.
+    /// Returns the message IDs.
+    pub(crate) fn release_unread_pins_of(&mut self, senders: &BTreeSet<String>) -> Vec<String> {
+        let cached = &self.cached_messages;
+        let mut released = Vec::new();
+        self.feed_cache_pins.retain(|key, ids| {
+            if latest_pin_channel(key).is_none() {
+                return true;
+            }
+            ids.retain(|id| {
+                let theirs = cached
+                    .get(id)
+                    .is_some_and(|m| senders.contains(&m.sender_agent_id));
+                if theirs {
+                    released.push(id.clone());
+                }
+                !theirs
+            });
+            !ids.is_empty()
+        });
+        self.latest_pins_dirty |= !released.is_empty();
+        released
     }
 
     /// Release the `--latest` pins of one group or DM that `done` accepts: messages that were

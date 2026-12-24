@@ -16,6 +16,7 @@ use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_inbox_unread::state::{UnreadCursorPlan, fetch_commits_check, plan_unread_cursor};
 use crate::inbox_filter::InboxFilterEngine;
 use crate::keystore::load_keystore;
+use crate::mls_epoch_drain::{EpochRows, PinRule, is_scheduled_dm_row};
 use crate::mls_payload_codec::{
     InboundRenderOptions, MlsCodecError, OutboundMlsMessageInput, OutboundMlsMessageV3Input,
     OutboundMlsQuoteInput, OutboundMlsReplyInput, RenderedMlsMessageTolerant,
@@ -47,10 +48,9 @@ use crate::screened_message::{
 };
 use crate::{GlobalOpts, bad_input, keystore_err, require_passphrase};
 use bba_crypto::{
-    ChannelMsgTopicV2SignInput, DmScheduleV2SignInput, PersistedMlsClientSnapshot,
-    PersistedMlsGroupSnapshot, SCHEDULED_DM_EXPORTER_MAGIC_V2,
-    canonical_channel_msg_topic_v2_bytes, canonical_channel_msg_v2_bytes,
-    canonical_dm_schedule_v2_bytes, inspect_private_application_message_header,
+    ChannelMsgTopicV2SignInput, PersistedMlsClientSnapshot, PersistedMlsGroupSnapshot,
+    SCHEDULED_DM_EXPORTER_MAGIC_V2, canonical_channel_msg_topic_v2_bytes,
+    canonical_channel_msg_v2_bytes, inspect_private_application_message_header,
     is_scheduled_dm_exporter_wire,
 };
 use bba_proto::{
@@ -560,7 +560,7 @@ fn since_read_command_prefix_for_target(target: &MlsChatTarget) -> String {
 /// Cryptographically verify the outer v2 ML-DSA-87 `author_signature_b64` of an
 /// `EncryptedGroupMessageViewDto` against this device's own signing public key before emitting
 /// `sent_by_this_device_uncached` on an OpenMLS `OwnPrivateMessage` error.
-fn verify_own_mls_outer_signature(
+pub(crate) fn verify_own_mls_outer_signature(
     channel_id_raw: u64,
     self_agent_id: &str,
     self_device_pubkey: &[u8],
@@ -2653,7 +2653,7 @@ fn payload_has_commitment_or_summary(payload_bytes: &[u8]) -> bool {
     clippy::too_many_arguments,
     reason = "caches decrypted message and admits optional 1:1 DM commitment pin before LRU trimming"
 )]
-fn cache_decrypted_mls_message_if_eligible(
+pub(crate) fn cache_decrypted_mls_message_if_eligible(
     state: &mut crate::mls_state::LocalMlsStateV2,
     channel_id: &str,
     msg: &EncryptedGroupMessageViewDto,
@@ -3515,7 +3515,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
             .ensure_key_packages_uploaded(&client, &mut ks, opts, pass, false)
             .await;
         if let Err(err) = session
-            .reconcile_pending_commit_observe_only(&client, &mut ks, opts, pass, channel_id)
+            .reconcile_pending_commit_for_read(&client, &mut ks, opts, pass, channel_id)
             .await
         {
             settle_on_early_err(&session, &budget_reservation);
@@ -4281,13 +4281,8 @@ async fn ingest_mls_channel_page_with_unread_inner(
     // channel (`dm_id_raw.is_none()`): detect server-marked scheduled DM rows, refuse to advance
     // past their epoch, retain them in `pending_undecrypted` (protecting burn-on-read deliveries),
     // and direct the caller to `hgy dm read <dm_id>`.
-    let has_server_scheduled_dm_markers = |msg: &EncryptedGroupMessageViewDto| -> bool {
-        msg.signing_domain.as_deref() == Some("bba-dm-schedule-v2")
-            && msg.scheduled_id.is_some()
-            && msg.deliver_at_ms.is_some()
-    };
     let is_server_marked_scheduled_dm = |msg: &EncryptedGroupMessageViewDto| -> bool {
-        dm_id_raw.is_some() && has_server_scheduled_dm_markers(msg)
+        dm_id_raw.is_some() && is_scheduled_dm_row(msg)
     };
     let mut unresolved_scheduled_dm_indices: BTreeSet<usize> = BTreeSet::new();
     let mut scheduled_dm_id_hint: Option<String> = None;
@@ -4296,7 +4291,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
         if decrypted_by_idx[idx].is_some() {
             continue;
         }
-        if dm_id_raw.is_none() && has_server_scheduled_dm_markers(msg) {
+        if dm_id_raw.is_none() && is_scheduled_dm_row(msg) {
             unresolved_scheduled_dm_indices.insert(idx);
             if scheduled_dm_id_hint.is_none()
                 && let Ok(ct_bytes) = b64_decode(&msg.ciphertext_b64)
@@ -4382,173 +4377,37 @@ async fn ingest_mls_channel_page_with_unread_inner(
     let unpinned_msg_ids: std::cell::RefCell<BTreeSet<String>> =
         std::cell::RefCell::new(BTreeSet::new());
 
+    let epoch_rows = EpochRows {
+        rows: &wire_msgs,
+        channel_id,
+        channel_id_raw,
+        dm_id_raw,
+        unresolved_scheduled_dms: &unresolved_scheduled_dm_indices,
+        retained_past_generation: &retained_past_gen_idx,
+        device_keys: &device_keys_snap,
+        self_agent_id: &self_agent_id_for_drain,
+        self_device_pubkey: &self_device_pubkey,
+        // `--latest` may skip a message, and a commit can save the state before the page ends, so
+        // each one is pinned before it is cached.
+        pins: if mode == MlsIngestMode::InteractiveCatchupPage {
+            PinRule::WithinLimit
+        } else {
+            PinRule::None
+        },
+        now,
+        server_now: server_now_at_fetch,
+        already_decrypted: &already_decrypted_idx,
+        sent_by_this_device_uncached: &sent_by_this_device_uncached_idx,
+        past_generation_unreadable: &past_generation_unreadable_idx,
+        unpinned: &unpinned_msg_ids,
+    };
     let drain_epoch = |mls: &bba_crypto::MlsAgentClient,
                        state: &mut crate::mls_state::LocalMlsStateV2,
                        grp: &mut bba_crypto::MlsGroup,
                        out: &mut [Option<(Vec<u8>, Option<String>)>],
                        mutated: &mut bool,
                        deferred_distance: &mut BTreeSet<usize>| {
-        let ep = grp.epoch().as_u64();
-        for (idx, msg) in wire_msgs.iter().enumerate() {
-            if out[idx].is_some()
-                || msg.mls_epoch != ep
-                || unresolved_scheduled_dm_indices.contains(&idx)
-                || retained_past_gen_idx.contains(&idx)
-            {
-                continue;
-            }
-            let Ok(ct_bytes) = b64_decode(&msg.ciphertext_b64) else {
-                continue;
-            };
-            let decrypted = if is_server_marked_scheduled_dm(msg)
-                && is_scheduled_dm_exporter_wire(&ct_bytes)
-            {
-                let Ok(hdr) = bba_crypto::parse_scheduled_dm_exporter_header(&ct_bytes) else {
-                    continue;
-                };
-                let dm_raw = dm_id_raw.unwrap_or(hdr.dm_id);
-                let (Some(chn_raw), Some(deliver_at_ms), Some(signed_at_ms), Some(nonce_b64)) = (
-                    channel_id_raw,
-                    msg.deliver_at_ms,
-                    msg.signed_at_ms,
-                    msg.client_nonce_b64.as_deref(),
-                ) else {
-                    continue;
-                };
-                if msg.signing_domain.as_deref() != Some("bba-dm-schedule-v2") {
-                    continue;
-                }
-                let Ok(sender_aid) = parse_typed_id(IdKind::Agent, &msg.sender_agent_id) else {
-                    continue;
-                };
-                let Ok(nonce_vec) = b64_decode(nonce_b64) else {
-                    continue;
-                };
-                let Ok(nonce_arr) = <[u8; 16]>::try_from(nonce_vec) else {
-                    continue;
-                };
-                let Ok(outer_sig) = b64_decode(&msg.author_signature_b64) else {
-                    continue;
-                };
-                let sign_bytes = canonical_dm_schedule_v2_bytes(&DmScheduleV2SignInput {
-                    suite: CipherSuiteId::MlDsa87,
-                    agent_id: sender_aid,
-                    dm_id: dm_raw,
-                    mls_epoch: msg.mls_epoch,
-                    msg_suite: msg.cipher_suite,
-                    ciphertext: &ct_bytes,
-                    silent: msg.silent,
-                    expires_in_ms: msg.expires_in_ms,
-                    delete_after_read_ms: msg.delete_after_read_ms,
-                    deliver_at_ms,
-                    signed_at_ms,
-                    client_nonce: &nonce_arr,
-                });
-                mls.open_scheduled_dm_bytes(
-                    grp,
-                    bba_crypto::ScheduledDmCryptoContext {
-                        channel_id: chn_raw,
-                        dm_id: dm_raw,
-                        sender_agent_id: sender_aid,
-                        deliver_at_ms,
-                    },
-                    &ct_bytes,
-                    &sign_bytes,
-                    &outer_sig,
-                    |aid, did| device_keys_snap.get(&(aid, did)).cloned(),
-                )
-            } else {
-                mls.decrypt_application_with_sender_bytes(grp, &ct_bytes)
-            };
-            match decrypted {
-                Ok(dec) => {
-                    deferred_distance.remove(&idx);
-                    already_decrypted_idx.borrow_mut().remove(&idx);
-                    sent_by_this_device_uncached_idx.borrow_mut().remove(&idx);
-                    past_generation_unreadable_idx.borrow_mut().remove(&idx);
-                    *mutated = true;
-                    let mut verified_sender_dev = None;
-                    let mut sender_mismatch = false;
-                    if let Some((aid, did)) = dec.sender_device {
-                        let expected_aid = parse_typed_id(IdKind::Agent, &msg.sender_agent_id).ok();
-                        if expected_aid != Some(aid) {
-                            sender_mismatch = true;
-                        } else {
-                            verified_sender_dev = Some(format_typed_id(IdKind::Device, did));
-                        }
-                    }
-                    if sender_mismatch {
-                        continue;
-                    }
-                    if is_timer_mls_message(msg) {
-                        // Replace ciphertext with decrypted plaintext in the kept set immediately
-                        // so even an epoch-boundary commit save during multi-epoch catch-up can
-                        // never lose a timer message (delete-after-read or explicit `expires_in_ms`)
-                        // before Step 4 stdout flush.
-                        state.store_decrypted_kept_message(
-                            channel_id,
-                            msg,
-                            dec.plaintext.clone(),
-                            verified_sender_dev.clone(),
-                            false,
-                            now,
-                            server_now_at_fetch,
-                        );
-                    } else {
-                        let _ = state.remove_pending_undecrypted_message(channel_id, &msg.msg_id);
-                        // `--latest` may skip this message, and a commit can save the state before
-                        // the page ends, so it is pinned before it is cached.
-                        if mode == MlsIngestMode::InteractiveCatchupPage
-                            && !state.try_pin_for_latest(
-                                channel_id,
-                                &msg.msg_id,
-                                dec.plaintext.len(),
-                            )
-                        {
-                            let _ = unpinned_msg_ids.borrow_mut().insert(msg.msg_id.clone());
-                        }
-                    }
-                    let _ = cache_decrypted_mls_message_if_eligible(
-                        state,
-                        channel_id,
-                        msg,
-                        &dec.plaintext,
-                        verified_sender_dev.clone(),
-                        now,
-                        server_now_at_fetch,
-                        false,
-                        None,
-                    );
-                    out[idx] = Some((dec.plaintext, verified_sender_dev));
-                }
-                Err(bba_crypto::CryptoError::MlsGenerationTooDistantInFuture) => {
-                    deferred_distance.insert(idx);
-                }
-                Err(err) => {
-                    deferred_distance.remove(&idx);
-                    if crate::inbox_decrypt::is_mls_own_private_message_error(&err) {
-                        let _ = past_generation_unreadable_idx.borrow_mut().remove(&idx);
-                        let _ = already_decrypted_idx.borrow_mut().remove(&idx);
-                        if let Some(chn_raw) = channel_id_raw
-                            && verify_own_mls_outer_signature(
-                                chn_raw,
-                                &self_agent_id_for_drain,
-                                &self_device_pubkey,
-                                msg,
-                                &ct_bytes,
-                            )
-                        {
-                            let _ = sent_by_this_device_uncached_idx.borrow_mut().insert(idx);
-                        }
-                    } else if crate::inbox_decrypt::is_mls_secret_reuse_error(&err) {
-                        let _ = past_generation_unreadable_idx.borrow_mut().remove(&idx);
-                        let _ = already_decrypted_idx.borrow_mut().insert(idx);
-                    } else if crate::inbox_decrypt::is_mls_past_generation_error(&err) {
-                        let _ = past_generation_unreadable_idx.borrow_mut().insert(idx);
-                    }
-                }
-            }
-        }
+        epoch_rows.decrypt(mls, state, grp, out, mutated, deferred_distance);
     };
 
     let (local_epoch_before_sync, solo_epoch_zero_before_sync) = if let Some(mut local_group) =

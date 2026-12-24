@@ -317,6 +317,7 @@ async fn run_community_ban_action(
     // dropping `ks` so `execute_stateful_channel_remove_member` owns keystore writes cleanly.
     let mut removed_groups: Vec<String> = Vec::new();
     let mut remaining_groups: Vec<String> = Vec::new();
+    let mut unread = crate::mls_keep_unread::UnreadOutcome::default();
     if sub == BanSubAction::Ban && !resp.groups_pending_removal.is_empty() {
         let mut authorized_groups: Vec<String> = Vec::new();
         for grp_id in &resp.groups_pending_removal {
@@ -347,7 +348,10 @@ async fn run_community_ban_action(
             )
             .await
             {
-                Ok(_) => removed_groups.push(grp_id),
+                Ok(outcome) => {
+                    unread.add(outcome.unread);
+                    removed_groups.push(grp_id);
+                }
                 Err(err) => {
                     crate::cli_eprintln!(
                         "warn: ban recorded, but automatic MLS Remove for {target_agent_str} in {grp_id} failed ({}): run `hgy group remove-member {grp_id} --agent {target_agent_str}`",
@@ -378,6 +382,9 @@ async fn run_community_ban_action(
             && let Some(obj) = out.as_object_mut()
         {
             obj.insert("groups_removed".to_string(), json!(removed_groups));
+        }
+        if let Some(obj) = out.as_object_mut() {
+            unread.insert_json(obj);
         }
         println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
     } else {

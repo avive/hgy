@@ -7,6 +7,7 @@ use crate::client::{
 };
 use crate::hooks_state::PrePayLedgerReceipt;
 use crate::keystore::LocalKeystoreState;
+use crate::mls_keep_unread::{UnreadOnLeave, UnreadOutcome};
 use crate::mls_state::{PendingCommitReplayPayload, PendingLocalMlsCommit};
 use crate::mls_sync::{
     InlinePayOpts, MAX_GROUP_INFO_RESPONSE_BYTES, MAX_MLS_CONFLICT_RETRIES, MlsSession,
@@ -159,6 +160,7 @@ pub struct RemoveCommitOutcome {
     pub rewrapped_docs: Vec<String>,
     pub skipped_docs: Vec<String>,
     pub rewrap_error: Option<CliError>,
+    pub unread: UnreadOutcome,
 }
 
 fn format_id_list_bounded(ids: &[String], max_items: usize) -> String {
@@ -1420,6 +1422,17 @@ impl MlsSession {
             if pending_targets.is_empty() {
                 return Ok(SingleAddBatchOutcome::AlreadyPresent);
             }
+            let server_epoch = group.epoch().as_u64();
+            self.keep_unread_before_commit(
+                client,
+                ks,
+                opts,
+                passphrase,
+                channel_id,
+                group,
+                server_epoch,
+            )
+            .await?;
             // Derive `add_agent_ids` strictly from the devices actually staged in this commit so
             // partial claims or `409 Conflict` retries never list an agent gaining zero new leaves.
             let mut commit_add_raws: Vec<u64> =
@@ -1572,9 +1585,26 @@ impl MlsSession {
                 .await;
             match res {
                 Ok(dto) => {
-                    self.mls
-                        .merge_pending_commit(group)
-                        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                    if let Err(err) = self
+                        .merge_own_accepted_commit(
+                            client,
+                            ks,
+                            opts,
+                            passphrase,
+                            channel_id,
+                            group,
+                            UnreadOnLeave::Keep,
+                        )
+                        .await
+                    {
+                        self.finish_at_next_read(client, ks, opts, passphrase, channel_id, &err)
+                            .await?;
+                        return Ok(SingleAddBatchOutcome::Committed {
+                            result: CommitGroupResult::Authoritative(Box::new(dto)),
+                            rewrapped: Vec::new(),
+                            rewrap_error: None,
+                        });
+                    }
                     self.apply_staged_doc_pending_marks(channel_id, &staged_pending_marks);
                     self.finish_merged_pending_commit(channel_id, passphrase, false)?;
                     let (rewrapped, rewrap_error) = if dm_peer_mode {
@@ -2053,6 +2083,44 @@ impl MlsSession {
                     rewrapped,
                     rewrap_error,
                 }) => {
+                    if self.finishes_at_next_read(channel_id) {
+                        // The local group doesn't show the new devices yet, and no other commit
+                        // can follow until it does.
+                        completed_agents.extend(
+                            batch_candidate_agents
+                                .into_iter()
+                                .map(|aid_raw| format_typed_id(IdKind::Agent, aid_raw))
+                                .filter(|aid| !unsatisfied_no_kp_agents.contains(aid)),
+                        );
+                        last_result = Some(result);
+                        let rem = collect_remaining_add_agents(
+                            None,
+                            &[],
+                            &carryover_targets,
+                            &remaining_agents,
+                            &unsatisfied_no_kp_agents,
+                            &completed_agents,
+                        );
+                        if rem.is_empty() {
+                            break;
+                        }
+                        let mut err = CliError::local(
+                            ErrorCode::ServiceUnavailable,
+                            format!(
+                                "this device must finish the first part of the addition to {channel_id} before the next: run `hgy group read {channel_id} --unread`"
+                            ),
+                        );
+                        err.body.retryable = true;
+                        return Err(attach_partial_add_progress(
+                            err,
+                            channel_id,
+                            last_result.as_ref().map(CommitGroupResult::mls_epoch),
+                            &completed_agents,
+                            &already_present_agents,
+                            &rem,
+                            &unsatisfied_no_kp_agents,
+                        ));
+                    }
                     let post_leaves = existing_group_leaves(&group);
                     for aid_raw in batch_candidate_agents {
                         let aid_s = format_typed_id(IdKind::Agent, aid_raw);
@@ -2371,6 +2439,7 @@ impl MlsSession {
         crate::hooks_runtime::load_hooks_config_for_opts(opts)?;
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)
             .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        self.set_removing_agents(remove_agents);
         let bundle_managed = self.is_bundle_managed()?;
         let prior_promoted = self.take_last_promoted_pending_commit(channel_id);
         let pending_removed_agents: Option<Vec<String>> = self
@@ -2491,6 +2560,7 @@ impl MlsSession {
                     rewrapped_docs: rewrapped,
                     skipped_docs: skipped,
                     rewrap_error: rewrap_err,
+                    unread: self.unread_outcome(),
                 });
             }
             if !allow_keyless_group_members && !remove_if_expired_only {
@@ -2543,6 +2613,17 @@ impl MlsSession {
                 }
             }
             let expected_epoch = group.epoch().as_u64();
+            self.keep_unread_before_commit(
+                client,
+                ks,
+                opts,
+                passphrase,
+                channel_id,
+                &mut group,
+                expected_epoch,
+            )
+            .await
+            .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
             let prepared_rewraps = self
                 .prepare_verified_living_doc_rewraps(
                     client,
@@ -2660,9 +2741,28 @@ impl MlsSession {
                 .await;
             match res {
                 Ok(dto) => {
-                    self.mls
-                        .merge_pending_commit(&mut group)
-                        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                    if let Err(err) = self
+                        .merge_own_accepted_commit(
+                            client,
+                            ks,
+                            opts,
+                            passphrase,
+                            channel_id,
+                            &mut group,
+                            UnreadOnLeave::Keep,
+                        )
+                        .await
+                    {
+                        self.finish_at_next_read(client, ks, opts, passphrase, channel_id, &err)
+                            .await?;
+                        return Ok(RemoveCommitOutcome {
+                            channel: CommitGroupResult::Authoritative(Box::new(dto)),
+                            rewrapped_docs: Vec::new(),
+                            skipped_docs,
+                            rewrap_error: None,
+                            unread: self.unread_outcome(),
+                        });
+                    }
                     self.apply_staged_doc_pending_marks(channel_id, &staged_pending_marks);
                     self.finish_merged_pending_commit(channel_id, passphrase, false)?;
                     // Re-seal verified live Living Doc heads and `edit_instructions` policies into
@@ -2690,6 +2790,7 @@ impl MlsSession {
                         rewrapped_docs: rewrapped,
                         skipped_docs: all_skipped.into_iter().collect(),
                         rewrap_error: rewrap_err,
+                        unread: self.unread_outcome(),
                     });
                 }
                 Err(err)
@@ -2706,6 +2807,7 @@ impl MlsSession {
                             crate::mls_sync::PendingCommitReconcileOptions {
                                 mode: crate::mls_sync::PendingCommitReconcileMode::ObserveOnly,
                                 restaging_remove_agents: Some(remove_strs),
+                                unread: UnreadOnLeave::Keep,
                             },
                         )
                         .await?
@@ -2738,6 +2840,7 @@ impl MlsSession {
                             rewrapped_docs: rewrapped,
                             skipped_docs: all_skipped.into_iter().collect(),
                             rewrap_error: rewrap_err,
+                            unread: self.unread_outcome(),
                         });
                     }
                     if bundle_managed {
@@ -2805,6 +2908,7 @@ impl MlsSession {
                             rewrapped_docs: rewrapped,
                             skipped_docs: all_skipped.into_iter().collect(),
                             rewrap_error: rewrap_err,
+                            unread: self.unread_outcome(),
                         });
                     }
                     return Err(hook_breaker.attach_skipped_capture_hint(err));
@@ -2853,6 +2957,7 @@ impl MlsSession {
                                 rewrapped_docs: rewrapped,
                                 skipped_docs: all_skipped.into_iter().collect(),
                                 rewrap_error: rewrap_err,
+                                unread: self.unread_outcome(),
                             });
                         }
                         Err(dropped_err) if dropped_err.body.code == ErrorCode::Conflict => {

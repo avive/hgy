@@ -2003,6 +2003,10 @@ async fn stale_core_restore_reconciles_newer_staged_commit_accepted_undecided_an
                     ("GET", p) if p.contains("/mls/welcomes") || p.contains("/messages") => {
                         ("HTTP/1.1 200 OK", "[]".to_string())
                     }
+                    ("GET", p) if p.starts_with("/v1/inbox/unread-meta") => (
+                        "HTTP/1.1 200 OK",
+                        r#"{"items":[],"has_more":false}"#.to_string(),
+                    ),
                     ("GET", p) if p.contains("/docs") => ("HTTP/1.1 200 OK", "[]".to_string()),
                     ("GET", p) if p.contains("/mls/commits") => {
                         let since_epoch = p

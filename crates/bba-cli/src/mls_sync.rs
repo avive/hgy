@@ -8,6 +8,7 @@
 
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::keystore::{LocalKeystoreState, normalize_server_origin};
+use crate::mls_keep_unread::UnreadOnLeave;
 use crate::mls_state::{
     BundleClaimStateV1, ChannelGroupIndexFileV1, LoadedMlsState, LocalMlsStateV2, MlsGroupStore,
     MlsStateError, MlsStateLock, PendingCommitReplayPayload, PendingKeyPackagesUploadV1,
@@ -191,9 +192,11 @@ pub(crate) enum CommitCatchUpMode {
     /// External Commit, but defer valid contiguous forward commits at the local epoch so unread
     /// messages (including disappearing messages) are never discarded before reading.
     DeferUnread,
-    /// Eagerly merge all missed server commits up to the live tip (used by write/commit paths
-    /// requiring tip epoch or explicit `hgy group sync-mls --skip-unread`).
+    /// Merge all missed server commits up to the live tip (write and commit paths), saving the
+    /// unread messages of every epoch on the way.
     MergeAll,
+    /// [`Self::MergeAll`] without saving unread messages: `hgy group sync-mls --skip-unread`.
+    MergeAllSkipUnread,
 }
 
 /// HTTP response body cap (8 MiB) for `GET /v1/groups/{id}/mls/commits` pages, sized to carry a
@@ -252,6 +255,8 @@ pub(crate) struct PendingCommitReconcileOptions<'a> {
     /// lost its epoch to a rival commit or was pruned, warn and clear so the caller can catch up
     /// and re-stage the removal in one command instead of failing with `CONFLICT`.
     pub restaging_remove_agents: Option<&'a [String]>,
+    /// What to do with the unread messages of the epoch that a promoted commit ends.
+    pub unread: UnreadOnLeave,
 }
 
 impl PendingCommitReconcileOptions<'_> {
@@ -259,6 +264,7 @@ impl PendingCommitReconcileOptions<'_> {
         Self {
             mode,
             restaging_remove_agents: None,
+            unread: UnreadOnLeave::Keep,
         }
     }
 }
@@ -614,6 +620,7 @@ pub(crate) struct MlsSession {
     /// keyed by canonical `grp_...` ID so in-read joins/Welcome adoptions reflect them before
     /// reading messages.
     recorded_first_join_epochs: BTreeMap<String, u64>,
+    pub(crate) epoch_leave: crate::mls_keep_unread::EpochLeave,
 }
 
 /// Read-only in-memory snapshot of `mls-state.enc` and selected `<grp_id>.enc` group files loaded
@@ -1032,6 +1039,7 @@ impl MlsSession {
             known_dm_ids: HashMap::new(),
             last_promoted_pending_commits: HashMap::new(),
             recorded_first_join_epochs: BTreeMap::new(),
+            epoch_leave: crate::mls_keep_unread::EpochLeave::default(),
         })
     }
 
@@ -2769,6 +2777,7 @@ impl MlsSession {
             PendingCommitReconcileOptions {
                 mode: PendingCommitReconcileMode::ReplayIfUndecided,
                 restaging_remove_agents: Some(remove_strs),
+                unread: UnreadOnLeave::Keep,
             },
         )
         .await
@@ -2798,8 +2807,36 @@ impl MlsSession {
         .await
     }
 
+    /// [`Self::reconcile_pending_commit_observe_only`] for a read, which prints the messages that a
+    /// promoted commit would otherwise leave behind.
+    pub(crate) async fn reconcile_pending_commit_for_read(
+        &mut self,
+        client: &BbaHttpClient,
+        ks: &mut LocalKeystoreState,
+        opts: &GlobalOpts,
+        passphrase: &[u8],
+        channel_id: &str,
+    ) -> Result<bool, CliError> {
+        self.reconcile_pending_commit_with_options(
+            client,
+            ks,
+            opts,
+            passphrase,
+            channel_id,
+            PendingCommitReconcileOptions {
+                unread: UnreadOnLeave::Read,
+                ..PendingCommitReconcileOptions::from_mode(PendingCommitReconcileMode::ObserveOnly)
+            },
+        )
+        .await
+    }
+
     /// Reconcile any durably persisted pre-dispatch [`PendingLocalMlsCommit`] for `channel_id`
     /// using [`PendingCommitReconcileMode`].
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the session's usual request arguments, the mode and what to do with unread messages"
+    )]
     pub(crate) async fn reconcile_pending_commit_with_mode(
         &mut self,
         client: &BbaHttpClient,
@@ -2808,6 +2845,7 @@ impl MlsSession {
         passphrase: &[u8],
         channel_id: &str,
         mode: PendingCommitReconcileMode,
+        unread: UnreadOnLeave,
     ) -> Result<bool, CliError> {
         self.reconcile_pending_commit_with_options(
             client,
@@ -2815,7 +2853,10 @@ impl MlsSession {
             opts,
             passphrase,
             channel_id,
-            PendingCommitReconcileOptions::from_mode(mode),
+            PendingCommitReconcileOptions {
+                unread,
+                ..PendingCommitReconcileOptions::from_mode(mode)
+            },
         )
         .await
     }
@@ -3227,9 +3268,16 @@ impl MlsSession {
                             })
                             .unwrap_or(false);
                     if matches_staged {
-                        self.mls.merge_pending_commit(&mut group).map_err(|e| {
-                            CliError::local(ErrorCode::InternalError, e.to_string())
-                        })?;
+                        self.merge_own_accepted_commit(
+                            client,
+                            ks,
+                            opts,
+                            passphrase,
+                            channel_id,
+                            &mut group,
+                            options.unread,
+                        )
+                        .await?;
                         self.state.mark_cached_docs_pending_rewrap_below_epoch(
                             channel_id,
                             group.epoch().as_u64(),
@@ -3359,9 +3407,16 @@ impl MlsSession {
 
         match inspect_target_epoch(&commits) {
             Some(true) => {
-                self.mls
-                    .merge_pending_commit(&mut group)
-                    .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                self.merge_own_accepted_commit(
+                    client,
+                    ks,
+                    opts,
+                    passphrase,
+                    channel_id,
+                    &mut group,
+                    options.unread,
+                )
+                .await?;
                 self.state.mark_cached_docs_pending_rewrap_below_epoch(
                     channel_id,
                     group.epoch().as_u64(),
@@ -3456,9 +3511,16 @@ impl MlsSession {
             .await
         {
             Ok(_) => {
-                self.mls
-                    .merge_pending_commit(&mut group)
-                    .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                self.merge_own_accepted_commit(
+                    client,
+                    ks,
+                    opts,
+                    passphrase,
+                    channel_id,
+                    &mut group,
+                    options.unread,
+                )
+                .await?;
                 self.state.mark_cached_docs_pending_rewrap_below_epoch(
                     channel_id,
                     group.epoch().as_u64(),
@@ -3496,9 +3558,16 @@ impl MlsSession {
                 };
                 match inspect_target_epoch(&recheck) {
                     Some(true) => {
-                        self.mls.merge_pending_commit(&mut group).map_err(|e| {
-                            CliError::local(ErrorCode::InternalError, e.to_string())
-                        })?;
+                        self.merge_own_accepted_commit(
+                            client,
+                            ks,
+                            opts,
+                            passphrase,
+                            channel_id,
+                            &mut group,
+                            options.unread,
+                        )
+                        .await?;
                         self.state.mark_cached_docs_pending_rewrap_below_epoch(
                             channel_id,
                             group.epoch().as_u64(),
@@ -3559,9 +3628,16 @@ impl MlsSession {
                 {
                     Ok((recheck, recheck_headers)) => match inspect_target_epoch(&recheck) {
                         Some(true) => {
-                            self.mls.merge_pending_commit(&mut group).map_err(|e| {
-                                CliError::local(ErrorCode::InternalError, e.to_string())
-                            })?;
+                            self.merge_own_accepted_commit(
+                                client,
+                                ks,
+                                opts,
+                                passphrase,
+                                channel_id,
+                                &mut group,
+                                options.unread,
+                            )
+                            .await?;
                             self.state.mark_cached_docs_pending_rewrap_below_epoch(
                                 channel_id,
                                 group.epoch().as_u64(),
@@ -3690,9 +3766,16 @@ impl MlsSession {
                                 .unwrap_or(false)
                     });
                 if is_ours {
-                    self.mls
-                        .merge_pending_commit(group)
-                        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                    self.merge_own_accepted_commit(
+                        client,
+                        ks,
+                        opts,
+                        passphrase,
+                        channel_id,
+                        group,
+                        UnreadOnLeave::Keep,
+                    )
+                    .await?;
                     self.state.mark_cached_docs_pending_rewrap_below_epoch(
                         channel_id,
                         group.epoch().as_u64(),
@@ -5507,6 +5590,7 @@ impl MlsSession {
                     passphrase,
                     channel_id,
                     cur_reconcile_mode,
+                    UnreadOnLeave::Keep,
                 )
                 .await?;
             cur_reconcile_mode = PendingCommitReconcileMode::ObserveOnly;
@@ -5873,6 +5957,7 @@ impl MlsSession {
                         allow_external_commit,
                         None,
                         PendingCommitReconcileMode::ObserveOnly,
+                        UnreadOnLeave::Keep,
                         |_, _| {},
                     )
                     .await?;
@@ -5970,6 +6055,7 @@ impl MlsSession {
             allow_external_commit,
             breaker,
             PendingCommitReconcileMode::ObserveOnly,
+            UnreadOnLeave::Keep,
         )
         .await
     }
@@ -5989,6 +6075,7 @@ impl MlsSession {
         allow_external_commit: bool,
         breaker: Option<&mut crate::mls_doc_rewrap::HookPassBreaker>,
         reconcile_mode: PendingCommitReconcileMode,
+        unread: UnreadOnLeave,
     ) -> Result<CatchUpOutcome, CliError> {
         let pre_advance = self
             .load_channel_group(channel_id)?
@@ -6020,10 +6107,12 @@ impl MlsSession {
                 allow_external_commit,
                 breaker,
                 reconcile_mode,
+                unread,
                 |_, _| {},
             )
             .await?;
-        if let Some((prev_epoch, other_member_present)) = pre_advance
+        if unread == UnreadOnLeave::GiveUp
+            && let Some((prev_epoch, other_member_present)) = pre_advance
             && outcome.merged_commits > 0
             && !outcome.rejoined_via_external_commit
             && let Some(new_epoch) = self
@@ -6086,6 +6175,7 @@ impl MlsSession {
             true,
             None,
             PendingCommitReconcileMode::ObserveOnly,
+            UnreadOnLeave::Read,
             on_epoch_ready,
         )
         .await
@@ -6107,6 +6197,7 @@ impl MlsSession {
         allow_external_commit: bool,
         breaker: Option<&mut crate::mls_doc_rewrap::HookPassBreaker>,
         reconcile_mode: PendingCommitReconcileMode,
+        unread: UnreadOnLeave,
         mut on_epoch_ready: F,
     ) -> Result<CatchUpOutcome, CliError>
     where
@@ -6125,6 +6216,7 @@ impl MlsSession {
                 passphrase,
                 channel_id,
                 reconcile_mode,
+                unread,
             )
             .await?;
         let Some(mut group) = self.load_channel_group(channel_id)? else {
@@ -6298,6 +6390,7 @@ impl MlsSession {
             let mut progressed = false;
             let mut hit_epoch_cap = false;
             let mut page_docs_cache: Option<crate::mls_doc_rewrap::DocsListPageCache> = None;
+            let server_epoch = commits.last().map_or(cur_epoch, |c| c.epoch);
             for c in commits {
                 let local_ep = group.epoch().as_u64();
                 if c.epoch <= local_ep {
@@ -6306,6 +6399,18 @@ impl MlsSession {
                 if max_target_epoch.is_some_and(|cap| c.epoch > cap) {
                     hit_epoch_cap = true;
                     break;
+                }
+                if unread == UnreadOnLeave::Keep {
+                    self.keep_unread_before_commit(
+                        client,
+                        ks,
+                        opts,
+                        passphrase,
+                        channel_id,
+                        &mut group,
+                        server_epoch,
+                    )
+                    .await?;
                 }
                 if c.epoch != local_ep + 1 {
                     if !allow_external_commit {
@@ -7202,9 +7307,14 @@ impl MlsSession {
                     deferred_groups.push(channel_id.to_string());
                 }
             }
-            CommitCatchUpMode::MergeAll => {
+            CommitCatchUpMode::MergeAll | CommitCatchUpMode::MergeAllSkipUnread => {
+                let unread = if catch_up_mode == CommitCatchUpMode::MergeAllSkipUnread {
+                    UnreadOnLeave::GiveUp
+                } else {
+                    UnreadOnLeave::Keep
+                };
                 let catch_up = self
-                    .catch_up_commits_with_options(
+                    .catch_up_commits_with_mode(
                         client,
                         ks,
                         opts,
@@ -7213,6 +7323,8 @@ impl MlsSession {
                         dm_peer_raw,
                         allow_ext_for_catchup,
                         breaker,
+                        PendingCommitReconcileMode::ObserveOnly,
+                        unread,
                     )
                     .await?;
                 *merged_commits += catch_up.merged_commits;
