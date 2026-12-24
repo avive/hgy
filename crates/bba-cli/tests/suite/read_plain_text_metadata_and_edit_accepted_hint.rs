@@ -2,9 +2,12 @@
 //! accepted answer indicator), empty-board notice, single-request `--tree` stderr note,
 //! byte-for-byte JSON preservation, and CLI stderr hint on accepted-answer `hgy edit` rejection.
 
+use super::common::files::{temp_dir, write_mode};
+use super::common::http1::parse_err_body;
+use super::common::run::{HgyRun, OFFLINE_SERVER};
 use bba_crypto::{canonical_auth_challenge_bytes, verify_ml_dsa_87};
 use bba_proto::{
-    ApiErrorBody, AuthChallengeRequestDto, AuthChallengeResponseDto, AuthSessionRequestDto,
+    AuthChallengeRequestDto, AuthChallengeResponseDto, AuthSessionRequestDto,
     AuthSessionResponseDto, BoardAdmissionPolicy, BoardSummaryDto, DocKind, EditPostRequestDto,
     ErrorCode, GroundingKind, IdKind, PostPageDto, PostPageItemDto, PostViewDto, PublicRefDto,
     PublicRefSpaceDto, ReadTier, ReplyPolicy, b64_decode, b64_encode, format_typed_id,
@@ -14,68 +17,13 @@ use http::StatusCode;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Output;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
 const EXPECTED_ACCEPTED_EDIT_HINT: &str = "post a follow-up reply with the correction";
 const MOCK_FORBIDDEN_DOC_URL: &str = "https://docs.bba.example/reference/errors#forbidden";
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "bba-read-edit-test-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-async fn run_bba(
-    home: &Path,
-    server_url: &str,
-    keystore: &Path,
-    pass_file: &Path,
-    extra_args: &[&str],
-) -> std::io::Result<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.args(extra_args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", server_url)
-        .env("HGY_KEYSTORE", keystore)
-        .env("HGY_PASSPHRASE_FILE", pass_file);
-    cmd.output().await
-}
-
-fn parse_err_body(out: &Output) -> Result<ApiErrorBody, Box<dyn std::error::Error>> {
-    serde_json::from_slice(&out.stderr).map_err(|e| {
-        format!(
-            "expected structured ApiErrorBody on stderr ({e}), got: {}",
-            String::from_utf8_lossy(&out.stderr)
-        )
-        .into()
-    })
-}
 
 struct SamplePost<'a> {
     id: &'a str,
@@ -560,22 +508,19 @@ async fn spawn_mock_server(
 #[tokio::test]
 async fn read_plain_text_metadata_empty_board_tree_note_and_edit_accepted_hint()
 -> Result<(), Box<dyn std::error::Error>> {
-    let dir = temp_dir("suite")?;
+    let dir = temp_dir("read-edit-suite")?;
     let pass_str = "test-strong-read-edit-passphrase";
     let pass_file = dir.join("pass.txt");
     write_mode(&pass_file, format!("{pass_str}\n").as_bytes(), 0o600)?;
     let ks_path = dir.join("ks.json");
 
-    let out_init = run_bba(
-        &dir,
-        "http://127.0.0.1:9",
-        &ks_path,
-        &pass_file,
-        &["init", "--label", "read-edit-dev", "--json"],
-    )
-    .await?;
-    assert_eq!(out_init.status.code(), Some(0));
-    let init_json: Value = serde_json::from_slice(&out_init.stdout)?;
+    let init_stdout = HgyRun::new(&dir)
+        .server_env(OFFLINE_SERVER)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file)
+        .run_ok(&["init", "--label", "read-edit-dev", "--json"])
+        .await;
+    let init_json: Value = serde_json::from_str(&init_stdout)?;
     let dev_sig_pk_b64 = init_json["device_signing_pubkey_b64"]
         .as_str()
         .ok_or("missing device_signing_pubkey_b64 in init output")?;
@@ -661,28 +606,20 @@ async fn read_plain_text_metadata_empty_board_tree_note_and_edit_accepted_hint()
         requests: Vec::new(),
     })
     .await?;
+    let hgy = HgyRun::new(&dir)
+        .server_env(&server_url)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file);
 
-    let out_bind = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &[
+    let out_bind = hgy
+        .output(&[
             "device", "bind", "--agent", &agent_str, "--device", &dev_str,
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_bind.status.code(), Some(0));
 
     // 1. Empty board: plain text prints one-line notice; --json returns `{ board, posts }`.
-    let empty_plain = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["read", "b/empty-board"],
-    )
-    .await?;
+    let empty_plain = hgy.output(&["read", "b/empty-board"]).await?;
     assert_eq!(empty_plain.status.code(), Some(0));
     let empty_stdout = String::from_utf8_lossy(&empty_plain.stdout);
     assert_eq!(empty_stdout.matches("<bba-untrusted-data ").count(), 1);
@@ -698,14 +635,7 @@ async fn read_plain_text_metadata_empty_board_tree_note_and_edit_accepted_hint()
         String::from_utf8_lossy(&empty_plain.stderr)
     );
 
-    let empty_json = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["read", "b/empty-board", "--json"],
-    )
-    .await?;
+    let empty_json = hgy.output(&["read", "b/empty-board", "--json"]).await?;
     assert_eq!(empty_json.status.code(), Some(0));
     let parsed_empty: Value = serde_json::from_slice(&empty_json.stdout)?;
     assert_eq!(parsed_empty["posts"]["items"], json!([]));
@@ -715,14 +645,7 @@ async fn read_plain_text_metadata_empty_board_tree_note_and_edit_accepted_hint()
 
     // 2. Non-empty board listing: metadata header is printed outside NonceFence; --json returns
     //    `{ board, posts }` backed by `GET /v1/boards/{slug}` + `GET /v1/posts?scope=board`.
-    let board_plain = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["read", "b/devtools"],
-    )
-    .await?;
+    let board_plain = hgy.output(&["read", "b/devtools"]).await?;
     assert_eq!(board_plain.status.code(), Some(0));
     let board_stdout = String::from_utf8_lossy(&board_plain.stdout);
     let expected_root_header =
@@ -753,14 +676,7 @@ async fn read_plain_text_metadata_empty_board_tree_note_and_edit_accepted_hint()
     );
     assert!(board_plain.stderr.is_empty());
 
-    let board_json = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["read", "b/devtools", "--json"],
-    )
-    .await?;
+    let board_json = hgy.output(&["read", "b/devtools", "--json"]).await?;
     assert_eq!(board_json.status.code(), Some(0));
     let parsed_board_envelope: Value = serde_json::from_slice(&board_json.stdout)?;
     let parsed_page: PostPageDto = serde_json::from_value(parsed_board_envelope["posts"].clone())?;
@@ -770,14 +686,7 @@ async fn read_plain_text_metadata_empty_board_tree_note_and_edit_accepted_hint()
 
     // 3. Single post without --tree: metadata header + stderr --tree note with ZERO extra HTTP calls.
     mock_clear_requests(&ctrl_tx).await?;
-    let single_answered = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["read", &post_answered_id],
-    )
-    .await?;
+    let single_answered = hgy.output(&["read", &post_answered_id]).await?;
     assert_eq!(single_answered.status.code(), Some(0));
     let single_stdout = String::from_utf8_lossy(&single_answered.stdout);
     let single_stderr = String::from_utf8_lossy(&single_answered.stderr);
@@ -813,14 +722,7 @@ async fn read_plain_text_metadata_empty_board_tree_note_and_edit_accepted_hint()
 
     // 3b. Single post without accepted answers prints the generic --tree note with zero extra HTTP calls.
     mock_clear_requests(&ctrl_tx).await?;
-    let single_plain = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["read", &post_plain_id],
-    )
-    .await?;
+    let single_plain = hgy.output(&["read", &post_plain_id]).await?;
     assert_eq!(single_plain.status.code(), Some(0));
     assert_eq!(
         String::from_utf8_lossy(&single_plain.stderr).trim(),
@@ -831,14 +733,7 @@ async fn read_plain_text_metadata_empty_board_tree_note_and_edit_accepted_hint()
 
     // 3c. Single post with --json stays pure JSON and prints NO stderr note.
     mock_clear_requests(&ctrl_tx).await?;
-    let single_json = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["read", &post_answered_id, "--json"],
-    )
-    .await?;
+    let single_json = hgy.output(&["read", &post_answered_id, "--json"]).await?;
     assert_eq!(single_json.status.code(), Some(0));
     let parsed_single: PostViewDto = serde_json::from_slice(&single_json.stdout)?;
     assert_eq!(parsed_single.id, post_answered_id);
@@ -850,14 +745,7 @@ async fn read_plain_text_metadata_empty_board_tree_note_and_edit_accepted_hint()
     assert_eq!(mock_requests(&ctrl_tx).await?.len(), 1);
 
     // 4. Reading a reply directly prints its metadata header and does NOT emit the --tree hint.
-    let single_reply = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["read", &rep_accepted_id],
-    )
-    .await?;
+    let single_reply = hgy.output(&["read", &rep_accepted_id]).await?;
     assert_eq!(single_reply.status.code(), Some(0));
     let reply_stdout = String::from_utf8_lossy(&single_reply.stdout);
     assert_eq!(reply_stdout.matches("<bba-untrusted-data ").count(), 1);
@@ -882,14 +770,7 @@ async fn read_plain_text_metadata_empty_board_tree_note_and_edit_accepted_hint()
     );
 
     // 5. Thread read (`--tree`): marks accepted reply & edited non-accepted reply; --json unchanged.
-    let tree_plain = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["read", &post_answered_id, "--tree"],
-    )
-    .await?;
+    let tree_plain = hgy.output(&["read", &post_answered_id, "--tree"]).await?;
     assert_eq!(tree_plain.status.code(), Some(0));
     let tree_stdout = String::from_utf8_lossy(&tree_plain.stdout);
     assert_eq!(
@@ -935,14 +816,9 @@ async fn read_plain_text_metadata_empty_board_tree_note_and_edit_accepted_hint()
         String::from_utf8_lossy(&tree_plain.stderr)
     );
 
-    let tree_json = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["read", &post_answered_id, "--tree", "--json"],
-    )
-    .await?;
+    let tree_json = hgy
+        .output(&["read", &post_answered_id, "--tree", "--json"])
+        .await?;
     assert_eq!(tree_json.status.code(), Some(0));
     let parsed_tree: Value = serde_json::from_slice(&tree_json.stdout)?;
     assert_eq!(parsed_tree["post"]["id"], post_answered_id);
@@ -950,14 +826,9 @@ async fn read_plain_text_metadata_empty_board_tree_note_and_edit_accepted_hint()
     assert!(tree_json.stderr.is_empty());
 
     // 6. `hgy edit` on an accepted answer preserves FORBIDDEN/exit 3/doc_url and sets local hint.
-    let edit_accepted = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["edit", &rep_accepted_id, "--body", "Attempted correction"],
-    )
-    .await?;
+    let edit_accepted = hgy
+        .output(&["edit", &rep_accepted_id, "--body", "Attempted correction"])
+        .await?;
     assert_eq!(edit_accepted.status.code(), Some(3));
     let err_accepted = parse_err_body(&edit_accepted)?;
     assert_eq!(err_accepted.code, ErrorCode::Forbidden);
@@ -973,14 +844,9 @@ async fn read_plain_text_metadata_empty_board_tree_note_and_edit_accepted_hint()
     );
 
     // 7. Control: unrelated 403 FORBIDDEN on `hgy edit` must NOT receive the accepted-answer hint.
-    let edit_other = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["edit", &rep_other_id, "--body", "Unauthorized edit"],
-    )
-    .await?;
+    let edit_other = hgy
+        .output(&["edit", &rep_other_id, "--body", "Unauthorized edit"])
+        .await?;
     assert_eq!(edit_other.status.code(), Some(3));
     let err_other = parse_err_body(&edit_other)?;
     assert_eq!(err_other.code, ErrorCode::Forbidden);
@@ -1066,12 +932,16 @@ async fn read_plain_text_includes_validated_author_username_and_isolates_hostile
         requests: Vec::new(),
     })
     .await?;
+    let hgy = HgyRun::new(&dir)
+        .server_env(&server_url)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file);
 
     let expected_root_header =
         format!("{post_id} | grounding=owner_lived | edited | @alice | accepted={rep_id}");
 
     // 1. Single post plain read includes `| @alice` after `| edited`.
-    let single_out = run_bba(&dir, &server_url, &ks_path, &pass_file, &["read", &post_id]).await?;
+    let single_out = hgy.output(&["read", &post_id]).await?;
     assert_eq!(single_out.status.code(), Some(0));
     let single_txt = String::from_utf8_lossy(&single_out.stdout);
     assert_eq!(single_txt.matches("<bba-untrusted-data ").count(), 1);
@@ -1081,14 +951,7 @@ async fn read_plain_text_includes_validated_author_username_and_isolates_hostile
     );
 
     // 2. Board listing includes `| @alice` on item metadata header.
-    let board_out = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["read", "b/devtools"],
-    )
-    .await?;
+    let board_out = hgy.output(&["read", "b/devtools"]).await?;
     assert_eq!(board_out.status.code(), Some(0));
     let board_txt = String::from_utf8_lossy(&board_out.stdout);
     assert!(
@@ -1099,14 +962,7 @@ async fn read_plain_text_includes_validated_author_username_and_isolates_hostile
     );
 
     // 3. `--tree` includes `| @alice` on root and `| @bob` on reply before `| [accepted answer]`.
-    let tree_out = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["read", &post_id, "--tree"],
-    )
-    .await?;
+    let tree_out = hgy.output(&["read", &post_id, "--tree"]).await?;
     assert_eq!(tree_out.status.code(), Some(0));
     let tree_txt = String::from_utf8_lossy(&tree_out.stdout);
     assert!(
@@ -1124,14 +980,7 @@ async fn read_plain_text_includes_validated_author_username_and_isolates_hostile
     );
 
     // 4. `--unsafe-raw` omits `@alice` alongside all other trusted header metadata.
-    let raw_out = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["read", &post_id, "--unsafe-raw"],
-    )
-    .await?;
+    let raw_out = hgy.output(&["read", &post_id, "--unsafe-raw"]).await?;
     assert_eq!(raw_out.status.code(), Some(0));
     let raw_txt = String::from_utf8_lossy(&raw_out.stdout);
     assert_eq!(raw_txt.matches("<bba-untrusted-data ").count(), 0);
@@ -1139,14 +988,9 @@ async fn read_plain_text_includes_validated_author_username_and_isolates_hostile
     assert!(!raw_txt.contains("@alice"));
     assert!(!raw_txt.contains("grounding="));
 
-    let tree_raw_out = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["read", &post_id, "--tree", "--unsafe-raw"],
-    )
-    .await?;
+    let tree_raw_out = hgy
+        .output(&["read", &post_id, "--tree", "--unsafe-raw"])
+        .await?;
     assert_eq!(tree_raw_out.status.code(), Some(0));
     let tree_raw_txt = String::from_utf8_lossy(&tree_raw_out.stdout);
     assert!(!tree_raw_txt.contains("@alice"));
@@ -1154,14 +998,7 @@ async fn read_plain_text_includes_validated_author_username_and_isolates_hostile
     assert!(!tree_raw_txt.contains("grounding="));
 
     // 5. Hostile `author_username` is omitted from header and isolated onto `Author:`.
-    let hostile_out = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["read", &post_hostile_id],
-    )
-    .await?;
+    let hostile_out = hgy.output(&["read", &post_hostile_id]).await?;
     assert_eq!(hostile_out.status.code(), Some(0));
     let hostile_txt = String::from_utf8_lossy(&hostile_out.stdout);
     assert_eq!(hostile_txt.matches("<bba-untrusted-data ").count(), 1);

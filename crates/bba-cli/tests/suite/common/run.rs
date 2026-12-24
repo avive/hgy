@@ -6,6 +6,7 @@
 //! and are never hidden defaults.
 
 use std::ffi::{OsStr, OsString};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use tokio::io::AsyncWriteExt as _;
@@ -131,7 +132,7 @@ impl HgyRun {
     /// Pipe `bytes` to stdin and close it.
     #[cfg_attr(
         not(feature = "test-doubles"),
-        expect(dead_code, reason = "called by test-doubles tests in batch 1")
+        expect(dead_code, reason = "currently only called from test-doubles suites")
     )]
     pub fn stdin_bytes(mut self, bytes: impl Into<Vec<u8>>) -> Self {
         self.stdin_bytes = Some(bytes.into());
@@ -150,11 +151,22 @@ impl HgyRun {
         if let Some(dir) = &self.current_dir {
             cmd.current_dir(dir);
         }
-        if self.stdin_null {
-            cmd.stdin(Stdio::null());
-        }
         cmd.args(&self.leading_args).args(args);
-        cmd.output()
+        if let Some(bytes) = &self.stdin_bytes {
+            cmd.stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let mut child = cmd.spawn()?;
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin.write_all(bytes)?;
+            }
+            child.wait_with_output()
+        } else {
+            if self.stdin_null {
+                cmd.stdin(Stdio::null());
+            }
+            cmd.output()
+        }
     }
 
     /// Run `hgy` synchronously, assert exit 0, and return its UTF-8 stdout.

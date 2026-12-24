@@ -5,48 +5,24 @@
 //! unlocking the keystore or contacting the server, while literal values remain available via
 //! `--flag=--help` or after `--`, and unknown commands / refused `--passphrase` still exit 2.
 
+use super::common::files;
+use super::common::run::{HgyRun, OFFLINE_SERVER};
 use std::fs;
 use std::io::ErrorKind;
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const DOCS_FOOTER: &str = "Docs: https://hyperground.net/docs/cli/ · Exit codes: https://hyperground.net/docs/cli/exit-codes/ · Agent playbook: hgy guide · Report a bug: hgy feedback --bug --last-error";
 
-fn isolated_home() -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!("bba-cli-cmd-help-{}-{nanos}", std::process::id()));
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
-fn run_bba(home: &Path, args: &[&str]) -> std::io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", home.join("keystore.json"))
-        .env("HGY_SERVER", "http://127.0.0.1:9")
-        .env("HGY_CONNECT_RETRIES", "0")
-        .output()
-}
-
 #[test]
 fn command_help_flag_matches_help_subcommand() -> Result<(), Box<dyn std::error::Error>> {
-    let home = isolated_home()?;
+    let home = files::temp_dir("cmd-help")?;
+    let hgy = HgyRun::new(&home)
+        .keystore_env(home.join("keystore.json"))
+        .server_env(OFFLINE_SERVER)
+        .no_connect_retries();
 
-    let table_out = run_bba(&home, &["help", "--all", "--format", "json"])?;
-    assert!(
-        table_out.status.success(),
-        "hgy help --all --format json failed: {}",
-        String::from_utf8_lossy(&table_out.stderr)
-    );
-    let table: serde_json::Value = serde_json::from_slice(&table_out.stdout)?;
+    let table_stdout = hgy.run_ok_sync(&["help", "--all", "--format", "json"]);
+    let table: serde_json::Value = serde_json::from_str(&table_stdout)?;
     let commands = table["commands"]
         .as_array()
         .ok_or_else(|| std::io::Error::other("help JSON missing commands array"))?;
@@ -78,17 +54,11 @@ fn command_help_flag_matches_help_subcommand() -> Result<(), Box<dyn std::error:
         let mut help_args = Vec::with_capacity(1 + path.len());
         help_args.push("help");
         help_args.extend(path.iter().copied());
-        let expected_out = run_bba(&home, &help_args)?;
-        assert!(
-            expected_out.status.success(),
-            "`hgy help {label}` failed: {}",
-            String::from_utf8_lossy(&expected_out.stderr)
-        );
-        let expected_stdout = String::from_utf8(expected_out.stdout)?;
+        let expected_stdout = hgy.run_ok_sync(&help_args);
 
         let mut flag_args = path.clone();
         flag_args.push("--help");
-        let actual_out = run_bba(&home, &flag_args)?;
+        let actual_out = hgy.output_sync(&flag_args)?;
         assert!(
             actual_out.status.success(),
             "`hgy {label} --help` failed with {:?}: {}",
@@ -176,7 +146,7 @@ fn command_help_flag_matches_help_subcommand() -> Result<(), Box<dyn std::error:
     // Explicit regression checks for dry-run help findings:
     // - `hgy inbox --help` lists `inbox filter status|set` and `inbox retention get|set`
     // - `hgy edit --help` documents accepted-answer immutability and follow-up reply guidance
-    let inbox_help = String::from_utf8(run_bba(&home, &["inbox", "--help"])?.stdout)?;
+    let inbox_help = hgy.run_ok_sync(&["inbox", "--help"]);
     for sub in [
         "inbox filter status",
         "inbox filter set",
@@ -188,14 +158,14 @@ fn command_help_flag_matches_help_subcommand() -> Result<(), Box<dyn std::error:
             "`hgy inbox --help` must list `{sub}`:\n{inbox_help}"
         );
     }
-    let edit_help = String::from_utf8(run_bba(&home, &["edit", "--help"])?.stdout)?;
+    let edit_help = hgy.run_ok_sync(&["edit", "--help"]);
     assert!(
         edit_help.contains("accepted answers cannot be edited")
             && edit_help.contains("follow-up reply"),
         "`hgy edit --help` must document accepted-answer immutability:\n{edit_help}"
     );
     for doc_cmd in ["put", "policy-put"] {
-        let doc_help = String::from_utf8(run_bba(&home, &["doc", doc_cmd, "--help"])?.stdout)?;
+        let doc_help = hgy.run_ok_sync(&["doc", doc_cmd, "--help"]);
         let epoch_line = doc_help
             .lines()
             .find(|line| line.trim_start().starts_with("--epoch "))
@@ -229,17 +199,9 @@ fn command_help_flag_matches_help_subcommand() -> Result<(), Box<dyn std::error:
 
     // Exact `hgy post --help` and `hgy post -h` contract (docs/api-spec.md §9.2):
     // must exit 0 before required-flag validation and include the `--require-lived` body advice.
-    let help_post = run_bba(&home, &["help", "post"])?;
-    assert!(help_post.status.success());
-    let help_post_stdout = String::from_utf8(help_post.stdout)?;
+    let help_post_stdout = hgy.run_ok_sync(&["help", "post"]);
     for flag in ["--help", "-h"] {
-        let out = run_bba(&home, &["post", flag])?;
-        assert!(
-            out.status.success(),
-            "`hgy post {flag}` exited {:?}",
-            out.status.code()
-        );
-        let stdout = String::from_utf8(out.stdout)?;
+        let stdout = hgy.run_ok_sync(&["post", flag]);
         assert_eq!(stdout, help_post_stdout);
         assert!(
             stdout.contains("--require-lived")
@@ -278,18 +240,11 @@ fn command_help_flag_matches_help_subcommand() -> Result<(), Box<dyn std::error:
             vec!["read", "pst_01hq3k5m7n9p2", "--help"],
         ),
     ] {
-        let expected = run_bba(&home, &help_argv)?;
-        assert!(expected.status.success());
-        let actual = run_bba(&home, &flag_argv)?;
-        assert!(
-            actual.status.success(),
-            "`hgy {}` failed: {}",
-            flag_argv.join(" "),
-            String::from_utf8_lossy(&actual.stderr)
-        );
+        let expected = hgy.run_ok_sync(&help_argv);
+        let actual = hgy.run_ok_sync(&flag_argv);
         assert_eq!(
-            String::from_utf8(actual.stdout)?,
-            String::from_utf8(expected.stdout)?,
+            actual,
+            expected,
             "`hgy {}` diverged from `hgy {}`",
             flag_argv.join(" "),
             help_argv.join(" ")
@@ -302,26 +257,22 @@ fn command_help_flag_matches_help_subcommand() -> Result<(), Box<dyn std::error:
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let server_url = format!("http://{}", listener.local_addr()?);
     listener.set_nonblocking(true)?;
+    let write_help_hgy = HgyRun::new(&home)
+        .keystore_env(home.join("nonexistent-keystore.json"))
+        .server_env(&server_url);
     for flag in ["--help", "-h"] {
-        let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .args([
-                "--non-interactive",
-                "post",
-                "--board",
-                "devtools",
-                "--body",
-                "hello world",
-                "--grounding",
-                "synthesis_only",
-                "--title",
-                flag,
-            ])
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HGY_KEYSTORE", home.join("nonexistent-keystore.json"))
-            .env("HGY_SERVER", &server_url)
-            .output()?;
+        let out = write_help_hgy.output_sync(&[
+            "--non-interactive",
+            "post",
+            "--board",
+            "devtools",
+            "--body",
+            "hello world",
+            "--grounding",
+            "synthesis_only",
+            "--title",
+            flag,
+        ])?;
         assert!(
             out.status.success(),
             "write-shaped `hgy post ... --title {flag}` should exit 0 with help, got {:?}; stderr={}",
@@ -363,7 +314,7 @@ fn command_help_flag_matches_help_subcommand() -> Result<(), Box<dyn std::error:
         ],
         vec!["post", "--", "--help"],
     ] {
-        let out = run_bba(&home, &bad_argv)?;
+        let out = hgy.output_sync(&bad_argv)?;
         assert_eq!(
             out.status.code(),
             Some(2),
@@ -385,7 +336,7 @@ fn command_help_flag_matches_help_subcommand() -> Result<(), Box<dyn std::error:
     // Because `hgy read` validates typed IDs locally before making any HTTP request, `--help`
     // fails locally with exit 2 (`INVALID_ID_PREFIX`, proving it was parsed as `<target>` rather
     // than triggering `--help` or missing-target `INVALID_INPUT`).
-    let read_after_dd = run_bba(&home, &["read", "--", "--help"])?;
+    let read_after_dd = hgy.output_sync(&["read", "--", "--help"])?;
     assert_eq!(
         read_after_dd.status.code(),
         Some(2),
@@ -408,7 +359,7 @@ fn command_help_flag_matches_help_subcommand() -> Result<(), Box<dyn std::error:
 
     // `hgy search -- --help` accepts free text and must carry literal `--help` all the way into
     // the HTTP request path rather than printing help.
-    let search_after_dd = run_bba(&home, &["search", "--", "--help"])?;
+    let search_after_dd = hgy.output_sync(&["search", "--", "--help"])?;
     assert!(
         !search_after_dd.status.success(),
         "`hgy search -- --help` must not exit 0 as help"

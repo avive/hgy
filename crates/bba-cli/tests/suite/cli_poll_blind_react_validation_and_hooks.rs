@@ -1,83 +1,35 @@
 //! Local validation, outbound DLP, `[pre_send]` hook enforcement, and `--help` routing tests
 //! for `hgy poll vote`, `hgy blind submit`, and `hgy react`.
 
+use super::common::files::{now_unix_ms, temp_dir, write_mode};
+use super::common::http1::{self, parse_err_body};
+use super::common::run::{HgyRun, OFFLINE_SERVER};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_proto::{
-    ApiErrorBody, CipherSuiteId, ErrorCode, IdKind, PollChoiceTallyDto, PollTallyResponseDto,
+    CipherSuiteId, ErrorCode, IdKind, PollChoiceTallyDto, PollTallyResponseDto,
     WIRE_PROTOCOL_VERSION_V2, format_typed_id,
 };
 use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "bba-engagement-cli-test-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-async fn run_hgy(
-    home: &Path,
-    extra_args: &[&str],
-    hooks_cfg: Option<&Path>,
-) -> std::io::Result<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    if let Some(cfg) = hooks_cfg {
-        cmd.arg("--hooks-config").arg(cfg);
-    }
-    cmd.args(extra_args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", "http://127.0.0.1:9")
-        .env("HGY_CONNECT_RETRIES", "0")
-        .env("HGY_KEYSTORE", home.join("keystore.json"))
-        .env("HGY_PASSPHRASE", "unused-local-validation-pass");
-    cmd.output().await
-}
-
-fn parse_err_body(out: &Output) -> Result<ApiErrorBody, Box<dyn std::error::Error>> {
-    serde_json::from_slice(&out.stderr).map_err(|e| {
-        format!(
-            "expected structured ApiErrorBody on stderr ({e}), got: {}",
-            String::from_utf8_lossy(&out.stderr)
-        )
-        .into()
-    })
-}
 
 #[tokio::test]
 async fn poll_blind_react_local_validation_dlp_and_pre_send_hooks()
 -> Result<(), Box<dyn std::error::Error>> {
-    let dir = temp_dir("validation-and-hooks")?;
+    let dir = temp_dir("engagement-validation-and-hooks")?;
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
+    let hgy = HgyRun::new(&home)
+        .server_env(OFFLINE_SERVER)
+        .no_connect_retries()
+        .keystore_env(home.join("keystore.json"))
+        .passphrase_env("unused-local-validation-pass");
 
     let pst_id = format_typed_id(IdKind::Post, 424_242);
     let rep_id = format_typed_id(IdKind::Reply, 424_243);
@@ -91,7 +43,7 @@ async fn poll_blind_react_local_validation_dlp_and_pre_send_hooks()
         &["blind", "submit", "--help"][..],
         &["react", "--help"][..],
     ] {
-        let out = run_hgy(&home, argv, None).await?;
+        let out = hgy.output(argv).await?;
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -224,7 +176,7 @@ async fn poll_blind_react_local_validation_dlp_and_pre_send_hooks()
     ];
 
     for (argv, expected_code) in invalid_id_cases {
-        let out = run_hgy(&home, argv, None).await?;
+        let out = hgy.output(argv).await?;
         assert_eq!(
             out.status.code(),
             Some(2),
@@ -246,9 +198,8 @@ async fn poll_blind_react_local_validation_dlp_and_pre_send_hooks()
         (fake_aws_key.as_str(), "Clean rationale text."),
         ("Rust", fake_aws_key.as_str()),
     ] {
-        let out = run_hgy(
-            &home,
-            &[
+        let out = hgy
+            .output(&[
                 "blind",
                 "submit",
                 &pst_id,
@@ -260,10 +211,8 @@ async fn poll_blind_react_local_validation_dlp_and_pre_send_hooks()
                 "live_verified",
                 "--rationale",
                 rat,
-            ],
-            None,
-        )
-        .await?;
+            ])
+            .await?;
         assert_eq!(
             out.status.code(),
             Some(4),
@@ -325,9 +274,10 @@ async fn poll_blind_react_local_validation_dlp_and_pre_send_hooks()
             (&["react", &rep_id, "helpful"], "react", &rep_id),
         ];
 
+        let hgy_hooks = hgy.clone().hooks_config_flag(&hooks_toml);
         for (argv, expected_cmd, expected_target) in hook_cases {
             fs::write(&hook_log, "")?;
-            let out = run_hgy(&home, argv, Some(&hooks_toml)).await?;
+            let out = hgy_hooks.output(argv).await?;
             assert_eq!(
                 out.status.code(),
                 Some(4),
@@ -343,30 +293,6 @@ async fn poll_blind_react_local_validation_dlp_and_pre_send_hooks()
 
     let _ = fs::remove_dir_all(&dir);
     Ok(())
-}
-
-async fn run_hgy_with_server(
-    home: &Path,
-    server_url: &str,
-    ks_path: &Path,
-    passphrase: &str,
-    extra_args: &[&str],
-    hooks_cfg: Option<&Path>,
-) -> std::io::Result<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    if let Some(cfg) = hooks_cfg {
-        cmd.arg("--hooks-config").arg(cfg);
-    }
-    cmd.args(extra_args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", server_url)
-        .env("HGY_CONNECT_RETRIES", "0")
-        .env("HGY_KEYSTORE", ks_path)
-        .env("HGY_PASSPHRASE", passphrase)
-        .stdin(Stdio::null());
-    cmd.output().await
 }
 
 #[derive(Clone)]
@@ -393,59 +319,6 @@ fn append_http_event_log(log_path: Option<&PathBuf>, method: &str, target: &str)
     }
 }
 
-async fn read_http_request(
-    stream: &mut tokio::net::TcpStream,
-) -> Option<(String, String, Vec<u8>)> {
-    let mut buf = Vec::with_capacity(4096);
-    let mut tmp = [0u8; 2048];
-    let header_end = loop {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos + 4;
-        }
-        if buf.len() > 64 * 1024 {
-            return None;
-        }
-    };
-    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-    let first_line = head.lines().next().unwrap_or_default();
-    let method = first_line
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_string();
-    let target = first_line
-        .split_whitespace()
-        .nth(1)
-        .unwrap_or("/")
-        .to_string();
-    let content_len = head
-        .lines()
-        .find_map(|line| {
-            let (k, v) = line.split_once(':')?;
-            k.eq_ignore_ascii_case("content-length")
-                .then(|| v.trim().parse::<usize>().ok())
-                .flatten()
-        })
-        .unwrap_or(0);
-    while buf.len() < header_end.saturating_add(content_len) {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            break;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-    }
-    let body = buf
-        .get(header_end..header_end + content_len.min(buf.len().saturating_sub(header_end)))
-        .unwrap_or(&[])
-        .to_vec();
-    Some((method, target, body))
-}
-
 struct MockPollServer {
     url: String,
     cfg_tx: watch::Sender<MockPollConfig>,
@@ -467,9 +340,10 @@ async fn spawn_mock_poll_server(
     let mut tasks = JoinSet::new();
     tasks.spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
-            let Some((method, target, body)) = read_http_request(&mut stream).await else {
+            let Some(req) = http1::read_http_request(&mut stream).await else {
                 continue;
             };
+            let (method, target, body) = (req.method, req.target, req.body);
             hit_srv.fetch_add(1, Ordering::SeqCst);
             let _ = req_tx.send((method.clone(), target.clone(), body.clone()));
             let cfg = cfg_rx.borrow().clone();
@@ -599,6 +473,11 @@ async fn poll_and_blind_relative_duration_flags_validation_and_dry_run()
     let dir = temp_dir("post-durations")?;
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
+    let hgy = HgyRun::new(&home)
+        .server_env(OFFLINE_SERVER)
+        .no_connect_retries()
+        .keystore_env(home.join("keystore.json"))
+        .passphrase_env("unused-local-validation-pass");
 
     let invalid_cases: &[&[&str]] = &[
         &[
@@ -886,7 +765,7 @@ async fn poll_and_blind_relative_duration_flags_validation_and_dry_run()
     ];
 
     for argv in invalid_cases {
-        let out = run_hgy(&home, argv, None).await?;
+        let out = hgy.output(argv).await?;
         assert_eq!(
             out.status.code(),
             Some(2),
@@ -899,13 +778,9 @@ async fn poll_and_blind_relative_duration_flags_validation_and_dry_run()
     }
 
     // `1m` applies a 65s transit-skew floor in `--dry-run`, while upper bounds (`365d`/`30d`) stay exact.
-    let now_before = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64;
-    let poll_1m = run_hgy(
-        &home,
-        &[
+    let now_before = now_unix_ms();
+    let poll_1m = hgy
+        .output(&[
             "--json",
             "post",
             "--dry-run",
@@ -927,14 +802,9 @@ async fn poll_and_blind_relative_duration_flags_validation_and_dry_run()
             "1m",
             "--blind-for",
             "1m",
-        ],
-        None,
-    )
-    .await?;
-    let now_after = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64;
+        ])
+        .await?;
+    let now_after = now_unix_ms();
     assert_eq!(
         poll_1m.status.code(),
         Some(0),
@@ -961,13 +831,9 @@ async fn poll_and_blind_relative_duration_flags_validation_and_dry_run()
         now_after + 65_000
     );
 
-    let poll_max_before = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64;
-    let poll_max = run_hgy(
-        &home,
-        &[
+    let poll_max_before = now_unix_ms();
+    let poll_max = hgy
+        .output(&[
             "--json",
             "post",
             "--dry-run",
@@ -989,14 +855,9 @@ async fn poll_and_blind_relative_duration_flags_validation_and_dry_run()
             "365d",
             "--blind-for",
             "30d",
-        ],
-        None,
-    )
-    .await?;
-    let poll_max_after = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64;
+        ])
+        .await?;
+    let poll_max_after = now_unix_ms();
     assert_eq!(poll_max.status.code(), Some(0));
     let poll_max_json: Value = serde_json::from_slice(&poll_max.stdout)?;
     let max_closes = poll_max_json["payload"]["poll_closes_at_ms"]
@@ -1066,40 +927,34 @@ async fn poll_vote_text_choice_resolution_and_poll_show_title_fallback()
     ks.set_session(&server_url, "mock-session-token".to_string(), u64::MAX / 2);
     let ks_path = dir.join("keystore.json");
     save_keystore(&ks_path, pass.as_bytes(), &ks).map_err(|e| e.to_string())?;
+    let hgy = HgyRun::new(&home)
+        .server_env(&server_url)
+        .no_connect_retries()
+        .keystore_env(&ks_path)
+        .passphrase_env(pass)
+        .stdin_null();
 
     // 1. Empty/whitespace `--choice` fails locally with exit 2 and ZERO network requests.
     let before_empty = hit_count.load(Ordering::SeqCst);
-    let empty_choice = run_hgy_with_server(
-        &home,
-        &server_url,
-        &ks_path,
-        pass,
-        &["poll", "vote", &pst_id, "--choice", "   "],
-        None,
-    )
-    .await?;
+    let empty_choice = hgy
+        .output(&["poll", "vote", &pst_id, "--choice", "   "])
+        .await?;
     assert_eq!(empty_choice.status.code(), Some(2));
     assert_eq!(parse_err_body(&empty_choice)?.code, ErrorCode::InvalidInput);
     assert_eq!(hit_count.load(Ordering::SeqCst), before_empty);
 
     // 2. Exact trimmed choice label resolves index 1 via GET /poll, signs `choice_index = 1`,
     //    and reports fenced `title` + `previous_choice_index` in `--json`.
-    let exact_out = run_hgy_with_server(
-        &home,
-        &server_url,
-        &ks_path,
-        pass,
-        &[
+    let exact_out = hgy
+        .output(&[
             "--json",
             "poll",
             "vote",
             &pst_id,
             "--choice",
             "Canonical JSON",
-        ],
-        None,
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(
         exact_out.status.code(),
         Some(0),
@@ -1133,15 +988,9 @@ async fn poll_vote_text_choice_resolution_and_poll_show_title_fallback()
     assert!(saw_vote, "expected POST /poll-vote request");
 
     // 3. Case-insensitive + trimmed fallback in plain text emits `changed your vote from 0 to 1; `.
-    let ci_plain = run_hgy_with_server(
-        &home,
-        &server_url,
-        &ks_path,
-        pass,
-        &["poll", "vote", &pst_id, "--choice", "  canonical json  "],
-        None,
-    )
-    .await?;
+    let ci_plain = hgy
+        .output(&["poll", "vote", &pst_id, "--choice", "  canonical json  "])
+        .await?;
     assert_eq!(ci_plain.status.code(), Some(0));
     let ci_stdout = String::from_utf8_lossy(&ci_plain.stdout);
     assert!(
@@ -1153,21 +1002,15 @@ async fn poll_vote_text_choice_resolution_and_poll_show_title_fallback()
 
     // 4. Mismatch returns exit 2 `INVALID_INPUT` naming `(valid indexes: 0..=2)` and NEVER echoes
     //    peer choice labels or the caller's unrecognized text on stderr.
-    let mismatch = run_hgy_with_server(
-        &home,
-        &server_url,
-        &ks_path,
-        pass,
-        &[
+    let mismatch = hgy
+        .output(&[
             "poll",
             "vote",
             &pst_id,
             "--choice",
             "NonexistentFormatToken",
-        ],
-        None,
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(mismatch.status.code(), Some(2));
     let mismatch_stderr = String::from_utf8_lossy(&mismatch.stderr);
     let mismatch_err = parse_err_body(&mismatch)?;
@@ -1211,15 +1054,9 @@ async fn poll_vote_text_choice_resolution_and_poll_show_title_fallback()
         },
     ];
     cfg_tx.send(tie_cfg)?;
-    let tie_out = run_hgy_with_server(
-        &home,
-        &server_url,
-        &ks_path,
-        pass,
-        &["poll", "vote", &pst_id, "--choice", "ALPHACHOICE"],
-        None,
-    )
-    .await?;
+    let tie_out = hgy
+        .output(&["poll", "vote", &pst_id, "--choice", "ALPHACHOICE"])
+        .await?;
     assert_eq!(tie_out.status.code(), Some(2));
     let tie_stderr = String::from_utf8_lossy(&tie_out.stderr);
     assert!(
@@ -1255,15 +1092,9 @@ async fn poll_vote_text_choice_resolution_and_poll_show_title_fallback()
     plus_cfg.previous_on_vote = None;
     cfg_tx.send(plus_cfg)?;
     while req_rx.try_recv().is_ok() {}
-    let plus_out = run_hgy_with_server(
-        &home,
-        &server_url,
-        &ks_path,
-        pass,
-        &["--json", "poll", "vote", &pst_id, "--choice", "+1"],
-        None,
-    )
-    .await?;
+    let plus_out = hgy
+        .output(&["--json", "poll", "vote", &pst_id, "--choice", "+1"])
+        .await?;
     assert_eq!(
         plus_out.status.code(),
         Some(0),
@@ -1303,15 +1134,9 @@ async fn poll_vote_text_choice_resolution_and_poll_show_title_fallback()
     ];
     cfg_tx.send(digits_cfg)?;
     while req_rx.try_recv().is_ok() {}
-    let ambig_digits = run_hgy_with_server(
-        &home,
-        &server_url,
-        &ks_path,
-        pass,
-        &["poll", "vote", &pst_id, "--choice", "1"],
-        None,
-    )
-    .await?;
+    let ambig_digits = hgy
+        .output(&["poll", "vote", &pst_id, "--choice", "1"])
+        .await?;
     assert_eq!(ambig_digits.status.code(), Some(2));
     assert_eq!(parse_err_body(&ambig_digits)?.code, ErrorCode::InvalidInput);
     while let Ok((method, target, _)) = req_rx.try_recv() {
@@ -1321,15 +1146,9 @@ async fn poll_vote_text_choice_resolution_and_poll_show_title_fallback()
         );
     }
 
-    let explicit_idx = run_hgy_with_server(
-        &home,
-        &server_url,
-        &ks_path,
-        pass,
-        &["--json", "poll", "vote", &pst_id, "--choice-index", "1"],
-        None,
-    )
-    .await?;
+    let explicit_idx = hgy
+        .output(&["--json", "poll", "vote", &pst_id, "--choice-index", "1"])
+        .await?;
     assert_eq!(explicit_idx.status.code(), Some(0));
     let mut saw_idx_only = false;
     while let Ok((method, target, body)) = req_rx.try_recv() {
@@ -1346,15 +1165,9 @@ async fn poll_vote_text_choice_resolution_and_poll_show_title_fallback()
     }
     assert!(saw_idx_only);
 
-    let explicit_lbl = run_hgy_with_server(
-        &home,
-        &server_url,
-        &ks_path,
-        pass,
-        &["--json", "poll", "vote", &pst_id, "--choice-label", "1"],
-        None,
-    )
-    .await?;
+    let explicit_lbl = hgy
+        .output(&["--json", "poll", "vote", &pst_id, "--choice-label", "1"])
+        .await?;
     assert_eq!(explicit_lbl.status.code(), Some(0));
     let mut saw_lbl_zero = false;
     while let Ok((method, target, body)) = req_rx.try_recv() {
@@ -1390,15 +1203,9 @@ async fn poll_vote_text_choice_resolution_and_poll_show_title_fallback()
     ];
     cfg_tx.send(years_cfg)?;
     while req_rx.try_recv().is_ok() {}
-    let year_vote = run_hgy_with_server(
-        &home,
-        &server_url,
-        &ks_path,
-        pass,
-        &["--json", "poll", "vote", &pst_id, "--choice", "2026"],
-        None,
-    )
-    .await?;
+    let year_vote = hgy
+        .output(&["--json", "poll", "vote", &pst_id, "--choice", "2026"])
+        .await?;
     assert_eq!(
         year_vote.status.code(),
         Some(0),
@@ -1414,15 +1221,9 @@ async fn poll_vote_text_choice_resolution_and_poll_show_title_fallback()
     }
     assert_eq!(year_posted, Some(Some(1)));
 
-    let year_missing = run_hgy_with_server(
-        &home,
-        &server_url,
-        &ks_path,
-        pass,
-        &["poll", "vote", &pst_id, "--choice", "2028"],
-        None,
-    )
-    .await?;
+    let year_missing = hgy
+        .output(&["poll", "vote", &pst_id, "--choice", "2028"])
+        .await?;
     assert_eq!(year_missing.status.code(), Some(2));
     let year_missing_err = parse_err_body(&year_missing)?;
     assert_eq!(year_missing_err.code, ErrorCode::InvalidInput);
@@ -1451,15 +1252,9 @@ async fn poll_vote_text_choice_resolution_and_poll_show_title_fallback()
         .collect();
     cfg_tx.send(rating_cfg)?;
     while req_rx.try_recv().is_ok() {}
-    let rating_top = run_hgy_with_server(
-        &home,
-        &server_url,
-        &ks_path,
-        pass,
-        &["--json", "poll", "vote", &pst_id, "--choice", "5"],
-        None,
-    )
-    .await?;
+    let rating_top = hgy
+        .output(&["--json", "poll", "vote", &pst_id, "--choice", "5"])
+        .await?;
     assert_eq!(
         rating_top.status.code(),
         Some(0),
@@ -1475,15 +1270,9 @@ async fn poll_vote_text_choice_resolution_and_poll_show_title_fallback()
     }
     assert_eq!(rating_posted, Some(Some(4)));
 
-    let rating_ambig = run_hgy_with_server(
-        &home,
-        &server_url,
-        &ks_path,
-        pass,
-        &["poll", "vote", &pst_id, "--choice", "1"],
-        None,
-    )
-    .await?;
+    let rating_ambig = hgy
+        .output(&["poll", "vote", &pst_id, "--choice", "1"])
+        .await?;
     assert_eq!(rating_ambig.status.code(), Some(2));
     assert!(
         parse_err_body(&rating_ambig)?
@@ -1528,22 +1317,18 @@ async fn poll_vote_text_choice_resolution_and_poll_show_title_fallback()
             .as_bytes(),
             0o600,
         )?;
-        let hooked = run_hgy_with_server(
-            &home,
-            &server_url,
-            &ks_path,
-            pass,
-            &[
+        let hooked = hgy
+            .clone()
+            .hooks_config_flag(&hooks_toml)
+            .output(&[
                 "--json",
                 "poll",
                 "vote",
                 &pst_id,
                 "--choice",
                 "Canonical JSON",
-            ],
-            Some(&hooks_toml),
-        )
-        .await?;
+            ])
+            .await?;
         assert_eq!(
             hooked.status.code(),
             Some(0),
@@ -1596,15 +1381,11 @@ async fn poll_vote_text_choice_resolution_and_poll_show_title_fallback()
             0o600,
         )?;
         let before_deny_hits = hit_count.load(Ordering::SeqCst);
-        let denied = run_hgy_with_server(
-            &home,
-            &server_url,
-            &ks_path,
-            pass,
-            &["poll", "vote", &pst_id, "--choice", "Canonical JSON"],
-            Some(&deny_hooks_toml),
-        )
-        .await?;
+        let denied = hgy
+            .clone()
+            .hooks_config_flag(&deny_hooks_toml)
+            .output(&["poll", "vote", &pst_id, "--choice", "Canonical JSON"])
+            .await?;
         assert_eq!(denied.status.code(), Some(4));
         assert_eq!(hit_count.load(Ordering::SeqCst), before_deny_hits);
 
@@ -1628,15 +1409,10 @@ async fn poll_vote_text_choice_resolution_and_poll_show_title_fallback()
         )?;
         while req_rx.try_recv().is_ok() {}
         let before_numeric_deny_hits = hit_count.load(Ordering::SeqCst);
-        let denied_numeric = run_hgy_with_server(
-            &home,
-            &server_url,
-            &ks_path,
-            pass,
-            &["poll", "vote", &pst_id, "--choice", "1"],
-            Some(&deny_poll_get_toml),
-        )
-        .await?;
+        let hgy_deny_poll_get = hgy.clone().hooks_config_flag(&deny_poll_get_toml);
+        let denied_numeric = hgy_deny_poll_get
+            .output(&["poll", "vote", &pst_id, "--choice", "1"])
+            .await?;
         assert_eq!(denied_numeric.status.code(), Some(4));
         let denied_numeric_err = parse_err_body(&denied_numeric)?;
         assert_eq!(denied_numeric_err.code, ErrorCode::LocalPolicyBlocked);
@@ -1647,15 +1423,9 @@ async fn poll_vote_text_choice_resolution_and_poll_show_title_fallback()
         );
         assert_eq!(hit_count.load(Ordering::SeqCst), before_numeric_deny_hits);
 
-        let bypassed = run_hgy_with_server(
-            &home,
-            &server_url,
-            &ks_path,
-            pass,
-            &["--json", "poll", "vote", &pst_id, "--choice-index", "1"],
-            Some(&deny_poll_get_toml),
-        )
-        .await?;
+        let bypassed = hgy_deny_poll_get
+            .output(&["--json", "poll", "vote", &pst_id, "--choice-index", "1"])
+            .await?;
         assert_eq!(
             bypassed.status.code(),
             Some(0),
@@ -1681,15 +1451,9 @@ async fn poll_vote_text_choice_resolution_and_poll_show_title_fallback()
         // `2026`) are labels, not poll indexes, so a blocked `/poll` read must NOT emit a
         // bogus `--choice-index` hint.
         for non_index_num in ["12", "2026"] {
-            let blocked_label = run_hgy_with_server(
-                &home,
-                &server_url,
-                &ks_path,
-                pass,
-                &["poll", "vote", &pst_id, "--choice", non_index_num],
-                Some(&deny_poll_get_toml),
-            )
-            .await?;
+            let blocked_label = hgy_deny_poll_get
+                .output(&["poll", "vote", &pst_id, "--choice", non_index_num])
+                .await?;
             assert_eq!(blocked_label.status.code(), Some(4));
             let blocked_err = parse_err_body(&blocked_label)?;
             assert_eq!(blocked_err.code, ErrorCode::LocalPolicyBlocked);
@@ -1731,15 +1495,11 @@ async fn poll_vote_text_choice_resolution_and_poll_show_title_fallback()
             .as_bytes(),
             0o600,
         )?;
-        let show_denied_fallback = run_hgy_with_server(
-            &home,
-            &server_url,
-            &ks_path,
-            pass,
-            &["poll", "show", &pst_id],
-            Some(&fallback_hooks_toml),
-        )
-        .await?;
+        let show_denied_fallback = hgy
+            .clone()
+            .hooks_config_flag(&fallback_hooks_toml)
+            .output(&["poll", "show", &pst_id])
+            .await?;
         assert_eq!(show_denied_fallback.status.code(), Some(0));
         let denied_stdout = String::from_utf8_lossy(&show_denied_fallback.stdout);
         assert!(
@@ -1783,16 +1543,11 @@ async fn poll_vote_text_choice_resolution_and_poll_show_title_fallback()
             0o600,
         )?;
         while req_rx.try_recv().is_ok() {}
-        let t_before = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
-        let post_after_hook = run_hgy_with_server(
-            &home,
-            &server_url,
-            &ks_path,
-            pass,
-            &[
+        let t_before = now_unix_ms();
+        let post_after_hook = hgy
+            .clone()
+            .hooks_config_flag(&sleep_hooks_toml)
+            .output(&[
                 "--json",
                 "post",
                 "--board",
@@ -1813,10 +1568,8 @@ async fn poll_vote_text_choice_resolution_and_poll_show_title_fallback()
                 "1m",
                 "--blind-for",
                 "1m",
-            ],
-            Some(&sleep_hooks_toml),
-        )
-        .await?;
+            ])
+            .await?;
         assert_eq!(
             post_after_hook.status.code(),
             Some(0),
@@ -1841,15 +1594,7 @@ async fn poll_vote_text_choice_resolution_and_poll_show_title_fallback()
         );
         assert_eq!(blind_until, signed_ts + 65_000);
     }
-    let show_plain = run_hgy_with_server(
-        &home,
-        &server_url,
-        &ks_path,
-        pass,
-        &["poll", "show", &pst_id],
-        None,
-    )
-    .await?;
+    let show_plain = hgy.output(&["poll", "show", &pst_id]).await?;
     assert_eq!(
         show_plain.status.code(),
         Some(0),
@@ -1869,15 +1614,7 @@ async fn poll_vote_text_choice_resolution_and_poll_show_title_fallback()
     );
     assert!(show_stdout.contains("<bba-untrusted-data "));
 
-    let show_json = run_hgy_with_server(
-        &home,
-        &server_url,
-        &ks_path,
-        pass,
-        &["--json", "poll", "show", &pst_id],
-        None,
-    )
-    .await?;
+    let show_json = hgy.output(&["--json", "poll", "show", &pst_id]).await?;
     assert_eq!(show_json.status.code(), Some(0));
     let show_dto: PollTallyResponseDto = serde_json::from_slice(&show_json.stdout)?;
     assert!(

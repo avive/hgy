@@ -12,77 +12,35 @@
     reason = "offline CLI test helpers and assertions"
 )]
 
+use super::common::files;
+use super::common::run::{HgyRun, OFFLINE_SERVER};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const PRODUCTION_ORIGIN: &str = "https://hyperground.net";
 
-fn isolated_home() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "bba-cli-default-server-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir).expect("create isolated home");
-    dir
-}
-
 fn passphrase_file(home: &Path) -> PathBuf {
     let path = home.join("pass.txt");
-    fs::write(&path, "default-server-offline-passphrase\n").expect("write passphrase file");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("chmod 0600");
-    }
+    files::write_mode(&path, b"default-server-offline-passphrase\n", 0o600)
+        .expect("write passphrase file");
     path
 }
 
-/// Runs the real binary with a scrubbed environment: no inherited `HGY_SERVER`, so the compiled
-/// default applies unless `server` is given.
-fn run_bba(home: &Path, server: Option<&str>, args: &[&str]) -> Output {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("XDG_CONFIG_HOME", home.join(".config"))
-        .env("PATH", std::env::var("PATH").unwrap_or_default());
-    if let Some(url) = server {
-        cmd.env("HGY_SERVER", url);
-    }
-    cmd.output().expect("spawn bba")
-}
-
-fn stdout_json(out: &Output) -> serde_json::Value {
-    assert!(
-        out.status.success(),
-        "bba failed: status={:?} stderr={}",
-        out.status.code(),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
-        panic!(
-            "stdout is not JSON ({e}): {}",
-            String::from_utf8_lossy(&out.stdout)
-        )
-    })
+fn parse_json(stdout: &str) -> serde_json::Value {
+    serde_json::from_str(stdout).unwrap_or_else(|e| panic!("stdout is not JSON ({e}): {stdout}"))
 }
 
 #[test]
 fn cli_default_server_is_production_origin_offline() {
-    let home = isolated_home();
+    let home = files::temp_dir("default-server").expect("create isolated home");
     let pass = passphrase_file(&home);
     let ks = home.join("keystore.json");
     let ks_arg = ks.to_str().expect("keystore path");
     let pass_arg = pass.to_str().expect("passphrase path");
+    let base = HgyRun::new(&home).env("XDG_CONFIG_HOME", home.join(".config"));
 
     // 1. The command table advertises the production origin as the `--server` default.
-    let help = stdout_json(&run_bba(&home, None, &["help", "--json"]));
+    let help = parse_json(&base.run_ok_sync(&["help", "--json"]));
     let server_flag = help["global_flags"]
         .as_array()
         .expect("global_flags array")
@@ -93,48 +51,35 @@ fn cli_default_server_is_production_origin_offline() {
     assert_eq!(server_flag["env"], "HGY_SERVER");
 
     // 2. A fresh keystore bound with no server configured binds the production origin, offline.
-    let init = run_bba(
-        &home,
-        None,
-        &["init", "--keystore", ks_arg, "--passphrase-file", pass_arg],
-    );
-    assert!(
-        init.status.success(),
-        "bba init failed: {}",
-        String::from_utf8_lossy(&init.stderr)
-    );
-    let bound = stdout_json(&run_bba(
-        &home,
-        None,
-        &[
-            "--json",
-            "trust-origin",
-            "--keystore",
-            ks_arg,
-            "--passphrase-file",
-            pass_arg,
-        ],
-    ));
+    let _ = base.run_ok_sync(&["init", "--keystore", ks_arg, "--passphrase-file", pass_arg]);
+    let bound = parse_json(&base.run_ok_sync(&[
+        "--json",
+        "trust-origin",
+        "--keystore",
+        ks_arg,
+        "--passphrase-file",
+        pass_arg,
+    ]));
     assert_eq!(bound["trusted_origin"], PRODUCTION_ORIGIN);
 
     // 3. An explicit HGY_SERVER still overrides the default (a loopback server for local use).
-    let local = stdout_json(&run_bba(
-        &home,
-        Some("http://127.0.0.1:9"),
-        &[
-            "--json",
-            "trust-origin",
-            "--force",
-            "--keystore",
-            ks_arg,
-            "--passphrase-file",
-            pass_arg,
-        ],
-    ));
-    assert_eq!(local["trusted_origin"], "http://127.0.0.1:9");
+    let local = parse_json(&base.clone().server_env(OFFLINE_SERVER).run_ok_sync(&[
+        "--json",
+        "trust-origin",
+        "--force",
+        "--keystore",
+        ks_arg,
+        "--passphrase-file",
+        pass_arg,
+    ]));
+    assert_eq!(local["trusted_origin"], OFFLINE_SERVER);
 
     // 4. Plaintext http:// to a non-loopback host is still refused, before any connection.
-    let refused = run_bba(&home, Some("http://bba.invalid"), &["search", "rust"]);
+    let refused = base
+        .clone()
+        .server_env("http://bba.invalid")
+        .output_sync(&["search", "rust"])
+        .expect("spawn hgy");
     assert!(
         !refused.status.success(),
         "plaintext non-loopback server must be refused"

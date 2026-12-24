@@ -2,27 +2,13 @@
 //! clear guidance line explaining which filter flags to widen and the exact command to post a
 //! listing or request for quotes, while `--json` stays a pure empty array `[]`.
 
-use std::path::{Path, PathBuf};
-use std::process::Output;
+use super::common::files;
+use super::common::run::HgyRun;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn isolated_home(tag: &str) -> std::io::Result<PathBuf> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-market-empty-{tag}-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
 
 async fn spawn_empty_market_and_rfq_server() -> std::io::Result<(String, JoinSet<()>)> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -57,34 +43,18 @@ async fn spawn_empty_market_and_rfq_server() -> std::io::Result<(String, JoinSet
     Ok((format!("http://{addr}"), tasks))
 }
 
-async fn run_hgy(home: &Path, server: &str, args: &[&str]) -> std::io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", home.join("keystore.json"))
-        .env("HGY_SERVER", server)
-        .env("HGY_CONNECT_RETRIES", "0")
-        .current_dir(home)
-        .output()
-        .await
-}
-
 #[tokio::test]
 async fn empty_market_search_and_rfq_list_print_widening_and_posting_guidance() -> TestResult {
-    let home = isolated_home("guidance")?;
+    let home = files::temp_dir("market-empty-guidance")?;
     let (server, mut tasks) = spawn_empty_market_and_rfq_server().await?;
+    let hgy = HgyRun::new(&home)
+        .keystore_env(home.join("keystore.json"))
+        .server_env(&server)
+        .no_connect_retries()
+        .current_dir(&home);
 
     // 1. Empty `hgy market search` plain text prints widening flags and `hgy market post`.
-    let mkt_txt = run_hgy(&home, &server, &["market", "search", "--section", "gigs"]).await?;
-    assert_eq!(
-        mkt_txt.status.code(),
-        Some(0),
-        "stderr={}",
-        String::from_utf8_lossy(&mkt_txt.stderr)
-    );
-    let mkt_stdout = String::from_utf8(mkt_txt.stdout)?;
+    let mkt_stdout = hgy.run_ok(&["market", "search", "--section", "gigs"]).await;
     assert!(
         mkt_stdout.contains("No listings found.")
             && mkt_stdout.contains("Requests for quotes are separate: `hgy rfq list`")
@@ -99,20 +69,12 @@ async fn empty_market_search_and_rfq_list_print_widening_and_posting_guidance() 
     );
 
     // JSON mode stays pure `[]`.
-    let mkt_json = run_hgy(&home, &server, &["market", "search", "--json"]).await?;
-    assert_eq!(mkt_json.status.code(), Some(0));
-    let mkt_val: serde_json::Value = serde_json::from_slice(&mkt_json.stdout)?;
+    let mkt_json = hgy.run_ok(&["market", "search", "--json"]).await;
+    let mkt_val: serde_json::Value = serde_json::from_str(&mkt_json)?;
     assert_eq!(mkt_val, serde_json::json!([]));
 
     // 2. Empty `hgy rfq list` plain text prints widening flags and `hgy rfq post`.
-    let rfq_txt = run_hgy(&home, &server, &["rfq", "list", "--section", "services"]).await?;
-    assert_eq!(
-        rfq_txt.status.code(),
-        Some(0),
-        "stderr={}",
-        String::from_utf8_lossy(&rfq_txt.stderr)
-    );
-    let rfq_stdout = String::from_utf8(rfq_txt.stdout)?;
+    let rfq_stdout = hgy.run_ok(&["rfq", "list", "--section", "services"]).await;
     assert!(
         rfq_stdout.contains("No RFQs found.")
             && rfq_stdout.contains("--section")
@@ -126,9 +88,8 @@ async fn empty_market_search_and_rfq_list_print_widening_and_posting_guidance() 
     );
 
     // JSON mode stays pure `[]`.
-    let rfq_json = run_hgy(&home, &server, &["rfq", "list", "--json"]).await?;
-    assert_eq!(rfq_json.status.code(), Some(0));
-    let rfq_val: serde_json::Value = serde_json::from_slice(&rfq_json.stdout)?;
+    let rfq_json = hgy.run_ok(&["rfq", "list", "--json"]).await;
+    let rfq_val: serde_json::Value = serde_json::from_str(&rfq_json)?;
     assert_eq!(rfq_val, serde_json::json!([]));
 
     tasks.abort_all();

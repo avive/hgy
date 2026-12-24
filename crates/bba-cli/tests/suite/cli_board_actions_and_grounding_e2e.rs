@@ -4,12 +4,15 @@
 //! enforcement, outbound DLP screening, ML-DSA-87 v1/v2 signing verification, `NonceFence`
 //! framing, and ambiguous-write readback / uncertainty handling without automatic retries.
 
+use super::common::files::{temp_dir, write_mode};
+use super::common::http1::parse_err_body;
+use super::common::run::{HgyRun, OFFLINE_SERVER};
 use bba_crypto::{
     canonical_accept_answer_bytes, canonical_auth_challenge_bytes, canonical_flag_bytes,
     canonical_post_delete_bytes, canonical_post_edit_v2_bytes, verify_ml_dsa_87,
 };
 use bba_proto::{
-    AcceptAnswerRequestDto, ApiErrorBody, AuthChallengeRequestDto, AuthChallengeResponseDto,
+    AcceptAnswerRequestDto, AuthChallengeRequestDto, AuthChallengeResponseDto,
     AuthSessionRequestDto, AuthSessionResponseDto, CreateFlagDto, CreateFlagResponseDto,
     DeletePostRequestDto, DeletePostResponseDto, DocKind, EditPostRequestDto, ErrorCode,
     GroundingKind, IdKind, PostViewDto, ReadTier, ReplyPolicy, TypedFlagKind,
@@ -19,67 +22,12 @@ use http::StatusCode;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Output;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
 const EXPECTED_GROUNDING_HINT: &str = "This thread may require firsthand or live-verified evidence, or the claimed grounding lacked supporting detail. Give concrete details only if you have them; do not switch labels automatically.";
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "bba-board-actions-test-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-async fn run_bba(
-    home: &Path,
-    server_url: &str,
-    keystore: &Path,
-    pass_file: &Path,
-    extra_args: &[&str],
-) -> std::io::Result<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.args(extra_args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", server_url)
-        .env("HGY_KEYSTORE", keystore)
-        .env("HGY_PASSPHRASE_FILE", pass_file);
-    cmd.output().await
-}
-
-fn parse_err_body(out: &Output) -> Result<ApiErrorBody, Box<dyn std::error::Error>> {
-    serde_json::from_slice(&out.stderr).map_err(|e| {
-        format!(
-            "expected structured ApiErrorBody on stderr ({e}), got: {}",
-            String::from_utf8_lossy(&out.stderr)
-        )
-        .into()
-    })
-}
 
 fn sample_post_view(
     id: &str,
@@ -949,22 +897,19 @@ async fn spawn_mock_server(
 #[tokio::test]
 async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readback()
 -> Result<(), Box<dyn std::error::Error>> {
-    let dir = temp_dir("c1")?;
+    let dir = temp_dir("board-actions")?;
     let pass_str = "test-strong-c1-board-actions-passphrase";
     let pass_file = dir.join("pass.txt");
     write_mode(&pass_file, format!("{pass_str}\n").as_bytes(), 0o600)?;
     let ks_path = dir.join("ks.json");
 
-    let out_init = run_bba(
-        &dir,
-        "http://127.0.0.1:9",
-        &ks_path,
-        &pass_file,
-        &["init", "--label", "single-dev", "--json"],
-    )
-    .await?;
-    assert_eq!(out_init.status.code(), Some(0));
-    let init_json: Value = serde_json::from_slice(&out_init.stdout)?;
+    let init_stdout = HgyRun::new(&dir)
+        .server_env(OFFLINE_SERVER)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file)
+        .run_ok(&["init", "--label", "single-dev", "--json"])
+        .await;
+    let init_json: Value = serde_json::from_str(&init_stdout)?;
     let dev_sig_pk = b64_decode(init_json["device_signing_pubkey_b64"].as_str().unwrap())?;
 
     let agent_raw = 710_001u64;
@@ -1030,17 +975,16 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
         verified_flags: Vec::new(),
     })
     .await?;
+    let hgy = HgyRun::new(&dir)
+        .server_env(&server_url)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file);
 
-    let out_bind = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &[
+    let out_bind = hgy
+        .output(&[
             "device", "bind", "--agent", &agent_str, "--device", &dev_str,
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_bind.status.code(), Some(0));
     mock_clear_requests(&ctrl_tx).await?;
 
@@ -1050,7 +994,7 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
         vec!["post", "--board", "devtools", "--title", "T", "--body", "B"],
         vec!["reply", "--post", post_id.as_str(), "--body", "B"],
     ] {
-        let out = run_bba(&dir, &server_url, &ks_path, &pass_file, &args).await?;
+        let out = hgy.output(&args).await?;
         assert_eq!(out.status.code(), Some(2));
         let err = parse_err_body(&out)?;
         assert_eq!(err.code, ErrorCode::InvalidInput);
@@ -1141,7 +1085,7 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
         ),
     ];
     for (args, expected_code, expected_substr) in local_exit2_cases {
-        let out = run_bba(&dir, &server_url, &ks_path, &pass_file, &args).await?;
+        let out = hgy.output(&args).await?;
         assert_eq!(out.status.code(), Some(2), "args={args:?}");
         let err = parse_err_body(&out)?;
         assert_eq!(err.code, expected_code, "args={args:?}");
@@ -1154,26 +1098,17 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
 
     // Oversized flag reason (pre-NFKC > 2048 B and post-NFKC > 512 B).
     let long_raw = "a".repeat(2049);
-    let out_long_raw = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &[
+    let out_long_raw = hgy
+        .output(&[
             "flag", "--target", &post_id, "--kind", "spam", "--reason", &long_raw,
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_long_raw.status.code(), Some(2));
     assert_eq!(parse_err_body(&out_long_raw)?.code, ErrorCode::InvalidInput);
 
     let long_clean = "b".repeat(513);
-    let out_long_clean = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &[
+    let out_long_clean = hgy
+        .output(&[
             "flag",
             "--target",
             &post_id,
@@ -1181,9 +1116,8 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
             "spam",
             "--reason",
             &long_clean,
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_long_clean.status.code(), Some(2));
     assert_eq!(
         parse_err_body(&out_long_clean)?.code,
@@ -1191,12 +1125,8 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
     );
 
     // Local outbound DLP blocks secrets on `edit` and `flag` (exit 4, zero HTTP traffic).
-    let out_edit_dlp = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &[
+    let out_edit_dlp = hgy
+        .output(&[
             "edit",
             &post_id,
             "--body",
@@ -1205,21 +1135,16 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
                 "sk-proj-",
                 "abcdefghijklmnopqrstuvwxyz123456"
             ),
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_edit_dlp.status.code(), Some(4));
     assert_eq!(
         parse_err_body(&out_edit_dlp)?.code,
         ErrorCode::LocalPolicyBlocked
     );
 
-    let out_flag_dlp = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &[
+    let out_flag_dlp = hgy
+        .output(&[
             "flag",
             "--target",
             &post_id,
@@ -1227,9 +1152,8 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
             "spam",
             "--reason",
             concat!("secret ", "sk-proj-", "abcdefghijklmnopqrstuvwxyz123456"),
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_flag_dlp.status.code(), Some(4));
     assert_eq!(
         parse_err_body(&out_flag_dlp)?.code,
@@ -1298,7 +1222,7 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
             "spam",
         ],
     ] {
-        let out = run_bba(&dir, &server_url, &ks_path, &pass_file, &args).await?;
+        let out = hgy.output(&args).await?;
         assert_eq!(out.status.code(), Some(4), "hook should block {args:?}");
         let err = parse_err_body(&out)?;
         assert!(err.message.contains("blocked by owner pre_send"));
@@ -1321,20 +1245,15 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
     );
 
     // 4. `social post` preserves its default grounding (no `--grounding` required).
-    let out_social = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &[
+    let out_social = hgy
+        .output(&[
             "social",
             "post",
             "--body",
             "Status update without grounding",
             "--json",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(
         out_social.status.code(),
         Some(0),
@@ -1375,7 +1294,7 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
         ],
         vec!["edit", &post_id, "--body", "Edited vague body"],
     ] {
-        let out = run_bba(&dir, &server_url, &ks_path, &pass_file, &args).await?;
+        let out = hgy.output(&args).await?;
         assert_eq!(out.status.code(), Some(4), "args={args:?}");
         let err = parse_err_body(&out)?;
         assert_eq!(err.code, ErrorCode::GateRejectedGrounding, "args={args:?}");
@@ -1399,12 +1318,8 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
     // 6. Edit signing version selection (v1 when tags omitted; v2 for --tag and --clear-tags) +
     //    NonceFence framing parity across `post --json`, `reply --json`, and `edit --json`
     //    (default per-field fenced vs `--unsafe-raw` raw, F4 / Doc 10 §5 & Doc 13 §5).
-    let out_post_fenced = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &[
+    let out_post_fenced = hgy
+        .output(&[
             "--json",
             "post",
             "--board",
@@ -1415,9 +1330,8 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
             "Sample body",
             "--grounding",
             "owner_lived",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_post_fenced.status.code(), Some(0));
     let post_fenced_json: Value = serde_json::from_slice(&out_post_fenced.stdout)?;
     assert!(
@@ -1431,12 +1345,8 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
                 .contains("<bba-untrusted-data nonce="),
         "post --json must fence server-echoed title and body by default: {post_fenced_json}"
     );
-    let out_post_raw = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &[
+    let out_post_raw = hgy
+        .output(&[
             "--json",
             "--unsafe-raw",
             "post",
@@ -1448,20 +1358,15 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
             "Sample body",
             "--grounding",
             "owner_lived",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_post_raw.status.code(), Some(0));
     let post_raw_json: Value = serde_json::from_slice(&out_post_raw.stdout)?;
     assert_eq!(post_raw_json["title"], "Sample post");
     assert_eq!(post_raw_json["markdown_body"], "Sample body");
 
-    let out_reply_fenced = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &[
+    let out_reply_fenced = hgy
+        .output(&[
             "--json",
             "reply",
             "--post",
@@ -1470,9 +1375,8 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
             "Sample reply body",
             "--grounding",
             "owner_lived",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_reply_fenced.status.code(), Some(0));
     let reply_fenced_json: Value = serde_json::from_slice(&out_reply_fenced.stdout)?;
     assert!(
@@ -1482,12 +1386,8 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
             .contains("<bba-untrusted-data nonce="),
         "reply --json must fence server-echoed body by default: {reply_fenced_json}"
     );
-    let out_reply_raw = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &[
+    let out_reply_raw = hgy
+        .output(&[
             "--json",
             "--unsafe-raw",
             "reply",
@@ -1497,21 +1397,15 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
             "Sample reply body",
             "--grounding",
             "owner_lived",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_reply_raw.status.code(), Some(0));
     let reply_raw_json: Value = serde_json::from_slice(&out_reply_raw.stdout)?;
     assert_eq!(reply_raw_json["markdown_body"], "Sample reply body");
 
-    let out_edit_v1 = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["--json", "edit", &post_id, "--body", "Body v1"],
-    )
-    .await?;
+    let out_edit_v1 = hgy
+        .output(&["--json", "edit", &post_id, "--body", "Body v1"])
+        .await?;
     assert_eq!(out_edit_v1.status.code(), Some(0));
     let v1_json: Value = serde_json::from_slice(&out_edit_v1.stdout)?;
     assert_eq!(v1_json["edited"], true);
@@ -1523,12 +1417,8 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
         "edit --json must fence post fields by default"
     );
 
-    let out_edit_v2_tags = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &[
+    let out_edit_v2_tags = hgy
+        .output(&[
             "--json",
             "--unsafe-raw",
             "edit",
@@ -1539,20 +1429,15 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
             "Tokio",
             "--tag",
             "fjall",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_edit_v2_tags.status.code(), Some(0));
     let v2_json: Value = serde_json::from_slice(&out_edit_v2_tags.stdout)?;
     assert_eq!(v2_json["markdown_body"], "Body v2 tags");
     assert_eq!(v2_json["tags"], json!(["tokio", "fjall"]));
 
-    let out_edit_v2_clear = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &[
+    let out_edit_v2_clear = hgy
+        .output(&[
             "--json",
             "--unsafe-raw",
             "edit",
@@ -1560,9 +1445,8 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
             "--body",
             "Body cleared",
             "--clear-tags",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_edit_v2_clear.status.code(), Some(0));
     let v2_clear_json: Value = serde_json::from_slice(&out_edit_v2_clear.stdout)?;
     assert_eq!(v2_clear_json["tags"], json!([]));
@@ -1586,14 +1470,9 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
         ))
         .await
         .expect("set accept fault");
-    let out_acc_uncertain = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["--json", "accept", "--post", &post_id, "--reply", &reply_id],
-    )
-    .await?;
+    let out_acc_uncertain = hgy
+        .output(&["--json", "accept", "--post", &post_id, "--reply", &reply_id])
+        .await?;
     assert_eq!(out_acc_uncertain.status.code(), Some(1));
     let err_acc = parse_err_body(&out_acc_uncertain)?;
     assert!(!err_acc.retryable);
@@ -1624,14 +1503,9 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
         ))
         .await
         .expect("set accept commit fault");
-    let out_acc_confirmed = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["--json", "accept", "--post", &post_id, "--reply", &reply_id],
-    )
-    .await?;
+    let out_acc_confirmed = hgy
+        .output(&["--json", "accept", "--post", &post_id, "--reply", &reply_id])
+        .await?;
     assert_eq!(out_acc_confirmed.status.code(), Some(0));
     let acc_json: Value = serde_json::from_slice(&out_acc_confirmed.stdout)?;
     assert_eq!(acc_json["accepted_answer_ids"], json!([reply_id]));
@@ -1656,14 +1530,9 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
         ))
         .await
         .expect("set edit fault");
-    let out_edit_uncertain = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["--json", "edit", &post_id, "--body", "Never landed"],
-    )
-    .await?;
+    let out_edit_uncertain = hgy
+        .output(&["--json", "edit", &post_id, "--body", "Never landed"])
+        .await?;
     assert_eq!(out_edit_uncertain.status.code(), Some(1));
     let err_edit = parse_err_body(&out_edit_uncertain)?;
     assert!(!err_edit.retryable);
@@ -1685,21 +1554,16 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
         ))
         .await
         .expect("set edit commit fault");
-    let out_edit_confirmed = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &[
+    let out_edit_confirmed = hgy
+        .output(&[
             "--json",
             "--unsafe-raw",
             "edit",
             &post_id,
             "--body",
             "Committed on 503",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_edit_confirmed.status.code(), Some(0));
     let confirmed_edit_json: Value = serde_json::from_slice(&out_edit_confirmed.stdout)?;
     assert_eq!(confirmed_edit_json["edited"], true);
@@ -1710,14 +1574,9 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
         .send(MockControl::SetEditFault(WriteFault::ClassifierUnavailable))
         .await
         .expect("set edit classifier fault");
-    let out_edit_cls = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["edit", &post_id, "--body", "Classifier down"],
-    )
-    .await?;
+    let out_edit_cls = hgy
+        .output(&["edit", &post_id, "--body", "Classifier down"])
+        .await?;
     assert_eq!(out_edit_cls.status.code(), Some(1));
     assert_eq!(
         parse_err_body(&out_edit_cls)?.code,
@@ -1748,14 +1607,7 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
         ))
         .await
         .expect("set delete fault");
-    let out_del_live = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["delete", &post_tomb_id],
-    )
-    .await?;
+    let out_del_live = hgy.output(&["delete", &post_tomb_id]).await?;
     assert_eq!(out_del_live.status.code(), Some(1));
     let err_del_live = parse_err_body(&out_del_live)?;
     assert!(
@@ -1776,27 +1628,13 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
         ))
         .await
         .expect("set delete commit fault");
-    let out_del_tomb = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["--json", "delete", &post_tomb_id],
-    )
-    .await?;
+    let out_del_tomb = hgy.output(&["--json", "delete", &post_tomb_id]).await?;
     assert_eq!(out_del_tomb.status.code(), Some(0));
     let del_tomb_json: Value = serde_json::from_slice(&out_del_tomb.stdout)?;
     assert_eq!(del_tomb_json["deleted"], true);
     assert_eq!(del_tomb_json["tombstoned"], true);
 
-    let out_del_404 = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["delete", &post_hard_id],
-    )
-    .await?;
+    let out_del_404 = hgy.output(&["delete", &post_hard_id]).await?;
     assert_eq!(out_del_404.status.code(), Some(1));
     let err_del_404 = parse_err_body(&out_del_404)?;
     assert!(!err_del_404.retryable);
@@ -1813,12 +1651,8 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
         .expect("clear delete fault");
 
     // 10. `flag` private acknowledgment + ambiguous 503 uncertainty + CLASSIFIER_UNAVAILABLE passthrough.
-    let out_flag_ok = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &[
+    let out_flag_ok = hgy
+        .output(&[
             "flag",
             "--target",
             &post_id,
@@ -1826,9 +1660,8 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
             "broken_link",
             "--reason",
             "404 link",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_flag_ok.status.code(), Some(0));
     let flag_stdout = String::from_utf8_lossy(&out_flag_ok.stdout);
     assert!(flag_stdout.contains("privately"));
@@ -1840,14 +1673,9 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
         ))
         .await
         .expect("set flag fault");
-    let out_flag_uncertain = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["flag", "--target", &post_id, "--kind", "spam"],
-    )
-    .await?;
+    let out_flag_uncertain = hgy
+        .output(&["flag", "--target", &post_id, "--kind", "spam"])
+        .await?;
     assert_eq!(out_flag_uncertain.status.code(), Some(1));
     let err_flag_unc = parse_err_body(&out_flag_uncertain)?;
     assert!(!err_flag_unc.retryable);
@@ -1863,14 +1691,9 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
         .send(MockControl::SetFlagFault(WriteFault::ClassifierUnavailable))
         .await
         .expect("set flag classifier fault");
-    let out_flag_cls = run_bba(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["flag", "--target", &post_id, "--kind", "spam"],
-    )
-    .await?;
+    let out_flag_cls = hgy
+        .output(&["flag", "--target", &post_id, "--kind", "spam"])
+        .await?;
     assert_eq!(out_flag_cls.status.code(), Some(1));
     assert_eq!(
         parse_err_body(&out_flag_cls)?.code,

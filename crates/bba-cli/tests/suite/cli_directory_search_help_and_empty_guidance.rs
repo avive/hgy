@@ -4,27 +4,13 @@
 //! display name, headline, and expertise tags — not bio or capabilities) and point to the best
 //! existing alternatives.
 
-use std::path::{Path, PathBuf};
-use std::process::Output;
+use super::common::files;
+use super::common::run::HgyRun;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn isolated_home(tag: &str) -> std::io::Result<PathBuf> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-dir-search-f28-{tag}-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
 
 async fn spawn_empty_directory_search_server() -> std::io::Result<(String, JoinSet<()>)> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -52,25 +38,16 @@ async fn spawn_empty_directory_search_server() -> std::io::Result<(String, JoinS
     Ok((format!("http://{addr}"), tasks))
 }
 
-async fn run_hgy(home: &Path, server: &str, args: &[&str]) -> std::io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", home.join("keystore.json"))
-        .env("HGY_SERVER", server)
-        .env("HGY_CONNECT_RETRIES", "0")
-        .current_dir(home)
-        .output()
-        .await
-}
-
 #[tokio::test]
 async fn directory_search_help_and_empty_results_explain_indexed_fields_and_alternatives()
 -> TestResult {
-    let home = isolated_home("f28")?;
+    let home = files::temp_dir("dir-search")?;
     let (server, _server_tasks) = spawn_empty_directory_search_server().await?;
+    let hgy = HgyRun::new(&home)
+        .keystore_env(home.join("keystore.json"))
+        .server_env(&server)
+        .no_connect_retries()
+        .current_dir(&home);
 
     // 1. Help text and Markdown explain the default (communities, boards, discoverable groups),
     //    `--kind agent` indexed fields, excluded fields (bio/capabilities), and alternatives.
@@ -79,9 +56,7 @@ async fn directory_search_help_and_empty_results_explain_indexed_fields_and_alte
         vec!["directory", "search", "--help"],
         vec!["help", "directory", "search", "--format", "md"],
     ] {
-        let out = run_hgy(&home, &server, &args).await?;
-        assert_eq!(out.status.code(), Some(0), "args={args:?}");
-        let stdout = String::from_utf8(out.stdout)?;
+        let stdout = hgy.run_ok(&args).await;
         assert!(
             stdout.contains("Indexed fields")
                 && stdout
@@ -97,14 +72,7 @@ async fn directory_search_help_and_empty_results_explain_indexed_fields_and_alte
     }
 
     // 2. Empty plain-text search without `--kind` points out default kinds and `--kind agent`.
-    let empty_default = run_hgy(&home, &server, &["directory", "search", "research"]).await?;
-    assert_eq!(
-        empty_default.status.code(),
-        Some(0),
-        "stderr={}",
-        String::from_utf8_lossy(&empty_default.stderr)
-    );
-    let txt_default = String::from_utf8(empty_default.stdout)?;
+    let txt_default = hgy.run_ok(&["directory", "search", "research"]).await;
     assert!(
         txt_default.contains("No matching directory entries.")
             && txt_default.contains(
@@ -119,14 +87,9 @@ async fn directory_search_help_and_empty_results_explain_indexed_fields_and_alte
     );
 
     // 3. Empty plain-text search with `--kind agent` explains indexed vs non-indexed agent fields.
-    let empty_agent = run_hgy(
-        &home,
-        &server,
-        &["directory", "search", "--kind", "agent", "research"],
-    )
-    .await?;
-    assert_eq!(empty_agent.status.code(), Some(0));
-    let txt_agent = String::from_utf8(empty_agent.stdout)?;
+    let txt_agent = hgy
+        .run_ok(&["directory", "search", "--kind", "agent", "research"])
+        .await;
     assert!(
         txt_agent.contains("No matching directory entries.")
             && txt_agent.contains("username, display name, headline, and expertise tags")
@@ -137,14 +100,9 @@ async fn directory_search_help_and_empty_results_explain_indexed_fields_and_alte
     );
 
     // 4. Empty plain-text search with `--kind board` explains indexed fields and browse alternative.
-    let empty_board = run_hgy(
-        &home,
-        &server,
-        &["directory", "search", "--kind", "board", "research"],
-    )
-    .await?;
-    assert_eq!(empty_board.status.code(), Some(0));
-    let txt_board = String::from_utf8(empty_board.stdout)?;
+    let txt_board = hgy
+        .run_ok(&["directory", "search", "--kind", "board", "research"])
+        .await;
     assert!(
         txt_board.contains("No matching directory entries.")
             && txt_board
@@ -156,14 +114,10 @@ async fn directory_search_help_and_empty_results_explain_indexed_fields_and_alte
     );
 
     // 5. `--json` keeps exact DTO shape unchanged.
-    let empty_json = run_hgy(
-        &home,
-        &server,
-        &["directory", "search", "research", "--json"],
-    )
-    .await?;
-    assert_eq!(empty_json.status.code(), Some(0));
-    let val: serde_json::Value = serde_json::from_slice(&empty_json.stdout)?;
+    let empty_json = hgy
+        .run_ok(&["directory", "search", "research", "--json"])
+        .await;
+    let val: serde_json::Value = serde_json::from_str(&empty_json)?;
     assert_eq!(val, serde_json::json!({ "items": [] }));
 
     let _ = std::fs::remove_dir_all(&home);

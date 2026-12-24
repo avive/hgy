@@ -12,6 +12,9 @@
     reason = "CLI guardrail test assertions"
 )]
 
+use super::common::files::{temp_dir, write_mode};
+use super::common::http1;
+use super::common::run::HgyRun;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_crypto::{
     HpkePrivateKey, PersonalStateDeviceKey, open_multi_device_personal_state,
@@ -24,105 +27,10 @@ use bba_proto::{
 };
 use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-profile-hide-guard-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-async fn run_hgy(
-    home: &Path,
-    server_url: &str,
-    keystore: &Path,
-    pass_file: &Path,
-    args: &[&str],
-) -> std::io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", server_url)
-        .env("HGY_KEYSTORE", keystore)
-        .env("HGY_PASSPHRASE_FILE", pass_file)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .await
-}
-
-async fn read_http_request(
-    stream: &mut tokio::net::TcpStream,
-) -> Option<(String, String, Vec<u8>)> {
-    let mut buf = Vec::with_capacity(4096);
-    let mut tmp = [0u8; 4096];
-    let header_end;
-    loop {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            header_end = pos + 4;
-            break;
-        }
-    }
-    let head = String::from_utf8_lossy(&buf[..header_end]);
-    let mut lines = head.lines();
-    let req_line = lines.next()?;
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let target = parts.next()?.to_string();
-    let mut content_len = 0usize;
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':')
-            && k.eq_ignore_ascii_case("content-length")
-        {
-            content_len = v.trim().parse().unwrap_or(0);
-        }
-    }
-    let mut body = buf[header_end..].to_vec();
-    while body.len() < content_len {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            break;
-        }
-        body.extend_from_slice(&tmp[..n]);
-    }
-    body.truncate(content_len);
-    Some((method, target, body))
-}
 
 async fn write_json_response(
     stream: &mut tokio::net::TcpStream,
@@ -176,7 +84,7 @@ fn seal_slot_view(
 #[tokio::test]
 async fn profile_unhide_enforces_pre_send_and_dlp_and_hide_preserves_inflight_capture()
 -> Result<(), Box<dyn std::error::Error>> {
-    let dir = temp_dir("guardrails")?;
+    let dir = temp_dir("profile-hide-guardrails")?;
     let pass = b"guardrails-test-passphrase";
     let pass_file = dir.join("pass.txt");
     write_mode(&pass_file, pass, 0o600)?;
@@ -378,14 +286,14 @@ async fn profile_unhide_enforces_pre_send_and_dlp_and_hide_preserves_inflight_ca
     let accept_tx = cmd_tx.clone();
     tasks.spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
-            let Some((method, target, body)) = read_http_request(&mut stream).await else {
+            let Some(req) = http1::read_http_request(&mut stream).await else {
                 continue;
             };
             let (tx, rx) = oneshot::channel();
             let _ = accept_tx.send(ServerCmd::HandleHttp {
-                method,
-                target,
-                body,
+                method: req.method,
+                target: req.target,
+                body: req.body,
                 reply: tx,
             });
             if let Ok((status, reason, resp)) = rx.await {
@@ -405,6 +313,11 @@ async fn profile_unhide_enforces_pre_send_and_dlp_and_hide_preserves_inflight_ca
         u64::MAX / 2,
     );
     save_keystore(&ks_path, pass, &ks).map_err(|e| e.to_string())?;
+    let hgy = HgyRun::new(&dir)
+        .server_env(&server_url)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file)
+        .stdin_null();
 
     // Install a `[pre_send]` hook that logs its stdin JSON and rejects any payload containing
     // `"FORBIDDEN_BIO_TOKEN"`.
@@ -455,14 +368,7 @@ async fn profile_unhide_enforces_pre_send_and_dlp_and_hide_preserves_inflight_ca
     });
     rx.await?;
 
-    let out = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["profile", "unhide", "bio"],
-    )
-    .await?;
+    let out = hgy.output(&["profile", "unhide", "bio"]).await?;
     assert_eq!(
         out.status.code(),
         Some(4),
@@ -510,19 +416,9 @@ async fn profile_unhide_enforces_pre_send_and_dlp_and_hide_preserves_inflight_ca
     });
     rx.await?;
 
-    let out = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["profile", "unhide", "bio", "headline", "--json"],
-    )
-    .await?;
-    assert!(
-        out.status.success(),
-        "skipped modified bio must not block clean headline restore: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let _ = hgy
+        .run_ok(&["profile", "unhide", "bio", "headline", "--json"])
+        .await;
     let captured_2: Value = serde_json::from_str(&fs::read_to_string(&hook_capture)?)?;
     assert!(
         captured_2["fields"]["bio"].is_null(),
@@ -563,14 +459,7 @@ async fn profile_unhide_enforces_pre_send_and_dlp_and_hide_preserves_inflight_ca
     });
     rx.await?;
 
-    let out = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["profile", "unhide", "bio"],
-    )
-    .await?;
+    let out = hgy.output(&["profile", "unhide", "bio"]).await?;
     assert!(
         !out.status.success(),
         "DLP secret in restored bio must be rejected"
@@ -605,19 +494,7 @@ async fn profile_unhide_enforces_pre_send_and_dlp_and_hide_preserves_inflight_ca
     });
     rx.await?;
 
-    let out = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["profile", "hide", "headline", "--json"],
-    )
-    .await?;
-    assert!(
-        out.status.success(),
-        "overlapping hide headline failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let _ = hgy.run_ok(&["profile", "hide", "headline", "--json"]).await;
     let (tx, rx) = oneshot::channel();
     let _ = cmd_tx.send(ServerCmd::Inspect(tx));
     let (patches, slot_after, _, hl_after) = rx.await?;

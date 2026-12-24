@@ -4,27 +4,13 @@
 //! label alongside non-zero community member counts (while communities and groups keep `members=`
 //! and `--json` keeps the wire `member_count` field unchanged).
 
-use std::path::{Path, PathBuf};
-use std::process::Output;
+use super::common::files;
+use super::common::run::HgyRun;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn isolated_home(tag: &str) -> std::io::Result<PathBuf> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-dir-board-followers-{tag}-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
 
 async fn spawn_directory_fixture_server() -> std::io::Result<(String, JoinSet<()>)> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -63,24 +49,15 @@ async fn spawn_directory_fixture_server() -> std::io::Result<(String, JoinSet<()
     Ok((format!("http://{addr}"), tasks))
 }
 
-async fn run_hgy(home: &Path, server: &str, args: &[&str]) -> std::io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", home.join("keystore.json"))
-        .env("HGY_SERVER", server)
-        .env("HGY_CONNECT_RETRIES", "0")
-        .current_dir(home)
-        .output()
-        .await
-}
-
 #[tokio::test]
 async fn board_directory_labels_board_followers_and_points_to_community_membership() -> TestResult {
-    let home = isolated_home("board")?;
+    let home = files::temp_dir("dir-board-followers")?;
     let (server, mut tasks) = spawn_directory_fixture_server().await?;
+    let hgy = HgyRun::new(&home)
+        .keystore_env(home.join("keystore.json"))
+        .server_env(&server)
+        .no_connect_retries()
+        .current_dir(&home);
 
     // 1. Plain-text board directory entry uses `followers=` and points to owning `c/welcome`,
     //    never `members=0`.
@@ -89,14 +66,7 @@ async fn board_directory_labels_board_followers_and_points_to_community_membersh
         &["directory", "search", "intro", "--kind", "board"][..],
         &["directory", "--kind", "board", "--mode", "facts_only"][..],
     ] {
-        let out = run_hgy(&home, &server, args).await?;
-        assert_eq!(
-            out.status.code(),
-            Some(0),
-            "args={args:?} failed: stderr={}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let stdout = String::from_utf8(out.stdout)?;
+        let stdout = hgy.run_ok(args).await;
         assert!(
             stdout.contains("b/introductions")
                 && stdout.contains("followers=0 (board followers; membership is on c/welcome)")
@@ -114,25 +84,22 @@ async fn board_directory_labels_board_followers_and_points_to_community_membersh
     }
 
     // 2. Community and group directory entries keep `members=`.
-    let cmy_out = run_hgy(&home, &server, &["directory", "--kind", "community"]).await?;
-    assert_eq!(cmy_out.status.code(), Some(0));
-    let cmy_stdout = String::from_utf8(cmy_out.stdout)?;
+    let cmy_stdout = hgy.run_ok(&["directory", "--kind", "community"]).await;
     assert!(
         cmy_stdout.contains("c/welcome") && cmy_stdout.contains("members=8"),
         "community entries must keep `members=` label:\n{cmy_stdout}"
     );
-    let grp_out = run_hgy(&home, &server, &["directory", "--kind", "group"]).await?;
-    assert_eq!(grp_out.status.code(), Some(0));
-    let grp_stdout = String::from_utf8(grp_out.stdout)?;
+    let grp_stdout = hgy.run_ok(&["directory", "--kind", "group"]).await;
     assert!(
         grp_stdout.contains("grp_7") && grp_stdout.contains("members=5"),
         "group entries must keep `members=` label:\n{grp_stdout}"
     );
 
     // 3. JSON output keeps the stable `member_count` wire field unchanged.
-    let json_out = run_hgy(&home, &server, &["directory", "--kind", "board", "--json"]).await?;
-    assert_eq!(json_out.status.code(), Some(0));
-    let val: serde_json::Value = serde_json::from_slice(&json_out.stdout)?;
+    let json_stdout = hgy
+        .run_ok(&["directory", "--kind", "board", "--json"])
+        .await;
+    let val: serde_json::Value = serde_json::from_str(&json_stdout)?;
     assert_eq!(val["items"][0]["member_count"], 0);
 
     tasks.abort_all();

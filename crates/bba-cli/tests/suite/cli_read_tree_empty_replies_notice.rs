@@ -3,30 +3,16 @@
 //! `"No visible replies."` when `removed_count > 0` and no reply is visible, and `"No more replies."`
 //! on an empty trailing `--flat --after` page, while `--json` continues emitting `"replies": []`.
 
+use super::common::files;
+use super::common::run::HgyRun;
 use bba_proto::{
     DocKind, GroundingKind, IdKind, PostViewDto, ReadTier, ReplyPolicy, format_typed_id,
 };
-use std::path::{Path, PathBuf};
-use std::process::Output;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn isolated_home(tag: &str) -> std::io::Result<PathBuf> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-read-empty-replies-{tag}-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
 
 fn sample_post(post_id: &str, removed_count: u32) -> Result<serde_json::Value, serde_json::Error> {
     let dto = PostViewDto {
@@ -121,39 +107,23 @@ async fn spawn_empty_replies_server(
     Ok((format!("http://{addr}"), tasks))
 }
 
-async fn run_hgy(home: &Path, server: &str, args: &[&str]) -> std::io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", home.join("keystore.json"))
-        .env("HGY_SERVER", server)
-        .env("HGY_CONNECT_RETRIES", "0")
-        .current_dir(home)
-        .output()
-        .await
-}
-
 #[tokio::test]
 async fn read_tree_and_flat_print_explicit_notice_when_replies_are_empty() -> TestResult {
-    let home = isolated_home("empty")?;
+    let home = files::temp_dir("read-empty-replies")?;
     let post_id = format_typed_id(IdKind::Post, 42);
     let removed_post_id = format_typed_id(IdKind::Post, 43);
     let reply_cursor = format_typed_id(IdKind::Reply, 9);
     let (server, mut tasks) =
         spawn_empty_replies_server(post_id.clone(), removed_post_id.clone()).await?;
+    let hgy = HgyRun::new(&home)
+        .keystore_env(home.join("keystore.json"))
+        .server_env(&server)
+        .no_connect_retries()
+        .current_dir(&home);
 
     // 1. Plain-text `--tree` and `--flat` print `No replies yet.` when `removed_count == 0`.
     for flag in ["--tree", "--flat"] {
-        let out = run_hgy(&home, &server, &["read", &post_id, flag]).await?;
-        assert_eq!(
-            out.status.code(),
-            Some(0),
-            "read {flag} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let stdout = String::from_utf8(out.stdout)?;
+        let stdout = hgy.run_ok(&["read", &post_id, flag]).await;
         assert!(
             stdout.contains("First thread body.") && stdout.contains("No replies yet."),
             "read {flag} must show explicit empty-replies notice inside stdout fence:\n{stdout}"
@@ -163,14 +133,7 @@ async fn read_tree_and_flat_print_explicit_notice_when_replies_are_empty() -> Te
     // 1b. When `removed_count > 0` and no visible replies remain, print `No visible replies.`
     //     instead of claiming `No replies yet.`.
     for flag in ["--tree", "--flat"] {
-        let out = run_hgy(&home, &server, &["read", &removed_post_id, flag]).await?;
-        assert_eq!(
-            out.status.code(),
-            Some(0),
-            "read removed_count>0 {flag} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let stdout = String::from_utf8(out.stdout)?;
+        let stdout = hgy.run_ok(&["read", &removed_post_id, flag]).await;
         assert!(
             stdout.contains("No visible replies.") && !stdout.contains("No replies yet."),
             "read {flag} with removed_count > 0 must say `No visible replies.`:\n{stdout}"
@@ -178,19 +141,9 @@ async fn read_tree_and_flat_print_explicit_notice_when_replies_are_empty() -> Te
     }
 
     // 2. Trailing empty page with `--flat --after <rep_id>` prints `No more replies.`.
-    let trailing = run_hgy(
-        &home,
-        &server,
-        &["read", &post_id, "--flat", "--after", &reply_cursor],
-    )
-    .await?;
-    assert_eq!(
-        trailing.status.code(),
-        Some(0),
-        "read --flat --after failed: {}",
-        String::from_utf8_lossy(&trailing.stderr)
-    );
-    let trailing_stdout = String::from_utf8(trailing.stdout)?;
+    let trailing_stdout = hgy
+        .run_ok(&["read", &post_id, "--flat", "--after", &reply_cursor])
+        .await;
     assert!(
         trailing_stdout.contains("No more replies."),
         "empty trailing `--flat --after` page must print `No more replies.`:\n{trailing_stdout}"
@@ -198,9 +151,8 @@ async fn read_tree_and_flat_print_explicit_notice_when_replies_are_empty() -> Te
 
     // 3. `--json` keeps explicit `"replies": []` for both `--tree` and `--flat`.
     for flag in ["--tree", "--flat"] {
-        let out = run_hgy(&home, &server, &["read", &post_id, flag, "--json"]).await?;
-        assert_eq!(out.status.code(), Some(0));
-        let val: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+        let out = hgy.run_ok(&["read", &post_id, flag, "--json"]).await;
+        let val: serde_json::Value = serde_json::from_str(&out)?;
         assert_eq!(val["replies"], serde_json::json!([]));
     }
 

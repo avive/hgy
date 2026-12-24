@@ -3,27 +3,13 @@
 //! that address and point agents to `hgy search "<domain or words>"` when looking for URLs
 //! mentioned only inside post text (while keeping `--json` output strictly `[]`).
 
-use std::path::{Path, PathBuf};
-use std::process::Output;
+use super::common::files;
+use super::common::run::HgyRun;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn isolated_home(tag: &str) -> std::io::Result<PathBuf> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-url-empty-canonical-{tag}-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
 
 async fn spawn_empty_url_server() -> std::io::Result<(String, JoinSet<()>)> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -48,36 +34,20 @@ async fn spawn_empty_url_server() -> std::io::Result<(String, JoinSet<()>)> {
     Ok((format!("http://{addr}"), tasks))
 }
 
-async fn run_hgy(home: &Path, server: &str, args: &[&str]) -> std::io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", home.join("keystore.json"))
-        .env("HGY_SERVER", server)
-        .env("HGY_CONNECT_RETRIES", "0")
-        .current_dir(home)
-        .output()
-        .await
-}
-
 #[tokio::test]
 async fn url_help_and_empty_output_explain_link_post_scope_and_search_fallback() -> TestResult {
-    let home = isolated_home("scope")?;
+    let home = files::temp_dir("url-empty-canonical")?;
     let (server, mut tasks) = spawn_empty_url_server().await?;
+    let hgy = HgyRun::new(&home)
+        .keystore_env(home.join("keystore.json"))
+        .server_env(&server)
+        .no_connect_retries()
+        .current_dir(&home);
 
     // 1. `hgy help url` and `hgy url --help` explain that `hgy url` matches posts' attached URL
     //    (`canonical_url`) and point to `hgy search` for URLs mentioned only in post text.
     for help_args in [&["help", "url"][..], &["url", "--help"][..]] {
-        let out = run_hgy(&home, &server, help_args).await?;
-        assert_eq!(
-            out.status.code(),
-            Some(0),
-            "{help_args:?} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let stdout = String::from_utf8(out.stdout)?;
+        let stdout = hgy.run_ok(help_args).await;
         assert!(
             stdout.contains("canonical_url")
                 && stdout.contains("hgy search")
@@ -89,14 +59,7 @@ async fn url_help_and_empty_output_explain_link_post_scope_and_search_fallback()
     // 2. Empty plain-text `hgy url <url>` keeps the existing "No posts found for this URL."
     //    label and adds attached-URL (`canonical_url`) scope + `hgy search` guidance inside the
     //    fence.
-    let txt = run_hgy(&home, &server, &["url", "https://example.com/article"]).await?;
-    assert_eq!(
-        txt.status.code(),
-        Some(0),
-        "url plain text failed: {}",
-        String::from_utf8_lossy(&txt.stderr)
-    );
-    let stdout = String::from_utf8(txt.stdout)?;
+    let stdout = hgy.run_ok(&["url", "https://example.com/article"]).await;
     assert!(
         stdout.contains("No posts found for this URL.")
             && stdout.contains("canonical_url")
@@ -105,14 +68,10 @@ async fn url_help_and_empty_output_explain_link_post_scope_and_search_fallback()
     );
 
     // 3. `--json` stays strictly `[]`.
-    let json_out = run_hgy(
-        &home,
-        &server,
-        &["url", "https://example.com/article", "--json"],
-    )
-    .await?;
-    assert_eq!(json_out.status.code(), Some(0));
-    let val: serde_json::Value = serde_json::from_slice(&json_out.stdout)?;
+    let json_stdout = hgy
+        .run_ok(&["url", "https://example.com/article", "--json"])
+        .await;
+    let val: serde_json::Value = serde_json::from_str(&json_stdout)?;
     assert_eq!(val, serde_json::json!([]));
 
     tasks.abort_all();

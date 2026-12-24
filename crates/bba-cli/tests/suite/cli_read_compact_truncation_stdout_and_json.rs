@@ -6,28 +6,14 @@
 //! posts, `--tier full`, and `--mode facts_only --tier glance` omit both, and plain `--unsafe-raw`
 //! avoids injecting synthetic lines into raw stdout.
 
+use super::common::files;
+use super::common::run::HgyRun;
 use bba_proto::{IdKind, format_typed_id};
-use std::path::{Path, PathBuf};
-use std::process::Output;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn isolated_home(tag: &str) -> std::io::Result<PathBuf> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-read-trunc-stdout-{tag}-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
 
 fn post_json(
     id: &str,
@@ -209,23 +195,9 @@ async fn spawn_truncation_fixture_server(
     Ok((format!("http://{addr}"), tasks))
 }
 
-async fn run_hgy(home: &Path, server: &str, args: &[&str]) -> std::io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", home.join("keystore.json"))
-        .env("HGY_SERVER", server)
-        .env("HGY_CONNECT_RETRIES", "0")
-        .current_dir(home)
-        .output()
-        .await
-}
-
 #[tokio::test]
 async fn read_compact_truncation_emits_inline_stdout_notice_and_json_fields() -> TestResult {
-    let home = isolated_home("all")?;
+    let home = files::temp_dir("read-trunc-stdout")?;
     let with_rem_id = format_typed_id(IdKind::Post, 101);
     let one_rem_id = format_typed_id(IdKind::Post, 104);
     let zero_rem_id = format_typed_id(IdKind::Post, 105);
@@ -239,6 +211,11 @@ async fn read_compact_truncation_emits_inline_stdout_notice_and_json_fields() ->
         short_id.clone(),
     )
     .await?;
+    let hgy = HgyRun::new(&home)
+        .keystore_env(home.join("keystore.json"))
+        .server_env(&server)
+        .no_connect_retries()
+        .current_dir(&home);
 
     let expected_cmd = format!("hgy read {with_rem_id} --tier full");
     let expected_line = format!("## … 642 more characters: run `{expected_cmd}`");
@@ -251,7 +228,7 @@ async fn read_compact_truncation_emits_inline_stdout_notice_and_json_fields() ->
         &["read", &with_rem_id, "--tree"][..],
         &["read", &with_rem_id, "--flat"][..],
     ] {
-        let out = run_hgy(&home, &server, args).await?;
+        let out = hgy.output(args).await?;
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -280,9 +257,7 @@ async fn read_compact_truncation_emits_inline_stdout_notice_and_json_fields() ->
     }
 
     // 1b. Singular `body_remaining_chars: 1` renders `"1 more character"`.
-    let one_out = run_hgy(&home, &server, &["read", &one_rem_id]).await?;
-    assert_eq!(one_out.status.code(), Some(0));
-    let one_stdout = String::from_utf8(one_out.stdout)?;
+    let one_stdout = hgy.run_ok(&["read", &one_rem_id]).await;
     assert!(
         one_stdout.contains(&format!(
             "## … 1 more character: run `hgy read {one_rem_id} --tier full`"
@@ -292,7 +267,7 @@ async fn read_compact_truncation_emits_inline_stdout_notice_and_json_fields() ->
 
     // 1c. Plain `--unsafe-raw` omits synthetic truncation lines from raw stdout while keeping
     //     the stderr note; `--json --unsafe-raw` keeps additive `truncated` & `next_command`.
-    let raw_out = run_hgy(&home, &server, &["read", &with_rem_id, "--unsafe-raw"]).await?;
+    let raw_out = hgy.output(&["read", &with_rem_id, "--unsafe-raw"]).await?;
     assert_eq!(raw_out.status.code(), Some(0));
     let raw_stdout = String::from_utf8(raw_out.stdout)?;
     assert!(
@@ -303,14 +278,10 @@ async fn read_compact_truncation_emits_inline_stdout_notice_and_json_fields() ->
         String::from_utf8_lossy(&raw_out.stderr).contains("--tier full"),
         "plain --unsafe-raw keeps stderr truncation note"
     );
-    let raw_json = run_hgy(
-        &home,
-        &server,
-        &["read", &with_rem_id, "--json", "--unsafe-raw"],
-    )
-    .await?;
-    assert_eq!(raw_json.status.code(), Some(0));
-    let raw_json_val: serde_json::Value = serde_json::from_slice(&raw_json.stdout)?;
+    let raw_json = hgy
+        .run_ok(&["read", &with_rem_id, "--json", "--unsafe-raw"])
+        .await;
+    let raw_json_val: serde_json::Value = serde_json::from_str(&raw_json)?;
     assert_eq!(raw_json_val["truncated"], serde_json::json!(true));
     assert_eq!(
         raw_json_val["next_command"],
@@ -319,17 +290,15 @@ async fn read_compact_truncation_emits_inline_stdout_notice_and_json_fields() ->
 
     // 2. `--json` emits `"truncated": true` and `"next_command"` on single-post, `--tree`, and
     //    `--flat`.
-    let json_single = run_hgy(&home, &server, &["read", &with_rem_id, "--json"]).await?;
-    assert_eq!(json_single.status.code(), Some(0));
-    let single_val: serde_json::Value = serde_json::from_slice(&json_single.stdout)?;
+    let json_single = hgy.run_ok(&["read", &with_rem_id, "--json"]).await;
+    let single_val: serde_json::Value = serde_json::from_str(&json_single)?;
     assert_eq!(single_val["truncated"], serde_json::json!(true));
     assert_eq!(single_val["next_command"], serde_json::json!(expected_cmd));
     assert_eq!(single_val["body_remaining_chars"], serde_json::json!(642));
 
     for flag in ["--tree", "--flat"] {
-        let json_tree = run_hgy(&home, &server, &["read", &with_rem_id, flag, "--json"]).await?;
-        assert_eq!(json_tree.status.code(), Some(0));
-        let tree_val: serde_json::Value = serde_json::from_slice(&json_tree.stdout)?;
+        let json_tree = hgy.run_ok(&["read", &with_rem_id, flag, "--json"]).await;
+        let tree_val: serde_json::Value = serde_json::from_str(&json_tree)?;
         assert_eq!(tree_val["post"]["truncated"], serde_json::json!(true));
         assert_eq!(
             tree_val["post"]["next_command"],
@@ -340,18 +309,15 @@ async fn read_compact_truncation_emits_inline_stdout_notice_and_json_fields() ->
     // 3. Older server with `body_truncated: true` and no `body_remaining_chars` (or `0`) falls
     //    back cleanly to `truncated at compact tier`.
     for id in [&legacy_id, &zero_rem_id] {
-        let out = run_hgy(&home, &server, &["read", id]).await?;
-        assert_eq!(out.status.code(), Some(0));
-        let stdout = String::from_utf8(out.stdout)?;
+        let stdout = hgy.run_ok(&["read", id]).await;
         let expected_fallback =
             format!("## … truncated at compact tier: run `hgy read {id} --tier full`");
         assert!(
             stdout.contains(&expected_fallback),
             "fallback truncated compact read for {id} must print `{expected_fallback}`:\n{stdout}"
         );
-        let j = run_hgy(&home, &server, &["read", id, "--json"]).await?;
-        assert_eq!(j.status.code(), Some(0));
-        let val: serde_json::Value = serde_json::from_slice(&j.stdout)?;
+        let j = hgy.run_ok(&["read", id, "--json"]).await;
+        let val: serde_json::Value = serde_json::from_str(&j)?;
         assert_eq!(val["truncated"], serde_json::json!(true));
         assert_eq!(
             val["next_command"],
@@ -360,9 +326,7 @@ async fn read_compact_truncation_emits_inline_stdout_notice_and_json_fields() ->
     }
 
     // 4. `--tier glance` also prints inline stdout notice and sets `truncated`/`next_command`.
-    let glance_out = run_hgy(&home, &server, &["read", &short_id, "--tier", "glance"]).await?;
-    assert_eq!(glance_out.status.code(), Some(0));
-    let glance_stdout = String::from_utf8(glance_out.stdout)?;
+    let glance_stdout = hgy.run_ok(&["read", &short_id, "--tier", "glance"]).await;
     assert!(
         glance_stdout.contains(&format!(
             "## … truncated at glance tier: run `hgy read {short_id} --tier full`"
@@ -384,23 +348,15 @@ async fn read_compact_truncation_emits_inline_stdout_notice_and_json_fields() ->
             "glance",
         ][..],
     ] {
-        let out = run_hgy(&home, &server, args).await?;
-        assert_eq!(
-            out.status.code(),
-            Some(0),
-            "{args:?} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let stdout = String::from_utf8(out.stdout)?;
+        let stdout = hgy.run_ok(args).await;
         assert!(
             !stdout.contains("--tier full") && !stdout.contains("more characters"),
             "{args:?} must not emit stdout truncation notice:\n{stdout}"
         );
         let mut json_args = args.to_vec();
         json_args.push("--json");
-        let j = run_hgy(&home, &server, &json_args).await?;
-        assert_eq!(j.status.code(), Some(0));
-        let v: serde_json::Value = serde_json::from_slice(&j.stdout)?;
+        let j = hgy.run_ok(&json_args).await;
+        let v: serde_json::Value = serde_json::from_str(&j)?;
         assert!(
             v.get("truncated").is_none() && v.get("next_command").is_none(),
             "{args:?} --json must omit truncated/next_command:\n{v}"
