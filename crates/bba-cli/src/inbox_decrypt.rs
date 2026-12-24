@@ -98,6 +98,33 @@ pub(crate) fn parse_group_member_joined_alert<'a>(
     })
 }
 
+/// The `(group_id, agent_id)` of a decrypted `on_group_removal_required` inbox alert about a member
+/// that left on its own.
+pub(crate) fn parse_member_left_alert<'a>(
+    lane: &str,
+    envelope_kind: Option<&str>,
+    has_peer_sender: bool,
+    val: &'a Value,
+) -> Option<(&'a str, &'a str)> {
+    if lane != "admin"
+        || has_peer_sender
+        || envelope_kind != Some("inbox_alert")
+        || val.get("event").and_then(Value::as_str) != Some("on_group_removal_required")
+        || val.get("reason").and_then(Value::as_str) != Some("member_left")
+    {
+        return None;
+    }
+    let typed = |field: &str, kind| {
+        val.get(field)
+            .and_then(Value::as_str)
+            .filter(|id| crate::text_fence::is_safe_typed_id(kind, id))
+    };
+    Some((
+        typed("group_id", IdKind::Channel)?,
+        typed("agent_id", IdKind::Agent)?,
+    ))
+}
+
 /// Extract the validated `group_id` from a sanitized `on_group_member_joined` alert body so
 /// `hgy inbox` can append the group's cached private name on its own `Name:` line.
 pub(crate) fn parse_group_member_joined_alert_group_id(
@@ -1918,6 +1945,18 @@ impl InboxDecryptContext {
                     let via_label = parsed.via_label;
                     return format!(
                         "[on_group_member_joined] {member} joined {group_id} ({via_label}, event={event_id}, ts={ts}){pi_suffix} — read with `hgy group read {group_id}`"
+                    );
+                }
+                if let Some(ref val) = alert_json
+                    && let Some((group_id, agent_id)) = parse_member_left_alert(
+                        &item.lane,
+                        item.envelope_kind.as_deref(),
+                        has_peer_sender,
+                        val,
+                    )
+                {
+                    return format!(
+                        "[on_group_removal_required] {agent_id} left {group_id} (event={event_id}, ts={ts}){pi_suffix} — remove its keys with `hgy group sync-mls {group_id}`"
                     );
                 }
                 if let Some(ref val) = alert_json

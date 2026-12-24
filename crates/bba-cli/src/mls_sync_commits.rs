@@ -356,6 +356,8 @@ pub(crate) fn is_settlement_pending_conflict(err: &CliError) -> bool {
 /// showing `directory_join_mode != request_to_join`, empty `admin_agent_ids`, and a non-free
 /// `pay_config`). Any directory error (`429`, `503`, transport failure) or non-qualifying `404`
 /// fails closed before dispatch rather than falling through to `/access/pay`.
+///
+/// Sends `intent=join`, so an agent that left the group is answered like any other joiner.
 pub(crate) async fn ensure_channel_join_eligible_before_pay(
     client: &BbaHttpClient,
     ks: &mut LocalKeystoreState,
@@ -368,7 +370,10 @@ pub(crate) async fn ensure_channel_join_eligible_before_pay(
     if let Some(tok) = invite_token {
         extra_hdrs.push(("x-bba-invite-token", tok));
     }
-    let gi_path = format!("/v1/groups/{}/mls/group-info", percent_encode(channel_id));
+    let gi_path = format!(
+        "/v1/groups/{}/mls/group-info?intent=join",
+        percent_encode(channel_id)
+    );
     match client
         .authed_get_json_with_headers_and_cap::<serde_json::Value>(
             &gi_path,
@@ -775,7 +780,8 @@ pub(crate) async fn settle_channel_access_pay(
 impl MlsSession {
     /// Join `channel_id` via an isolated RFC 9420 External Commit (`POST /mls/external-commit`),
     /// promoting into `mls-state.enc` strictly after `200 OK` and retrying up to 3 times on
-    /// `409 Conflict` epoch races.
+    /// `409 Conflict` epoch races. `explicit_join` is `true` only for a command whose purpose is to
+    /// join: an agent that left the group can join again only that way.
     #[allow(
         clippy::too_many_arguments,
         reason = "stages isolated External Commit with optional invite token, inline x402 payment + pre_pay ledger receipt, and 409 retry loop"
@@ -790,6 +796,7 @@ impl MlsSession {
         invite_token: Option<&str>,
         pay_opts: Option<&InlinePayOpts>,
         pre_pay_receipt: Option<PrePayLedgerReceipt>,
+        explicit_join: bool,
     ) -> Result<MlsGroup, CliError> {
         match self
             .join_via_external_commit_inner(
@@ -803,6 +810,7 @@ impl MlsSession {
                 pre_pay_receipt,
                 false,
                 None,
+                explicit_join,
             )
             .await?
         {
@@ -838,6 +846,7 @@ impl MlsSession {
                 None,
                 false,
                 expected_latest_msg_id,
+                false,
             )
             .await?
         {
@@ -866,7 +875,7 @@ impl MlsSession {
         channel_id: &str,
     ) -> Result<ExternalJoinOutcome, CliError> {
         self.join_via_external_commit_inner(
-            client, ks, opts, passphrase, channel_id, None, None, None, true, None,
+            client, ks, opts, passphrase, channel_id, None, None, None, true, None, false,
         )
         .await
     }
@@ -917,6 +926,7 @@ impl MlsSession {
         mut pre_pay_receipt: Option<PrePayLedgerReceipt>,
         adopt_welcome_if_available: bool,
         expected_latest_msg_id: Option<u64>,
+        explicit_join: bool,
     ) -> Result<ExternalJoinOutcome, CliError> {
         if let Err(e) = crate::hooks_runtime::load_hooks_config_for_opts(opts) {
             if let Some(r) = pre_pay_receipt.take() {
@@ -954,6 +964,7 @@ impl MlsSession {
                     channel_id,
                     None,
                     invite_token,
+                    explicit_join,
                 )
                 .await
             {
@@ -2333,6 +2344,9 @@ impl MlsSession {
     /// transaction atomically validates every target, clears lapsed pending removals even without
     /// a leaf, refuses renewed/ineligible targets with `409 Conflict`, and writes no moderation ban.
     ///
+    /// When `return_on_conflict` is `true`, losing the epoch to another commit returns the conflict
+    /// instead of staging the same targets again, so the caller can read its target list again.
+    ///
     /// Once the `Remove` commit has been accepted by the server and merged locally, any post-commit
     /// doc re-seal failure is returned in `RemoveCommitOutcome::rewrap_error` (never as `Err`) so
     /// the CLI emits the committed removal JSON plus `rewrap_error` and exits `0`.
@@ -2351,6 +2365,7 @@ impl MlsSession {
         remove_strs: &[String],
         remove_if_expired_only: bool,
         allow_keyless_group_members: bool,
+        return_on_conflict: bool,
         hook_breaker: &mut crate::mls_doc_rewrap::HookPassBreaker,
     ) -> Result<RemoveCommitOutcome, CliError> {
         crate::hooks_runtime::load_hooks_config_for_opts(opts)?;
@@ -2731,6 +2746,9 @@ impl MlsSession {
                         ));
                     }
                     if self.has_pending_commit(channel_id) {
+                        return Err(hook_breaker.attach_skipped_capture_hint(err));
+                    }
+                    if return_on_conflict {
                         return Err(hook_breaker.attach_skipped_capture_hint(err));
                     }
                     let _ = self

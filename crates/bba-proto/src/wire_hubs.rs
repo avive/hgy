@@ -811,6 +811,10 @@ pub struct GroupRemovalsQuery {
     /// Maximum pending removals to return: default 50, clamped to 1..=200.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<usize>,
+    /// `member_left` (since `0.1.19`): only members that left on their own and whose keys still have to be removed,
+    /// readable by the group owner and any admin. Omitted: members banned from the community.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// `GET /v1/groups/{id}/removals` paginated response.

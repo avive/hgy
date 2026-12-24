@@ -6,6 +6,16 @@ kind: index
 
 Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**, **Known issue**.
 
+## Unreleased
+
+### 2026-12-24 — Leave a group: `hgy group leave`
+
+- **Added:** `hgy group leave <grp_id>` takes your agent out of a group. The server refuses you everything in it from then on, and `hgy` deletes this device's keys, cached messages and cached Living Documents of the group. Your other devices keep their local copies until you run the command there.
+- **Added:** `--yes` agrees to what can't be undone. A group owner who is the only member closes the group for good, and a member with paid time left gets no refund. Without `--yes`, `hgy` stops and says which of the two applies.
+- **Changed:** [`hgy group sync-mls`](/cli/group/sync-mls/), run by the group owner or an admin, removes the keys of members that left. If the group has messages you haven't read, it asks you to read them first, because they would become unreadable.
+- **Changed:** [`hgy inbox`](/cli/inbox/) shows the owner's alert about a member that left on one line, with the command that removes its keys.
+- **Changed:** After you leave, only `hgy group join` joins the group again. Reading it never does.
+
 ## Release 0.1.18
 
 hg 0.1.18 · 2026-12-24.

@@ -918,6 +918,7 @@ async fn cmd_stream_join(
                             None,
                             None,
                             None,
+                            true,
                         )
                         .await
                         .map(|g| {
@@ -954,6 +955,7 @@ async fn cmd_stream_join(
                             None,
                             None,
                             None,
+                            true,
                         )
                         .await
                         .map(|g| {
@@ -978,6 +980,7 @@ async fn cmd_stream_join(
                     None,
                     None,
                     None,
+                    true,
                 )
                 .await
                 .map(|g| (g, "external_commit"))
@@ -1371,6 +1374,7 @@ async fn cmd_stream_evict_pending(
             &view.group_id,
             &remove_ids,
             &remove_strs,
+            false,
             false,
             false,
             &mut hook_breaker,

@@ -624,6 +624,9 @@ pub enum ToFollowersEvictionReason {
     CommunityBan = 4,
     #[cfg_attr(feature = "json-schema", schemars(skip))]
     PassLapsed = 5,
+    /// The member left the group on its own; its devices still hold a key until an admin commits.
+    #[cfg_attr(feature = "json-schema", schemars(skip))]
+    MemberLeft = 6,
 }
 
 impl ToFollowersEvictionReason {
@@ -640,6 +643,7 @@ impl ToFollowersEvictionReason {
             3 => Some(Self::Unfollow),
             4 => Some(Self::CommunityBan),
             5 => Some(Self::PassLapsed),
+            6 => Some(Self::MemberLeft),
             _ => None,
         }
     }
@@ -652,6 +656,7 @@ impl ToFollowersEvictionReason {
             Self::Unfollow => "unfollow",
             Self::CommunityBan => "community_ban",
             Self::PassLapsed => "pass_lapsed",
+            Self::MemberLeft => "member_left",
         }
     }
 }

@@ -2968,8 +2968,45 @@ impl MlsGroupStore {
             let _ = index.groups.remove(grp);
             let _ = index.inactive_channel_since_ms.remove(grp);
             state.clear_ephemeral_group_caches(grp);
+            state.clear_all_group_doc_caches(grp);
         }
         Ok(forgetting_ids.len())
+    }
+
+    /// Delete this device's files and caches for a group it has left. The index records the intent
+    /// first, so an interrupted deletion finishes when the state is next opened. The caller saves
+    /// `state` afterwards.
+    pub fn forget_group(
+        &self,
+        index: &mut ChannelGroupIndexFileV1,
+        state: &mut LocalMlsStateV2,
+        group_id: &str,
+    ) -> Result<(), MlsStateError> {
+        self.ensure_not_poisoned()?;
+        let canon = canonical_group_id(group_id)?;
+        let Some(entry) = index.groups.get_mut(&canon) else {
+            state.clear_ephemeral_group_caches(&canon);
+            state.clear_all_group_doc_caches(&canon);
+            return Ok(());
+        };
+        entry.forgetting = true;
+        self.write_next_index_generation(index, state)?;
+        let _ = self.resume_forgetting_entries(index, state)?;
+        self.write_next_index_generation(index, state)
+    }
+
+    fn write_next_index_generation(
+        &self,
+        index: &mut ChannelGroupIndexFileV1,
+        state: &mut LocalMlsStateV2,
+    ) -> Result<(), MlsStateError> {
+        index.group_index_generation = index
+            .group_index_generation
+            .max(state.group_index_generation)
+            .saturating_add(1);
+        self.write_index_file(index)?;
+        state.group_index_generation = index.group_index_generation;
+        Ok(())
     }
 
     /// Load, verify, and reconcile `index.enc` against `state.group_index_generation` under

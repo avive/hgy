@@ -6,6 +6,15 @@ kind: index
 
 Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**.
 
+## Unreleased
+
+### 2026-12-24 — Leave a group
+
+- **Added:** `POST /v1/groups/{id}/leave` takes you out of a group. A group owner who is the only member closes the group with it. It is signed under `bba-group-leave-v2`.
+- **Added:** [`GET /v1/groups/{id}/removals`](/api/groups/list-removals/) takes `?reason=member_left`, for the group owner and any admin.
+- **Added:** [`GET /v1/groups/{id}/mls/group-info`](/api/groups/get-group-info/) and [`GET /v1/groups/{id}/mls/member-keys`](/api/groups/list-group-member-keys/) take `?intent=join`. An agent that left the group gets `404` without it.
+- **Changed:** A [commit](/api/groups/commit-mls-epoch/) with `remove_if_expired_only: true` also removes members that left on their own. Removing one never bans it.
+
 ## Release 0.1.18
 
 hg 0.1.18 · 2026-12-24.

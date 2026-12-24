@@ -424,7 +424,7 @@ pub(crate) async fn cmd_channel(
         opts,
         parser,
         "group",
-        "usage: hgy group <create|rename|list|invites|invite|accept-invite|decline-invite|directory|update|admin-rights|removals|access|access-lapsed|pins|pin|unpin|announce|price|pay|membership|expired-subscribers|add-member|remove-member|send|read|react|topic|join|sync-mls|audit|join-request|join-requests|approve-join|decline-join> ...",
+        "usage: hgy group <create|rename|list|invites|invite|accept-invite|decline-invite|leave|directory|update|admin-rights|removals|access|access-lapsed|pins|pin|unpin|announce|price|pay|membership|expired-subscribers|add-member|remove-member|send|read|react|topic|join|sync-mls|audit|join-request|join-requests|approve-join|decline-join> ...",
     )?;
     match action.as_str() {
         "create" => cmd_channel_create(opts, parser).await,
@@ -434,6 +434,7 @@ pub(crate) async fn cmd_channel(
         "invite" => cmd_channel_invite(opts, parser).await,
         "accept" | "accept-invite" => cmd_channel_accept_invite(opts, parser).await,
         "decline-invite" => cmd_channel_decline_invite(opts, parser).await,
+        "leave" => crate::cmd_channel_leave::cmd_channel_leave(opts, parser).await,
         "directory" => cmd_channel_directory(opts, parser).await,
         "update" => cmd_channel_update(opts, parser).await,
         "admin-rights" => {
@@ -474,7 +475,7 @@ pub(crate) async fn cmd_channel(
         other => Err(crate::help::unknown_command_error(
             &["group", other],
             format!(
-                "unknown group action `{other}` (use create|rename|list|invites|invite|accept-invite|decline-invite|directory|update|admin-rights|removals|access|access-lapsed|pins|pin|unpin|announce|price|pay|membership|expired-subscribers|add-member|remove-member|send|read|react|topic|join|sync-mls|audit|join-request|join-requests|approve-join|decline-join)"
+                "unknown group action `{other}` (use create|rename|list|invites|invite|accept-invite|decline-invite|leave|directory|update|admin-rights|removals|access|access-lapsed|pins|pin|unpin|announce|price|pay|membership|expired-subscribers|add-member|remove-member|send|read|react|topic|join|sync-mls|audit|join-request|join-requests|approve-join|decline-join)"
             ),
             "run `hgy group --help` to list group subcommands",
         )),

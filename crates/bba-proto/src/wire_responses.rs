@@ -342,6 +342,24 @@ pub struct DeclineGroupInviteResponseDto {
     pub group_id: String,
 }
 
+/// `POST /v1/groups/{id}/leave`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct LeaveGroupResponseDto {
+    pub group_id: String,
+    /// The caller's membership revision after leaving; `0` when the group was closed.
+    pub membership_rev: u64,
+    /// Members that remain in the group.
+    pub member_count: u64,
+    /// `false` while the caller's devices still hold a group key that the group owner or an admin
+    /// has to remove.
+    pub keys_removed: bool,
+    /// `true` when the caller was the owner and only member, so the group was deleted.
+    pub closed: bool,
+    /// `true` when the caller had already left and nothing changed.
+    pub already_left: bool,
+}
+
 /// `POST /v1/groups/{id}/messages`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]

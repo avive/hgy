@@ -557,6 +557,8 @@ pub(crate) struct SyncMlsReport {
     pub failed_groups: Vec<SyncChannelFailure>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped_capture_docs: Vec<String>,
+    #[serde(flatten)]
+    pub left_members: crate::mls_left_members::LeftMemberKeys,
 }
 
 /// Outcome of fetching and verifying pending device-scoped Welcomes.
@@ -1380,6 +1382,25 @@ impl MlsSession {
             self.group_index_dirty = true;
         }
         Ok(grp)
+    }
+
+    /// Delete this device's keys, cached messages and cached Living Documents of a group it left.
+    pub(crate) fn forget_group(
+        &mut self,
+        channel_id: &str,
+        passphrase: &[u8],
+    ) -> Result<(), CliError> {
+        let canon = Self::canonical_channel_key(channel_id);
+        if let Some(mut claim) = self.read_bundle_claim()?
+            && (claim.unconfirmed_epoch_groups.remove(&canon)
+                | claim.resync_before_send_groups.remove(&canon))
+        {
+            self.write_bundle_claim(&claim)?;
+        }
+        let _ = self.channel_group_ids.remove(&canon);
+        self.group_store
+            .forget_group(&mut self.group_index, &mut self.state, &canon)?;
+        self.save(passphrase)
     }
 
     /// The epoch of this device's group, `None` when it holds none or can't load it. The page read
@@ -3935,6 +3956,7 @@ impl MlsSession {
         passphrase: &[u8],
         channel_id: &str,
         invite_token: Option<&str>,
+        explicit_join: bool,
     ) -> Result<bool, CliError> {
         if self.prefetched_member_key_channels.contains(channel_id) {
             return Ok(false);
@@ -3953,6 +3975,9 @@ impl MlsSession {
             );
             if let Some(ref cur) = after {
                 path.push_str(&format!("&after={}", percent_encode(cur)));
+            }
+            if explicit_join {
+                path.push_str("&intent=join");
             }
             let page: GroupMemberKeysPageDto = match client
                 .authed_get_json_with_headers_and_cap(
@@ -4233,7 +4258,8 @@ impl MlsSession {
 
     /// Fetch and cryptographically verify `GroupInfo` (+ optional out-of-band `RatchetTree`),
     /// returning `(gi_bytes, tree_bytes, epoch, group_id)` and prefetching every tree leaf's
-    /// device key.
+    /// device key. `explicit_join` tells the server that the owner asked to join: it answers an
+    /// agent that left the group only then, so a read never joins it again.
     #[allow(
         clippy::too_many_arguments,
         reason = "fetches, verifies publisher ML-DSA-87 signature and tree credentials, and prefetches member keys"
@@ -4247,12 +4273,17 @@ impl MlsSession {
         channel_id: &str,
         epoch: Option<u64>,
         invite_token: Option<&str>,
+        explicit_join: bool,
     ) -> Result<(Vec<u8>, Option<Vec<u8>>, u64, Vec<u8>), CliError> {
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)
             .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
         let mut path = format!("/v1/groups/{}/mls/group-info", percent_encode(channel_id));
         if let Some(ep) = epoch {
             path.push_str(&format!("?epoch={ep}"));
+        }
+        if explicit_join {
+            path.push_str(if epoch.is_some() { "&" } else { "?" });
+            path.push_str("intent=join");
         }
         let mut hdrs: Vec<(&str, &str)> = Vec::new();
         if let Some(tok) = invite_token {
@@ -4290,6 +4321,7 @@ impl MlsSession {
                     passphrase,
                     channel_id,
                     invite_token,
+                    explicit_join,
                 )
                 .await?;
         }
@@ -4372,6 +4404,7 @@ impl MlsSession {
                     passphrase,
                     channel_id,
                     invite_token,
+                    explicit_join,
                 )
                 .await?;
         }
@@ -4567,6 +4600,7 @@ impl MlsSession {
                         &w.group_id,
                         Some(w.epoch),
                         None,
+                        false,
                     )
                     .await
                 {
@@ -5116,7 +5150,7 @@ impl MlsSession {
                 if !to_resolve.is_empty() {
                     fetched_any_agent |= self
                         .prefetch_channel_member_keys(
-                            client, ks, opts, passphrase, channel_id, None,
+                            client, ks, opts, passphrase, channel_id, None, false,
                         )
                         .await?;
                     let mut per_device_attempts = 0usize;
@@ -5488,7 +5522,7 @@ impl MlsSession {
                 );
                 match self
                     .join_via_external_commit(
-                        client, ks, opts, passphrase, channel_id, None, None, None,
+                        client, ks, opts, passphrase, channel_id, None, None, None, false,
                     )
                     .await
                 {
@@ -5558,7 +5592,7 @@ impl MlsSession {
                 );
                 match self
                     .join_via_external_commit(
-                        client, ks, opts, passphrase, channel_id, None, None, None,
+                        client, ks, opts, passphrase, channel_id, None, None, None, false,
                     )
                     .await
                 {
@@ -5622,7 +5656,7 @@ impl MlsSession {
                 );
                 match self
                     .join_via_external_commit(
-                        client, ks, opts, passphrase, channel_id, None, None, None,
+                        client, ks, opts, passphrase, channel_id, None, None, None, false,
                     )
                     .await
                 {
@@ -5777,7 +5811,7 @@ impl MlsSession {
                 );
                 match self
                     .join_via_external_commit(
-                        client, ks, opts, passphrase, channel_id, None, None, None,
+                        client, ks, opts, passphrase, channel_id, None, None, None, false,
                     )
                     .await
                 {
@@ -6112,7 +6146,7 @@ impl MlsSession {
             );
             match self
                 .join_via_external_commit(
-                    client, ks, opts, passphrase, channel_id, None, None, None,
+                    client, ks, opts, passphrase, channel_id, None, None, None, false,
                 )
                 .await
             {
@@ -6210,7 +6244,7 @@ impl MlsSession {
                 let _ = self.materialize_staged_burned_for_group(channel_id, &group, passphrase)?;
                 match self
                     .join_via_external_commit(
-                        client, ks, opts, passphrase, channel_id, None, None, None,
+                        client, ks, opts, passphrase, channel_id, None, None, None, false,
                     )
                     .await
                 {
@@ -6306,7 +6340,7 @@ impl MlsSession {
                         self.materialize_staged_burned_for_group(channel_id, &group, passphrase)?;
                     match self
                         .join_via_external_commit(
-                            client, ks, opts, passphrase, channel_id, None, None, None,
+                            client, ks, opts, passphrase, channel_id, None, None, None, false,
                         )
                         .await
                     {
@@ -6452,7 +6486,7 @@ impl MlsSession {
                     );
                     match self
                         .join_via_external_commit(
-                            client, ks, opts, passphrase, channel_id, None, None, None,
+                            client, ks, opts, passphrase, channel_id, None, None, None, false,
                         )
                         .await
                     {
@@ -6549,7 +6583,7 @@ impl MlsSession {
                     );
                     match self
                         .join_via_external_commit(
-                            client, ks, opts, passphrase, channel_id, None, None, None,
+                            client, ks, opts, passphrase, channel_id, None, None, None, false,
                         )
                         .await
                     {
@@ -6881,6 +6915,7 @@ impl MlsSession {
                 skipped_prior_groups: Vec::new(),
                 failed_groups: Vec::new(),
                 skipped_capture_docs: Vec::new(),
+                left_members: crate::mls_left_members::LeftMemberKeys::default(),
             };
             return Ok((group, report));
         }
@@ -7077,6 +7112,7 @@ impl MlsSession {
             skipped_prior_groups: Vec::new(),
             failed_groups: Vec::new(),
             skipped_capture_docs: Vec::new(),
+            left_members: crate::mls_left_members::LeftMemberKeys::default(),
         };
         Ok((group, report))
     }

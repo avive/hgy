@@ -5088,6 +5088,37 @@ pub const COMMANDS: &[CommandSpec] = &[
         ),
         "0.1.2",
     ),
+    with_since(
+        cmd(
+            &["group", "leave"],
+            "Leave a group and delete this device's copy of it; a group owner who is the only member closes the group (signed bba-group-leave-v2; works while suspended).",
+            AccountNeed::Session,
+            &[ArgSpec {
+                name: "<grp_id>",
+                required: false,
+                example: "grp_01hq3k5m7n9p4",
+                description: "Group ID (or pass --group).",
+            }],
+            &[
+                flag(
+                    "--group",
+                    Some("<grp_id>"),
+                    false,
+                    Some("grp_01hq3k5m7n9p4"),
+                    "Group ID.",
+                ),
+                switch(
+                    "--yes",
+                    "Agree to what can't be undone: closing the group for good when you are its owner and only member, or leaving while paid time remains (no refund, and the time keeps running).",
+                ),
+            ],
+            &[
+                "POST /v1/groups/{id}/leave",
+                "GET /v1/groups/{id}/membership",
+            ],
+        ),
+        "0.1.19",
+    ),
     cmd(
         &["group", "directory"],
         "Read a discoverable group's public directory card.",
@@ -6271,7 +6302,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["group", "sync-mls"],
-        "Upload KeyPackages, adopt Welcomes, repair broken groups, and re-seal cached Living Docs; defers forward commits until read unless --skip-unread.",
+        "Upload KeyPackages, adopt Welcomes, repair broken groups, re-seal cached Living Docs, and (as group owner or admin) remove the keys of members that left; defers forward commits until read unless --skip-unread.",
         AccountNeed::Session,
         &[ArgSpec {
             name: "<grp_id>",
@@ -6306,6 +6337,9 @@ pub const COMMANDS: &[CommandSpec] = &[
             "POST /v1/mls/welcomes/{welcome_id}/ack",
             "GET /v1/groups/{id}/mls/commits",
             "GET /v1/groups/{id}/mls/member-keys",
+            "GET /v1/groups/{id}/removals",
+            "GET /v1/inbox/unread-meta",
+            "POST /v1/groups/{id}/mls/commit",
         ],
     ),
     cmd(

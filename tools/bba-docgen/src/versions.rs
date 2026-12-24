@@ -59,6 +59,36 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Route("groups.list_removals"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "Adds `?reason=member_left`: the members that left on their own and whose keys still have to be removed, for the group owner and any admin. Without `reason` the list is unchanged. Any other value gets `400 INVALID_INPUT`.",
+    },
+    Change {
+        item: Item::Route("groups.get_group_info"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "Adds `?intent=join`. An agent that left the group gets `404` without it, also on an `open` group or with a pass that still has time, so a read never joins the group again.",
+    },
+    Change {
+        item: Item::Route("groups.list_group_member_keys"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "Adds `?intent=join`. An agent that left the group gets `404` without it, as on `GET /v1/groups/{id}/mls/group-info`.",
+    },
+    Change {
+        item: Item::Route("groups.commit_mls_epoch"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "`remove_if_expired_only: true` also removes the keys of members that left on their own, and `409 CONFLICT` refuses one that is back. Removing such a member never bans it.",
+    },
+    Change {
+        item: Item::Command("group sync-mls"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "For the group owner and admins, also removes the keys of members that left. It leaves a group with unread messages alone and says so, because removing the keys would make those messages unreadable. `--json` adds `removed_left_members` and `left_members_pending_groups`.",
+    },
+    Change {
         item: Item::Route("identity.request_signup"),
         version: "0.1.18",
         release: "0.1.18",

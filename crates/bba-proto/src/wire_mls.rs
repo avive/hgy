@@ -491,6 +491,10 @@ pub struct GroupInfoViewDto {
 pub struct GroupInfoQuery {
     #[serde(default)]
     pub epoch: Option<u64>,
+    /// Since `0.1.19`: `join` when the read is part of an explicit join. A former member needs it to join again;
+    /// without it a former member gets `404`.
+    #[serde(default)]
+    pub intent: Option<String>,
 }
 
 /// Query parameters for `GET /v1/groups/{id}/mls/member-keys` (keyset pagination over the
@@ -504,6 +508,10 @@ pub struct GroupMemberKeysQuery {
     /// Maximum device key entries to return per page (server default 100, clamped to `1..=200`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Since `0.1.19`: `join` when the read is part of an explicit join. A former member needs it to join again;
+    /// without it a former member gets `404`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent: Option<String>,
 }
 
 /// One group member device's ML-DSA-87 signing public key returned by

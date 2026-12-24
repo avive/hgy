@@ -253,6 +253,8 @@ wire_types! {
     ItemSalesResponseDto,
     ItemState,
     InsightsWindowDto,
+    LeaveGroupRequestDto,
+    LeaveGroupResponseDto,
     ListVisibility,
     LivingDocAccessMode,
     LivingDocAccessViewDto,

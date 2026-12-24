@@ -2423,6 +2423,20 @@ impl LocalMlsStateV2 {
         });
     }
 
+    /// Drop every cached Living Document snapshot, policy and re-seal mark of a group this device
+    /// has left.
+    pub fn clear_all_group_doc_caches(&mut self, channel_id: &str) {
+        let canon = canonical_channel_cache_id(channel_id);
+        self.living_doc_snapshots
+            .retain(|k, _| doc_cache_key_channel(k) != canon);
+        self.living_doc_policies
+            .retain(|k, _| doc_cache_key_channel(k) != canon);
+        self.doc_rewrap_settled_epochs
+            .retain(|k, _| doc_cache_key_channel(k) != canon);
+        self.pending_doc_rewrap_keys
+            .retain(|k| doc_cache_key_channel(k) != canon);
+    }
+
     /// Clear all in-`mls-state.enc` ephemeral caches belonging to a forgotten group while leaving
     /// Living Doc snapshots/policies untouched.
     pub fn clear_ephemeral_group_caches(&mut self, channel_id: &str) {

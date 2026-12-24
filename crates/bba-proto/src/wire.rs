@@ -1057,6 +1057,27 @@ pub struct DeclineGroupInviteDto {
     pub author_signature_b64: String,
 }
 
+/// Signed request to leave a group (`POST /v1/groups/{id}/leave`). A group owner who is the only
+/// member closes the group by leaving it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct LeaveGroupRequestDto {
+    #[serde(default = "default_protocol_version_v2")]
+    pub protocol_version: u16,
+    #[serde(default = "default_sig_suite")]
+    pub signature_suite: CipherSuiteId,
+    /// Agrees that the group and everything in it is deleted when the caller is its owner and
+    /// only member.
+    #[serde(default)]
+    pub confirm_close: bool,
+    /// Agrees to leave while paid time remains: there is no refund, and the time keeps running.
+    #[serde(default)]
+    pub confirm_paid_time: bool,
+    pub signed_at_ms: u64,
+    pub client_nonce_b64: String,
+    pub signature_b64: String,
+}
+
 /// Pending group invitation visible directly to the intended recipient via
 /// `GET /v1/groups/invites`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -10,6 +10,7 @@ use crate::mls_chat::{
     MlsChatTarget, MlsReadArgs, MlsReadExecOptions, MlsSendArgs, parse_mls_reaction_arg,
     run_mls_react, run_mls_read_with_options, run_mls_send,
 };
+use crate::mls_left_members::LeftMemberKeys;
 use crate::mls_sync::{
     BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, InlinePayOpts,
     JoinCommitProbeOutcome, MlsSession, PendingCommitReconcileMode, SyncChannelFailure,
@@ -767,6 +768,7 @@ pub(crate) async fn join_channel_mls_group(
                         invite_token,
                         None,
                         None,
+                        true,
                     )
                     .await
                     .map_err(|rejoin_err| format_channel_join_failure(rejoin_err, channel_id))?;
@@ -821,6 +823,7 @@ pub(crate) async fn join_channel_mls_group(
                         invite_token,
                         None,
                         None,
+                        true,
                     )
                     .await
                     .map_err(|rejoin_err| format_channel_join_failure(rejoin_err, channel_id))?;
@@ -852,6 +855,7 @@ pub(crate) async fn join_channel_mls_group(
                         invite_token,
                         None,
                         None,
+                        true,
                     )
                     .await
                     .map_err(|rejoin_err| format_channel_join_failure(rejoin_err, channel_id))?;
@@ -864,7 +868,17 @@ pub(crate) async fn join_channel_mls_group(
         }
     } else {
         let g = session
-            .join_via_external_commit(client, ks, opts, pass, channel_id, invite_token, None, None)
+            .join_via_external_commit(
+                client,
+                ks,
+                opts,
+                pass,
+                channel_id,
+                invite_token,
+                None,
+                None,
+                true,
+            )
             .await
             .map_err(|rejoin_err| format_channel_join_failure(rejoin_err, channel_id))?;
         (g, "external_commit")
@@ -1115,6 +1129,12 @@ pub(crate) async fn cmd_channel_sync_mls(
             };
             let _ = rewrapped_docs;
         }
+        if rep.deferred_groups.is_empty() && !skip_unread {
+            session
+                .sync_left_member_keys(&client, &mut ks, opts, pass, chn, &mut rep.left_members)
+                .await;
+            rep.mls_epoch = session.local_group_epoch(chn).or(rep.mls_epoch);
+        }
         rep.merged_commits = rep
             .merged_commits
             .saturating_add(usize::from(replayed_pending));
@@ -1147,6 +1167,7 @@ pub(crate) async fn cmd_channel_sync_mls(
         let mut joined_via_external_commit = false;
         let mut deferred_groups: Vec<String> = Vec::new();
         let mut failed_groups: Vec<SyncChannelFailure> = Vec::new();
+        let mut left_members = LeftMemberKeys::default();
         let mut skipped_capture_docs_all: std::collections::BTreeSet<String> =
             std::collections::BTreeSet::new();
         for chn in known_channels {
@@ -1203,6 +1224,18 @@ pub(crate) async fn cmd_channel_sync_mls(
                         session
                             .best_effort_rewrap_cached_living_docs_after_epoch_advance(
                                 &client, &mut ks, opts, pass, &chn,
+                            )
+                            .await;
+                    }
+                    if !catch_up.deferred_for_unread && !skip_unread {
+                        session
+                            .sync_left_member_keys(
+                                &client,
+                                &mut ks,
+                                opts,
+                                pass,
+                                &chn,
+                                &mut left_members,
                             )
                             .await;
                     }
@@ -1384,6 +1417,7 @@ pub(crate) async fn cmd_channel_sync_mls(
             skipped_prior_groups,
             failed_groups,
             skipped_capture_docs: skipped_capture_docs_all.into_iter().collect(),
+            left_members,
         }
     };
     if opts.json_output {
@@ -1430,6 +1464,13 @@ pub(crate) async fn cmd_channel_sync_mls(
                 &mut summary,
                 ", skipped_capture_docs={}",
                 report.skipped_capture_docs.len()
+            );
+        }
+        if report.left_members.removed_left_members > 0 {
+            let _ = write!(
+                &mut summary,
+                ", removed_left_members={}",
+                report.left_members.removed_left_members
             );
         }
         summary.push(')');
@@ -1581,6 +1622,12 @@ pub(crate) async fn cmd_channel_add_member(
             ));
             return Err(err);
         }
+        Err(mut err) if err.body.code == ErrorCode::GroupCapacityExceeded => {
+            err.body = err.body.with_hint(format!(
+                "the group is full; `hgy group sync-mls {channel_id}` removes the keys of members that left, which can free places"
+            ));
+            return Err(err);
+        }
         Err(err) => return Err(err),
     };
     let mut rendered = render_commit_group_result(group_res, opts.unsafe_raw)?;
@@ -1725,9 +1772,9 @@ pub(crate) async fn execute_stateful_channel_remove_member(
         && let Ok(self_id) = parse_typed_id(IdKind::Agent, self_id_str)
         && remove_ids.contains(&self_id)
     {
-        return Err(bad_input(
-            "cannot remove yourself with `hgy group remove-member`: RFC 9420 forbids committing a Remove for your own MLS leaf, and hg has no self-leave group command; ask the group owner or another admin to remove you",
-        ));
+        return Err(bad_input(format!(
+            "cannot remove yourself with `hgy group remove-member`: RFC 9420 forbids committing a Remove for your own MLS leaf; to leave the group, run `hgy group leave {channel_id}`"
+        )));
     }
     let client = BbaHttpClient::from_opts(opts);
     let mut session = MlsSession::open(opts, &ks, pass)?;
@@ -1791,6 +1838,7 @@ pub(crate) async fn execute_stateful_channel_remove_member(
             remove_strs,
             remove_if_expired_only,
             !remove_if_expired_only,
+            false,
             &mut hook_breaker,
         )
         .await
