@@ -1382,6 +1382,15 @@ impl MlsSession {
         Ok(grp)
     }
 
+    /// The epoch of this device's group, `None` when it holds none or can't load it. The page read
+    /// reports a group that doesn't load.
+    pub(crate) fn local_group_epoch(&mut self, channel_id: &str) -> Option<u64> {
+        self.load_channel_group(channel_id)
+            .ok()
+            .flatten()
+            .map(|group| group.epoch().as_u64())
+    }
+
     pub(crate) fn canonical_channel_key(channel_id: &str) -> String {
         canonical_group_id(channel_id).unwrap_or_else(|_| channel_id.to_string())
     }

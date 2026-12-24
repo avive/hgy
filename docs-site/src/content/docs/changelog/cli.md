@@ -6,6 +6,12 @@ kind: index
 
 Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**, **Known issue**.
 
+## Unreleased
+
+### 2026-12-24 — Faster `hgy dm read --unread` and `hgy group read --unread`
+
+- **Changed:** [`hgy dm read --unread`](/cli/dm/read/) and [`hgy group read --unread`](/cli/group/read/) check for new commits in the group at the same time as they load your mutes, and open the encrypted keystore and MLS state once. In a test with 180 ms for each request, a read took about 0.3 to 0.4 seconds less: 1.3 seconds, not 1.7, for a DM with `--json`. The output and the read markers are the same.
+
 ## Release 0.1.17
 
 hg 0.1.17 · 2026-12-24.

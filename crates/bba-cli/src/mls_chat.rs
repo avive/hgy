@@ -13,6 +13,7 @@
 //!   catch-up retry loop.
 
 use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::cmd_inbox_unread::state::{UnreadCursorPlan, fetch_commits_check, plan_unread_cursor};
 use crate::inbox_filter::InboxFilterEngine;
 use crate::keystore::load_keystore;
 use crate::mls_payload_codec::{
@@ -2060,7 +2061,7 @@ pub(crate) struct MlsOutputTimerMeta {
     pub(crate) dlq_server_deadline_ms: Option<u64>,
 }
 
-/// Context captured from an eligible interactive contiguous read page so [`run_mls_read_with_unread`]
+/// Context captured from an eligible interactive contiguous read page so [`run_mls_read_with_options`]
 /// (or multi-page `--latest` catch-up) can advance `<mls-state>.groups/<dev_id>/foreground-reads.enc`
 /// strictly along clean fresh deliveries after `emit_now_ms` filtering and `stdout` flush.
 pub(crate) struct ForegroundReadProofContext {
@@ -2766,6 +2767,11 @@ fn compute_effective_output_deadline(
 /// and [`run_mls_read_with_options`].
 #[derive(Default)]
 pub(crate) struct MlsReadExecOptions<'a> {
+    /// The keystore the command has open already. `None` opens it.
+    pub keystore: Option<crate::keystore::LocalKeystoreState>,
+    /// The acknowledged message of an `--unread` read. The page read works out its cursor from it
+    /// and puts that in place of `since` and `unread_verified_since`.
+    pub unread_ack: Option<&'a str>,
     pub unread_verified_since: bool,
     pub unread_explicit_ack_raw: Option<u64>,
     pub suppress_opening_message: bool,
@@ -2894,12 +2900,14 @@ async fn ingest_mls_channel_page_with_unread_inner(
     target: &MlsChatTarget,
     args: &MlsReadArgs,
     mode: MlsIngestMode,
-    exec_opts: MlsReadExecOptions<'_>,
+    mut exec_opts: MlsReadExecOptions<'_>,
 ) -> Result<MlsIngestOutcome, CliError> {
-    let unread_verified_since = exec_opts.unread_verified_since;
     let unread_explicit_ack_raw = exec_opts.unread_explicit_ack_raw;
     let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ks = match exec_opts.keystore.take() {
+        Some(ks) => ks,
+        None => load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?,
+    };
     let client = BbaHttpClient::from_opts(opts);
     let mut session = MlsSession::open(opts, &ks, pass)?;
 
@@ -2937,19 +2945,52 @@ async fn ingest_mls_channel_page_with_unread_inner(
     } else {
         None
     };
-    let owned_filter_engine = if args.no_filter || exec_opts.preloaded_filter_engine.is_some() {
-        None
-    } else {
-        Some(
-            InboxFilterEngine::load(
-                session.self_agent_id.clone(),
-                &client,
-                &mut ks,
-                &opts.keystore_path,
-                pass,
-            )
-            .await?,
+    // An `--unread` read checks for commits beside the mutes, in one batch that ends before
+    // `GET /messages`, which uses up burn-on-read messages. The session stays open from here to
+    // the end of the read, so no other `hgy` moves this device's watermark in between.
+    let unread_plan = exec_opts.unread_ack.map(|ack| {
+        let local_epoch = session.local_group_epoch(channel_id);
+        plan_unread_cursor(
+            channel_id,
+            ack,
+            session.state.unfiltered_read_watermark(channel_id),
+            local_epoch,
         )
+    });
+    let commits_request = unread_plan
+        .as_ref()
+        .and_then(UnreadCursorPlan::request_under_lock);
+    let (owned_filter_engine, commits) = if args.no_filter
+        || exec_opts.preloaded_filter_engine.is_some()
+    {
+        let commits =
+            fetch_commits_check(commits_request, &client, &mut ks, &opts.keystore_path, pass).await;
+        (None, commits)
+    } else {
+        let (engine, commits) = InboxFilterEngine::load_with_extra_get(
+            session.self_agent_id.clone(),
+            &client,
+            &mut ks,
+            &opts.keystore_path,
+            pass,
+            commits_request,
+        )
+        .await?;
+        (Some(engine), commits)
+    };
+    let mut unread_verified_since = exec_opts.unread_verified_since;
+    let unread_args;
+    let args = match unread_plan {
+        Some(plan) => {
+            let since = plan.decide(commits)?;
+            unread_verified_since = since.is_some();
+            unread_args = MlsReadArgs {
+                since,
+                ..args.clone()
+            };
+            &unread_args
+        }
+        None => args,
     };
     let post_decrypt_cfg = post_decrypt_cfg.as_ref();
     let filter_engine = if args.no_filter {
@@ -6459,7 +6500,7 @@ pub(crate) async fn run_mls_read(
     target: &MlsChatTarget,
     args: &MlsReadArgs,
 ) -> Result<(), CliError> {
-    run_mls_read_with_unread(opts, target, args, false, None).await
+    run_mls_read_with_options(opts, target, args, MlsReadExecOptions::default()).await
 }
 
 pub(crate) struct LatestBacklogJsonMeta {
@@ -6873,26 +6914,6 @@ pub(crate) async fn emit_and_finish_mls_read(
         return Err(err);
     }
     Ok(())
-}
-
-pub(crate) async fn run_mls_read_with_unread(
-    opts: &GlobalOpts,
-    target: &MlsChatTarget,
-    args: &MlsReadArgs,
-    unread_verified_since: bool,
-    unread_explicit_ack_raw: Option<u64>,
-) -> Result<(), CliError> {
-    run_mls_read_with_options(
-        opts,
-        target,
-        args,
-        MlsReadExecOptions {
-            unread_verified_since,
-            unread_explicit_ack_raw,
-            ..Default::default()
-        },
-    )
-    .await
 }
 
 pub(crate) async fn run_mls_read_with_options(

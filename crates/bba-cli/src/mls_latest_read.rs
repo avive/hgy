@@ -9,8 +9,9 @@
 //! [`emit_and_finish_mls_read`] prints.
 
 use crate::client::{BbaHttpClient, CliError};
+use crate::cmd_inbox_unread::state::{explicit_ack_raw, resolve_unread_cursor};
 use crate::inbox_filter::InboxFilterEngine;
-use crate::keystore::load_keystore;
+use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::mls_chat::{
     ForegroundReadProofContext, LatestBacklogJsonMeta, MlsChatTarget, MlsIngestMode,
     MlsIngestOutcome, MlsIngestedPage, MlsLoopReactionEvent, MlsOutputTimerMeta, MlsReadArgs,
@@ -60,9 +61,8 @@ pub(crate) struct MlsLatestReadArgs {
     pub latest: usize,
     /// `--unread` was given, also when nothing is acknowledged yet.
     pub unread: bool,
-    pub unread_cursor: Option<String>,
-    pub unread_verified_since: bool,
-    pub unread_explicit_ack_raw: Option<u64>,
+    /// The acknowledged message `--unread` starts from.
+    pub unread_ack: Option<String>,
     pub suppress_opening_message: bool,
     pub include_filtered: bool,
     pub no_filter: bool,
@@ -214,12 +214,17 @@ pub(crate) async fn run_mls_read_latest(
     opts: &GlobalOpts,
     target: &MlsChatTarget,
     args: &MlsLatestReadArgs,
+    mut ks: LocalKeystoreState,
 ) -> Result<(), CliError> {
     let pass = require_passphrase(opts)?;
     let _post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
     let client = BbaHttpClient::from_opts(opts);
     let channel_id = target_channel_id(target).to_string();
+    let unread_cursor = match args.unread_ack.as_deref() {
+        Some(ack) => resolve_unread_cursor(opts, &mut ks, pass, &client, &channel_id, ack).await?,
+        None => None,
+    };
+    let unread_explicit_ack_raw = explicit_ack_raw(args.unread_ack.as_deref());
     let dm_id = target_dm_id(target).map(str::to_string);
 
     let filter_engine = if args.no_filter {
@@ -239,14 +244,10 @@ pub(crate) async fn run_mls_read_latest(
 
     let cache_cap = max_cached_mls_messages();
     let max_part_pages = max_latest_part_pages();
-    let unread_cursor_raw = args
-        .unread_cursor
+    let unread_cursor_raw = unread_cursor
         .as_deref()
         .and_then(|id| parse_typed_id(IdKind::Event, id).ok());
-    let unread_raw_bound = args
-        .unread_explicit_ack_raw
-        .filter(|&r| r > 0)
-        .or(unread_cursor_raw);
+    let unread_raw_bound = unread_explicit_ack_raw.or(unread_cursor_raw);
 
     // `wm_raw` is the last message this device has read without a gap, 0 before its first read.
     let (wm_raw, kept_ids_at_start) =
@@ -275,7 +276,7 @@ pub(crate) async fn run_mls_read_latest(
     // The new part. Its cursor and flags never come from a window of older messages, unless that
     // window ran on into messages that arrived meanwhile.
     let mut new_cursor: Option<String> = if is_topic_read {
-        args.unread_cursor.clone()
+        unread_cursor.clone()
     } else {
         (wm_raw > 0).then(|| format_typed_id(IdKind::Event, wm_raw))
     };
@@ -378,15 +379,14 @@ pub(crate) async fn run_mls_read_latest(
         let recovery_since = if args.unread { unread_raw_bound } else { None };
         let load_recovery = page_idx == 0 && (args.include_filtered || args.no_filter);
         let exec_opts = MlsReadExecOptions {
-            unread_verified_since: starts_part && args.unread_verified_since,
-            unread_explicit_ack_raw: starts_part
-                .then_some(args.unread_explicit_ack_raw)
-                .flatten(),
+            unread_verified_since: starts_part && unread_cursor.is_some(),
+            unread_explicit_ack_raw: starts_part.then_some(unread_explicit_ack_raw).flatten(),
             suppress_opening_message: args.suppress_opening_message,
             preloaded_filter_engine: filter_engine.as_ref(),
             recovery_since_override: Some(recovery_since),
             load_recovery_items_override: Some(load_recovery),
             skip_prepared_ids: Some(&prepared_ids),
+            ..Default::default()
         };
 
         let outcome = match ingest_mls_channel_page_with_options(
@@ -825,7 +825,7 @@ pub(crate) async fn run_mls_read_latest(
             page_limit: page_size,
             pages_left: max_part_pages.saturating_sub(old_pages),
             newest_only,
-            settled_raw: proven_raw.max(args.unread_explicit_ack_raw),
+            settled_raw: proven_raw.max(unread_explicit_ack_raw),
         }) {
             NextWindow::Read(window) => {
                 old_part = Some(OldPart {
@@ -1001,7 +1001,7 @@ pub(crate) async fn run_mls_read_latest(
 
     let show_dm_opening = !args.suppress_opening_message
         && unread_raw_bound.is_none()
-        && args.unread_cursor.is_none()
+        && unread_cursor.is_none()
         && !backlog_limit_reached
         && read_whole_history
         && !last_drain_local_pending_only

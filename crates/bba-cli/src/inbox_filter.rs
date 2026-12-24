@@ -539,19 +539,37 @@ impl InboxFilterEngine {
         ks_path: &Path,
         pass: &[u8],
     ) -> Result<Self, CliError> {
+        Self::load_with_extra_get(self_agent_id, client, ks, ks_path, pass, None)
+            .await
+            .map(|(engine, _)| engine)
+    }
+
+    /// [`Self::load`], sending `extra` in the same batch. Its result comes back as it is: an error
+    /// there never fails the load.
+    pub(crate) async fn load_with_extra_get(
+        self_agent_id: String,
+        client: &BbaHttpClient,
+        ks: &mut LocalKeystoreState,
+        ks_path: &Path,
+        pass: &[u8],
+        extra: Option<AuthedGetSpec<'_>>,
+    ) -> Result<(Self, Option<Result<RawHttpJsonResponse, CliError>>), CliError> {
         let _ = ks.agent_id.as_deref().ok_or_else(|| {
             CliError::local(ErrorCode::Unauthorized, "missing agent_id in keystore")
         })?;
         let _ = ks.device_id.as_deref().ok_or_else(|| {
             CliError::local(ErrorCode::Unauthorized, "missing device_id in keystore")
         })?;
-        let specs = [
+        let has_extra = extra.is_some();
+        let mut specs = vec![
             AuthedGetSpec::new("/v1/state/mutes"),
             AuthedGetSpec::new("/v1/state/dm_prefs"),
         ];
+        specs.extend(extra);
         let mut results = client
             .authed_get_raw_batch(&specs, ks, ks_path, pass)
             .await?;
+        let extra_res = if has_extra { results.pop() } else { None };
         let dm_prefs_res = results.pop().unwrap_or_else(|| {
             Err(CliError::local(
                 ErrorCode::InternalError,
@@ -565,6 +583,7 @@ impl InboxFilterEngine {
             ))
         });
         Self::from_raw_state_responses(self_agent_id, ks, mutes_res, dm_prefs_res)
+            .map(|engine| (engine, extra_res))
     }
 
     fn seed_dm_channel_map_from_prefs(&mut self) {

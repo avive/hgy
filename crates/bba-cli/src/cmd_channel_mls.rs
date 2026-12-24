@@ -3,11 +3,12 @@
 
 use crate::client::{BbaHttpClient, CliError, SettledAccessPassContext};
 use crate::cmd_channel::{set_channel_arg, set_channel_arg_with_hint};
+use crate::cmd_inbox_unread::state::{explicit_ack_raw, read_group_unread_ack};
 use crate::keystore::load_keystore;
 use crate::limit::{BoundedCountFlag, LIMIT_1_200_CLAMP, LIMIT_1_200_REJECT, LimitFlag};
 use crate::mls_chat::{
-    MlsChatTarget, MlsReadArgs, MlsSendArgs, parse_mls_reaction_arg, run_mls_react,
-    run_mls_read_with_unread, run_mls_send,
+    MlsChatTarget, MlsReadArgs, MlsReadExecOptions, MlsSendArgs, parse_mls_reaction_arg,
+    run_mls_react, run_mls_read_with_options, run_mls_send,
 };
 use crate::mls_sync::{
     BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, InlinePayOpts,
@@ -209,8 +210,6 @@ pub(crate) async fn cmd_channel_read(
         }
         None => None,
     };
-    let mut unread_verified_since = false;
-    let mut unread_explicit_ack_raw = None;
     if unread && since.is_some() {
         return Err(bad_input("--unread and --since are mutually exclusive"));
     }
@@ -256,23 +255,13 @@ pub(crate) async fn cmd_channel_read(
         )
         .await;
     }
-    if unread {
-        let pass = require_passphrase(opts)?;
-        let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-        let client = BbaHttpClient::from_opts(opts);
-        let (cursor, explicit_ack) =
-            crate::cmd_inbox_unread::state::read_group_unread_marker_with_ack(
-                opts,
-                &mut ks,
-                pass,
-                &client,
-                &channel_id,
-            )
-            .await?;
-        since = cursor;
-        unread_explicit_ack_raw = explicit_ack;
-        unread_verified_since = since.is_some();
-    }
+    let pass = require_passphrase(opts)?;
+    let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let unread_ack = if unread {
+        read_group_unread_ack(opts, &ks, &channel_id)?
+    } else {
+        None
+    };
     let target = MlsChatTarget::Channel {
         channel_id: channel_id.clone(),
     };
@@ -283,15 +272,14 @@ pub(crate) async fn cmd_channel_read(
             &crate::mls_latest_read::MlsLatestReadArgs {
                 latest: n,
                 unread,
-                unread_cursor: since,
-                unread_verified_since,
-                unread_explicit_ack_raw,
+                unread_ack,
                 suppress_opening_message: false,
                 include_filtered,
                 no_filter,
                 topic,
                 opening_dm: None,
             },
+            ks,
         )
         .await;
     }
@@ -304,12 +292,17 @@ pub(crate) async fn cmd_channel_read(
         stream_owner_agent_id: None,
         opening_dm: None,
     };
-    run_mls_read_with_unread(
+    let unread_ack = unread_ack.as_deref();
+    run_mls_read_with_options(
         opts,
         &target,
         &read_args,
-        unread_verified_since,
-        unread_explicit_ack_raw,
+        MlsReadExecOptions {
+            keystore: Some(ks),
+            unread_ack,
+            unread_explicit_ack_raw: explicit_ack_raw(unread_ack),
+            ..Default::default()
+        },
     )
     .await
 }

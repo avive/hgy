@@ -399,11 +399,11 @@ pub(crate) enum ResolvedDmForRead {
 }
 
 /// Resolve a `dm_...` ID (active or pending) or an active DM's backing `grp_...` ID for
-/// `hgy dm read`.
+/// `hgy dm read`. The keystore it opened comes back with it, for the read that follows.
 pub(crate) async fn resolve_dm_for_read(
     opts: &GlobalOpts,
     raw_id: &str,
-) -> Result<ResolvedDmForRead, CliError> {
+) -> Result<(ResolvedDmForRead, LocalKeystoreState), CliError> {
     let lookup = parse_dm_or_channel_lookup(raw_id)?;
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
@@ -448,7 +448,7 @@ pub(crate) async fn resolve_dm_for_read(
                 .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
                 .await?;
             if let Some(dm) = page.dms.into_iter().find(|d| d.dm_id == dm_id) {
-                return Ok(to_resolved(dm));
+                return Ok((to_resolved(dm), ks));
             }
         }
         DmLookupId::Channel(chn_id) => {
@@ -467,7 +467,7 @@ pub(crate) async fn resolve_dm_for_read(
                     .into_iter()
                     .find(|d| d.group_id.as_deref() == Some(chn_id))
                 {
-                    return Ok(to_resolved(dm));
+                    return Ok((to_resolved(dm), ks));
                 }
                 match page.next_cursor {
                     Some(nc) if Some(nc.as_str()) != before.as_deref() && !page_empty => {

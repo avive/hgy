@@ -3510,6 +3510,10 @@ impl BbaHttpClient {
     /// Execute a batch of read-only authenticated `GET` requests concurrently (bounded to
     /// [`MAX_CONCURRENT_HTTP_REQUESTS`]), acquiring a session token once up front and performing at
     /// most one shared device session refresh if any request returns [`ErrorCode::SessionExpired`].
+    ///
+    /// A request with a `total_time_limit` never holds up or fails the batch: past its limit its
+    /// slot is a timeout error. When only such requests expired, the refresh keeps to their limit
+    /// too, and a refresh that fails leaves them expired, except for `keystore_changed`.
     pub(crate) async fn authed_get_raw_batch(
         &self,
         specs: &[AuthedGetSpec<'_>],
@@ -3520,20 +3524,28 @@ impl BbaHttpClient {
         if specs.is_empty() {
             return Ok(Vec::new());
         }
-        let token = self.ensure_session(ks, ks_path, passphrase).await?;
+        let deadlines_from = |start: Instant| -> Vec<Option<Instant>> {
+            specs
+                .iter()
+                .map(|spec| spec.total_time_limit.map(|limit| start + limit))
+                .collect()
+        };
+        // A login that only limited requests wait for counts toward their limit. A login that the
+        // caller needs anyway doesn't.
+        let mut deadlines = deadlines_from(Instant::now());
+        let login_deadline = latest_if_all_limited(deadlines.iter().copied());
+        let token = self
+            .ensure_session_with_deadline(ks, ks_path, passphrase, login_deadline)
+            .await?;
+        if login_deadline.is_none() {
+            deadlines = deadlines_from(Instant::now());
+        }
         let mut results = run_bounded_concurrent(
             MAX_CONCURRENT_HTTP_REQUESTS,
-            specs.iter().map(|spec| {
-                self.request_raw_bytes_with_status_internal(
-                    Method::GET,
-                    spec.path_and_query,
-                    None,
-                    Some(token.as_str()),
-                    &[],
-                    spec.max_response_bytes,
-                    false,
-                )
-            }),
+            specs
+                .iter()
+                .zip(&deadlines)
+                .map(|(spec, deadline)| self.authed_get_raw_until(spec, &token, *deadline)),
         )
         .await;
 
@@ -3548,24 +3560,34 @@ impl BbaHttpClient {
             })
             .collect();
         if !expired_indices.is_empty() {
+            let refresh_deadline = latest_if_all_limited(
+                expired_indices
+                    .iter()
+                    .map(|&idx| deadlines.get(idx).copied().flatten()),
+            );
             ks.clear_session();
-            let fresh = self
-                .authenticate_device_session(ks, ks_path, passphrase)
-                .await?;
+            let fresh = match self
+                .authenticate_device_session_with_deadline(
+                    ks,
+                    ks_path,
+                    passphrase,
+                    refresh_deadline,
+                )
+                .await
+            {
+                Ok(token) => token,
+                Err(err) if refresh_deadline.is_some() && !err.is_keystore_changed_conflict() => {
+                    return Ok(results);
+                }
+                Err(err) => return Err(err),
+            };
             let retry_results = run_bounded_concurrent(
                 MAX_CONCURRENT_HTTP_REQUESTS,
                 expired_indices.iter().filter_map(|&idx| {
-                    specs.get(idx).map(|spec| {
-                        self.request_raw_bytes_with_status_internal(
-                            Method::GET,
-                            spec.path_and_query,
-                            None,
-                            Some(fresh.as_str()),
-                            &[],
-                            spec.max_response_bytes,
-                            false,
-                        )
-                    })
+                    let deadline = deadlines.get(idx).copied().flatten();
+                    specs
+                        .get(idx)
+                        .map(|spec| self.authed_get_raw_until(spec, &fresh, deadline))
                 }),
             )
             .await;
@@ -3576,6 +3598,30 @@ impl BbaHttpClient {
             }
         }
         Ok(results)
+    }
+
+    /// Send one [`AuthedGetSpec`], giving up at `deadline` with a timeout error.
+    async fn authed_get_raw_until(
+        &self,
+        spec: &AuthedGetSpec<'_>,
+        token: &str,
+        deadline: Option<Instant>,
+    ) -> Result<RawHttpJsonResponse, CliError> {
+        let request = self.request_raw_bytes_with_status_internal(
+            Method::GET,
+            spec.path_and_query,
+            None,
+            Some(token),
+            &[],
+            spec.max_response_bytes,
+            false,
+        );
+        match deadline {
+            None => request.await,
+            Some(dl) => tokio::time::timeout_at(tokio::time::Instant::from_std(dl), request)
+                .await
+                .unwrap_or_else(|_| Err(Self::client_deadline_timeout_error())),
+        }
     }
 
     /// Execute a batch of read-only unauthenticated `GET` requests concurrently (bounded to
@@ -3867,10 +3913,23 @@ impl BbaHttpClient {
     }
 }
 
+/// The latest of `deadlines` when every request has one, else `None`: a login that a request
+/// without a limit waits for is not cut short.
+fn latest_if_all_limited(deadlines: impl IntoIterator<Item = Option<Instant>>) -> Option<Instant> {
+    deadlines
+        .into_iter()
+        .collect::<Option<Vec<Instant>>>()
+        .and_then(|all| all.into_iter().max())
+}
+
 /// Specification for one read-only authenticated `GET` inside [`BbaHttpClient::authed_get_raw_batch`].
 pub(crate) struct AuthedGetSpec<'a> {
     pub(crate) path_and_query: &'a str,
     pub(crate) max_response_bytes: usize,
+    /// Set on a request whose answer the caller can do without: the most time it may take in all,
+    /// with its body, a session refresh made for it alone, and its repeat. `None` keeps the
+    /// client's own limits.
+    pub(crate) total_time_limit: Option<Duration>,
 }
 
 impl<'a> AuthedGetSpec<'a> {
@@ -3878,6 +3937,7 @@ impl<'a> AuthedGetSpec<'a> {
         Self {
             path_and_query,
             max_response_bytes: MAX_RESPONSE_BYTES,
+            total_time_limit: None,
         }
     }
 }

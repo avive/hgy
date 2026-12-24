@@ -11,7 +11,7 @@
 //! and updated atomically via temp-file + `sync_all` + `rename` + fallible parent-dir sync.
 
 use crate::GlobalOpts;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{AuthedGetSpec, BbaHttpClient, CliError, RawHttpJsonResponse, percent_encode};
 #[cfg(unix)]
 use crate::hooks_config::current_effective_uid;
 use crate::hooks_config::{WatchDaemonConfig, resolve_hgy_home_dir};
@@ -22,7 +22,7 @@ use crate::hooks_state::{
 };
 use crate::inbox_filter::InboxFilterEngine;
 use crate::keystore::{LocalKeystoreState, normalize_server_origin};
-use crate::mls_state::LocalFileWipeOutcome;
+use crate::mls_state::{LocalFileWipeOutcome, UnfilteredReadWatermark};
 use crate::mls_sync::MlsSession;
 use crate::stderr_out::{StderrLevel, emit_structured};
 use crate::watch_stream::load_following_cursor;
@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub(crate) const UNREAD_STATE_SCHEMA_VERSION: u16 = 1;
 pub(crate) const UNREAD_STATE_FILENAME: &str = "unread-state.json";
@@ -2307,7 +2308,129 @@ fn map_state_io_error(msg: String) -> CliError {
 
 const MAX_MLS_COMMITS_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
-async fn resolve_epoch_safe_unread_cursor(
+/// The commits check may take this long in all when it runs under `.bba-mls-state.lock`, where
+/// another `hgy` waits at most 10 seconds.
+const COMMITS_CHECK_UNDER_LOCK_LIMIT: Duration = Duration::from_secs(3);
+
+/// How an `--unread` read finds the message it starts after, from the acknowledged message and
+/// this device's MLS state alone.
+pub(crate) enum UnreadCursorPlan {
+    /// Known without a request. `None` reads from the beginning.
+    Resolved(Option<String>),
+    /// The acknowledged message is past the last one this device read without a gap: start after
+    /// it only if no commit lies between.
+    CheckCommits {
+        path: String,
+        ack: String,
+        device_fallback: String,
+    },
+}
+
+/// Plan the `--unread` cursor of one group or DM. `watermark` is what this device has read
+/// without a gap, and `local_epoch` the epoch of its loaded group. No I/O.
+pub(crate) fn plan_unread_cursor(
+    group_id: &str,
+    ack_event_id: &str,
+    watermark: Option<UnfilteredReadWatermark>,
+    local_epoch: Option<u64>,
+) -> UnreadCursorPlan {
+    let Ok(ack_raw) = parse_typed_id(IdKind::Event, ack_event_id) else {
+        return UnreadCursorPlan::Resolved(None);
+    };
+    let Some(wm) = watermark.filter(|wm| wm.max_event_id > 0) else {
+        return UnreadCursorPlan::Resolved(None);
+    };
+    let ack = format_typed_id(IdKind::Event, ack_raw);
+    if ack_raw <= wm.max_event_id {
+        return UnreadCursorPlan::Resolved(Some(ack));
+    }
+    let check_epoch = wm.max_epoch.min(local_epoch.unwrap_or(wm.max_epoch));
+    UnreadCursorPlan::CheckCommits {
+        path: format!(
+            "/v1/groups/{}/mls/commits?since_epoch={check_epoch}&limit=1",
+            percent_encode(group_id),
+        ),
+        ack,
+        device_fallback: format_typed_id(IdKind::Event, wm.max_event_id),
+    }
+}
+
+impl UnreadCursorPlan {
+    /// The commits request this plan needs, for a caller that holds `.bba-mls-state.lock`.
+    pub(crate) fn request_under_lock(&self) -> Option<AuthedGetSpec<'_>> {
+        self.request().map(|spec| AuthedGetSpec {
+            total_time_limit: Some(COMMITS_CHECK_UNDER_LOCK_LIMIT),
+            ..spec
+        })
+    }
+
+    fn request(&self) -> Option<AuthedGetSpec<'_>> {
+        match self {
+            Self::Resolved(_) => None,
+            Self::CheckCommits { path, .. } => Some(AuthedGetSpec {
+                max_response_bytes: MAX_MLS_COMMITS_RESPONSE_BYTES,
+                ..AuthedGetSpec::new(path)
+            }),
+        }
+    }
+
+    /// The cursor, given the answer to the commits request. Unless the answer proves that no
+    /// commit lies in between, the read starts at this device's own last message, so it skips no
+    /// message and no commit. Only a replaced keystore is an error.
+    pub(crate) fn decide(
+        self,
+        commits: Option<Result<RawHttpJsonResponse, CliError>>,
+    ) -> Result<Option<String>, CliError> {
+        let (ack, device_fallback) = match self {
+            Self::Resolved(cursor) => return Ok(cursor),
+            Self::CheckCommits {
+                ack,
+                device_fallback,
+                ..
+            } => (ack, device_fallback),
+        };
+        let raw = match commits {
+            Some(Ok(raw)) => raw,
+            Some(Err(err)) if err.is_keystore_changed_conflict() => return Err(err),
+            Some(Err(_)) | None => return Ok(Some(device_fallback)),
+        };
+        let epoch_pruned = raw
+            .headers
+            .get(HEADER_EPOCH_PRUNED)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
+        let no_commit = raw
+            .decode_json::<Vec<MlsCommitViewDto>>()
+            .is_ok_and(|commits| commits.is_empty());
+        Ok(Some(if no_commit && !epoch_pruned {
+            ack
+        } else {
+            device_fallback
+        }))
+    }
+}
+
+/// Send the commits request of an [`UnreadCursorPlan`] on its own.
+pub(crate) async fn fetch_commits_check(
+    request: Option<AuthedGetSpec<'_>>,
+    client: &BbaHttpClient,
+    ks: &mut LocalKeystoreState,
+    ks_path: &Path,
+    passphrase: &[u8],
+) -> Option<Result<RawHttpJsonResponse, CliError>> {
+    let spec = request?;
+    match client
+        .authed_get_raw_batch(&[spec], ks, ks_path, passphrase)
+        .await
+    {
+        Ok(mut results) => results.pop(),
+        Err(err) => Some(Err(err)),
+    }
+}
+
+/// Resolve the `--unread` cursor before a read of several pages (`--latest`), which opens its own
+/// MLS session for every page. Releases the MLS state before the request.
+pub(crate) async fn resolve_unread_cursor(
     opts: &GlobalOpts,
     ks: &mut LocalKeystoreState,
     passphrase: &[u8],
@@ -2315,164 +2438,79 @@ async fn resolve_epoch_safe_unread_cursor(
     group_id: &str,
     ack_event_id: &str,
 ) -> Result<Option<String>, CliError> {
-    let Ok(ack_raw) = parse_typed_id(IdKind::Event, ack_event_id) else {
-        return Ok(None);
-    };
-    let canonical_ack = format_typed_id(IdKind::Event, ack_raw);
     let Some(mut session) = MlsSession::open_if_exists(opts, ks, passphrase)? else {
         return Ok(None);
     };
-    let Some(wm) = session.state.unfiltered_read_watermark(group_id) else {
-        return Ok(None);
-    };
-    if wm.max_event_id == 0 {
-        return Ok(None);
-    }
-    if ack_raw <= wm.max_event_id {
-        return Ok(Some(canonical_ack));
-    }
-    let local_epoch = session
-        .load_channel_group(group_id)
-        .ok()
-        .flatten()
-        .map_or(wm.max_epoch, |g| g.epoch().as_u64());
-    let check_epoch = wm.max_epoch.min(local_epoch);
-    drop(session);
-
-    let device_fallback = format_typed_id(IdKind::Event, wm.max_event_id);
-    let path = format!(
-        "/v1/groups/{}/mls/commits?since_epoch={check_epoch}&limit=1",
-        percent_encode(group_id),
+    let local_epoch = session.local_group_epoch(group_id);
+    let plan = plan_unread_cursor(
+        group_id,
+        ack_event_id,
+        session.state.unfiltered_read_watermark(group_id),
+        local_epoch,
     );
-    match client
-        .authed_get_json_with_response_headers_and_cap::<Vec<MlsCommitViewDto>>(
-            &path,
-            &[],
-            MAX_MLS_COMMITS_RESPONSE_BYTES,
-            ks,
-            &opts.keystore_path,
-            passphrase,
-        )
-        .await
-    {
-        Ok((commits, headers)) => {
-            let epoch_pruned = headers
-                .get(HEADER_EPOCH_PRUNED)
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
-            if commits.is_empty() && !epoch_pruned {
-                Ok(Some(canonical_ack))
-            } else {
-                Ok(Some(device_fallback))
-            }
-        }
-        Err(_) => Ok(Some(device_fallback)),
-    }
+    drop(session);
+    let commits =
+        fetch_commits_check(plan.request(), client, ks, &opts.keystore_path, passphrase).await;
+    plan.decide(commits)
 }
 
-/// Read-only `--unread` state returned by [`read_dm_unread_marker_with_ack`].
+/// This device's `--unread` markers of one DM, from `unread-state.json`.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct DmUnreadReadState {
-    pub cursor: Option<String>,
-    pub explicit_ack_raw: Option<u64>,
+pub(crate) struct DmUnreadMarkers {
+    /// The last MLS message acknowledged without a gap (`read_mls_event_id`, never
+    /// `default_read_event_id` or a sparse `acked_mls_event_ids` entry).
+    pub ack_event_id: Option<String>,
+    /// The opening message was acknowledged, also when no MLS message was yet.
     pub opening_acked: bool,
 }
 
-/// Resolve the safe read-only `--unread` cursor, contiguous explicit ack watermark, and
-/// `opening_acked` flag for one DM (`hgy dm read --unread`).
-///
-/// Returns [`DmUnreadReadState`] where `explicit_ack_raw` is parsed strictly from
-/// `DmUnreadMarker::read_mls_event_id` (never `default_read_event_id` or sparse
-/// `acked_mls_event_ids`) and `opening_acked` tracks `DmUnreadMarker::opening_acked` even when no
-/// MLS messages have been acknowledged yet. Starts right after `read_mls_event_id` when no epoch
-/// commit lies between this device's contiguous MLS read cursor and that marker; otherwise (or when
-/// this device has not read the DM yet) falls back to the device cursor so unacked messages and
-/// MLS epoch commits are never skipped. Read-only; never mutates `unread-state.json` or
-/// `mls-state.enc`.
-pub(crate) async fn read_dm_unread_marker_with_ack(
+/// Read the `--unread` markers of one DM (`hgy dm read --unread`). Local, and changes nothing.
+pub(crate) fn read_dm_unread_markers(
     opts: &GlobalOpts,
-    ks: &mut LocalKeystoreState,
-    passphrase: &[u8],
-    client: &BbaHttpClient,
+    ks: &LocalKeystoreState,
     dm_id: &str,
-    group_id: Option<&str>,
-) -> Result<DmUnreadReadState, CliError> {
+) -> Result<DmUnreadMarkers, CliError> {
     let Some(id) = UnreadStateIdentity::from_opts_and_keystore(opts, ks) else {
-        return Ok(DmUnreadReadState::default());
+        return Ok(DmUnreadMarkers::default());
     };
     let path = resolve_unread_state_path(&opts.keystore_path)?;
-    let loaded = load_unread_state(&path, &id, opts)?;
-    let dm_slot = loaded.state.dms.get(dm_id);
-    let opening_acked = dm_slot.is_some_and(|m| m.opening_acked);
-    let Some(ack_id) = dm_slot
-        .and_then(|m| m.read_mls_event_id.as_deref())
-        .map(str::to_owned)
-    else {
-        return Ok(DmUnreadReadState {
-            cursor: None,
-            explicit_ack_raw: None,
-            opening_acked,
-        });
-    };
-    let explicit_ack_raw = parse_typed_id(IdKind::Event, &ack_id)
-        .ok()
-        .filter(|&r| r > 0);
-    let Some(grp_id) = group_id
-        .map(str::to_owned)
-        .or_else(|| dm_slot.and_then(|m| m.group_id.clone()))
-    else {
-        return Ok(DmUnreadReadState {
-            cursor: None,
-            explicit_ack_raw,
-            opening_acked,
-        });
-    };
-    let cursor =
-        resolve_epoch_safe_unread_cursor(opts, ks, passphrase, client, &grp_id, &ack_id).await?;
-    Ok(DmUnreadReadState {
-        cursor,
-        explicit_ack_raw,
-        opening_acked,
-    })
+    let mut loaded = load_unread_state(&path, &id, opts)?;
+    Ok(loaded
+        .state
+        .dms
+        .remove(dm_id)
+        .map(|marker| DmUnreadMarkers {
+            ack_event_id: marker.read_mls_event_id,
+            opening_acked: marker.opening_acked,
+        })
+        .unwrap_or_default())
 }
 
-/// Resolve the safe read-only `--unread` cursor and contiguous explicit ack watermark for one
-/// group (`hgy group read --unread`).
-///
-/// Returns `(cursor_since, contiguous_explicit_ack_raw)` where `contiguous_explicit_ack_raw` is
-/// parsed strictly from `GroupUnreadMarker::read_event_id` (never `default_read_event_id` or
-/// sparse `acked_event_ids`). Starts right after `read_event_id` when no epoch commit lies
-/// between this device's contiguous MLS read cursor and that marker; otherwise (or when this
-/// device has not read the group yet) falls back to the device cursor so unacked messages and MLS
-/// epoch commits are never skipped. Read-only; never mutates `unread-state.json` or
-/// `mls-state.enc`.
-pub(crate) async fn read_group_unread_marker_with_ack(
+/// Read the last message of one group acknowledged without a gap (`read_event_id`, never
+/// `default_read_event_id` or a sparse `acked_event_ids` entry) for `hgy group read --unread`.
+/// Local, and changes nothing.
+pub(crate) fn read_group_unread_ack(
     opts: &GlobalOpts,
-    ks: &mut LocalKeystoreState,
-    passphrase: &[u8],
-    client: &BbaHttpClient,
+    ks: &LocalKeystoreState,
     group_id: &str,
-) -> Result<(Option<String>, Option<u64>), CliError> {
+) -> Result<Option<String>, CliError> {
     let Some(id) = UnreadStateIdentity::from_opts_and_keystore(opts, ks) else {
-        return Ok((None, None));
+        return Ok(None);
     };
     let path = resolve_unread_state_path(&opts.keystore_path)?;
-    let loaded = load_unread_state(&path, &id, opts)?;
-    let Some(ack_id) = loaded
+    let mut loaded = load_unread_state(&path, &id, opts)?;
+    Ok(loaded
         .state
         .groups
-        .get(group_id)
-        .and_then(|m| m.read_event_id.as_deref())
-        .map(str::to_owned)
-    else {
-        return Ok((None, None));
-    };
-    let explicit_ack_raw = parse_typed_id(IdKind::Event, &ack_id)
-        .ok()
-        .filter(|&r| r > 0);
-    let cursor =
-        resolve_epoch_safe_unread_cursor(opts, ks, passphrase, client, group_id, &ack_id).await?;
-    Ok((cursor, explicit_ack_raw))
+        .remove(group_id)
+        .and_then(|marker| marker.read_event_id))
+}
+
+/// The numeric form of an acknowledged message ID, `None` when it is not a real one.
+pub(crate) fn explicit_ack_raw(ack_event_id: Option<&str>) -> Option<u64> {
+    ack_event_id
+        .and_then(|id| parse_typed_id(IdKind::Event, id).ok())
+        .filter(|&raw| raw > 0)
 }
 
 /// Record this device's own committed outbound DM message or reaction (`hgy dm send` /

@@ -10,6 +10,7 @@ use crate::cmd_dm_opening::{
     find_existing_dm_with_agent_checked, parse_dm_or_channel_lookup, render_pending_dm_read,
     resolve_dm_for_read,
 };
+use crate::cmd_inbox_unread::state::{DmUnreadMarkers, explicit_ack_raw, read_dm_unread_markers};
 use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::limit::{BoundedCountFlag, LIMIT_1_200_CLAMP, LIMIT_1_200_REJECT, LimitFlag};
 use crate::mls_chat::{
@@ -2271,28 +2272,16 @@ async fn cmd_dm_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     }
     let latest_n = latest.resolve(LIMIT_1_200_REJECT)?;
     let limit = limit.resolve(LIMIT_1_200_CLAMP)?;
-    match resolve_dm_for_read(opts, &dm_id).await? {
+    let (resolved, ks) = resolve_dm_for_read(opts, &dm_id).await?;
+    match resolved {
         ResolvedDmForRead::Active { target, dm } => {
-            let mut unread_verified_since = false;
-            let mut unread_explicit_ack_raw = None;
-            let mut suppress_opening_message = false;
-            if unread {
-                let pass = require_passphrase(opts)?;
-                let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-                let client = BbaHttpClient::from_opts(opts);
-                let group_id = match &target {
-                    MlsChatTarget::Dm { channel_id, .. }
-                    | MlsChatTarget::Channel { channel_id } => Some(channel_id.as_str()),
-                };
-                let unread_state = crate::cmd_inbox_unread::state::read_dm_unread_marker_with_ack(
-                    opts, &mut ks, pass, &client, &dm.dm_id, group_id,
-                )
-                .await?;
-                since = unread_state.cursor;
-                unread_explicit_ack_raw = unread_state.explicit_ack_raw;
-                unread_verified_since = since.is_some();
-                suppress_opening_message = unread_state.opening_acked;
-            }
+            let markers = if unread {
+                read_dm_unread_markers(opts, &ks, &dm.dm_id)?
+            } else {
+                DmUnreadMarkers::default()
+            };
+            let unread_ack = markers.ack_event_id.as_deref();
+            let suppress_opening_message = markers.opening_acked;
             if let Some(n) = latest_n {
                 return crate::mls_latest_read::run_mls_read_latest(
                     opts,
@@ -2300,15 +2289,14 @@ async fn cmd_dm_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     &crate::mls_latest_read::MlsLatestReadArgs {
                         latest: n,
                         unread,
-                        unread_cursor: since,
-                        unread_verified_since,
-                        unread_explicit_ack_raw,
+                        unread_ack: markers.ack_event_id,
                         suppress_opening_message,
                         include_filtered,
                         no_filter,
                         topic: None,
                         opening_dm: Some(dm),
                     },
+                    ks,
                 )
                 .await;
             }
@@ -2325,8 +2313,9 @@ async fn cmd_dm_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     opening_dm: Some(dm),
                 },
                 crate::mls_chat::MlsReadExecOptions {
-                    unread_verified_since,
-                    unread_explicit_ack_raw,
+                    keystore: Some(ks),
+                    unread_ack,
+                    unread_explicit_ack_raw: explicit_ack_raw(unread_ack),
                     suppress_opening_message,
                     ..Default::default()
                 },
