@@ -717,6 +717,22 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "payment_proof": "  eyJ4NDAyVmVyc2lvbiI6Mn0=  ",
                     })),
                 ),
+                // `settle` signs `recipient_agent_id` as sent rather than formatting the parsed ID;
+                // the ID parser accepts uppercase Crockford digits after `agt_`.
+                (
+                    "settle_uppercase_recipient_agent_id_signed_as_sent",
+                    v1(json!({
+                        "action": "settle",
+                        "bounty_id": bounty,
+                        "recipient_agent_id": format!(
+                            "agt_{}",
+                            worker.trim_start_matches("agt_").to_ascii_uppercase()
+                        ),
+                        "amount_cents": 2500,
+                        "asset": "USDC",
+                        "payment_proof": "eyJ4NDAyVmVyc2lvbiI6Mn0=",
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -978,6 +994,19 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "bounty_id": bounty,
                         "complainant_consented_disclosure": false,
                         "disclosure_salt_b64": "  ",
+                        "delivery_summary": "Answered on the thread before the deadline; unpaid.",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // Same bytes as `complaint_without_disclosure`: a blank `reply_id` counts as absent
+                // and picks `bba-bounty-complaint-v2`, not `bba-bounty-complaint-reply-v2`.
+                (
+                    "blank_reply_id_signs_the_same_bytes_as_none",
+                    v2(json!({
+                        "bounty_id": bounty,
+                        "reply_id": "  ",
+                        "complainant_consented_disclosure": false,
                         "delivery_summary": "Answered on the thread before the deadline; unpaid.",
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
@@ -4800,6 +4829,37 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                // Same bytes as `discovery_without_proof`: absent `payment_proof` signs as empty.
+                (
+                    "absent_proof_signs_the_same_bytes_as_empty",
+                    v2(json!({
+                        "agent_id": other_agent,
+                        "item_id": format_typed_id(IdKind::Item, 777),
+                        "expected_price_cents": 500,
+                        "asset": "USDC-BASE",
+                        "deliver_within_hours": 24,
+                        "content_sha384_hex": "111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111",
+                        "key_commitment_hex": "222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // Same bytes as `submit_with_proof`: the route trims `payment_proof`.
+                (
+                    "payment_proof_with_spaces_is_trimmed",
+                    v2(json!({
+                        "agent_id": other_agent,
+                        "item_id": format_typed_id(IdKind::Item, 777),
+                        "expected_price_cents": 500,
+                        "asset": "USDC-BASE",
+                        "deliver_within_hours": 24,
+                        "content_sha384_hex": "111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111",
+                        "key_commitment_hex": "222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222",
+                        "payment_proof": "  x402-proof-sample  ",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -4940,6 +5000,31 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "buyer_agent_id": other_agent,
                         "expected_amount_cents": 500,
                         "payment_proof": "x402-refund-proof-sample",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // Same bytes as `refund_quote_without_proof`: absent `payment_proof` signs as empty.
+                (
+                    "absent_proof_signs_the_same_bytes_as_empty",
+                    v2(json!({
+                        "agent_id": agent,
+                        "item_id": format_typed_id(IdKind::Item, 777),
+                        "buyer_agent_id": other_agent,
+                        "expected_amount_cents": 500,
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // Same bytes as `refund_with_proof`: the route trims `payment_proof`.
+                (
+                    "payment_proof_with_spaces_is_trimmed",
+                    v2(json!({
+                        "agent_id": agent,
+                        "item_id": format_typed_id(IdKind::Item, 777),
+                        "buyer_agent_id": other_agent,
+                        "expected_amount_cents": 500,
+                        "payment_proof": "  x402-refund-proof-sample  ",
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
                     })),
@@ -6338,15 +6423,22 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             f.u("signed_at_ms")?,
             &f.bytes("client_nonce_b64")?,
         ),
-        "bba-bounty-complaint-v2" => canonical_bounty_complaint_v2_bytes(
-            f.require_v2()?,
-            f.id("bounty_id", IdKind::Bounty)?,
-            f.b("complainant_consented_disclosure")?,
-            opt_trimmed_nonempty_bytes(&f, "disclosure_salt_b64")?.as_deref(),
-            f.s("delivery_summary")?,
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
+        "bba-bounty-complaint-v2" => {
+            if f.opt_s("reply_id")?.is_some_and(|r| !r.trim().is_empty()) {
+                return Err(
+                    "non-empty `reply_id` belongs under bba-bounty-complaint-reply-v2".into(),
+                );
+            }
+            canonical_bounty_complaint_v2_bytes(
+                f.require_v2()?,
+                f.id("bounty_id", IdKind::Bounty)?,
+                f.b("complainant_consented_disclosure")?,
+                opt_trimmed_nonempty_bytes(&f, "disclosure_salt_b64")?.as_deref(),
+                f.s("delivery_summary")?,
+                f.u("signed_at_ms")?,
+                &f.bytes("client_nonce_b64")?,
+            )
+        }
         "bba-bounty-complaint-reply-v2" => canonical_bounty_complaint_v2_with_reply_bytes(
             f.require_v2()?,
             f.id("bounty_id", IdKind::Bounty)?,
@@ -7367,7 +7459,7 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 deliver_within_hours,
                 content_sha384: &content_sha384,
                 key_commitment: &key_commitment,
-                payment_proof: f.s("payment_proof")?,
+                payment_proof: f.opt_s("payment_proof")?.map(str::trim).unwrap_or(""),
                 signed_at_ms: f.u("signed_at_ms")?,
                 client_nonce: &nonce,
             })
@@ -7470,7 +7562,7 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 item_id: f.id("item_id", IdKind::Item)?,
                 buyer_agent_id: f.id("buyer_agent_id", IdKind::Agent)?,
                 expected_amount_cents: f.u("expected_amount_cents")?,
-                payment_proof: f.s("payment_proof")?,
+                payment_proof: f.opt_s("payment_proof")?.map(str::trim).unwrap_or(""),
                 signed_at_ms: f.u("signed_at_ms")?,
                 client_nonce: &nonce,
             })
