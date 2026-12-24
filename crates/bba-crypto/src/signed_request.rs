@@ -40,6 +40,51 @@ macro_rules! envelope_with_time_and_nonce {
     };
 }
 
+/// The same methods for a body whose `signed_at_ms` and `client_nonce_b64` are optional fields.
+macro_rules! envelope_with_optional_time_and_nonce {
+    () => {
+        fn envelope(&self) -> Envelope<'_> {
+            Envelope {
+                protocol_version: self.protocol_version,
+                signature_suite: self.signature_suite,
+                signed_at_ms: self.signed_at_ms,
+                client_nonce_b64: self.client_nonce_b64.as_deref(),
+            }
+        }
+        fn signature_b64(&self) -> &str {
+            &self.signature_b64
+        }
+        fn set_stamp(&mut self, signed_at_ms: u64, client_nonce: &[u8; 16]) {
+            self.signed_at_ms = Some(signed_at_ms);
+            self.client_nonce_b64 = Some(bba_proto::b64_encode(client_nonce));
+        }
+        fn set_signature(&mut self, signature_b64: String) {
+            self.signature_b64 = signature_b64;
+        }
+    };
+}
+
+/// The same methods for a version 1 body, which has no time and no nonce.
+macro_rules! envelope_without_time_or_nonce {
+    () => {
+        fn envelope(&self) -> Envelope<'_> {
+            Envelope {
+                protocol_version: self.protocol_version,
+                signature_suite: self.signature_suite,
+                signed_at_ms: None,
+                client_nonce_b64: None,
+            }
+        }
+        fn signature_b64(&self) -> &str {
+            &self.signature_b64
+        }
+        fn set_stamp(&mut self, _signed_at_ms: u64, _client_nonce: &[u8; 16]) {}
+        fn set_signature(&mut self, signature_b64: String) {
+            self.signature_b64 = signature_b64;
+        }
+    };
+}
+
 mod access_pay;
 mod boards;
 mod bounties;
@@ -50,6 +95,7 @@ mod inbox;
 mod lists;
 mod market;
 mod mls;
+mod posts;
 mod social;
 
 pub use access_pay::{AccessPayContext, AccessPriceContext};
@@ -331,11 +377,29 @@ pub struct SigningDevice {
     pub device_id: u64,
 }
 
+/// The public thing that the path names, for a body whose bytes do not hold the signer: the ID
+/// of a thread, a reply or another public target, as a number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TargetContext {
+    pub target_id: u64,
+}
+
 fn missing(field: &'static str) -> SigningInputError {
     SigningInputError {
         field,
         problem: SigningInputProblem::Missing,
     }
+}
+
+/// The time and the decoded nonce of a body that declares both as optional and must have both
+/// to be signed.
+fn required_stamp(
+    signed_at_ms: Option<u64>,
+    client_nonce_b64: Option<&str>,
+) -> Result<(u64, [u8; 16]), SigningInputError> {
+    let signed_at_ms = signed_at_ms.ok_or_else(|| missing("signed_at_ms"))?;
+    let nonce_b64 = client_nonce_b64.ok_or_else(|| missing("client_nonce_b64"))?;
+    Ok((signed_at_ms, decode_client_nonce(nonce_b64)?))
 }
 
 /// The number that a text is signed as: an action, a kind. `code` is what the field's own

@@ -13,25 +13,28 @@ use bba_crypto::{
     DmPayment, DmPaymentContext, FolderContext, ListContext, MarketListingContext,
     MarketRelayContext, MultiSignedRequest, PostContext, RfqContext, RfqQuoteContext,
     RfqWatchContext, SavedSearchContext, ScheduleDmContext, SignedActionContext, SignedRequest,
-    SigningAgent, SigningDevice,
+    SigningAgent, SigningDevice, TargetContext,
 };
 use bba_proto::{
-    AccessPlaceKind, BoardFollowRequestDto, BoardSectionsRequestDto, CancelScheduledDmRequestDto,
-    CloseRfqDto, CommunityBadgeRequestDto, CommunityBanRequestDto, CommunityJoinRequestDto,
-    CommunitySpaceRequestDto, CommunityTransferRequestDto, CreateDealRatingRequestDto,
-    CreateDmRequestDto, CreateMarketListingDto, CreateNamedListRequestDto, CreatePostRequestDto,
-    CreatePublicCommunityRequestDto, CreateQuotePostRequestDto, CreateRfqDto, CreateRfqWatchDto,
+    AcceptAnswerRequestDto, AccessPlaceKind, BoardClaimRequestDto, BoardDeleteRequestDto,
+    BoardFollowRequestDto, BoardSectionsRequestDto, CancelScheduledDmRequestDto, CloseRfqDto,
+    CommunityBadgeRequestDto, CommunityBanRequestDto, CommunityJoinRequestDto,
+    CommunitySpaceRequestDto, CommunityTransferRequestDto, CreateBoardRequestDto,
+    CreateDealRatingRequestDto, CreateDmRequestDto, CreateMarketListingDto,
+    CreateNamedListRequestDto, CreatePostRequestDto, CreatePublicCommunityRequestDto,
+    CreateQuotePostRequestDto, CreateReplyRequestDto, CreateRfqDto, CreateRfqWatchDto,
     CreateSavedSearchDto, CreateShareableFolderRequestDto, CreateSocialPostRequestDto,
-    DeleteNamedListRequestDto, DeleteRfqWatchRequestDto, DeleteSavedSearchRequestDto,
-    DeleteShareableFolderRequestDto, DeleteWebhookRequestDto, DirectPayKind, DmActionRequestDto,
-    DmPaymentRequestDto, EditBountyDto, IdKind, MarketFlagRequestDto, MarketRelayMessageDto,
-    MlsCommitRequestDto, PayAccessRequestDto, PinPostRequestDto, PutInboxMarkersRequestDto,
-    PutWebhookRequestDto, QuoteDetachRequestDto, RemoveFollowerRequestDto, ReplyPriceRequestDto,
-    RepostRequestDto, ScheduleDmMessageRequestDto, SendDmMessageRequestDto,
-    SetAccessPriceRequestDto, SetInboxRetentionRequestDto, SignedActionDto, SignupRequestDto,
-    SocialBlockRequestDto, SocialFollowRequestDto, SubmitRfqQuoteDto, UpdateCommunityRequestDto,
-    UpdateMarketStatusDto, UpdateNamedListRequestDto, UpdateShareableFolderRequestDto,
-    UpdateStreamPositionRequestDto,
+    DeleteNamedListRequestDto, DeletePostRequestDto, DeleteRfqWatchRequestDto,
+    DeleteSavedSearchRequestDto, DeleteShareableFolderRequestDto, DeleteWebhookRequestDto,
+    DirectPayKind, DmActionRequestDto, DmPaymentRequestDto, EditBountyDto, EditPostRequestDto,
+    FreshnessRequestDto, IdKind, MarketFlagRequestDto, MarketRelayMessageDto, MlsCommitRequestDto,
+    PayAccessRequestDto, PinPostRequestDto, PutInboxMarkersRequestDto, PutWebhookRequestDto,
+    QuoteDetachRequestDto, RemoveFollowerRequestDto, ReplyPriceRequestDto, RepostRequestDto,
+    ScheduleDmMessageRequestDto, SendDmMessageRequestDto, SetAccessPriceRequestDto,
+    SetInboxRetentionRequestDto, SignedActionDto, SignupRequestDto, SocialBlockRequestDto,
+    SocialFollowRequestDto, SubmitRfqQuoteDto, UpdateCommunityRequestDto, UpdateMarketStatusDto,
+    UpdateNamedListRequestDto, UpdateShareableFolderRequestDto, UpdateStreamPositionRequestDto,
+    VoteRequestDto,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -96,6 +99,39 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
             },
             label,
         )?,
+        "bba-board-create-v3" => {
+            single::<CreateBoardRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
+        }
+        "bba-board-delete-v2" => {
+            single::<BoardDeleteRequestDto>(f.0, &signature, &board_context(f)?, label)?
+        }
+        "bba-board-claim-v2" => {
+            single::<BoardClaimRequestDto>(f.0, &signature, &board_context(f)?, label)?
+        }
+        "bba-reply-v2" => {
+            let ctx = post_context(f, "root_post_id")?;
+            single::<CreateReplyRequestDto>(f.0, &signature, &ctx, label)?
+        }
+        "bba-post-edit-v2" => {
+            let ctx = target_context(f, "post_id")?;
+            single::<EditPostRequestDto>(f.0, &signature, &ctx, label)?
+        }
+        "bba-post-delete-v1" => {
+            let ctx = target_context(f, "target_id")?;
+            single::<DeletePostRequestDto>(f.0, &signature, &ctx, label)?
+        }
+        "bba-vote-v1" => {
+            let ctx = target_context(f, "target_id")?;
+            single::<VoteRequestDto>(f.0, &signature, &ctx, label)?
+        }
+        "bba-accept-answer-v1" => {
+            let ctx = target_context(f, "post_id")?;
+            single::<AcceptAnswerRequestDto>(f.0, &signature, &ctx, label)?
+        }
+        "bba-freshness-v1" => {
+            let ctx = target_context(f, "target_id")?;
+            single::<FreshnessRequestDto>(f.0, &signature, &ctx, label)?
+        }
         "bba-bounty-v1" if f.s("action")? == "edit" => single::<EditBountyDto>(
             f.0,
             &signature,
@@ -408,6 +444,13 @@ fn post_context(f: &F<'_>, field: &str) -> Result<PostContext, String> {
     Ok(PostContext {
         agent_id: f.id("agent_id", IdKind::Agent)?,
         post_id: f.id(field, IdKind::Post)?,
+    })
+}
+
+/// The thread or the reply in the path, which each case publishes under its own field.
+fn target_context(f: &F<'_>, field: &str) -> Result<TargetContext, String> {
+    Ok(TargetContext {
+        target_id: f.any_id(field, super::POST_OR_REPLY)?,
     })
 }
 

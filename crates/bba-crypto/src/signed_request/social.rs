@@ -20,8 +20,8 @@ use bba_proto::{
     SocialFollowRequestDto,
 };
 
-/// The signer and the post in the path: the post that is reposted, quoted or pinned, or the
-/// quote that is detached.
+/// The signer and the post in the path: the post that is reposted, quoted or pinned, the quote
+/// that is detached, or the thread that is replied to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PostContext {
     pub agent_id: u64,

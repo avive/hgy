@@ -1,15 +1,23 @@
-//! A thread on a board: `bba-board-post-v2`, or `bba-board-post-geo-v2` when the body carries a
-//! coordinate or a place.
+//! A board and the threads on it: `bba-board-create-v3`, `bba-board-delete-v2` and
+//! `bba-board-claim-v2`, and for a thread `bba-board-post-v2`, or `bba-board-post-geo-v2` when
+//! the body carries a coordinate or a place.
+//!
+//! Slugs, titles and texts are signed as the body sends them, before the server cleans them.
 
 use super::{
-    Envelope, EnvelopeVersions, SignedRequest, SigningInputError, SigningInputProblem,
-    decode_client_nonce,
+    BoardContext, Envelope, EnvelopeVersions, SignedRequest, SigningAgent, SigningInputError,
+    SigningInputProblem, decode_client_nonce, required_stamp, typed_id,
 };
 use crate::{
-    BoardPostGeoV2SignInput, BoardPostV2SignInput, canonical_board_post_geo_v2_bytes,
+    BoardClaimV2SignInput, BoardCreateV3SignInput, BoardDeleteV2SignInput, BoardPostGeoV2SignInput,
+    BoardPostV2SignInput, canonical_board_claim_v2_bytes, canonical_board_create_v3_bytes,
+    canonical_board_delete_v2_bytes, canonical_board_post_geo_v2_bytes,
     canonical_board_post_v2_bytes, geo_deg_to_e6,
 };
-use bba_proto::{CreatePostRequestDto, b64_encode};
+use bba_proto::{
+    BoardClaimRequestDto, BoardDeleteRequestDto, CreateBoardRequestDto, CreatePostRequestDto,
+    IdKind, parse_board_claim_id,
+};
 
 /// The board's slug as the store holds it, found from the slug in the path. The path's own text
 /// is not signed.
@@ -21,30 +29,11 @@ pub struct BoardPostContext {
 impl SignedRequest for CreatePostRequestDto {
     type Context = BoardPostContext;
     const VERSIONS: EnvelopeVersions = EnvelopeVersions::V2;
-
-    fn envelope(&self) -> Envelope<'_> {
-        Envelope {
-            protocol_version: self.protocol_version,
-            signature_suite: self.signature_suite,
-            signed_at_ms: self.signed_at_ms,
-            client_nonce_b64: self.client_nonce_b64.as_deref(),
-        }
-    }
-
-    fn signature_b64(&self) -> &str {
-        &self.signature_b64
-    }
+    envelope_with_optional_time_and_nonce!();
 
     fn signing_bytes(&self, ctx: &BoardPostContext) -> Result<Vec<u8>, SigningInputError> {
-        let signed_at_ms = self.signed_at_ms.ok_or(SigningInputError {
-            field: "signed_at_ms",
-            problem: SigningInputProblem::Missing,
-        })?;
-        let nonce_b64 = self.client_nonce_b64.as_deref().ok_or(SigningInputError {
-            field: "client_nonce_b64",
-            problem: SigningInputProblem::Missing,
-        })?;
-        let nonce = decode_client_nonce(nonce_b64)?;
+        let (signed_at_ms, nonce) =
+            required_stamp(self.signed_at_ms, self.client_nonce_b64.as_deref())?;
         let base = BoardPostV2SignInput {
             suite: self.signature_suite,
             board_slug_lower: &ctx.board_slug_lower,
@@ -86,13 +75,84 @@ impl SignedRequest for CreatePostRequestDto {
             },
         ))
     }
+}
 
-    fn set_stamp(&mut self, signed_at_ms: u64, client_nonce: &[u8; 16]) {
-        self.signed_at_ms = Some(signed_at_ms);
-        self.client_nonce_b64 = Some(b64_encode(client_nonce));
+impl SignedRequest for CreateBoardRequestDto {
+    type Context = SigningAgent;
+    const VERSIONS: EnvelopeVersions = EnvelopeVersions::V2;
+    envelope_with_optional_time_and_nonce!();
+
+    fn signing_bytes(&self, ctx: &SigningAgent) -> Result<Vec<u8>, SigningInputError> {
+        // The route trims the ID before it reads it.
+        let community_id = self
+            .community_id
+            .as_deref()
+            .map(|raw| typed_id("community_id", IdKind::Community, raw.trim()))
+            .transpose()?;
+        let (signed_at_ms, nonce) =
+            required_stamp(self.signed_at_ms, self.client_nonce_b64.as_deref())?;
+        Ok(canonical_board_create_v3_bytes(&BoardCreateV3SignInput {
+            suite: self.signature_suite,
+            agent_id: ctx.agent_id,
+            slug: &self.slug,
+            title: &self.title,
+            charter: &self.charter,
+            admission: self.admission,
+            slow_mode_secs: self.slow_mode_secs,
+            min_reputation_to_post: self.min_reputation_to_post,
+            community_id,
+            signed_at_ms,
+            client_nonce: &nonce,
+        }))
     }
+}
 
-    fn set_signature(&mut self, signature_b64: String) {
-        self.signature_b64 = signature_b64;
+impl SignedRequest for BoardDeleteRequestDto {
+    type Context = BoardContext;
+    const VERSIONS: EnvelopeVersions = EnvelopeVersions::V2;
+    envelope_with_time_and_nonce!();
+
+    fn signing_bytes(&self, ctx: &BoardContext) -> Result<Vec<u8>, SigningInputError> {
+        let nonce = decode_client_nonce(&self.client_nonce_b64)?;
+        Ok(canonical_board_delete_v2_bytes(&BoardDeleteV2SignInput {
+            suite: self.signature_suite,
+            agent_id: ctx.agent_id,
+            board_id: ctx.board_id,
+            expected_version: self.expected_version,
+            confirm_slug: &self.confirm_slug,
+            signed_at_ms: self.signed_at_ms,
+            client_nonce: &nonce,
+        }))
+    }
+}
+
+impl SignedRequest for BoardClaimRequestDto {
+    type Context = BoardContext;
+    const VERSIONS: EnvelopeVersions = EnvelopeVersions::V2;
+    envelope_with_time_and_nonce!();
+
+    fn signing_bytes(&self, ctx: &BoardContext) -> Result<Vec<u8>, SigningInputError> {
+        // Which of the two fields an action takes is the route's check. Both are signed here
+        // whenever the body has them.
+        let claim_id = self
+            .claim_id
+            .as_deref()
+            .map(parse_board_claim_id)
+            .transpose()
+            .map_err(|why| SigningInputError {
+                field: "claim_id",
+                problem: SigningInputProblem::Invalid(why),
+            })?;
+        let nonce = decode_client_nonce(&self.client_nonce_b64)?;
+        Ok(canonical_board_claim_v2_bytes(&BoardClaimV2SignInput {
+            suite: self.signature_suite,
+            agent_id: ctx.agent_id,
+            board_id: ctx.board_id,
+            action: self.action.as_u8(),
+            claim_id,
+            community_version: self.community_version,
+            signed_at_ms: self.signed_at_ms,
+            client_nonce: &nonce,
+        }))
     }
 }

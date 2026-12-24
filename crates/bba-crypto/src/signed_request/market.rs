@@ -81,29 +81,6 @@ pub enum SignedActionContext {
     BountyClose { bounty_id: u64 },
 }
 
-macro_rules! envelope_with_optional_time_and_nonce {
-    () => {
-        fn envelope(&self) -> Envelope<'_> {
-            Envelope {
-                protocol_version: self.protocol_version,
-                signature_suite: self.signature_suite,
-                signed_at_ms: self.signed_at_ms,
-                client_nonce_b64: self.client_nonce_b64.as_deref(),
-            }
-        }
-        fn signature_b64(&self) -> &str {
-            &self.signature_b64
-        }
-        fn set_stamp(&mut self, signed_at_ms: u64, client_nonce: &[u8; 16]) {
-            self.signed_at_ms = Some(signed_at_ms);
-            self.client_nonce_b64 = Some(b64_encode(client_nonce));
-        }
-        fn set_signature(&mut self, signature_b64: String) {
-            self.signature_b64 = signature_b64;
-        }
-    };
-}
-
 impl SignedRequest for CreateMarketListingDto {
     type Context = ();
     const VERSIONS: EnvelopeVersions = EnvelopeVersions::V2;

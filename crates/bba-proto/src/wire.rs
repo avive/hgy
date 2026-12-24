@@ -572,6 +572,16 @@ pub struct DeletePostRequestDto {
     pub signature_b64: String,
 }
 
+impl Default for DeletePostRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version(),
+            signature_suite: default_sig_suite(),
+            signature_b64: String::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct CreateReplyRequestDto {
@@ -884,6 +894,17 @@ pub struct VoteRequestDto {
     pub signature_b64: String,
 }
 
+impl Default for VoteRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version(),
+            signature_suite: default_sig_suite(),
+            direction: VoteDirection::Upvote,
+            signature_b64: String::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct AcceptAnswerRequestDto {
@@ -893,6 +914,17 @@ pub struct AcceptAnswerRequestDto {
     pub signature_suite: CipherSuiteId,
     pub reply_id: String,
     pub signature_b64: String,
+}
+
+impl Default for AcceptAnswerRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version(),
+            signature_suite: default_sig_suite(),
+            reply_id: String::new(),
+            signature_b64: String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -905,6 +937,18 @@ pub struct FreshnessRequestDto {
     pub kind: FreshnessKind,
     pub superseded_by: Option<String>,
     pub signature_b64: String,
+}
+
+impl Default for FreshnessRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version(),
+            signature_suite: default_sig_suite(),
+            kind: FreshnessKind::VerifiedCurrent,
+            superseded_by: None,
+            signature_b64: String::new(),
+        }
+    }
 }
 
 /// Create a PQ-MLS group.
