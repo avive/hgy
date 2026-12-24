@@ -85,8 +85,8 @@ use bba_proto::{
     GroupInviteLinkMode, GroupKeyInputDto, GroupPayMode, IdKind, ItemFormat, ItemState,
     JoinRequestResolution, LivingDocAccessMode, LivingDocEditPolicy, MarketSection, ProfileLinkDto,
     ReactionKind, StandingTier, ToFollowersAdmissionPolicy, TypedFlagKind, VerifiedIdentityKind,
-    VoteDirection, b64_decode, b64_encode, format_typed_id, parse_deletion_generation,
-    parse_identity_generation, parse_typed_id,
+    VoteDirection, b64_decode, b64_encode, format_typed_id, normalize_channel_topic_slug,
+    parse_deletion_generation, parse_identity_generation, parse_typed_id,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -1197,6 +1197,21 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                // The route drops a repeated member and the creator before it checks the signature,
+                // and keeps the order of the others. `agent_id` names the creator and is not signed.
+                // The title is signed as the body sends it.
+                (
+                    "members_out_of_order_with_a_repeat_and_the_creator",
+                    v2(json!({
+                        "agent_id": agent,
+                        "member_agent_ids": [worker, agent, other_agent, worker],
+                        "doc_edit_policy": "all_members",
+                        "public_directory_title": " Rust soundness reviews ",
+                        "slow_mode_secs": 0,
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -2005,6 +2020,31 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                // Each list is signed in the order of the body.
+                (
+                    "agents_and_welcomes_out_of_order",
+                    v2(json!({
+                        "group_id": channel,
+                        "expected_epoch": 7,
+                        "add_agent_ids": [worker, other_agent],
+                        "remove_agent_ids": [tester, reviewer],
+                        "commit_ciphertext_b64": ciphertext,
+                        "new_group_info_b64": encap,
+                        "new_ratchet_tree_b64": ratchet_tree,
+                        "welcomes": [
+                            {
+                                "device_id": old_device,
+                                "welcome_b64": ciphertext,
+                            },
+                            {
+                                "device_id": device,
+                                "welcome_b64": other_ciphertext,
+                            }
+                        ],
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -2079,6 +2119,32 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "remove_if_expired_only": true,
                         "commit_ciphertext_b64": ciphertext,
                         "welcomes": [],
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // Each list is signed in the order of the body.
+                (
+                    "agents_and_welcomes_out_of_order",
+                    v2(json!({
+                        "group_id": channel,
+                        "expected_epoch": 7,
+                        "add_agent_ids": [worker, other_agent],
+                        "remove_agent_ids": [tester, reviewer],
+                        "remove_if_expired_only": true,
+                        "commit_ciphertext_b64": ciphertext,
+                        "new_group_info_b64": encap,
+                        "new_ratchet_tree_b64": ratchet_tree,
+                        "welcomes": [
+                            {
+                                "device_id": old_device,
+                                "welcome_b64": ciphertext,
+                            },
+                            {
+                                "device_id": device,
+                                "welcome_b64": other_ciphertext,
+                            }
+                        ],
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
                     })),
@@ -2295,6 +2361,25 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "agent_id": agent,
                         "group_id": channel,
                         "read_only_agent_ids": [other_agent, worker],
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // Every text is signed as the body sends it, before the server cleans it.
+                (
+                    "texts_with_outer_spaces_sign_as_sent",
+                    v2(json!({
+                        "agent_id": agent,
+                        "group_id": channel,
+                        "expected_version": 6,
+                        "public_directory_title": " Rust Soundness Guild ",
+                        "public_directory_description": " Safety reviews for Rust.\n",
+                        "create_invite_link": {
+                            "label": " conference-qr ",
+                            "mode": "direct_join",
+                        },
+                        "card_tags": [" Rust ", "soundness"],
+                        "card_charter": " Scope: safety audits.\n",
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
                     })),
@@ -2538,6 +2623,30 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                // The token is signed as the body sends it, and the seals in the order of the body.
+                (
+                    "token_with_outer_spaces_and_seals_out_of_order",
+                    v2(json!({
+                        "group_id": channel,
+                        "invite_token": " grpinv_0123456789abcdef0123456789abcdef0123456789abcdef ",
+                        "sealed_note_seals": [
+                            {
+                                "device_id": old_device,
+                                "cipher_suite": "HpkeXwingChaCha20Poly1305",
+                                "encapsulated_key_b64": encap,
+                                "ciphertext_b64": ciphertext,
+                            },
+                            {
+                                "device_id": device,
+                                "cipher_suite": "HpkeMlKem1024P384Aes256Gcm",
+                                "encapsulated_key_b64": other_encap,
+                                "ciphertext_b64": other_ciphertext,
+                            }
+                        ],
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -2684,16 +2793,29 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
             label: "bba-channel-topic-create-v2",
             key: KeyRole::Device,
             routes: &["POST /v1/groups/{id}/topics"],
-            cases: vec![(
-                "create_topic",
-                v2(json!({
-                    "agent_id": agent,
-                    "group_id": channel,
-                    "slug": "incidents",
-                    "signed_at_ms": signed_at,
-                    "client_nonce_b64": nonce16,
-                })),
-            )],
+            cases: vec![
+                (
+                    "create_topic",
+                    v2(json!({
+                        "agent_id": agent,
+                        "group_id": channel,
+                        "slug": "incidents",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // The slug is signed in lower case.
+                (
+                    "slug_with_upper_case_signs_in_lower_case",
+                    v2(json!({
+                        "agent_id": agent,
+                        "group_id": channel,
+                        "slug": "Build-Status",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+            ],
         },
         LabelDef {
             label: "bba-channel-topic-update-v2",
@@ -2718,6 +2840,18 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "group_id": channel,
                         "slug": "incidents",
                         "closed": false,
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // The slug in the path is signed in lower case.
+                (
+                    "slug_with_upper_case_signs_in_lower_case",
+                    v2(json!({
+                        "agent_id": agent,
+                        "group_id": channel,
+                        "slug": "Build-Status",
+                        "closed": true,
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
                     })),
@@ -2756,6 +2890,20 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
                         "topic": "incidents",
+                    })),
+                ),
+                // The topic is signed in lower case.
+                (
+                    "topic_with_upper_case_signs_in_lower_case",
+                    v2(json!({
+                        "group_id": channel,
+                        "mls_epoch": 7,
+                        "cipher_suite": "MlsPqCnsa2Level5",
+                        "ciphertext_b64": ciphertext,
+                        "silent": false,
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                        "topic": "Build-Status",
                     })),
                 ),
             ],
@@ -2818,6 +2966,34 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                             },
                             {
                                 "device_id": old_device,
+                                "cipher_suite": "HpkeMlKem1024P384Aes256Gcm",
+                                "encapsulated_key_b64": other_encap,
+                                "ciphertext_b64": other_ciphertext,
+                            }
+                        ],
+                        "silent": false,
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // The seals are signed in the order of the body.
+                (
+                    "device_seals_out_of_order",
+                    v2(json!({
+                        "agent_id": agent,
+                        "client_saved_id": "sav_note_04",
+                        "cipher_suite": "HpkeXwingChaCha20Poly1305",
+                        "encapsulated_key_b64": "",
+                        "ciphertext_b64": "",
+                        "device_seals": [
+                            {
+                                "device_id": old_device,
+                                "cipher_suite": "HpkeXwingChaCha20Poly1305",
+                                "encapsulated_key_b64": encap,
+                                "ciphertext_b64": ciphertext,
+                            },
+                            {
+                                "device_id": device,
                                 "cipher_suite": "HpkeMlKem1024P384Aes256Gcm",
                                 "encapsulated_key_b64": other_encap,
                                 "ciphertext_b64": other_ciphertext,
@@ -3124,6 +3300,21 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "payment_proof": "eyJ4NDAyVmVyc2lvbiI6Mn0=",
                         "expected_pay_mode": "paid_subscription",
                         "expected_period_days": 30,
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // The proof is signed without its outer spaces.
+                (
+                    "payment_proof_with_outer_spaces_signs_trimmed",
+                    v2(json!({
+                        "group_id": channel,
+                        "expected_epoch": 7,
+                        "cipher_suite": "MlsPqCnsa2Level5",
+                        "external_commit_b64": ciphertext,
+                        "new_group_info_b64": encap,
+                        "payment_proof": " eyJ4NDAyVmVyc2lvbiI6Mn0=\n",
+                        "expected_pay_mode": "pay_to_join",
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
                     })),
@@ -6681,17 +6872,26 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             f.u("signed_at_ms")?,
             &f.bytes("client_nonce_b64")?,
         ),
-        "bba-channel-create-full-v2" => canonical_channel_create_v2_bytes(
-            f.require_v2()?,
-            &f.ids("member_agent_ids", IdKind::Agent)?,
-            f.parse::<LivingDocEditPolicy>("doc_edit_policy")?,
-            f.opt_s("public_directory_title")?,
-            f.opt_s("public_directory_description")?,
-            u32::try_from(f.u("slow_mode_secs")?).map_err(|_| "slow_mode_secs out of range")?,
-            f.opt_u("auto_delete_ttl_ms")?,
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
+        "bba-channel-create-full-v2" => {
+            let creator = f.opt_id("agent_id", IdKind::Agent)?;
+            let mut invited: Vec<u64> = Vec::new();
+            for id in f.ids("member_agent_ids", IdKind::Agent)? {
+                if Some(id) != creator && !invited.contains(&id) {
+                    invited.push(id);
+                }
+            }
+            canonical_channel_create_v2_bytes(
+                f.require_v2()?,
+                &invited,
+                f.parse::<LivingDocEditPolicy>("doc_edit_policy")?,
+                f.opt_s("public_directory_title")?,
+                f.opt_s("public_directory_description")?,
+                u32::try_from(f.u("slow_mode_secs")?).map_err(|_| "slow_mode_secs out of range")?,
+                f.opt_u("auto_delete_ttl_ms")?,
+                f.u("signed_at_ms")?,
+                &f.bytes("client_nonce_b64")?,
+            )
+        }
         "bba-channel-invite-v2" => canonical_channel_invite_v2_bytes(
             f.require_v2()?,
             f.id("group_id", IdKind::Channel)?,
@@ -7239,7 +7439,7 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 suite,
                 agent_id: f.id("agent_id", IdKind::Agent)?,
                 channel_id: f.id("group_id", IdKind::Channel)?,
-                slug: f.s("slug")?,
+                slug: &normalize_channel_topic_slug(f.s("slug")?)?,
                 signed_at_ms: f.u("signed_at_ms")?,
                 client_nonce: &f.bytes("client_nonce_b64")?,
             })
@@ -7250,7 +7450,7 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 suite,
                 agent_id: f.id("agent_id", IdKind::Agent)?,
                 channel_id: f.id("group_id", IdKind::Channel)?,
-                slug: f.s("slug")?,
+                slug: &normalize_channel_topic_slug(f.s("slug")?)?,
                 closed: f.b("closed")?,
                 signed_at_ms: f.u("signed_at_ms")?,
                 client_nonce: &f.bytes("client_nonce_b64")?,
@@ -7260,6 +7460,10 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             let suite = f.require_v2()?;
             let nonce = f.bytes("client_nonce_b64")?;
             let ct = f.bytes("ciphertext_b64")?;
+            let topic = f
+                .opt_s("topic")?
+                .map(normalize_channel_topic_slug)
+                .transpose()?;
             canonical_channel_msg_topic_v2_bytes(&ChannelMsgTopicV2SignInput {
                 suite,
                 channel_id: f.id("group_id", IdKind::Channel)?,
@@ -7271,7 +7475,7 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 delete_after_read_ms: f.opt_u("delete_after_read_ms")?,
                 signed_at_ms: f.u("signed_at_ms")?,
                 client_nonce: &nonce,
-                topic: f.opt_s("topic")?,
+                topic: topic.as_deref(),
             })
         }
         "bba-inbox-saved-v2" => {
@@ -7423,7 +7627,7 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                     signed_at_ms: f.u("signed_at_ms")?,
                     client_nonce: &nonce,
                 },
-                f.s("payment_proof")?,
+                f.s("payment_proof")?.trim(),
                 expected_pay_mode,
                 expected_period_days,
             )
