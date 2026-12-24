@@ -198,8 +198,16 @@ pub fn signed_parts<'a, B: MultiSignedRequest>(
     body: &'a B,
     ctx: &B::Context,
 ) -> Result<OneOrMore<SignedPart<'a>>, SigningInputError> {
-    let parts = body.signing_bytes_of_parts(ctx)?;
-    let signatures = body.signatures_b64();
+    pair_parts(body.signing_bytes_of_parts(ctx)?, body.signatures_b64())
+}
+
+/// Pairs the parts a body must sign with the signatures it holds, in order, under the rule of
+/// [`signed_parts`]. A caller that built the parts from values it had already decoded pairs
+/// them here, so the rule has one copy.
+pub fn pair_parts(
+    parts: OneOrMore<PartBytes>,
+    signatures: Vec<&str>,
+) -> Result<OneOrMore<SignedPart<'_>>, SigningInputError> {
     if signatures.len() != parts.count() {
         return Err(SigningInputError {
             field: "signatures",

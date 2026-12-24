@@ -26,22 +26,22 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
     let signature = json!({ "signature_b64": "" });
     let bytes = match label {
         "bba-list-create-v2" => {
-            single::<CreateNamedListRequestDto>(f.0, &signature, &signing_agent(f)?)?
+            single::<CreateNamedListRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
         }
         "bba-list-update-v2" => {
-            single::<UpdateNamedListRequestDto>(f.0, &signature, &list_context(f)?)?
+            single::<UpdateNamedListRequestDto>(f.0, &signature, &list_context(f)?, label)?
         }
         "bba-list-delete-v2" => {
-            single::<DeleteNamedListRequestDto>(f.0, &signature, &list_context(f)?)?
+            single::<DeleteNamedListRequestDto>(f.0, &signature, &list_context(f)?, label)?
         }
         "bba-folder-create-v2" => {
-            single::<CreateShareableFolderRequestDto>(f.0, &signature, &signing_agent(f)?)?
+            single::<CreateShareableFolderRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
         }
         "bba-folder-update-v2" => {
-            single::<UpdateShareableFolderRequestDto>(f.0, &signature, &folder_context(f)?)?
+            single::<UpdateShareableFolderRequestDto>(f.0, &signature, &folder_context(f)?, label)?
         }
         "bba-folder-delete-v2" => {
-            single::<DeleteShareableFolderRequestDto>(f.0, &signature, &folder_context(f)?)?
+            single::<DeleteShareableFolderRequestDto>(f.0, &signature, &folder_context(f)?, label)?
         }
         // One body, two labels: the mapping takes the geo label when the fields carry a
         // coordinate or a place.
@@ -51,6 +51,7 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
             &BoardPostContext {
                 board_slug_lower: f.s("board_slug")?.to_string(),
             },
+            label,
         )?,
         "bba-bounty-v1" if f.s("action")? == "edit" => single::<EditBountyDto>(
             f.0,
@@ -58,6 +59,7 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
             &BountyContext {
                 bounty_id: f.id("bounty_id", IdKind::Bounty)?,
             },
+            label,
         )?,
         "bba-device-bootstrap-v1" => {
             // The published field is the cleaned address. The body's field is `email`, and the
@@ -70,6 +72,7 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
                 &fields,
                 &json!({ "root_pubkey_b64": "", "root_device_cert_signature_b64": "" }),
                 &(),
+                label,
             )?
         }
         "bba-mls-commit-ext-v2" | "bba-mls-commit-expiry-cleanup-v2" => {
@@ -130,15 +133,33 @@ fn check_version(fields: &Value, accepted: bba_crypto::EnvelopeVersions) -> Resu
     }
 }
 
-/// The bytes of a body with one signature.
+/// Every layout starts with its label and a zero byte. Bytes that start with anything else were
+/// built under another label than the one the case is published under.
+fn check_label(bytes: &[u8], label: &str) -> Result<(), String> {
+    let starts_with_label = bytes
+        .strip_prefix(label.as_bytes())
+        .is_some_and(|rest| rest.first() == Some(&0));
+    if starts_with_label {
+        Ok(())
+    } else {
+        Err(format!(
+            "these fields sign under another label than `{label}`"
+        ))
+    }
+}
+
+/// The bytes of a body with one signature, which must be the bytes of `label`.
 fn single<B: SignedRequest + DeserializeOwned>(
     fields: &Value,
     unsigned: &Value,
     ctx: &B::Context,
+    label: &str,
 ) -> Result<Vec<u8>, String> {
     check_version(fields, B::VERSIONS)?;
     let body: B = read_body(fields, unsigned)?;
-    body.signing_bytes(ctx).map_err(|e| e.to_string())
+    let bytes = body.signing_bytes(ctx).map_err(|e| e.to_string())?;
+    check_label(&bytes, label)?;
+    Ok(bytes)
 }
 
 /// The bytes that a body with several signatures signs under `label`.
@@ -153,9 +174,11 @@ fn part<B: MultiSignedRequest + DeserializeOwned>(
     let parts = body
         .signing_bytes_of_parts(ctx)
         .map_err(|e| e.to_string())?;
-    parts
+    let bytes = parts
         .iter()
         .find(|p| p.label == label)
         .map(|p| p.bytes.clone())
-        .ok_or_else(|| format!("these fields sign under another label than `{label}`"))
+        .ok_or_else(|| format!("these fields sign under another label than `{label}`"))?;
+    check_label(&bytes, label)?;
+    Ok(bytes)
 }

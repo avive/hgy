@@ -27,17 +27,16 @@ use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
     keystore_err, next_str, parse_arg_err, parse_read_mode, require_passphrase,
+    sign_request_with_device,
 };
 use bba_crypto::{
-    EncryptedListMetaSignInput, ListCreateV2SignInput, ListUpdateV2SignInput,
-    canonical_list_create_v2_bytes, canonical_list_delete_v2_bytes, canonical_list_update_v2_bytes,
-    open_private_list_meta, random_bytes, seal_private_list_meta,
+    ListContext, SigningAgent, open_private_list_meta, random_bytes, seal_private_list_meta,
 };
 use bba_proto::{
-    CipherSuiteId, CreateNamedListRequestDto, DeleteNamedListRequestDto,
-    DeleteNamedListResponseDto, EncryptedListMetaDto, ErrorCode, IdKind, ListVisibility,
-    NamedListDirectoryResponseDto, NamedListViewDto, UpdateNamedListRequestDto,
-    WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id, parse_typed_id,
+    CreateNamedListRequestDto, DeleteNamedListRequestDto, DeleteNamedListResponseDto,
+    EncryptedListMetaDto, ErrorCode, IdKind, ListVisibility, NamedListDirectoryResponseDto,
+    NamedListViewDto, UpdateNamedListRequestDto, b64_decode, b64_encode, format_typed_id,
+    parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text_for_read, scan_local_prompt_injection};
 use lexopt::prelude::*;
@@ -52,15 +51,11 @@ struct PrivateListMetaPlaintext {
     description: Option<String>,
 }
 
-pub(super) fn now_unix_ms() -> u64 {
+fn now_unix_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
-}
-
-pub(super) fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
-    random_bytes::<16>().map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
 }
 
 fn fresh_client_meta_id() -> Result<String, CliError> {
@@ -96,7 +91,7 @@ fn seal_private_meta_for_device(
     ks: &LocalKeystoreState,
     title: String,
     description: Option<String>,
-) -> Result<(EncryptedListMetaDto, Vec<u8>, Vec<u8>), CliError> {
+) -> Result<EncryptedListMetaDto, CliError> {
     let client_meta_id = fresh_client_meta_id()?;
     let payload = PrivateListMetaPlaintext { title, description };
     let plain = serde_json::to_vec(&payload)
@@ -114,13 +109,12 @@ fn seal_private_meta_for_device(
             format!("seal private list meta: {e}"),
         )
     })?;
-    let dto = EncryptedListMetaDto {
+    Ok(EncryptedListMetaDto {
         client_meta_id,
         cipher_suite: ks.device.hpke_suite,
         encapsulated_key_b64: b64_encode(&encap),
         ciphertext_b64: b64_encode(&ct),
-    };
-    Ok((dto, encap, ct))
+    })
 }
 
 fn try_decrypt_private_meta(
@@ -377,63 +371,35 @@ async fn cmd_list_create(
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
     let client = BbaHttpClient::from_opts(opts);
-    let mut member_raw_ids = Vec::with_capacity(raw_members.len());
     let mut member_wire_ids = Vec::with_capacity(raw_members.len());
     for m in &raw_members {
-        let (raw_id, canonical) = resolve_target_agent_id(&client, m).await?;
-        member_raw_ids.push(raw_id);
+        let (_, canonical) = resolve_target_agent_id(&client, m).await?;
         member_wire_ids.push(canonical);
     }
 
-    let (wire_title, wire_desc, encrypted_meta, enc_bytes) = match visibility {
-        ListVisibility::Public => (Some(title), description, None, None),
+    let (wire_title, wire_desc, encrypted_meta) = match visibility {
+        ListVisibility::Public => (Some(title), description, None),
         ListVisibility::Private => {
-            let (dto, encap, ct) =
-                seal_private_meta_for_device(&caller_id_str, &ks, title, description)?;
-            (None, None, Some(dto), Some((encap, ct)))
+            let dto = seal_private_meta_for_device(&caller_id_str, &ks, title, description)?;
+            (None, None, Some(dto))
         }
     };
-    let enc_sign = encrypted_meta
-        .as_ref()
-        .zip(enc_bytes.as_ref())
-        .map(|(dto, (encap, ct))| EncryptedListMetaSignInput {
-            client_meta_id: &dto.client_meta_id,
-            cipher_suite: dto.cipher_suite,
-            encapsulated_key: encap,
-            ciphertext: ct,
-        });
 
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_list_create_v2_bytes(&ListCreateV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: caller_raw,
-        visibility,
-        title: wire_title.as_deref(),
-        description: wire_desc.as_deref(),
-        encrypted_meta: enc_sign.as_ref(),
-        member_agent_ids: &member_raw_ids,
-        signed_at_ms,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = CreateNamedListRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = CreateNamedListRequestDto {
         visibility,
         title: wire_title,
         description: wire_desc,
         encrypted_meta,
         member_agent_ids: member_wire_ids,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &SigningAgent {
+            agent_id: caller_raw,
+        },
+    )?;
     let resp: NamedListViewDto = client
         .authed_post_json("/v1/social/lists", &req, &mut ks, &opts.keystore_path, pass)
         .await?;
@@ -729,24 +695,20 @@ async fn cmd_list_update(
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
     let client = BbaHttpClient::from_opts(opts);
-    let mut add_raw = Vec::with_capacity(raw_add.len());
     let mut add_wire = Vec::with_capacity(raw_add.len());
     for m in &raw_add {
-        let (id, canon) = resolve_target_agent_id(&client, m).await?;
-        add_raw.push(id);
+        let (_, canon) = resolve_target_agent_id(&client, m).await?;
         add_wire.push(canon);
     }
-    let mut remove_raw = Vec::with_capacity(raw_remove.len());
     let mut remove_wire = Vec::with_capacity(raw_remove.len());
     for m in &raw_remove {
-        let (id, canon) = resolve_target_agent_id(&client, m).await?;
-        remove_raw.push(id);
+        let (_, canon) = resolve_target_agent_id(&client, m).await?;
         remove_wire.push(canon);
     }
 
     // When mutating title or description, inspect visibility first so private list metadata stays
     // strictly client-side PQ-HPKE encrypted (zero plaintext sent to the server).
-    let (wire_title, wire_desc, wire_clear_desc, encrypted_meta, enc_bytes) = if title.is_some()
+    let (wire_title, wire_desc, wire_clear_desc, encrypted_meta) = if title.is_some()
         || description.is_some()
         || clear_description
     {
@@ -759,7 +721,7 @@ async fn cmd_list_update(
             )
             .await?;
         match current.visibility {
-            ListVisibility::Public => (title, description, clear_description, None, None),
+            ListVisibility::Public => (title, description, clear_description, None),
             ListVisibility::Private => {
                 let needs_existing_title = title.is_none();
                 let needs_existing_desc = description.is_none() && !clear_description;
@@ -795,59 +757,31 @@ async fn cmd_list_update(
                     let next_desc = if clear_description { None } else { description };
                     (next_title, next_desc)
                 };
-                let (dto, encap, ct) =
-                    seal_private_meta_for_device(&caller_id_str, &ks, next_title, next_desc)?;
-                (None, None, false, Some(dto), Some((encap, ct)))
+                let dto = seal_private_meta_for_device(&caller_id_str, &ks, next_title, next_desc)?;
+                (None, None, false, Some(dto))
             }
         }
     } else {
-        (None, None, false, None, None)
+        (None, None, false, None)
     };
 
-    let enc_sign = encrypted_meta
-        .as_ref()
-        .zip(enc_bytes.as_ref())
-        .map(|(dto, (encap, ct))| EncryptedListMetaSignInput {
-            client_meta_id: &dto.client_meta_id,
-            cipher_suite: dto.cipher_suite,
-            encapsulated_key: encap,
-            ciphertext: ct,
-        });
-
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_list_update_v2_bytes(&ListUpdateV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: caller_raw,
-        list_id: list_raw,
-        title: wire_title.as_deref(),
-        description: wire_desc.as_deref(),
-        clear_description: wire_clear_desc,
-        encrypted_meta: enc_sign.as_ref(),
-        add_member_agent_ids: &add_raw,
-        remove_member_agent_ids: &remove_raw,
-        signed_at_ms,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = UpdateNamedListRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = UpdateNamedListRequestDto {
         title: wire_title,
         description: wire_desc,
         clear_description: wire_clear_desc,
         encrypted_meta,
         add_member_agent_ids: add_wire,
         remove_member_agent_ids: remove_wire,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &ListContext {
+            agent_id: caller_raw,
+            list_id: list_raw,
+        },
+    )?;
     let resp: NamedListViewDto = client
         .authed_patch_json(
             &format!("/v1/lists/{}", percent_encode(&list_canonical)),
@@ -901,28 +835,15 @@ async fn cmd_list_delete(
     let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_list_delete_v2_bytes(
-        CipherSuiteId::MlDsa87,
-        caller_raw,
-        list_raw,
-        signed_at_ms,
-        &nonce,
-    );
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = DeleteNamedListRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
-    };
+    let mut req = DeleteNamedListRequestDto::default();
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &ListContext {
+            agent_id: caller_raw,
+            list_id: list_raw,
+        },
+    )?;
     let client = BbaHttpClient::from_opts(opts);
     let resp: DeleteNamedListResponseDto = client
         .authed_post_json(

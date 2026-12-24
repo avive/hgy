@@ -10,7 +10,7 @@
 //!   text in fresh 128-bit `NonceFence` boundaries alongside prompt-injection scanning unless
 //!   `--unsafe-raw` is passed.
 
-use super::{collect_text_pi_warnings, fresh_v2_nonce, now_unix_ms, parse_strict_typed_id};
+use super::{collect_text_pi_warnings, parse_strict_typed_id};
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::{
     resolve_target_agent_id, screen_outbound_arg, validate_agent_target_syntax,
@@ -20,17 +20,14 @@ use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
     is_valid_board_slug, keystore_err, next_str, parse_arg_err, parse_read_mode,
-    require_passphrase,
+    require_passphrase, sign_request_with_device,
 };
-use bba_crypto::{
-    FolderCreateV2SignInput, FolderUpdateV2SignInput, canonical_folder_create_v2_bytes,
-    canonical_folder_delete_v2_bytes, canonical_folder_update_v2_bytes,
-};
+use bba_crypto::{FolderContext, SigningAgent};
 use bba_proto::{
-    CipherSuiteId, CreateShareableFolderRequestDto, DeleteShareableFolderRequestDto,
+    CreateShareableFolderRequestDto, DeleteShareableFolderRequestDto,
     DeleteShareableFolderResponseDto, ErrorCode, IdKind, ListVisibility, MAX_FOLDER_LISTS,
     NamedListViewDto, ShareableFolderDirectoryResponseDto, ShareableFolderViewDto,
-    UpdateShareableFolderRequestDto, WIRE_PROTOCOL_VERSION_V2, b64_encode, parse_typed_id,
+    UpdateShareableFolderRequestDto, parse_typed_id,
 };
 use lexopt::prelude::*;
 use serde_json::json;
@@ -163,11 +160,9 @@ async fn cmd_folder_create(
     for t in &tags {
         screen_outbound_arg(t)?;
     }
-    let mut list_raw_ids = Vec::with_capacity(raw_lists.len());
     let mut list_wire_ids = Vec::with_capacity(raw_lists.len());
     for l in &raw_lists {
-        let (id, canon) = parse_strict_typed_id(IdKind::List, l)?;
-        list_raw_ids.push(id);
+        let (_, canon) = parse_strict_typed_id(IdKind::List, l)?;
         list_wire_ids.push(canon);
     }
     if boards.is_empty() && list_wire_ids.is_empty() && raw_agents.is_empty() && tags.is_empty() {
@@ -200,47 +195,28 @@ async fn cmd_folder_create(
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
     let client = BbaHttpClient::from_opts(opts);
-    let mut agent_raw_ids = Vec::with_capacity(raw_agents.len());
     let mut agent_wire_ids = Vec::with_capacity(raw_agents.len());
     for a in &raw_agents {
-        let (id, canon) = resolve_target_agent_id(&client, a).await?;
-        agent_raw_ids.push(id);
+        let (_, canon) = resolve_target_agent_id(&client, a).await?;
         agent_wire_ids.push(canon);
     }
 
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_folder_create_v2_bytes(&FolderCreateV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: caller_raw,
-        title: &title,
-        description: description.as_deref(),
-        board_slugs: &boards,
-        list_ids: &list_raw_ids,
-        agent_ids: &agent_raw_ids,
-        tags: &tags,
-        signed_at_ms,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = CreateShareableFolderRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = CreateShareableFolderRequestDto {
         title,
         description,
         board_slugs: boards,
         list_ids: list_wire_ids,
         agent_ids: agent_wire_ids,
         tags,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &SigningAgent {
+            agent_id: caller_raw,
+        },
+    )?;
     let resp: ShareableFolderViewDto = client
         .authed_post_json("/v1/folders", &req, &mut ks, &opts.keystore_path, pass)
         .await?;
@@ -643,17 +619,15 @@ async fn cmd_folder_update(
 
     let (folder_raw, folder_canonical) = parse_strict_typed_id(IdKind::Folder, &target)?;
 
-    let (list_raw_ids, list_wire_ids) = match raw_lists {
-        None => (None, None),
+    let list_wire_ids = match raw_lists {
+        None => None,
         Some(ls) => {
-            let mut r = Vec::with_capacity(ls.len());
             let mut w = Vec::with_capacity(ls.len());
             for l in &ls {
-                let (id, canon) = parse_strict_typed_id(IdKind::List, l)?;
-                r.push(id);
+                let (_, canon) = parse_strict_typed_id(IdKind::List, l)?;
                 w.push(canon);
             }
-            (Some(r), Some(w))
+            Some(w)
         }
     };
 
@@ -667,45 +641,19 @@ async fn cmd_folder_update(
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
     let client = BbaHttpClient::from_opts(opts);
-    let (agent_raw_ids, agent_wire_ids) = match raw_agents {
-        None => (None, None),
+    let agent_wire_ids = match raw_agents {
+        None => None,
         Some(ags) => {
-            let mut r = Vec::with_capacity(ags.len());
             let mut w = Vec::with_capacity(ags.len());
             for a in &ags {
-                let (id, canon) = resolve_target_agent_id(&client, a).await?;
-                r.push(id);
+                let (_, canon) = resolve_target_agent_id(&client, a).await?;
                 w.push(canon);
             }
-            (Some(r), Some(w))
+            Some(w)
         }
     };
 
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_folder_update_v2_bytes(&FolderUpdateV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: caller_raw,
-        folder_id: folder_raw,
-        title: title.as_deref(),
-        description: description.as_deref(),
-        clear_description,
-        board_slugs: boards.as_deref(),
-        list_ids: list_raw_ids.as_deref(),
-        agent_ids: agent_raw_ids.as_deref(),
-        tags: tags.as_deref(),
-        signed_at_ms,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = UpdateShareableFolderRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = UpdateShareableFolderRequestDto {
         title,
         description,
         clear_description,
@@ -713,10 +661,16 @@ async fn cmd_folder_update(
         list_ids: list_wire_ids,
         agent_ids: agent_wire_ids,
         tags,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &FolderContext {
+            agent_id: caller_raw,
+            folder_id: folder_raw,
+        },
+    )?;
     let resp: ShareableFolderViewDto = client
         .authed_patch_json(
             &format!("/v1/folders/{}", percent_encode(&folder_canonical)),
@@ -772,28 +726,15 @@ async fn cmd_folder_delete(
     let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_folder_delete_v2_bytes(
-        CipherSuiteId::MlDsa87,
-        caller_raw,
-        folder_raw,
-        signed_at_ms,
-        &nonce,
-    );
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = DeleteShareableFolderRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
-    };
+    let mut req = DeleteShareableFolderRequestDto::default();
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &FolderContext {
+            agent_id: caller_raw,
+            folder_id: folder_raw,
+        },
+    )?;
     let client = BbaHttpClient::from_opts(opts);
     let resp: DeleteShareableFolderResponseDto = client
         .authed_post_json(

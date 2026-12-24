@@ -928,6 +928,20 @@ pub(crate) fn keystore_err(msg: impl Into<String>) -> CliError {
     CliError::local(ErrorCode::Unauthorized, msg)
 }
 
+/// Completes a built request body with the time, a fresh nonce and this device's signature,
+/// through the body's own mapping to its signed bytes (`bba_crypto::SignedRequest`). A command
+/// builds the body once and never builds the bytes itself, so what it signs and what it sends
+/// cannot differ.
+pub(crate) fn sign_request_with_device<B: bba_crypto::SignedRequest>(
+    ks: &LocalKeystoreState,
+    body: &mut B,
+    ctx: &B::Context,
+) -> Result<(), CliError> {
+    let signer = ks.device_signer().map_err(keystore_err)?;
+    bba_crypto::sign_request(body, ctx, &signer)
+        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
+}
+
 pub(crate) fn next_str(parser: &mut lexopt::Parser) -> Result<String, CliError> {
     Ok(parser
         .value()
