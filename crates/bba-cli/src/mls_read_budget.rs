@@ -25,7 +25,7 @@ use crate::mls_state::{
     PersistedPendingUndecryptedMessage, SERVER_MAX_MESSAGES_PAGE_BYTES, TOPIC_READ_RESERVED_BYTES,
     TOPIC_READ_RESERVED_SLOTS, WORST_CASE_PENDING_MSG_JSON_BYTES,
 };
-use crate::private_file::{replace, temp_path, write_new};
+use crate::private_file::{replace, temp_path, wait_for_lock, write_new};
 #[cfg(unix)]
 use crate::secret_file::apply_safe_secret_open_flags;
 use bba_crypto::random_bytes;
@@ -36,7 +36,7 @@ use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Current on-disk schema version for `<mls-state-filename>.budget`.
 pub const BUDGET_LEDGER_SCHEMA_VERSION: u16 = 1;
@@ -351,31 +351,23 @@ fn acquire_budget_lock(lock_path: &Path) -> Result<BudgetLock, CliError> {
             ));
         }
     }
-    let deadline = Instant::now() + BUDGET_LOCK_TIMEOUT;
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(BudgetLock { _file: file }),
-            Err(std::fs::TryLockError::WouldBlock) => {
-                if Instant::now() >= deadline {
-                    return Err(CliError::local(
-                        ErrorCode::Conflict,
-                        format!(
-                            "timed out after {}s waiting for budget lock {}",
-                            BUDGET_LOCK_TIMEOUT.as_secs(),
-                            lock_path.display()
-                        ),
-                    ));
-                }
-                std::thread::park_timeout(Duration::from_millis(5));
-            }
-            Err(std::fs::TryLockError::Error(e)) => {
-                return Err(CliError::local(
-                    ErrorCode::InternalError,
-                    format!("lock budget file {}: {e}", lock_path.display()),
-                ));
-            }
-        }
+    let locked = wait_for_lock(&file, BUDGET_LOCK_TIMEOUT).map_err(|e| {
+        CliError::local(
+            ErrorCode::InternalError,
+            format!("lock budget file {}: {e}", lock_path.display()),
+        )
+    })?;
+    if locked {
+        return Ok(BudgetLock { _file: file });
     }
+    Err(CliError::local(
+        ErrorCode::Conflict,
+        format!(
+            "timed out after {}s waiting for budget lock {}",
+            BUDGET_LOCK_TIMEOUT.as_secs(),
+            lock_path.display()
+        ),
+    ))
 }
 
 /// Probe whether `pid` is still alive on this host without using `unsafe` FFI.

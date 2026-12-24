@@ -10,7 +10,7 @@ use super::types::{
     MLS_STATE_SCHEMA_VERSION, MlsStateError, MlsStateRotationOutcome, NORMAL_MLS_STATE_FILE_BYTES,
     canonical_channel_cache_id,
 };
-use crate::private_file::{rename_into_place, sync_dir};
+use crate::private_file::{rename_into_place, sync_dir, wait_for_lock};
 use bba_crypto::{
     EXTERNAL_STORE_KEY_LEN, MlsAgentClient, MlsGroup, PersistedMlsClientSnapshot, RootIdentity,
     SealedKeystore, open_mls_state, random_bytes, seal_mls_state,
@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use zeroize::Zeroizing;
 
 /// Resolve the default `~/.hgy/mls-state.enc` path using precedence:
@@ -215,38 +215,29 @@ pub fn acquire_mls_state_lock_within(
         }
     }
     let wait = max_wait.min(MLS_STATE_LOCK_TIMEOUT);
-    let deadline = Instant::now() + wait;
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(MlsStateLock { _file: file }),
-            Err(std::fs::TryLockError::WouldBlock) => {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    let msg = if wait == MLS_STATE_LOCK_TIMEOUT {
-                        format!(
-                            "timed out after {}s waiting for mls-state lock {}",
-                            MLS_STATE_LOCK_TIMEOUT.as_secs(),
-                            lock_path.display()
-                        )
-                    } else {
-                        format!(
-                            "timed out after {}ms waiting for mls-state lock {}",
-                            wait.as_millis(),
-                            lock_path.display()
-                        )
-                    };
-                    return Err(MlsStateError::new(ErrorCode::Conflict, msg));
-                }
-                std::thread::park_timeout(Duration::from_millis(5).min(remaining));
-            }
-            Err(std::fs::TryLockError::Error(e)) => {
-                return Err(MlsStateError::new(
-                    ErrorCode::InternalError,
-                    format!("lock mls-state {}: {e}", lock_path.display()),
-                ));
-            }
-        }
+    let locked = wait_for_lock(&file, wait).map_err(|e| {
+        MlsStateError::new(
+            ErrorCode::InternalError,
+            format!("lock mls-state {}: {e}", lock_path.display()),
+        )
+    })?;
+    if locked {
+        return Ok(MlsStateLock { _file: file });
     }
+    let msg = if wait == MLS_STATE_LOCK_TIMEOUT {
+        format!(
+            "timed out after {}s waiting for mls-state lock {}",
+            MLS_STATE_LOCK_TIMEOUT.as_secs(),
+            lock_path.display()
+        )
+    } else {
+        format!(
+            "timed out after {}ms waiting for mls-state lock {}",
+            wait.as_millis(),
+            lock_path.display()
+        )
+    };
+    Err(MlsStateError::new(ErrorCode::Conflict, msg))
 }
 
 fn read_regular_mls_state_bytes(path: &Path) -> Result<Option<Zeroizing<Vec<u8>>>, MlsStateError> {

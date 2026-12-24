@@ -72,7 +72,7 @@
 
 use crate::blocking_io::run_blocking;
 use crate::client::{CliError, HTTP_DATE_TRUNCATION_SLACK_MS};
-use crate::private_file::{rename_into_place, sync_dir};
+use crate::private_file::{rename_into_place, sync_dir, wait_for_lock};
 use bba_crypto::{
     InboxRecoveryKeyCache, SealedKeystore, open_inbox_recovery_cached, random_bytes,
     seal_inbox_recovery_cached,
@@ -87,7 +87,7 @@ use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use zeroize::{Zeroize as _, Zeroizing};
 
 /// Current schema version for `inbox-filtered-recovery.enc`.
@@ -1243,44 +1243,33 @@ fn acquire_recovery_lock_within(
     };
 
     let wait = max_wait.min(INBOX_RECOVERY_LOCK_TIMEOUT);
-    let deadline = Instant::now() + wait;
-    loop {
-        match file.try_lock() {
-            Ok(()) => {
-                return Ok(RecoveryLock {
-                    _file: file,
-                    #[cfg(unix)]
-                    uid: lock_uid,
-                });
-            }
-            Err(std::fs::TryLockError::WouldBlock) => {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    let msg = if wait == INBOX_RECOVERY_LOCK_TIMEOUT {
-                        format!(
-                            "timed out after {}s waiting for inbox-recovery lock {}",
-                            INBOX_RECOVERY_LOCK_TIMEOUT.as_secs(),
-                            lock_path.display()
-                        )
-                    } else {
-                        format!(
-                            "timed out after {}ms waiting for inbox-recovery lock {}",
-                            wait.as_millis(),
-                            lock_path.display()
-                        )
-                    };
-                    return Err(CliError::local(ErrorCode::Conflict, msg));
-                }
-                std::thread::park_timeout(Duration::from_millis(5).min(remaining));
-            }
-            Err(std::fs::TryLockError::Error(e)) => {
-                return Err(CliError::local(
-                    ErrorCode::InternalError,
-                    format!("lock inbox-recovery {}: {e}", lock_path.display()),
-                ));
-            }
-        }
+    let locked = wait_for_lock(&file, wait).map_err(|e| {
+        CliError::local(
+            ErrorCode::InternalError,
+            format!("lock inbox-recovery {}: {e}", lock_path.display()),
+        )
+    })?;
+    if locked {
+        return Ok(RecoveryLock {
+            _file: file,
+            #[cfg(unix)]
+            uid: lock_uid,
+        });
     }
+    let msg = if wait == INBOX_RECOVERY_LOCK_TIMEOUT {
+        format!(
+            "timed out after {}s waiting for inbox-recovery lock {}",
+            INBOX_RECOVERY_LOCK_TIMEOUT.as_secs(),
+            lock_path.display()
+        )
+    } else {
+        format!(
+            "timed out after {}ms waiting for inbox-recovery lock {}",
+            wait.as_millis(),
+            lock_path.display()
+        )
+    };
+    Err(CliError::local(ErrorCode::Conflict, msg))
 }
 
 fn load_recovery_locked(

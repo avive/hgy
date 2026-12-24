@@ -21,14 +21,14 @@ use crate::hooks_state::{
 };
 use crate::keystore::{LocalKeystoreState, normalize_server_origin};
 use crate::mls_state::LocalFileWipeOutcome;
-use crate::private_file::{dir_of, sync_dir};
+use crate::private_file::{dir_of, sync_dir, wait_for_lock};
 use crate::stderr_out::{StderrLevel, emit_structured};
 use bba_proto::{ErrorCode, IdKind, format_typed_id, parse_typed_id};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub(crate) const GROUP_JOIN_EPOCHS_SCHEMA_VERSION: u16 = 1;
 pub(crate) const GROUP_JOIN_EPOCHS_FILENAME: &str = "group-join-epochs.json";
@@ -699,28 +699,17 @@ fn with_join_epochs_lock<T>(
     #[cfg(not(unix))]
     let _ = pre_meta;
 
-    let deadline = Instant::now() + timeout;
-    loop {
-        match lock_file.try_lock() {
-            Ok(()) => {
-                let _guard = JoinEpochsLockGuard { lock_file };
-                return f();
-            }
-            Err(std::fs::TryLockError::WouldBlock) => {
-                if Instant::now() >= deadline {
-                    return Err(format!(
-                        "timed out after {}ms waiting for lock file {}",
-                        timeout.as_millis(),
-                        lock_path.display()
-                    ));
-                }
-                std::thread::park_timeout(Duration::from_millis(5));
-            }
-            Err(std::fs::TryLockError::Error(e)) => {
-                return Err(format!("acquire file lock {}: {e}", lock_path.display()));
-            }
-        }
+    let locked = wait_for_lock(&lock_file, timeout)
+        .map_err(|e| format!("acquire file lock {}: {e}", lock_path.display()))?;
+    if !locked {
+        return Err(format!(
+            "timed out after {}ms waiting for lock file {}",
+            timeout.as_millis(),
+            lock_path.display()
+        ));
     }
+    let _guard = JoinEpochsLockGuard { lock_file };
+    f()
 }
 
 fn map_join_epochs_io_error(msg: String) -> CliError {

@@ -25,7 +25,7 @@ use crate::cli_app::{GlobalOpts, bad_input};
 use crate::client::CliError;
 use crate::hooks_state::{ensure_private_parent_dir_shared, normalize_origin_key};
 use crate::keystore::LocalKeystoreState;
-use crate::private_file::replace;
+use crate::private_file::{replace, wait_for_lock};
 use bba_crypto::{CryptoError, open_state_bundle, random_bytes, seal_state_bundle, sha384};
 use bba_proto::{CipherSuiteId, ErrorCode, IdKind, format_typed_id, parse_typed_id};
 use std::collections::BTreeSet;
@@ -33,7 +33,7 @@ use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Maximum wall-clock wait acquiring `<mls>.burned-watch.lock` during bundle pack/unpack.
 const BURNED_SPOOL_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -457,27 +457,19 @@ pub(crate) fn acquire_burned_spool_lock_for_bundle(
             format!("open burned-watch lock {}: {e}", lock_path.display()),
         )
     })?;
-    let deadline = Instant::now() + BURNED_SPOOL_LOCK_TIMEOUT;
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(BurnedSpoolLockGuard { _file: file }),
-            Err(std::fs::TryLockError::WouldBlock) => {
-                if Instant::now() >= deadline {
-                    return Err(CliError::local(
-                        ErrorCode::Conflict,
-                        format!("timed out waiting for {}", lock_path.display()),
-                    ));
-                }
-                std::thread::park_timeout(Duration::from_millis(5));
-            }
-            Err(std::fs::TryLockError::Error(e)) => {
-                return Err(CliError::local(
-                    ErrorCode::InternalError,
-                    format!("lock burned-watch lock {}: {e}", lock_path.display()),
-                ));
-            }
-        }
+    let locked = wait_for_lock(&file, BURNED_SPOOL_LOCK_TIMEOUT).map_err(|e| {
+        CliError::local(
+            ErrorCode::InternalError,
+            format!("lock burned-watch lock {}: {e}", lock_path.display()),
+        )
+    })?;
+    if locked {
+        return Ok(BurnedSpoolLockGuard { _file: file });
     }
+    Err(CliError::local(
+        ErrorCode::Conflict,
+        format!("timed out waiting for {}", lock_path.display()),
+    ))
 }
 
 pub(crate) fn read_regular_file_bounded(

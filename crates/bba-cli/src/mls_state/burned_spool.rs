@@ -20,7 +20,7 @@ use super::types::{
     PersistedPendingUndecryptedMessage,
 };
 use crate::hooks_state::normalize_origin_key;
-use crate::private_file::rename_into_place;
+use crate::private_file::{rename_into_place, wait_for_lock};
 use bba_crypto::{
     InboxRecoveryKeyCache, MlsAgentClient, PersistedMlsGroupSnapshot, SealedKeystore,
     inspect_private_application_message_header, is_scheduled_dm_exporter_wire,
@@ -36,7 +36,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use zeroize::Zeroizing;
 
 const BURNED_WATCH_SPOOL_SCHEMA_VERSION: u16 = 1;
@@ -264,24 +264,15 @@ fn acquire_spool_lock(lock_path: &Path) -> Result<File, String> {
         &meta,
         link_meta.as_ref(),
     )?;
-    let deadline = Instant::now() + BURNED_WATCH_SPOOL_LOCK_TIMEOUT;
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(std::fs::TryLockError::WouldBlock) => {
-                if Instant::now() >= deadline {
-                    return Err(format!(
-                        "timed out waiting for burned-watch spool lock {}",
-                        lock_path.display()
-                    ));
-                }
-                std::thread::park_timeout(Duration::from_millis(5));
-            }
-            Err(std::fs::TryLockError::Error(e)) => {
-                return Err(format!("lock {}: {e}", lock_path.display()));
-            }
-        }
+    let locked = wait_for_lock(&file, BURNED_WATCH_SPOOL_LOCK_TIMEOUT)
+        .map_err(|e| format!("lock {}: {e}", lock_path.display()))?;
+    if locked {
+        return Ok(file);
     }
+    Err(format!(
+        "timed out waiting for burned-watch spool lock {}",
+        lock_path.display()
+    ))
 }
 
 /// Why a burned-watch spool could not be used. A caller that must tell another account's spool

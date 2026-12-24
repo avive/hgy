@@ -2,13 +2,15 @@
 //! one, never a part of one.
 //!
 //! The store that owns a file checks its directory, its target and its size before it writes: those
-//! rules differ from store to store. It also gives an error its own code and text.
+//! rules differ from store to store. It also gives an error its own code and text, and checks its
+//! lock file before it waits for the lock.
 
 use crate::secret_file::apply_safe_secret_open_flags;
 use bba_crypto::random_bytes;
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// The step of a write that failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,10 +129,29 @@ pub(crate) fn dir_of(path: &Path) -> &Path {
 
 pub(crate) fn sync_dir(dir: &Path) -> Result<(), PrivateFileError> {
     #[cfg(unix)]
-    std::fs::File::open(dir)
+    File::open(dir)
         .and_then(|d| d.sync_all())
         .map_err(|e| PrivateFileError::at(WriteStep::SyncDir, dir, e))?;
     #[cfg(not(unix))]
     let _ = dir;
     Ok(())
+}
+
+/// Tries to lock the open `file` every 5 ms until `max_wait` is over. `false` means that another
+/// process still holds the lock.
+pub(crate) fn wait_for_lock(file: &File, max_wait: Duration) -> std::io::Result<bool> {
+    let deadline = Instant::now() + max_wait;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(true),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Ok(false);
+                }
+                std::thread::park_timeout(Duration::from_millis(5).min(remaining));
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        }
+    }
 }

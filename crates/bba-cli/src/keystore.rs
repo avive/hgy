@@ -7,7 +7,7 @@
 //! Private key material never leaves the host; temp files use unpredictable names with
 //! `create_new(true)` at `0o600` and `sync_all()` before atomic rename.
 
-use crate::private_file::{sync_dir, temp_path, write_new};
+use crate::private_file::{sync_dir, temp_path, wait_for_lock, write_new};
 use crate::secret_file::{
     ReadSecretError, SecretModeConstraint, apply_safe_secret_open_flags,
     read_regular_secret_bytes_with_policy,
@@ -1121,22 +1121,9 @@ fn acquire_keystore_lock_within(path: &Path, max_wait: Duration) -> Result<Optio
             ));
         }
     }
-    let deadline = Instant::now() + KEYSTORE_LOCK_TIMEOUT.min(max_wait);
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(Some(file)),
-            Err(std::fs::TryLockError::WouldBlock) => {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    return Ok(None);
-                }
-                std::thread::park_timeout(Duration::from_millis(5).min(remaining));
-            }
-            Err(std::fs::TryLockError::Error(e)) => {
-                return Err(format!("lock keystore {}: {e}", lock_path.display()));
-            }
-        }
-    }
+    let locked = wait_for_lock(&file, KEYSTORE_LOCK_TIMEOUT.min(max_wait))
+        .map_err(|e| format!("lock keystore {}: {e}", lock_path.display()))?;
+    Ok(locked.then_some(file))
 }
 
 /// Helper writing a sealed keystore into an unpredictable sibling temp file created
