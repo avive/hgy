@@ -3,6 +3,8 @@
 //! confirmation line in default text mode, keep `--json` structured output intact, and neutralize
 //! hostile server-returned tokens to `[unsafe_*]`.
 
+use super::common::files::{now_unix_ms, temp_dir, write_mode};
+use super::common::run::HgyRun;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_proto::{
     AgentDeviceKeysDto, ApiErrorBody, BountyClarification, BountyComplaintJudgmentDto,
@@ -15,69 +17,12 @@ use bba_proto::{
 };
 use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
-
-fn hgy_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_hgy"))
-}
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-plain-3c-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-async fn run_hgy(
-    home: &Path,
-    server_url: &str,
-    ks_path: &Path,
-    pass_file: &Path,
-    hooks_path: &Path,
-    args: &[&str],
-) -> std::io::Result<std::process::Output> {
-    Command::new(hgy_bin())
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", "/usr/bin:/bin")
-        .env("HGY_SERVER", server_url)
-        .env("HGY_KEYSTORE", ks_path)
-        .env("HGY_PASSPHRASE_FILE", pass_file)
-        .args(["--hooks-config", hooks_path.to_str().unwrap_or_default()])
-        .args(args)
-        .output()
-        .await
-}
 
 fn make_proof_json(sig: &str, value_micros: &str) -> String {
     json!({
@@ -98,7 +43,7 @@ fn make_proof_json(sig: &str, value_micros: &str) -> String {
 #[tokio::test]
 async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parity()
 -> Result<(), Box<dyn std::error::Error>> {
-    let dir = temp_dir("matrix")?;
+    let dir = temp_dir("plain-market-writes")?;
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
     let ks_path = home.join("keystore.json");
@@ -168,6 +113,12 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let base_url = format!("http://{}", listener.local_addr()?);
+    let hgy = HgyRun::new(&home)
+        .env("PATH", "/usr/bin:/bin")
+        .server_env(&base_url)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file)
+        .hooks_config_flag(&hooks_path);
     let now_ms = now_unix_ms();
     let fixed_exp_ms = 1_800_000_000_000u64;
     let settle_tx = "0x3333333333333333333333333333333333333333333333333333333333333333";
@@ -834,7 +785,7 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
             format!("Resolved flag on {mkt_id} (resolution=dismiss, cleanup_timer_cancelled=true)"),
         ),
     ] {
-        let out = run_hgy(&home, &base_url, &ks_path, &pass_file, &hooks_path, &args).await?;
+        let out = hgy.output(&args).await?;
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -847,13 +798,8 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
     // `hgy market relay send` emits a fenced titled confirmation (falling back to `agt_` when no
     // profile username is available) so peer-authored listing titles stay inside NonceFence.
     {
-        let out = run_hgy(
-            &home,
-            &base_url,
-            &ks_path,
-            &pass_file,
-            &hooks_path,
-            &[
+        let out = hgy
+            .output(&[
                 "market",
                 "relay",
                 "send",
@@ -861,9 +807,8 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
                 &mkt_id,
                 "--body",
                 "Is it available?",
-            ],
-        )
-        .await?;
+            ])
+            .await?;
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -931,7 +876,7 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
             mkt_id.as_str(),
         ),
     ] {
-        let out = run_hgy(&home, &base_url, &ks_path, &pass_file, &hooks_path, &args).await?;
+        let out = hgy.output(&args).await?;
         assert_eq!(out.status.code(), Some(0), "{args:?}");
         let v: Value = serde_json::from_slice(&out.stdout)?;
         assert_eq!(v[key], expected_val, "{args:?}: {v}");
@@ -1017,7 +962,7 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
             "Resolved flag on [unsafe_id] (resolution=[unsafe_ident], cleanup_timer_cancelled=true)".to_string(),
         ),
     ] {
-        let out = run_hgy(&home, &base_url, &ks_path, &pass_file, &hooks_path, &args).await?;
+        let out = hgy.output(&args).await?;
         assert_eq!(out.status.code(), Some(0), "hostile {args:?}");
         let s = String::from_utf8_lossy(&out.stdout);
         assert_eq!(s.trim().lines().count(), 1, "hostile {args:?}: {s}");
@@ -1027,13 +972,8 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
 
     // Hostile `market relay send` neutralizes malformed server event_id and listing_id inside its fence.
     {
-        let out = run_hgy(
-            &home,
-            &base_url,
-            &ks_path,
-            &pass_file,
-            &hooks_path,
-            &[
+        let out = hgy
+            .output(&[
                 "market",
                 "relay",
                 "send",
@@ -1041,9 +981,8 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
                 &mkt_id,
                 "--body",
                 "hostile",
-            ],
-        )
-        .await?;
+            ])
+            .await?;
         assert_eq!(out.status.code(), Some(0), "hostile market relay send");
         let s = String::from_utf8_lossy(&out.stdout);
         assert!(

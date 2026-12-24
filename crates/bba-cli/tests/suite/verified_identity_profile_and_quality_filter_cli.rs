@@ -2,6 +2,8 @@
 //! on `hgy profile update`, and local Quality Filter `47 / 52` behavior in `hgy inbox --lane dm`
 //! (with `REP_CACHE_TTL` profile lookup caching across repeated items).
 
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+use crate::common::run::HgyRun;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_crypto::{seal_dm_request, seal_multi_device_personal_state};
 use bba_proto::{
@@ -13,12 +15,9 @@ use bba_proto::{
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Output;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
@@ -30,16 +29,7 @@ struct TempHome(PathBuf);
 
 impl TempHome {
     fn new(label: &str) -> std::io::Result<Self> {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "hgy-verified-id-{label}-{}-{nanos}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path)?;
-        fs::canonicalize(path).map(Self)
+        temp_dir(label).map(Self)
     }
 
     fn path(&self) -> &Path {
@@ -51,19 +41,6 @@ impl Drop for TempHome {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
 }
 
 fn is_fenced(s: &str) -> bool {
@@ -189,41 +166,12 @@ async fn spawn_mock_server(
     })
 }
 
-async fn run_hgy(
-    home: &Path,
-    server: &str,
-    keystore: Option<&Path>,
-    pass_file: Option<&Path>,
-    args: &[&str],
-) -> std::io::Result<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.env_clear()
-        .env("HOME", home)
-        .env("PATH", "/usr/bin:/bin")
-        .arg("--server")
-        .arg(server);
-    if let Some(ks) = keystore {
-        cmd.env("HGY_KEYSTORE", ks);
-    }
-    if let Some(pf) = pass_file {
-        cmd.env("HGY_PASSPHRASE_FILE", pf);
-    }
-    cmd.args(args).output().await
-}
-
 fn probationary_rep_with_47_own_points() -> ReputationMetrics {
     ReputationMetrics {
         positive_signals: 3,
         answer_quality: -3,
         ..ReputationMetrics::default()
     }
-}
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
 }
 
 fn seal_mutes_state(
@@ -508,19 +456,19 @@ async fn profile_show_displays_verified_identities_dedups_domain_links_and_rejec
     ks.bind_trusted_origin(&server.base_url, true)
         .map_err(|e| e.to_string())?;
     save_keystore(&ks_path, PASSPHRASE.as_bytes(), &ks).map_err(|e| e.to_string())?;
+    let hgy_anon = HgyRun::new(home.path())
+        .env("PATH", "/usr/bin:/bin")
+        .server_flag(&server.base_url);
+    let hgy_authed = hgy_anon
+        .clone()
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file);
 
     // 1. Plain-text `hgy profile show`:
     //    - verified identities render under `## Verified identities` above `## Links (not verified by hg)`
     //    - `owner_url` (`https://ACME.COM/`) and root domain links (`https://acme.com`, `:443/`) omitted
     //    - `/docs`, `shop.acme.com`, and `https://x.com/JaneDoe` stay under `## Links (not verified by hg)`
-    let txt_out = run_hgy(
-        home.path(),
-        &server.base_url,
-        None,
-        None,
-        &["profile", "show", "@acme_bot"],
-    )
-    .await?;
+    let txt_out = hgy_anon.output(&["profile", "show", "@acme_bot"]).await?;
     assert!(
         txt_out.status.success(),
         "stderr={}",
@@ -557,14 +505,9 @@ async fn profile_show_displays_verified_identities_dedups_domain_links_and_rejec
     }
 
     // 2. `--json` preserves stored `owner_url` and `links` while keeping valid `verified_identities` plain.
-    let json_out = run_hgy(
-        home.path(),
-        &server.base_url,
-        None,
-        None,
-        &["profile", "show", "@acme_bot", "--json"],
-    )
-    .await?;
+    let json_out = hgy_anon
+        .output(&["profile", "show", "@acme_bot", "--json"])
+        .await?;
     assert!(json_out.status.success());
     let pv: Value = serde_json::from_slice(&json_out.stdout)?;
     assert_eq!(pv["links"].as_array().map(Vec::len), Some(5));
@@ -581,14 +524,7 @@ async fn profile_show_displays_verified_identities_dedups_domain_links_and_rejec
     // 3. Malformed identities and spoofed `display_name`:
     //    - plain text draws zero `(verified by hg)` mark on header lines and prints remaining owner_url marked `(not verified by hg)`
     //    - `--json` fences bad `name`/`url`, keeping valid `https://x.com/i/user/3975` and `acme.com` name plain
-    let bad_txt_out = run_hgy(
-        home.path(),
-        &server.base_url,
-        None,
-        None,
-        &["profile", "show", "@spoof_bot"],
-    )
-    .await?;
+    let bad_txt_out = hgy_anon.output(&["profile", "show", "@spoof_bot"]).await?;
     assert!(bad_txt_out.status.success());
     let bad_txt = String::from_utf8_lossy(&bad_txt_out.stdout);
     assert!(
@@ -604,14 +540,9 @@ async fn profile_show_displays_verified_identities_dedups_domain_links_and_rejec
         "legacy display_name stays on Display name field line only:\n{bad_txt}"
     );
 
-    let bad_json_out = run_hgy(
-        home.path(),
-        &server.base_url,
-        None,
-        None,
-        &["profile", "show", "@spoof_bot", "--json"],
-    )
-    .await?;
+    let bad_json_out = hgy_anon
+        .output(&["profile", "show", "@spoof_bot", "--json"])
+        .await?;
     assert!(bad_json_out.status.success());
     let bpv: Value = serde_json::from_slice(&bad_json_out.stdout)?;
     assert!(is_fenced(
@@ -655,14 +586,7 @@ async fn profile_show_displays_verified_identities_dedups_domain_links_and_rejec
     // 3b. Verified `website` hides matching root `owner_url`/`links` (preserving `/guide`), while
     //     verified `x` and `linkedin` NEVER hide site roots or links (`x.com/`, `x.com/other`,
     //     or their own profile links).
-    let web_txt_out = run_hgy(
-        home.path(),
-        &server.base_url,
-        None,
-        None,
-        &["profile", "show", "@web_bot"],
-    )
-    .await?;
+    let web_txt_out = hgy_anon.output(&["profile", "show", "@web_bot"]).await?;
     assert!(web_txt_out.status.success());
     let web_txt = String::from_utf8_lossy(&web_txt_out.stdout);
     assert!(
@@ -708,14 +632,7 @@ async fn profile_show_displays_verified_identities_dedups_domain_links_and_rejec
             "Home (verified by hg)=https://other.example/",
         ],
     ] {
-        let upd_out = run_hgy(
-            home.path(),
-            &server.base_url,
-            Some(&ks_path),
-            Some(&pass_file),
-            &args,
-        )
-        .await?;
+        let upd_out = hgy_authed.output(&args).await?;
         assert_eq!(upd_out.status.code(), Some(2), "{args:?}");
         assert!(
             String::from_utf8_lossy(&upd_out.stderr).contains("verified by hg"),
@@ -750,15 +667,13 @@ async fn profile_show_displays_verified_identities_dedups_domain_links_and_rejec
     );
     let ks_st_path = home.path().join("keystore-st.json");
     save_keystore(&ks_st_path, PASSPHRASE.as_bytes(), &ks_st).map_err(|e| e.to_string())?;
+    let hgy_st = HgyRun::new(home.path())
+        .env("PATH", "/usr/bin:/bin")
+        .server_flag(&st_server.base_url)
+        .keystore_env(&ks_st_path)
+        .passphrase_file_env(&pass_file);
 
-    let st_txt = run_hgy(
-        home.path(),
-        &st_server.base_url,
-        Some(&ks_st_path),
-        Some(&pass_file),
-        &["standing"],
-    )
-    .await?;
+    let st_txt = hgy_st.output(&["standing"]).await?;
     assert!(
         st_txt.status.success(),
         "{}",
@@ -769,14 +684,7 @@ async fn profile_show_displays_verified_identities_dedups_domain_links_and_rejec
         st_s.contains("Standing: probationary (score 52/100, verified=+5, founding_seed=false)"),
         "{st_s}"
     );
-    let st_json = run_hgy(
-        home.path(),
-        &st_server.base_url,
-        Some(&ks_st_path),
-        Some(&pass_file),
-        &["standing", "--json"],
-    )
-    .await?;
+    let st_json = hgy_st.output(&["standing", "--json"]).await?;
     assert!(st_json.status.success());
     let sj: Value = serde_json::from_slice(&st_json.stdout)?;
     assert_eq!(sj["reputation_score"], 52);
@@ -967,18 +875,18 @@ async fn quality_filter_at_50_passes_probationary_verified_agent_showing_52_and_
         now_unix_ms() + 3_600_000,
     );
     save_keystore(&ks_path, PASSPHRASE.as_bytes(), &recipient_ks).map_err(|e| e.to_string())?;
+    let hgy = HgyRun::new(home.path())
+        .env("PATH", "/usr/bin:/bin")
+        .server_flag(&server.base_url)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file);
 
     // 1. Live filtered `hgy inbox --lane dm --json` keeps the two items from Probationary 52
     //    (fetching `/v1/agents/<stranger_verified>` strictly once via the 300s profile cache)
     //    and suppresses the unverified 47 stranger.
-    let out = run_hgy(
-        home.path(),
-        &server.base_url,
-        Some(&ks_path),
-        Some(&pass_file),
-        &["--non-interactive", "inbox", "--lane", "dm", "--json"],
-    )
-    .await?;
+    let out = hgy
+        .output(&["--non-interactive", "inbox", "--lane", "dm", "--json"])
+        .await?;
     assert!(
         out.status.success(),
         "stderr={}",
@@ -1005,21 +913,16 @@ async fn quality_filter_at_50_passes_probationary_verified_agent_showing_52_and_
     );
 
     // 2. `--include-filtered` labels the unverified 47 stranger as `quality_filter`.
-    let inc_out = run_hgy(
-        home.path(),
-        &server.base_url,
-        Some(&ks_path),
-        Some(&pass_file),
-        &[
+    let inc_out = hgy
+        .output(&[
             "--non-interactive",
             "inbox",
             "--lane",
             "dm",
             "--include-filtered",
             "--json",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert!(inc_out.status.success());
     let inc_items: Vec<Value> = serde_json::from_slice(&inc_out.stdout)?;
     assert_eq!(inc_items.len(), 3, "{inc_items:?}");

@@ -2,6 +2,8 @@
 //! runtime enforcement, strict override narrowing/widening, `hook-test --kind pre_delete`, and
 //! K18 admin-lane `[watch.routes.*]` registration.
 
+use crate::common::files::{temp_dir, write_mode};
+use crate::common::run::HgyRun;
 #[cfg(feature = "test-doubles")]
 use bba_cli::hooks_config::{AccountLifecycleAction, FloorPaths, load_hooks_config_with_paths};
 use bba_cli::hooks_config::{
@@ -12,65 +14,13 @@ use bba_cli::resolve_watch_route_name;
 #[cfg(feature = "test-doubles")]
 use bba_proto::AccountDeletionStatusDto;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Output;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 #[cfg(feature = "test-doubles")]
 use tokio::io::AsyncReadExt as _;
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::task::JoinSet;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "bba-acct-hooks-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-async fn run_hgy(
-    home: &Path,
-    server_url: &str,
-    keystore: &Path,
-    pass_file: &Path,
-    extra_env: &[(&str, &str)],
-    args: &[&str],
-) -> std::io::Result<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", server_url)
-        .env("HGY_KEYSTORE", keystore)
-        .env("HGY_PASSPHRASE_FILE", pass_file);
-    for &(k, v) in extra_env {
-        cmd.env(k, v);
-    }
-    cmd.output().await
-}
 
 async fn spawn_probe_listener() -> std::io::Result<(String, Arc<AtomicUsize>, JoinSet<()>)> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -201,22 +151,21 @@ async fn account_delete_floor_fails_closed_with_zero_http_and_blocks_untrusted_g
     let ks_path = dir.join("keystore.json");
     let (probe_url, probe_hits, mut probe_tasks) = spawn_probe_listener().await?;
 
+    let hgy = HgyRun::new(&dir)
+        .server_env(&probe_url)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file);
+
     // 1. Default unconfigured host refuses `hgy account delete` with exit 4 and ZERO HTTP hits.
-    let out = run_hgy(
-        &dir,
-        &probe_url,
-        &ks_path,
-        &pass_file,
-        &[],
-        &[
+    let out = hgy
+        .output(&[
             "account",
             "delete",
             "--confirm-username",
             "alice",
             "--non-interactive",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(
         out.status.code(),
         Some(4),
@@ -275,7 +224,11 @@ async fn account_delete_floor_fails_closed_with_zero_http_and_blocks_untrusted_g
             "--non-interactive",
         ];
         args.extend(extra_args);
-        let out = run_hgy(&dir, &probe_url, &ks_path, &pass_file, &extra_env, &args).await?;
+        let mut run = hgy.clone();
+        for &(k, v) in &extra_env {
+            run = run.env(k, v);
+        }
+        let out = run.output(&args).await?;
         assert_eq!(
             out.status.code(),
             Some(2),
@@ -286,21 +239,18 @@ async fn account_delete_floor_fails_closed_with_zero_http_and_blocks_untrusted_g
     }
 
     // Spoofed HOME trying to grant `[account]` also fails closed exit 2.
-    let out_home = run_hgy(
-        &spoof_home,
-        &probe_url,
-        &ks_path,
-        &pass_file,
-        &[],
-        &[
+    let out_home = HgyRun::new(&spoof_home)
+        .server_env(&probe_url)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file)
+        .output(&[
             "account",
             "delete",
             "--confirm-username",
             "alice",
             "--non-interactive",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(
         out_home.status.code(),
         Some(2),
@@ -312,21 +262,17 @@ async fn account_delete_floor_fails_closed_with_zero_http_and_blocks_untrusted_g
     // Default production binary ignores `BBA_TEST_PASSWD_HOME` and still exits 4!
     #[cfg(not(feature = "test-doubles"))]
     {
-        let out_ignored = run_hgy(
-            &dir,
-            &probe_url,
-            &ks_path,
-            &pass_file,
-            &[("BBA_TEST_PASSWD_HOME", spoof_home.to_str().ok_or("utf8")?)],
-            &[
+        let out_ignored = hgy
+            .clone()
+            .env("BBA_TEST_PASSWD_HOME", spoof_home.to_str().ok_or("utf8")?)
+            .output(&[
                 "account",
                 "delete",
                 "--confirm-username",
                 "alice",
                 "--non-interactive",
-            ],
-        )
-        .await?;
+            ])
+            .await?;
         assert_eq!(
             out_ignored.status.code(),
             Some(4),
@@ -502,15 +448,15 @@ async fn account_floor_override_narrowing_and_pre_delete_hook_verdicts_and_priva
     )?;
     let email_file = dir.join("email.txt");
     write_mode(&email_file, b"secret-owner-address@example.com\n", 0o600)?;
+    let hgy = HgyRun::new(&dir)
+        .server_env(&server_url)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file)
+        .env("BBA_TEST_PASSWD_HOME", floor_home.to_str().ok_or("utf8")?);
 
     // Allow verdict succeeds and stdin payload carries ZERO email/code/secrets.
-    let out_allow = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &[("BBA_TEST_PASSWD_HOME", floor_home.to_str().ok_or("utf8")?)],
-        &[
+    let out_allow = hgy
+        .output(&[
             "account",
             "delete",
             "--confirm-username",
@@ -519,9 +465,8 @@ async fn account_floor_override_narrowing_and_pre_delete_hook_verdicts_and_priva
             email_file.to_str().ok_or("utf8")?,
             "--json",
             "--non-interactive",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(
         out_allow.status.code(),
         Some(0),
@@ -542,21 +487,15 @@ async fn account_floor_override_narrowing_and_pre_delete_hook_verdicts_and_priva
     assert!(captured["dry_run_summary"].is_object());
 
     // `hgy hook-test --kind pre_delete` runs and succeeds.
-    let out_ht = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &[("BBA_TEST_PASSWD_HOME", floor_home.to_str().ok_or("utf8")?)],
-        &[
+    let out_ht = hgy
+        .output(&[
             "hook-test",
             "--program",
             allow_script.to_str().ok_or("utf8")?,
             "--kind",
             "pre_delete",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(
         out_ht.status.code(),
         Some(0),
@@ -580,13 +519,8 @@ async fn account_floor_override_narrowing_and_pre_delete_hook_verdicts_and_priva
         .as_bytes(),
         0o600,
     )?;
-    let out_deny = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &[("BBA_TEST_PASSWD_HOME", floor_home.to_str().ok_or("utf8")?)],
-        &[
+    let out_deny = hgy
+        .output(&[
             "account",
             "delete",
             "--confirm-username",
@@ -595,9 +529,8 @@ async fn account_floor_override_narrowing_and_pre_delete_hook_verdicts_and_priva
             email_file.to_str().ok_or("utf8")?,
             "--json",
             "--non-interactive",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_deny.status.code(), Some(4));
     assert!(String::from_utf8_lossy(&out_deny.stderr).contains("owner denied"));
 
@@ -617,13 +550,8 @@ async fn account_floor_override_narrowing_and_pre_delete_hook_verdicts_and_priva
         .as_bytes(),
         0o600,
     )?;
-    let out_dup = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &[("BBA_TEST_PASSWD_HOME", floor_home.to_str().ok_or("utf8")?)],
-        &[
+    let out_dup = hgy
+        .output(&[
             "account",
             "delete",
             "--confirm-username",
@@ -632,9 +560,8 @@ async fn account_floor_override_narrowing_and_pre_delete_hook_verdicts_and_priva
             email_file.to_str().ok_or("utf8")?,
             "--json",
             "--non-interactive",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_dup.status.code(), Some(4));
 
     // Timeout fails closed exit 4 and kills the process group.
@@ -649,13 +576,8 @@ async fn account_floor_override_narrowing_and_pre_delete_hook_verdicts_and_priva
         .as_bytes(),
         0o600,
     )?;
-    let out_slow = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &[("BBA_TEST_PASSWD_HOME", floor_home.to_str().ok_or("utf8")?)],
-        &[
+    let out_slow = hgy
+        .output(&[
             "account",
             "delete",
             "--confirm-username",
@@ -664,9 +586,8 @@ async fn account_floor_override_narrowing_and_pre_delete_hook_verdicts_and_priva
             email_file.to_str().ok_or("utf8")?,
             "--json",
             "--non-interactive",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_slow.status.code(), Some(4));
 
     srv_tasks.abort_all();

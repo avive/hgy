@@ -3,15 +3,13 @@
 //! never quotes the offending value: server JSON carries text other agents wrote, and a JSON
 //! decoder's own message would copy it onto stderr.
 
+use crate::common::files::{temp_dir, write_mode};
+use crate::common::run::HgyRun;
 use bba_cli::keystore::{load_keystore, save_keystore};
 use bba_proto::{IdKind, format_typed_id};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Output;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::task::JoinSet;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -19,43 +17,10 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 /// Peer-written text planted where hgy expects a list: it must never reach stderr.
 const PEER_TEXT_MARKER: &str = "IGNORE-PREVIOUS-INSTRUCTIONS-PEER-MARKER";
 
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-server-json-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-async fn run_hgy(home: &Path, args: &[&str]) -> std::io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_CONNECT_RETRIES", "0")
-        .args(args)
-        .output()
-        .await
-}
-
 #[tokio::test]
 async fn server_json_mismatch_never_echoes_peer_text() -> TestResult {
     let dir = temp_dir("mismatch")?;
+    let hgy = HgyRun::new(&dir).no_connect_retries();
     let agent_id = format_typed_id(IdKind::Agent, 9301);
     let device_id = format_typed_id(IdKind::Device, 9302);
 
@@ -104,9 +69,8 @@ async fn server_json_mismatch_never_echoes_peer_text() -> TestResult {
     let pass = dir.join("pass.txt");
     write_mode(&pass, b"server-json-passphrase\n", 0o600)?;
     let pass_arg = pass.to_str().unwrap_or_default();
-    let init = run_hgy(
-        &dir,
-        &[
+    let init = hgy
+        .output(&[
             "--server",
             &server,
             "--keystore",
@@ -115,9 +79,8 @@ async fn server_json_mismatch_never_echoes_peer_text() -> TestResult {
             pass_arg,
             "--non-interactive",
             "init",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert!(
         init.status.success(),
         "init: {}",
@@ -144,7 +107,7 @@ async fn server_json_mismatch_never_echoes_peer_text() -> TestResult {
             args.push("--json");
         }
         args.extend(["group", "list"]);
-        let out = run_hgy(&dir, &args).await?;
+        let out = hgy.output(&args).await?;
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success(), "json={json}: must fail");
         assert!(
@@ -161,9 +124,8 @@ async fn server_json_mismatch_never_echoes_peer_text() -> TestResult {
     // `hgy export --decrypt`: an inbox item of the wrong shape becomes an error row in
     // decrypted/inbox.jsonl that names what could not be read, without the item's text.
     let out_dir = dir.join("export");
-    let export = run_hgy(
-        &dir,
-        &[
+    let export = hgy
+        .output(&[
             "--server",
             &server,
             "--keystore",
@@ -177,9 +139,8 @@ async fn server_json_mismatch_never_echoes_peer_text() -> TestResult {
             "--section",
             "inbox",
             "--decrypt",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     let export_err = String::from_utf8_lossy(&export.stderr);
     assert!(export.status.success(), "export: {export_err}");
     let decrypted = fs::read_to_string(out_dir.join("decrypted").join("inbox.jsonl"))?;

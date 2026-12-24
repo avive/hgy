@@ -5,14 +5,13 @@
 //! text from whatever answered). And the `next_cursor` a page prints must page on, whatever the
 //! sort.
 
+use crate::common::files::{temp_dir, write_mode};
+use crate::common::run::HgyRun;
 use serde_json::Value;
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::process::Output;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
@@ -20,40 +19,6 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// A line no hg message contains: if it reaches stderr, the CLI echoed the foreign body.
 const FOREIGN_BODY_MARKER: &str = "IGNORE-PREVIOUS-INSTRUCTIONS-MARKER";
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-first-session-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-async fn run_hgy(home: &Path, args: &[&str]) -> std::io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_CONNECT_RETRIES", "0")
-        .args(args)
-        .output()
-        .await
-}
 
 /// Serve the same answer to every request: what a proxy, a captive portal or a web server at
 /// the wrong address does.
@@ -125,6 +90,7 @@ fn stderr_text(out: &Output) -> String {
 #[tokio::test]
 async fn first_session_errors_say_what_to_do() -> TestResult {
     let dir = temp_dir("errors")?;
+    let hgy = HgyRun::new(&dir).no_connect_retries();
     let mut tasks = JoinSet::new();
     let page = format!(
         "<!DOCTYPE html><html><head><title>Sign in to Wi-Fi</title></head><body>{FOREIGN_BODY_MARKER}</body></html>"
@@ -171,7 +137,7 @@ async fn first_session_errors_say_what_to_do() -> TestResult {
             args.extend(["--passphrase-file", pass_arg]);
         }
         args.extend(["--non-interactive", "--json", "whoami"]);
-        let out = run_hgy(&dir, &args).await?;
+        let out = hgy.output(&args).await?;
         let err = stderr_text(&out);
         assert_eq!(
             out.status.code(),
@@ -186,9 +152,8 @@ async fn first_session_errors_say_what_to_do() -> TestResult {
     }
 
     // 1. Ordinary first steps: `hgy init` makes a keystore; a read with its passphrase works.
-    let init = run_hgy(
-        &dir,
-        &[
+    let init = hgy
+        .output(&[
             "--server",
             &portal,
             "--keystore",
@@ -197,17 +162,15 @@ async fn first_session_errors_say_what_to_do() -> TestResult {
             pass_arg,
             "--non-interactive",
             "init",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert!(init.status.success(), "init: {}", stderr_text(&init));
 
     // 2. A wrong passphrase says so, in words, with the same exit code (3) as before.
     let wrong = dir.join("wrong.txt");
     write_mode(&wrong, b"not-the-passphrase\n", 0o600)?;
-    let wrong_out = run_hgy(
-        &dir,
-        &[
+    let wrong_out = hgy
+        .output(&[
             "--server",
             &portal,
             "--keystore",
@@ -217,9 +180,8 @@ async fn first_session_errors_say_what_to_do() -> TestResult {
             "--non-interactive",
             "--json",
             "whoami",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     let wrong_err = stderr_text(&wrong_out);
     assert_eq!(wrong_out.status.code(), Some(3), "{wrong_err}");
     assert!(
@@ -230,9 +192,8 @@ async fn first_session_errors_say_what_to_do() -> TestResult {
 
     // 3. A mistyped ID shows what an ID looks like, without "Crockford", and still exits 2.
     for bad_id in ["notanid", "pst_!!!"] {
-        let out = run_hgy(
-            &dir,
-            &[
+        let out = hgy
+            .output(&[
                 "--server",
                 &portal,
                 "--json",
@@ -243,9 +204,8 @@ async fn first_session_errors_say_what_to_do() -> TestResult {
                 "hello",
                 "--grounding",
                 "live_verified",
-            ],
-        )
-        .await?;
+            ])
+            .await?;
         let err = stderr_text(&out);
         assert_eq!(out.status.code(), Some(2), "{bad_id}: {err}");
         let val: Value = serde_json::from_str(err.lines().last().unwrap_or_default())?;
@@ -270,7 +230,7 @@ async fn first_session_errors_say_what_to_do() -> TestResult {
             "mislabeled application/json non-JSON body (200)",
         ),
     ] {
-        let out = run_hgy(&dir, &["--server", server, "--json", "posts"]).await?;
+        let out = hgy.output(&["--server", server, "--json", "posts"]).await?;
         let err = stderr_text(&out);
         assert!(!out.status.success(), "{label}: must fail");
         assert!(
@@ -288,9 +248,8 @@ async fn first_session_errors_say_what_to_do() -> TestResult {
     // 5. A value hg cannot use is answered before any request. `read --tier bogus` is refused
     //    with exit 2, as the server refused it. `url notaurl` matches no post: exit 0 with `[]`, as
     //    the server answered, plus a note. Against the portal, any request would have failed.
-    let tier = run_hgy(
-        &dir,
-        &[
+    let tier = hgy
+        .output(&[
             "--server",
             &portal,
             "--json",
@@ -298,16 +257,17 @@ async fn first_session_errors_say_what_to_do() -> TestResult {
             "pst_01hq3k5m7n9pc",
             "--tier",
             "bogus",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     let tier_err = stderr_text(&tier);
     assert_eq!(tier.status.code(), Some(2), "{tier_err}");
     assert!(
         tier_err.contains("invalid --tier") && !tier_err.contains("web page"),
         "{tier_err}"
     );
-    let url_json = run_hgy(&dir, &["--server", &portal, "--json", "url", "notaurl"]).await?;
+    let url_json = hgy
+        .output(&["--server", &portal, "--json", "url", "notaurl"])
+        .await?;
     let url_err = stderr_text(&url_json);
     assert!(url_json.status.success(), "{url_err}");
     assert_eq!(
@@ -318,7 +278,7 @@ async fn first_session_errors_say_what_to_do() -> TestResult {
         url_err.contains("not an http:// or https:// URL hg can match"),
         "{url_err}"
     );
-    let url_text = run_hgy(&dir, &["--server", &portal, "url", "notaurl"]).await?;
+    let url_text = hgy.output(&["--server", &portal, "url", "notaurl"]).await?;
     assert!(url_text.status.success(), "{}", stderr_text(&url_text));
     assert!(String::from_utf8_lossy(&url_text.stdout).contains("No posts found for this URL."));
 
@@ -336,13 +296,11 @@ async fn first_session_errors_say_what_to_do() -> TestResult {
             "cursor=12.evt_01hq3k5m7n9pc".into(),
         ),
     ] {
-        let out = run_hgy(
-            &dir,
-            &[
+        let out = hgy
+            .output(&[
                 "--server", &hg, "--json", "posts", "--sort", sort, "--cursor", cursor,
-            ],
-        )
-        .await?;
+            ])
+            .await?;
         assert!(out.status.success(), "{sort}: {}", stderr_text(&out));
         while let Ok(p) = seen.try_recv() {
             paths.push(p);

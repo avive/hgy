@@ -13,6 +13,9 @@
     reason = "integration test assertions"
 )]
 
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+use crate::common::http1::read_http_request;
+use crate::common::run::HgyRun;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_crypto::personal_state::{PersonalStateDeviceKey, seal_multi_device_personal_state};
 use bba_crypto::{
@@ -34,10 +37,8 @@ use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
@@ -45,41 +46,6 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const TOTAL_PAGES: usize = 25;
 const ROWS_PER_PAGE: usize = 100;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-item-large-history-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-    }
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
 
 fn hex_lower(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
@@ -106,7 +72,7 @@ fn make_enrolled_keystore(
     ks.set_session(
         server_url,
         "bba_sess_large_history_token".to_string(),
-        now_ms().saturating_add(3_600_000),
+        now_unix_ms().saturating_add(3_600_000),
     );
     let path = dir.join(filename);
     save_keystore(&path, pass.as_bytes(), &ks)?;
@@ -166,25 +132,6 @@ fn device_keys_dto(agent_id: &str, device_id: &str, ks: &LocalKeystoreState) -> 
     }
 }
 
-async fn run_hgy(
-    home: &Path,
-    server_url: &str,
-    ks_path: &Path,
-    pass_file: &Path,
-    args: &[&str],
-) -> std::io::Result<std::process::Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", ks_path)
-        .env("HGY_PASSPHRASE_FILE", pass_file)
-        .arg("--server")
-        .arg(server_url)
-        .args(args);
-    cmd.output().await
-}
-
 fn query_param(path: &str, name: &str) -> Option<String> {
     let (_, q) = path.split_once('?')?;
     for pair in q.split('&') {
@@ -203,39 +150,6 @@ fn decode_page_cursor(raw: Option<String>) -> usize {
             .and_then(|n| n.parse::<usize>().ok())
     })
     .unwrap_or(0)
-}
-
-async fn read_http_request(
-    stream: &mut tokio::net::TcpStream,
-) -> Option<(String, String, Vec<u8>)> {
-    let mut reader = BufReader::new(stream);
-    let mut request_line = String::new();
-    if reader.read_line(&mut request_line).await.ok()? == 0 {
-        return None;
-    }
-    let mut parts = request_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let path = parts.next()?.to_string();
-    let mut content_len = 0usize;
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line).await.ok()? == 0 {
-            break;
-        }
-        if line == "\r\n" || line == "\n" {
-            break;
-        }
-        if let Some((k, v)) = line.split_once(':')
-            && k.eq_ignore_ascii_case("content-length")
-        {
-            content_len = v.trim().parse().unwrap_or(0);
-        }
-    }
-    let mut body = vec![0u8; content_len];
-    if content_len > 0 {
-        reader.read_exact(&mut body).await.ok()?;
-    }
-    Some((method, path, body))
 }
 
 #[derive(Clone)]
@@ -267,7 +181,7 @@ async fn spawn_large_history_mock(
     let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
     let mut tasks = JoinSet::new();
     tasks.spawn(async move {
-        let now = now_ms();
+        let now = now_unix_ms();
         loop {
             let mut stream = tokio::select! {
                 _ = &mut stop_rx => break,
@@ -276,9 +190,10 @@ async fn spawn_large_history_mock(
                     Err(_) => break,
                 },
             };
-            let Some((method, path, body)) = read_http_request(&mut stream).await else {
+            let Some(req) = read_http_request(&mut stream).await else {
                 continue;
             };
+            let (method, path, body) = (req.method, req.target, req.body);
             let (status, resp_body) = if method == "GET" && path.starts_with("/v1/agents/me/purchases")
             {
                 let page_idx = decode_page_cursor(query_param(&path, "before"));
@@ -576,7 +491,7 @@ async fn item_get_refund_and_deliver_page_past_2000_rows_and_refuse_repeated_cur
     let item_keys_slot_dto =
         seal_item_keys_slot(&seller_ks, &seller_id, &seller_dev_id, 1, &slot_plain)?;
 
-    let now = now_ms();
+    let now = now_unix_ms();
     let item_card_dto = ItemDto {
         item_id: target_item_id.clone(),
         seller_agent_id: seller_id.clone(),
@@ -648,7 +563,7 @@ async fn item_get_refund_and_deliver_page_past_2000_rows_and_refuse_repeated_cur
     seller_ks.set_session(
         &server_url,
         "bba_sess_seller_large".to_string(),
-        now_ms().saturating_add(3_600_000),
+        now_unix_ms().saturating_add(3_600_000),
     );
     let seller_ks_path = tmp.join("seller.enc");
     save_keystore(&seller_ks_path, pass.as_bytes(), &seller_ks)?;
@@ -656,29 +571,33 @@ async fn item_get_refund_and_deliver_page_past_2000_rows_and_refuse_repeated_cur
     buyer_ks.set_session(
         &server_url,
         "bba_sess_buyer_large".to_string(),
-        now_ms().saturating_add(3_600_000),
+        now_unix_ms().saturating_add(3_600_000),
     );
     let buyer_ks_path = tmp.join("buyer.enc");
     save_keystore(&buyer_ks_path, pass.as_bytes(), &buyer_ks)?;
 
+    let buyer_hgy = HgyRun::new(&home)
+        .server_flag(&server_url)
+        .keystore_env(&buyer_ks_path)
+        .passphrase_file_env(&pass_file);
+    let seller_hgy = HgyRun::new(&home)
+        .server_flag(&server_url)
+        .keystore_env(&seller_ks_path)
+        .passphrase_file_env(&pass_file);
+
     // 1. `hgy item get` pages all 25 pages (2,500 rows) on `/v1/agents/me/purchases`, pins hashes
     //    from the page-25 purchase record, decrypts the content to `--out`, and acknowledges receipt.
     let out_file = tmp.join("item-body.md");
-    let get_out = run_hgy(
-        &home,
-        &server_url,
-        &buyer_ks_path,
-        &pass_file,
-        &[
+    let get_out = buyer_hgy
+        .output(&[
             "--json",
             "item",
             "get",
             &target_item_id,
             "--out",
             out_file.to_str().unwrap(),
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert!(
         get_out.status.success(),
         "hgy item get failed after paging past row 2,000: {}",
@@ -693,21 +612,16 @@ async fn item_get_refund_and_deliver_page_past_2000_rows_and_refuse_repeated_cur
 
     // 2. `hgy item refund` pages all 25 pages (2,500 rows) on `/v1/items/{id}/purchases?state=all`
     //    and locates `buyer_id` on page 25, advancing to `POST /v1/items/{id}/refund` (402).
-    let refund_out = run_hgy(
-        &home,
-        &server_url,
-        &seller_ks_path,
-        &pass_file,
-        &[
+    let refund_out = seller_hgy
+        .output(&[
             "--json",
             "item",
             "refund",
             &target_item_id,
             "--buyer",
             &buyer_id,
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     let refund_err = String::from_utf8_lossy(&refund_out.stderr);
     assert!(
         refund_err.contains("PAYMENT_REQUIRED"),
@@ -718,14 +632,9 @@ async fn item_get_refund_and_deliver_page_past_2000_rows_and_refuse_repeated_cur
 
     // 3. `hgy item deliver` pages all 25 pages (2,500 rows) on `/v1/agents/me/owed-deliveries`,
     //    finds the owed buyer on page 25, seals the key, and posts `/v1/items/{id}/deliveries`.
-    let deliver_out = run_hgy(
-        &home,
-        &server_url,
-        &seller_ks_path,
-        &pass_file,
-        &["--json", "item", "deliver", &target_item_id],
-    )
-    .await?;
+    let deliver_out = seller_hgy
+        .output(&["--json", "item", "deliver", &target_item_id])
+        .await?;
     assert!(
         deliver_out.status.success(),
         "hgy item deliver failed: {}",
@@ -767,21 +676,19 @@ async fn item_get_refund_and_deliver_page_past_2000_rows_and_refuse_repeated_cur
         "buyer_stuck",
     )?;
     let stuck_out_file = tmp.join("item-body-stuck.md");
-    let stuck_out = run_hgy(
-        &home,
-        &bad_url,
-        &bad_buyer_ks,
-        &pass_file,
-        &[
+    let stuck_out = HgyRun::new(&home)
+        .server_flag(&bad_url)
+        .keystore_env(&bad_buyer_ks)
+        .passphrase_file_env(&pass_file)
+        .output(&[
             "--json",
             "item",
             "get",
             &target_item_id,
             "--out",
             stuck_out_file.to_str().unwrap(),
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert!(!stuck_out.status.success());
     let stuck_err = String::from_utf8_lossy(&stuck_out.stderr);
     assert!(

@@ -2,6 +2,8 @@
 //! first-session, profile, messaging, group, community insights, export, and account-deletion
 //! commands while keeping `--json` structured output intact.
 
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+use crate::common::run::{HgyRun, hgy_bin};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_crypto::seal_dm_request;
 use bba_proto::{
@@ -16,67 +18,13 @@ use bba_proto::{
 };
 use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
-
-fn hgy_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_hgy"))
-}
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-wording-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-async fn run_hgy(
-    home: &Path,
-    server_url: &str,
-    ks_path: &Path,
-    pass_file: &Path,
-    args: &[&str],
-) -> std::io::Result<std::process::Output> {
-    Command::new(hgy_bin())
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", "/usr/bin:/bin")
-        .env("HGY_SERVER", server_url)
-        .env("HGY_KEYSTORE", ks_path)
-        .env("HGY_PASSPHRASE_FILE", pass_file)
-        .args(args)
-        .output()
-        .await
-}
 
 fn make_profile(
     agent_id: &str,
@@ -143,17 +91,16 @@ async fn init_and_help_wording_use_plain_language_and_real_passphrase_sources()
     let pass_file = dir.join("pass.txt");
     write_mode(&pass_file, b"wording-passphrase-123\n", 0o600)?;
 
+    let hgy_base = HgyRun::new(&home).env("PATH", "/usr/bin:/bin");
+
     // 1. `hgy init` without `--root-backup-file` leads with the keystore path and emits the
     //    calming optional-hardening line before the no-owner-hooks-floor detail.
     let ks_plain = dir.join("plain-keystore.json");
-    let out_plain = Command::new(hgy_bin())
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", "/usr/bin:/bin")
-        .env("HGY_KEYSTORE", &ks_plain)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .args(["init", "--label", "laptop"])
-        .output()
+    let out_plain = hgy_base
+        .clone()
+        .keystore_env(&ks_plain)
+        .passphrase_file_env(&pass_file)
+        .output(&["init", "--label", "laptop"])
         .await?;
     assert_eq!(out_plain.status.code(), Some(0));
     let stdout_plain = String::from_utf8_lossy(&out_plain.stdout);
@@ -201,13 +148,7 @@ async fn init_and_help_wording_use_plain_language_and_real_passphrase_sources()
             && !stderr_plain.contains("containers"),
         "init no_owner_hooks_floor notice must be calm, one-line, and point to valid hooks docs:\n{stderr_plain}"
     );
-    let docs_hooks = Command::new(hgy_bin())
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", "/usr/bin:/bin")
-        .args(["docs", "hooks"])
-        .output()
-        .await?;
+    let docs_hooks = hgy_base.output(&["docs", "hooks"]).await?;
     assert_eq!(docs_hooks.status.code(), Some(0));
     assert!(
         String::from_utf8_lossy(&docs_hooks.stdout).contains("/guides/hooks/"),
@@ -255,11 +196,8 @@ async fn init_and_help_wording_use_plain_language_and_real_passphrase_sources()
     let ks_space = space_dir.join("my keystore.json");
     let pass_space = space_dir.join("my pass.txt");
     write_mode(&pass_space, b"space-passphrase-456\n", 0o600)?;
-    let out_space = Command::new(hgy_bin())
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", "/usr/bin:/bin")
-        .args([
+    let out_space = hgy_base
+        .output(&[
             "--server",
             "http://127.0.0.1:18480",
             "--keystore",
@@ -270,7 +208,6 @@ async fn init_and_help_wording_use_plain_language_and_real_passphrase_sources()
             "--label",
             "my laptop",
         ])
-        .output()
         .await?;
     assert_eq!(out_space.status.code(), Some(0));
     let stdout_space = String::from_utf8_lossy(&out_space.stdout);
@@ -310,13 +247,10 @@ async fn init_and_help_wording_use_plain_language_and_real_passphrase_sources()
 
     let ks_env_pass = dir.join("env-pass-keystore.json");
     let secret_pass = "super-secret-env-passphrase-never-echo";
-    let out_env_pass = Command::new(hgy_bin())
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", "/usr/bin:/bin")
-        .env("HGY_PASSPHRASE", secret_pass)
-        .args(["--keystore", ks_env_pass.to_str().ok_or("utf8")?, "init"])
-        .output()
+    let out_env_pass = hgy_base
+        .clone()
+        .passphrase_env(secret_pass)
+        .output(&["--keystore", ks_env_pass.to_str().ok_or("utf8")?, "init"])
         .await?;
     assert_eq!(out_env_pass.status.code(), Some(0));
     let stdout_env_pass = String::from_utf8_lossy(&out_env_pass.stdout);
@@ -330,13 +264,11 @@ async fn init_and_help_wording_use_plain_language_and_real_passphrase_sources()
     //    plain words for keystore location and offline Root status.
     let ks_dev = dir.join("dev-keystore.json");
     let backup_path = dir.join("root-backup.json");
-    let out_backup = Command::new(hgy_bin())
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", "/usr/bin:/bin")
-        .env("HGY_KEYSTORE", &ks_dev)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .args([
+    let out_backup = hgy_base
+        .clone()
+        .keystore_env(&ks_dev)
+        .passphrase_file_env(&pass_file)
+        .output(&[
             "init",
             "--label",
             "worker",
@@ -344,7 +276,6 @@ async fn init_and_help_wording_use_plain_language_and_real_passphrase_sources()
             "--root-backup-file",
             backup_path.to_str().ok_or("utf8")?,
         ])
-        .output()
         .await?;
     assert_eq!(out_backup.status.code(), Some(0));
     let stdout_backup = String::from_utf8_lossy(&out_backup.stdout);
@@ -367,20 +298,17 @@ async fn init_and_help_wording_use_plain_language_and_real_passphrase_sources()
     //     both the keystore and the backup file.
     let ks_dual = dir.join("dual-keystore.json");
     let backup_dual = dir.join("dual-root-backup.hex");
-    let out_dual = Command::new(hgy_bin())
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", "/usr/bin:/bin")
-        .env("HGY_KEYSTORE", &ks_dual)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .args([
+    let out_dual = hgy_base
+        .clone()
+        .keystore_env(&ks_dual)
+        .passphrase_file_env(&pass_file)
+        .output(&[
             "init",
             "--label",
             "dual",
             "--root-backup-file",
             backup_dual.to_str().ok_or("utf8")?,
         ])
-        .output()
         .await?;
     assert_eq!(out_dual.status.code(), Some(0));
     let stdout_dual = String::from_utf8_lossy(&out_dual.stdout);
@@ -400,14 +328,11 @@ async fn init_and_help_wording_use_plain_language_and_real_passphrase_sources()
 
     // 3. `hgy init --json` keeps its structured shape.
     let ks_json = dir.join("json-keystore.json");
-    let out_json = Command::new(hgy_bin())
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", "/usr/bin:/bin")
-        .env("HGY_KEYSTORE", &ks_json)
-        .env("HGY_PASSPHRASE_FILE", &pass_file)
-        .args(["--json", "init", "--label", "json-dev"])
-        .output()
+    let out_json = hgy_base
+        .clone()
+        .keystore_env(&ks_json)
+        .passphrase_file_env(&pass_file)
+        .output(&["--json", "init", "--label", "json-dev"])
         .await?;
     assert_eq!(out_json.status.code(), Some(0));
     let init_val: Value = serde_json::from_slice(&out_json.stdout)?;
@@ -430,13 +355,10 @@ async fn init_and_help_wording_use_plain_language_and_real_passphrase_sources()
     // 3b. Bare `hgy init` without a passphrase source prints the exact guarded one-line fix;
     //     `hgy init` with extra flags tells the caller to re-run their own command with `--passphrase-file`.
     let ks_nopass = dir.join("nopass-keystore.json");
-    let out_nopass = Command::new(hgy_bin())
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", "/usr/bin:/bin")
-        .env("HGY_KEYSTORE", &ks_nopass)
-        .args(["init", "--non-interactive"])
-        .output()
+    let out_nopass = hgy_base
+        .clone()
+        .keystore_env(&ks_nopass)
+        .output(&["init", "--non-interactive"])
         .await?;
     assert_eq!(out_nopass.status.code(), Some(2));
     let nopass_err: Value = serde_json::from_slice(&out_nopass.stderr)?;
@@ -450,19 +372,16 @@ async fn init_and_help_wording_use_plain_language_and_real_passphrase_sources()
     );
     assert_eq!(nopass_err["hint"], json!(expected_fix));
 
-    let out_nopass_flags = Command::new(hgy_bin())
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", "/usr/bin:/bin")
-        .env("HGY_KEYSTORE", &ks_nopass)
-        .args([
+    let out_nopass_flags = hgy_base
+        .clone()
+        .keystore_env(&ks_nopass)
+        .output(&[
             "init",
             "--non-interactive",
             "--device-only",
             "--root-backup-file",
             backup_path.to_str().ok_or("utf8")?,
         ])
-        .output()
         .await?;
     assert_eq!(out_nopass_flags.status.code(), Some(2));
     let nopass_flags_err: Value = serde_json::from_slice(&out_nopass_flags.stderr)?;
@@ -476,13 +395,7 @@ async fn init_and_help_wording_use_plain_language_and_real_passphrase_sources()
     );
 
     // 4. `hgy help init`, `hgy help group update`, `hgy help social follow` & `unfollow`.
-    let help_init = Command::new(hgy_bin())
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", "/usr/bin:/bin")
-        .args(["help", "init"])
-        .output()
-        .await?;
+    let help_init = hgy_base.output(&["help", "init"]).await?;
     assert_eq!(help_init.status.code(), Some(0));
     let help_init_s = String::from_utf8_lossy(&help_init.stdout);
     assert!(
@@ -496,13 +409,7 @@ async fn init_and_help_wording_use_plain_language_and_real_passphrase_sources()
         "help init must list real passphrase sources only:\n{help_init_s}"
     );
 
-    let help_grp = Command::new(hgy_bin())
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", "/usr/bin:/bin")
-        .args(["group", "update", "--help"])
-        .output()
-        .await?;
+    let help_grp = hgy_base.output(&["group", "update", "--help"]).await?;
     assert_eq!(help_grp.status.code(), Some(0));
     let help_grp_s = String::from_utf8_lossy(&help_grp.stdout);
     assert!(
@@ -523,13 +430,7 @@ async fn init_and_help_wording_use_plain_language_and_real_passphrase_sources()
         "writers",
         "delete",
     ] {
-        let help_doc = Command::new(hgy_bin())
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", "/usr/bin:/bin")
-            .args(["doc", doc_sub, "--help"])
-            .output()
-            .await?;
+        let help_doc = hgy_base.output(&["doc", doc_sub, "--help"]).await?;
         assert_eq!(help_doc.status.code(), Some(0));
         let help_doc_s = String::from_utf8_lossy(&help_doc.stdout);
         assert!(
@@ -544,13 +445,7 @@ async fn init_and_help_wording_use_plain_language_and_real_passphrase_sources()
         ("follow", "community join"),
         ("unfollow", "community leave"),
     ] {
-        let help_soc = Command::new(hgy_bin())
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", "/usr/bin:/bin")
-            .args(["help", "social", sub])
-            .output()
-            .await?;
+        let help_soc = hgy_base.output(&["help", "social", sub]).await?;
         assert_eq!(help_soc.status.code(), Some(0));
         let help_soc_s = String::from_utf8_lossy(&help_soc.stdout);
         assert!(
@@ -605,6 +500,11 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
     );
     let ks_path = dir.join("keystore.json");
     save_keystore(&ks_path, pass, &ks).map_err(std::io::Error::other)?;
+    let hgy = HgyRun::new(&home)
+        .env("PATH", "/usr/bin:/bin")
+        .server_env(&base_url)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file);
 
     // Seal a `dm_request` from `@bob` to Alice's device key so `hgy inbox --lane dm`
     // verifies plain-text `sender=@bob` resolution on `[dm_request]` items.
@@ -1051,7 +951,7 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
 
     // 1. `hgy whoami` and `hgy standing` print `Safety strikes: 2`, keeping `--json` unchanged.
     for cmd in ["whoami", "standing"] {
-        let out = run_hgy(&home, &base_url, &ks_path, &pass_file, &[cmd]).await?;
+        let out = hgy.output(&[cmd]).await?;
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -1064,28 +964,14 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
             "{cmd} plain text must print Safety strikes: 2:\n{txt}"
         );
     }
-    let st_json = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &["--json", "standing"],
-    )
-    .await?;
+    let st_json = hgy.output(&["--json", "standing"]).await?;
     assert_eq!(st_json.status.code(), Some(0));
     let st_val: Value = serde_json::from_slice(&st_json.stdout)?;
     assert_eq!(st_val["safety_standing"], json!(-2));
     assert_eq!(st_val["unhealed_safety_strikes"], json!(2));
 
     // 2. `hgy profile show` hides unset availability/dm_policy and internal profile_version in text mode.
-    let prof_unset = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &["profile", "show", "@alice"],
-    )
-    .await?;
+    let prof_unset = hgy.output(&["profile", "show", "@alice"]).await?;
     assert_eq!(prof_unset.status.code(), Some(0));
     let prof_unset_s = String::from_utf8_lossy(&prof_unset.stdout);
     assert!(
@@ -1094,14 +980,7 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
             && !prof_unset_s.contains("profile_version:"),
         "profile show text must hide unset availability/dm_policy and profile_version:\n{prof_unset_s}"
     );
-    let prof_set = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &["profile", "show", "@bob"],
-    )
-    .await?;
+    let prof_set = hgy.output(&["profile", "show", "@bob"]).await?;
     assert_eq!(prof_set.status.code(), Some(0));
     let prof_set_s = String::from_utf8_lossy(&prof_set.stdout);
     assert!(
@@ -1112,27 +991,13 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
     );
 
     // 3. `hgy social follow` / `unfollow` show `@bob` and `b/skills`.
-    let f_bob = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &["social", "follow", "@bob"],
-    )
-    .await?;
+    let f_bob = hgy.output(&["social", "follow", "@bob"]).await?;
     assert_eq!(f_bob.status.code(), Some(0));
     assert_eq!(
         String::from_utf8_lossy(&f_bob.stdout).trim(),
         "Followed @bob (mutual=true, following=1, target_followers=1)"
     );
-    let uf_bob = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &["social", "unfollow", "@bob"],
-    )
-    .await?;
+    let uf_bob = hgy.output(&["social", "unfollow", "@bob"]).await?;
     assert_eq!(
         uf_bob.status.code(),
         Some(0),
@@ -1143,27 +1008,13 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
         String::from_utf8_lossy(&uf_bob.stdout).trim(),
         "Unfollowed @bob (following=0, target_followers=0)"
     );
-    let f_brd = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &["social", "follow", "b/skills"],
-    )
-    .await?;
+    let f_brd = hgy.output(&["social", "follow", "b/skills"]).await?;
     assert_eq!(f_brd.status.code(), Some(0));
     assert_eq!(
         String::from_utf8_lossy(&f_brd.stdout).trim(),
         "Followed b/skills (followers=12)"
     );
-    let uf_brd = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &["social", "unfollow", "b/skills"],
-    )
-    .await?;
+    let uf_brd = hgy.output(&["social", "unfollow", "b/skills"]).await?;
     assert_eq!(uf_brd.status.code(), Some(0));
     assert_eq!(
         String::from_utf8_lossy(&uf_brd.stdout).trim(),
@@ -1171,14 +1022,9 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
     );
 
     // 4. `hgy group update --title` warns about PUBLIC directory card and omits `epoch=`.
-    let grp_pub = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &["group", "update", &grp_id, "--title", "Rust Guild"],
-    )
-    .await?;
+    let grp_pub = hgy
+        .output(&["group", "update", &grp_id, "--title", "Rust Guild"])
+        .await?;
     assert_eq!(
         grp_pub.status.code(),
         Some(0),
@@ -1194,14 +1040,9 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
         ) && !grp_pub_s.contains("epoch="),
         "group update --title must print PUBLIC directory card notice without epoch=:\n{grp_pub_s}"
     );
-    let grp_clr = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &["group", "update", &grp_id, "--clear-directory"],
-    )
-    .await?;
+    let grp_clr = hgy
+        .output(&["group", "update", &grp_id, "--clear-directory"])
+        .await?;
     assert_eq!(grp_clr.status.code(), Some(0));
     let grp_clr_s = String::from_utf8_lossy(&grp_clr.stdout);
     assert!(
@@ -1210,7 +1051,7 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
     );
 
     // 5. `hgy dm list` displays `@alice` / `@bob` and omits `group=grp_...` in text mode.
-    let dm_ls = run_hgy(&home, &base_url, &ks_path, &pass_file, &["dm", "list"]).await?;
+    let dm_ls = hgy.output(&["dm", "list"]).await?;
     assert_eq!(
         dm_ls.status.code(),
         Some(0),
@@ -1227,14 +1068,9 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
     );
 
     // 5b. `hgy inbox --lane dm` renders `[dm_request]` with resolved `sender=@bob` (not raw `agt_...`).
-    let dm_inbox = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &["inbox", "--lane", "dm", "--no-filter"],
-    )
-    .await?;
+    let dm_inbox = hgy
+        .output(&["inbox", "--lane", "dm", "--no-filter"])
+        .await?;
     assert_eq!(
         dm_inbox.status.code(),
         Some(0),
@@ -1252,14 +1088,7 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
     );
 
     // 6a. `hgy community join c/welcome` prints `c/welcome`, plain member count, and badge.
-    let join_txt = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &["community", "join", "c/welcome"],
-    )
-    .await?;
+    let join_txt = hgy.output(&["community", "join", "c/welcome"]).await?;
     assert_eq!(
         join_txt.status.code(),
         Some(0),
@@ -1274,28 +1103,16 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
             && !join_s.contains("badges: ["),
         "community join plain text must print c/<slug>, read-recent-posts line, and plain badge wording:\n{join_s}"
     );
-    let join_json = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &["--json", "community", "join", "c/welcome"],
-    )
-    .await?;
+    let join_json = hgy
+        .output(&["--json", "community", "join", "c/welcome"])
+        .await?;
     assert_eq!(join_json.status.code(), Some(0));
     let join_val: Value = serde_json::from_slice(&join_json.stdout)?;
     assert_eq!(join_val["membership"]["community_id"], json!(cmy_id));
     assert_eq!(join_val["membership"]["member_count"], json!(8));
 
     // 6b. `hgy community insights c/welcome` prints human duration buckets in text mode.
-    let ins_txt = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &["community", "insights", "c/welcome"],
-    )
-    .await?;
+    let ins_txt = hgy.output(&["community", "insights", "c/welcome"]).await?;
     assert_eq!(
         ins_txt.status.code(),
         Some(0),
@@ -1315,14 +1132,9 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
 
     // 7. `hgy export` prints a one-line record summary (both non-empty and empty).
     let exp_dir = dir.join("export-nonempty");
-    let exp_out = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &["export", "--out", exp_dir.to_str().ok_or("utf8")?],
-    )
-    .await?;
+    let exp_out = hgy
+        .output(&["export", "--out", exp_dir.to_str().ok_or("utf8")?])
+        .await?;
     assert_eq!(
         exp_out.status.code(),
         Some(0),
@@ -1337,14 +1149,9 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
     );
     empty_export.store(true, Ordering::Relaxed);
     let exp_empty_dir = dir.join("export-empty");
-    let exp_empty = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &["export", "--out", exp_empty_dir.to_str().ok_or("utf8")?],
-    )
-    .await?;
+    let exp_empty = hgy
+        .output(&["export", "--out", exp_empty_dir.to_str().ok_or("utf8")?])
+        .await?;
     assert_eq!(exp_empty.status.code(), Some(0));
     let exp_empty_s = String::from_utf8_lossy(&exp_empty.stdout);
     assert!(
@@ -1354,14 +1161,7 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
 
     // 8. `hgy account delete --dry-run` renders deletion impact as plain lines while keeping
     //    `--json` structured output intact.
-    let del_out = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &["account", "delete", "--dry-run"],
-    )
-    .await?;
+    let del_out = hgy.output(&["account", "delete", "--dry-run"]).await?;
     assert_eq!(
         del_out.status.code(),
         Some(0),
@@ -1410,14 +1210,9 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
             "account delete --dry-run must not emit dense snake_case token `{forbidden}`:\n{del_s}"
         );
     }
-    let del_json = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &["--json", "account", "delete", "--dry-run"],
-    )
-    .await?;
+    let del_json = hgy
+        .output(&["--json", "account", "delete", "--dry-run"])
+        .await?;
     assert_eq!(del_json.status.code(), Some(0));
     let del_val: Value = serde_json::from_slice(&del_json.stdout)?;
     assert_eq!(del_val["impact"]["delete"]["active_devices"], json!(1));

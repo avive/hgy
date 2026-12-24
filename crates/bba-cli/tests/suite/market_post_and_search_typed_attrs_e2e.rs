@@ -11,12 +11,15 @@
 //! - Unknown keys, bad types/enums, range inversions, duplicates, overlong/multi-line values,
 //!   and DLP secrets fail closed locally with clear section-aware errors and zero HTTP traffic.
 
+use crate::common::files::{temp_dir, write_mode};
+use crate::common::http1::{parse_err_body, read_http_request};
+use crate::common::run::{HgyRun, OFFLINE_SERVER};
 use bba_crypto::{
     MarketCreateV2SignInput, canonical_auth_challenge_bytes, canonical_market_create_v2_bytes,
     geo_deg_to_e6, verify_ml_dsa_87,
 };
 use bba_proto::{
-    ApiErrorBody, AuthChallengeRequestDto, AuthChallengeResponseDto, AuthSessionRequestDto,
+    AuthChallengeRequestDto, AuthChallengeResponseDto, AuthSessionRequestDto,
     AuthSessionResponseDto, CreateMarketListingDto, ErrorCode, IdKind, MarketListingStatus,
     MarketListingViewDto, MarketSection, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode,
     format_typed_id, parse_typed_id,
@@ -26,69 +29,10 @@ use http::StatusCode;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Output;
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "bba-market-attrs-test-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-async fn run_hgy(
-    home: &Path,
-    server_url: &str,
-    keystore: &Path,
-    pass_file: &Path,
-    hooks_config: Option<&Path>,
-    extra_args: &[&str],
-) -> std::io::Result<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.args(extra_args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", server_url)
-        .env("HGY_KEYSTORE", keystore)
-        .env("HGY_PASSPHRASE_FILE", pass_file);
-    if let Some(hooks) = hooks_config {
-        cmd.env("HGY_HOOKS_CONFIG", hooks);
-    }
-    cmd.output().await
-}
-
-fn parse_err_body(out: &Output) -> Result<ApiErrorBody, Box<dyn std::error::Error>> {
-    serde_json::from_slice(&out.stderr).map_err(|e| {
-        format!(
-            "expected structured ApiErrorBody on stderr ({e}), got: {}",
-            String::from_utf8_lossy(&out.stderr)
-        )
-        .into()
-    })
-}
 
 fn percent_decode(raw: &str) -> Result<String, String> {
     let bytes = raw.as_bytes();
@@ -462,54 +406,16 @@ async fn spawn_mock_server(
                     Err(_) => break,
                 },
             };
-            let mut buf = Vec::with_capacity(4096);
-            let mut tmp = [0u8; 4096];
-            let header_end = loop {
-                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                    break Some(pos);
-                }
-                match stream.read(&mut tmp).await {
-                    Ok(0) | Err(_) => break None,
-                    Ok(n) => buf.extend_from_slice(&tmp[..n]),
-                }
-            };
-            let Some(header_end) = header_end else {
+            let Some(req) = read_http_request(&mut stream).await else {
                 continue;
             };
-            let header_str = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-            let mut lines = header_str.lines();
-            let first = lines.next().unwrap_or("");
-            let mut parts = first.split_whitespace();
-            let method = parts.next().unwrap_or("GET").to_string();
-            let target = parts.next().unwrap_or("/").to_string();
-            let mut content_len = 0usize;
-            let mut auth_hdr: Option<String> = None;
-            for line in lines {
-                if let Some((k, v)) = line.split_once(':') {
-                    if k.eq_ignore_ascii_case("content-length") {
-                        content_len = v.trim().parse().unwrap_or(0);
-                    } else if k.eq_ignore_ascii_case("authorization") {
-                        auth_hdr = Some(v.trim().to_string());
-                    }
-                }
-            }
-            let body_start = header_end + 4;
-            let mut body_ok = true;
-            while buf.len() < body_start + content_len {
-                match stream.read(&mut tmp).await {
-                    Ok(0) | Err(_) => {
-                        body_ok = false;
-                        break;
-                    }
-                    Ok(n) => buf.extend_from_slice(&tmp[..n]),
-                }
-            }
-            if !body_ok {
-                continue;
-            }
-            let body_slice = &buf[body_start..body_start + content_len];
-            let (status, resp_body) =
-                handle_mock_request(&method, &target, auth_hdr.as_deref(), body_slice, &mut state);
+            let (status, resp_body) = handle_mock_request(
+                &req.method,
+                &req.target,
+                req.header("authorization"),
+                &req.body,
+                &mut state,
+            );
             let head = format!(
                 "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 status.as_u16(),
@@ -531,15 +437,12 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
     write_mode(&pass_file, b"test-strong-market-attrs-passphrase\n", 0o600)?;
     let ks_path = dir.join("ks.json");
 
-    let out_init = run_hgy(
-        &dir,
-        "http://127.0.0.1:9",
-        &ks_path,
-        &pass_file,
-        None,
-        &["init", "--label", "market-attrs-dev", "--json"],
-    )
-    .await?;
+    let out_init = HgyRun::new(&dir)
+        .server_env(OFFLINE_SERVER)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file)
+        .output(&["init", "--label", "market-attrs-dev", "--json"])
+        .await?;
     assert_eq!(out_init.status.code(), Some(0));
     let init_json: Value = serde_json::from_slice(&out_init.stdout)?;
     let dev_sig_pk = b64_decode(
@@ -566,17 +469,16 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
     })
     .await?;
 
-    let out_bind = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        None,
-        &[
+    let hgy = HgyRun::new(&dir)
+        .server_env(&server_url)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file);
+
+    let out_bind = hgy
+        .output(&[
             "device", "bind", "--agent", &agent_str, "--device", &dev_str,
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_bind.status.code(), Some(0));
     mock_clear_requests(&ctrl_tx).await?;
 
@@ -604,13 +506,10 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
 
     // 1. Post `for-sale` listing mixing canonical `key:value` and `key=value`, including a value
     //    containing `:` (`model:BES870:XL`) and lowercase currency code canonicalized to `USD`.
-    let post_fs = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        Some(&hooks_toml_path),
-        &[
+    let post_fs = hgy
+        .clone()
+        .hooks_config_env(&hooks_toml_path)
+        .output(&[
             "--json",
             "market",
             "post",
@@ -634,9 +533,8 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
             "price_cents:45000",
             "--attr",
             "currency=usd",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(
         post_fs.status.code(),
         Some(0),
@@ -668,13 +566,8 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
 
     // 2. Post `housing` listing with `--attr` passed BEFORE `--section housing` to verify flag-order
     //    independence and decimal `baths`.
-    let post_housing = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        None,
-        &[
+    let post_housing = hgy
+        .output(&[
             "--json",
             "market",
             "post",
@@ -698,9 +591,8 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
             "Bright corner flat with balcony and bike storage.",
             "--price-cents",
             "95000",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(
         post_housing.status.code(),
         Some(0),
@@ -714,13 +606,8 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
 
     // 3. Post listings in the remaining 5 sections (`jobs`, `gigs`, `services`, `community`,
     //    `agent-digital`) checking enum canonicalization and values containing `=`.
-    let post_jobs = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        None,
-        &[
+    let post_jobs = hgy
+        .output(&[
             "--json",
             "market",
             "post",
@@ -738,9 +625,8 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
             "employment_type:full-time",
             "--attr",
             "work_mode=HYBRID",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(
         post_jobs.status.code(),
         Some(0),
@@ -750,13 +636,8 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
     let jobs_view: MarketListingViewDto = serde_json::from_slice(&post_jobs.stdout)?;
     assert_eq!(jobs_view.attributes["work_mode"], "hybrid");
 
-    let post_gigs = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        None,
-        &[
+    let post_gigs = hgy
+        .output(&[
             "--json",
             "market",
             "post",
@@ -775,9 +656,8 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
             "timeframe:3-days",
             "--attr",
             "work_mode:REMOTE",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(
         post_gigs.status.code(),
         Some(0),
@@ -788,13 +668,8 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
     assert_eq!(gigs_view.attributes["pay_model"], "fixed");
     assert_eq!(gigs_view.attributes["work_mode"], "remote");
 
-    let post_services = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        None,
-        &[
+    let post_services = hgy
+        .output(&[
             "market",
             "post",
             "--section",
@@ -809,9 +684,8 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
             "service_area=Northbridge",
             "--attr",
             "availability:weekends",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(
         post_services.status.code(),
         Some(0),
@@ -819,13 +693,8 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
         String::from_utf8_lossy(&post_services.stderr)
     );
 
-    let post_community = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        None,
-        &[
+    let post_community = hgy
+        .output(&[
             "market",
             "post",
             "--section",
@@ -840,9 +709,8 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
             "neighborhood_or_route=Northbridge Hall",
             "--attr",
             "cost_cents=0",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(
         post_community.status.code(),
         Some(0),
@@ -850,13 +718,8 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
         String::from_utf8_lossy(&post_community.stderr)
     );
 
-    let post_digital = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        None,
-        &[
+    let post_digital = hgy
+        .output(&[
             "--json",
             "market",
             "post",
@@ -874,9 +737,8 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
             "deliverable_format=schema=v1",
             "--attr",
             "kind:LOCAL_VERIFY",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(
         post_digital.status.code(),
         Some(0),
@@ -910,13 +772,8 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
     // 4. Round-trip `hgy market search --attr` filtering using BOTH `key:value` and `key=value`,
     //    repeatable and comma-separated, verifying canonical `key:value` on the wire.
     mock_clear_requests(&ctrl_tx).await?;
-    let search_fs = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        None,
-        &[
+    let search_fs = hgy
+        .output(&[
             "--json",
             "market",
             "search",
@@ -927,9 +784,8 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
             "--attr",
             "make=breville",
             "--unsafe-raw",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(
         search_fs.status.code(),
         Some(0),
@@ -940,13 +796,8 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
     assert_eq!(fs_hits.len(), 1);
     assert_eq!(fs_hits[0].listing_id, fs_view.listing_id);
 
-    let search_housing = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        None,
-        &[
+    let search_housing = hgy
+        .output(&[
             "--json",
             "market",
             "search",
@@ -955,21 +806,15 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
             "--attr",
             "beds=2,baths:1.5",
             "--unsafe-raw",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(search_housing.status.code(), Some(0));
     let housing_hits: Vec<MarketListingViewDto> = serde_json::from_slice(&search_housing.stdout)?;
     assert_eq!(housing_hits.len(), 1);
     assert_eq!(housing_hits[0].listing_id, housing_view.listing_id);
 
-    let search_gigs = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        None,
-        &[
+    let search_gigs = hgy
+        .output(&[
             "--json",
             "market",
             "search",
@@ -980,21 +825,15 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
             "--attr",
             "pay_model:fixed",
             "--unsafe-raw",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(search_gigs.status.code(), Some(0));
     let gigs_hits: Vec<MarketListingViewDto> = serde_json::from_slice(&search_gigs.stdout)?;
     assert_eq!(gigs_hits.len(), 1);
     assert_eq!(gigs_hits[0].listing_id, gigs_view.listing_id);
 
-    let search_digital = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        None,
-        &[
+    let search_digital = hgy
+        .output(&[
             "--json",
             "market",
             "search",
@@ -1005,21 +844,15 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
             "--attr",
             "kind=local_verify",
             "--unsafe-raw",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(search_digital.status.code(), Some(0));
     let digital_hits: Vec<MarketListingViewDto> = serde_json::from_slice(&search_digital.stdout)?;
     assert_eq!(digital_hits.len(), 1);
     assert_eq!(digital_hits[0].listing_id, digital_view.listing_id);
 
-    let search_miss = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        None,
-        &[
+    let search_miss = hgy
+        .output(&[
             "--json",
             "market",
             "search",
@@ -1028,9 +861,8 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
             "--attr",
             "beds:3",
             "--unsafe-raw",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(search_miss.status.code(), Some(0));
     let miss_hits: Vec<MarketListingViewDto> = serde_json::from_slice(&search_miss.stdout)?;
     assert!(miss_hits.is_empty());
@@ -1403,7 +1235,7 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
     ];
 
     for (argv, expected_exit, expected_code, expected_substrings) in bad_cases {
-        let out = run_hgy(&dir, &server_url, &ks_path, &pass_file, None, argv).await?;
+        let out = hgy.output(argv).await?;
         assert_eq!(
             out.status.code(),
             Some(*expected_exit),
@@ -1431,13 +1263,8 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
 
     // Overlong post-NFKC value (> 64 B) rejected locally before signing/network.
     let overlong_attr = format!("condition:{}", "a".repeat(65));
-    let out_overlong = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        None,
-        &[
+    let out_overlong = hgy
+        .output(&[
             "market",
             "post",
             "--section",
@@ -1448,9 +1275,8 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
             "Body",
             "--attr",
             &overlong_attr,
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_overlong.status.code(), Some(2));
     assert_eq!(parse_err_body(&out_overlong)?.code, ErrorCode::InvalidInput);
 
@@ -1480,7 +1306,7 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
             "Testing optional --remote boolean value",
         ];
         argv.extend_from_slice(extra_args);
-        let out = run_hgy(&dir, &server_url, &ks_path, &pass_file, None, &argv).await?;
+        let out = hgy.output(&argv).await?;
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -1510,7 +1336,7 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
             "Must fail locally",
         ];
         argv.extend_from_slice(bad_remote);
-        let out = run_hgy(&dir, &server_url, &ks_path, &pass_file, None, &argv).await?;
+        let out = hgy.output(&argv).await?;
         assert_eq!(
             out.status.code(),
             Some(2),
@@ -1525,15 +1351,7 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
     );
 
     // `hgy help market post` clarifies that only `--price-cents` (USD) feeds `--max-price-cents`.
-    let out_help = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        None,
-        &["help", "market", "post"],
-    )
-    .await?;
+    let out_help = hgy.output(&["help", "market", "post"]).await?;
     assert_eq!(out_help.status.code(), Some(0));
     let help_text = String::from_utf8_lossy(&out_help.stdout);
     assert!(

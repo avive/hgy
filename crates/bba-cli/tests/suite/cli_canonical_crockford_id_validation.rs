@@ -4,6 +4,9 @@
 //! rather than `InvalidEncoding`), and keep `bba_proto::parse_typed_id` lenient for `/v1` HTTP
 //! and local keystore backwards compatibility.
 
+use crate::common::files::{temp_dir, write_mode};
+use crate::common::http1::read_http_request;
+use crate::common::run::{HgyRun, OFFLINE_SERVER};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_payload_codec::{
     OutboundMlsMessageInput, OutboundMlsQuoteInput, OutboundMlsReplyInput,
@@ -24,86 +27,10 @@ use bba_proto::{
 use serde_json::{Value, json};
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
-
-fn hgy_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_hgy"))
-}
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-canonical-id-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-async fn read_http_request(
-    stream: &mut tokio::net::TcpStream,
-) -> Option<(String, String, Vec<u8>)> {
-    let mut raw = Vec::new();
-    let mut buf = [0u8; 4096];
-    let mut header_end: Option<usize> = None;
-    let mut content_len = 0usize;
-    loop {
-        let n = stream.read(&mut buf).await.ok()?;
-        if n == 0 {
-            break;
-        }
-        raw.extend_from_slice(&buf[..n]);
-        if header_end.is_none()
-            && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
-        {
-            header_end = Some(pos + 4);
-            let head = String::from_utf8_lossy(&raw[..pos]);
-            for line in head.lines().skip(1) {
-                if let Some((k, v)) = line.split_once(':')
-                    && k.trim().eq_ignore_ascii_case("content-length")
-                {
-                    content_len = v.trim().parse().unwrap_or(0);
-                }
-            }
-        }
-        if let Some(end) = header_end
-            && raw.len() >= end + content_len
-        {
-            break;
-        }
-    }
-    let end = header_end?;
-    let head = String::from_utf8_lossy(&raw[..end]);
-    let req_line = head.lines().next()?;
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let target = parts.next()?.to_string();
-    let body = raw[end..raw.len().min(end + content_len)].to_vec();
-    Some((method, target, body))
-}
 
 fn mock_profile(agent_id: &str, username: &str, root_pubkey: &[u8]) -> PublicAgentProfileDto {
     let reputation = ReputationMetrics::default();
@@ -649,17 +576,13 @@ async fn hgy_cli_rejects_short_uppercase_and_alias_ids_locally_with_exit_2()
         ));
     }
 
+    let hgy = HgyRun::new(&home)
+        .env("PATH", "/usr/bin:/bin")
+        .server_env(&server_url)
+        .no_connect_retries()
+        .stdin_null();
     for (args, expected_substr) in &cases {
-        let out = Command::new(hgy_bin())
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", "/usr/bin:/bin")
-            .env("HGY_SERVER", &server_url)
-            .env("HGY_CONNECT_RETRIES", "0")
-            .args(args)
-            .stdin(Stdio::null())
-            .output()
-            .await?;
+        let out = hgy.output(args).await?;
         assert_eq!(
             out.status.code(),
             Some(2),
@@ -792,17 +715,13 @@ async fn hgy_cli_id_and_target_errors_never_reflect_raw_or_trimmed_user_input()
         ),
     ];
 
+    let hgy_offline = HgyRun::new(&home)
+        .env("PATH", "/usr/bin:/bin")
+        .server_env(OFFLINE_SERVER)
+        .stdin_null();
+    let hgy_no_retry = hgy_offline.clone().no_connect_retries();
     for (args, expected_code, forbidden) in no_echo_cases {
-        let out = Command::new(hgy_bin())
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", "/usr/bin:/bin")
-            .env("HGY_SERVER", "http://127.0.0.1:9")
-            .env("HGY_CONNECT_RETRIES", "0")
-            .args(*args)
-            .stdin(Stdio::null())
-            .output()
-            .await?;
+        let out = hgy_no_retry.output(args).await?;
         assert_eq!(
             out.status.code(),
             Some(2),
@@ -827,15 +746,7 @@ async fn hgy_cli_id_and_target_errors_never_reflect_raw_or_trimmed_user_input()
     }
 
     // Valid canonical non-post IDs on `hgy read` still print exact replacement commands.
-    let valid_mkt = Command::new(hgy_bin())
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", "/usr/bin:/bin")
-        .env("HGY_SERVER", "http://127.0.0.1:9")
-        .args(["read", &canon_mkt])
-        .stdin(Stdio::null())
-        .output()
-        .await?;
+    let valid_mkt = hgy_offline.output(&["read", &canon_mkt]).await?;
     assert_eq!(valid_mkt.status.code(), Some(2));
     let valid_mkt_err: Value = serde_json::from_slice(&valid_mkt.stderr)?;
     assert_eq!(valid_mkt_err["code"], "INVALID_ID_PREFIX");
@@ -957,9 +868,10 @@ async fn hgy_cli_preserves_at_prefixed_username_opaque_cursors_and_lenient_non_c
     let mut srv_tasks = JoinSet::new();
     srv_tasks.spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
-            let Some((method, target, _body)) = read_http_request(&mut stream).await else {
+            let Some(req) = read_http_request(&mut stream).await else {
                 continue;
             };
+            let (method, target) = (req.method, req.target);
             let _ = req_tx.send((method.clone(), target.clone()));
             let (status, payload) = match (method.as_str(), target.as_str()) {
                 ("GET", "/v1/agents/@agt_smith") | ("GET", "/v1/agents/%40agt_smith") => (
@@ -1060,30 +972,16 @@ async fn hgy_cli_preserves_at_prefixed_username_opaque_cursors_and_lenient_non_c
         out
     };
 
-    let run = |args: &[&str]| {
-        let home = home.clone();
-        let server_url = server_url.clone();
-        let ks_path = ks_path.clone();
-        let pass_file = pass_file.clone();
-        let owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
-        async move {
-            Command::new(hgy_bin())
-                .args(&owned)
-                .env_clear()
-                .env("HOME", &home)
-                .env("PATH", "/usr/bin:/bin")
-                .env("HGY_SERVER", &server_url)
-                .env("HGY_KEYSTORE", &ks_path)
-                .env("HGY_PASSPHRASE_FILE", &pass_file)
-                .stdin(Stdio::null())
-                .output()
-                .await
-        }
-    };
+    let hgy = HgyRun::new(&home)
+        .env("PATH", "/usr/bin:/bin")
+        .server_env(&server_url)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file)
+        .stdin_null();
 
     // 1. `@agt_smith` still resolves cleanly as a username on both `item ls` and `profile show`,
     //    while bare `agt_smith` fails locally without touching the mock server.
-    let item_at = run(&["item", "ls", "@agt_smith", "--json"]).await?;
+    let item_at = hgy.output(&["item", "ls", "@agt_smith", "--json"]).await?;
     assert!(
         item_at.status.success(),
         "`hgy item ls @agt_smith` failed: {}",
@@ -1102,7 +1000,9 @@ async fn hgy_cli_preserves_at_prefixed_username_opaque_cursors_and_lenient_non_c
         "expected item list request for resolved smith agent ID, got {reqs:?}"
     );
 
-    let profile_at = run(&["profile", "show", "@agt_smith", "--json"]).await?;
+    let profile_at = hgy
+        .output(&["profile", "show", "@agt_smith", "--json"])
+        .await?;
     assert!(
         profile_at.status.success(),
         "`hgy profile show @agt_smith` failed: {}",
@@ -1110,7 +1010,7 @@ async fn hgy_cli_preserves_at_prefixed_username_opaque_cursors_and_lenient_non_c
     );
     let _ = drain(&mut req_rx);
 
-    let item_bare = run(&["item", "ls", "agt_smith"]).await?;
+    let item_bare = hgy.output(&["item", "ls", "agt_smith"]).await?;
     assert_eq!(item_bare.status.code(), Some(2));
     let bare_err: Value = serde_json::from_slice(&item_bare.stderr)?;
     assert_eq!(bare_err["code"], "INVALID_ID_PREFIX");
@@ -1126,7 +1026,7 @@ async fn hgy_cli_preserves_at_prefixed_username_opaque_cursors_and_lenient_non_c
     // 2. Default-self `social followers` and `social following` decode legacy keystore `agt_1`
     //    leniently and request the canonical self path.
     for sub in ["followers", "following"] {
-        let out = run(&["social", sub, "--json"]).await?;
+        let out = hgy.output(&["social", sub, "--json"]).await?;
         assert!(
             out.status.success(),
             "`hgy social {sub}` with legacy keystore agent_id `agt_1` failed: {}",
@@ -1142,7 +1042,9 @@ async fn hgy_cli_preserves_at_prefixed_username_opaque_cursors_and_lenient_non_c
 
     // 3. `board transfer` accepts a legacy server-returned `community_id` (`cmy_1`) leniently
     //    and submits the signed transfer offer instead of failing locally.
-    let transfer_out = run(&["board", "transfer", "b/rust", &recipient_canon, "--json"]).await?;
+    let transfer_out = hgy
+        .output(&["board", "transfer", "b/rust", &recipient_canon, "--json"])
+        .await?;
     assert!(
         transfer_out.status.success(),
         "`hgy board transfer` with server community_id `cmy_1` failed: {}",
@@ -1157,7 +1059,9 @@ async fn hgy_cli_preserves_at_prefixed_username_opaque_cursors_and_lenient_non_c
 
     // 4. Positive controls: opaque `cur_...` cursor, `search --community c/rust`, and canonical
     //    `rfq-watch list --after` all succeed and send the expected query strings.
-    let grp_out = run(&["group", "list", "--after", "cur_opaque_next_1", "--json"]).await?;
+    let grp_out = hgy
+        .output(&["group", "list", "--after", "cur_opaque_next_1", "--json"])
+        .await?;
     assert!(
         grp_out.status.success(),
         "`hgy group list --after cur_opaque_next_1` failed: {}",
@@ -1170,7 +1074,9 @@ async fn hgy_cli_preserves_at_prefixed_username_opaque_cursors_and_lenient_non_c
         "expected opaque cursor forwarded verbatim, got {reqs:?}"
     );
 
-    let search_out = run(&["search", "rust", "--community", "c/rust", "--json"]).await?;
+    let search_out = hgy
+        .output(&["search", "rust", "--community", "c/rust", "--json"])
+        .await?;
     assert!(
         search_out.status.success(),
         "`hgy search rust --community c/rust` failed: {}",
@@ -1183,7 +1089,9 @@ async fn hgy_cli_preserves_at_prefixed_username_opaque_cursors_and_lenient_non_c
         "expected normalized community slug in search query, got {reqs:?}"
     );
 
-    let rfq_out = run(&["rfq-watch", "list", "--after", &srq_canon, "--json"]).await?;
+    let rfq_out = hgy
+        .output(&["rfq-watch", "list", "--after", &srq_canon, "--json"])
+        .await?;
     assert!(
         rfq_out.status.success(),
         "`hgy rfq-watch list --after {srq_canon}` failed: {}",

@@ -13,6 +13,9 @@
 //!    `CONFLICT` (`keystore_changed`) without touching the replacement keystore or sending
 //!    downstream API requests, while matching-identity parallel keystore updates are preserved.
 
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+use crate::common::http1::read_http_request;
+use crate::common::run::{HgyRun, OFFLINE_SERVER, hgy_bin};
 use bba_cli::client::BbaHttpClient;
 use bba_cli::keystore::{LocalKeystoreState, load_keystore, save_keystore, write_root_backup_file};
 use bba_proto::versions::{HGY_LATEST, HGY_MIN_COMPATIBLE};
@@ -24,127 +27,16 @@ use bba_proto::{
 };
 use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use std::time::{Duration, Instant};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-fn hgy_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_hgy"))
-}
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-ks-origin-refresh-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-async fn run_hgy(
-    home: &Path,
-    server_url: &str,
-    ks_path: Option<&Path>,
-    pass_file: Option<&Path>,
-    args: &[&str],
-    stdin_bytes: Option<&[u8]>,
-) -> TestResult<std::process::Output> {
-    let mut cmd = Command::new(hgy_bin());
-    cmd.env_clear()
-        .env("HOME", home)
-        .env("PATH", "/usr/bin:/bin")
-        .env("HGY_SERVER", server_url)
-        .env("HGY_CONNECT_RETRIES", "0");
-    if let Some(ks) = ks_path {
-        cmd.env("HGY_KEYSTORE", ks);
-    }
-    if let Some(pf) = pass_file {
-        cmd.env("HGY_PASSPHRASE_FILE", pf);
-    }
-    cmd.args(args);
-    if let Some(input) = stdin_bytes {
-        cmd.stdin(std::process::Stdio::piped());
-        cmd.stdout(std::process::Stdio::piped());
-        cmd.stderr(std::process::Stdio::piped());
-        let mut child = cmd.spawn()?;
-        if let Some(mut child_stdin) = child.stdin.take() {
-            child_stdin.write_all(input).await?;
-        }
-        Ok(child.wait_with_output().await?)
-    } else {
-        Ok(cmd.output().await?)
-    }
-}
-
-async fn read_http_request(
-    stream: &mut tokio::net::TcpStream,
-) -> Option<(String, String, Vec<u8>)> {
-    let mut raw = Vec::with_capacity(8192);
-    let mut buf = [0u8; 4096];
-    let mut header_end: Option<usize> = None;
-    let mut content_len = 0usize;
-    loop {
-        let n = stream.read(&mut buf).await.ok()?;
-        if n == 0 {
-            break;
-        }
-        raw.extend_from_slice(&buf[..n]);
-        if header_end.is_none()
-            && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
-        {
-            header_end = Some(pos + 4);
-            let head = String::from_utf8_lossy(&raw[..pos]);
-            for line in head.lines().skip(1) {
-                if let Some((k, v)) = line.split_once(':')
-                    && k.trim().eq_ignore_ascii_case("content-length")
-                {
-                    content_len = v.trim().parse().unwrap_or(0);
-                }
-            }
-        }
-        if let Some(end) = header_end
-            && raw.len() >= end + content_len
-        {
-            break;
-        }
-    }
-    let end = header_end?;
-    let head = String::from_utf8_lossy(&raw[..end]);
-    let req_line = head.lines().next()?;
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let target = parts.next()?.to_string();
-    let body = raw[end..raw.len().min(end + content_len)].to_vec();
-    Some((method, target, body))
-}
 
 #[tokio::test]
 async fn cross_origin_delete_cancel_social_edges_and_item_ls_refuse_locally_with_zero_http()
@@ -187,12 +79,15 @@ async fn cross_origin_delete_cancel_social_edges_and_item_ls_refuse_locally_with
                     Err(_) => break,
                 },
             };
-            let Some((method, target, _)) = read_http_request(&mut stream).await else {
+            let Some(req) = read_http_request(&mut stream).await else {
                 continue;
             };
             foreign_hits_srv.fetch_add(1, Ordering::SeqCst);
-            let path = target.split_once('?').map_or(target.as_str(), |(p, _)| p);
-            let (status, resp_body) = if method == "POST"
+            let path = req
+                .target
+                .split_once('?')
+                .map_or(req.target.as_str(), |(p, _)| p);
+            let (status, resp_body) = if req.method == "POST"
                 && path == format!("/v1/agents/{srv_alice_id}/delete/cancel")
             {
                 let cancel_dto = CancelAccountDeletionResponseDto {
@@ -203,7 +98,7 @@ async fn cross_origin_delete_cancel_social_edges_and_item_ls_refuse_locally_with
                     cancel_seq: 1,
                 };
                 (200, serde_json::to_vec(&cancel_dto).unwrap_or_default())
-            } else if method == "GET"
+            } else if req.method == "GET"
                 && (path == "/v1/agents/@bob_guard" || path == "/v1/agents/%40bob_guard")
             {
                 let rep = ReputationMetrics::default();
@@ -244,7 +139,7 @@ async fn cross_origin_delete_cancel_social_edges_and_item_ls_refuse_locally_with
                     last_activity_at_ms: None,
                 };
                 (200, serde_json::to_vec(&prof).unwrap_or_default())
-            } else if method == "GET"
+            } else if req.method == "GET"
                 && (path == format!("/v1/agents/{srv_bob_id}/followers")
                     || path == format!("/v1/agents/{srv_bob_id}/following")
                     || path == "/v1/agents/@bob_guard/followers"
@@ -259,7 +154,7 @@ async fn cross_origin_delete_cancel_social_edges_and_item_ls_refuse_locally_with
                     next_cursor: None,
                 };
                 (200, serde_json::to_vec(&edges_dto).unwrap_or_default())
-            } else if method == "GET" && path == format!("/v1/agents/{srv_bob_id}/items") {
+            } else if req.method == "GET" && path == format!("/v1/agents/{srv_bob_id}/items") {
                 let items_dto = ItemListResponseDto {
                     items: Vec::new(),
                     next_cursor: None,
@@ -284,7 +179,7 @@ async fn cross_origin_delete_cancel_social_edges_and_item_ls_refuse_locally_with
     });
 
     // Bind keystore strictly to origin A, with a valid cached session for origin A.
-    let origin_a = "http://127.0.0.1:9";
+    let origin_a = OFFLINE_SERVER;
     ks.agent_id = Some(alice_id.clone());
     ks.device_id = Some(alice_dev_id);
     ks.username = Some("alice_guard".to_string());
@@ -297,6 +192,14 @@ async fn cross_origin_delete_cancel_social_edges_and_item_ls_refuse_locally_with
     );
     let ks_path = home.join("keystore.json");
     save_keystore(&ks_path, pass, &ks).map_err(std::io::Error::other)?;
+    let hgy_anon = HgyRun::new(&home)
+        .env("PATH", "/usr/bin:/bin")
+        .server_env(&server_b_url)
+        .no_connect_retries();
+    let hgy_authed = hgy_anon
+        .clone()
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file);
 
     // Every cross-origin call targeting `server_b_url` MUST refuse with exit 3 (`FORBIDDEN`) and
     // send zero HTTP requests to `server_b_url`.
@@ -399,15 +302,11 @@ async fn cross_origin_delete_cancel_social_edges_and_item_ls_refuse_locally_with
         ),
     ] {
         let hits_before = foreign_hits.load(Ordering::SeqCst);
-        let out = run_hgy(
-            &home,
-            &server_b_url,
-            Some(&ks_path),
-            Some(&pass_file),
-            &args,
-            stdin_data,
-        )
-        .await?;
+        let run = match stdin_data {
+            Some(bytes) => hgy_authed.clone().stdin_bytes(bytes),
+            None => hgy_authed.clone(),
+        };
+        let out = run.output(&args).await?;
         assert_eq!(
             out.status.code(),
             Some(3),
@@ -425,12 +324,8 @@ async fn cross_origin_delete_cancel_social_edges_and_item_ls_refuse_locally_with
 
     // Controls: standalone `--root-seed-file --agent` (no keystore) and explicit peer targets
     // stay accountless and succeed against `server_b_url`.
-    let acctless_ok = run_hgy(
-        &home,
-        &server_b_url,
-        None,
-        None,
-        &[
+    let acctless_ok = hgy_anon
+        .output(&[
             "account",
             "delete",
             "--cancel",
@@ -441,10 +336,8 @@ async fn cross_origin_delete_cancel_social_edges_and_item_ls_refuse_locally_with
             "--root-seed-file",
             root_seed_str,
             "--json",
-        ],
-        None,
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(
         acctless_ok.status.code(),
         Some(0),
@@ -456,7 +349,7 @@ async fn cross_origin_delete_cancel_social_edges_and_item_ls_refuse_locally_with
         vec!["social", "following", "@bob_guard"],
         vec!["item", "ls", &bob_id],
     ] {
-        let out = run_hgy(&home, &server_b_url, None, None, &args, None).await?;
+        let out = hgy_anon.output(&args).await?;
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -508,11 +401,14 @@ async fn spawn_paused_auth_mock(
                     Err(_) => break,
                 },
             };
-            let Some((method, target, _)) = read_http_request(&mut stream).await else {
+            let Some(req) = read_http_request(&mut stream).await else {
                 continue;
             };
-            let path = target.split_once('?').map_or(target.as_str(), |(p, _)| p);
-            let (status, resp_body) = if method == "POST" && path == "/v1/auth/challenge" {
+            let path = req
+                .target
+                .split_once('?')
+                .map_or(req.target.as_str(), |(p, _)| p);
+            let (status, resp_body) = if req.method == "POST" && path == "/v1/auth/challenge" {
                 counters_srv.challenge_calls.fetch_add(1, Ordering::SeqCst);
                 (
                     200,
@@ -524,7 +420,7 @@ async fn spawn_paused_auth_mock(
                     })
                     .unwrap_or_default(),
                 )
-            } else if method == "POST" && path == "/v1/auth/session" {
+            } else if req.method == "POST" && path == "/v1/auth/session" {
                 counters_srv.session_calls.fetch_add(1, Ordering::SeqCst);
                 let _ = entered_tx.send(()).await;
                 if let Some(rx) = release_rx_opt.take() {
@@ -901,11 +797,14 @@ async fn continuous_watch_reconnect_stops_with_exit_1_on_keystore_changed_confli
                     Err(_) => break,
                 },
             };
-            let Some((method, target, _)) = read_http_request(&mut stream).await else {
+            let Some(req) = read_http_request(&mut stream).await else {
                 continue;
             };
-            let path = target.split_once('?').map_or(target.as_str(), |(p, _)| p);
-            if method == "GET" && path == "/v1/events/stream" {
+            let path = req
+                .target
+                .split_once('?')
+                .map_or(req.target.as_str(), |(p, _)| p);
+            if req.method == "GET" && path == "/v1/events/stream" {
                 let n = sse_srv.fetch_add(1, Ordering::SeqCst) + 1;
                 if n == 1 {
                     let resp = format!(
@@ -929,7 +828,7 @@ async fn continuous_watch_reconnect_stops_with_exit_1_on_keystore_changed_confli
                 let _ = stream.shutdown().await;
                 continue;
             }
-            let (status, body) = match (method.as_str(), path) {
+            let (status, body) = match (req.method.as_str(), path) {
                 ("GET", "/v1") => ("200 OK", b"{}".to_vec()),
                 ("GET", "/v1/mls/key-packages/mine") => (
                     "200 OK",

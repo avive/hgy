@@ -96,6 +96,15 @@ impl HgyRun {
         self
     }
 
+    /// Pass the hooks config path in `HGY_HOOKS_CONFIG`.
+    pub fn hooks_config_env(mut self, path: impl AsRef<OsStr>) -> Self {
+        self.envs.push((
+            OsString::from("HGY_HOOKS_CONFIG"),
+            path.as_ref().to_os_string(),
+        ));
+        self
+    }
+
     /// Pass the hooks config path with `--hooks-config`.
     pub fn hooks_config_flag(mut self, path: impl AsRef<OsStr>) -> Self {
         self.leading_args.push(OsString::from("--hooks-config"));
@@ -130,10 +139,6 @@ impl HgyRun {
     }
 
     /// Pipe `bytes` to stdin and close it.
-    #[cfg_attr(
-        not(feature = "test-doubles"),
-        expect(dead_code, reason = "currently only called from test-doubles suites")
-    )]
     pub fn stdin_bytes(mut self, bytes: impl Into<Vec<u8>>) -> Self {
         self.stdin_bytes = Some(bytes.into());
         self

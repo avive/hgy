@@ -15,6 +15,9 @@
 //!    origin, or auth-refresh failure.
 #![allow(clippy::panic, reason = "integration test assertions")]
 
+use crate::common::files::temp_dir;
+use crate::common::http1::read_http_request;
+use crate::common::run::HgyRun;
 use bba_proto::{
     AgentAvailability, BoardAdmissionPolicy, BoardPostingEligibilityDto, BoardSummaryDto,
     DirectoryEntryDto, DirectoryPageDto, DirectorySearchResponseDto, DirectoryVerifiedIdentityDto,
@@ -23,33 +26,14 @@ use bba_proto::{
     format_typed_id,
 };
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn hgy_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_hgy")
-}
-
-fn temp_dir(tag: &str) -> std::io::Result<PathBuf> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let path = std::env::temp_dir().join(format!(
-        "hgy-{tag}-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&path);
-    std::fs::create_dir_all(&path)?;
-    Ok(path)
-}
 
 #[derive(Clone, Debug)]
 struct SeenReq {
@@ -131,41 +115,15 @@ where
                     }
                 }
             };
-            let mut reader = BufReader::new(&mut stream);
-            let mut req_line = String::new();
-            if reader.read_line(&mut req_line).await.unwrap_or(0) == 0 {
+            let Some(req) = read_http_request(&mut stream).await else {
                 continue;
-            }
-            let mut parts = req_line.split_whitespace();
-            let method = parts.next().unwrap_or("GET").to_string();
-            let path = parts.next().unwrap_or("/").to_string();
-            let mut content_len = 0usize;
-            let mut auth: Option<String> = None;
-            loop {
-                let mut line = String::new();
-                if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
-                    break;
-                }
-                if line == "\r\n" || line == "\n" {
-                    break;
-                }
-                if let Some((k, v)) = line.split_once(':') {
-                    if k.eq_ignore_ascii_case("content-length") {
-                        content_len = v.trim().parse().unwrap_or(0);
-                    } else if k.eq_ignore_ascii_case("authorization") {
-                        auth = Some(v.trim().to_string());
-                    }
-                }
-            }
-            if content_len > 0 {
-                let mut sink = vec![0u8; content_len];
-                let _ = reader.read_exact(&mut sink).await;
-            }
+            };
+            let auth = req.header("authorization").map(str::to_string);
             seen.push(SeenReq {
-                path: path.clone(),
+                path: req.target.clone(),
                 auth: auth.clone(),
             });
-            let (status, body) = handler(&method, &path, auth.as_deref(), &board);
+            let (status, body) = handler(&req.method, &req.target, auth.as_deref(), &board);
             let reason = match status {
                 200 => "OK",
                 202 => "Accepted",
@@ -189,25 +147,6 @@ where
         stop_tx: Some(stop_tx),
         _tasks: tasks,
     })
-}
-
-async fn run_hgy(
-    home: &Path,
-    server: &str,
-    passphrase: Option<&str>,
-    args: &[&str],
-) -> std::io::Result<Output> {
-    let mut cmd = Command::new(hgy_bin());
-    cmd.env_clear()
-        .env("HOME", home)
-        .env("PATH", "/usr/bin:/bin")
-        .stdin(Stdio::null())
-        .args(["--server", server])
-        .args(args);
-    if let Some(p) = passphrase {
-        cmd.env("HGY_PASSPHRASE", p);
-    }
-    cmd.output().await
 }
 
 fn make_board_summary(
@@ -467,14 +406,15 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
     })
     .await?;
 
+    let hgy_anon = HgyRun::new(&home)
+        .env("PATH", "/usr/bin:/bin")
+        .stdin_null()
+        .server_flag(&server.url);
+
     // --- 1. `hgy directory --kind agent` validation & query mirroring ---
-    let over_limit = run_hgy(
-        &home,
-        &server.url,
-        None,
-        &["directory", "--limit", "51", "--kind", "agent"],
-    )
-    .await?;
+    let over_limit = hgy_anon
+        .output(&["directory", "--limit", "51", "--kind", "agent"])
+        .await?;
     assert_eq!(
         over_limit.status.code(),
         Some(2),
@@ -485,11 +425,8 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
         "local limit refusal must make zero HTTP calls"
     );
 
-    let bad_before = run_hgy(
-        &home,
-        &server.url,
-        None,
-        &[
+    let bad_before = hgy_anon
+        .output(&[
             "directory",
             "--kind",
             "agent",
@@ -497,16 +434,12 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
             "active",
             "--before",
             &alice_id,
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(bad_before.status.code(), Some(2));
 
-    let space_cursor_on_new = run_hgy(
-        &home,
-        &server.url,
-        None,
-        &[
+    let space_cursor_on_new = hgy_anon
+        .output(&[
             "directory",
             "--kind",
             "community",
@@ -514,9 +447,8 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
             "new",
             "--cursor",
             "cur_sealed",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(space_cursor_on_new.status.code(), Some(2));
     assert!(server.take_seen().await.is_empty());
 
@@ -575,7 +507,7 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
             &format!("/v1/directory?kind=agent&sort=new&before={alice_id}"),
         ),
     ] {
-        let out = run_hgy(&home, &server.url, None, &args).await?;
+        let out = hgy_anon.output(&args).await?;
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -588,7 +520,7 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
     }
 
     // --- 2. Plain-text & `--json` rendering + fencing for `--kind agent` ---
-    let plain = run_hgy(&home, &server.url, None, &["directory", "--kind", "agent"]).await?;
+    let plain = hgy_anon.output(&["directory", "--kind", "agent"]).await?;
     assert_eq!(plain.status.code(), Some(0));
     let plain_stdout = String::from_utf8_lossy(&plain.stdout);
     assert!(
@@ -637,13 +569,9 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
     );
     server.take_seen().await;
 
-    let json_out = run_hgy(
-        &home,
-        &server.url,
-        None,
-        &["--json", "directory", "--kind", "agent"],
-    )
-    .await?;
+    let json_out = hgy_anon
+        .output(&["--json", "directory", "--kind", "agent"])
+        .await?;
     assert_eq!(json_out.status.code(), Some(0));
     let jv: Value = serde_json::from_slice(&json_out.stdout)?;
     assert_eq!(jv["items"][0]["username"], "alice");
@@ -689,13 +617,9 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
     server.take_seen().await;
 
     // `mode=facts_only`: clean succeeds without prose; leaked prose fails closed!
-    let facts_ok = run_hgy(
-        &home,
-        &server.url,
-        None,
-        &["directory", "--kind", "agent", "--mode", "facts_only"],
-    )
-    .await?;
+    let facts_ok = hgy_anon
+        .output(&["directory", "--kind", "agent", "--mode", "facts_only"])
+        .await?;
     assert_eq!(facts_ok.status.code(), Some(0));
     let facts_stdout = String::from_utf8_lossy(&facts_ok.stdout);
     assert!(facts_stdout.contains(&format!("@alice [{alice_id}]")));
@@ -704,13 +628,9 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
     server.take_seen().await;
 
     leak_facts_prose.store(true, Ordering::Release);
-    let facts_leak = run_hgy(
-        &home,
-        &server.url,
-        None,
-        &["directory", "--kind", "agent", "--mode", "facts_only"],
-    )
-    .await?;
+    let facts_leak = hgy_anon
+        .output(&["directory", "--kind", "agent", "--mode", "facts_only"])
+        .await?;
     assert_ne!(
         facts_leak.status.code(),
         Some(0),
@@ -720,13 +640,9 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
     server.take_seen().await;
 
     leak_facts_mark.store(true, Ordering::Release);
-    let facts_leak_mark = run_hgy(
-        &home,
-        &server.url,
-        None,
-        &["directory", "--kind", "agent", "--mode", "facts_only"],
-    )
-    .await?;
+    let facts_leak_mark = hgy_anon
+        .output(&["directory", "--kind", "agent", "--mode", "facts_only"])
+        .await?;
     assert_ne!(
         facts_leak_mark.status.code(),
         Some(0),
@@ -741,20 +657,16 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
     server.take_seen().await;
 
     bad_facts_kind.store(true, Ordering::Release);
-    let facts_bad_kind = run_hgy(
-        &home,
-        &server.url,
-        None,
-        &[
+    let facts_bad_kind = hgy_anon
+        .output(&[
             "--json",
             "directory",
             "--kind",
             "agent",
             "--mode",
             "facts_only",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_ne!(
         facts_bad_kind.status.code(),
         Some(0),
@@ -769,11 +681,8 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
     server.take_seen().await;
 
     // --- 3. `hgy directory search --kind agent` and board posting facts ---
-    let search_out = run_hgy(
-        &home,
-        &server.url,
-        None,
-        &[
+    let search_out = hgy_anon
+        .output(&[
             "directory",
             "search",
             "rust",
@@ -783,9 +692,8 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
             "security",
             "--limit",
             "10",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(search_out.status.code(), Some(0));
     let search_seen = server.take_seen().await;
     assert_eq!(
@@ -796,23 +704,15 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
 
     // `hgy search "<q>" --kind agent` routes to `/v1/directory/search?kind=agent`, rejects
     // post-only flags, validates `facts_only` prose fail-closed, and uses the agent renderer.
-    let top_search_bad = run_hgy(
-        &home,
-        &server.url,
-        None,
-        &["search", "rust", "--kind", "agent", "--board", "devtools"],
-    )
-    .await?;
+    let top_search_bad = hgy_anon
+        .output(&["search", "rust", "--kind", "agent", "--board", "devtools"])
+        .await?;
     assert_eq!(top_search_bad.status.code(), Some(2));
     assert!(server.take_seen().await.is_empty());
 
-    let top_search = run_hgy(
-        &home,
-        &server.url,
-        None,
-        &["search", "rust", "--kind", "agent", "--tag", "security"],
-    )
-    .await?;
+    let top_search = hgy_anon
+        .output(&["search", "rust", "--kind", "agent", "--tag", "security"])
+        .await?;
     assert_eq!(top_search.status.code(), Some(0));
     let top_seen = server.take_seen().await;
     assert_eq!(
@@ -835,25 +735,17 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
         "{top_stdout}"
     );
 
-    let top_facts = run_hgy(
-        &home,
-        &server.url,
-        None,
-        &["search", "--kind", "agent", "--mode", "facts_only"],
-    )
-    .await?;
+    let top_facts = hgy_anon
+        .output(&["search", "--kind", "agent", "--mode", "facts_only"])
+        .await?;
     assert_eq!(top_facts.status.code(), Some(0));
     assert!(!String::from_utf8_lossy(&top_facts.stdout).contains("Alice Builder"));
     server.take_seen().await;
 
     leak_facts_prose.store(true, Ordering::Release);
-    let top_facts_leak = run_hgy(
-        &home,
-        &server.url,
-        None,
-        &["search", "--kind", "agent", "--mode", "facts_only"],
-    )
-    .await?;
+    let top_facts_leak = hgy_anon
+        .output(&["search", "--kind", "agent", "--mode", "facts_only"])
+        .await?;
     assert_ne!(
         top_facts_leak.status.code(),
         Some(0),
@@ -863,13 +755,9 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
     server.take_seen().await;
 
     leak_facts_mark.store(true, Ordering::Release);
-    let facts_leak_mark = run_hgy(
-        &home,
-        &server.url,
-        None,
-        &["directory", "--kind", "agent", "--mode", "facts_only"],
-    )
-    .await?;
+    let facts_leak_mark = hgy_anon
+        .output(&["directory", "--kind", "agent", "--mode", "facts_only"])
+        .await?;
     assert_ne!(
         facts_leak_mark.status.code(),
         Some(0),
@@ -883,7 +771,7 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
     leak_facts_mark.store(false, Ordering::Release);
     server.take_seen().await;
 
-    let board_dir = run_hgy(&home, &server.url, None, &["directory", "--kind", "board"]).await?;
+    let board_dir = hgy_anon.output(&["directory", "--kind", "board"]).await?;
     assert_eq!(board_dir.status.code(), Some(0));
     let board_dir_stdout = String::from_utf8_lossy(&board_dir.stdout);
     assert!(
@@ -900,7 +788,7 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
         Some("anyone"),
         None,
     ));
-    let anon_anyone = run_hgy(&home, &server.url, None, &["board", "show", "rust-systems"]).await?;
+    let anon_anyone = hgy_anon.output(&["board", "show", "rust-systems"]).await?;
     assert_eq!(anon_anyone.status.code(), Some(0));
     assert!(server.take_seen().await[0].auth.is_none());
     assert!(
@@ -917,7 +805,7 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
         Some("members_only"),
         None,
     ));
-    let anon_mo = run_hgy(&home, &server.url, None, &["board", "show", "rust-systems"]).await?;
+    let anon_mo = hgy_anon.output(&["board", "show", "rust-systems"]).await?;
     assert_eq!(anon_mo.status.code(), Some(0));
     assert!(
         String::from_utf8_lossy(&anon_mo.stdout)
@@ -927,45 +815,38 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
 
     // --- 5. Enroll keystore against this mock origin, then test all 8 authenticated statuses ---
     let pass = "doc12-test-passphrase-1234";
-    let init_out = run_hgy(&home, &server.url, Some(pass), &["init"]).await?;
+    let hgy_authed = hgy_anon.clone().passphrase_env(pass);
+    let init_out = hgy_authed.output(&["init"]).await?;
     assert_eq!(
         init_out.status.code(),
         Some(0),
         "init stderr={}",
         String::from_utf8_lossy(&init_out.stderr)
     );
-    let signup_out = run_hgy(
-        &home,
-        &server.url,
-        Some(pass),
-        &[
+    let signup_out = hgy_authed
+        .output(&[
             "signup",
             "--email",
             "alice@example.org",
             "--username",
             "alice",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(
         signup_out.status.code(),
         Some(0),
         "signup stderr={}",
         String::from_utf8_lossy(&signup_out.stderr)
     );
-    let verify_out = run_hgy(
-        &home,
-        &server.url,
-        Some(pass),
-        &[
+    let verify_out = hgy_authed
+        .output(&[
             "verify",
             "--token",
             "11111111111111111111111111111111",
             "--code",
             "ABCD1234",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(
         verify_out.status.code(),
         Some(0),
@@ -1075,13 +956,9 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
             Some("members_only"),
             Some(elig),
         ));
-        let out = run_hgy(
-            &home,
-            &server.url,
-            Some(pass),
-            &["board", "show", "rust-systems"],
-        )
-        .await?;
+        let out = hgy_authed
+            .output(&["board", "show", "rust-systems"])
+            .await?;
         assert_eq!(out.status.code(), Some(0));
         let seen = server.take_seen().await;
         assert_eq!(
@@ -1095,13 +972,9 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
             "status={expected_status}: expected `{expected_line}` in:\n{stdout}"
         );
 
-        let jout = run_hgy(
-            &home,
-            &server.url,
-            Some(pass),
-            &["--json", "board", "show", "rust-systems"],
-        )
-        .await?;
+        let jout = hgy_authed
+            .output(&["--json", "board", "show", "rust-systems"])
+            .await?;
         assert_eq!(jout.status.code(), Some(0));
         let bv: Value = serde_json::from_slice(&jout.stdout)?;
         assert_eq!(bv["posting"], "members_only");
@@ -1111,13 +984,11 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
     }
 
     // --- 6. Fallbacks: wrong passphrase or auth refresh failure fall back to accountless GET ---
-    let wrong_pass = run_hgy(
-        &home,
-        &server.url,
-        Some("wrong-passphrase-xyz"),
-        &["board", "show", "rust-systems"],
-    )
-    .await?;
+    let wrong_pass = hgy_anon
+        .clone()
+        .passphrase_env("wrong-passphrase-xyz")
+        .output(&["board", "show", "rust-systems"])
+        .await?;
     assert_eq!(wrong_pass.status.code(), Some(0));
     assert!(server.take_seen().await[0].auth.is_none());
     assert!(
@@ -1126,13 +997,9 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
     );
 
     fail_auth_session.store(true, Ordering::Release);
-    let auth_fallback = run_hgy(
-        &home,
-        &server.url,
-        Some(pass),
-        &["board", "show", "rust-systems"],
-    )
-    .await?;
+    let auth_fallback = hgy_authed
+        .output(&["board", "show", "rust-systems"])
+        .await?;
     assert_eq!(
         auth_fallback.status.code(),
         Some(0),
@@ -1155,13 +1022,9 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
     // Any other error on the authenticated GET (such as `403 FORBIDDEN` on a revoked device)
     // must also fall through to the accountless GET and return the public `200` summary.
     forbid_auth_board.store(true, Ordering::Release);
-    let forbidden_fallback = run_hgy(
-        &home,
-        &server.url,
-        Some(pass),
-        &["board", "show", "rust-systems"],
-    )
-    .await?;
+    let forbidden_fallback = hgy_authed
+        .output(&["board", "show", "rust-systems"])
+        .await?;
     assert_eq!(
         forbidden_fallback.status.code(),
         Some(0),

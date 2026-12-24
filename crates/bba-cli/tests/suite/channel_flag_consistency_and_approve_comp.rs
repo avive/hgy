@@ -10,6 +10,9 @@
 //!   `bba-channel-join-resolve-comp-v2` when `--comp` is passed (and `comp: false` under
 //!   `bba-channel-join-resolve-v2` when omitted), printing `comp=true` in plain-text output.
 
+use crate::common::files::{temp_dir, write_mode};
+use crate::common::http1::{HttpRequest, parse_err_body, read_http_request};
+use crate::common::run::{HgyRun, OFFLINE_SERVER};
 use bba_cli::keystore::update_keystore;
 use bba_crypto::{
     GroupUpdateV3SignInput, canonical_channel_join_resolve_comp_v2_bytes,
@@ -25,64 +28,12 @@ use bba_proto::{
 };
 use http::StatusCode;
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "bba-channel-flags-test-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-async fn run_hgy(
-    home: &Path,
-    server_url: &str,
-    keystore: &Path,
-    pass_file: &Path,
-    extra_args: &[&str],
-) -> std::io::Result<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.args(extra_args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", server_url)
-        .env("HGY_KEYSTORE", keystore)
-        .env("HGY_PASSPHRASE_FILE", pass_file);
-    cmd.output().await
-}
-
-fn parse_err_body(out: &Output) -> Result<ApiErrorBody, Box<dyn std::error::Error>> {
-    serde_json::from_slice(&out.stderr).map_err(|e| {
-        format!(
-            "expected structured ApiErrorBody on stderr ({e}), got: {}",
-            String::from_utf8_lossy(&out.stderr)
-        )
-        .into()
-    })
-}
 
 fn assert_invalid_id_prefix(label: &str, out: &Output) -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(
@@ -130,53 +81,6 @@ fn assert_duplicate_channel_rejected(
     Ok(())
 }
 
-#[derive(Debug)]
-struct CapturedRequest {
-    method: String,
-    path: String,
-    body: Vec<u8>,
-}
-
-async fn read_http_request(
-    stream: &mut tokio::net::TcpStream,
-) -> std::io::Result<Option<CapturedRequest>> {
-    let mut buf = Vec::with_capacity(4096);
-    let mut tmp = [0u8; 4096];
-    let header_end = loop {
-        let n = stream.read(&mut tmp).await?;
-        if n == 0 {
-            return Ok(None);
-        }
-        buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos + 4;
-        }
-    };
-    let head = String::from_utf8_lossy(&buf[..header_end]);
-    let mut lines = head.lines();
-    let req_line = lines.next().unwrap_or_default();
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next().unwrap_or_default().to_string();
-    let path = parts.next().unwrap_or_default().to_string();
-    let mut content_len = 0usize;
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':')
-            && k.eq_ignore_ascii_case("content-length")
-        {
-            content_len = v.trim().parse().unwrap_or(0);
-        }
-    }
-    while buf.len() < header_end + content_len {
-        let n = stream.read(&mut tmp).await?;
-        if n == 0 {
-            break;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-    }
-    let body = buf[header_end..header_end.saturating_add(content_len).min(buf.len())].to_vec();
-    Ok(Some(CapturedRequest { method, path, body }))
-}
-
 async fn write_json_response(
     stream: &mut tokio::net::TcpStream,
     status: StatusCode,
@@ -202,6 +106,10 @@ async fn channel_subcommands_accept_positional_or_flag_and_approve_join_comp_sig
     write_mode(&pass_file, b"test-pass-12345\n", 0o600)?;
 
     let dummy_url = "http://127.0.0.1:1";
+    let hgy_dummy = HgyRun::new(&dir)
+        .server_env(dummy_url)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file);
     let bad_chn = "not_a_channel_id";
     let chn_1 = format_typed_id(IdKind::Channel, 0x101);
     let chn_2 = format_typed_id(IdKind::Channel, 0x102);
@@ -258,28 +166,28 @@ async fn channel_subcommands_accept_positional_or_flag_and_approve_join_comp_sig
         let mut pos_args = prefix.clone();
         pos_args.push(bad_chn);
         pos_args.extend(suffix.iter().copied());
-        let out_pos = run_hgy(&dir, dummy_url, &ks_path, &pass_file, &pos_args).await?;
+        let out_pos = hgy_dummy.output(&pos_args).await?;
         assert_invalid_id_prefix(&format!("{name} positional"), &out_pos)?;
 
         // `--group` accepted (reaches channel-ID prefix validation -> INVALID_ID_PREFIX).
         let mut flag_args = prefix.clone();
         flag_args.extend(["--group", bad_chn]);
         flag_args.extend(suffix.iter().copied());
-        let out_flag = run_hgy(&dir, dummy_url, &ks_path, &pass_file, &flag_args).await?;
+        let out_flag = hgy_dummy.output(&flag_args).await?;
         assert_invalid_id_prefix(&format!("{name} --channel"), &out_flag)?;
 
         // Positional + `--group` rejected with exit 2 INVALID_INPUT.
         let mut both_a = prefix.clone();
         both_a.extend([chn_1.as_str(), "--group", chn_2.as_str()]);
         both_a.extend(suffix.iter().copied());
-        let out_both_a = run_hgy(&dir, dummy_url, &ks_path, &pass_file, &both_a).await?;
+        let out_both_a = hgy_dummy.output(&both_a).await?;
         assert_duplicate_channel_rejected(&format!("{name} pos+flag"), &out_both_a)?;
 
         // `--group` + positional rejected with exit 2 INVALID_INPUT.
         let mut both_b = prefix.clone();
         both_b.extend(["--group", chn_1.as_str(), chn_2.as_str()]);
         both_b.extend(suffix.iter().copied());
-        let out_both_b = run_hgy(&dir, dummy_url, &ks_path, &pass_file, &both_b).await?;
+        let out_both_b = hgy_dummy.output(&both_b).await?;
         assert_duplicate_channel_rejected(&format!("{name} flag+pos"), &out_both_b)?;
     }
 
@@ -342,11 +250,11 @@ async fn channel_subcommands_accept_positional_or_flag_and_approve_join_comp_sig
             ],
         ),
     ] {
-        let out_pos = run_hgy(&dir, dummy_url, &ks_path, &pass_file, &pos_args).await?;
+        let out_pos = hgy_dummy.output(&pos_args).await?;
         assert_invalid_id_prefix(&format!("{name} positional"), &out_pos)?;
-        let out_flag = run_hgy(&dir, dummy_url, &ks_path, &pass_file, &flag_args).await?;
+        let out_flag = hgy_dummy.output(&flag_args).await?;
         assert_invalid_id_prefix(&format!("{name} --channel"), &out_flag)?;
-        let out_dup = run_hgy(&dir, dummy_url, &ks_path, &pass_file, &dup_args).await?;
+        let out_dup = hgy_dummy.output(&dup_args).await?;
         assert_duplicate_channel_rejected(&format!("{name} pos+flag"), &out_dup)?;
     }
 
@@ -365,19 +273,14 @@ async fn channel_subcommands_accept_positional_or_flag_and_approve_join_comp_sig
             vec!["group", "remove-member", &chn_1, "--member", "not_an_agent"],
         ),
     ] {
-        let out = run_hgy(&dir, dummy_url, &ks_path, &pass_file, &args).await?;
+        let out = hgy_dummy.output(&args).await?;
         assert_invalid_id_prefix(label, &out)?;
     }
 
     // 4. `--comp` is rejected on `channel decline-join` with exit 2 INVALID_INPUT.
-    let out_decline_comp = run_hgy(
-        &dir,
-        dummy_url,
-        &ks_path,
-        &pass_file,
-        &["group", "decline-join", &chn_1, "--agent", &agt_1, "--comp"],
-    )
-    .await?;
+    let out_decline_comp = hgy_dummy
+        .output(&["group", "decline-join", &chn_1, "--agent", &agt_1, "--comp"])
+        .await?;
     assert_eq!(out_decline_comp.status.code(), Some(2));
     let decline_body = parse_err_body(&out_decline_comp)?;
     assert_eq!(decline_body.code, ErrorCode::InvalidInput);
@@ -394,8 +297,12 @@ async fn channel_subcommands_accept_positional_or_flag_and_approve_join_comp_sig
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let server_url = format!("http://{addr}");
+    let hgy = HgyRun::new(&dir)
+        .server_env(&server_url)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file);
 
-    let init_out = run_hgy(&dir, &server_url, &ks_path, &pass_file, &["init", "--json"]).await?;
+    let init_out = hgy.output(&["init", "--json"]).await?;
     assert_eq!(
         init_out.status.code(),
         Some(0),
@@ -417,7 +324,7 @@ async fn channel_subcommands_accept_positional_or_flag_and_approve_join_comp_sig
     })?;
     let device_pub = ks_after.device_signer()?.public_key_bytes().to_vec();
 
-    let (req_tx, mut req_rx) = mpsc::unbounded_channel::<CapturedRequest>();
+    let (req_tx, mut req_rx) = mpsc::unbounded_channel::<HttpRequest>();
     let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
     let chn_srv = chn_1.clone();
     let sysop_srv = sysop_id.clone();
@@ -432,10 +339,10 @@ async fn channel_subcommands_accept_positional_or_flag_and_approve_join_comp_sig
                 _ = &mut stop_rx => break,
                 accepted = listener.accept() => {
                     let Ok((mut stream, _)) = accepted else { break };
-                    let Ok(Some(req)) = read_http_request(&mut stream).await else { continue };
+                    let Some(req) = read_http_request(&mut stream).await else { continue };
                     let mut record_req = true;
                     let resp_bytes = if req.method == "GET"
-                        && req.path == format!("/v1/groups/{chn_srv}")
+                        && req.target == format!("/v1/groups/{chn_srv}")
                     {
                         record_req = false;
                         let grp = GroupDto {
@@ -450,7 +357,7 @@ async fn channel_subcommands_accept_positional_or_flag_and_approve_join_comp_sig
                             public_directory_description: None,
                         };
                         serde_json::to_vec(&grp).unwrap_or_default()
-                    } else if req.method == "GET" && req.path.ends_with("/directory") {
+                    } else if req.method == "GET" && req.target.ends_with("/directory") {
                         let card = GroupDirectoryCardDto {
                             group_id: chn_srv.clone(),
                             owner_agent_id: sysop_srv.clone(),
@@ -469,7 +376,7 @@ async fn channel_subcommands_accept_positional_or_flag_and_approve_join_comp_sig
                             key: None,
                         };
                         serde_json::to_vec(&card).unwrap_or_default()
-                    } else if req.method == "POST" && req.path.ends_with("/approve") {
+                    } else if req.method == "POST" && req.target.ends_with("/approve") {
                         let parsed: Result<ResolveGroupJoinRequestDto, _> =
                             serde_json::from_slice(&req.body);
                         let comped = parsed.map(|d| d.comp).unwrap_or(false);
@@ -498,7 +405,7 @@ async fn channel_subcommands_accept_positional_or_flag_and_approve_join_comp_sig
         vec!["group", "directory", chn_1.as_str()],
         vec!["group", "directory", "--group", chn_1.as_str()],
     ] {
-        let out = run_hgy(&dir, &server_url, &ks_path, &pass_file, &args).await?;
+        let out = hgy.output(&args).await?;
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -508,7 +415,7 @@ async fn channel_subcommands_accept_positional_or_flag_and_approve_join_comp_sig
         );
         let captured = req_rx.recv().await.ok_or("missing directory request")?;
         assert_eq!(captured.method, "GET");
-        assert_eq!(captured.path, format!("/v1/groups/{chn_1}/directory"));
+        assert_eq!(captured.target, format!("/v1/groups/{chn_1}/directory"));
         let stdout_dir = String::from_utf8_lossy(&out.stdout);
         assert!(
             stdout_dir.contains("doc_edit_policy=admins_only")
@@ -518,14 +425,9 @@ async fn channel_subcommands_accept_positional_or_flag_and_approve_join_comp_sig
     }
 
     // 4b. `hgy group approve-join <chn_1> --agent <agt_1>` (positional, no --comp)
-    let out_std = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["group", "approve-join", &chn_1, "--agent", &agt_1],
-    )
-    .await?;
+    let out_std = hgy
+        .output(&["group", "approve-join", &chn_1, "--agent", &agt_1])
+        .await?;
     assert_eq!(
         out_std.status.code(),
         Some(0),
@@ -553,14 +455,9 @@ async fn channel_subcommands_accept_positional_or_flag_and_approve_join_comp_sig
     verify_ml_dsa_87(&device_pub, &msg_std, &sig_std)?;
 
     // 4c. `hgy group approve-join <chn_1> --agent <agt_1> --comp` (positional + --comp)
-    let out_comp = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["group", "approve-join", &chn_1, "--agent", &agt_1, "--comp"],
-    )
-    .await?;
+    let out_comp = hgy
+        .output(&["group", "approve-join", &chn_1, "--agent", &agt_1, "--comp"])
+        .await?;
     assert_eq!(
         out_comp.status.code(),
         Some(0),
@@ -764,8 +661,16 @@ async fn group_update_card_flags_validation_dlp_signing_and_framing()
             ErrorCode::LocalPolicyBlocked,
         ),
     ];
+    let hgy_dummy = HgyRun::new(&dir)
+        .server_env("http://127.0.0.1:1")
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file);
+    let hgy = HgyRun::new(&dir)
+        .server_env(&server_url)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file);
     for (label, args, want_code, want_err) in &invalid_cases {
-        let out = run_hgy(&dir, "http://127.0.0.1:1", &ks_path, &pass_file, args).await?;
+        let out = hgy_dummy.output(args).await?;
         assert_eq!(
             out.status.code(),
             Some(*want_code),
@@ -778,7 +683,7 @@ async fn group_update_card_flags_validation_dlp_signing_and_framing()
 
     // 2. Live mock server verifying `GET /v1/groups/{id}/access` + `PATCH /v1/groups/{id}`
     //    `bba-group-update-v3` signatures, `expected_version`, and `NonceFence` response framing.
-    let (req_tx, mut req_rx) = mpsc::unbounded_channel::<CapturedRequest>();
+    let (req_tx, mut req_rx) = mpsc::unbounded_channel::<HttpRequest>();
     let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
     let chn_srv = chn_1.clone();
     let sysop_srv = sysop_id.clone();
@@ -792,8 +697,8 @@ async fn group_update_card_flags_validation_dlp_signing_and_framing()
                 _ = &mut stop_rx => break,
                 accepted = listener.accept() => {
                     let Ok((mut stream, _)) = accepted else { break };
-                    let Ok(Some(req)) = read_http_request(&mut stream).await else { continue };
-                    let resp_bytes = if req.method == "GET" && req.path.ends_with("/access") {
+                    let Some(req) = read_http_request(&mut stream).await else { continue };
+                    let resp_bytes = if req.method == "GET" && req.target.ends_with("/access") {
                         let dto = GroupAccessDto {
                             group_id: chn_srv.clone(),
                             community_id: None,
@@ -855,12 +760,8 @@ async fn group_update_card_flags_validation_dlp_signing_and_framing()
     });
 
     // 2a. Repeatable `--tag` + `--charter-file` + `--json`: fetches version=7, signs v3, fences output.
-    let out_set = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &[
+    let out_set = hgy
+        .output(&[
             "--json",
             "group",
             "update",
@@ -871,9 +772,8 @@ async fn group_update_card_flags_validation_dlp_signing_and_framing()
             "tokio",
             "--charter-file",
             charter_path.to_str().ok_or("charter path")?,
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(
         out_set.status.code(),
         Some(0),
@@ -882,7 +782,7 @@ async fn group_update_card_flags_validation_dlp_signing_and_framing()
     );
     let cap_access = req_rx.recv().await.ok_or("missing access GET")?;
     assert_eq!(cap_access.method, "GET");
-    assert_eq!(cap_access.path, format!("/v1/groups/{chn_1}/access"));
+    assert_eq!(cap_access.target, format!("/v1/groups/{chn_1}/access"));
     let cap_patch = req_rx.recv().await.ok_or("missing PATCH")?;
     assert_eq!(cap_patch.method, "PATCH");
     let dto_set: UpdateGroupRequestDto = serde_json::from_slice(&cap_patch.body)?;
@@ -931,14 +831,9 @@ async fn group_update_card_flags_validation_dlp_signing_and_framing()
     );
 
     // 2b. `--clear-tags` + `--clear-charter` + `--unsafe-raw` (plain text also says "Updated group").
-    let out_clear = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["group", "update", &chn_1, "--clear-tags", "--clear-charter"],
-    )
-    .await?;
+    let out_clear = hgy
+        .output(&["group", "update", &chn_1, "--clear-tags", "--clear-charter"])
+        .await?;
     assert_eq!(
         out_clear.status.code(),
         Some(0),
@@ -958,12 +853,8 @@ async fn group_update_card_flags_validation_dlp_signing_and_framing()
     assert_eq!(dto_clear.card_charter.as_deref(), Some(""));
 
     // 2c. Inline `--charter` with `--unsafe-raw --json` prints unwrapped charter.
-    let out_raw = run_hgy(
-        &dir,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &[
+    let out_raw = hgy
+        .output(&[
             "--json",
             "--unsafe-raw",
             "group",
@@ -971,9 +862,8 @@ async fn group_update_card_flags_validation_dlp_signing_and_framing()
             &chn_1,
             "--charter",
             "Concise inline charter",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(out_raw.status.code(), Some(0));
     let _ = req_rx.recv().await.ok_or("missing inline access GET")?;
     let _ = req_rx.recv().await.ok_or("missing inline PATCH")?;
@@ -1013,12 +903,11 @@ async fn group_remove_member_refuses_self_removal_before_mls_build()
     let ks_path = dir.join("keystore.json");
     bba_cli::keystore::save_keystore(&ks_path, pass.as_bytes(), &ks)?;
 
-    let out = run_hgy(
-        &dir,
-        "http://127.0.0.1:9",
-        &ks_path,
-        &pass_file,
-        &[
+    let out = HgyRun::new(&dir)
+        .server_env(OFFLINE_SERVER)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file)
+        .output(&[
             "--json",
             "group",
             "remove-member",
@@ -1026,9 +915,8 @@ async fn group_remove_member_refuses_self_removal_before_mls_build()
             &grp_id,
             "--agent",
             &agt_self,
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(
         out.status.code(),
         Some(2),
@@ -1084,14 +972,11 @@ async fn group_join_request_fields_pre_send_receives_fields_extra_without_signat
     let addr = listener.local_addr()?;
     let server_url = format!("http://{addr}");
 
-    let init_out = run_hgy(
-        &home,
-        &server_url,
-        &ks_path,
-        &pass_file,
-        &["init", "--json"],
-    )
-    .await?;
+    let hgy_base = HgyRun::new(&home)
+        .server_env(&server_url)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file);
+    let init_out = hgy_base.output(&["init", "--json"]).await?;
     assert_eq!(
         init_out.status.code(),
         Some(0),
@@ -1115,7 +1000,7 @@ async fn group_join_request_fields_pre_send_receives_fields_extra_without_signat
     })?;
     let owner_root_pk_b64 = bba_proto::b64_encode(ks_after.device_signer()?.public_key_bytes());
 
-    let (req_tx, mut req_rx) = mpsc::unbounded_channel::<CapturedRequest>();
+    let (req_tx, mut req_rx) = mpsc::unbounded_channel::<HttpRequest>();
     let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
     let grp_srv = grp_id.clone();
     let owner_srv = owner_id.clone();
@@ -1129,8 +1014,8 @@ async fn group_join_request_fields_pre_send_receives_fields_extra_without_signat
                 _ = &mut stop_rx => break,
                 accepted = listener.accept() => {
                     let Ok((mut stream, _)) = accepted else { break };
-                    let Ok(Some(req)) = read_http_request(&mut stream).await else { continue };
-                    let path_no_q = req.path.split('?').next().unwrap_or(req.path.as_str());
+                    let Some(req) = read_http_request(&mut stream).await else { continue };
+                    let path_no_q = req.target.split('?').next().unwrap_or(req.target.as_str());
                     let resp_bytes = if req.method == "GET"
                         && path_no_q == format!("/v1/groups/{grp_srv}/directory")
                     {
@@ -1268,38 +1153,23 @@ async fn group_join_request_fields_pre_send_receives_fields_extra_without_signat
         0o600,
     )?;
 
-    let run_with_hooks = |args: Vec<String>| {
-        let home = home.clone();
-        let server_url = server_url.clone();
-        let ks_path = ks_path.clone();
-        let pass_file = pass_file.clone();
-        let hooks_cfg = hooks_cfg.clone();
-        async move {
-            let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-            cmd.args(&args)
-                .env_clear()
-                .env("HOME", &home)
-                .env("PATH", std::env::var("PATH").unwrap_or_default())
-                .env("HGY_SERVER", &server_url)
-                .env("HGY_KEYSTORE", &ks_path)
-                .env("HGY_PASSPHRASE_FILE", &pass_file)
-                .env("HGY_HOOKS_CONFIG", &hooks_cfg);
-            cmd.output().await
-        }
-    };
+    let hgy_hooks = hgy_base.hooks_config_env(&hooks_cfg);
+    let fields_str = fields_file.to_string_lossy().into_owned();
+    let pc_str = pc_file.to_string_lossy().into_owned();
 
     // Branch 1: `--fields` without `--payment-commitment`.
-    let out_fields_only = run_with_hooks(vec![
-        "group".into(),
-        "join-request".into(),
-        grp_id.clone(),
-        "--note".into(),
-        "Hello join".into(),
-        "--fields".into(),
-        fields_file.to_string_lossy().into_owned(),
-        "--json".into(),
-    ])
-    .await?;
+    let out_fields_only = hgy_hooks
+        .output(&[
+            "group",
+            "join-request",
+            &grp_id,
+            "--note",
+            "Hello join",
+            "--fields",
+            &fields_str,
+            "--json",
+        ])
+        .await?;
     assert_eq!(
         out_fields_only.status.code(),
         Some(4),
@@ -1316,19 +1186,20 @@ async fn group_join_request_fields_pre_send_receives_fields_extra_without_signat
     );
 
     // Branch 2: `--fields` paired with `--payment-commitment`.
-    let out_fields_and_pc = run_with_hooks(vec![
-        "group".into(),
-        "join-request".into(),
-        grp_id.clone(),
-        "--note".into(),
-        "Hello paid join".into(),
-        "--fields".into(),
-        fields_file.to_string_lossy().into_owned(),
-        "--payment-commitment".into(),
-        pc_file.to_string_lossy().into_owned(),
-        "--json".into(),
-    ])
-    .await?;
+    let out_fields_and_pc = hgy_hooks
+        .output(&[
+            "group",
+            "join-request",
+            &grp_id,
+            "--note",
+            "Hello paid join",
+            "--fields",
+            &fields_str,
+            "--payment-commitment",
+            &pc_str,
+            "--json",
+        ])
+        .await?;
     assert_eq!(
         out_fields_and_pc.status.code(),
         Some(4),
@@ -1346,7 +1217,7 @@ async fn group_join_request_fields_pre_send_receives_fields_extra_without_signat
     );
     let mut branch2_http = Vec::new();
     while let Ok(req) = req_rx.try_recv() {
-        branch2_http.push((req.method, req.path));
+        branch2_http.push((req.method, req.target));
     }
     assert!(
         branch2_http.iter().all(|(m, p)| {
@@ -1360,15 +1231,16 @@ async fn group_join_request_fields_pre_send_receives_fields_extra_without_signat
     // Guard against unguarded next_str swallowing a following option flag (e.g.
     // `--note --payment-commitment=/private/secret.json`) before any HTTP or hook call, while
     // preserving explicit `--note=--leading-dash-literal` syntax.
-    let out_missing_note_val = run_with_hooks(vec![
-        "group".into(),
-        "join-request".into(),
-        grp_id.clone(),
-        "--note".into(),
-        "--payment-commitment=/private/secret_commitment.json".into(),
-        "--json".into(),
-    ])
-    .await?;
+    let out_missing_note_val = hgy_hooks
+        .output(&[
+            "group",
+            "join-request",
+            &grp_id,
+            "--note",
+            "--payment-commitment=/private/secret_commitment.json",
+            "--json",
+        ])
+        .await?;
     assert_eq!(
         out_missing_note_val.status.code(),
         Some(2),
@@ -1386,16 +1258,17 @@ async fn group_join_request_fields_pre_send_receives_fields_extra_without_signat
         "guarded option parse failure must perform zero HTTP calls"
     );
 
-    let out_literal_dash = run_with_hooks(vec![
-        "group".into(),
-        "join-request".into(),
-        grp_id.clone(),
-        "--note=--leading-dash-literal".into(),
-        "--fields".into(),
-        fields_file.to_string_lossy().into_owned(),
-        "--json".into(),
-    ])
-    .await?;
+    let out_literal_dash = hgy_hooks
+        .output(&[
+            "group",
+            "join-request",
+            &grp_id,
+            "--note=--leading-dash-literal",
+            "--fields",
+            &fields_str,
+            "--json",
+        ])
+        .await?;
     assert_eq!(out_literal_dash.status.code(), Some(4));
     assert!(
         req_rx.try_recv().is_err(),
@@ -1493,7 +1366,7 @@ async fn group_join_request_fields_pre_send_receives_fields_extra_without_signat
     );
     let mut http_calls = Vec::new();
     while let Ok(req) = req_rx.try_recv() {
-        http_calls.push((req.method, req.path));
+        http_calls.push((req.method, req.target));
     }
     assert!(
         http_calls.is_empty(),

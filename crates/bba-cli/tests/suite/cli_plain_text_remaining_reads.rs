@@ -12,6 +12,8 @@
 //!   fence-shaped tag (including bare `</bba-untrusted-data>`), and fall back cleanly on hostile
 //!   cursors.
 
+use super::common::files::{now_unix_ms, temp_dir, write_mode};
+use super::common::run::HgyRun;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_proto::{
     AgentExportPageDto, ApiErrorBody, ErrorCode, ExpiredSubscriberDto,
@@ -20,48 +22,12 @@ use bba_proto::{
 };
 use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
-
-fn hgy_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_hgy"))
-}
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-plain-3e-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
 
 /// Assert `output` is wrapped in strictly one outer `<bba-untrusted-data nonce="<32-hex>" source="...">`
 /// / `</bba-untrusted-data nonce="<same-32-hex>">` envelope with zero bytes outside the fence,
@@ -175,31 +141,10 @@ fn assert_complete_json_bytes<T: serde::Serialize>(
     Ok(())
 }
 
-async fn run_hgy(
-    home: &Path,
-    server_url: &str,
-    ks_path: &Path,
-    pass_file: &Path,
-    hooks_path: &Path,
-    args: &[&str],
-) -> std::io::Result<std::process::Output> {
-    Command::new(hgy_bin())
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", "/usr/bin:/bin")
-        .env("HGY_SERVER", server_url)
-        .env("HGY_KEYSTORE", ks_path)
-        .env("HGY_PASSPHRASE_FILE", pass_file)
-        .env("HGY_HOOKS_CONFIG", hooks_path)
-        .args(args)
-        .output()
-        .await
-}
-
 #[tokio::test]
 async fn expired_subscribers_doc_access_and_saved_search_list_render_single_fence_text_and_json()
 -> Result<(), Box<dyn std::error::Error>> {
-    let dir = temp_dir("reads")?;
+    let dir = temp_dir("plain-remaining-reads")?;
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
     let ks_path = home.join("keystore.json");
@@ -225,6 +170,12 @@ async fn expired_subscribers_doc_access_and_saved_search_list_render_single_fenc
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let base_url = format!("http://{}", listener.local_addr()?);
+    let hgy = HgyRun::new(&home)
+        .env("PATH", "/usr/bin:/bin")
+        .server_env(&base_url)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file)
+        .hooks_config_env(&hooks_path);
 
     let mut ks = LocalKeystoreState::generate("alice-3e").map_err(std::io::Error::other)?;
     ks.agent_id = Some(alice_id.clone());
@@ -480,15 +431,9 @@ async fn expired_subscribers_doc_access_and_saved_search_list_render_single_fenc
     });
 
     // 1. Clean single-fence plain-text reads (matching nonces, strict boundaries, lat/lon coords).
-    let out_exp = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &hooks_path,
-        &["group", "expired-subscribers", &grp_id],
-    )
-    .await?;
+    let out_exp = hgy
+        .output(&["group", "expired-subscribers", &grp_id])
+        .await?;
     assert_eq!(out_exp.status.code(), Some(0));
     let exp_s = String::from_utf8_lossy(&out_exp.stdout);
     let exp_hdr = format!("Expired subscribers for group {grp_id} (1)");
@@ -502,15 +447,9 @@ async fn expired_subscribers_doc_access_and_saved_search_list_render_single_fenc
     );
     assert_no_leading_bracket_lines("clean group expired-subscribers", exp_inner);
 
-    let out_acc = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &hooks_path,
-        &["doc", "access-get", &grp_id, "roadmap.md"],
-    )
-    .await?;
+    let out_acc = hgy
+        .output(&["doc", "access-get", &grp_id, "roadmap.md"])
+        .await?;
     assert_eq!(out_acc.status.code(), Some(0));
     let acc_s = String::from_utf8_lossy(&out_acc.stdout);
     let acc_hdr = format!(
@@ -524,15 +463,9 @@ async fn expired_subscribers_doc_access_and_saved_search_list_render_single_fenc
     );
     assert_no_leading_bracket_lines("clean doc access-get", acc_inner);
 
-    let out_svd = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &hooks_path,
-        &["saved-search", "list", "--limit", "1"],
-    )
-    .await?;
+    let out_svd = hgy
+        .output(&["saved-search", "list", "--limit", "1"])
+        .await?;
     assert_eq!(out_svd.status.code(), Some(0));
     let svd_s = String::from_utf8_lossy(&out_svd.stdout);
     let svd_row = format!(
@@ -557,15 +490,9 @@ async fn expired_subscribers_doc_access_and_saved_search_list_render_single_fenc
     empty_non_export.store(true, Ordering::Relaxed);
     export_mode.store(1, Ordering::SeqCst);
 
-    let out_exp_empty = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &hooks_path,
-        &["group", "expired-subscribers", &grp_id],
-    )
-    .await?;
+    let out_exp_empty = hgy
+        .output(&["group", "expired-subscribers", &grp_id])
+        .await?;
     assert_eq!(out_exp_empty.status.code(), Some(0));
     let _ = assert_single_outer_fence(
         &String::from_utf8_lossy(&out_exp_empty.stdout),
@@ -573,15 +500,9 @@ async fn expired_subscribers_doc_access_and_saved_search_list_render_single_fenc
         &["(no expired subscribers)"],
     );
 
-    let out_acc_empty = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &hooks_path,
-        &["doc", "access-get", &grp_id, "roadmap.md"],
-    )
-    .await?;
+    let out_acc_empty = hgy
+        .output(&["doc", "access-get", &grp_id, "roadmap.md"])
+        .await?;
     assert_eq!(out_acc_empty.status.code(), Some(0));
     let _ = assert_single_outer_fence(
         &String::from_utf8_lossy(&out_acc_empty.stdout),
@@ -589,15 +510,7 @@ async fn expired_subscribers_doc_access_and_saved_search_list_render_single_fenc
         &["(no named writers)"],
     );
 
-    let out_svd_empty = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &hooks_path,
-        &["saved-search", "list"],
-    )
-    .await?;
+    let out_svd_empty = hgy.output(&["saved-search", "list"]).await?;
     assert_eq!(out_svd_empty.status.code(), Some(0));
     let svd_empty_s = String::from_utf8_lossy(&out_svd_empty.stdout);
     let svd_empty_inner =
@@ -607,15 +520,7 @@ async fn expired_subscribers_doc_access_and_saved_search_list_render_single_fenc
     // 16 consecutive empty export pages with advancing cursors `cur_01`..`cur_16`:
     export_page_counter.store(0, Ordering::SeqCst);
     export_mode.store(2, Ordering::SeqCst);
-    let out_svd_16_empty = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &hooks_path,
-        &["saved-search", "list"],
-    )
-    .await?;
+    let out_svd_16_empty = hgy.output(&["saved-search", "list"]).await?;
     assert_eq!(out_svd_16_empty.status.code(), Some(0));
     assert_eq!(
         export_page_counter.load(Ordering::SeqCst),
@@ -634,15 +539,9 @@ async fn expired_subscribers_doc_access_and_saved_search_list_render_single_fenc
     export_mode.store(0, Ordering::SeqCst);
 
     // 3. Complete expected `--json` byte parity (including trailing newline and field ordering).
-    let out_exp_j = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &hooks_path,
-        &["--json", "group", "expired-subscribers", &grp_id],
-    )
-    .await?;
+    let out_exp_j = hgy
+        .output(&["--json", "group", "expired-subscribers", &grp_id])
+        .await?;
     assert_eq!(out_exp_j.status.code(), Some(0));
     assert_complete_json_bytes(
         "group expired-subscribers --json",
@@ -650,27 +549,15 @@ async fn expired_subscribers_doc_access_and_saved_search_list_render_single_fenc
         &clean_exp_dto,
     )?;
 
-    let out_acc_j = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &hooks_path,
-        &["--json", "doc", "access-get", &grp_id, "roadmap.md"],
-    )
-    .await?;
+    let out_acc_j = hgy
+        .output(&["--json", "doc", "access-get", &grp_id, "roadmap.md"])
+        .await?;
     assert_eq!(out_acc_j.status.code(), Some(0));
     assert_complete_json_bytes("doc access-get --json", &out_acc_j.stdout, &clean_acc_dto)?;
 
-    let out_svd_j = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &hooks_path,
-        &["--json", "saved-search", "list", "--limit", "1"],
-    )
-    .await?;
+    let out_svd_j = hgy
+        .output(&["--json", "saved-search", "list", "--limit", "1"])
+        .await?;
     assert_eq!(out_svd_j.status.code(), Some(0));
     let expected_svd_json = json!({
         "items": [clean_svd_item1],
@@ -687,15 +574,9 @@ async fn expired_subscribers_doc_access_and_saved_search_list_render_single_fenc
     //    leading `[` lines), and explicit hostile `next_cursor` fallback verification.
     hostile_mode.store(true, Ordering::Relaxed);
 
-    let out_exp_h = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &hooks_path,
-        &["group", "expired-subscribers", &grp_id],
-    )
-    .await?;
+    let out_exp_h = hgy
+        .output(&["group", "expired-subscribers", &grp_id])
+        .await?;
     assert_eq!(out_exp_h.status.code(), Some(0));
     let exp_hs = String::from_utf8_lossy(&out_exp_h.stdout);
     let exp_h_row = format!(
@@ -711,15 +592,9 @@ async fn expired_subscribers_doc_access_and_saved_search_list_render_single_fenc
     );
     assert_no_leading_bracket_lines("hostile group expired-subscribers", exp_h_inner);
 
-    let out_acc_h = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &hooks_path,
-        &["doc", "access-get", &grp_id, "roadmap.md"],
-    )
-    .await?;
+    let out_acc_h = hgy
+        .output(&["doc", "access-get", &grp_id, "roadmap.md"])
+        .await?;
     assert_eq!(out_acc_h.status.code(), Some(0));
     let acc_hs = String::from_utf8_lossy(&out_acc_h.stdout);
     let acc_h_hdr = format!(
@@ -732,15 +607,9 @@ async fn expired_subscribers_doc_access_and_saved_search_list_render_single_fenc
     );
     assert_no_leading_bracket_lines("hostile doc access-get", acc_h_inner);
 
-    let out_svd_h = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &hooks_path,
-        &["saved-search", "list", "--limit", "1"],
-    )
-    .await?;
+    let out_svd_h = hgy
+        .output(&["saved-search", "list", "--limit", "1"])
+        .await?;
     assert_eq!(out_svd_h.status.code(), Some(0));
     let svd_hs = String::from_utf8_lossy(&out_svd_h.stdout);
     let svd_h_row = format!(
@@ -767,15 +636,7 @@ async fn expired_subscribers_doc_access_and_saved_search_list_render_single_fenc
     // 4b. Hostile `next_cursor` on an empty export page falls back safely inside the outer fence
     //     with zero L4 violations and zero unescaped `</bba-untrusted-data>` tags.
     export_mode.store(3, Ordering::SeqCst);
-    let out_svd_hcur = run_hgy(
-        &home,
-        &base_url,
-        &ks_path,
-        &pass_file,
-        &hooks_path,
-        &["saved-search", "list"],
-    )
-    .await?;
+    let out_svd_hcur = hgy.output(&["saved-search", "list"]).await?;
     assert_eq!(out_svd_hcur.status.code(), Some(0));
     let svd_hcur_s = String::from_utf8_lossy(&out_svd_hcur.stdout);
     let svd_hcur_inner = assert_single_outer_fence(

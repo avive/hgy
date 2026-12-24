@@ -30,6 +30,8 @@
     reason = "integration test assertions"
 )]
 
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+use crate::common::run::HgyRun;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::limit::{
     LIMIT_1_50_REJECT, LIMIT_1_51_REJECT, LIMIT_1_100_CLAMP, LIMIT_1_100_REJECT, LIMIT_1_200_CLAMP,
@@ -43,60 +45,12 @@ use bba_proto::{
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir =
-        std::env::temp_dir().join(format!("hgy-limit-{label}-{}-{nanos}", std::process::id()));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-async fn run_hgy(
-    home: &Path,
-    server_url: &str,
-    ks_path: Option<&Path>,
-    pass_file: Option<&Path>,
-    args: &[&str],
-) -> Result<std::process::Output, Box<dyn std::error::Error>> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("XDG_CONFIG_HOME", home.join("xdg-config"))
-        .env("XDG_DATA_HOME", home.join("xdg-data"))
-        .env("XDG_STATE_HOME", home.join("xdg-state"))
-        .args(["--server", server_url]);
-    if let Some(ks) = ks_path {
-        cmd.args(["--keystore", ks.to_str().unwrap_or_default()]);
-    }
-    if let Some(pf) = pass_file {
-        cmd.args(["--passphrase-file", pf.to_str().unwrap_or_default()]);
-    }
-    cmd.args(args);
-    Ok(cmd.output().await?)
-}
 
 fn parse_stderr_json_lines(stderr: &[u8]) -> Vec<Value> {
     String::from_utf8_lossy(stderr)
@@ -321,15 +275,22 @@ async fn cli_limit_representative_commands_clamp_reject_and_name_flag() -> TestR
     ks.agent_id = Some(format_typed_id(IdKind::Agent, 811));
     ks.device_id = Some(format_typed_id(IdKind::Device, 812));
     ks.bind_trusted_origin(&srv, true)?;
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_millis() as u64;
+    let now_ms = now_unix_ms();
     ks.set_session(
         &srv,
         format!("bba_sess_{}", "b".repeat(64)),
         now_ms + 3_600_000,
     );
     save_keystore(&ks_path, pass.as_bytes(), &ks)?;
+    let hgy_anon = HgyRun::new(&dir)
+        .env("XDG_CONFIG_HOME", dir.join("xdg-config"))
+        .env("XDG_DATA_HOME", dir.join("xdg-data"))
+        .env("XDG_STATE_HOME", dir.join("xdg-state"))
+        .server_flag(&srv);
+    let hgy_authed = hgy_anon
+        .clone()
+        .keystore_flag(&ks_path)
+        .passphrase_file_flag(&pass_file);
 
     let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<oneshot::Sender<Vec<String>>>(4);
     let mut tasks = JoinSet::new();
@@ -469,14 +430,9 @@ async fn cli_limit_representative_commands_clamp_reject_and_name_flag() -> TestR
         ),
         (&["note", "pending", "--limit", "12", "--json"][..], true),
     ] {
-        let out = run_hgy(
-            &dir,
-            &srv,
-            authed.then_some(ks_path.as_path()),
-            authed.then_some(pass_file.as_path()),
-            args,
-        )
-        .await?;
+        let out = if authed { &hgy_authed } else { &hgy_anon }
+            .output(args)
+            .await?;
         assert!(
             out.status.success(),
             "ordinary {args:?} failed: {}",
@@ -581,14 +537,9 @@ async fn cli_limit_representative_commands_clamp_reject_and_name_flag() -> TestR
             "--limit 0 is below 1; using 1",
         ),
     ] {
-        let out = run_hgy(
-            &dir,
-            &srv,
-            authed.then_some(ks_path.as_path()),
-            authed.then_some(pass_file.as_path()),
-            args,
-        )
-        .await?;
+        let out = if authed { &hgy_authed } else { &hgy_anon }
+            .output(args)
+            .await?;
         assert!(
             out.status.success(),
             "clamped --json {args:?} failed: {}",
@@ -709,14 +660,9 @@ async fn cli_limit_representative_commands_clamp_reject_and_name_flag() -> TestR
             removals_empty_label.as_str(),
         ),
     ] {
-        let out = run_hgy(
-            &dir,
-            &srv,
-            authed.then_some(ks_path.as_path()),
-            authed.then_some(pass_file.as_path()),
-            args,
-        )
-        .await?;
+        let out = if authed { &hgy_authed } else { &hgy_anon }
+            .output(args)
+            .await?;
         assert!(
             out.status.success(),
             "clamped plain-text {args:?} failed: {}",
@@ -755,14 +701,9 @@ async fn cli_limit_representative_commands_clamp_reject_and_name_flag() -> TestR
             true,
         ),
     ] {
-        let out = run_hgy(
-            &dir,
-            &srv,
-            authed.then_some(ks_path.as_path()),
-            authed.then_some(pass_file.as_path()),
-            args,
-        )
-        .await?;
+        let out = if authed { &hgy_authed } else { &hgy_anon }
+            .output(args)
+            .await?;
         assert!(
             out.status.success(),
             "in-range plain-text {args:?} failed: {}",
@@ -796,7 +737,7 @@ async fn cli_limit_representative_commands_clamp_reject_and_name_flag() -> TestR
             "--json",
         ][..],
     ] {
-        let out = run_hgy(&dir, &srv, None, None, args).await?;
+        let out = hgy_anon.output(args).await?;
         assert_eq!(
             out.status.code(),
             Some(2),
@@ -822,7 +763,7 @@ async fn cli_limit_representative_commands_clamp_reject_and_name_flag() -> TestR
         ][..],
         &["dm", "list", "--archived", "--all", "--limit", "500"][..],
     ] {
-        let out = run_hgy(&dir, &srv, None, None, args).await?;
+        let out = hgy_anon.output(args).await?;
         assert_eq!(
             out.status.code(),
             Some(2),
@@ -874,7 +815,7 @@ async fn cli_limit_representative_commands_clamp_reject_and_name_flag() -> TestR
         ][..],
         &["note", "pending", "--limit", "abc"][..],
     ] {
-        let out = run_hgy(&dir, &srv, None, None, bad).await?;
+        let out = hgy_anon.output(bad).await?;
         assert_eq!(
             out.status.code(),
             Some(2),

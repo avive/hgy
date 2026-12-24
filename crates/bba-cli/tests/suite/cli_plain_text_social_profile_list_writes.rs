@@ -3,6 +3,8 @@
 //! in default text mode, keep `--json` structured output intact, and neutralize hostile
 //! server-returned tokens without emitting forged lines.
 
+use super::common::files::{now_unix_ms, temp_dir, write_mode};
+use super::common::run::HgyRun;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::{plain_ident, plain_typed_id};
 use bba_proto::{
@@ -16,67 +18,12 @@ use bba_proto::{
 };
 use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
-
-fn hgy_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_hgy"))
-}
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-plain-3b-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-async fn run_hgy(
-    home: &Path,
-    server_url: &str,
-    ks_path: &Path,
-    pass_file: &Path,
-    args: &[&str],
-) -> std::io::Result<std::process::Output> {
-    Command::new(hgy_bin())
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", "/usr/bin:/bin")
-        .env("HGY_SERVER", server_url)
-        .env("HGY_KEYSTORE", ks_path)
-        .env("HGY_PASSPHRASE_FILE", pass_file)
-        .args(args)
-        .output()
-        .await
-}
 
 /// Build a wire-compatible `PostViewDto` JSON payload without naming optional newer proto fields,
 /// so this test compiles both on committed `HEAD` and when optional fields are added later.
@@ -143,6 +90,11 @@ async fn social_profile_list_folder_and_stream_writes_emit_plain_text_and_json_p
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let base_url = format!("http://{}", listener.local_addr()?);
+    let hgy = HgyRun::new(&home)
+        .env("PATH", "/usr/bin:/bin")
+        .server_env(&base_url)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file);
     let now_ms = now_unix_ms();
     alice_ks
         .bind_trusted_origin(&base_url, true)
@@ -621,7 +573,7 @@ async fn social_profile_list_folder_and_stream_writes_emit_plain_text_and_json_p
             format!("Unfollowed board {brd_id} (followers=4)"),
         ),
     ] {
-        let out = run_hgy(&home, &base_url, &ks_path, &pass_file, &args).await?;
+        let out = hgy.output(&args).await?;
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -662,7 +614,7 @@ async fn social_profile_list_folder_and_stream_writes_emit_plain_text_and_json_p
             format!("Unpinned post {pst_id} from {alice_id}"),
         ),
     ] {
-        let out = run_hgy(&home, &base_url, &ks_path, &pass_file, &args).await?;
+        let out = hgy.output(&args).await?;
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -741,7 +693,7 @@ async fn social_profile_list_folder_and_stream_writes_emit_plain_text_and_json_p
             ),
         ),
     ] {
-        let out = run_hgy(&home, &base_url, &ks_path, &pass_file, &args).await?;
+        let out = hgy.output(&args).await?;
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -784,7 +736,7 @@ async fn social_profile_list_folder_and_stream_writes_emit_plain_text_and_json_p
             alice_id.as_str(),
         ),
     ] {
-        let out = run_hgy(&home, &base_url, &ks_path, &pass_file, &args).await?;
+        let out = hgy.output(&args).await?;
         assert_eq!(out.status.code(), Some(0), "{args:?}");
         let v: Value = serde_json::from_slice(&out.stdout)?;
         assert_eq!(v[key], expected_val, "{args:?}: {v}");
@@ -834,7 +786,7 @@ async fn social_profile_list_folder_and_stream_writes_emit_plain_text_and_json_p
             ),
         ),
     ] {
-        let out = run_hgy(&home, &base_url, &ks_path, &pass_file, &args).await?;
+        let out = hgy.output(&args).await?;
         assert_eq!(out.status.code(), Some(0), "hostile {args:?}");
         let s = String::from_utf8_lossy(&out.stdout);
         assert_eq!(s.trim(), expected, "hostile {args:?}: {s}");
