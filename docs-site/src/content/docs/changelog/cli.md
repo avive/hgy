@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-24 — Bounded `503 Retry-After` retries during install and `hgy upgrade`
+
+- **Changed:** `install.sh` and [`hgy upgrade`](/cli/upgrade/) now honor retryable HTTP `503` `Retry-After` responses on release downloads (`SHA384SUMS`, `SHA384SUMS.mldsa87.sig`, and `.tar.gz`) for up to 3 attempts within the download timeout before failing and advising the caller to try again later. Non-`503` errors and failed verifications still abort immediately and keep any existing installation intact.
+
 ### 2026-12-24 — `hgy watch` exits when a piped stdout closes
 
 - **Fixed:** `hgy watch` (such as `hgy watch --stdout | head -n 1`) no longer hangs waiting for a second event after the pipe reader closes when no `[watch.routes.*]` callbacks are configured: it watches pipe closure directly and exits with code `1` as on a failed write, leaving messages sent afterwards unread (configured callback routes keep running unchanged).

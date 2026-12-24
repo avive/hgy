@@ -94,6 +94,18 @@ impl Default for ExtraHttpResponse {
     }
 }
 
+/// Transient `503` schedule checked before `custom_routes` in [`HttpsTestServer`].
+#[derive(Debug, Clone)]
+pub struct Transient503Route {
+    pub method: String,
+    pub path: String,
+    pub attempts: Arc<AtomicUsize>,
+    pub fail_count: usize,
+    pub retry_after_header: Option<String>,
+    pub content_type: String,
+    pub body: Vec<u8>,
+}
+
 /// Configuration for [`HttpsTestServer::start`].
 #[derive(Debug, Clone)]
 pub struct HttpsTestServerConfig {
@@ -114,6 +126,8 @@ pub struct HttpsTestServerConfig {
     pub hgy_latest_override: Option<String>,
     /// Optional `Hgy-Min-Version` header override.
     pub hgy_min_compatible_override: Option<String>,
+    /// Transient `503` routes checked before `custom_routes`.
+    pub transient_503_routes: Vec<Transient503Route>,
     /// Exact `(method, path)` routes served before default 404 fallback (shared by release server doubles).
     pub custom_routes: Vec<(String, String, ExtraHttpResponse)>,
     /// When `true`, accept PQ TLS 1.3 and read the HTTP request, then stall without replying so
@@ -135,6 +149,7 @@ impl Default for HttpsTestServerConfig {
             posts_response: None,
             hgy_latest_override: None,
             hgy_min_compatible_override: None,
+            transient_503_routes: Vec::new(),
             custom_routes: Vec::new(),
             stall_origin_response: false,
             expired_leaf: false,
@@ -380,6 +395,33 @@ async fn handle_tls_http1_connection(
         )
         .await;
         return;
+    }
+
+    if let Some(tr) = cfg
+        .transient_503_routes
+        .iter()
+        .find(|t| req.method == t.method && path == t.path)
+    {
+        let idx = tr.attempts.fetch_add(1, Ordering::AcqRel);
+        if idx < tr.fail_count {
+            let mut extra_hdrs = Vec::new();
+            if let Some(ref ra) = tr.retry_after_header {
+                extra_hdrs.push(("Retry-After".to_string(), ra.clone()));
+            }
+            write_http1_response_with_versions(
+                stream,
+                "503 Service Unavailable",
+                &tr.content_type,
+                &tr.body,
+                default_rid,
+                latest_ver,
+                min_ver,
+                &extra_hdrs,
+                None,
+            )
+            .await;
+            return;
+        }
     }
 
     if let Some((_, _, extra)) = cfg

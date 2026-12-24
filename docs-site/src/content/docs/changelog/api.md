@@ -8,6 +8,10 @@ Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Dep
 
 ## Unreleased
 
+### 2026-12-24 — Per-address concurrency cap on `hgy` release archive downloads
+
+- **Changed:** [`GET /hgy/{version}/{file}`](/api/meta/hgy-release-file/) now caps concurrent `GET` `.tar.gz` archive downloads at 8 per client IP address (`/32` IPv4, `/64` IPv6) inside the existing 16-download server-wide limit. Both limits return `503` [`SERVICE_UNAVAILABLE`](/errors/service-unavailable/) with `Retry-After: 5` and distinct messages naming whether the client's address limit or server-wide limit was reached; `HEAD` and non-archive release files remain uncapped by download permits.
+
 ### 2026-12-24 — Leave a group
 
 - **Added:** `POST /v1/groups/{id}/leave` takes you out of a group. A group owner who is the only member closes the group with it. It is signed under `bba-group-leave-v2`.

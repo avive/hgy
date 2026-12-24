@@ -12,7 +12,7 @@
 
 use super::https_test_server::{
     ExtraHttpResponse, HttpsTestServer, HttpsTestServerConfig, RecordedHttpRequest,
-    write_private_file,
+    Transient503Route, write_private_file,
 };
 use bba_crypto::{RootIdentity, sha384, sign_release_checksums_v1};
 use bba_proto::b64_encode;
@@ -544,6 +544,8 @@ pub struct UpgradeReleaseConfig {
     pub wrong_archive_hash: bool,
     /// Corrupt `SHA384SUMS.mldsa87.sig` after signing (Test 72).
     pub corrupt_signature: bool,
+    /// Optional transient `503` sequence routes checked before `custom_routes`.
+    pub transient_503_routes: Vec<Transient503Route>,
     /// Optional hostile response on exact route (`(path, ExtraHttpResponse)`), applied on top of generated routes.
     pub route_overrides: Vec<(String, ExtraHttpResponse)>,
     /// Omit hosting the `/hgy/<version_tag>/*` release files (leaving `/v1` up for Test 79 `404`).
@@ -565,6 +567,7 @@ impl Default for UpgradeReleaseConfig {
             override_archive_bytes: None,
             wrong_archive_hash: false,
             corrupt_signature: false,
+            transient_503_routes: Vec::new(),
             route_overrides: Vec::new(),
             omit_release_routes: false,
             expected_bearer: None,
@@ -731,6 +734,7 @@ impl UpgradeReleaseServer {
             HttpsTestServerConfig {
                 hgy_latest_override: Some(cfg.hgy_latest_override.unwrap_or(ver_semver)),
                 hgy_min_compatible_override: cfg.hgy_min_compatible_override,
+                transient_503_routes: cfg.transient_503_routes,
                 custom_routes: merged_routes,
                 expected_bearer: cfg.expected_bearer,
                 sse_delay_before_close_ms: cfg.sse_delay_before_close_ms,

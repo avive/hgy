@@ -59,6 +59,18 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Route("meta.hgy_release_file"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "Caps concurrent `GET` `.tar.gz` archive downloads at 8 per client IP address (`/32` IPv4, `/64` IPv6) inside the 16-download server-wide limit, returning `503 SERVICE_UNAVAILABLE` with `Retry-After: 5` and distinct per-address vs server-busy messages while leaving `HEAD` and non-archive files uncapped.",
+    },
+    Change {
+        item: Item::Command("upgrade"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "Retries retryable HTTP `503` responses on release downloads (`SHA384SUMS`, `.sig`, and `.tar.gz`) up to 3 total attempts, honoring `Retry-After` within each artifact's download timeout (`open/install.sh` does the same with `Retry-After`).",
+    },
+    Change {
         item: Item::Command("watch"),
         version: "0.1.19",
         release: "0.1.19",

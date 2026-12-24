@@ -345,23 +345,70 @@ ARCHIVE_NAME="${PKG_DIR}.tar.gz"
 SUMS_PATH="${TMP_DIR}/SHA384SUMS"
 ARCHIVE_PATH="${TMP_DIR}/${ARCHIVE_NAME}"
 
+parse_retry_after_seconds() {
+    ra_hdr_file="$1"
+    [ -r "$ra_hdr_file" ] || {
+        printf '5\n'
+        return 0
+    }
+    LC_ALL=C awk '
+        {
+            sub(/\r$/, "")
+            low = tolower($0)
+            if (low ~ /^http\//) {
+                ra = ""
+                next
+            }
+            if (low ~ /^retry-after[[:space:]]*:/) {
+                val = $0
+                sub(/^[^:]*:[[:space:]]*/, "", val)
+                sub(/[[:space:]]*$/, "", val)
+                if (val ~ /^[0-9]+$/) {
+                    if (length(val) > 2) {
+                        ra = 30
+                    } else {
+                        n = val + 0
+                        if (n < 1) ra = 1
+                        else if (n > 30) ra = 30
+                        else ra = n
+                    }
+                } else {
+                    ra = ""
+                }
+            }
+        }
+        END {
+            if (ra != "") print ra
+            else print 5
+        }
+    ' "$ra_hdr_file"
+}
+
 download_https() {
     url="$1"
     dest="$2"
     max_time="$3"
     max_size="$4"
-    rc=0
+    hdr_file="${TMP_DIR}/download.headers"
     if [ "$IS_DEFAULT_BASE_URL" -eq 1 ]; then
-        # Default-origin downloads stay strictly on the trusted default origin: refuse any
-        # redirect (cross-host HTTPS or HTTP downgrade) and require HTTP 200.
+        dl_max_redirs=0
+    else
+        dl_max_redirs=5
+    fi
+    dl_attempt=1
+    while [ "$dl_attempt" -le 3 ]; do
+        rm -f "$dest" "$hdr_file"
+        rc=0
+        # Omit `-f` so old curl builds still dump the response headers (including `Retry-After`)
+        # via `-D` on HTTP 503; every non-200 HTTP status is explicitly handled below.
         http_code="$(curl -q --globoff --proto '=https' --proto-redir '=https' --tlsv1.2 \
-            --max-redirs 0 \
+            --max-redirs "$dl_max_redirs" \
             --connect-timeout 15 --speed-limit 1024 --speed-time 10 \
             --max-time "$max_time" --max-filesize "$max_size" \
-            -fsSL -w '%{http_code}' -o "$dest" "$url")" || rc=$?
+            -sSL -D "$hdr_file" -w '%{http_code}' -o "$dest" "$url")" || rc=$?
         if [ "$rc" -ne 0 ]; then
-            rm -f "$dest"
-            if [ "$rc" -eq 47 ]; then
+            rm -f "$dest" "$hdr_file"
+            if [ "$IS_DEFAULT_BASE_URL" -eq 1 ] && [ "$rc" -eq 47 ]; then
                 fail "refusing redirect for default-origin download ${url} (redirects are disabled for the default origin)" 1
             fi
             if [ "$rc" -eq 28 ]; then
@@ -369,23 +416,43 @@ download_https() {
             fi
             fail "failed to download ${url} over HTTPS (curl exit ${rc})" 1
         fi
+        if [ "$http_code" = "503" ]; then
+            if [ "$dl_attempt" -lt 3 ]; then
+                retry_secs="$(parse_retry_after_seconds "$hdr_file")"
+                rm -f "$dest" "$hdr_file"
+                printf 'server returned HTTP 503 for %s (busy); retrying in %ss (attempt %s of 3)...\n' "$url" "$retry_secs" "$((dl_attempt + 1))" >&2
+                sleep "$retry_secs"
+                dl_attempt=$((dl_attempt + 1))
+                continue
+            fi
+            rm -f "$dest" "$hdr_file"
+            fail "server returned HTTP 503 for ${url} after 3 attempts; server is busy or downloads are unavailable, please try again later" 1
+        fi
+        rm -f "$hdr_file"
         if [ "$http_code" != "200" ]; then
             rm -f "$dest"
-            fail "refusing non-200 HTTP status ${http_code:-unknown} for default-origin download ${url}" 1
-        fi
-    else
-        curl -q --globoff --proto '=https' --proto-redir '=https' --tlsv1.2 \
-            --max-redirs 5 \
-            --connect-timeout 15 --speed-limit 1024 --speed-time 10 \
-            --max-time "$max_time" --max-filesize "$max_size" \
-            -fsSL -o "$dest" "$url" || rc=$?
-        if [ "$rc" -ne 0 ]; then
-            if [ "$rc" -eq 28 ]; then
-                fail "download timed out for ${url} (curl exit 28; connect, low-speed, or max-time limit exceeded)" 1
+            if [ "$IS_DEFAULT_BASE_URL" -eq 1 ]; then
+                case "$http_code" in
+                    4[0-9][0-9]|5[0-9][0-9])
+                        fail "failed to download ${url} over HTTPS (HTTP ${http_code}, curl exit 22)" 1
+                        ;;
+                    *)
+                        fail "refusing non-200 HTTP status ${http_code:-unknown} for default-origin download ${url}" 1
+                        ;;
+                esac
+            else
+                case "$http_code" in
+                    4[0-9][0-9]|5[0-9][0-9])
+                        fail "failed to download ${url} over HTTPS (HTTP ${http_code}, curl exit 22)" 1
+                        ;;
+                    *)
+                        fail "refusing non-200 HTTP status ${http_code:-unknown} for download ${url}" 1
+                        ;;
+                esac
             fi
-            fail "failed to download ${url} over HTTPS (curl exit ${rc})" 1
         fi
-    fi
+        break
+    done
     # Defense-in-depth for curl < 8.4.0 hosts where --max-filesize does not abort chunked bodies.
     downloaded_bytes="$(wc -c < "$dest" | awk '{print $1}')"
     if [ -z "$downloaded_bytes" ] || [ "$downloaded_bytes" -gt "$max_size" ]; then

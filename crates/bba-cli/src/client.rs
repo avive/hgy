@@ -653,6 +653,20 @@ fn extract_request_id(headers: &HeaderMap) -> Option<String> {
     valid_crockford.then(|| raw.to_string())
 }
 
+/// Parse an integer-seconds `Retry-After` HTTP response header into milliseconds when valid.
+fn parse_retry_after_header_ms(headers: &HeaderMap) -> Option<u64> {
+    let raw = headers
+        .get(http::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim();
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let secs = raw.parse::<u64>().ok()?;
+    Some(secs.saturating_mul(1_000))
+}
+
 /// Shared loopback host check (`127.0.0.1`, `[::1]` / `::1`, `localhost`, and RFC 6761
 /// `*.localhost` subdomains, case-insensitive).
 ///
@@ -1894,7 +1908,8 @@ impl BbaHttpClient {
     ///
     /// Retains strict transport policy, PQ TLS 1.3, proxy support, `HGY_TLS_CA_FILE`, outbound
     /// DLP, accountless `[pre_send]` hooks (without creating missing `HGY_HOME`), `User-Agent`,
-    /// and strict `3xx` redirect refusal, while remaining exempt from `CLI_OUTDATED` and
+    /// strict `3xx` redirect refusal, and bounded HTTP `503` `Retry-After` retries (up to 3 total
+    /// attempts within `overall_timeout`), while remaining exempt from `CLI_OUTDATED` and
     /// `server-versions.json` cache writes and enforcing per-artifact byte caps, overall
     /// deadlines, and low-speed stall detection. Any `2xx` response exceeding `max_bytes` fails
     /// closed with `INVALID_SIGNATURE` (exit `3`).
@@ -1906,6 +1921,9 @@ impl BbaHttpClient {
         low_speed_stall_timeout: Option<Duration>,
         max_bytes: usize,
     ) -> Result<Vec<u8>, CliError> {
+        const MAX_RELEASE_503_ATTEMPTS: usize = 3;
+        const DEFAULT_RELEASE_503_RETRY_AFTER_MS: u64 = 5_000;
+
         let canonical_origin = self.validate_https_transport_policy()?;
         bba_safety::scan_outbound_dlp(path_and_query)?;
         let decoded_path = percent_decode_for_dlp(path_and_query);
@@ -1925,94 +1943,127 @@ impl BbaHttpClient {
 
         let url = format!("{canonical_origin}{path_and_query}");
         let started = Instant::now();
-        let header_timeout = overall_timeout.min(self.timeout);
-        let resp = self
-            .send_request_with_connect_retry(&Method::GET, &url, header_timeout, || {
-                Request::builder()
-                    .method(Method::GET)
-                    .uri(&url)
-                    .header("user-agent", HGY_USER_AGENT)
-                    .header("accept", accept)
-                    .body(Full::new(Bytes::new()))
-                    .map_err(|e| {
-                        CliError::local(ErrorCode::InvalidInput, format!("build HTTP request: {e}"))
-                    })
-            })
-            .await?;
+        let mut attempt = 1usize;
+        loop {
+            let attempt_remaining = overall_timeout.saturating_sub(started.elapsed());
+            if attempt_remaining.is_zero() {
+                return Err(CliError::local(
+                    ErrorCode::ServiceUnavailable,
+                    format!(
+                        "release download `{url}` timed out after {}s",
+                        overall_timeout.as_secs()
+                    ),
+                ));
+            }
+            let header_timeout = attempt_remaining.min(self.timeout);
+            let resp = self
+                .send_request_with_connect_retry(&Method::GET, &url, header_timeout, || {
+                    Request::builder()
+                        .method(Method::GET)
+                        .uri(&url)
+                        .header("user-agent", HGY_USER_AGENT)
+                        .header("accept", accept)
+                        .body(Full::new(Bytes::new()))
+                        .map_err(|e| {
+                            CliError::local(
+                                ErrorCode::InvalidInput,
+                                format!("build HTTP request: {e}"),
+                            )
+                        })
+                })
+                .await?;
 
-        let status = resp.status();
-        let resp_headers = resp.headers().clone();
-        let request_id = extract_request_id(&resp_headers);
-        if status.is_redirection() {
-            let mut err = CliError::local(
-                ErrorCode::InvalidInput,
-                format!(
-                    "refusing HTTP redirect ({}) from `{url}` during release download",
-                    status.as_u16()
-                ),
-            );
-            err.set_request_id(request_id);
-            return Err(err);
-        }
+            let status = resp.status();
+            let resp_headers = resp.headers().clone();
+            let request_id = extract_request_id(&resp_headers);
+            if status.is_redirection() {
+                let mut err = CliError::local(
+                    ErrorCode::InvalidInput,
+                    format!(
+                        "refusing HTTP redirect ({}) from `{url}` during release download",
+                        status.as_u16()
+                    ),
+                );
+                err.set_request_id(request_id);
+                return Err(err);
+            }
 
-        let remaining = overall_timeout.saturating_sub(started.elapsed());
-        if remaining.is_zero() {
-            let mut err = CliError::local(
-                ErrorCode::ServiceUnavailable,
-                format!(
-                    "release download `{url}` timed out after {}s",
-                    overall_timeout.as_secs()
-                ),
-            );
-            err.set_request_id(request_id);
-            return Err(err);
-        }
+            let remaining = overall_timeout.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                let mut err = CliError::local(
+                    ErrorCode::ServiceUnavailable,
+                    format!(
+                        "release download `{url}` timed out after {}s",
+                        overall_timeout.as_secs()
+                    ),
+                );
+                err.set_request_id(request_id);
+                return Err(err);
+            }
 
-        if !status.is_success() {
-            let err_timeout = remaining.min(self.timeout);
-            let err_bytes = read_bounded_body_with_cap(
+            if !status.is_success() {
+                let err_timeout = remaining.min(self.timeout);
+                let err_bytes = read_bounded_body_with_cap(
+                    resp.into_body(),
+                    err_timeout,
+                    err_timeout,
+                    MAX_RESPONSE_BYTES,
+                )
+                .await
+                .unwrap_or_default();
+                let mut err = Self::http_error_from_probe(status, &resp_headers, &err_bytes);
+                if status == StatusCode::SERVICE_UNAVAILABLE && err.body.retryable {
+                    let advised_ms = err
+                        .body
+                        .retry_after_ms
+                        .or_else(|| parse_retry_after_header_ms(&resp_headers))
+                        .unwrap_or(DEFAULT_RELEASE_503_RETRY_AFTER_MS);
+                    let wait = Duration::from_millis(advised_ms.clamp(250, 30_000));
+                    let remaining_after_body = overall_timeout.saturating_sub(started.elapsed());
+                    if attempt < MAX_RELEASE_503_ATTEMPTS && remaining_after_body > wait {
+                        tokio::time::sleep(wait).await;
+                        attempt += 1;
+                        continue;
+                    }
+                    if attempt > 1 {
+                        err.body.message = format!(
+                            "{} (after {attempt} attempts; try again later)",
+                            err.body.message
+                        );
+                    }
+                }
+                return Err(err);
+            }
+
+            if let Some(cl_val) = resp_headers
+                .get(http::header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                && cl_val > max_bytes as u64
+            {
+                let mut err = CliError::local(
+                    ErrorCode::InvalidSignature,
+                    format!(
+                        "release artifact `{url}` declared Content-Length {cl_val} bytes exceeding maximum safe limit ({max_bytes} bytes)"
+                    ),
+                );
+                err.set_request_id(request_id);
+                return Err(err);
+            }
+
+            return read_release_body_bounded(
                 resp.into_body(),
-                err_timeout,
-                err_timeout,
-                MAX_RESPONSE_BYTES,
+                remaining,
+                low_speed_stall_timeout,
+                max_bytes,
+                &url,
             )
             .await
-            .unwrap_or_default();
-            return Err(Self::http_error_from_probe(
-                status,
-                &resp_headers,
-                &err_bytes,
-            ));
+            .map_err(|mut err| {
+                err.set_request_id(request_id);
+                err
+            });
         }
-
-        if let Some(cl_val) = resp_headers
-            .get(http::header::CONTENT_LENGTH)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            && cl_val > max_bytes as u64
-        {
-            let mut err = CliError::local(
-                ErrorCode::InvalidSignature,
-                format!(
-                    "release artifact `{url}` declared Content-Length {cl_val} bytes exceeding maximum safe limit ({max_bytes} bytes)"
-                ),
-            );
-            err.set_request_id(request_id);
-            return Err(err);
-        }
-
-        read_release_body_bounded(
-            resp.into_body(),
-            remaining,
-            low_speed_stall_timeout,
-            max_bytes,
-            &url,
-        )
-        .await
-        .map_err(|mut err| {
-            err.set_request_id(request_id);
-            err
-        })
     }
 
     /// Accountless HTTP GET requesting a specific `Accept` media type (for example
